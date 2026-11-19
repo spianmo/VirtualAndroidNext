@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# A64 decode table. One row per instruction form:
+#
+#   FORM  CLASS  STATUS  EMITTER  PATTERN
+#
+# PATTERN lists the 32 bits from bit 31 down: runs of 0/1 are fixed bits, '-'
+# is a bit the form ignores, name:width is a field. Register fields are named
+# rd rn rm ra rt rt2 rs (the differential tests rely on the names). The first
+# row that matches wins, so specific rows come before general ones.
+# STATUS: impl    executed by the engine (EMITTER builds its gadgets)
+#         unimpl  valid in the CPU profile, not implemented yet: exits
+#                 Undefined with VAN_EXIT_F_UNIMPLEMENTED
+#         undef   deliberately Undefined (outside the profile or EL0)
+# An encoding that matches no row is Undefined. gen_decode.py turns this file
+# into the decoder's table; tests/a64_inventory.tsv must list every form.
+# The line `@fpsimd` stands for the FP and Advanced SIMD forms of
+# gen/a64_fpsimd.py, in that file's order (same columns, plus the register
+# roles and validity predicates the gadget generator turns into stubs).
+
+# ---- reserved -------------------------------------------------------------
+UDF                exc     impl    udf          0000000000000000 imm16:16
+
+# ---- data processing, immediate --------------------------------------------
+ADR                dp_imm  impl    adr          0 immlo:2 10000 immhi:19 rd:5
+ADRP               dp_imm  impl    adr          1 immlo:2 10000 immhi:19 rd:5
+ADD_imm            dp_imm  impl    addsub_imm   sf:1 0 0 100010 sh:1 imm12:12 rn:5 rd:5
+ADDS_imm           dp_imm  impl    addsub_imm   sf:1 0 1 100010 sh:1 imm12:12 rn:5 rd:5
+SUB_imm            dp_imm  impl    addsub_imm   sf:1 1 0 100010 sh:1 imm12:12 rn:5 rd:5
+SUBS_imm           dp_imm  impl    addsub_imm   sf:1 1 1 100010 sh:1 imm12:12 rn:5 rd:5
+MINMAX_imm         dp_imm  undef   undef        sf:1 op:1 S:1 1000111 opc:4 imm8:8 rn:5 rd:5
+ADDG_SUBG          dp_imm  undef   undef        sf:1 op:1 S:1 1000110 imm6:6 op3:2 imm4:4 rn:5 rd:5
+AND_imm            dp_imm  impl    logic_imm    sf:1 00 100100 N:1 immr:6 imms:6 rn:5 rd:5
+ORR_imm            dp_imm  impl    logic_imm    sf:1 01 100100 N:1 immr:6 imms:6 rn:5 rd:5
+EOR_imm            dp_imm  impl    logic_imm    sf:1 10 100100 N:1 immr:6 imms:6 rn:5 rd:5
+ANDS_imm           dp_imm  impl    logic_imm    sf:1 11 100100 N:1 immr:6 imms:6 rn:5 rd:5
+MOVN               dp_imm  impl    movw         sf:1 00 100101 hw:2 imm16:16 rd:5
+MOVZ               dp_imm  impl    movw         sf:1 10 100101 hw:2 imm16:16 rd:5
+MOVK               dp_imm  impl    movw         sf:1 11 100101 hw:2 imm16:16 rd:5
+SBFM               dp_imm  impl    bitfield     sf:1 00 100110 N:1 immr:6 imms:6 rn:5 rd:5
+BFM                dp_imm  impl    bitfield     sf:1 01 100110 N:1 immr:6 imms:6 rn:5 rd:5
+UBFM               dp_imm  impl    bitfield     sf:1 10 100110 N:1 immr:6 imms:6 rn:5 rd:5
+EXTR               dp_imm  impl    extr         sf:1 00 100111 N:1 0 rm:5 imms:6 rn:5 rd:5
+
+# ---- branches, exception generation, system ---------------------------------
+B_cond             branch  impl    bcond        01010100 imm19:19 0 cond:4
+BC_cond            branch  undef   undef        01010100 imm19:19 1 cond:4
+SVC                exc     impl    svc          11010100 000 imm16:16 000 01
+HVC                exc     undef   undef        11010100 000 imm16:16 000 10
+SMC                exc     undef   undef        11010100 000 imm16:16 000 11
+BRK                exc     impl    brk          11010100 001 imm16:16 000 00
+HLT                exc     impl    hlt          11010100 010 imm16:16 000 00
+TCANCEL            exc     undef   undef        11010100 011 imm16:16 000 00
+DCPS               exc     undef   undef        11010100 101 imm16:16 000 LL:2
+HINT               sys     impl    hint         11010101000000110010 crm:4 op2:3 11111
+CLREX              sys     impl    clrex        11010101000000110011 crm:4 010 11111
+DSB_nXS            sys     undef   undef        11010101000000110011 imm2:2 10 001 11111
+DSB                sys     impl    dsb          11010101000000110011 crm:4 100 11111
+DMB                sys     impl    dmb          11010101000000110011 crm:4 101 11111
+ISB                sys     impl    isb          11010101000000110011 crm:4 110 11111
+SB                 sys     undef   undef        11010101000000110011 0000 111 11111
+MSR_imm            sys     undef   undef        1101010100000 op1:3 0100 crm:4 op2:3 11111
+DC_ZVA             sys     impl    sys_dc       1101010100001 011 0111 0100 001 rt:5
+DC_CVAC            sys     impl    sys_dc       1101010100001 011 0111 1010 001 rt:5
+DC_CVAU            sys     impl    sys_dc       1101010100001 011 0111 1011 001 rt:5
+DC_CIVAC           sys     impl    sys_dc       1101010100001 011 0111 1110 001 rt:5
+IC_IVAU            sys     impl    sys_ic       1101010100001 011 0111 0101 001 rt:5
+SYS_other          sys     undef   undef        1101010100001 op1:3 crn:4 crm:4 op2:3 rt:5
+SYSL               sys     undef   undef        1101010100101 op1:3 crn:4 crm:4 op2:3 rt:5
+MRS_TPIDR_EL0      sys     impl    mrs          1101010100111 011 1101 0000 010 rt:5
+MRS_TPIDRRO_EL0    sys     impl    mrs          1101010100111 011 1101 0000 011 rt:5
+MRS_NZCV           sys     impl    mrs          1101010100111 011 0100 0010 000 rt:5
+MRS_FPCR           sys     impl    mrs          1101010100111 011 0100 0100 000 rt:5
+MRS_FPSR           sys     impl    mrs          1101010100111 011 0100 0100 001 rt:5
+MRS_CNTFRQ_EL0     sys     impl    mrs          1101010100111 011 1110 0000 000 rt:5
+MRS_CNTVCT_EL0     sys     impl    mrs          1101010100111 011 1110 0000 010 rt:5
+MRS_CNTVCTSS_EL0   sys     impl    mrs          1101010100111 011 1110 0000 110 rt:5
+MRS_CTR_EL0        sys     impl    mrs          1101010100111 011 0000 0000 001 rt:5
+MRS_DCZID_EL0      sys     impl    mrs          1101010100111 011 0000 0000 111 rt:5
+MRS_ID             sys     impl    mrs          1101010100111 000 0000 crm:4 op2:3 rt:5
+MRS_other          sys     undef   undef        1101010100 1 1 o0:1 op1:3 crn:4 crm:4 op2:3 rt:5
+MSR_TPIDR_EL0      sys     impl    msr          1101010100011 011 1101 0000 010 rt:5
+MSR_NZCV           sys     impl    msr          1101010100011 011 0100 0010 000 rt:5
+MSR_FPCR           sys     impl    msr          1101010100011 011 0100 0100 000 rt:5
+MSR_FPSR           sys     impl    msr          1101010100011 011 0100 0100 001 rt:5
+MSR_other          sys     undef   undef        1101010100 0 1 o0:1 op1:3 crn:4 crm:4 op2:3 rt:5
+BR                 branch  impl    br           1101011 0000 11111 000000 rn:5 00000
+BLR                branch  impl    br           1101011 0001 11111 000000 rn:5 00000
+RET                branch  impl    br           1101011 0010 11111 000000 rn:5 00000
+BR_pac             branch  undef   undef        1101011 opc:4 11111 00001 M:1 rn:5 rm:5
+B                  branch  impl    b_imm        000101 imm26:26
+BL                 branch  impl    b_imm        100101 imm26:26
+CBZ                branch  impl    cb           sf:1 0110100 imm19:19 rt:5
+CBNZ               branch  impl    cb           sf:1 0110101 imm19:19 rt:5
+TBZ                branch  impl    tb           b5:1 0110110 b40:5 imm14:14 rt:5
+TBNZ               branch  impl    tb           b5:1 0110111 b40:5 imm14:14 rt:5
+
+# ---- loads and stores, general registers ------------------------------------
+STXR               atomic  impl    stxr         size:2 001000 0 0 0 rs:5 o0:1 rt2:5 rn:5 rt:5
+LDXR               atomic  impl    ldxr         size:2 001000 0 1 0 rs:5 o0:1 rt2:5 rn:5 rt:5
+STXP               atomic  impl    stxp         1 sz:1 001000 0 0 1 rs:5 o0:1 rt2:5 rn:5 rt:5
+LDXP               atomic  impl    ldxp         1 sz:1 001000 0 1 1 rs:5 o0:1 rt2:5 rn:5 rt:5
+CASP               atomic  impl    casp         0 sz:1 001000 0 L:1 1 rs:5 o0:1 11111 rn:5 rt:5
+STLLR              ldst    undef   undef        size:2 001000 1 0 0 rs:5 0 rt2:5 rn:5 rt:5
+STLR               ldst    impl    ordered      size:2 001000 1 0 0 rs:5 1 rt2:5 rn:5 rt:5
+LDLAR              ldst    undef   undef        size:2 001000 1 1 0 rs:5 0 rt2:5 rn:5 rt:5
+LDAR               ldst    impl    ordered      size:2 001000 1 1 0 rs:5 1 rt2:5 rn:5 rt:5
+CAS                atomic  impl    cas          size:2 001000 1 L:1 1 rs:5 o0:1 11111 rn:5 rt:5
+STLUR              ldst    impl    ordered_off  size:2 011001 00 0 imm9:9 00 rn:5 rt:5
+LDAPUR             ldst    impl    ordered_off  size:2 011001 01 0 imm9:9 00 rn:5 rt:5
+LDAPURS_x          ldst    impl    ordered_off  size:2 011001 10 0 imm9:9 00 rn:5 rt:5
+LDAPURS_w          ldst    impl    ordered_off  size:2 011001 11 0 imm9:9 00 rn:5 rt:5
+LDAPR              ldst    impl    ordered      size:2 111000 1 0 1 11111 1 100 00 rn:5 rt:5
+LDADD              atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 000 00 rn:5 rt:5
+LDCLR              atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 001 00 rn:5 rt:5
+LDEOR              atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 010 00 rn:5 rt:5
+LDSET              atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 011 00 rn:5 rt:5
+LDSMAX             atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 100 00 rn:5 rt:5
+LDSMIN             atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 101 00 rn:5 rt:5
+LDUMAX             atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 110 00 rn:5 rt:5
+LDUMIN             atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 0 111 00 rn:5 rt:5
+SWP                atomic  impl    lse          size:2 111000 A:1 R:1 1 rs:5 1 000 00 rn:5 rt:5
+LDR_lit_w          ldst    impl    ld_lit       00 011 0 00 imm19:19 rt:5
+LDR_lit_x          ldst    impl    ld_lit       01 011 0 00 imm19:19 rt:5
+LDRSW_lit          ldst    impl    ld_lit       10 011 0 00 imm19:19 rt:5
+PRFM_lit           ldst    impl    ld_lit       11 011 0 00 imm19:19 rt:5
+STURB              ldst    impl    ldst_imm9    00 111 0 00 00 0 imm9:9 00 rn:5 rt:5
+LDURB              ldst    impl    ldst_imm9    00 111 0 00 01 0 imm9:9 00 rn:5 rt:5
+LDURSB_x           ldst    impl    ldst_imm9    00 111 0 00 10 0 imm9:9 00 rn:5 rt:5
+LDURSB_w           ldst    impl    ldst_imm9    00 111 0 00 11 0 imm9:9 00 rn:5 rt:5
+STURH              ldst    impl    ldst_imm9    01 111 0 00 00 0 imm9:9 00 rn:5 rt:5
+LDURH              ldst    impl    ldst_imm9    01 111 0 00 01 0 imm9:9 00 rn:5 rt:5
+LDURSH_x           ldst    impl    ldst_imm9    01 111 0 00 10 0 imm9:9 00 rn:5 rt:5
+LDURSH_w           ldst    impl    ldst_imm9    01 111 0 00 11 0 imm9:9 00 rn:5 rt:5
+STUR_w             ldst    impl    ldst_imm9    10 111 0 00 00 0 imm9:9 00 rn:5 rt:5
+LDUR_w             ldst    impl    ldst_imm9    10 111 0 00 01 0 imm9:9 00 rn:5 rt:5
+LDURSW             ldst    impl    ldst_imm9    10 111 0 00 10 0 imm9:9 00 rn:5 rt:5
+STUR_x             ldst    impl    ldst_imm9    11 111 0 00 00 0 imm9:9 00 rn:5 rt:5
+LDUR_x             ldst    impl    ldst_imm9    11 111 0 00 01 0 imm9:9 00 rn:5 rt:5
+PRFUM              ldst    impl    ldst_imm9    11 111 0 00 10 0 imm9:9 00 rn:5 rt:5
+STRB_post          ldst    impl    ldst_imm9    00 111 0 00 00 0 imm9:9 01 rn:5 rt:5
+LDRB_post          ldst    impl    ldst_imm9    00 111 0 00 01 0 imm9:9 01 rn:5 rt:5
+LDRSB_x_post       ldst    impl    ldst_imm9    00 111 0 00 10 0 imm9:9 01 rn:5 rt:5
+LDRSB_w_post       ldst    impl    ldst_imm9    00 111 0 00 11 0 imm9:9 01 rn:5 rt:5
+STRH_post          ldst    impl    ldst_imm9    01 111 0 00 00 0 imm9:9 01 rn:5 rt:5
+LDRH_post          ldst    impl    ldst_imm9    01 111 0 00 01 0 imm9:9 01 rn:5 rt:5
+LDRSH_x_post       ldst    impl    ldst_imm9    01 111 0 00 10 0 imm9:9 01 rn:5 rt:5
+LDRSH_w_post       ldst    impl    ldst_imm9    01 111 0 00 11 0 imm9:9 01 rn:5 rt:5
+STR_w_post         ldst    impl    ldst_imm9    10 111 0 00 00 0 imm9:9 01 rn:5 rt:5
+LDR_w_post         ldst    impl    ldst_imm9    10 111 0 00 01 0 imm9:9 01 rn:5 rt:5
+LDRSW_post         ldst    impl    ldst_imm9    10 111 0 00 10 0 imm9:9 01 rn:5 rt:5
+STR_x_post         ldst    impl    ldst_imm9    11 111 0 00 00 0 imm9:9 01 rn:5 rt:5
+LDR_x_post         ldst    impl    ldst_imm9    11 111 0 00 01 0 imm9:9 01 rn:5 rt:5
+STTRB              ldst    impl    ldst_imm9    00 111 0 00 00 0 imm9:9 10 rn:5 rt:5
+LDTRB              ldst    impl    ldst_imm9    00 111 0 00 01 0 imm9:9 10 rn:5 rt:5
+LDTRSB_x           ldst    impl    ldst_imm9    00 111 0 00 10 0 imm9:9 10 rn:5 rt:5
+LDTRSB_w           ldst    impl    ldst_imm9    00 111 0 00 11 0 imm9:9 10 rn:5 rt:5
+STTRH              ldst    impl    ldst_imm9    01 111 0 00 00 0 imm9:9 10 rn:5 rt:5
+LDTRH              ldst    impl    ldst_imm9    01 111 0 00 01 0 imm9:9 10 rn:5 rt:5
+LDTRSH_x           ldst    impl    ldst_imm9    01 111 0 00 10 0 imm9:9 10 rn:5 rt:5
+LDTRSH_w           ldst    impl    ldst_imm9    01 111 0 00 11 0 imm9:9 10 rn:5 rt:5
+STTR_w             ldst    impl    ldst_imm9    10 111 0 00 00 0 imm9:9 10 rn:5 rt:5
+LDTR_w             ldst    impl    ldst_imm9    10 111 0 00 01 0 imm9:9 10 rn:5 rt:5
+LDTRSW             ldst    impl    ldst_imm9    10 111 0 00 10 0 imm9:9 10 rn:5 rt:5
+STTR_x             ldst    impl    ldst_imm9    11 111 0 00 00 0 imm9:9 10 rn:5 rt:5
+LDTR_x             ldst    impl    ldst_imm9    11 111 0 00 01 0 imm9:9 10 rn:5 rt:5
+STRB_pre           ldst    impl    ldst_imm9    00 111 0 00 00 0 imm9:9 11 rn:5 rt:5
+LDRB_pre           ldst    impl    ldst_imm9    00 111 0 00 01 0 imm9:9 11 rn:5 rt:5
+LDRSB_x_pre        ldst    impl    ldst_imm9    00 111 0 00 10 0 imm9:9 11 rn:5 rt:5
+LDRSB_w_pre        ldst    impl    ldst_imm9    00 111 0 00 11 0 imm9:9 11 rn:5 rt:5
+STRH_pre           ldst    impl    ldst_imm9    01 111 0 00 00 0 imm9:9 11 rn:5 rt:5
+LDRH_pre           ldst    impl    ldst_imm9    01 111 0 00 01 0 imm9:9 11 rn:5 rt:5
+LDRSH_x_pre        ldst    impl    ldst_imm9    01 111 0 00 10 0 imm9:9 11 rn:5 rt:5
+LDRSH_w_pre        ldst    impl    ldst_imm9    01 111 0 00 11 0 imm9:9 11 rn:5 rt:5
+STR_w_pre          ldst    impl    ldst_imm9    10 111 0 00 00 0 imm9:9 11 rn:5 rt:5
+LDR_w_pre          ldst    impl    ldst_imm9    10 111 0 00 01 0 imm9:9 11 rn:5 rt:5
+LDRSW_pre          ldst    impl    ldst_imm9    10 111 0 00 10 0 imm9:9 11 rn:5 rt:5
+STR_x_pre          ldst    impl    ldst_imm9    11 111 0 00 00 0 imm9:9 11 rn:5 rt:5
+LDR_x_pre          ldst    impl    ldst_imm9    11 111 0 00 01 0 imm9:9 11 rn:5 rt:5
+STRB_reg           ldst    impl    ldst_reg     00 111 0 00 00 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRB_reg           ldst    impl    ldst_reg     00 111 0 00 01 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRSB_x_reg        ldst    impl    ldst_reg     00 111 0 00 10 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRSB_w_reg        ldst    impl    ldst_reg     00 111 0 00 11 1 rm:5 option:3 S:1 10 rn:5 rt:5
+STRH_reg           ldst    impl    ldst_reg     01 111 0 00 00 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRH_reg           ldst    impl    ldst_reg     01 111 0 00 01 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRSH_x_reg        ldst    impl    ldst_reg     01 111 0 00 10 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRSH_w_reg        ldst    impl    ldst_reg     01 111 0 00 11 1 rm:5 option:3 S:1 10 rn:5 rt:5
+STR_w_reg          ldst    impl    ldst_reg     10 111 0 00 00 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDR_w_reg          ldst    impl    ldst_reg     10 111 0 00 01 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDRSW_reg          ldst    impl    ldst_reg     10 111 0 00 10 1 rm:5 option:3 S:1 10 rn:5 rt:5
+STR_x_reg          ldst    impl    ldst_reg     11 111 0 00 00 1 rm:5 option:3 S:1 10 rn:5 rt:5
+LDR_x_reg          ldst    impl    ldst_reg     11 111 0 00 01 1 rm:5 option:3 S:1 10 rn:5 rt:5
+PRFM_reg           ldst    impl    ldst_reg     11 111 0 00 10 1 rm:5 option:3 S:1 10 rn:5 rt:5
+STRB_uimm          ldst    impl    ldst_uimm    00 111 0 01 00 imm12:12 rn:5 rt:5
+LDRB_uimm          ldst    impl    ldst_uimm    00 111 0 01 01 imm12:12 rn:5 rt:5
+LDRSB_x_uimm       ldst    impl    ldst_uimm    00 111 0 01 10 imm12:12 rn:5 rt:5
+LDRSB_w_uimm       ldst    impl    ldst_uimm    00 111 0 01 11 imm12:12 rn:5 rt:5
+STRH_uimm          ldst    impl    ldst_uimm    01 111 0 01 00 imm12:12 rn:5 rt:5
+LDRH_uimm          ldst    impl    ldst_uimm    01 111 0 01 01 imm12:12 rn:5 rt:5
+LDRSH_x_uimm       ldst    impl    ldst_uimm    01 111 0 01 10 imm12:12 rn:5 rt:5
+LDRSH_w_uimm       ldst    impl    ldst_uimm    01 111 0 01 11 imm12:12 rn:5 rt:5
+STR_w_uimm         ldst    impl    ldst_uimm    10 111 0 01 00 imm12:12 rn:5 rt:5
+LDR_w_uimm         ldst    impl    ldst_uimm    10 111 0 01 01 imm12:12 rn:5 rt:5
+LDRSW_uimm         ldst    impl    ldst_uimm    10 111 0 01 10 imm12:12 rn:5 rt:5
+STR_x_uimm         ldst    impl    ldst_uimm    11 111 0 01 00 imm12:12 rn:5 rt:5
+LDR_x_uimm         ldst    impl    ldst_uimm    11 111 0 01 01 imm12:12 rn:5 rt:5
+PRFM_uimm          ldst    impl    ldst_uimm    11 111 0 01 10 imm12:12 rn:5 rt:5
+STNP_w             ldst    impl    ldst_pair    00 101 0 000 0 imm7:7 rt2:5 rn:5 rt:5
+LDNP_w             ldst    impl    ldst_pair    00 101 0 000 1 imm7:7 rt2:5 rn:5 rt:5
+STNP_x             ldst    impl    ldst_pair    10 101 0 000 0 imm7:7 rt2:5 rn:5 rt:5
+LDNP_x             ldst    impl    ldst_pair    10 101 0 000 1 imm7:7 rt2:5 rn:5 rt:5
+STP_w_post         ldst    impl    ldst_pair    00 101 0 001 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_w_post         ldst    impl    ldst_pair    00 101 0 001 1 imm7:7 rt2:5 rn:5 rt:5
+LDPSW_post         ldst    impl    ldst_pair    01 101 0 001 1 imm7:7 rt2:5 rn:5 rt:5
+STP_x_post         ldst    impl    ldst_pair    10 101 0 001 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_x_post         ldst    impl    ldst_pair    10 101 0 001 1 imm7:7 rt2:5 rn:5 rt:5
+STP_w_off          ldst    impl    ldst_pair    00 101 0 010 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_w_off          ldst    impl    ldst_pair    00 101 0 010 1 imm7:7 rt2:5 rn:5 rt:5
+LDPSW_off          ldst    impl    ldst_pair    01 101 0 010 1 imm7:7 rt2:5 rn:5 rt:5
+STP_x_off          ldst    impl    ldst_pair    10 101 0 010 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_x_off          ldst    impl    ldst_pair    10 101 0 010 1 imm7:7 rt2:5 rn:5 rt:5
+STP_w_pre          ldst    impl    ldst_pair    00 101 0 011 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_w_pre          ldst    impl    ldst_pair    00 101 0 011 1 imm7:7 rt2:5 rn:5 rt:5
+LDPSW_pre          ldst    impl    ldst_pair    01 101 0 011 1 imm7:7 rt2:5 rn:5 rt:5
+STP_x_pre          ldst    impl    ldst_pair    10 101 0 011 0 imm7:7 rt2:5 rn:5 rt:5
+LDP_x_pre          ldst    impl    ldst_pair    10 101 0 011 1 imm7:7 rt2:5 rn:5 rt:5
+
+# ---- FP and Advanced SIMD: gen/a64_fpsimd.py ------------------------------------
+@fpsimd
+
+# ---- data processing, register -------------------------------------------------
+AND_reg            dp_reg  impl    logic_reg    sf:1 00 01010 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+BIC_reg            dp_reg  impl    logic_reg    sf:1 00 01010 shift:2 1 rm:5 imm6:6 rn:5 rd:5
+ORR_reg            dp_reg  impl    logic_reg    sf:1 01 01010 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+ORN_reg            dp_reg  impl    logic_reg    sf:1 01 01010 shift:2 1 rm:5 imm6:6 rn:5 rd:5
+EOR_reg            dp_reg  impl    logic_reg    sf:1 10 01010 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+EON_reg            dp_reg  impl    logic_reg    sf:1 10 01010 shift:2 1 rm:5 imm6:6 rn:5 rd:5
+ANDS_reg           dp_reg  impl    logic_reg    sf:1 11 01010 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+BICS_reg           dp_reg  impl    logic_reg    sf:1 11 01010 shift:2 1 rm:5 imm6:6 rn:5 rd:5
+ADD_reg            dp_reg  impl    addsub_reg   sf:1 0 0 01011 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+ADDS_reg           dp_reg  impl    addsub_reg   sf:1 0 1 01011 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+SUB_reg            dp_reg  impl    addsub_reg   sf:1 1 0 01011 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+SUBS_reg           dp_reg  impl    addsub_reg   sf:1 1 1 01011 shift:2 0 rm:5 imm6:6 rn:5 rd:5
+ADD_ext            dp_reg  impl    addsub_ext   sf:1 0 0 01011 00 1 rm:5 option:3 imm3:3 rn:5 rd:5
+ADDS_ext           dp_reg  impl    addsub_ext   sf:1 0 1 01011 00 1 rm:5 option:3 imm3:3 rn:5 rd:5
+SUB_ext            dp_reg  impl    addsub_ext   sf:1 1 0 01011 00 1 rm:5 option:3 imm3:3 rn:5 rd:5
+SUBS_ext           dp_reg  impl    addsub_ext   sf:1 1 1 01011 00 1 rm:5 option:3 imm3:3 rn:5 rd:5
+ADC                dp_reg  impl    adc          sf:1 0 0 11010000 rm:5 000000 rn:5 rd:5
+ADCS               dp_reg  impl    adc          sf:1 0 1 11010000 rm:5 000000 rn:5 rd:5
+SBC                dp_reg  impl    adc          sf:1 1 0 11010000 rm:5 000000 rn:5 rd:5
+SBCS               dp_reg  impl    adc          sf:1 1 1 11010000 rm:5 000000 rn:5 rd:5
+CCMN_reg           dp_reg  impl    ccmp         sf:1 0 1 11010010 rm:5 cond:4 0 0 rn:5 0 nzcv:4
+CCMP_reg           dp_reg  impl    ccmp         sf:1 1 1 11010010 rm:5 cond:4 0 0 rn:5 0 nzcv:4
+CCMN_imm           dp_reg  impl    ccmp         sf:1 0 1 11010010 imm5:5 cond:4 1 0 rn:5 0 nzcv:4
+CCMP_imm           dp_reg  impl    ccmp         sf:1 1 1 11010010 imm5:5 cond:4 1 0 rn:5 0 nzcv:4
+CSEL               dp_reg  impl    csel         sf:1 0 0 11010100 rm:5 cond:4 00 rn:5 rd:5
+CSINC              dp_reg  impl    csel         sf:1 0 0 11010100 rm:5 cond:4 01 rn:5 rd:5
+CSINV              dp_reg  impl    csel         sf:1 1 0 11010100 rm:5 cond:4 00 rn:5 rd:5
+CSNEG              dp_reg  impl    csel         sf:1 1 0 11010100 rm:5 cond:4 01 rn:5 rd:5
+MADD               dp_reg  impl    dp3          sf:1 00 11011 000 rm:5 0 ra:5 rn:5 rd:5
+MSUB               dp_reg  impl    dp3          sf:1 00 11011 000 rm:5 1 ra:5 rn:5 rd:5
+SMADDL             dp_reg  impl    dp3          1 00 11011 001 rm:5 0 ra:5 rn:5 rd:5
+SMSUBL             dp_reg  impl    dp3          1 00 11011 001 rm:5 1 ra:5 rn:5 rd:5
+SMULH              dp_reg  impl    dp3          1 00 11011 010 rm:5 0 ra:5 rn:5 rd:5
+UMADDL             dp_reg  impl    dp3          1 00 11011 101 rm:5 0 ra:5 rn:5 rd:5
+UMSUBL             dp_reg  impl    dp3          1 00 11011 101 rm:5 1 ra:5 rn:5 rd:5
+UMULH              dp_reg  impl    dp3          1 00 11011 110 rm:5 0 ra:5 rn:5 rd:5
+UDIV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 000010 rn:5 rd:5
+SDIV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 000011 rn:5 rd:5
+LSLV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 001000 rn:5 rd:5
+LSRV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 001001 rn:5 rd:5
+ASRV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 001010 rn:5 rd:5
+RORV               dp_reg  impl    dp2          sf:1 0 0 11010110 rm:5 001011 rn:5 rd:5
+CRC32B             dp_reg  impl    dp2          0 0 0 11010110 rm:5 010000 rn:5 rd:5
+CRC32H             dp_reg  impl    dp2          0 0 0 11010110 rm:5 010001 rn:5 rd:5
+CRC32W             dp_reg  impl    dp2          0 0 0 11010110 rm:5 010010 rn:5 rd:5
+CRC32X             dp_reg  impl    dp2          1 0 0 11010110 rm:5 010011 rn:5 rd:5
+CRC32CB            dp_reg  impl    dp2          0 0 0 11010110 rm:5 010100 rn:5 rd:5
+CRC32CH            dp_reg  impl    dp2          0 0 0 11010110 rm:5 010101 rn:5 rd:5
+CRC32CW            dp_reg  impl    dp2          0 0 0 11010110 rm:5 010110 rn:5 rd:5
+CRC32CX            dp_reg  impl    dp2          1 0 0 11010110 rm:5 010111 rn:5 rd:5
+RBIT               dp_reg  impl    dp1          sf:1 1 0 11010110 00000 000000 rn:5 rd:5
+REV16              dp_reg  impl    dp1          sf:1 1 0 11010110 00000 000001 rn:5 rd:5
+REV_w              dp_reg  impl    dp1          0 1 0 11010110 00000 000010 rn:5 rd:5
+REV32              dp_reg  impl    dp1          1 1 0 11010110 00000 000010 rn:5 rd:5
+REV_x              dp_reg  impl    dp1          1 1 0 11010110 00000 000011 rn:5 rd:5
+CLZ                dp_reg  impl    dp1          sf:1 1 0 11010110 00000 000100 rn:5 rd:5
+CLS                dp_reg  impl    dp1          sf:1 1 0 11010110 00000 000101 rn:5 rd:5
+PAC_dp1            dp_reg  undef   undef        1 1 0 11010110 00001 opcode:6 rn:5 rd:5

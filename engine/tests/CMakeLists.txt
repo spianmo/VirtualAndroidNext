@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Engine tests:
+#   engine-unit            decoder, TLB, translation cache, chaining, exits, FP/SIMD,
+#                          exclusives and atomics (unit)
+#   engine-native-diff     random and exhaustive sequences against native execution (unit)
+#   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
+#   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
+#                          space run and a writer rewrites their code (unit)
+#   engine-bench           ns per guest instruction; checks its own results (unit, perf)
+#   engine-gadget-bank     generator self-checks and disassembly invariants (tooling)
+#   engine-inventory       a64_inventory.tsv covers the decode table; every implemented
+#                          form has a differential test (tooling)
+#   engine-llvm-profile    the engine accepts exactly the encodings LLVM's disassembler
+#                          decodes with the profile's features (tooling, needs llvm-objdump)
+
+find_package(Threads REQUIRED)
+
+add_executable(engine_unit_tests
+    c_api.c
+    test_main.cc
+    test_atomic.cc
+    test_decode.cc
+    test_exec.cc
+    test_fpsimd.cc
+    test_mmu.cc
+    test_sys.cc)
+target_link_libraries(engine_unit_tests PRIVATE van_engine_internal)
+van_target_defaults(engine_unit_tests)
+van_add_test(NAME engine-unit SUITE unit COMMAND engine_unit_tests)
+
+add_executable(engine_native_diff native_diff.cc)
+target_link_libraries(engine_native_diff PRIVATE van_engine_internal)
+van_target_defaults(engine_native_diff)
+van_add_test(NAME engine-native-diff SUITE unit TIMEOUT 600
+    COMMAND engine_native_diff --cases 3000 --seed 1
+            --inventory "${CMAKE_CURRENT_SOURCE_DIR}/a64_inventory.tsv")
+
+add_executable(engine_atomic_stress atomic_stress.cc)
+target_link_libraries(engine_atomic_stress PRIVATE van_engine Threads::Threads)
+van_target_defaults(engine_atomic_stress)
+van_add_test(NAME engine-atomic-stress SUITE unit
+    COMMAND engine_atomic_stress --threads 8 --iters 200000 --seconds 90)
+
+add_executable(engine_code_stress code_stress.cc)
+target_link_libraries(engine_code_stress PRIVATE van_engine Threads::Threads)
+van_target_defaults(engine_code_stress)
+van_add_test(NAME engine-code-stress SUITE unit
+    COMMAND engine_code_stress --runners 4 --iters 200000 --seconds 90)
+
+add_executable(engine_bench bench.cc)
+target_link_libraries(engine_bench PRIVATE van_engine)
+van_target_defaults(engine_bench)
+van_add_test(NAME engine-bench SUITE unit LABELS perf COMMAND engine_bench)
+
+van_add_python_test(NAME engine-gadget-bank SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_bank.py"
+    ARGS --generator "${PROJECT_SOURCE_DIR}/engine/gen/gen_gadgets.py"
+         --objdump "${CMAKE_OBJDUMP}"
+         --object "$<TARGET_OBJECTS:van_engine_gadgets>")
+van_add_python_test(NAME engine-inventory SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_inventory.py"
+    ARGS --table "${PROJECT_SOURCE_DIR}/engine/src/decode/a64.tbl"
+         --inventory "${CMAKE_CURRENT_SOURCE_DIR}/a64_inventory.tsv"
+         --gen-dir "${PROJECT_SOURCE_DIR}/engine/gen")
+
+# engine-llvm-profile: LLVM's disassembler, restricted to the profile's
+# features, decodes exactly the FP/SIMD and load/store encodings the engine
+# runs. Needs an llvm-objdump (Xcode's objdump is one).
+add_executable(engine_decode_accepts decode_accepts.cc)
+target_link_libraries(engine_decode_accepts PRIVATE van_engine_internal)
+van_target_defaults(engine_decode_accepts)
+find_program(VAN_LLVM_OBJDUMP NAMES llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18)
+if(NOT VAN_LLVM_OBJDUMP AND CMAKE_OBJDUMP)
+    execute_process(COMMAND "${CMAKE_OBJDUMP}" --version OUTPUT_VARIABLE objdump_version
+                    ERROR_QUIET INPUT_FILE /dev/null)
+    if(objdump_version MATCHES "LLVM")
+        set(VAN_LLVM_OBJDUMP "${CMAKE_OBJDUMP}")
+    endif()
+endif()
+if(VAN_LLVM_OBJDUMP)
+    van_add_python_test(NAME engine-llvm-profile SUITE tooling
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_llvm_profile.py"
+        ARGS --accepts "$<TARGET_FILE:engine_decode_accepts>"
+             --cc "${CMAKE_C_COMPILER}" --objdump "${VAN_LLVM_OBJDUMP}"
+             --table "${PROJECT_SOURCE_DIR}/engine/src/decode/a64.tbl"
+             --gen-dir "${PROJECT_SOURCE_DIR}/engine/gen")
+else()
+    message(STATUS "engine-llvm-profile: skipped, no llvm-objdump found")
+endif()

@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Run loop: exits, translation cache, chaining, return ring, indirect table,
+// fusions, block limits, budget and pending polling.
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <string>
+#include <thread>
+
+#include "check.h"
+#include "guest.h"
+#include "gadget_names.h"
+#include "internal.h"
+
+using namespace a64;
+using testenv::Guest;
+
+extern "C" int van_test_c_api(void);
+
+namespace {
+
+constexpr uint64_t kCode = 0x400000;
+constexpr uint64_t kData = 0x10000000;
+
+std::string gadget_name(const void* addr) {
+    for (uint32_t i = 0; i < van::G_COUNT; ++i)
+        if (van::kGadgetAddr[i] == addr) return van::kGadgetName[i];
+    return "?";
+}
+
+// Gadget names of the block translated at pc (stream entries only).
+std::vector<std::string> block_gadgets(Guest& g, uint64_t pc) {
+    van_exit ex{};
+    van::Block* b = van::translate_block(g.e, g.as, nullptr, pc, &ex);
+    std::vector<std::string> out;
+    if (!b) return out;
+    for (size_t i = 0; i < b->nwords; i += 2) {
+        const std::string n = gadget_name(reinterpret_cast<const void*>(b->stream[i]));
+        out.push_back(n);
+    }
+    van::free_block(b);
+    return out;
+}
+
+}  // namespace
+
+TEST(exit_svc_resumes_after) {
+    Guest g;
+    g.load(kCode, {movz(0, 7), svc(0x42), addi(0, 0, 1), svc(0)});
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.ex.pc, kCode + 8);
+    CHECK_EQ(g.st.pc, kCode + 8);
+    CHECK_EQ(g.ex.imm, 0x42);
+    CHECK_EQ(g.ex.insn, svc(0x42));
+    CHECK_EQ(g.ex.esr >> 26, 0x15);
+    CHECK_EQ(g.ex.esr & 0xffff, 0x42);
+    CHECK_EQ(g.st.x[0], 7);
+    CHECK_EQ(g.resume(), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 8);
+    CHECK_EQ(g.st.pc, kCode + 16);
+}
+
+TEST(exit_brk_hlt_udf_undefined) {
+    Guest g;
+    g.load(kCode, {nop(), brk(0x3e8)});
+    CHECK_EQ(g.run(kCode), VAN_EXIT_BREAKPOINT);
+    CHECK_EQ(g.ex.pc, kCode + 4);
+    CHECK_EQ(g.ex.imm, 0x3e8);
+    CHECK_EQ(g.ex.esr >> 26, 0x3c);
+    g.load(kCode + 0x100, {hlt(5)});
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_UNDEFINED);
+    CHECK_EQ(g.ex.imm, 5);
+    CHECK_EQ(g.ex.flags, 0);
+    CHECK_EQ(g.ex.esr >> 26, 0);
+    g.load(kCode + 0x200, {udf(0x1234)});
+    CHECK_EQ(g.run(kCode + 0x200), VAN_EXIT_UNDEFINED);
+    CHECK_EQ(g.ex.imm, 0x1234);
+    g.load(kCode + 0x300, {movz(1, 1), 0x04a00000u});  // SVE: outside the profile
+    CHECK_EQ(g.run(kCode + 0x300), VAN_EXIT_UNDEFINED);
+    CHECK_EQ(g.ex.pc, kCode + 0x304);
+    CHECK_EQ(g.ex.flags, 0);
+    CHECK_EQ(g.st.x[1], 1);
+    g.load(kCode + 0x400, {0xdac10020u});  // PACIA (non-hint PAuth): undefined
+    CHECK_EQ(g.run(kCode + 0x400), VAN_EXIT_UNDEFINED);
+    CHECK_EQ(g.ex.flags, 0);
+}
+
+TEST(e2_forms_execute) {
+    // FP/SIMD, exclusives and LSE atomics run (E1 exited Undefined with
+    // VAN_EXIT_F_UNIMPLEMENTED for them): fadd d0,d1,d2; ldr q0,[x1];
+    // ldxr x0,[x1]; ldadd x0,x1,[x2]; cas w0,w1,[x2]; stxr w2,x0,[x1];
+    // stxp w3,x0,x1,[x2]; ldxp x0,x1,[x2]; casp x0,x1,x2,x3,[x4]; swp x0,x1,[x2]
+    const uint32_t words[] = {0x1e622820u, 0x3dc00020u, 0xc85f7c20u, 0xf8200041u, 0x88a07c41u,
+                              0xc8027c20u, 0xc8230440u, 0xc87f0440u, 0x48207c82u, 0xf8208041u};
+    Guest g;
+    g.map(kData);
+    for (size_t i = 0; i < sizeof(words) / 4; ++i) {
+        for (int r = 1; r <= 4; ++r) g.st.x[r] = kData + 0x100;
+        g.load(kCode + 0x100 * i, {words[i], svc(0)});
+        CHECK_EQ(g.run(kCode + 0x100 * i), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.ex.flags, 0);
+    }
+}
+
+TEST(guest_register_18_and_register_31) {
+    Guest g;
+    g.map(kData);
+    g.st.sp = kData + 0x800;
+    g.load(kCode, {movz(18, 5), addi(19, 18, 1), addi(20, SP, 8), orrr(21, ZR, 19),
+                   addi(SP, SP, 16), addsi(ZR, 19, 1), svc(0)});
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[18], 5);
+    CHECK_EQ(g.st.x[19], 6);
+    CHECK_EQ(g.st.x[20], kData + 0x808);
+    CHECK_EQ(g.st.x[21], 6);
+    CHECK_EQ(g.st.sp, kData + 0x810);
+}
+
+TEST(nzcv_in_pstate) {
+    Guest g;
+    g.st.pstate = 0x90000000;  // N and V
+    g.load(kCode, {mrs(0, NZCV), cmpi(ZR, 0), mrs(1, NZCV), svc(0)});
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 0x90000000);
+    CHECK_EQ(g.st.x[1], 0x60000000);  // Z and C
+    CHECK_EQ(g.st.pstate, 0x60000000);
+}
+
+TEST(translation_cache_reuses_blocks) {
+    Guest g;
+    g.load(kCode, {addi(0, 0, 1), svc(0)});
+    for (int i = 0; i < 5; ++i) g.run(kCode);
+    CHECK_EQ(g.st.x[0], 5);
+    CHECK_EQ(g.stats().blocks_translated, 1);
+    // Another address space: separate cache, same VA, different code.
+    Guest h;
+    h.load(kCode, {addi(0, 0, 2), svc(0)});
+    h.run(kCode);
+    CHECK_EQ(h.st.x[0], 2);
+}
+
+TEST(two_aspaces_one_engine) {
+    Guest g;
+    std::map<uint64_t, Guest::Page> other;
+    struct Ctx {
+        std::map<uint64_t, Guest::Page>* pages;
+    } ctx{&other};
+    auto tr = [](void* c, uint64_t va, uint32_t, van_page* out) -> int {
+        auto* p = static_cast<Ctx*>(c)->pages;
+        auto it = p->find(va);
+        if (it == p->end()) return -1;
+        out->host = it->second.host;
+        out->prot = it->second.prot;
+        return 0;
+    };
+    const van_mmu_ops ops{tr};
+    van_aspace* as2 = van_aspace_create(g.e, &ops, &ctx);
+    static uint8_t page2[VAN_GUEST_PAGE_SIZE] __attribute__((aligned(4096)));
+    const uint32_t code2[] = {addi(0, 0, 100), svc(0)};
+    std::memcpy(page2, code2, sizeof code2);
+    other[kCode] = {page2, VAN_PROT_READ | VAN_PROT_EXEC};
+    g.load(kCode, {addi(0, 0, 1), svc(0)});
+    g.run(kCode);
+    CHECK_EQ(g.st.x[0], 1);
+    van_cpu_set_aspace(g.c, as2);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[0], 101);
+    van_cpu_set_aspace(g.c, g.as);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[0], 102);
+    van_cpu_set_aspace(g.c, nullptr);
+    van_aspace_destroy(as2);
+    van_cpu_set_aspace(g.c, g.as);
+}
+
+TEST(chaining_loop_stays_in_stream) {
+    Guest g;
+    // x0 = 100000 iterations of a two-block loop.
+    std::vector<uint32_t> c;
+    li(c, 0, 100000);
+    c.push_back(addi(1, 1, 1));   // L:
+    c.push_back(b(1));            // block end, direct link
+    c.push_back(subsi(0, 0, 1));
+    c.push_back(bcond(NE, -3));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[1], 100000);
+    const van_stats s = g.stats();
+    CHECK(s.dispatches < 10);
+    CHECK(s.links_patched >= 2);
+    CHECK(s.blocks_translated <= 4);
+}
+
+TEST(return_ring_and_indirect_table) {
+    Guest g;
+    // main: 1000 x { bl f } ; f: add x1, x1, #1 ; ret
+    std::vector<uint32_t> c;
+    li(c, 0, 1000);
+    const size_t loop = c.size();
+    c.push_back(bl(5));               // -> f
+    c.push_back(subsi(0, 0, 1));
+    c.push_back(bcond(NE, -2));
+    c.push_back(svc(0));
+    c.push_back(nop());
+    c.push_back(nop());
+    c.push_back(addi(1, 1, 1));       // f (loop + 5)
+    c.push_back(ret());
+    (void)loop;
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[1], 1000);
+    van_stats s = g.stats();
+    CHECK(s.indirect_misses <= 1);
+    CHECK(s.dispatches < 10);
+
+    // BR through a register to four alternating targets: the table serves
+    // them after the first miss of each.
+    Guest h;
+    std::vector<uint32_t> d;
+    li(d, 0, 4000);
+    const size_t top = d.size();
+    d.push_back(0x92400402u);          // and x2, x0, #3
+    d.push_back(adr(3, 4 * 6));        // x3 = table base (top + 7)
+    d.push_back(0x8b020c63u);          // add x3, x3, x2, lsl #3
+    d.push_back(br(3));
+    d.push_back(nop());
+    d.push_back(nop());
+    d.push_back(nop());
+    for (int k = 0; k < 4; ++k) {      // targets: add x4, x4, #(k+1); b back
+        d.push_back(addi(4, 4, uint32_t(k + 1)));
+        d.push_back(b(int32_t(top + 7 + 8) - int32_t(d.size())));
+    }
+    d.push_back(subsi(0, 0, 1));       // top + 15
+    d.push_back(bcond(NE, int32_t(top) - int32_t(d.size())));
+    d.push_back(svc(0));
+    h.load(kCode, d);
+    CHECK_EQ(h.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(h.st.x[4], 1000 * (1 + 2 + 3 + 4));
+    s = h.stats();
+    CHECK_EQ(s.indirect_misses, 4);
+}
+
+TEST(pc_alignment_and_tagged_branch) {
+    Guest g;
+    g.load(kCode, {br(0)});
+    g.st.x[0] = kCode + 0x102;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PC_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 0x102);
+    CHECK_EQ(g.ex.fault_addr, kCode + 0x102);
+    CHECK_EQ(g.ex.esr >> 26, 0x22);
+    // A tagged target branches to the untagged address (bit 55 clear).
+    g.load(kCode + 0x100, {movz(5, 9), svc(0)});
+    g.st.x[0] = (0x5aull << 56) | (kCode + 0x100);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[5], 9);
+    CHECK_EQ(g.st.pc, kCode + 0x108);
+}
+
+TEST(instruction_fetch_faults) {
+    Guest g;
+    CHECK_EQ(g.run(0x123000), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.access, VAN_ACCESS_EXEC);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_TRANSLATION);
+    CHECK_EQ(g.ex.fault_addr, 0x123000);
+    CHECK_EQ(g.ex.esr >> 26, 0x20);
+    g.map(kData, VAN_PROT_READ | VAN_PROT_WRITE);  // not executable
+    CHECK_EQ(g.run(kData), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
+    // Falling off the end of a page into an unmapped one.
+    g.load(kCode + 0xff8, {movz(1, 1), movz(2, 2)});
+    CHECK_EQ(g.run(kCode + 0xff8), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 0x1000);
+    CHECK_EQ(g.st.x[2], 2);
+    // A branch to an unmapped target reports the target.
+    g.load(kCode + 0x10, {b(0x10000)});
+    CHECK_EQ(g.run(kCode + 0x10), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 0x10 + 0x40000);
+}
+
+TEST(blocks_end_at_page_and_limit) {
+    van_engine_config cfg{};
+    cfg.max_block_insns = 4;
+    Guest g(&cfg);
+    std::vector<uint32_t> c;
+    for (int i = 0; i < 10; ++i) c.push_back(addi(0, 0, 1));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 10);
+    CHECK_EQ(g.stats().blocks_translated, 3);
+    CHECK_EQ(g.stats().insns_translated, 11);
+    // Straight-line code across a page boundary: two blocks.
+    Guest h;
+    h.map(kCode, VAN_PROT_READ | VAN_PROT_EXEC);
+    h.map(kCode + 0x1000, VAN_PROT_READ | VAN_PROT_EXEC);
+    h.code(kCode + 0xff8, {addi(0, 0, 1), addi(0, 0, 1), addi(0, 0, 1), svc(0)});
+    CHECK_EQ(h.run(kCode + 0xff8), VAN_EXIT_SYSCALL);
+    CHECK_EQ(h.st.x[0], 3);
+    CHECK_EQ(h.stats().blocks_translated, 2);
+}
+
+TEST(fusion_compare_branch) {
+    Guest g;
+    g.load(kCode, {cmpi(0, 5), bcond(EQ, 3), movz(1, 1), svc(0), movz(1, 2), svc(0)});
+    const auto names = block_gadgets(g, kCode);
+    CHECK(!names.empty() && names[0] == "fcb_cmp_imm_x_eq");
+    g.st.x[0] = 5;
+    g.run(kCode);
+    CHECK_EQ(g.st.x[1], 2);
+    CHECK_EQ(g.st.pstate, 0x60000000);
+    g.st.x[0] = 4;
+    g.run(kCode);
+    CHECK_EQ(g.st.x[1], 1);
+    CHECK_EQ(g.st.pstate, 0x80000000);
+    // tst x1, #0xff00 ; b.ne
+    g.load(kCode + 0x100, {0xf278103fu, bcond(NE, 2), svc(1), svc(2)});
+    CHECK(block_gadgets(g, kCode + 0x100)[0] == "fcb_tst_imm_x_ne");
+    g.st.x[1] = 0x100;
+    g.run(kCode + 0x100);
+    CHECK_EQ(g.ex.imm, 2);
+    g.st.x[1] = 0x10000;
+    g.run(kCode + 0x100);
+    CHECK_EQ(g.ex.imm, 1);
+}
+
+TEST(fusion_adrp_add_ldr) {
+    Guest g;
+    g.load(kCode, {adrp(0, 3), addi(1, 0, 0x10), svc(0)});
+    const auto n1 = block_gadgets(g, kCode);
+    CHECK(n1.size() >= 1 && n1[0] == "movc2");
+    g.run(kCode);
+    CHECK_EQ(g.st.x[0], kCode + 0x3000);
+    CHECK_EQ(g.st.x[1], kCode + 0x3010);
+    // ADRP + LDR: fused hit, then a miss that falls back to the plain entries.
+    uint8_t* d = g.map(kCode + 0x5000);
+    const uint64_t v = 0x1122334455667788ull;
+    std::memcpy(d + 0x18, &v, 8);
+    g.load(kCode + 0x100, {adrp(2, 5), ldr_u(3, 3, 2, 0x18), svc(0)});
+    CHECK(block_gadgets(g, kCode + 0x100)[0] == "adrp_ldr_x");
+    g.run(kCode + 0x100);
+    CHECK_EQ(g.st.x[2], kCode + 0x5000);
+    CHECK_EQ(g.st.x[3], v);
+    g.load(kCode + 0x200, {adrp(4, 9), ldr_u(2, 4, 4, 0x20), svc(0)});  // unmapped target
+    CHECK_EQ(g.run(kCode + 0x200), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 0x204);
+    CHECK_EQ(g.ex.fault_addr, kCode + 0x9020);
+    CHECK_EQ(g.st.x[4], kCode + 0x9000);
+}
+
+TEST(budget_bounds_execution) {
+    Guest g;
+    g.load(kCode, {addi(0, 0, 1), b(-1)});  // infinite loop
+    CHECK_EQ(g.run(kCode, 1000), VAN_EXIT_BUDGET);
+    CHECK(g.st.x[0] > 0 && g.st.x[0] <= 1000);
+    const uint64_t first = g.st.x[0];
+    CHECK_EQ(g.resume(1000), VAN_EXIT_BUDGET);
+    CHECK(g.st.x[0] > first && g.st.x[0] <= first + 1000);
+    // A budget below the first block's size still runs that block once.
+    CHECK_EQ(g.resume(1), VAN_EXIT_BUDGET);
+}
+
+TEST(pending_polled_at_transitions) {
+    Guest g;
+    g.load(kCode, {addi(0, 0, 1), b(-1)});
+    van_cpu_post(g.c, VAN_PENDING_IRQ);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_IRQ);
+    CHECK_EQ(g.ex.pending, VAN_PENDING_IRQ);
+    CHECK_EQ(g.st.x[0], 0);
+    CHECK_EQ(g.st.pc, kCode);
+    van_cpu_clear(g.c, VAN_PENDING_IRQ);
+    van_cpu_post(g.c, VAN_PENDING_STOP | VAN_PENDING_IRQ);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_STOP);
+    van_cpu_clear(g.c, ~0u);
+    // Posted from another thread while the guest spins.
+    std::atomic<bool> go{false};
+    std::thread t([&] {
+        while (!go.load()) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        van_cpu_post(g.c, VAN_PENDING_KICK);
+    });
+    go = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_EQ(g.run(kCode, 0), VAN_EXIT_IRQ);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    t.join();
+    CHECK(g.st.x[0] > 1000);
+    CHECK(ms < 5000);
+    CHECK_EQ(g.ex.pending, VAN_PENDING_KICK);
+    CHECK((g.st.pc == kCode) || (g.st.pc == kCode + 4));
+}
+
+TEST(table_undefined_and_unimplemented_exits) {
+    // Every undefined row exits Undefined (no flag) and every unimplemented
+    // row exits Undefined with VAN_EXIT_F_UNIMPLEMENTED, for random fills.
+    Guest g;
+    g.map(kCode, VAN_PROT_READ | VAN_PROT_EXEC);
+    uint64_t s = 0x9e3779b97f4a7c15ull;
+    auto rnd = [&] {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        return uint32_t(s >> 17);
+    };
+    uint64_t pc = kCode;
+    for (const van::FormDesc& f : van::kForms) {
+        if (f.status == van::FormStatus::Impl) continue;
+        int tried = 0;
+        for (int i = 0; i < 2000 && tried < 8; ++i) {
+            const uint32_t w = f.value | (rnd() & ~f.mask);
+            if (van::decode(w) != &f) continue;
+            ++tried;
+            g.code(pc, {w});
+            van_aspace_invalidate(g.as, pc, 4);
+            CHECK_EQ(g.run(pc), VAN_EXIT_UNDEFINED);
+            CHECK_EQ(g.ex.pc, pc);
+            CHECK_EQ(g.ex.insn, w);
+            CHECK_EQ(g.ex.flags, f.status == van::FormStatus::Unimpl ? VAN_EXIT_F_UNIMPLEMENTED : 0u);
+            pc = kCode + ((pc + 4 - kCode) & 0xffc);
+        }
+        if (tried == 0) std::fprintf(stderr, "form %s: no encoding reached\n", f.name);
+        CHECK(tried > 0);
+    }
+}
+
+TEST(c_api_from_c) { CHECK(van_test_c_api()); }
+
+TEST(single_step_runs_one_instruction) {
+    Guest g;
+    g.map(kData);
+    // 0: movz x0,#1   1: cmp x0,#1   2: b.eq +2   3: movz x0,#9   4: bl +3
+    // 5: ldr x2,[x1]  6: svc         7: add x0,x0,#1   8: ret
+    std::vector<uint32_t> c = {movz(0, 1), cmpi(0, 1), bcond(0, 2), movz(0, 9),
+                               bl(3), ldr_u(3, 2, 1, 0), svc(5), addi(0, 0, 1), ret()};
+    g.load(kCode, c);
+    g.st.x[1] = 0x20000000;  // unmapped
+    g.st.pc = kCode;
+    const uint64_t path[] = {1, 2, 4, 7, 8, 5};  // pc index after each step
+    for (uint64_t next : path) {
+        CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_BUDGET);
+        CHECK_EQ(g.st.pc, kCode + 4 * next);
+        CHECK_EQ(g.ex.pc, g.st.pc);
+    }
+    CHECK_EQ(g.st.x[0], 2);
+    CHECK_EQ(g.st.x[30], kCode + 4 * 5);
+    // A faulting instruction has no effect and leaves pc on it.
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.pc, kCode + 4 * 5);
+    g.st.x[1] = kData;
+    g.wr64(kData, 77);
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_BUDGET);
+    CHECK_EQ(g.st.x[2], 77);
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.ex.imm, 5);
+    CHECK_EQ(g.st.pc, kCode + 4 * 7);
+    // Pending bits are reported before the instruction runs.
+    g.st.pc = kCode;
+    g.st.x[0] = 0;
+    van_cpu_post(g.c, VAN_PENDING_IRQ);
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_IRQ);
+    CHECK_EQ(g.st.pc, kCode);
+    CHECK_EQ(g.st.x[0], 0);
+    van_cpu_clear(g.c, VAN_PENDING_IRQ);
+    // A normal run afterwards uses full blocks and its own fusions.
+    const uint64_t before = g.stats().insns_translated;
+    g.st.x[1] = kData;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 2);
+    CHECK(g.stats().insns_translated - before >= 6);
+}
+
+TEST(translation_cache_budget) {
+    // A budget below one block's size empties the cache on every
+    // translation; execution is unaffected.
+    van_engine_config cfg{};
+    cfg.cache_bytes = 1;
+    cfg.max_block_insns = 2;
+    Guest g(&cfg);
+    std::vector<uint32_t> c;
+    for (int i = 0; i < 40; ++i) c.push_back(addi(0, 0, 1));
+    c.push_back(subsi(1, 1, 1));
+    c.push_back(bcond(1, -41));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    g.st.x[1] = 5;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 200);
+    CHECK(g.stats().blocks_invalidated > 50);
+}
+
+TEST(guest_register_18) {
+    // Register 18 (the platform register on Darwin hosts) is an ordinary
+    // guest register: base with writeback, pair and atomic base, ALU and
+    // FP/SIMD moves. Expected values follow the architecture.
+    Guest g;
+    g.map(kData);
+    auto ldst_idx = [](uint32_t size, uint32_t opc, uint32_t rt, uint32_t rn, int32_t imm9, bool pre) {
+        return 0x38000000u | (size << 30) | (opc << 22) | ((uint32_t(imm9) & 0x1ff) << 12) |
+               ((pre ? 3u : 1u) << 10) | (rn << 5) | rt;
+    };
+    auto ldstp = [](bool load, bool pre, uint32_t rt, uint32_t rt2, uint32_t rn, int32_t imm) {
+        return (pre ? 0xA9800000u : 0xA8800000u) | (load ? 1u << 22 : 0) |
+               ((uint32_t(imm / 8) & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt;
+    };
+    std::vector<uint32_t> c;
+    li(c, 18, kData + 0x100);
+    li(c, 30, 0x1111);
+    c.push_back(ldst_idx(3, 0, 30, 18, 8, false));    // str x30, [x18], #8   (shadow call stack push)
+    c.push_back(mov(20, 18));                          // x20 = kData + 0x108
+    c.push_back(movz(30, 0));
+    c.push_back(ldst_idx(3, 1, 30, 18, -8, true));    // ldr x30, [x18, #-8]! (pop)
+    li(c, 1, 0xaaaa);
+    li(c, 2, 0xbbbb);
+    c.push_back(ldstp(false, true, 1, 2, 18, 16));    // stp x1, x2, [x18, #16]!
+    c.push_back(mov(21, 18));                          // kData + 0x110
+    c.push_back(ldstp(true, false, 3, 4, 18, -16));   // ldp x3, x4, [x18], #-16
+    c.push_back(movz(5, 3));
+    c.push_back(lse(0, 3, 5, 6, 18));                  // ldadd x5, x6, [x18]
+    c.push_back(ldxr(3, 7, 18));                       // ldxr x7, [x18]
+    c.push_back(addi(7, 7, 1));
+    c.push_back(stxr(3, 8, 7, 18));                    // stxr w8, x7, [x18]
+    c.push_back(movz(9, 0x1115));
+    c.push_back(movz(10, 0x2222));
+    c.push_back(cas(3, 9, 10, 18));                    // cas x9, x10, [x18]
+    c.push_back(mov(22, 18));
+    c.push_back(movz(11, 3));
+    c.push_back(movz(12, 4));
+    c.push_back(madd(18, 11, 12, 22));                 // x18 = 3 * 4 + x22
+    c.push_back(addi(18, 18, 1));
+    c.push_back(0x9E670240u);                          // fmov d0, x18
+    c.push_back(movz(18, 0));
+    c.push_back(0x9E660012u);                          // fmov x18, d0
+    c.push_back(mov(23, 18));
+    c.push_back(0x4E181E42u);                          // mov v2.d[1], x18
+    c.push_back(0x4E183C58u);                          // mov x24, v2.d[1]
+    c.push_back(movz(18, 0));
+    c.push_back(cbnz(18, 2));
+    c.push_back(movz(25, 1));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.rd64(kData + 0x100), 0x2222);           // 0x1111 + 3 + 1, then the CAS
+    CHECK_EQ(g.st.x[20], kData + 0x108);
+    CHECK_EQ(g.st.x[30], 0x1111);
+    CHECK_EQ(g.rd64(kData + 0x110), 0xaaaa);
+    CHECK_EQ(g.rd64(kData + 0x118), 0xbbbb);
+    CHECK_EQ(g.st.x[21], kData + 0x110);
+    CHECK_EQ(g.st.x[3], 0xaaaa);
+    CHECK_EQ(g.st.x[4], 0xbbbb);
+    CHECK_EQ(g.st.x[6], 0x1111);
+    CHECK_EQ(g.st.x[7], 0x1115);
+    CHECK_EQ(g.st.x[8], 0);
+    CHECK_EQ(g.st.x[9], 0x1115);
+    CHECK_EQ(g.st.x[22], kData + 0x100);
+    CHECK_EQ(g.st.x[23], kData + 0x100 + 13);
+    CHECK_EQ(g.st.v[0][0], kData + 0x100 + 13);
+    CHECK_EQ(g.st.v[2][1], kData + 0x100 + 13);
+    CHECK_EQ(g.st.x[24], kData + 0x100 + 13);
+    CHECK_EQ(g.st.x[18], 0);
+    CHECK_EQ(g.st.x[25], 1);
+}

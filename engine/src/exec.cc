@@ -1,0 +1,1044 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Run loop, block cache, chaining, TLB fills, slow paths, invalidation and
+// reclamation of killed blocks.
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+#include "internal.h"
+
+using namespace van;
+
+static_assert(offsetof(van_cpu_state, x) == VAN_ST_X0);
+static_assert(offsetof(van_cpu_state, sp) == VAN_ST_SP);
+static_assert(offsetof(van_cpu_state, pc) == VAN_ST_PC);
+static_assert(offsetof(van_cpu_state, pstate) == VAN_ST_PSTATE);
+static_assert(offsetof(van_cpu_state, zero_slot) == VAN_ST_ZERO);
+static_assert(offsetof(van_cpu_state, sink_slot) == VAN_ST_SINK);
+static_assert(offsetof(van_cpu_state, tpidr_el0) == VAN_ST_TPIDR);
+static_assert(offsetof(van_cpu_state, tpidrro_el0) == VAN_ST_TPIDRRO);
+static_assert(offsetof(van_cpu_state, fpcr) == VAN_ST_FPCR);
+static_assert(offsetof(van_cpu_state, fpsr) == VAN_ST_FPSR);
+static_assert(offsetof(van_cpu_state, v) == 0x200);
+static_assert(VAN_ST_ZERO == VAN_SLOT_ZERO * 8 && VAN_ST_SINK == VAN_SLOT_SINK * 8);
+static_assert(offsetof(van_cpu, a) == 0);
+static_assert(offsetof(van_cpu_state, engine_reserved) == VAN_ST_MON_VA);
+static_assert(offsetof(van_cpu_state, engine_reserved) + offsetof(Monitor, host) == VAN_ST_MON_HOST);
+static_assert(offsetof(van_cpu_state, engine_reserved) + offsetof(Monitor, size) == VAN_ST_MON_SIZE);
+static_assert(offsetof(van_cpu_state, engine_reserved) + offsetof(Monitor, val) == VAN_ST_MON_VAL);
+static_assert(sizeof(Monitor) <= sizeof(van_cpu_state::engine_reserved));
+static_assert(VAN_ST_V == offsetof(van_cpu_state, v));
+
+namespace {
+
+constexpr uint32_t kKnownPending = VAN_PENDING_IRQ | VAN_PENDING_STOP | VAN_PENDING_KICK;
+constexpr size_t kTlbLogMax = 512;
+constexpr size_t kDefaultCacheBytes = size_t(256) << 20;
+constexpr uint64_t kVaTop = 1ull << 56;  // untagged guest VAs are below this
+
+inline uint64_t read_fpcr() {
+    uint64_t v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+inline void write_fpcr(uint64_t v) { __asm__ volatile("msr fpcr, %0" ::"r"(v)); }
+inline uint64_t read_fpsr() {
+    uint64_t v;
+    __asm__ volatile("mrs %0, fpsr" : "=r"(v));
+    return v;
+}
+inline void write_fpsr(uint64_t v) { __asm__ volatile("msr fpsr, %0" ::"r"(v)); }
+
+// 16-byte single-copy-atomic store (FEAT_LSE2 on every supported host) so a
+// concurrent ldp of the pair sees either the old or the new value.
+inline void store_pair(void* p, uint64_t a, uint64_t b) {
+    __asm__ volatile("dmb ishst\n\tstp %1, %2, [%0]" ::"r"(p), "r"(a), "r"(b) : "memory");
+}
+
+inline van_cpu* cpu_of(VcpuAsm* a) { return reinterpret_cast<van_cpu*>(a); }
+
+// Cache key: the PC with the mode in bits 1:0 (a misaligned PC is never cached).
+constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
+inline uint64_t block_key(uint64_t pc, uint64_t mode) { return pc | mode; }
+inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
+inline uint32_t itab_index(uint64_t pc) { return uint32_t(pc >> 2) & (VAN_ITAB_ENTRIES - 1); }
+
+void link_reset(Link* l) {
+    if (l->target) {
+        Block* t = l->target;
+        if (l->in_prev) l->in_prev->in_next = l->in_next;
+        else t->in_head = l->in_next;
+        if (l->in_next) l->in_next->in_prev = l->in_prev;
+        l->in_prev = l->in_next = nullptr;
+        l->target = nullptr;
+    }
+    l->ninsn = 0;
+    store_pair(l, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),
+               reinterpret_cast<uint64_t>(&l->self));
+}
+
+void link_patch(Link* l, Block* t) {
+    // Several vCPUs may leave through the same unresolved link before the
+    // first one patches it: the later ones find it patched already.
+    if (l->target == t) return;
+    if (l->target) link_reset(l);
+    l->target = t;
+    l->in_prev = nullptr;
+    l->in_next = t->in_head;
+    if (t->in_head) t->in_head->in_prev = l;
+    t->in_head = l;
+    l->ninsn = t->ninsn;
+    store_pair(l, reinterpret_cast<uint64_t>(t->self.gadget),
+               reinterpret_cast<uint64_t>(t->self.op));
+}
+
+// TLB entries are written with single 16-byte stores: a gadget's ldp never
+// pairs a live tag with another page's addend.
+inline void tlb_set(TlbEntry* t, uint64_t tag, uint64_t addend) {
+    __asm__ volatile("stp %1, %2, [%0]" ::"r"(t), "r"(tag), "r"(addend) : "memory");
+}
+
+void tlb_init(TlbEntry* t) {
+    for (uint32_t i = 0; i < VAN_TLB_ENTRIES; ++i) tlb_set(&t[i], kInvalidTag, 0);
+}
+
+template <class K>
+void erase_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b) {
+    auto it = m.find(key);
+    if (it == m.end()) return;
+    auto& v = it->second;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] == b) {
+            v[i] = v.back();
+            v.pop_back();
+            break;
+        }
+    }
+    if (v.empty()) m.erase(it);
+}
+
+// Untagged guest pages [lo, hi) of an invalidation; 'all' when the range
+// reaches the top of the address space from page 0.
+struct PageRange {
+    uint64_t lo, hi;
+    bool all;
+};
+PageRange page_range(uint64_t va, uint64_t len) {
+    const uint64_t ua = va & kTagMask;
+    PageRange r{ua & kPageMask, 0, false};
+    if (len >= kVaTop - ua) {
+        r.hi = kVaTop;
+        r.all = r.lo == 0;
+    } else {
+        r.hi = (ua + len + VAN_GUEST_PAGE_SIZE - 1) & kPageMask;
+    }
+    return r;
+}
+
+// The blocks whose PC lies in [r.lo, r.hi) (mutex held).
+std::vector<Block*> blocks_in(van_aspace* as, const PageRange& r) {
+    std::vector<Block*> out;
+    if (((r.hi - r.lo) >> VAN_GUEST_PAGE_SHIFT) <= as->pages.size()) {
+        for (uint64_t p = r.lo; p < r.hi; p += VAN_GUEST_PAGE_SIZE) {
+            auto it = as->pages.find(p);
+            if (it != as->pages.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+        }
+    } else {
+        for (auto& [p, v] : as->pages)
+            if (p >= r.lo && p < r.hi) out.insert(out.end(), v.begin(), v.end());
+    }
+    return out;
+}
+
+void retire(van_engine* e, Block* b) {
+    b->dead = true;
+    b->retire_gen = ++e->gen;
+    e->dead.push_back(b);
+    e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
+}
+
+// Quiescent point of c (mutex held): c refers to no retired block from here
+// on, except one retired after this call.
+void quiesce(van_cpu* c) {
+    van_engine* e = c->e;
+    c->running.store(true, std::memory_order_relaxed);
+    if (c->qgen != e->gen) {
+        ring_clear(e, &c->a);
+        c->qgen = e->gen;
+    }
+    if (!e->dead.empty()) free_dead(e);
+}
+
+void kill_all(van_engine* e, van_aspace* as) {
+    std::vector<Block*> all;
+    all.reserve(as->blocks.size());
+    for (auto& [k, b] : as->blocks) all.push_back(b);
+    for (Block* b : all) kill_block(e, b);
+}
+
+// Publishes a new block (mutex held). A cache over its budget is emptied
+// first, in every address space.
+void publish(van_engine* e, van_aspace* as, Block* b) {
+    if (e->live_bytes + b->bytes > e->cfg.cache_bytes)
+        for (van_aspace* s : e->spaces) kill_all(e, s);
+    as->blocks.emplace(b->key, b);
+    e->frames[b->host_page].push_back(b);
+    as->pages[page_of(b->pc)].push_back(b);
+    as->live_blocks++;
+    e->live_bytes += b->bytes;
+}
+
+// A flushed page: until its blocks are verified, every way into them goes
+// through the dispatcher.
+void mark_verify(Block* b) {
+    if (b->dead || b->verify) return;
+    b->verify = true;
+    while (b->in_head) link_reset(b->in_head);
+    b->self.ninsn = 0;
+    store_pair(&b->self, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),
+               reinterpret_cast<uint64_t>(&b->self.self));
+}
+
+// Asks the provider whether b's page still maps the same host page with
+// execute permission; keeps the page's blocks that match and kills the
+// others. Drops the mutex around the call.
+void verify_page(van_cpu* c, std::unique_lock<std::mutex>& lk, Block* b) {
+    van_aspace* as = c->as;
+    const uint64_t page = page_of(b->pc);
+    const uint64_t fetch = b->pc & kPageMask;
+    const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
+    lk.unlock();
+    van_page pg{};
+    const bool ok = as->ops.translate(as->ctx, fetch, VAN_ACCESS_EXEC, &pg) == 0 && pg.host &&
+                    (pg.prot & VAN_PROT_EXEC);
+    lk.lock();
+    if (as->map_gen.load(std::memory_order_relaxed) != mg) return;  // flushed again: retry
+    auto it = as->pages.find(page);
+    if (it == as->pages.end()) return;
+    std::vector<Block*> stale;
+    for (Block* x : it->second) {
+        if (!x->verify) continue;
+        if (ok && x->host_page == reinterpret_cast<uintptr_t>(pg.host)) {
+            x->verify = false;
+            x->self.ninsn = x->ninsn;
+            store_pair(&x->self, x->stream[0], reinterpret_cast<uint64_t>(&x->stream[1]));
+        } else {
+            stale.push_back(x);
+        }
+    }
+    for (Block* x : stale) kill_block(c->e, x);
+}
+
+}  // namespace
+
+// ---- TLB ----------------------------------------------------------------------------
+
+namespace van {
+
+void tlb_flush_all(van_cpu* c) {
+    tlb_init(c->a.rtlb);
+    tlb_init(c->a.wtlb);
+    c->tlb_log.clear();
+    c->tlb_log_overflow = false;
+    c->stats.tlb_flushes++;
+}
+
+void tlb_flush_range(van_cpu* c, uint64_t va, uint64_t len) {
+    if (len == 0) return;
+    const uint64_t first = va & kPageMask;
+    const uint64_t last = (va + len - 1) & kPageMask;
+    if (last < first || ((last - first) >> VAN_GUEST_PAGE_SHIFT) >= 64) {
+        tlb_flush_all(c);
+        return;
+    }
+    for (uint64_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
+        const uint32_t i = uint32_t(p >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
+        if (c->a.rtlb[i].tag == p) tlb_set(&c->a.rtlb[i], kInvalidTag, 0);
+        if (c->a.wtlb[i].tag == p) tlb_set(&c->a.wtlb[i], kInvalidTag, 0);
+        if (p == last) break;
+    }
+}
+
+uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
+    const uint32_t i = uint32_t(page >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
+    TlbEntry* t = (access & VAN_ACCESS_WRITE) ? c->a.wtlb : c->a.rtlb;
+    if (t[i].tag == page) return reinterpret_cast<uint8_t*>(page + t[i].addend);
+    van_aspace* as = c->as;
+    van_page pg{};
+    if (!as || as->ops.translate(as->ctx, page, access, &pg) != 0 || !pg.host) {
+        *fault = VAN_FAULT_TRANSLATION;
+        return nullptr;
+    }
+    const uint32_t need = (access & VAN_ACCESS_WRITE) ? VAN_PROT_WRITE : VAN_PROT_READ;
+    if (!(pg.prot & need)) {
+        *fault = VAN_FAULT_PERMISSION;
+        return nullptr;
+    }
+    const uint64_t addend = reinterpret_cast<uint64_t>(pg.host) - page;
+    if (pg.prot & VAN_PROT_READ) tlb_set(&c->a.rtlb[i], page, addend);
+    if (pg.prot & VAN_PROT_WRITE) tlb_set(&c->a.wtlb[i], page, addend);
+    if (c->tlb_log.size() < kTlbLogMax) c->tlb_log.push_back(i);
+    else c->tlb_log_overflow = true;
+    c->stats.tlb_fills++;
+    return static_cast<uint8_t*>(pg.host);
+}
+
+// ---- block cache and invalidation ------------------------------------------------------
+
+// Entries are cleared with 16-byte stores: a concurrent reader must never
+// pair a live PC with the sentinel link.
+void ring_clear(van_engine* e, VcpuAsm* a) {
+    for (auto& r : a->ring) store_pair(&r, ~0ull, reinterpret_cast<uint64_t>(&e->sentinel));
+    a->ring_top = 0;
+}
+
+void itab_clear(van_engine* e, PcLink* itab) {
+    for (uint32_t i = 0; i < VAN_ITAB_ENTRIES; ++i)
+        store_pair(&itab[i], 1, reinterpret_cast<uint64_t>(&e->sentinel));
+}
+
+bool kill_block(van_engine* e, Block* b) {
+    if (b->dead) return false;
+    van_aspace* as = b->as;
+    as->blocks.erase(b->key);
+    erase_block(e->frames, b->host_page, b);
+    erase_block(as->pages, page_of(b->pc), b);
+    for (Link* l : b->exits) link_reset(l);
+    while (b->in_head) link_reset(b->in_head);
+    b->self.ninsn = 0;
+    store_pair(&b->self, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),
+               reinterpret_cast<uint64_t>(&b->self.self));
+    // The table holds a block only at the slot of its own PC.
+    PcLink& t = as->itab[itab_index(b->pc)];
+    if (t.link == &b->self) store_pair(&t, 1, reinterpret_cast<uint64_t>(&e->sentinel));
+    as->live_blocks--;
+    e->live_bytes -= b->bytes;
+    for (van_cpu* c : e->cpus)
+        if (c->as == as) c->blocks_invalidated.fetch_add(1, std::memory_order_relaxed);
+    retire(e, b);
+    return true;
+}
+
+void free_dead(van_engine* e) {
+    uint64_t safe = UINT64_MAX;
+    for (van_cpu* c : e->cpus)
+        if (c->running.load(std::memory_order_seq_cst)) safe = std::min(safe, c->qgen);
+    size_t n = 0;
+    while (n < e->dead.size() && e->dead[n]->retire_gen <= safe) free_block(e->dead[n++]);
+    if (n) e->dead.erase(e->dead.begin(), e->dead.begin() + long(n));
+    e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
+}
+
+void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
+    if (len == 0) return;
+    const uintptr_t pmask = ~uintptr_t(VAN_GUEST_PAGE_SIZE - 1);
+    const uintptr_t first = host & pmask;
+    const uintptr_t last = (len - 1 > UINTPTR_MAX - host ? UINTPTR_MAX : host + len - 1) & pmask;
+    const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
+    // Translations being made without the mutex from these pages must not be
+    // cached (acquire() checks the generation of their bucket).
+    if (npages >= kCodeGenBuckets) {
+        for (auto& g : e->code_gen) g.fetch_add(1, std::memory_order_release);
+    } else {
+        for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
+            e->code_gen[code_bucket(p)].fetch_add(1, std::memory_order_release);
+            if (p == last) break;
+        }
+    }
+    std::vector<Block*> victims;
+    if (npages <= e->frames.size()) {
+        for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
+            auto it = e->frames.find(p);
+            if (it != e->frames.end()) victims.insert(victims.end(), it->second.begin(), it->second.end());
+            if (p == last) break;
+        }
+    } else {
+        for (auto& [p, v] : e->frames)
+            if (p >= first && p <= last) victims.insert(victims.end(), v.begin(), v.end());
+    }
+    for (Block* b : victims) kill_block(e, b);
+}
+
+void out_of_memory(const char* what) {
+    std::fprintf(stderr, "van engine: out of memory (%s)\n", what);
+    std::abort();
+}
+
+}  // namespace van
+
+namespace {
+
+// The block to enter at pc (mutex held through lk): a cached one, after
+// verifying its page if a TLB flush asked for it, or a new translation made
+// with the mutex dropped. *transient is set when the translation raced with
+// an invalidation of its page: it runs once and is never cached. Null with
+// *fx filled on an instruction-fetch fault.
+Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64_t mode,
+               van_exit* fx, bool* transient) {
+    van_engine* e = c->e;
+    van_aspace* as = c->as;
+    const uint64_t key = block_key(pc, mode);
+    for (;;) {
+        auto it = as->blocks.find(key);
+        if (it != as->blocks.end()) {
+            Block* b = it->second;
+            if (!b->verify) return b;
+            verify_page(c, lk, b);
+            continue;
+        }
+        const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
+        lk.unlock();
+        Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0);
+        lk.lock();
+        if (!nb) return nullptr;
+        nb->key = key;
+        if (as->blocks.count(key)) {  // another vCPU published it meanwhile
+            free_block(nb);
+            continue;
+        }
+        if (as->map_gen.load(std::memory_order_relaxed) != mg ||
+            e->code_gen[code_bucket(nb->host_page)].load(std::memory_order_relaxed) != nb->code_gen) {
+            *transient = true;
+            return nb;
+        }
+        publish(e, as, nb);
+        return nb;
+    }
+}
+
+// Selects the block to enter at pc and passes a quiescent point. 'via' (the
+// link that led here) is patched to it and 'table' enters it in the indirect
+// table. Null with *fx filled on an instruction-fetch fault.
+Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* via, bool table) {
+    van_engine* e = c->e;
+    std::unique_lock<std::mutex> lk(e->mu);
+    bool transient = false;
+    Block* b = acquire(c, lk, pc, mode, fx, &transient);
+    if (b && !transient) {
+        // Links owned by live blocks; self links and the sentinel only
+        // redirect this one transition.
+        if (via && via->owner && !via->owner->dead && via != &via->owner->self) {
+            link_patch(via, b);
+            c->stats.links_patched++;
+        }
+        if (table)
+            store_pair(&c->as->itab[itab_index(pc)], pc, reinterpret_cast<uint64_t>(&b->self));
+    }
+    quiesce(c);
+    if (b && transient) retire(e, b);  // after quiesce: freed only after the next one
+    return b;
+}
+
+uint32_t make_exit(van_exit* out, const van_exit& ex) {
+    if (out) *out = ex;
+    return ex.kind;
+}
+
+}  // namespace
+
+// ---- slow paths called from gadgets ------------------------------------------------------
+
+namespace {
+
+inline uint64_t& slot(van_cpu_state* st, uint32_t s) {
+    return reinterpret_cast<uint64_t*>(st)[s];
+}
+
+// cm: a cache maintenance instruction (ESR CM and WnR set; checked as a read).
+uint32_t fault_exit(van_cpu* c, const uint64_t* cursor, const uint64_t* block, uint64_t addr,
+                    uint32_t access, uint32_t fault, bool alignment, bool cm = false) {
+    van_cpu_state* st = c->a.state;
+    st->pc = pc_of(block, cursor);
+    van_exit& ex = c->hexit;
+    ex = {};
+    ex.kind = alignment ? VAN_EXIT_ALIGNMENT : VAN_EXIT_PAGE_FAULT;
+    ex.pc = st->pc;
+    ex.fault_addr = addr;
+    ex.access = access;
+    ex.fault = alignment ? 0 : fault;
+    const uint32_t fsc = alignment ? kFscAlignment
+                         : fault == VAN_FAULT_TRANSLATION ? kFscTranslationL3 : kFscPermissionL3;
+    ex.esr = esr_ec(kEcDabt) | fsc | ((access & VAN_ACCESS_WRITE) || cm ? (1u << 6) : 0) |
+             (cm ? (1u << 8) : 0);
+    return VAN_VC_EXIT_HELPER;
+}
+
+}  // namespace
+
+extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_t desc,
+                                   const uint64_t* cursor, const uint64_t* block) {
+    van_cpu* c = cpu_of(a);
+    van_cpu_state* st = a->state;
+    c->stats.slow_accesses++;
+    const uint32_t size_log2 = desc & VAN_D_SIZE_MASK;
+    const uint32_t esize = 1u << size_log2;
+    const bool pair = desc & VAN_D_PAIR, store = desc & VAN_D_STORE;
+    const bool vreg = desc & VAN_D_VREG;  // FP/SIMD register (up to 16 bytes, zero-extended)
+    const uint32_t bytes = esize * (pair ? 2 : 1);
+    const uint32_t access = store ? VAN_ACCESS_WRITE : VAN_ACCESS_READ;
+    const uint32_t rt = op & 0xff;
+    const uint32_t rn = (op >> 8) & 0xff;
+    const uint32_t rt2 = (op >> 16) & 0xff;
+    const int64_t off = int64_t(op) >> 24;
+    const uint64_t ua = (desc & VAN_D_LITERAL) ? va : (va & kTagMask);
+
+    if ((desc & VAN_D_ORDERED) && (ua & (esize - 1)))
+        return fault_exit(c, cursor, block, va, access, 0, true);
+
+    // Translate every page of the access before moving any byte.
+    const uint64_t p0 = ua & kPageMask;
+    const uint64_t p1 = (ua + bytes - 1) & kPageMask;
+    uint32_t fault = 0;
+    uint8_t* h0 = tlb_page(c, p0, access, &fault);
+    if (!h0) return fault_exit(c, cursor, block, va, access, fault, false);
+    uint8_t* h1 = nullptr;
+    if (p1 != p0) {
+        h1 = tlb_page(c, p1, access, &fault);
+        if (!h1) return fault_exit(c, cursor, block, (va & ~kTagMask) | p1, access, fault, false);
+    }
+    const uint32_t in0 = p1 != p0 ? uint32_t(p1 - ua) : bytes;
+    uint8_t* host = h0 + (ua - p0);
+
+    if (vreg) {
+        uint8_t buf[32] = {};
+        if (store) {
+            std::memcpy(buf, st->v[rt], esize);
+            if (pair) std::memcpy(buf + esize, st->v[rt2], esize);
+            std::memcpy(host, buf, in0);
+            if (in0 < bytes) std::memcpy(h1, buf + in0, bytes - in0);
+        } else {
+            std::memcpy(buf, host, in0);
+            if (in0 < bytes) std::memcpy(buf + in0, h1, bytes - in0);
+            uint64_t r1[2] = {0, 0}, r2[2] = {0, 0};
+            std::memcpy(r1, buf, esize);
+            if (pair) std::memcpy(r2, buf + esize, esize);
+            if (desc & VAN_D_WB_PRE) slot(st, rn) = va;
+            if (desc & VAN_D_WB_POST) slot(st, rn) = va + uint64_t(off);
+            std::memcpy(st->v[rt], r1, 16);
+            if (pair) std::memcpy(st->v[rt2], r2, 16);
+            return 0;
+        }
+    } else if (store) {
+        uint8_t buf[16];
+        const uint64_t v1 = slot(st, rt);
+        std::memcpy(buf, &v1, esize);
+        if (pair) {
+            const uint64_t v2 = slot(st, rt2);
+            std::memcpy(buf + esize, &v2, esize);
+        }
+        if (desc & VAN_D_ORDERED) {
+            switch (size_log2) {
+            case 0: __atomic_store_n(host, uint8_t(v1), __ATOMIC_RELEASE); break;
+            case 1: __atomic_store_n(reinterpret_cast<uint16_t*>(host), uint16_t(v1), __ATOMIC_RELEASE); break;
+            case 2: __atomic_store_n(reinterpret_cast<uint32_t*>(host), uint32_t(v1), __ATOMIC_RELEASE); break;
+            default: __atomic_store_n(reinterpret_cast<uint64_t*>(host), v1, __ATOMIC_RELEASE); break;
+            }
+        } else {
+            std::memcpy(host, buf, in0);
+            if (in0 < bytes) std::memcpy(h1, buf + in0, bytes - in0);
+        }
+    } else {
+        uint8_t buf[16] = {};
+        if (desc & VAN_D_ORDERED) {
+            uint64_t v = 0;
+            switch (size_log2) {
+            case 0: v = __atomic_load_n(host, __ATOMIC_ACQUIRE); break;
+            case 1: v = __atomic_load_n(reinterpret_cast<uint16_t*>(host), __ATOMIC_ACQUIRE); break;
+            case 2: v = __atomic_load_n(reinterpret_cast<uint32_t*>(host), __ATOMIC_ACQUIRE); break;
+            default: v = __atomic_load_n(reinterpret_cast<uint64_t*>(host), __ATOMIC_ACQUIRE); break;
+            }
+            std::memcpy(buf, &v, 8);
+        } else {
+            std::memcpy(buf, host, in0);
+            if (in0 < bytes) std::memcpy(buf + in0, h1, bytes - in0);
+        }
+        auto value = [&](uint32_t k) {
+            uint64_t v = 0;
+            std::memcpy(&v, buf + k * esize, esize);
+            if (desc & VAN_D_SIGNED) {
+                const unsigned sh = 64 - 8 * esize;
+                v = uint64_t(int64_t(v << sh) >> sh);
+                if (!(desc & VAN_D_DEST64)) v &= 0xffffffffull;
+            }
+            return v;
+        };
+        const uint64_t v1 = value(0);
+        const uint64_t v2 = pair ? value(1) : 0;
+        if (desc & VAN_D_WB_PRE) slot(st, rn) = va;
+        if (desc & VAN_D_WB_POST) slot(st, rn) = va + uint64_t(off);
+        slot(st, rt) = v1;
+        if (pair) slot(st, rt2) = v2;
+        st->sink_slot = 0;
+        return 0;
+    }
+    if (desc & VAN_D_WB_PRE) slot(st, rn) = va;
+    if (desc & VAN_D_WB_POST) slot(st, rn) = va + uint64_t(off);
+    return 0;
+}
+
+extern "C" uint64_t van::van_h_addr(VcpuAsm* a, uint64_t va, uint64_t, uint32_t desc,
+                                    const uint64_t* cursor, const uint64_t* block) {
+    van_cpu* c = cpu_of(a);
+    c->stats.slow_accesses++;
+    const uint32_t bytes = (desc & 0xff) + 1;
+    const uint32_t access = (desc & VAN_A_WRITE) ? VAN_ACCESS_WRITE : VAN_ACCESS_READ;
+    const uint32_t align = (desc >> VAN_A_ALIGN_SHIFT) & 0xf;
+    const uint64_t ua = va & kTagMask;
+    if (align && (ua & ((1ull << align) - 1)))
+        return fault_exit(c, cursor, block, va, access, 0, true);
+    const uint64_t p0 = ua & kPageMask;
+    const uint64_t p1 = (ua + bytes - 1) & kPageMask;
+    uint32_t fault = 0;
+    uint8_t* h0 = tlb_page(c, p0, access, &fault);
+    if (!h0) return fault_exit(c, cursor, block, va, access, fault, false);
+    if (p1 == p0) return reinterpret_cast<uint64_t>(h0 + (ua - p0));
+    uint8_t* h1 = tlb_page(c, p1, access, &fault);
+    if (!h1) return fault_exit(c, cursor, block, (va & ~kTagMask) | p1, access, fault, false);
+    // Both pages are translated: the access goes through the bounce buffer.
+    const uint32_t n0 = uint32_t(p1 - ua);
+    if (bytes > sizeof(c->bounce)) std::abort();
+    if (access == VAN_ACCESS_WRITE) {
+        c->bounce_dst[0] = h0 + (ua - p0);
+        c->bounce_len[0] = n0;
+        c->bounce_dst[1] = h1;
+        c->bounce_len[1] = bytes - n0;
+        c->bounce_pending = true;
+    } else {
+        std::memcpy(c->bounce, h0 + (ua - p0), n0);
+        std::memcpy(c->bounce + n0, h1, bytes - n0);
+    }
+    return reinterpret_cast<uint64_t>(c->bounce);
+}
+
+extern "C" void van::van_h_commit(VcpuAsm* a) {
+    van_cpu* c = cpu_of(a);
+    if (!c->bounce_pending) return;
+    std::memcpy(c->bounce_dst[0], c->bounce, c->bounce_len[0]);
+    std::memcpy(c->bounce_dst[1], c->bounce + c->bounce_len[0], c->bounce_len[1]);
+    c->bounce_pending = false;
+}
+
+extern "C" uint32_t van::van_h_dc_zva(VcpuAsm* a, uint64_t va, uint64_t, uint32_t,
+                                      const uint64_t* cursor, const uint64_t* block) {
+    van_cpu* c = cpu_of(a);
+    const uint64_t ua = va & kTagMask & ~uint64_t(VAN_PROFILE_DCZVA_BYTES - 1);
+    uint32_t fault = 0;
+    uint8_t* h = tlb_page(c, ua & kPageMask, VAN_ACCESS_WRITE, &fault);
+    if (!h) return fault_exit(c, cursor, block, va, VAN_ACCESS_WRITE, fault, false);
+    std::memset(h + (ua & ~kPageMask), 0, VAN_PROFILE_DCZVA_BYTES);
+    return 0;
+}
+
+extern "C" uint32_t van::van_h_dc_va(VcpuAsm* a, uint64_t va, uint64_t, uint32_t,
+                                     const uint64_t* cursor, const uint64_t* block) {
+    van_cpu* c = cpu_of(a);
+    uint32_t fault = 0;
+    if (!tlb_page(c, va & kTagMask & kPageMask, VAN_ACCESS_READ, &fault))
+        return fault_exit(c, cursor, block, va, VAN_ACCESS_READ, fault, false, true);
+    return 0;
+}
+
+extern "C" uint32_t van::van_h_ic_ivau(VcpuAsm* a, uint64_t va, uint64_t, uint32_t,
+                                       const uint64_t* cursor, const uint64_t* block) {
+    van_cpu* c = cpu_of(a);
+    van_engine* e = c->e;
+    const uint64_t ua = va & kTagMask;
+    uint32_t fault = 0;
+    uint8_t* h = tlb_page(c, ua & kPageMask, VAN_ACCESS_READ, &fault);
+    if (!h) return fault_exit(c, cursor, block, va, VAN_ACCESS_READ, fault, false, true);
+    {
+        std::lock_guard<std::mutex> lock(e->mu);
+        kill_code_host(e, reinterpret_cast<uintptr_t>(h), VAN_GUEST_PAGE_SIZE);
+    }
+    if (e->cfg.code_invalidated) e->cfg.code_invalidated(e->cfg.hook_ctx, ua & kPageMask, h);
+    a->state->pc = pc_of(block, cursor) + 4;
+    return VAN_VC_EXIT_DISPATCH;
+}
+
+// ---- C API ---------------------------------------------------------------------------------
+
+extern "C" {
+
+van_engine* van_engine_create(const van_engine_config* cfg) {
+    auto* e = new (std::nothrow) van_engine;
+    if (!e) return nullptr;
+    if (cfg) e->cfg = *cfg;
+    if (e->cfg.max_block_insns == 0) e->cfg.max_block_insns = 256;
+    if (e->cfg.max_block_insns > 1024) e->cfg.max_block_insns = 1024;
+    if (e->cfg.cache_bytes == 0) e->cfg.cache_bytes = kDefaultCacheBytes;
+    Link& s = e->sentinel;
+    s.gadget = kGadgetAddr[G_unresolved];
+    s.op = reinterpret_cast<const uint64_t*>(&s.self);
+    s.target_pc = ~0ull;
+    s.self = &s;
+    return e;
+}
+
+void van_engine_destroy(van_engine* e) {
+    if (!e) return;
+    while (!e->spaces.empty()) van_aspace_destroy(e->spaces.back());
+    while (!e->cpus.empty()) van_cpu_destroy(e->cpus.back());
+    delete e;
+}
+
+van_aspace* van_aspace_create(van_engine* e, const van_mmu_ops* ops, void* ctx) {
+    if (!e || !ops || !ops->translate) return nullptr;
+    auto* as = new (std::nothrow) van_aspace;
+    if (!as) return nullptr;
+    as->itab = static_cast<PcLink*>(std::aligned_alloc(64, sizeof(PcLink) * VAN_ITAB_ENTRIES));
+    if (!as->itab) {
+        delete as;
+        return nullptr;
+    }
+    as->e = e;
+    as->ops = *ops;
+    as->ctx = ctx;
+    itab_clear(e, as->itab);
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->asid = e->next_asid++;
+    e->spaces.push_back(as);
+    return as;
+}
+
+void van_aspace_destroy(van_aspace* as) {
+    if (!as) return;
+    van_engine* e = as->e;
+    {
+        std::lock_guard<std::mutex> lock(e->mu);
+        for (van_cpu* c : e->cpus)
+            if (c->as == as) {
+                c->as = nullptr;
+                c->a.itab = nullptr;
+                ring_clear(e, &c->a);
+            }
+        kill_all(e, as);
+        // No vCPU has the space selected, and switching away cleared their
+        // rings: its retired blocks are unreachable now.
+        size_t keep = 0;
+        for (Block* b : e->dead) {
+            if (b->as == as) free_block(b);
+            else e->dead[keep++] = b;
+        }
+        e->dead.resize(keep);
+        e->ndead.store(keep, std::memory_order_seq_cst);
+        for (size_t i = 0; i < e->spaces.size(); ++i)
+            if (e->spaces[i] == as) {
+                e->spaces.erase(e->spaces.begin() + long(i));
+                break;
+            }
+    }
+    std::free(as->itab);
+    delete as;
+}
+
+void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len) {
+    if (!as || len == 0) return;
+    const PageRange r = page_range(va, len);
+    if (r.all) {
+        van_aspace_invalidate_all(as);
+        return;
+    }
+    van_engine* e = as->e;
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->map_gen.fetch_add(1, std::memory_order_release);
+    for (Block* b : blocks_in(as, r)) kill_block(e, b);
+    for (van_cpu* c : e->cpus)
+        if (c->as == as) tlb_flush_range(c, r.lo, r.hi - r.lo);
+    free_dead(e);
+}
+
+void van_aspace_invalidate_all(van_aspace* as) {
+    if (!as) return;
+    van_engine* e = as->e;
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->map_gen.fetch_add(1, std::memory_order_release);
+    kill_all(e, as);
+    for (van_cpu* c : e->cpus)
+        if (c->as == as) tlb_flush_all(c);
+    free_dead(e);
+}
+
+void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len) {
+    if (!as || len == 0) return;
+    van_engine* e = as->e;
+    const PageRange r = page_range(va, len);
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->map_gen.fetch_add(1, std::memory_order_release);
+    for (Block* b : blocks_in(as, r)) mark_verify(b);
+    for (van_cpu* c : e->cpus) {
+        if (c->as != as) continue;
+        if (r.all) tlb_flush_all(c);
+        else tlb_flush_range(c, r.lo, r.hi - r.lo);
+    }
+}
+
+void van_engine_invalidate_code(van_engine* e, const void* host, size_t len) {
+    if (!e) return;
+    std::lock_guard<std::mutex> lock(e->mu);
+    kill_code_host(e, reinterpret_cast<uintptr_t>(host), len);
+    free_dead(e);
+}
+
+van_cpu* van_cpu_create(van_engine* e) {
+    if (!e) return nullptr;
+    auto* c = new (std::nothrow) van_cpu;
+    if (!c) return nullptr;
+    c->e = e;
+    c->a.rtlb = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
+    c->a.wtlb = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
+    if (!c->a.rtlb || !c->a.wtlb) {
+        std::free(c->a.rtlb);
+        std::free(c->a.wtlb);
+        delete c;
+        return nullptr;
+    }
+    tlb_init(c->a.rtlb);
+    tlb_init(c->a.wtlb);
+    c->tlb_log.reserve(kTlbLogMax);
+    ring_clear(e, &c->a);
+    std::lock_guard<std::mutex> lock(e->mu);
+    e->cpus.push_back(c);
+    return c;
+}
+
+void van_cpu_destroy(van_cpu* c) {
+    if (!c) return;
+    van_engine* e = c->e;
+    {
+        std::lock_guard<std::mutex> lock(e->mu);
+        for (size_t i = 0; i < e->cpus.size(); ++i)
+            if (e->cpus[i] == c) {
+                e->cpus.erase(e->cpus.begin() + long(i));
+                break;
+            }
+        free_dead(e);
+    }
+    std::free(c->a.rtlb);
+    std::free(c->a.wtlb);
+    delete c;
+}
+
+void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
+    if (!c || c->as == as) return;
+    std::lock_guard<std::mutex> lock(c->e->mu);
+    c->as = as;
+    c->a.itab = as ? as->itab : nullptr;
+    if (c->tlb_log_overflow) {
+        tlb_flush_all(c);
+    } else {
+        for (uint32_t i : c->tlb_log) {
+            tlb_set(&c->a.rtlb[i], kInvalidTag, 0);
+            tlb_set(&c->a.wtlb[i], kInvalidTag, 0);
+        }
+        c->tlb_log.clear();
+    }
+    ring_clear(c->e, &c->a);
+}
+
+void van_cpu_post(van_cpu* c, uint32_t bits) {
+    __atomic_fetch_or(&c->a.pending, bits & kKnownPending, __ATOMIC_SEQ_CST);
+}
+void van_cpu_clear(van_cpu* c, uint32_t bits) {
+    __atomic_fetch_and(&c->a.pending, ~bits, __ATOMIC_SEQ_CST);
+}
+uint32_t van_cpu_pending(const van_cpu* c) {
+    return __atomic_load_n(&c->a.pending, __ATOMIC_SEQ_CST);
+}
+void van_cpu_get_stats(const van_cpu* c, van_stats* out) {
+    *out = c->stats;
+    out->blocks_invalidated = c->blocks_invalidated.load(std::memory_order_relaxed);
+}
+
+void van_cpu_state_init(van_cpu_state* st) { std::memset(st, 0, sizeof(*st)); }
+
+}  // extern "C"
+
+namespace {
+
+uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool step) {
+    van_exit ex{};
+    van_aspace* as = c->as;
+    van_engine* e = c->e;
+    c->stats.runs++;
+    if (!as) {
+        ex.kind = VAN_EXIT_PAGE_FAULT;
+        ex.pc = ex.fault_addr = st->pc;
+        ex.access = VAN_ACCESS_EXEC;
+        ex.fault = VAN_FAULT_TRANSLATION;
+        ex.esr = esr_ec(kEcIabt) | kFscTranslationL3;
+        return make_exit(out, ex);
+    }
+    VcpuAsm& a = c->a;
+    a.state = st;
+    a.itab = as->itab;
+    const int64_t kUnlimited = INT64_MAX;
+    a.budget = budget == 0 || budget > uint64_t(kUnlimited) ? kUnlimited : int64_t(budget);
+
+    // Guest FP control and status in the host registers while the stream runs.
+    const uint64_t host_fpcr = read_fpcr(), host_fpsr = read_fpsr();
+    const uint64_t guest_fpcr = st->fpcr & VAN_PROFILE_FPCR_WRITABLE;
+    if (host_fpcr != guest_fpcr) write_fpcr(guest_fpcr);
+    write_fpsr(st->fpsr & VAN_PROFILE_FPSR_WRITABLE);
+    st->zero_slot = 0;
+    monitor_clear(st);  // exception return clears the local monitor
+    c->bounce_pending = false;
+
+    const uint64_t mode = step ? kModeStep : 0;
+    bool first = true;
+    Block* next = nullptr;  // block to enter without a lookup (selected by an exit below)
+    for (;;) {
+        if (step && !first) {  // the one instruction has run
+            ex = {};
+            ex.kind = VAN_EXIT_BUDGET;
+            ex.pc = st->pc;
+            break;
+        }
+        const uint32_t p = van_cpu_pending(c);
+        if (p) {
+            ex.kind = (p & VAN_PENDING_STOP) ? VAN_EXIT_STOP : VAN_EXIT_IRQ;
+            ex.pc = st->pc;
+            ex.pending = p;
+            break;
+        }
+        // b was live at this vCPU's last quiescent point (or is a transient
+        // retired after it): it stays allocated until the next one.
+        Block* b = next;
+        next = nullptr;
+        if (!b) {
+            van_exit fx{};
+            b = select_block(c, st->pc, mode, &fx, nullptr, false);
+            if (!b) {
+                ex = fx;
+                break;
+            }
+        }
+        if (!first && a.budget < int64_t(b->ninsn)) {
+            ex.kind = VAN_EXIT_BUDGET;
+            ex.pc = st->pc;
+            break;
+        }
+        a.budget -= b->ninsn;
+        if (a.budget < 0) a.budget = 0;
+        first = false;
+        c->stats.dispatches++;
+
+        // Enter the stream itself: b->self is reset once b is killed.
+        const uint32_t code =
+            van_enter(&a, st, reinterpret_cast<const void*>(b->stream[0]), &b->stream[1]);
+        st->zero_slot = 0;
+
+        bool done = false;
+        switch (code) {
+        case VAN_VC_EXIT_INSN: {
+            const uint64_t raw = a.exit_raw;
+            const uint32_t insn = uint32_t(raw);
+            ex = {};
+            ex.kind = uint32_t(raw >> 40);
+            ex.flags = uint32_t(raw >> 32) & 0xff;
+            ex.insn = insn;
+            ex.pc = st->pc;
+            if (ex.kind == VAN_EXIT_SYSCALL) {
+                ex.imm = (insn >> 5) & 0xffff;
+                ex.esr = esr_ec(kEcSvc) | ex.imm;
+                st->pc += 4;
+                ex.pc = st->pc;
+            } else if (ex.kind == VAN_EXIT_BREAKPOINT) {
+                ex.imm = (insn >> 5) & 0xffff;
+                ex.esr = esr_ec(kEcBrk) | ex.imm;
+            } else {
+                if ((insn & 0xffe0001fu) == 0xd4400000u) ex.imm = (insn >> 5) & 0xffff;  // HLT
+                else if ((insn >> 16) == 0) ex.imm = insn & 0xffff;                       // UDF
+                ex.esr = esr_ec(kEcUnknown);
+            }
+            done = true;
+            break;
+        }
+        case VAN_VC_EXIT_RESOLVE: {
+            // The link may belong to a block killed meanwhile; it is not
+            // freed before this vCPU's next quiescent point.
+            Link* l = a.exit_link;
+            st->pc = l->target_pc;
+            if (step) break;
+            van_exit fx{};
+            Block* t = select_block(c, st->pc, mode, &fx, l, false);
+            if (!t) {
+                ex = fx;
+                done = true;
+                break;
+            }
+            next = t;
+            break;
+        }
+        case VAN_VC_EXIT_INDIRECT: {
+            c->stats.indirect_misses++;
+            if (step) break;
+            van_exit fx{};
+            Block* t = select_block(c, st->pc, mode, &fx, nullptr, true);
+            if (!t) {
+                ex = fx;
+                done = true;
+                break;
+            }
+            next = t;
+            break;
+        }
+        case VAN_VC_EXIT_DISPATCH:
+            break;
+        case VAN_VC_EXIT_PENDING:
+            break;  // the poll at the top reports it with st->pc = target
+        case VAN_VC_EXIT_BUDGET:
+            ex = {};
+            ex.kind = VAN_EXIT_BUDGET;
+            ex.pc = st->pc;
+            done = true;
+            break;
+        case VAN_VC_EXIT_PCALIGN:
+            ex = {};
+            ex.kind = VAN_EXIT_PC_ALIGNMENT;
+            ex.pc = ex.fault_addr = st->pc;
+            ex.access = VAN_ACCESS_EXEC;
+            ex.esr = esr_ec(kEcPcAlign);
+            done = true;
+            break;
+        case VAN_VC_EXIT_HELPER:
+            ex = c->hexit;
+            done = true;
+            break;
+        default:
+            std::abort();
+        }
+        if (done) break;
+    }
+
+    // No block reference survives this point; the ring is cleared before the
+    // next entry if anything was retired meanwhile.
+    c->running.store(false, std::memory_order_seq_cst);
+    if (e->ndead.load(std::memory_order_seq_cst) != 0) {
+        std::lock_guard<std::mutex> lock(e->mu);
+        free_dead(e);
+    }
+
+    st->fpsr = uint32_t(read_fpsr()) & VAN_PROFILE_FPSR_WRITABLE;
+    write_fpsr(host_fpsr);
+    monitor_clear(st);  // every exit to the kernel clears the local monitor
+    if (read_fpcr() != host_fpcr) write_fpcr(host_fpcr);
+    st->pc = ex.pc;
+    return make_exit(out, ex);
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t van_run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out) {
+    return run(c, st, budget, out, false);
+}
+
+uint32_t van_run_step(van_cpu* c, van_cpu_state* st, van_exit* out) {
+    return run(c, st, 1, out, true);
+}
+
+}  // extern "C"

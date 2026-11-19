@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Software MMU: TLB hits and fills, page crossing, permission faults, TBI,
+// alignment, invalidation and address-space switches.
+#include <cstring>
+
+#include "check.h"
+#include "guest.h"
+
+using namespace a64;
+using testenv::Guest;
+
+namespace {
+constexpr uint64_t kCode = 0x400000;
+constexpr uint64_t kData = 0x10000000;
+}  // namespace
+
+TEST(tlb_hits_after_one_fill) {
+    Guest g;
+    g.map(kData);
+    g.wr64(kData + 0x40, 0x55);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    for (int i = 0; i < 16; ++i) {
+        c.push_back(ldr_u(3, 2, 1, 0x40));
+        c.push_back(addi(2, 2, 1));
+        c.push_back(str_u(3, 2, 1, 0x48 + 8 * (i % 4)));
+    }
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 0x56);
+    CHECK_EQ(g.rd64(kData + 0x48), 0x56);
+    const van_stats s = g.stats();
+    CHECK_EQ(s.tlb_fills, 1);  // one RW page fills both TLBs at once
+    CHECK_EQ(s.slow_accesses, 1);
+}
+
+TEST(tlb_page_crossing) {
+    Guest g;
+    uint8_t* p0 = g.map(kData);
+    uint8_t* p1 = g.map(kData + 0x1000);
+    for (int i = 0; i < 4; ++i) p0[0xffc + i] = uint8_t(0x10 + i);
+    for (int i = 0; i < 8; ++i) p1[i] = uint8_t(0x80 + i);
+    std::vector<uint32_t> c;
+    li(c, 1, kData + 0xffc);
+    c.push_back(ldr_u(3, 2, 1, 0));           // crosses
+    c.push_back(movn(3, 0));                  // x3 = ~0
+    c.push_back(stur(3, 3, 1, 2));            // crosses at 0xffe
+    c.push_back(ldp_x(4, 5, 1, -8));          // 0xff4..0x1003 crosses
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 0x83828180'13121110ull);
+    CHECK_EQ(p0[0xffd], 0x11);
+    CHECK_EQ(p0[0xffe], 0xff);
+    CHECK_EQ(p0[0xfff], 0xff);
+    for (int i = 0; i < 6; ++i) CHECK_EQ(p1[i], 0xff);
+    CHECK_EQ(p1[6], 0x86);
+    CHECK(g.stats().slow_accesses >= 3);
+}
+
+TEST(tlb_crossing_into_unmapped_writes_nothing) {
+    Guest g;
+    uint8_t* p0 = g.map(kData);
+    std::memset(p0 + 0xff0, 0xaa, 16);
+    std::vector<uint32_t> c;
+    li(c, 1, (0x3cull << 56) | (kData + 0xffc));  // tagged
+    c.push_back(movn(2, 0));
+    c.push_back(str_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 4 * (c.size() - 2));
+    CHECK_EQ(g.ex.access, VAN_ACCESS_WRITE);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_TRANSLATION);
+    CHECK_EQ(g.ex.fault_addr, (0x3cull << 56) | (kData + 0x1000));
+    CHECK_EQ(g.ex.esr >> 26, 0x24);
+    CHECK((g.ex.esr >> 6) & 1);  // WnR
+    for (int i = 0; i < 4; ++i) CHECK_EQ(p0[0xffc + i], 0xaa);
+}
+
+TEST(tlb_permission_faults) {
+    Guest g;
+    g.map(kData, VAN_PROT_READ);
+    g.wr64(kData, 77);
+    g.map(kData + 0x1000, VAN_PROT_WRITE);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));   // ok
+    c.push_back(str_u(3, 2, 1, 8));   // read-only page
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.x[2], 77);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
+    CHECK_EQ(g.ex.access, VAN_ACCESS_WRITE);
+    CHECK_EQ(g.ex.fault_addr, kData + 8);
+    CHECK_EQ(g.ex.esr & 0x3f, 0x0f);
+    std::vector<uint32_t> d;
+    li(d, 1, kData + 0x1000);
+    d.push_back(str_u(3, 1, 1, 0));   // ok: write-only page
+    d.push_back(ldr_u(3, 2, 1, 0));   // not readable
+    d.push_back(svc(0));
+    g.load(kCode + 0x100, d);
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.access, VAN_ACCESS_READ);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
+    CHECK_EQ(g.rd64(kData + 0x1000), kData + 0x1000);
+}
+
+TEST(tbi_ignores_the_top_byte) {
+    Guest g;
+    g.map(kData);
+    g.wr64(kData + 0x20, 0xabcdef);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    li(c, 4, (0xf1ull << 56) | kData);
+    li(c, 5, (0x0eull << 56) | kData);
+    c.push_back(ldr_u(3, 2, 1, 0x20));
+    c.push_back(ldr_u(3, 3, 4, 0x20));
+    c.push_back(str_u(3, 3, 5, 0x28));
+    c.push_back(0xf84104a6u);  // ldr x6, [x5], #16  (post-index keeps the tag)
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 0xabcdef);
+    CHECK_EQ(g.st.x[3], 0xabcdef);
+    CHECK_EQ(g.rd64(kData + 0x28), 0xabcdef);
+    CHECK_EQ(g.st.x[5], (0x0eull << 56) | (kData + 16));
+    CHECK_EQ(g.stats().tlb_fills, 1);
+}
+
+TEST(ordered_alignment_fault) {
+    Guest g;
+    g.map(kData);
+    std::vector<uint32_t> c;
+    li(c, 1, kData + 0x104);
+    c.push_back(ldar(2, 2, 1));  // aligned word: ok
+    c.push_back(ldar(3, 3, 1));  // misaligned doubleword
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 4 * (c.size() - 2));
+    CHECK_EQ(g.ex.fault_addr, kData + 0x104);
+    CHECK_EQ(g.ex.esr & 0x3f, 0x21);
+}
+
+TEST(invalidate_range_and_remap) {
+    Guest g;
+    uint8_t* a = g.map(kData);
+    std::memset(a, 0x11, 16);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(0, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 0x11);
+    // The embedder remaps the page; without an invalidation the TLB keeps
+    // the old translation, after it the new one is used.
+    uint8_t* b = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(b, 0x22, 4096);
+    g.owned.push_back(b);
+    g.pages[kData] = {b, VAN_PROT_READ | VAN_PROT_WRITE};
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 0x11);
+    van_aspace_invalidate(g.as, kData, 1);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 0x22);
+    // Unmapping then reports a fault.
+    g.pages.erase(kData);
+    van_aspace_invalidate(g.as, kData, 4096);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.fault_addr, kData);
+}
+
+TEST(aspace_switch_flushes_tlb) {
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 1);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 1);
+    // Second address space with the same code and a different data page.
+    Guest h;
+    h.load(kCode, c);
+    h.map(kData);
+    h.wr64(kData, 2);
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* as2 = van_aspace_create(g.e, &ops, &h);
+    van_cpu_set_aspace(g.c, as2);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 2);
+    van_cpu_set_aspace(g.c, g.as);
+    g.run(kCode);
+    CHECK_EQ(g.st.x[2], 1);
+    van_cpu_set_aspace(g.c, nullptr);
+    van_aspace_destroy(as2);
+}
+
+TEST(dc_zva_zeroes_a_block) {
+    Guest g;
+    uint8_t* p = g.map(kData);
+    std::memset(p, 0x5a, 4096);
+    g.map(kData + 0x1000, VAN_PROT_READ);
+    std::vector<uint32_t> c;
+    li(c, 1, (0x77ull << 56) | (kData + 0x87));  // tagged, inside the block at 0x80
+    c.push_back(dc_zva(1));
+    li(c, 2, kData + 0x1010);
+    c.push_back(dc_zva(2));  // read-only page
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
+    CHECK_EQ(g.ex.access, VAN_ACCESS_WRITE);
+    CHECK_EQ(p[0x7f], 0x5a);
+    for (int i = 0x80; i < 0xc0; ++i) CHECK_EQ(p[i], 0);
+    CHECK_EQ(p[0xc0], 0x5a);
+}
+
+TEST(invalidate_saturates_long_ranges) {
+    // A length past the top of the address space is cut there: (0, ~0) is
+    // everything, (va, ~0) everything from va's page up.
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 5);
+    std::vector<uint32_t> c = {movz(0, 1)};
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 1);
+    CHECK_EQ(g.st.x[2], 5);
+    g.code(kCode, {movz(0, 2)});
+    uint8_t* d2 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(d2, 0, 4096);
+    d2[0] = 6;
+    g.owned.push_back(d2);
+    g.pages[kData] = {d2, VAN_PROT_READ | VAN_PROT_WRITE};
+    van_aspace_invalidate(g.as, 0, ~0ull);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 2);
+    CHECK_EQ(g.st.x[2], 6);
+    g.code(kCode, {movz(0, 3)});
+    van_aspace_invalidate(g.as, (0x12ull << 56) | (kCode + 0x10), ~0ull - 5);  // tagged, from inside the page
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 3);
+    // A range above the code leaves it cached.
+    g.code(kCode, {movz(0, 4)});
+    van_aspace_invalidate(g.as, kCode + 0x1000, ~0ull);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 3);
+}
+
+TEST(flush_tlb_keeps_translations_of_the_same_page) {
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 7);
+    std::vector<uint32_t> c = {movz(0, 1)};
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    const uint64_t translated = g.stats().blocks_translated;
+    // Data remapped, code page unchanged: the data access sees the new page,
+    // the code is verified with one EXEC translation and not retranslated.
+    uint8_t* d2 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(d2, 0, 4096);
+    d2[0] = 8;
+    g.owned.push_back(d2);
+    g.pages[kData] = {d2, VAN_PROT_READ | VAN_PROT_WRITE};
+    van_aspace_flush_tlb(g.as, 0, ~0ull);
+    const uint64_t calls = g.translate_calls;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 8);
+    CHECK_EQ(g.stats().blocks_translated, translated);
+    CHECK_EQ(g.translate_calls, calls + 2);  // the code check and the data fill
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.translate_calls, calls + 2);
+    // The code page now maps another host page: its translations go.
+    uint8_t* c2 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memcpy(c2, g.host(kCode), 4096);
+    const uint32_t m9 = movz(0, 9);
+    std::memcpy(c2, &m9, 4);
+    g.owned.push_back(c2);
+    g.pages[kCode] = {c2, VAN_PROT_READ | VAN_PROT_EXEC};
+    van_aspace_flush_tlb(g.as, kCode, 4);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 9);
+    CHECK(g.stats().blocks_translated > translated);
+    // Execute permission withdrawn: an instruction abort.
+    g.pages[kCode] = {c2, VAN_PROT_READ};
+    van_aspace_flush_tlb(g.as, kCode, 4096);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.access, VAN_ACCESS_EXEC);
+    CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
+}
+
+TEST(flush_tlb_resets_links_into_the_page) {
+    // A block on another page links into the flushed one; the link must go
+    // through verification too.
+    Guest g;
+    g.map(kCode + 0x1000, VAN_PROT_READ | VAN_PROT_EXEC);
+    g.code(kCode + 0x1000, {movz(0, 1), svc(0)});
+    g.load(kCode, {movz(3, 0), b(0x1000 / 4 - 1)});
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // now through the patched link
+    CHECK_EQ(g.st.x[0], 1);
+    uint8_t* c2 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(c2, 0, 4096);
+    const uint32_t w[2] = {movz(0, 2), svc(0)};
+    std::memcpy(c2, w, 8);
+    g.owned.push_back(c2);
+    g.pages[kCode + 0x1000] = {c2, VAN_PROT_READ | VAN_PROT_EXEC};
+    van_aspace_flush_tlb(g.as, kCode + 0x1000, 4096);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 2);
+}

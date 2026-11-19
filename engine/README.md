@@ -1,0 +1,311 @@
+# engine: A64 EL0 execution engine
+
+The engine runs guest AArch64 userspace (EL0) inside the host process with a
+threaded gadget interpreter and a software MMU. It never runs kernel code:
+system calls, faults, undefined instructions and pending interrupts return
+from `van_run()` to the caller on the same host thread.
+
+## What it owns
+
+| Path | Content |
+| --- | --- |
+| `include/van/engine.h` | public C API: register file, exits, engine, address spaces, vCPUs |
+| `include/van/cpu_profile.h` | the fixed guest CPU profile (HWCAPs, ID registers, CTR, DCZID, FPCR/FPSR masks) |
+| `src/decode/a64.tbl` | decode table: one row per instruction form (pattern, class, status, emitter); `@fpsimd` stands for the forms of `gen/a64_fpsimd.py` |
+| `gen/a64_fpsimd.py` | FP, Advanced SIMD and crypto forms: patterns, register roles, valid encodings |
+| `gen/gen_decode.py` | table checker and generator of `decode_table.inc` |
+| `gen/gen_gadgets.py` | gadget bank generator (`gadgets.S` with the FP/SIMD stub table, layout constants, gadget and FP tables) |
+| `src/translate.cc` | block builder and the per-form emitters, fusions |
+| `src/exec.cc` | run loop, block cache, chaining, TLB fills, slow paths, invalidation, C API |
+| `src/decode.cc`, `src/profile.cc` | table lookup, DecodeBitMasks; EL0 ID-register rules |
+| `tests/` | unit, differential, stress, tooling and perf tests; `a64_inventory.tsv` |
+| `harness/` | `van-user`, the Linux user-mode harness that runs real AArch64 programs (static binaries, busybox, the image's toybox through `linker64`) on the engine; see [`harness/README.md`](harness/README.md) |
+
+Generated files live in the build tree only (`<build>/engine/gen/`); change
+the generators, never their output.
+
+## Contracts
+
+### Run
+
+- `van_run(cpu, state, budget, exit)` runs `state` in the vCPU's selected
+  address space until an exit and returns its kind (`VAN_EXIT_*`).
+  `van_cpu_state` begins with the layout of Linux `struct user_pt_regs`
+  (`x0..x30, sp, pc, pstate`, NZCV in `pstate[31:28]`), followed by
+  `tpidr_el0`, `tpidrro_el0`, `fpcr`, `fpsr` and the V registers at 0x200.
+- Exits and the PC they leave in `state->pc` (also `exit->pc`):
+  `SYSCALL` the instruction after the SVC; `PAGE_FAULT` the faulting
+  instruction (`fault_addr` keeps the tag byte; `access` read, write or exec;
+  `fault` translation or permission); `UNDEFINED` the instruction (`insn`;
+  `imm` for UDF/HLT; `VAN_EXIT_F_UNIMPLEMENTED` when the form is valid in the
+  profile but not implemented yet); `BREAKPOINT` the BRK (`imm`);
+  `ALIGNMENT` the instruction; `PC_ALIGNMENT` the misaligned target; `IRQ`
+  and `STOP` the next instruction to run, `pending` the bits seen; `BUDGET`
+  the next instruction. `exit->esr` is an ESR_EL1-format syndrome
+  (EC 0x15/0x3c/0x00/0x20/0x22/0x24, ISS with WnR and the fault status code).
+- Faults are precise and restartable: the faulting instruction has no effect,
+  an access that crosses a page translates both pages before moving a byte,
+  and `van_run` may be called again at any PC.
+- The budget counts guest instructions per block entry: a block is entered
+  only if its whole length fits in the remaining budget, except the first
+  block of a call, which always runs. 0 means unlimited.
+- `van_run_step()` executes exactly one instruction (one-instruction blocks
+  without fusions, cached under their own key) and returns `BUDGET` with the
+  next PC, or the exit that instruction raised; pending bits set at the call
+  are reported before it runs.
+- Out of memory while translating aborts the process with a message; there
+  is no exit kind for it.
+- `van_cpu_post()` is async-signal-safe and sets pending bits; they are
+  polled at every block transition (direct link, return-ring hit, indirect
+  table hit, dispatcher), so a running vCPU exits within one block. The
+  engine never clears pending bits.
+- The guest FPCR (masked to AHP DN FZ RMode FZ16) and FPSR are installed in
+  the host registers for the duration of `van_run` and the host values are
+  restored on return; `MSR FPCR` installs the new value at once. FP/SIMD
+  instructions execute as host instructions under them, so results, the
+  cumulative FPSR flags (IOC DZC OFC UFC IXC IDC QC) and FPCR's rounding,
+  flush-to-zero, default-NaN and alternative-half-precision modes are the
+  host's, which implements the architecture.
+- The exclusive monitor lives in the register file (`engine_reserved`) and
+  is open after every exit and at every entry, like the local monitor after
+  an exception return.
+
+### Address spaces and memory
+
+- The embedder's `van_mmu_ops.translate(ctx, va, access, page)` maps one
+  4 KiB guest page (untagged, page aligned) to a host address and the
+  permissions the engine may use. The engine caches the answer in TLBs and
+  translations until the embedder calls `van_aspace_invalidate()`,
+  `van_aspace_invalidate_all()`, `van_aspace_flush_tlb()` or
+  `van_engine_invalidate_code()`. It is called on a vCPU's thread inside
+  `van_run`, with no engine lock held and under the guest's FPCR/FPSR (so it
+  should not use floating point), and must not call `van_*` functions; the
+  same holds for `code_invalidated`.
+- Invalidation ranges take tagged VAs (the tag is ignored) and are cut at the
+  top of the 56-bit address space: `(0, UINT64_MAX)` is everything.
+  `van_aspace_invalidate()` drops TLB entries and the translations whose PC
+  is in the range (found through a per-page index, not a scan).
+  `van_aspace_flush_tlb()` drops only TLB entries: translations in the range
+  stay cached, their incoming links are reset, and the next entry first asks
+  `translate(EXEC)` for the page, keeping them if it returns the same host
+  page with execute permission and dropping them otherwise (mapping and
+  permission changes that keep the code's frame cost no retranslation).
+- Per vCPU: a read and a write TLB of 8192 direct-mapped `{tag, addend}`
+  entries, indexed by the first byte's page and tagged by the last byte's
+  page, so an access that crosses a page always takes the slow path. Top-byte
+  ignore is always on for data addresses; branch targets take BranchAddr
+  (sign extension from bit 55). Selecting another address space flushes the
+  entries the vCPU filled.
+- Plain loads and stores (general and FP/SIMD) may be unaligned. LDAR, STLR,
+  LDAPR, LDAPUR, STLUR, exclusives and LSE atomics fault with `ALIGNMENT` on
+  any address not aligned to the access size (16 bytes for 2 x 64-bit pairs;
+  the profile does not advertise USCAT). SP alignment is not checked.
+- Read-modify-write atomics and store-exclusives fault as writes (WnR set),
+  load-exclusives as reads. An access that crosses a page translates both
+  pages before any byte moves; a structure load or store that crosses one
+  goes through a per-vCPU bounce buffer, so a fault leaves memory and the
+  destination registers unchanged.
+- Code identity is the provider's host page: `IC IVAU` translates the
+  address and drops every translation read from that host page, in every
+  address space, then calls `van_engine_config.code_invalidated`.
+  `van_engine_invalidate_code()` does the same for a host range. A
+  translation made concurrently from such a page (its code generation, one
+  counter per bucket of host pages, changed meanwhile) runs once and is not
+  cached.
+- DC CVAC, CVAU and CIVAC maintain nothing but translate their address as a
+  read and fault like one (ESR CM and WnR set, `access` read), as IC IVAU
+  does; DC ZVA writes and faults as a store.
+- The translation cache holds at most `van_engine_config.cache_bytes`
+  (default 256 MiB) over all address spaces; a translation that would pass
+  it first drops every translation.
+
+### Translation, chaining, threading
+
+- A block starts at any PC and ends at an unconditional branch, an exception
+  or undefined instruction, ISB, IC IVAU, the end of its 4 KiB page, or
+  `max_block_insns` (default 256). Conditional branches leave through a link
+  and fall through inline. Blocks are cached per address space, keyed by PC
+  with the mode in the key's low two bits (1: single-step blocks).
+- Chaining is data only: a link `{first gadget, &first operand}` is patched
+  with one 16-byte store when its target is first reached; BL pushes
+  `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
+  pops; BR/BLR/RET misses go through a 4096-entry per-address-space target
+  table, then the dispatcher. Killing a block resets its own and its
+  incoming links and its table entry. The return ring, pending word and
+  TLBs are per vCPU; the register file is per task.
+- The fault PC comes from a per-block map from instruction to stream word,
+  so fused and multi-word entries need no special cases.
+- Threading: a vCPU runs on one thread at a time; several vCPUs may run the
+  same address space at once. Block lookup, publication and link patching
+  hold the engine mutex; translation and provider calls run without it; a
+  link that several vCPUs resolve is patched once.
+  - IC IVAU on any vCPU and `van_engine_invalidate_code()` from any thread
+    may run while vCPUs run; those stop using the dropped translations at
+    their next block transition (an ISB always ends a block).
+  - `van_aspace_invalidate()`, `van_aspace_invalidate_all()` and
+    `van_aspace_flush_tlb()` write the TLBs of the vCPUs that have the
+    address space selected and run only while none of those is inside
+    `van_run` (the embedder stops them first, like a TLB shootdown).
+- Reclamation: a killed block is retired and freed once every vCPU inside
+  `van_run` has passed a quiescent point since; a vCPU passes one (under
+  the mutex) whenever it selects a block to enter, and then clears its own
+  return ring if anything was retired. Only the owner writes a vCPU's ring.
+  A vCPU that runs chained blocks without returning to the dispatcher
+  delays freeing, not correctness.
+
+### Exclusives and atomics
+
+- LSE atomics (LD<op>, ST<op>, SWP, CAS, CASP, every A/L/AL variant and size)
+  execute as the same host instruction, with the same ordering, on the
+  translated host address; ST<op> is LD<op> into the zero register.
+- LDXR/LDAXR/LDXP/LDAXP load with the host instruction of the same kind and
+  record the monitor `{untagged VA, host address, size, value(s)}`; they
+  probe the read TLB and fault as reads, the store-exclusive does the write
+  check.
+  STXR/STLXR succeed only when the monitor holds the same VA, host address
+  and size, and then store with a host CAS (CASL for STLXR) of the observed
+  value; STXP/STLXP of 2 x 64 bits use CASP, of 2 x 32 bits a 64-bit CAS.
+  Every store-exclusive and CLREX opens the monitor. A store-exclusive whose
+  monitor does not match reports failure without an access, so it never
+  faults; the architecture leaves that order IMPLEMENTATION DEFINED.
+- ABA: a store-exclusive also succeeds when other stores changed the memory
+  and put the observed value back. The architecture would make it fail; the
+  Linux arm64 user ABI and its users (futexes, ART's lock words, libc++
+  atomics, CAS and fetch-op retry loops) rely only on what this provides: a
+  store-exclusive that succeeds wrote atomically over the value its
+  load-exclusive returned, and a failure is always allowed.
+- ART's compare-and-swap loop, exactly `L: ld[a]xr Rt, [Xn]; cmp Rt, Re;
+  b.ne F; st[l]xr Ws, Rv, [Xn]; cbnz Ws, L` (32 or 64 bits, Rt, Re, Rv, Xn
+  distinct from each other where it matters, Ws not Xn or Rv), runs as one
+  CAS gadget of the loop's ordering: on success Rt = Re, Ws = 0, NZCV of the
+  compare, the monitor open, and execution continues after the CBNZ; on
+  failure Rt holds the memory value, NZCV that compare, the monitor is set as
+  after the load-exclusive and the branch to F is taken. A TLB miss or a
+  misaligned address runs the unfused entries kept behind the head. Fetch-op
+  and swap loops are not fused.
+
+### FP and Advanced SIMD
+
+- Every form of `gen/a64_fpsimd.py` has a stub per valid encoding (register
+  fields excluded): the instruction with its registers renamed to host
+  v0-v5 (general registers x9, address x12), then `ret`. A family gadget
+  loads the guest V registers of the instruction from the register file,
+  calls the stub, and stores the result; FCMP-class stubs run only from
+  flag-setting families. FMOV immediate, MOVI/MVNI/ORR/BIC (vector,
+  immediate) are constants computed at translation; FCCMP tests its
+  condition in the gadget. One shared stub table, not per-encoding inline
+  gadgets, keeps the bank small at the cost of a call per instruction.
+- FP/SIMD LDR/STR/LDP/STP/LDNP/STNP (all sizes and modes, literal included)
+  are host loads and stores of host v14/v15; LD1-LD4/ST1-ST4 (multiple
+  structures, single lanes, replicate, post-index by immediate or register)
+  run their stub on the translated address.
+- Encodings of features outside the profile (FCMA, FHM, BF16, I8MM,
+  FRINTTS, SM3/SM4, SVE, SME) have no row and exit `UNDEFINED`;
+  `engine-llvm-profile` keeps the accepted set equal to LLVM's for the
+  profile's features.
+
+### Gadgets and host registers
+
+- The bank is AArch64 assembly from `gen/gen_gadgets.py`, one source for
+  Mach-O and ELF. A translated block is a stream of `{gadget, operand}`
+  pairs (plus data words); every gadget ends with
+  `ldp x16, x22, [x21], #16; br x16` or a branch to a shared tail.
+- Pinned: x20 `van_cpu_state*`, x21 stream cursor, x22 operand, x23/x24 read
+  and write TLB, x25 the vCPU block (pending word, ring, exit record), x26
+  remaining budget, x27 current block stream, x28 indirect table, x29 the
+  frame pointer of `van_enter` (never written by gadgets). x18 is never
+  named. Host v0-v5, v14 and v15 are FP/SIMD scratch; `van_enter` saves the
+  callee-saved d8-d15. Guest NZCV stays in the host NZCV while the stream
+  runs; only gadgets declared flag-setting contain flag-setting
+  instructions. `engine-gadget-bank` checks these rules on the disassembled
+  object.
+- Guest registers live in the state; register 31 is resolved when a block is
+  translated (slot 31 SP, slot 34 reads zero, slot 35 absorbs writes).
+  Operand words use byte-wide register fields (`rd[7:0] rn[15:8] rm[23:16]
+  a[31:24]`) with immediates at bit 24 (loads/stores) or bit 32. Gadget
+  families are generic (registers decoded from the operand); there are no
+  baked-register specializations yet.
+- Gadget names exist only in the tests (`tests/gadget_names.h`); the library
+  carries the gadget addresses.
+
+### CPU profile
+
+`AT_HWCAP = 0x32BFFF`, `AT_HWCAP2 = 0`, MIDR `0x000F0010`, CTR_EL0
+`0x8444C004` (IDC = DIC = 0), DCZID `4` (64-byte DC ZVA). MRS of the ID space
+follows Linux's EL0 emulation: MIDR, MPIDR and REVIDR at CRm 0; CRm 2..7 read
+the profile's value or zero; anything else is undefined. TPIDR_EL0 (rw),
+TPIDRRO_EL0 (ro), NZCV, FPCR, FPSR, CNTVCT_EL0, CNTVCTSS_EL0, CNTFRQ_EL0,
+CTR_EL0 and DCZID_EL0 are served; other system registers are undefined.
+
+## Instruction scope
+
+Everything in the CPU profile is implemented (`a64_inventory.tsv` lists
+every form and its tests; no form is "unimplemented"): all integer data
+processing including flags, bitfield moves, CCMP/CCMN, the CSEL family,
+multiplies, divides (by zero gives zero), CLZ/CLS/RBIT/REV*, CRC32/CRC32C;
+every integer load and store (all sizes, signed, unscaled, unprivileged as
+normal, pre/post-index, register offset, literal, pairs including LDPSW and
+LDNP/STNP, LDAR/STLR/LDAPR, LDAPUR/STLUR, PRFM as a no-op); exclusives
+(LDXR/STXR/LDXP/STXP and their acquire/release forms), CLREX and every LSE
+atomic; FP and Advanced SIMD (scalar and vector data processing, FP16,
+conversions, compares, FCCMP/FCSEL, every load/store form), DotProd, RDM,
+JSCVT, AES, PMULL/PMULL2 (8 and 64 bits), SHA1, SHA256, SHA512 and SHA3;
+all branches; hints (including the PAC hint space and BTI) as no-ops;
+barriers; DC ZVA/CVAU/CVAC/CIVAC; IC IVAU; SVC, BRK, HLT and UDF exits.
+Guest register 18 is an ordinary register (`guest_register_18` covers it as
+a writeback, pair and atomic base and in ALU and FP/SIMD moves; the
+differential harness never names it on the host).
+LDAPUR/STLUR (FEAT_LRCPC2) are served although the profile advertises only
+`lrcpc`, like CNTVCTSS_EL0.
+
+Fusions: CMP/CMN/TST (register or immediate) + B.cond, ADRP + ADD,
+ADRP + LDR (a TLB miss falls back to the unfused entries behind the head),
+and ART's LDAXR/CMP/B.NE/STLXR/CBNZ loop into one CAS gadget.
+
+`gen/gen_gadgets.py --check` prints the gadget and stub counts of the bank,
+and `engine-inventory` the form counts of the decode table.
+
+## Build and test
+
+```sh
+cmake --preset host -B .build/engine -DVAN_ENABLE="engine;tests"
+cmake --build .build/engine
+ctest --test-dir .build/engine -L unit --output-on-failure
+ctest --test-dir .build/engine -L tooling --output-on-failure
+```
+
+On the build server: `tools/dev/dgx --sync '<the same with -B ../build-engine>'`.
+Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
+`ctest --test-dir .build/engine-rel -L perf -V`.
+
+| Test | Suite | What it checks |
+| --- | --- | --- |
+| `engine-unit` | unit | decoder and table, exits, translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C |
+| `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align, sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
+| `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
+| `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting and publishing with DC CVAU/DSB/IC IVAU/ISB, while another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, the function's value never decreases and the last version is seen at the end (run it under ASan on the build server) |
+| `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results |
+| `engine-gadget-bank` | tooling | generator self-checks and invariants on the disassembled bank, including the stub table (one `<insn>; ret` per stub, only x9/x12, NZCV writes only in flag-writing forms) |
+| `engine-inventory` | tooling | the inventory matches the decode table and names existing tests; every implemented form names a differential class (or `nodiff:profile`/`nodiff:clock` with a unit test) |
+| `engine-llvm-profile` | tooling | over the FP/SIMD, load/store, integer data-processing and branch/system spaces, the encodings the engine runs are exactly those LLVM's disassembler decodes with the profile's features, except system forms EL0 cannot execute (listed in the script); needs llvm-objdump |
+
+On Linux the build also has `van-user` and its tests (`harness-unit`, and the
+integration tests `harness-static`, `harness-busybox`,
+`harness-android-toybox`, `harness-bench`), described in
+[`harness/README.md`](harness/README.md).
+
+`engine_native_diff --cases N --seed S --class NAME` runs longer campaigns
+(`VAN_DIFF_TRACE=1` prints every case before it runs);
+`engine_atomic_stress --threads T --iters N` and `engine_code_stress
+--runners R --iters N` longer stress runs. The differential harness maps the
+code pages at the same guest VA as the native copy and the data window at
+the same guest VA onto a separate host buffer (so data accesses use non-zero
+TLB addends). Each case is bounded by a native watchdog and an engine
+instruction budget; hitting either is a failure that names the case and
+seed. It accepts
+two host behaviours the architecture allows: a multi-register store that
+faults on its second page may have written the first page natively, and a
+faulting FP/SIMD load may have written some destination registers; the
+engine changes neither. On Darwin, which reports alignment faults and
+guard-page accesses both as `BUS_ADRALN`, an alignment exit at a guard
+address also matches.
