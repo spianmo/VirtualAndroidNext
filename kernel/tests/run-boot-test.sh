@@ -1,0 +1,181 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# K1 boot test: boot the UML/arm64 kernel (ptrace mode by default, or the
+# seccomp mode of the userspace stub) with the test rootfs
+# (kernel/tests/init.sh as /init) and require every marker, in order, then
+# a clean power-off with exit status 0, within a time limit. Runs on an
+# aarch64 Linux host.
+#
+#   run-boot-test.sh --work <dir> [--refresh] [--rebuild] [options]
+#   run-boot-test.sh --kernel <linux> --rootfs <image> [options]
+#   options: [--runs N] [--timeout S] [--mem SIZE] [--mode ptrace|seccomp]
+#            [--scratch <dir>]
+#
+# With --work, the inputs are made there from the tracked files on every
+# run: <work>/kernel-src (prepare-source.sh, when missing), the kernel
+# <work>/kernel-build/common/linux (build.sh with common.fragment; an
+# incremental make) and the rootfs <work>/kernel-build/k1-rootfs.img
+# (make-test-rootfs.sh). build.sh refuses a kernel-src that is not the
+# series; --refresh recreates it instead (deleting it), --rebuild builds the
+# kernel from scratch. Use a work directory of its own, not one holding a
+# kernel-src with work in progress.
+#
+# Each run boots a fresh copy of the rootfs; all scratch files (disk copy,
+# umid directory, TMPDIR) stay below <scratch> (default
+# <work>/kernel-build/boot-test, or a directory next to the rootfs). Exit
+# status 0 only if every run passed.
+set -euo pipefail
+export LC_ALL=C
+
+here=$(cd "$(dirname "$0")" && pwd)
+kroot=$(cd "$here/.." && pwd)
+# shellcheck source=../source.env
+. "$kroot/source.env"
+
+usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] | --kernel <linux> --rootfs <image>
+       [--runs N] [--timeout S] [--mem SIZE] [--mode ptrace|seccomp] [--scratch <dir>]"
+work= kernel= rootfs= scratch= runs=1 timeout_s=180 mem=256M rebuild=0 refresh=0 mode=ptrace
+while [ $# -gt 0 ]; do
+	case $1 in
+	--work) work=$2; shift 2 ;;
+	--kernel) kernel=$2; shift 2 ;;
+	--rootfs) rootfs=$2; shift 2 ;;
+	--scratch) scratch=$2; shift 2 ;;
+	--runs) runs=$2; shift 2 ;;
+	--timeout) timeout_s=$2; shift 2 ;;
+	--mem) mem=$2; shift 2 ;;
+	--rebuild) rebuild=1; shift ;;
+	--refresh) refresh=1; shift ;;
+	--mode) mode=$2; shift 2 ;;
+	-h|--help) echo "$usage"; exit 0 ;;
+	*) echo "run-boot-test: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
+	esac
+done
+positive() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ]; }
+positive "$runs" || { echo "run-boot-test: --runs takes a number of at least 1" >&2; exit 2; }
+positive "$timeout_s" || { echo "run-boot-test: --timeout takes a number of seconds of at least 1" >&2; exit 2; }
+case $mode in
+ptrace) mode_arg=seccomp=off mode_banner='Checking syscall emulation for ptrace...OK' ;;
+seccomp) mode_arg=seccomp=on mode_banner='Checking that seccomp filters can be installed...OK' ;;
+*) echo "run-boot-test: --mode is ptrace or seccomp" >&2; exit 2 ;;
+esac
+if [ -n "$work" ] && { [ -n "$kernel" ] || [ -n "$rootfs" ]; }; then
+	echo "run-boot-test: --work makes the kernel and the rootfs; do not combine it with --kernel or --rootfs" >&2
+	exit 2
+fi
+if [ -z "$work" ] && [ $((rebuild + refresh)) -ne 0 ]; then
+	echo "run-boot-test: --rebuild and --refresh need --work" >&2
+	exit 2
+fi
+
+# The markers init.sh prints, in order.
+MARKERS="init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
+ls-root fork-exec-loop pipeline-sort pipeline-md5 signal-trap
+signal-kill-child pipe-throughput pipe-fifo awk-fp rootfs-write k1test
+all-passed poweroff"
+
+if [ -n "$work" ]; then
+	mkdir -p "$work"
+	work=$(cd "$work" && pwd)
+	ksrc=$work/kernel-src
+	want_tree=$(sed -n 's/^# Final tree: //p' "$kroot/patches/series.tsv")
+	if [ -d "$ksrc/.git" ] && [ "$refresh" -eq 1 ]; then
+		tree=$(timeout 300 git -C "$ksrc" rev-parse 'HEAD^{tree}' </dev/null || true)
+		dirty=$(timeout 300 git -C "$ksrc" status --porcelain </dev/null || echo unknown)
+		if [ "$tree" != "$want_tree" ] || [ -n "$dirty" ]; then
+			echo "run-boot-test: $ksrc is not the series; recreating it"
+			"$kroot/scripts/prepare-source.sh" --work "$work" --force
+		fi
+	elif [ ! -d "$ksrc/.git" ]; then
+		"$kroot/scripts/prepare-source.sh" --work "$work"
+	fi
+	kernel=$work/kernel-build/common/linux
+	[ "$rebuild" -eq 0 ] || rm -rf "$work/kernel-build/common"
+	"$kroot/scripts/build.sh" --src "$ksrc" --out "$work/kernel-build/common" \
+		--fragment "$kroot/config/common.fragment"
+	rootfs=$work/kernel-build/k1-rootfs.img
+	"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
+		--work "$work/kernel-build/k1-rootfs.work"
+	scratch=${scratch:-$work/kernel-build/boot-test}
+fi
+[ -n "$kernel" ] && [ -n "$rootfs" ] || { echo "$usage" >&2; exit 2; }
+[ -x "$kernel" ] || { echo "run-boot-test: no kernel at $kernel" >&2; exit 2; }
+[ -f "$rootfs" ] || { echo "run-boot-test: no rootfs at $rootfs" >&2; exit 2; }
+kernel=$(cd "$(dirname "$kernel")" && pwd)/$(basename "$kernel")
+scratch=${scratch:-$(cd "$(dirname "$rootfs")" && pwd)/boot-test}
+mkdir -p "$scratch"
+scratch=$(cd "$scratch" && pwd)
+
+# The banner build.sh gives the kernel: the pinned version without a local
+# suffix, and no site values.
+banner="Linux version $KERNEL_VERSION (kernel@virtualandroidnext) ("
+
+# Check one boot log: markers in order, no failure, clean power-off.
+check_log() {
+	local log=$1 pos=0 m line
+	if grep -q 'K1-MARKER: FAIL' "$log"; then
+		grep 'K1-MARKER: FAIL\|K1TEST .* FAIL' "$log" >&2
+		return 1
+	fi
+	for m in $MARKERS; do
+		line=$(grep -n -x "K1-MARKER: $m" "$log" | head -n 1 | cut -d: -f1)
+		if [ -z "$line" ]; then
+			echo "run-boot-test: marker '$m' missing" >&2
+			return 1
+		fi
+		if [ "$line" -le "$pos" ]; then
+			echo "run-boot-test: marker '$m' out of order" >&2
+			return 1
+		fi
+		pos=$line
+	done
+	grep -q 'reboot: Power down$' "$log" ||
+		{ echo "run-boot-test: no clean power-off" >&2; return 1; }
+	grep -qF "$mode_banner" "$log" ||
+		{ echo "run-boot-test: the kernel did not use $mode mode" >&2; return 1; }
+	grep -qF "$banner" "$log" ||
+		{ echo "run-boot-test: no banner '$banner...': $(grep -m1 -o 'Linux version .*' "$log")" >&2; return 1; }
+	if grep -q 'Kernel panic' "$log"; then
+		echo "run-boot-test: kernel panic" >&2
+		return 1
+	fi
+	return 0
+}
+
+failures=0
+for run in $(seq 1 "$runs"); do
+	dir=$scratch/run$run
+	rm -rf "$dir"
+	mkdir -p "$dir/uml" "$dir/tmp"
+	cp --sparse=always "$rootfs" "$dir/disk.img"
+	log=$dir/console.log
+	cmd=("$kernel" "$mode_arg" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
+	     init=/init "uml_dir=$dir/uml" con0=null,fd:1 con=null)
+	echo "run-boot-test: run $run/$runs: timeout ${timeout_s}s: ${cmd[*]}"
+	start=$(date +%s%N)
+	set +e
+	(ulimit -c 0; TMPDIR=$dir/tmp exec timeout -k 10 "$timeout_s" "${cmd[@]}" \
+		</dev/null >"$dir/console.raw" 2>&1)
+	rc=$?
+	set -e
+	elapsed_ms=$((($(date +%s%N) - start) / 1000000))
+	# The console turns "\n" into "\r\n".
+	tr -d '\r' <"$dir/console.raw" >"$log"
+	rm -f "$dir/console.raw"
+	if [ "$rc" -eq 0 ] && check_log "$log"; then
+		echo "run-boot-test: run $run ($mode): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers"
+		rm -f "$dir/disk.img"
+	else
+		echo "run-boot-test: run $run: FAIL (exit $rc) after ${elapsed_ms} ms; log $log" >&2
+		tail -n 60 "$log" >&2
+		failures=$((failures + 1))
+	fi
+done
+
+grep '^K1-MARKER: \|^K1TEST ' "$scratch/run$runs/console.log" || true
+if [ "$failures" -ne 0 ]; then
+	echo "run-boot-test: $failures of $runs runs failed" >&2
+	exit 1
+fi
+echo "run-boot-test: all $runs runs passed ($mode mode)"

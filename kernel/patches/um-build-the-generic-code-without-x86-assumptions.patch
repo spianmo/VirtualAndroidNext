@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Thu, 19 Nov 2026 12:00:00 +0000
+Subject: [PATCH] um: build the generic code without x86 assumptions
+
+
+The generic UML code assumes an x86 subarchitecture in a few places.
+Keep those parts for x86 and give other subarchitectures a neutral
+path:
+
+- -mcmodel=large only for x86-64; it does not exist on AArch64.
+- capflags.c, the x86 feature words of struct cpuinfo_um, the x86 parts
+  of asm/cpufeature.h and asm/xor.h and the alternatives/text-patching
+  stubs only with CONFIG_UML_X86.
+- /proc/cpuinfo comes from subarch_show_cpuinfo() on other
+  subarchitectures, in their native format.
+- UM_TASK_SIZE_MAX lets a subarchitecture use a smaller user address
+  space than the host's.
+- PTRACE_GET/SET_THREAD_AREA and GDT_ENTRY_TLS_ENTRIES only where they
+  exist; a 64-byte L1 cache line on arm64.
+- CFLAGS_NO_HARDENING_ARCH adds subarchitecture flags for the stub code.
+- __sprintf_chk is declared variadic, as the compiler's builtin is.
+---
+ arch/um/Makefile                        |  5 +++--
+ arch/um/include/asm/cache.h             |  2 ++
+ arch/um/include/asm/cpufeature.h        |  3 ++-
+ arch/um/include/asm/processor-generic.h |  4 ++++
+ arch/um/include/asm/xor.h               |  4 ++++
+ arch/um/include/shared/common-offsets.h |  2 ++
+ arch/um/kernel/Makefile                 |  3 ++-
+ arch/um/kernel/ptrace.c                 |  6 ++++--
+ arch/um/kernel/um_arch.c                | 19 +++++++++++++++++++
+ arch/um/os-Linux/user_syms.c            |  4 ++--
+ 10 files changed, 44 insertions(+), 8 deletions(-)
+
+diff --git a/arch/um/Makefile b/arch/um/Makefile
+index 721b652ffb6584f10504121303ea8d2bc2b2fe2f..c30ec33a033cebb26238d588a7a93a9a64eb9ff9 100644
+--- a/arch/um/Makefile
++++ b/arch/um/Makefile
+@@ -30,7 +30,7 @@ ifneq ($(filter $(SUBARCH),x86 x86_64 i386),)
+ 	HEADER_ARCH := x86
+ endif
+ 
+-ifdef CONFIG_64BIT
++ifeq ($(HEADER_ARCH)$(CONFIG_64BIT),x86y)
+ 	KBUILD_CFLAGS += -mcmodel=large
+ endif
+ 
+@@ -120,7 +120,8 @@ LINK-$(CONFIG_LD_SCRIPT_DYN) += -no-pie
+ LINK-$(CONFIG_LD_SCRIPT_DYN_RPATH) += -Wl,-rpath,/lib
+ 
+ CFLAGS_NO_HARDENING := $(call cc-option, -fno-PIC,) $(call cc-option, -fno-pic,) \
+-	-fno-stack-protector $(call cc-option, -fno-stack-protector-all)
++	-fno-stack-protector $(call cc-option, -fno-stack-protector-all) \
++	$(CFLAGS_NO_HARDENING_ARCH)
+ 
+ # Options used by linker script
+ export LDS_START      := $(START)
+diff --git a/arch/um/include/asm/cache.h b/arch/um/include/asm/cache.h
+index 5c156273484b606bdacc50beb9a52701042f66bb..b9f4fbdea69a7f824bdb1b312c5250d29262db38 100644
+--- a/arch/um/include/asm/cache.h
++++ b/arch/um/include/asm/cache.h
+@@ -7,6 +7,8 @@
+ # define L1_CACHE_SHIFT		(CONFIG_X86_L1_CACHE_SHIFT)
+ #elif defined(CONFIG_UML_X86) /* 64-bit */
+ # define L1_CACHE_SHIFT		6 /* Should be 7 on Intel */
++#elif defined(CONFIG_UML_ARM64)
++# define L1_CACHE_SHIFT		6
+ #else
+ /* XXX: this was taken from x86, now it's completely random. Luckily only
+  * affects SMP padding. */
+diff --git a/arch/um/include/asm/cpufeature.h b/arch/um/include/asm/cpufeature.h
+index 4354f6984271c085bd52c61f7216f2647c08f240..db17ba6e78d995c3b2e9ec909a9358fc3896d26a 100644
+--- a/arch/um/include/asm/cpufeature.h
++++ b/arch/um/include/asm/cpufeature.h
+@@ -4,7 +4,8 @@
+ 
+ #include <asm/processor.h>
+ 
+-#if defined(__KERNEL__) && !defined(__ASSEMBLER__)
++/* x86 feature words; other subarchitectures describe their CPU elsewhere. */
++#if defined(__KERNEL__) && !defined(__ASSEMBLER__) && defined(CONFIG_UML_X86)
+ 
+ #include <asm/asm.h>
+ #include <linux/bitops.h>
+diff --git a/arch/um/include/asm/processor-generic.h b/arch/um/include/asm/processor-generic.h
+index 7854d51b663983102cf8b3b6e9c00e3b752de369..ee11744f6693a3d08a39d325c946ea89f948384b 100644
+--- a/arch/um/include/asm/processor-generic.h
++++ b/arch/um/include/asm/processor-generic.h
+@@ -15,7 +15,9 @@ struct task_struct;
+ 
+ #include <linux/prefetch.h>
+ 
++#ifdef CONFIG_UML_X86
+ #include <asm/cpufeatures.h>
++#endif
+ 
+ struct mm_struct;
+ 
+@@ -72,10 +74,12 @@ extern void start_thread(struct pt_regs *regs, unsigned long entry,
+ struct cpuinfo_um {
+ 	unsigned long loops_per_jiffy;
+ 	int cache_alignment;
++#ifdef CONFIG_UML_X86
+ 	union {
+ 		__u32		x86_capability[NCAPINTS + NBUGINTS];
+ 		unsigned long	x86_capability_alignment;
+ 	};
++#endif
+ };
+ 
+ extern struct cpuinfo_um boot_cpu_data;
+diff --git a/arch/um/include/asm/xor.h b/arch/um/include/asm/xor.h
+index 647fae200c5d34f103473ec34d136a642e5c2ef1..57cea336b4c2ecae057ff113060599b374504f2d 100644
+--- a/arch/um/include/asm/xor.h
++++ b/arch/um/include/asm/xor.h
+@@ -2,6 +2,9 @@
+ #ifndef _ASM_UM_XOR_H
+ #define _ASM_UM_XOR_H
+ 
++#ifndef CONFIG_UML_X86
++#include <asm-generic/xor.h>
++#else
+ #ifdef CONFIG_64BIT
+ #undef CONFIG_X86_32
+ #define TT_CPU_INF_XOR_DEFAULT (AVX_SELECT(&xor_block_sse_pf64))
+@@ -21,4 +24,5 @@
+ 	(time_travel_mode == TT_MODE_INFCPU ? TT_CPU_INF_XOR_DEFAULT : x)
+ #endif
+ 
++#endif /* CONFIG_UML_X86 */
+ #endif
+diff --git a/arch/um/include/shared/common-offsets.h b/arch/um/include/shared/common-offsets.h
+index 8ca66a1918c3a19ed10145b5525d03df650cd457..c9e4c04150c2137653c13f29ef91cabf6146fb2c 100644
+--- a/arch/um/include/shared/common-offsets.h
++++ b/arch/um/include/shared/common-offsets.h
+@@ -15,6 +15,8 @@ DEFINE(UM_THREAD_SIZE, THREAD_SIZE);
+ DEFINE(UM_NSEC_PER_SEC, NSEC_PER_SEC);
+ DEFINE(UM_NSEC_PER_USEC, NSEC_PER_USEC);
+ 
++#ifdef GDT_ENTRY_TLS_ENTRIES
+ DEFINE(UM_KERN_GDT_ENTRY_TLS_ENTRIES, GDT_ENTRY_TLS_ENTRIES);
++#endif
+ 
+ DEFINE(UM_SECCOMP_ARCH_NATIVE, SECCOMP_ARCH_NATIVE);
+diff --git a/arch/um/kernel/Makefile b/arch/um/kernel/Makefile
+index b8f4e92815992b2019253d0f5a71fc7a1df67107..b6ded4c7990ae59eac1c5c694af0dd37ddaf9473 100644
+--- a/arch/um/kernel/Makefile
++++ b/arch/um/kernel/Makefile
+@@ -17,7 +17,8 @@ always-$(KBUILD_BUILTIN) := vmlinux.lds
+ obj-y = config.o exec.o exitcode.o irq.o ksyms.o mem.o \
+ 	physmem.o process.o ptrace.o reboot.o sigio.o \
+ 	signal.o sysrq.o time.o tlb.o trap.o \
+-	um_arch.o umid.o kmsg_dump.o capflags.o skas/
++	um_arch.o umid.o kmsg_dump.o skas/
++obj-$(CONFIG_UML_X86) += capflags.o
+ obj-y += load_file.o
+ 
+ obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
+diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
+index fdbb37b5c3996188d92cf307d31eeaeca1f0acce..7092caacb241152541c50155280571f7e768a108 100644
+--- a/arch/um/kernel/ptrace.c
++++ b/arch/um/kernel/ptrace.c
+@@ -41,9 +41,9 @@ void ptrace_disable(struct task_struct *child)
+ long arch_ptrace(struct task_struct *child, long request,
+ 		 unsigned long addr, unsigned long data)
+ {
+-	int i, ret;
++	int i __maybe_unused, ret;
+ 	unsigned long __user *p = (void __user *)data;
+-	void __user *vp = p;
++	void __user *vp __maybe_unused = p;
+ 
+ 	switch (request) {
+ 	/* read the word at location addr in the USER area. */
+@@ -91,6 +91,7 @@ long arch_ptrace(struct task_struct *child, long request,
+ 		break;
+ 	}
+ #endif
++#ifdef PTRACE_GET_THREAD_AREA
+ 	case PTRACE_GET_THREAD_AREA:
+ 		ret = ptrace_get_thread_area(child, addr, vp);
+ 		break;
+@@ -98,6 +99,7 @@ long arch_ptrace(struct task_struct *child, long request,
+ 	case PTRACE_SET_THREAD_AREA:
+ 		ret = ptrace_set_thread_area(child, addr, vp);
+ 		break;
++#endif
+ 
+ 	default:
+ 		ret = ptrace_request(child, request, addr, data);
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index ed2f67848a50e7d35306d6beda0fe439593e5082..b9e3124e1e03a2114e78686f85537b2fdfabf8bc 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -24,7 +24,9 @@
+ #include <asm/cpufeature.h>
+ #include <asm/sections.h>
+ #include <asm/setup.h>
++#ifdef CONFIG_UML_X86
+ #include <asm/text-patching.h>
++#endif
+ #include <as-layout.h>
+ #include <arch.h>
+ #include <init.h>
+@@ -58,7 +60,9 @@ static void __init add_arg(char *arg)
+ struct cpuinfo_um boot_cpu_data = {
+ 	.loops_per_jiffy	= 0,
+ 	.cache_alignment	= L1_CACHE_BYTES,
++#ifdef CONFIG_UML_X86
+ 	.x86_capability		= { 0 }
++#endif
+ };
+ 
+ EXPORT_SYMBOL(boot_cpu_data);
+@@ -67,6 +71,7 @@ EXPORT_SYMBOL(boot_cpu_data);
+ /* Changed in setup_arch, which is called in early boot */
+ static char host_info[(__NEW_UTS_LEN + 1) * 5];
+ 
++#ifdef CONFIG_UML_X86
+ static int show_cpuinfo(struct seq_file *m, void *v)
+ {
+ 	int i = 0;
+@@ -90,6 +95,11 @@ static int show_cpuinfo(struct seq_file *m, void *v)
+ 
+ 	return 0;
+ }
++#else
++/* The subarchitecture formats /proc/cpuinfo in its native style. */
++extern int subarch_show_cpuinfo(struct seq_file *m, void *v);
++#define show_cpuinfo subarch_show_cpuinfo
++#endif
+ 
+ static void *c_start(struct seq_file *m, loff_t *pos)
+ {
+@@ -262,11 +272,13 @@ EXPORT_SYMBOL(end_iomem);
+ 
+ static void __init parse_host_cpu_flags(char *line)
+ {
++#ifdef CONFIG_UML_X86
+ 	int i;
+ 	for (i = 0; i < 32*NCAPINTS; i++) {
+ 		if ((x86_cap_flags[i] != NULL) && strstr(line, x86_cap_flags[i]))
+ 			set_cpu_cap(&boot_cpu_data, i);
+ 	}
++#endif
+ }
+ 
+ static void __init parse_cache_line(char *line)
+@@ -333,6 +345,11 @@ int __init linux_main(int argc, char **argv, char **envp)
+ 	task_size = host_task_size;
+ 	if (task_size > (unsigned long long) PTRS_PER_PGD * PGDIR_SIZE)
+ 		task_size = PTRS_PER_PGD * PGDIR_SIZE;
++#ifdef UM_TASK_SIZE_MAX
++	/* The subarchitecture's user address space may be smaller. */
++	if (task_size > UM_TASK_SIZE_MAX)
++		task_size = UM_TASK_SIZE_MAX;
++#endif
+ 
+ 	/*
+ 	 * TASK_SIZE needs to be PGDIR_SIZE aligned or else exit_mmap craps
+@@ -432,6 +449,7 @@ void __init arch_cpu_finalize_init(void)
+ 	os_check_bugs();
+ }
+ 
++#ifdef CONFIG_UML_X86
+ void apply_seal_endbr(s32 *start, s32 *end)
+ {
+ }
+@@ -473,6 +491,7 @@ void *text_poke_copy(void *addr, const void *opcode, size_t len)
+ void smp_text_poke_sync_each_cpu(void)
+ {
+ }
++#endif /* CONFIG_UML_X86 */
+ 
+ void uml_pm_wake(void)
+ {
+diff --git a/arch/um/os-Linux/user_syms.c b/arch/um/os-Linux/user_syms.c
+index a310ae27b479ae80e0ca29e112e8cd4fa7e3edfb..db3c85cc381c734e3f4a673b028ac350d8b9c1b1 100644
+--- a/arch/um/os-Linux/user_syms.c
++++ b/arch/um/os-Linux/user_syms.c
+@@ -20,7 +20,7 @@
+ EXPORT_SYMBOL(strstr);
+ #endif
+ 
+-#ifndef __x86_64__
++#if !defined(__x86_64__) && !defined(__aarch64__)
+ #undef memcpy
+ extern void *memcpy(void *, const void *, size_t);
+ EXPORT_SYMBOL(memcpy);
+@@ -38,6 +38,6 @@ EXPORT_SYMBOL(vsyscall_end);
+ #endif
+ 
+ #ifdef _FORTIFY_SOURCE
+-extern int __sprintf_chk(char *str, int flag, size_t len, const char *format);
++extern int __sprintf_chk(char *str, int flag, size_t len, const char *format, ...);
+ EXPORT_SYMBOL(__sprintf_chk);
+ #endif

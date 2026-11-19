@@ -1,0 +1,608 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Thu, 19 Nov 2026 12:00:00 +0000
+Subject: [PATCH] um: let the subarchitecture handle register transfer and
+ syscall stops
+
+
+Hosts like arm64 have no PTRACE_GETREGS/SETREGS/PEEKUSER/POKEUSER and
+keep the syscall number in a general register. Route the remaining
+direct uses through the subarchitecture and add the hooks it needs:
+
+- ptrace_getregs()/ptrace_setregs() everywhere, and syscall number and
+  return value helpers for the startup checks
+  (UM_HAVE_ARCH_PTRACE_SYSCALL_HELPERS).
+- UM_PTRACE_SYSCALL_STOP_FIXUP lets the subarchitecture repair the
+  register set the host reports at a syscall stop.
+- PT_SYSCALL_NR_IS_GPR: the syscall number is a user register, so it is
+  neither overwritten with -1 after a syscall nor filled in from
+  si_syscall.
+- UPT_SYSCALL_ENTER: the subarchitecture saves the first argument and
+  presets -ENOSYS where the first argument and the result share a
+  register.
+- subarch_report_syscall_entry()/_exit() report syscall stops to a
+  guest tracer the way the subarchitecture's native kernel does.
+- STUB_ENTRY_SP_OFFSET for the stack alignment of the stub,
+  STUB_EXE_START_ASM for compilers without naked functions,
+  STUB_SIGNAL_RESTORER_ASM for a restorer that touches no stack,
+  stub_arch_init() and stub_seccomp_save_state() for CPU state the stub
+  owns, and SIGBUS through the stub in seccomp mode.
+- STUB_SECCOMP_TRAP replaces the seccomp filter's trap with a block
+  that returns data, and UM_SECCOMP_SIGSYS_FIXUP undoes what the host
+  did to the frame of a trapped syscall.
+- CONFIG_UML_STUB_DATA_PAGES sizes the stub data area (default 2), so
+  the stub's signal stack can hold a larger host signal frame.
+- UM_HOST_FAULTINFO_SIGMASK names the host signals whose frame
+  describes their fault (default SIGSEGV): the stub's handler reports
+  it in both modes, and relaying any other signal keeps the thread's
+  last fault.
+- Relayed signals report the address the host gave in siginfo;
+  show_segv_info() prints FAULT_ERROR_CODE(), which a subarchitecture
+  may define.
+---
+ arch/um/Kconfig                         |  7 +++
+ arch/um/include/shared/as-layout.h      |  2 +-
+ arch/um/include/shared/skas/stub-data.h |  3 +-
+ arch/um/kernel/ptrace.c                 | 13 +++++-
+ arch/um/kernel/skas/stub.c              | 10 +++++
+ arch/um/kernel/skas/stub_exe.c          | 54 ++++++++++++++++++++---
+ arch/um/kernel/skas/syscall.c           | 15 +++++++
+ arch/um/kernel/trap.c                   | 15 +++++--
+ arch/um/os-Linux/registers.c            |  5 ++-
+ arch/um/os-Linux/skas/mem.c             |  7 ++-
+ arch/um/os-Linux/skas/process.c         | 58 ++++++++++++++++++++-----
+ arch/um/os-Linux/start_up.c             | 28 +++++++++---
+ 12 files changed, 185 insertions(+), 32 deletions(-)
+
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 93ed850d508ed25952c5b62b4b27680b87a490d7..c7f2ab53fb8b246e4e58ed8ebe66d6a9dfa875c5 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -89,6 +89,13 @@ config NR_CPUS
+ 
+ source "arch/$(HEADER_ARCH)/um/Kconfig"
+ 
++# Pages of the stub data area: one for the syscall queue, the rest is the
++# stub's signal stack, which must hold a host signal frame. A power of two;
++# a subarchitecture with larger frames sets a default first.
++config UML_STUB_DATA_PAGES
++	int
++	default 2
++
+ config MAY_HAVE_RUNTIME_DEPS
+ 	bool
+ 
+diff --git a/arch/um/include/shared/as-layout.h b/arch/um/include/shared/as-layout.h
+index 7c7e17bce403dfc20ced4c8b43f96a4272f3f383..f57d75721a552318de0c76c9329c3cae054e82fd 100644
+--- a/arch/um/include/shared/as-layout.h
++++ b/arch/um/include/shared/as-layout.h
+@@ -23,7 +23,7 @@
+ #define STUB_START stub_start
+ #define STUB_CODE STUB_START
+ #define STUB_DATA (STUB_CODE + UM_KERN_PAGE_SIZE)
+-#define STUB_DATA_PAGES 2
++#define STUB_DATA_PAGES CONFIG_UML_STUB_DATA_PAGES
+ #define STUB_SIZE ((1 + STUB_DATA_PAGES) * UM_KERN_PAGE_SIZE)
+ #define STUB_END (STUB_START + STUB_SIZE)
+ 
+diff --git a/arch/um/include/shared/skas/stub-data.h b/arch/um/include/shared/skas/stub-data.h
+index 27db38e95df9166b31b5dc25aa30c30a1ad67791..462a20bbcd096aa40207b0cc4ac3604594205878 100644
+--- a/arch/um/include/shared/skas/stub-data.h
++++ b/arch/um/include/shared/skas/stub-data.h
+@@ -70,7 +70,8 @@ struct stub_data {
+ 	struct stub_data_arch arch_data;
+ 
+ 	/* Stack for our signal handlers and for calling into . */
+-	unsigned char sigstack[UM_KERN_PAGE_SIZE] __aligned(UM_KERN_PAGE_SIZE);
++	unsigned char sigstack[(STUB_DATA_PAGES - 1) * UM_KERN_PAGE_SIZE]
++		__aligned(UM_KERN_PAGE_SIZE);
+ };
+ 
+ #endif
+diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
+index 7092caacb241152541c50155280571f7e768a108..e89cf205e90710fc44287317e30b923616fc4da1 100644
+--- a/arch/um/kernel/ptrace.c
++++ b/arch/um/kernel/ptrace.c
+@@ -119,6 +119,15 @@ static void send_sigtrap(struct uml_pt_regs *regs, int error_code)
+ 			UPT_IS_USER(regs) ? (void __user *) UPT_IP(regs) : NULL);
+ }
+ 
++/* A subarchitecture may report syscall stops the way its native kernel does */
++#ifndef subarch_report_syscall_entry
++#define subarch_report_syscall_entry(regs) ptrace_report_syscall_entry(regs)
++#endif
++#ifndef subarch_report_syscall_exit
++#define subarch_report_syscall_exit(regs, step) \
++	ptrace_report_syscall_exit(regs, step)
++#endif
++
+ /*
+  * XXX Check TIF_SINGLESTEP for singlestepping check and
+  * PT_PTRACED vs TIF_SYSCALL_TRACE for syscall tracing check
+@@ -137,7 +146,7 @@ int syscall_trace_enter(struct pt_regs *regs)
+ 	if (!test_thread_flag(TIF_SYSCALL_TRACE))
+ 		return 0;
+ 
+-	return ptrace_report_syscall_entry(regs);
++	return subarch_report_syscall_entry(regs);
+ }
+ 
+ void syscall_trace_leave(struct pt_regs *regs)
+@@ -156,7 +165,7 @@ void syscall_trace_leave(struct pt_regs *regs)
+ 	if (!test_thread_flag(TIF_SYSCALL_TRACE))
+ 		return;
+ 
+-	ptrace_report_syscall_exit(regs, 0);
++	subarch_report_syscall_exit(regs, 0);
+ 	/* force do_signal() --> is_syscall() */
+ 	if (ptraced & PT_PTRACED)
+ 		set_thread_flag(TIF_SIGPENDING);
+diff --git a/arch/um/kernel/skas/stub.c b/arch/um/kernel/skas/stub.c
+index 67cab46a602cfb8f5b95f4e371df6e6ed8583447..1dae795087e726cb763927c5628b56794817623b 100644
+--- a/arch/um/kernel/skas/stub.c
++++ b/arch/um/kernel/skas/stub.c
+@@ -118,6 +118,11 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	d->si_offset = (unsigned long)info - (unsigned long)&d->sigstack[0];
+ 	d->mctx_offset = (unsigned long)&uc->uc_mcontext - (unsigned long)&d->sigstack[0];
+ 
++#ifdef stub_seccomp_save_state
++	/* Save arch dependent state that is not part of the mcontext */
++	stub_seccomp_save_state(&d->arch_data);
++#endif
++
+ restart_wait:
+ 	d->futex = FUTEX_IN_KERN;
+ 	do {
+@@ -173,9 +178,14 @@ stub_signal_interrupt(int sig, siginfo_t *info, void *p)
+ 	/* Return so that the host modified mcontext is restored. */
+ }
+ 
++#ifdef STUB_SIGNAL_RESTORER_ASM
++/* A C function could push a frame record before the syscall. */
++STUB_SIGNAL_RESTORER_ASM;
++#else
+ void __section(".__syscall_stub")
+ stub_signal_restorer(void)
+ {
+ 	/* We must not have anything on the stack when doing rt_sigreturn */
+ 	stub_syscall0(__NR_rt_sigreturn);
+ }
++#endif
+diff --git a/arch/um/kernel/skas/stub_exe.c b/arch/um/kernel/skas/stub_exe.c
+index cbafaa684e66eb2dd6a448d47377a947072cf0d0..9888dc9c509a6afa1c09b51d9a349008058a0f96 100644
+--- a/arch/um/kernel/skas/stub_exe.c
++++ b/arch/um/kernel/skas/stub_exe.c
+@@ -10,7 +10,17 @@
+ 
+ void _start(void);
+ 
+-noinline static void real_init(void)
++/*
++ * A syscall from outside the stub raises SIGSYS. A subarchitecture may
++ * replace the trap with a block of STUB_SECCOMP_TRAP_LEN instructions that
++ * returns SECCOMP_RET_TRAP with data.
++ */
++#ifndef STUB_SECCOMP_TRAP
++#define STUB_SECCOMP_TRAP_LEN 1
++#define STUB_SECCOMP_TRAP BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP)
++#endif
++
++noinline static void __used real_init(void)
+ {
+ 	struct stub_init_data init_data;
+ 	unsigned long res;
+@@ -37,6 +47,11 @@ noinline static void real_init(void)
+ 	/* Make sure this process dies if the kernel dies */
+ 	stub_syscall2(__NR_prctl, PR_SET_PDEATHSIG, SIGKILL);
+ 
++#ifdef stub_arch_init
++	/* Host CPU state that userspace must not inherit */
++	stub_arch_init();
++#endif
++
+ 	/* Needed in SECCOMP mode (and safe to do anyway) */
+ 	stub_syscall5(__NR_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+ 
+@@ -90,6 +105,20 @@ noinline static void real_init(void)
+ 				    (unsigned long)&sa, 0, sizeof(sa.sa_mask));
+ 		if (res != 0)
+ 			stub_syscall1(__NR_exit, 14);
++
++#ifdef UM_HOST_FAULTINFO_SIGMASK
++		/* Other signals whose fault the handler reports */
++		for (int i = 1; i < 32; i++) {
++			if (i == SIGSEGV ||
++			    !(UM_HOST_FAULTINFO_SIGMASK & (1UL << i)))
++				continue;
++			res = stub_syscall4(__NR_rt_sigaction, i,
++					    (unsigned long)&sa, 0,
++					    sizeof(sa.sa_mask));
++			if (res != 0)
++				stub_syscall1(__NR_exit, 23);
++		}
++#endif
+ 	} else {
+ 		/* SECCOMP mode uses rt_sigreturn, need to mask all signals */
+ 		sa.sa_mask = ~0ULL;
+@@ -123,6 +152,11 @@ noinline static void real_init(void)
+ 				    (unsigned long)&sa, 0, sizeof(sa.sa_mask));
+ 		if (res != 0)
+ 			stub_syscall1(__NR_exit, 20);
++
++		res = stub_syscall4(__NR_rt_sigaction, SIGBUS,
++				    (unsigned long)&sa, 0, sizeof(sa.sa_mask));
++		if (res != 0)
++			stub_syscall1(__NR_exit, 22);
+ 	}
+ 
+ 	/*
+@@ -147,10 +181,11 @@ noinline static void real_init(void)
+ 			BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xfffff000),
+ 
+ 			/* [4] Jump to [6] if the lower bits are not on the expected page */
+-			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (init_data.stub_start) & 0xfffff000, 1, 0),
++			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (init_data.stub_start) & 0xfffff000,
++				 STUB_SECCOMP_TRAP_LEN, 0),
+ 
+ 			/* [5] Trap call, allow */
+-			BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
++			STUB_SECCOMP_TRAP,
+ 
+ 			/* [6,7] Check architecture */
+ 			BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+@@ -176,12 +211,16 @@ noinline static void real_init(void)
+ 				 4, 0),
+ 			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_munmap,
+ 				 3, 0),
+-#ifdef __i386__
++#if defined(__i386__)
+ 			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_set_thread_area,
+ 				 2, 0),
+-#else
++#elif defined(__x86_64__)
+ 			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_arch_prctl,
+ 				 2, 0),
++#else
++			/* No TLS syscall; keeps the jump offsets above */
++			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigreturn,
++				 2, 0),
+ #endif
+ 			BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigreturn,
+ 				 1, 0),
+@@ -214,6 +253,10 @@ noinline static void real_init(void)
+ 	__builtin_unreachable();
+ }
+ 
++#ifdef STUB_EXE_START_ASM
++/* The subarchitecture writes _start in assembly (no naked functions). */
++STUB_EXE_START_ASM(real_init);
++#else
+ __attribute__((naked)) void _start(void)
+ {
+ 	/*
+@@ -228,3 +271,4 @@ __attribute__((naked)) void _start(void)
+ 	 */
+ 	stub_start(real_init);
+ }
++#endif
+diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
+index ba7494f9bfe41254a0c5987fe50c1d073668130d..3e959f1e83600ba6d86a7478084ea81586286c86 100644
+--- a/arch/um/kernel/skas/syscall.c
++++ b/arch/um/kernel/skas/syscall.c
+@@ -21,7 +21,16 @@ void handle_syscall(struct uml_pt_regs *r)
+ 
+ 	/* Initialize the syscall number and default return value. */
+ 	UPT_SYSCALL_NR(r) = PT_SYSCALL_NR(r->gp);
++#ifdef UPT_SYSCALL_ENTER
++	/*
++	 * The first argument and the return value share a register: the
++	 * subarchitecture saves the argument and sets -ENOSYS only where its
++	 * native kernel does.
++	 */
++	UPT_SYSCALL_ENTER(r);
++#else
+ 	PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
++#endif
+ 
+ 	if (syscall_trace_enter(regs))
+ 		goto out;
+@@ -68,6 +77,12 @@ void handle_syscall(struct uml_pt_regs *r)
+ 			schedule();
+ 		}
+ 	}
++#ifdef UPT_SYSCALL_ENTER
++	else if (syscall != -1) {
++		/* -1 is a skip requested by a tracer or seccomp */
++		PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
++	}
++#endif
+ 
+ out:
+ 	syscall_trace_leave(regs);
+diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
+index 5b80a3a89c201e670a9ac4bf5df33c9c0266fa82..d966467ed95a955725ce1cdf290a991000afcff1 100644
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -236,6 +236,10 @@ int handle_page_fault(unsigned long address, unsigned long ip,
+ 	return 0;
+ }
+ 
++#ifndef FAULT_ERROR_CODE
++#define FAULT_ERROR_CODE(fi) ((fi).error_code)
++#endif
++
+ static void show_segv_info(struct uml_pt_regs *regs)
+ {
+ 	struct task_struct *tsk = current;
+@@ -251,7 +255,7 @@ static void show_segv_info(struct uml_pt_regs *regs)
+ 		task_pid_nr(tsk) > 1 ? KERN_INFO : KERN_EMERG,
+ 		tsk->comm, task_pid_nr(tsk), FAULT_ADDRESS(*fi),
+ 		(void *)UPT_IP(regs), (void *)UPT_SP(regs),
+-		fi->error_code);
++		FAULT_ERROR_CODE(*fi));
+ 
+ 	print_vma_addr(KERN_CONT " in ", UPT_IP(regs));
+ 	printk(KERN_CONT "\n");
+@@ -414,8 +418,13 @@ void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
+ 	err = si->si_errno;
+ 	if ((err == 0) && (siginfo_layout(sig, code) == SIL_FAULT)) {
+ 		struct faultinfo *fi = UPT_FAULTINFO(regs);
+-		current->thread.arch.faultinfo = *fi;
+-		force_sig_fault(sig, code, (void __user *)FAULT_ADDRESS(*fi));
++#ifdef UM_HOST_FAULTINFO_SIGMASK
++		/* Other host signals keep the thread's last fault */
++		if (sig < 32 && (UM_HOST_FAULTINFO_SIGMASK & (1UL << sig)))
++#endif
++			current->thread.arch.faultinfo = *fi;
++		/* The host computed the address for this signal */
++		force_sig_fault(sig, code, (void __user *)si->si_addr);
+ 	} else {
+ 		printk(KERN_ERR "Attempted to relay unknown signal %d (si_code = %d) with errno %d\n",
+ 		       sig, code, err);
+diff --git a/arch/um/os-Linux/registers.c b/arch/um/os-Linux/registers.c
+index bfba2cbc9478ae102a8d60e6eb1e970403462c80..7bdf0335f719fa86a56e25aab41c3732c3abd40b 100644
+--- a/arch/um/os-Linux/registers.c
++++ b/arch/um/os-Linux/registers.c
+@@ -10,6 +10,7 @@
+ #include <sysdep/ptrace.h>
+ #include <sysdep/ptrace_user.h>
+ #include <registers.h>
++#include <ptrace_user.h>
+ #include <stdlib.h>
+ 
+ /* This is set once at boot time and not changed thereafter */
+@@ -21,9 +22,9 @@ int init_pid_registers(int pid)
+ {
+ 	int err;
+ 
+-	err = ptrace(PTRACE_GETREGS, pid, 0, exec_regs);
++	err = ptrace_getregs(pid, exec_regs);
+ 	if (err < 0)
+-		return -errno;
++		return err;
+ 
+ 	err = arch_init_registers(pid);
+ 	if (err < 0)
+diff --git a/arch/um/os-Linux/skas/mem.c b/arch/um/os-Linux/skas/mem.c
+index 8b9921ac3ef8f6995d7dc132fefec210cf91bcef..1dadce7da3ab5ee16c9639647700653337835390 100644
+--- a/arch/um/os-Linux/skas/mem.c
++++ b/arch/um/os-Linux/skas/mem.c
+@@ -67,6 +67,11 @@ static inline unsigned long *check_init_stack(struct mm_id * mm_idp,
+ 
+ static unsigned long syscall_regs[MAX_REG_NR];
+ 
++/* Distance of the stub's initial stack pointer below the stack top */
++#ifndef STUB_ENTRY_SP_OFFSET
++#define STUB_ENTRY_SP_OFFSET sizeof(void *)
++#endif
++
+ static int __init init_syscall_regs(void)
+ {
+ 	get_safe_registers(syscall_regs, NULL);
+@@ -77,7 +82,7 @@ static int __init init_syscall_regs(void)
+ 	syscall_regs[REGS_SP_INDEX] = STUB_DATA +
+ 		offsetof(struct stub_data, sigstack) +
+ 		sizeof(((struct stub_data *) 0)->sigstack) -
+-		sizeof(void *);
++		STUB_ENTRY_SP_OFFSET;
+ 
+ 	return 0;
+ }
+diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
+index 0bc10cd4cbed418752272bd4c0e8f8ed3c8ec12f..66f85df2c1a59ff331e1fa5b403c84dbb20ecde6 100644
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -90,10 +90,11 @@ static const char *ptrace_reg_name(int idx)
+ static int ptrace_dump_regs(int pid)
+ {
+ 	unsigned long regs[MAX_REG_NR];
+-	int i;
++	int i, err;
+ 
+-	if (ptrace(PTRACE_GETREGS, pid, 0, regs) < 0)
+-		return -errno;
++	err = ptrace_getregs(pid, regs);
++	if (err)
++		return err;
+ 
+ 	printk(UM_KERN_ERR "Stub registers -\n");
+ 	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+@@ -248,11 +249,21 @@ void wait_stub_done_seccomp(struct mm_id *mm_idp, int running, int wait_sigsys)
+ 
+ extern unsigned long current_stub_stack(void);
+ 
+-static void get_skas_faultinfo(int pid, struct faultinfo *fi)
++/*
++ * Host signals whose signal frame describes the fault that raised them; the
++ * stub's handler reports it. A subarchitecture may add signals.
++ */
++#ifndef UM_HOST_FAULTINFO_SIGMASK
++#define UM_HOST_FAULTINFO_SIGMASK (1UL << SIGSEGV)
++#endif
++#define UM_HOST_FAULTINFO(sig) \
++	((sig) > 0 && (sig) < 32 && (UM_HOST_FAULTINFO_SIGMASK & (1UL << (sig))))
++
++static void get_skas_faultinfo(int pid, struct faultinfo *fi, int sig)
+ {
+ 	int err;
+ 
+-	err = ptrace(PTRACE_CONT, pid, 0, SIGSEGV);
++	err = ptrace(PTRACE_CONT, pid, 0, sig);
+ 	if (err) {
+ 		printk(UM_KERN_ERR "Failed to continue stub, pid = %d, "
+ 		       "errno = %d\n", pid, errno);
+@@ -637,12 +648,19 @@ void userspace(struct uml_pt_regs *regs)
+ 			regs->is_user = 1;
+ 
+ 			/* Fill in ORIG_RAX and extract fault information */
++#ifndef PT_SYSCALL_NR_IS_GPR
+ 			PT_SYSCALL_NR(regs->gp) = si->si_syscall;
+-			if (sig == SIGSEGV) {
++#endif
++			if (UM_HOST_FAULTINFO(sig)) {
+ 				mcontext_t *mcontext = (void *)&proc_data->sigstack[proc_data->mctx_offset];
+ 
+ 				GET_FAULTINFO_FROM_MC(regs->faultinfo, mcontext);
+ 			}
++#ifdef UM_SECCOMP_SIGSYS_FIXUP
++			/* Undo what the host did to the frame of a trapped syscall */
++			if (sig == SIGSYS)
++				UM_SECCOMP_SIGSYS_FIXUP(regs, si);
++#endif
+ 		} else {
+ 			int pid = mm_id->pid;
+ 
+@@ -665,7 +683,7 @@ void userspace(struct uml_pt_regs *regs)
+ 			 * fail.  In this case, there is nothing to do but
+ 			 * just kill the process.
+ 			 */
+-			if (ptrace(PTRACE_SETREGS, pid, 0, regs->gp)) {
++			if (ptrace_setregs(pid, regs->gp)) {
+ 				printk(UM_KERN_ERR "%s - ptrace set regs failed, errno = %d\n",
+ 				       __func__, errno);
+ 				fatal_sigsegv();
+@@ -696,7 +714,7 @@ void userspace(struct uml_pt_regs *regs)
+ 			}
+ 
+ 			regs->is_user = 1;
+-			if (ptrace(PTRACE_GETREGS, pid, 0, regs->gp)) {
++			if (ptrace_getregs(pid, regs->gp)) {
+ 				printk(UM_KERN_ERR "%s - PTRACE_GETREGS failed, errno = %d\n",
+ 				       __func__, errno);
+ 				fatal_sigsegv();
+@@ -708,6 +726,20 @@ void userspace(struct uml_pt_regs *regs)
+ 				fatal_sigsegv();
+ 			}
+ 
++#ifdef UM_PTRACE_SYSCALL_STOP_FIXUP
++			/*
++			 * Some hosts report clobbered registers at a syscall
++			 * stop; the subarchitecture recovers them first.
++			 */
++			if (WIFSTOPPED(status) &&
++			    WSTOPSIG(status) == (SIGTRAP | 0x80) &&
++			    UM_PTRACE_SYSCALL_STOP_FIXUP(pid, regs)) {
++				printk(UM_KERN_ERR "%s - syscall stop fixup failed, errno = %d\n",
++				       __func__, errno);
++				fatal_sigsegv();
++			}
++#endif
++
+ 			if (WIFSTOPPED(status)) {
+ 				sig = WSTOPSIG(status);
+ 
+@@ -719,9 +751,6 @@ void userspace(struct uml_pt_regs *regs)
+ 				 */
+ 				switch (sig) {
+ 				case SIGSEGV:
+-					get_skas_faultinfo(pid,
+-							   &regs->faultinfo);
+-					fallthrough;
+ 				case SIGTRAP:
+ 				case SIGILL:
+ 				case SIGBUS:
+@@ -735,6 +764,11 @@ void userspace(struct uml_pt_regs *regs)
+ 					si = NULL;
+ 					break;
+ 				}
++
++				/* Last: the stub's handler ends in another stop */
++				if (UM_HOST_FAULTINFO(sig))
++					get_skas_faultinfo(pid, &regs->faultinfo,
++							   sig);
+ 			} else {
+ 				sig = 0;
+ 			}
+@@ -781,8 +815,10 @@ void userspace(struct uml_pt_regs *regs)
+ 			interrupt_end();
+ 
+ 			/* Avoid -ERESTARTSYS handling in host */
++#ifndef PT_SYSCALL_NR_IS_GPR
+ 			if (PT_SYSCALL_NR_OFFSET != PT_SYSCALL_RET_OFFSET)
+ 				PT_SYSCALL_NR(regs->gp) = -1;
++#endif
+ 		}
+ 	}
+ }
+diff --git a/arch/um/os-Linux/start_up.c b/arch/um/os-Linux/start_up.c
+index a827c2e01aa53a5ad927d92bd2cd1c19ead67dd2..96b247ab19e16587811f30a628037e79b916bc7a 100644
+--- a/arch/um/os-Linux/start_up.c
++++ b/arch/um/os-Linux/start_up.c
+@@ -18,7 +18,9 @@
+ #include <sys/wait.h>
+ #include <sys/time.h>
+ #include <sys/resource.h>
++#if defined(__i386__) || defined(__x86_64__)
+ #include <asm/ldt.h>
++#endif
+ #include <asm/unistd.h>
+ #include <init.h>
+ #include <os.h>
+@@ -139,6 +141,23 @@ static void stop_ptraced_child(int pid, int exitcode)
+ 	}
+ }
+ 
++#ifndef UM_HAVE_ARCH_PTRACE_SYSCALL_HELPERS
++static long ptrace_get_syscall_nr(int pid)
++{
++	return ptrace(PTRACE_PEEKUSER, pid, PT_SYSCALL_NR_OFFSET, 0);
++}
++
++static int ptrace_set_syscall_nr(int pid, long nr)
++{
++	return ptrace(PTRACE_POKEUSER, pid, PT_SYSCALL_NR_OFFSET, nr);
++}
++
++static int ptrace_set_syscall_ret(int pid, long ret)
++{
++	return ptrace(PTRACE_POKEUSER, pid, PT_SYSCALL_RET_OFFSET, ret);
++}
++#endif
++
+ static void __init check_sysemu(void)
+ {
+ 	int pid, n, status, count=0;
+@@ -165,8 +184,7 @@ static void __init check_sysemu(void)
+ 					  "doesn't singlestep");
+ 				goto fail;
+ 			}
+-			n = ptrace(PTRACE_POKEUSER, pid, PT_SYSCALL_RET_OFFSET,
+-				   os_getpid());
++			n = ptrace_set_syscall_ret(pid, os_getpid());
+ 			if (n < 0)
+ 				fatal_perror("check_sysemu : failed to modify "
+ 					     "system call return");
+@@ -216,11 +234,9 @@ static void __init check_ptrace(void)
+ 			fatal("check_ptrace : expected (SIGTRAP|0x80), "
+ 			       "got status = %d", status);
+ 
+-		syscall = ptrace(PTRACE_PEEKUSER, pid, PT_SYSCALL_NR_OFFSET,
+-				 0);
++		syscall = ptrace_get_syscall_nr(pid);
+ 		if (syscall == __NR_getpid) {
+-			n = ptrace(PTRACE_POKEUSER, pid, PT_SYSCALL_NR_OFFSET,
+-				   __NR_getppid);
++			n = ptrace_set_syscall_nr(pid, __NR_getppid);
+ 			if (n < 0)
+ 				fatal_perror("check_ptrace : failed to modify "
+ 					     "system call");

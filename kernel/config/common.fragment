@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# UML/arm64 basics, merged over arch/um/configs/arm64_defconfig by
+# kernel/scripts/build.sh. Every line must hold in the final .config
+# (kernel/scripts/check-config.py).
+
+# Identity and diagnostics; warnings fail the build, x29 is a frame record
+# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_LOCALVERSION=""
+CONFIG_WERROR=y
+CONFIG_FRAME_POINTER=y
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+CONFIG_PRINTK=y
+CONFIG_LOG_BUF_SHIFT=17
+CONFIG_PRINTK_TIME=y
+CONFIG_FRAME_WARN=2048
+
+# The binary is one static host executable; no modules (stock .ko files
+# target another kernel).
+CONFIG_STATIC_LINK=y
+# CONFIG_MODULES is not set
+CONFIG_KERNEL_STACK_ORDER=2
+# CONFIG_UML_TIME_TRAVEL_SUPPORT is not set
+
+# Console: stdio, no management console (it needs a socket in the umid
+# directory), no host filesystem.
+CONFIG_STDERR_CONSOLE=y
+CONFIG_SSL=y
+CONFIG_NULL_CHAN=y
+CONFIG_PTY_CHAN=y
+CONFIG_TTY_CHAN=y
+# CONFIG_MCONSOLE is not set
+# CONFIG_HOSTFS is not set
+CONFIG_UNIX98_PTYS=y
+
+# Disks and filesystems
+CONFIG_BLK_DEV=y
+CONFIG_BLK_DEV_UBD=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_PROC_FS=y
+CONFIG_PROC_SYSCTL=y
+CONFIG_SYSFS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_TMPFS_XATTR=y
+
+# Userspace ABI
+CONFIG_BINFMT_ELF=y
+CONFIG_BINFMT_SCRIPT=y
+CONFIG_MULTIUSER=y
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_FUTEX=y
+CONFIG_EPOLL=y
+CONFIG_SIGNALFD=y
+CONFIG_TIMERFD=y
+CONFIG_EVENTFD=y
+CONFIG_AIO=y
+CONFIG_SECCOMP=y
+CONFIG_SECCOMP_FILTER=y
+CONFIG_UML_ARM64_ELF_HWCAP=0x32bfff
+CONFIG_UML_ARM64_ELF_HWCAP2=0x0
+CONFIG_UML_ARM64_MIDR=0x000f0010
+
+# Networking core (UNIX sockets are needed by any init)
+CONFIG_NET=y
+CONFIG_UNIX=y
+CONFIG_INET=y
+CONFIG_PACKET=y
+
+# Timekeeping
+CONFIG_NO_HZ=y
+CONFIG_HIGH_RES_TIMERS=y
