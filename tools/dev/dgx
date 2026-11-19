@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Run a command on the aarch64 Linux build server, inside the project's work
+# directory there. Settings come from tools/dev/dgx.local.env (ignored by git;
+# see dgx.local.env.example).
+#
+#   tools/dev/dgx 'uname -a'
+#   tools/dev/dgx --sync            copy this checkout to <workdir>/src first
+#   tools/dev/dgx --sync 'cmake --workflow --preset check-unit'
+#
+# The command runs under `timeout` (VAN_DGX_TIMEOUT seconds, default 3600) and
+# `nice`, because the server is shared.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+env_file="$here/dgx.local.env"
+if [ ! -f "$env_file" ]; then
+	echo "dgx: $env_file is missing; copy dgx.local.env.example" >&2
+	exit 2
+fi
+# shellcheck disable=SC1090
+. "$env_file"
+: "${VAN_DGX_HOST:?}" "${VAN_DGX_USER:?}" "${VAN_DGX_KEY:?}" "${VAN_DGX_WORKDIR:?}"
+timeout_s=${VAN_DGX_TIMEOUT:-3600}
+
+ssh_cmd() {
+	ssh -i "$VAN_DGX_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+		-o ConnectTimeout=15 -o ServerAliveInterval=30 \
+		"$VAN_DGX_USER@$VAN_DGX_HOST" "$@"
+}
+
+if [ "${1:-}" = "--sync" ]; then
+	shift
+	ssh_cmd "mkdir -p '$VAN_DGX_WORKDIR/src'"
+	rsync -a --delete \
+		--exclude '/.build/' --exclude '/.local/' --exclude '/images/cache/' \
+		--exclude '.DS_Store' --exclude '__pycache__/' --exclude 'xcuserdata/' \
+		-e "ssh -i $VAN_DGX_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15" \
+		"$root/" "$VAN_DGX_USER@$VAN_DGX_HOST:$VAN_DGX_WORKDIR/src/"
+	[ $# -eq 0 ] && exit 0
+	set -- "cd src && $*"
+fi
+
+[ $# -gt 0 ] || { echo "usage: dgx [--sync] '<command>'" >&2; exit 2; }
+cmd=$*
+# The command travels base64-encoded so that quotes and newlines survive the
+# remote shell unchanged; it must not read stdin.
+b64=$(printf '%s' "$cmd" | base64 | tr -d '\n')
+ssh_cmd "cd '$VAN_DGX_WORKDIR' 2>/dev/null || cd; timeout --kill-after=30 $timeout_s nice -n 10 sh -c \"\$(echo $b64 | base64 -d)\"" </dev/null

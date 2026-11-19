@@ -1,0 +1,21 @@
+# Build trees and caches
+/.build/
+/build/
+__pycache__/
+*.pyc
+compile_commands.json
+CMakeUserPresets.json
+
+# Local, never published: research notes, machine settings, downloads
+/.local/
+*.local.env
+*.local.xcconfig
+/images/cache/
+
+# Xcode and editors
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.DS_Store
+.idea/
+.vscode/

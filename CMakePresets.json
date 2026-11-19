@@ -1,0 +1,137 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 27, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "host",
+      "displayName": "Host (macOS arm64 or Linux aarch64), debug",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "host-release",
+      "displayName": "Host, optimized with debug info (performance work)",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    },
+    {
+      "name": "host-asan",
+      "displayName": "Host, AddressSanitizer and UndefinedBehaviorSanitizer",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "VAN_SANITIZE": "ON" }
+    },
+    {
+      "name": "ios-device",
+      "displayName": "iOS device arm64 libraries",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/apple-ios.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "VAN_IOS_SDK": "iphoneos" }
+    },
+    {
+      "name": "ios-simulator",
+      "displayName": "iOS Simulator arm64 libraries",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/apple-ios.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "VAN_IOS_SDK": "iphonesimulator" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "host", "configurePreset": "host" },
+    { "name": "host-release", "configurePreset": "host-release" },
+    { "name": "host-asan", "configurePreset": "host-asan" },
+    { "name": "ios-device", "configurePreset": "ios-device" },
+    { "name": "ios-simulator", "configurePreset": "ios-simulator" }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "unit",
+      "inherits": "base",
+      "configurePreset": "host",
+      "filter": { "include": { "label": "^unit$" } }
+    },
+    {
+      "name": "tooling",
+      "inherits": "base",
+      "configurePreset": "host",
+      "filter": { "include": { "label": "^tooling$" } }
+    },
+    {
+      "name": "integration",
+      "inherits": "base",
+      "configurePreset": "host",
+      "filter": { "include": { "label": "^integration$" } }
+    },
+    {
+      "name": "unit-asan",
+      "inherits": "base",
+      "configurePreset": "host-asan",
+      "filter": { "include": { "label": "^unit$" } }
+    },
+    {
+      "name": "perf",
+      "inherits": "base",
+      "configurePreset": "host-release",
+      "filter": { "include": { "label": "^perf$" } },
+      "execution": { "noTestsAction": "ignore" }
+    }
+  ],
+  "workflowPresets": [
+    {
+      "name": "check-unit",
+      "steps": [
+        { "type": "configure", "name": "host" },
+        { "type": "build", "name": "host" },
+        { "type": "test", "name": "unit" }
+      ]
+    },
+    {
+      "name": "check-tooling",
+      "steps": [
+        { "type": "configure", "name": "host" },
+        { "type": "build", "name": "host" },
+        { "type": "test", "name": "tooling" }
+      ]
+    },
+    {
+      "name": "check-integration",
+      "steps": [
+        { "type": "configure", "name": "host" },
+        { "type": "build", "name": "host" },
+        { "type": "test", "name": "integration" }
+      ]
+    },
+    {
+      "name": "check-asan",
+      "steps": [
+        { "type": "configure", "name": "host-asan" },
+        { "type": "build", "name": "host-asan" },
+        { "type": "test", "name": "unit-asan" }
+      ]
+    },
+    {
+      "name": "check-perf",
+      "steps": [
+        { "type": "configure", "name": "host-release" },
+        { "type": "build", "name": "host-release" },
+        { "type": "test", "name": "perf" }
+      ]
+    }
+  ]
+}
