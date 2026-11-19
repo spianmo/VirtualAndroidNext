@@ -16,10 +16,16 @@ set(VAN_TEST_SUITES unit tooling integration)
 
 # van_add_test(NAME <name> SUITE <suite> COMMAND <cmd...>
 #              [TIMEOUT <s>] [LABELS <l...>] [ENVIRONMENT <k=v...>]
-#              [WORKING_DIRECTORY <dir>] [REQUIRES <path...>])
+#              [WORKING_DIRECTORY <dir>] [REQUIRES <path...>]
+#              [SKIP_RETURN_CODE <n>] [RESOURCE_LOCK <name...>])
+#
+# REQUIRES skips the test at configure time when an input is absent.
+# SKIP_RETURN_CODE reports the test as skipped when it exits with <n>, for an
+# input that is only known at run time (a network service, an Xcode platform).
+# RESOURCE_LOCK keeps tests that share a work directory from running together.
 function(van_add_test)
-    cmake_parse_arguments(T "" "NAME;SUITE;TIMEOUT;WORKING_DIRECTORY"
-        "COMMAND;LABELS;ENVIRONMENT;REQUIRES" ${ARGN})
+    cmake_parse_arguments(T "" "NAME;SUITE;TIMEOUT;WORKING_DIRECTORY;SKIP_RETURN_CODE"
+        "COMMAND;LABELS;ENVIRONMENT;REQUIRES;RESOURCE_LOCK" ${ARGN})
     if(T_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "van_add_test: unexpected arguments ${T_UNPARSED_ARGUMENTS}")
     endif()
@@ -68,19 +74,32 @@ function(van_add_test)
         LABELS "${T_SUITE};${T_LABELS}"
         TIMEOUT ${T_TIMEOUT}
         ENVIRONMENT "VAN_TEST_SCRATCH=${scratch};VAN_SOURCE_DIR=${PROJECT_SOURCE_DIR};${T_ENVIRONMENT}")
+    if(DEFINED T_SKIP_RETURN_CODE)
+        set_tests_properties(${T_NAME} PROPERTIES SKIP_RETURN_CODE ${T_SKIP_RETURN_CODE})
+    endif()
+    if(T_RESOURCE_LOCK)
+        set_tests_properties(${T_NAME} PROPERTIES RESOURCE_LOCK "${T_RESOURCE_LOCK}")
+    endif()
 endfunction()
 
 # van_add_python_test(NAME <name> SUITE <tooling|integration> SCRIPT <file>
-#                     [ARGS <a...>] [TIMEOUT <s>] [LABELS ...] [REQUIRES ...])
+#                     [ARGS <a...>] [TIMEOUT <s>] [LABELS ...] [REQUIRES ...]
+#                     [SKIP_RETURN_CODE <n>] [RESOURCE_LOCK <name...>])
 function(van_add_python_test)
-    cmake_parse_arguments(T "" "NAME;SUITE;SCRIPT;TIMEOUT"
-        "ARGS;LABELS;ENVIRONMENT;REQUIRES" ${ARGN})
+    cmake_parse_arguments(T "" "NAME;SUITE;SCRIPT;TIMEOUT;SKIP_RETURN_CODE"
+        "ARGS;LABELS;ENVIRONMENT;REQUIRES;RESOURCE_LOCK" ${ARGN})
     if(T_SUITE STREQUAL "unit")
         message(FATAL_ERROR "van_add_python_test(${T_NAME}): scripts are not unit tests")
     endif()
     set(extra)
     if(T_TIMEOUT)
         list(APPEND extra TIMEOUT ${T_TIMEOUT})
+    endif()
+    if(DEFINED T_SKIP_RETURN_CODE)
+        list(APPEND extra SKIP_RETURN_CODE ${T_SKIP_RETURN_CODE})
+    endif()
+    if(T_RESOURCE_LOCK)
+        list(APPEND extra RESOURCE_LOCK ${T_RESOURCE_LOCK})
     endif()
     van_add_test(NAME ${T_NAME} SUITE ${T_SUITE}
         COMMAND ${Python3_EXECUTABLE} -I -B "${T_SCRIPT}" ${T_ARGS}

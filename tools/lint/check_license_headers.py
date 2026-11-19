@@ -17,9 +17,11 @@ from pathlib import Path
 SOURCE_SUFFIXES = {
     ".c", ".cc", ".cpp", ".h", ".hpp", ".ipp", ".inc", ".S", ".s", ".mm", ".m",
     ".swift", ".py", ".sh", ".cmake", ".txt", ".ld", ".lds",
+    ".yml", ".yaml", ".xcconfig", ".plist", ".entitlements", ".xcprivacy",
+    ".tbl", ".fragment", ".profile",
 }
 SHEBANG_TOOLS = re.compile(r"^#!.*\b(sh|bash|python3?)\b")
-SPDX = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+\- ()]+?)\s*(\*/)?$")
+SPDX = re.compile(r"SPDX-License-Identifier:\s*([A-Za-z0-9.+\- ()]+?)\s*(\*/|-->)?$")
 
 # Paths that are not first-party source or carry their own licence text.
 EXEMPT = (
