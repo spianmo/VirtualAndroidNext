@@ -26,6 +26,7 @@ set(VAN_COMPONENTS
     images     # stock emulator image catalog, profiles, installer, boot inputs
     devices    # host device models of the ranchu board
     runtime    # kernel loader and host bridge
+    app        # iOS app: registers scripts/test.sh with CTest (macOS)
     tools      # developer tools that CMake builds
     tests      # repository-wide checks
 )

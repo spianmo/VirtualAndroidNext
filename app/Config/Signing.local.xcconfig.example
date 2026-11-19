@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Copy to Signing.local.xcconfig (ignored by git) and fill in your values.
+// Nothing here may be committed.
+
+// Your Apple Developer Team ID (10 characters, Xcode > Settings > Accounts).
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+
+// A bundle id registered to your team, with the "Increased Memory Limit"
+// and "Extended Virtual Addressing" capabilities enabled on its App ID.
+VAN_BUNDLE_ID = com.example.virtualandroidnext

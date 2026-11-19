@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Swift wrapper over the images component's C API
+// (images/include/van/images.h). Every string the library returns is copied
+// into a Swift value inside the call that produced it, so no borrowed C
+// storage escapes. The C handles are not thread-safe: ImageCatalog serialises
+// its calls with a lock; a ProfileSet is only read after loading.
+import Foundation
+import VanImages
+
+/// A failure reported by the images library.
+struct ImagesError: Error, LocalizedError, Equatable {
+    var code: Int32
+    var message: String
+
+    var errorDescription: String? { message }
+    var isCancelled: Bool { code == Int32(VAN_IMG_ERR_CANCELLED) }
+
+    init(code: Int32, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    init(_ err: van_img_error) {
+        code = err.code
+        message = withUnsafeBytes(of: err.message) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        if message.isEmpty {
+            message = "images library error \(err.code)"
+        }
+    }
+}
+
+/// Progress of a long call: (stage, done, total) -> false cancels.
+typealias ImagesProgress = (String, UInt64, UInt64) -> Bool
+
+private func cString(_ p: UnsafePointer<CChar>?) -> String {
+    p.map { String(cString: $0) } ?? ""
+}
+
+/// The NUL-terminated string in a buffer the library filled.
+private func cString(_ buffer: [CChar]) -> String {
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+}
+
+/// C strings that live until the pool is released (arguments of one call).
+private final class CStringPool {
+    private var storage: [UnsafeMutablePointer<CChar>] = []
+
+    func make(_ s: String) -> UnsafePointer<CChar> {
+        guard let p = strdup(s) else { fatalError("out of memory") }
+        storage.append(p)
+        return UnsafePointer(p)
+    }
+
+    func make(optional s: String?) -> UnsafePointer<CChar>? {
+        s.map { make($0) }
+    }
+
+    deinit {
+        storage.forEach { free($0) }
+    }
+}
+
+private final class ProgressBox {
+    let fn: ImagesProgress
+    init(_ fn: @escaping ImagesProgress) { self.fn = fn }
+}
+
+private let progressTrampoline: van_img_progress_fn = { ctx, stage, done, total in
+    guard let ctx else { return true }
+    let box = Unmanaged<ProgressBox>.fromOpaque(ctx).takeUnretainedValue()
+    return box.fn(cString(stage), done, total)
+}
+
+/// Calls `body` with a C progress callback and context for `progress`.
+private func withProgress<T>(_ progress: ImagesProgress?,
+                             _ body: (van_img_progress_fn?, UnsafeMutableRawPointer?) throws -> T) rethrows -> T {
+    guard let progress else { return try body(nil, nil) }
+    let box = ProgressBox(progress)
+    return try withExtendedLifetime(box) {
+        try body(progressTrampoline, Unmanaged.passUnretained(box).toOpaque())
+    }
+}
+
+private func check(_ rc: Int32, _ err: van_img_error) throws {
+    if rc != Int32(VAN_IMG_OK) {
+        throw ImagesError(err)
+    }
+}
+
+enum Images {
+    static var apiVersion: Int { Int(van_img_api_version()) }
+    /// The C header this app was compiled against.
+    static var headerAPIVersion: Int { Int(VAN_IMG_API_VERSION) }
+
+    static var googleBaseURL: String { cString(van_img_default_base_url()) }
+
+    /// Site lists to try, newest first ("addons_list-7.xml", ...).
+    static var siteListNames: [String] {
+        var names: [String] = []
+        var i = 0
+        while let p = van_img_site_list_name(i) {
+            names.append(String(cString: p))
+            i += 1
+        }
+        return names
+    }
+
+    static func androidReleaseName(apiMajor: Int) -> String {
+        cString(van_img_android_release_name(Int32(apiMajor)))
+    }
+
+    static func sha1Hex(_ data: Data) -> String {
+        var out = [CChar](repeating: 0, count: 41)
+        data.withUnsafeBytes { raw in
+            van_img_sha1_hex(raw.baseAddress, raw.count, &out)
+        }
+        return cString(out)
+    }
+
+    static func sha1Hex(_ text: String) -> String {
+        sha1Hex(Data(text.utf8))
+    }
+
+    /// The warning for licences that restrict where ARM code may run or
+    /// forbid devices (arm-dbt, preview); nil when there is none.
+    static func licenseWarning(_ licenseID: String) -> String? {
+        let n = van_img_license_warning(licenseID, nil, 0)
+        guard n > 0 else { return nil }
+        var buf = [CChar](repeating: 0, count: n + 1)
+        _ = van_img_license_warning(licenseID, &buf, buf.count)
+        return cString(buf)
+    }
+
+    /// Checks size and SHA-1 of a downloaded archive.
+    static func verify(file: URL, sha1: String, size: UInt64, progress: ImagesProgress? = nil) throws {
+        var err = van_img_error()
+        let rc = withProgress(progress) { fn, ctx in
+            van_img_verify_file(file.path, sha1, size, fn, ctx, &err)
+        }
+        try check(rc, err)
+    }
+
+    struct InstallRequest {
+        var source: URL
+        var store: URL
+        var packagePath: String
+        var revision: Int
+        var licenseSHA1: String?
+        var replace = true
+    }
+
+    /// Verifies and installs a downloaded archive of a catalog package into
+    /// the store; returns the installed directory.
+    static func install(_ req: InstallRequest, catalog: ImageCatalog, profiles: ProfileSet?,
+                        progress: ImagesProgress? = nil) throws -> URL {
+        let pool = CStringPool()
+        var args = van_img_install_args()
+        args.source = pool.make(req.source.path)
+        args.store_dir = pool.make(req.store.path)
+        args.package_path = pool.make(req.packagePath)
+        args.revision = Int32(req.revision)
+        args.license_sha1 = pool.make(optional: req.licenseSHA1)
+        args.profiles = profiles?.handle
+        args.replace = req.replace
+        args.allow_unverified = false
+        var out = [CChar](repeating: 0, count: 4096)
+        var err = van_img_error()
+        let rc: Int32 = catalog.withHandle { cat in
+            args.catalog = cat
+            return withProgress(progress) { fn, ctx in
+                van_img_install(&args, fn, ctx, &out, out.count, &err)
+            }
+        }
+        try withExtendedLifetime(pool) { try check(rc, err) }
+        return URL(fileURLWithPath: cString(out), isDirectory: true)
+    }
+
+    struct PrepareSettings: Equatable {
+        var ramMiB: UInt32 = 0          // 0: profile default
+        var userdataMiB: UInt64 = 0     // 0: profile default
+        var resetData = false
+    }
+
+    /// Writes the boot inputs of one instance and returns the path of its
+    /// boot.json.
+    static func prepare(installed: URL, instance: URL, profiles: ProfileSet,
+                        settings: PrepareSettings, progress: ImagesProgress? = nil) throws -> URL {
+        let pool = CStringPool()
+        var args = van_img_prepare_args()
+        args.installed_dir = pool.make(installed.path)
+        args.out_dir = pool.make(instance.path)
+        args.profiles = profiles.handle
+        args.ram_mib = settings.ramMiB
+        args.userdata_mib = settings.userdataMiB
+        args.reset_data = settings.resetData
+        var out = [CChar](repeating: 0, count: 4096)
+        var err = van_img_error()
+        let rc = withProgress(progress) { fn, ctx in
+            van_img_prepare(&args, fn, ctx, &out, out.count, &err)
+        }
+        try withExtendedLifetime(pool) { try check(rc, err) }
+        return URL(fileURLWithPath: cString(out))
+    }
+}
+
+/// The per-API profiles (the app bundles images/profiles). Immutable after
+/// loading, so it is shared between threads.
+final class ProfileSet: @unchecked Sendable {
+    let handle: OpaquePointer
+
+    init(directory: URL) throws {
+        var err = van_img_error()
+        guard let h = van_img_profiles_load(directory.path, &err) else {
+            throw ImagesError(err)
+        }
+        handle = h
+    }
+
+    deinit {
+        van_img_profiles_free(handle)
+    }
+}
+
+/// One package of the catalog, copied out of the library.
+struct CatalogImage: Identifiable, Hashable, Sendable, Codable {
+    /// "<path>@<revision>"
+    var id: String { "\(path)@\(revision)" }
+
+    var path: String
+    var platform: String
+    var tag: String
+    var tagDisplay: String
+    var abi: String
+    var apiLevel: String
+    var android: String
+    var codename: String
+    var displayName: String
+    var vendor: String
+    var licenseID: String
+    var channel: String
+    var site: String
+    var url: String
+    var sha1: String
+    var storeID: String
+    var apiMajor: Int
+    var apiMinor: Int
+    var extensionLevel: Int
+    var revision: Int
+    var channelIndex: Int
+    var pageSize: UInt32
+    var size: UInt64
+    var preview: Bool
+    var licenseWarning: Bool
+    /// 1..3; 0: unsupported (see supportReason).
+    var tier: Int
+    var profileID: String
+    var supportReason: String
+
+    var supported: Bool { tier > 0 }
+    /// An SDK-extension image (api-level "36x" or an "-ext" platform).
+    var isExtension: Bool { apiLevel.hasSuffix("x") || platform.contains("-ext") }
+
+    init(_ i: van_img_package_info) {
+        path = cString(i.path)
+        platform = cString(i.platform)
+        tag = cString(i.tag)
+        tagDisplay = cString(i.tag_display)
+        abi = cString(i.abi)
+        apiLevel = cString(i.api_level)
+        android = cString(i.android)
+        codename = cString(i.codename)
+        displayName = cString(i.display_name)
+        vendor = cString(i.vendor)
+        licenseID = cString(i.license_id)
+        channel = cString(i.channel)
+        site = cString(i.site)
+        url = cString(i.url)
+        sha1 = cString(i.sha1)
+        storeID = cString(i.store_id)
+        apiMajor = Int(i.api_major)
+        apiMinor = Int(i.api_minor)
+        extensionLevel = Int(i.extension_level)
+        revision = Int(i.revision)
+        channelIndex = Int(i.channel_index)
+        pageSize = i.page_size
+        size = i.size
+        preview = i.preview
+        licenseWarning = i.license_warning
+        tier = Int(i.tier)
+        profileID = cString(i.profile_id)
+        supportReason = cString(i.support_reason)
+    }
+}
+
+/// The selection the library runs (van_img_filter).
+struct CatalogQuery: Equatable {
+    var abi: String? = "arm64-v8a"
+    /// 4096 or 16384; 0: any.
+    var pageSize: UInt32 = 0
+    var includePreviews = true
+    /// 0 stable .. 3 canary.
+    var maxChannel = 3
+    var tag: String?
+    /// "37.0" exact, "37" any minor.
+    var api: String?
+    var latestOnly = true
+    var supportedOnly = false
+}
+
+/// A catalog handle: site lists and indexes go in as bytes, packages come out
+/// as Swift values. Calls are serialised.
+final class ImageCatalog: @unchecked Sendable {
+    private let handle: OpaquePointer
+    private let lock = NSLock()
+    /// Kept alive here: the library borrows it.
+    let profiles: ProfileSet?
+
+    init(profiles: ProfileSet?) {
+        guard let h = van_img_catalog_new() else { fatalError("out of memory") }
+        handle = h
+        self.profiles = profiles
+        if let profiles {
+            van_img_catalog_set_profiles(h, profiles.handle)
+        }
+    }
+
+    deinit {
+        van_img_catalog_free(handle)
+    }
+
+    func withHandle<T>(_ body: (OpaquePointer) throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body(handle)
+    }
+
+    /// Parses a site list fetched from `url`; returns every system-image
+    /// index URL known so far.
+    @discardableResult
+    func addSiteList(url: String, data: Data) throws -> [String] {
+        try withHandle { h in
+            var err = van_img_error()
+            let rc = data.withUnsafeBytes { raw in
+                van_img_catalog_add_site_list(h, url, raw.baseAddress, raw.count, &err)
+            }
+            try check(rc, err)
+            return (0..<van_img_catalog_site_count(h)).map { cString(van_img_catalog_site_url(h, $0)) }
+        }
+    }
+
+    /// Adds a sys-img2-N.xml fetched from `url` (relative archive URLs
+    /// resolve against it).
+    func addIndex(url: String, data: Data) throws {
+        try withHandle { h in
+            var err = van_img_error()
+            let rc = data.withUnsafeBytes { raw in
+                van_img_catalog_add_index(h, url, raw.baseAddress, raw.count, &err)
+            }
+            try check(rc, err)
+        }
+    }
+
+    /// Rewrites archive URLs from Google's base to a mirror.
+    func substituteBase(_ mirrorBase: String) {
+        withHandle { van_img_catalog_substitute_base($0, mirrorBase) }
+    }
+
+    /// Packages the library skipped, as "<path> r<rev> (<index>): <reason>".
+    var skipped: [String] {
+        withHandle { h in
+            (0..<van_img_catalog_skipped_count(h)).map { cString(van_img_catalog_skipped(h, $0)) }
+        }
+    }
+
+    func select(_ q: CatalogQuery) -> [CatalogImage] {
+        withHandle { h in
+            var f = van_img_filter()
+            van_img_filter_init(&f)
+            let pool = CStringPool()
+            f.abi = pool.make(optional: q.abi)
+            f.page_size = q.pageSize
+            f.include_previews = q.includePreviews
+            f.max_channel = Int32(q.maxChannel)
+            f.tag = pool.make(optional: q.tag)
+            f.api = pool.make(optional: q.api)
+            f.latest_only = q.latestOnly
+            f.supported_only = q.supportedOnly
+            let n = withExtendedLifetime(pool) { van_img_catalog_select(h, &f) }
+            var out: [CatalogImage] = []
+            out.reserveCapacity(n)
+            for i in 0..<n {
+                var info = van_img_package_info()
+                if van_img_catalog_result(h, i, &info) {
+                    out.append(CatalogImage(info))
+                }
+            }
+            return out
+        }
+    }
+
+    /// Android 17 (API 37.0, default tag) or the documented fallback.
+    func defaultImage() -> CatalogImage? {
+        withHandle { h in
+            var info = van_img_package_info()
+            return van_img_catalog_default(h, &info) ? CatalogImage(info) : nil
+        }
+    }
+
+    /// revision 0: newest.
+    func find(path: String, revision: Int = 0) -> CatalogImage? {
+        withHandle { h in
+            var info = van_img_package_info()
+            return van_img_catalog_find(h, path, Int32(revision), &info) ? CatalogImage(info) : nil
+        }
+    }
+
+    func licenseText(_ licenseID: String) -> String? {
+        withHandle { h in
+            van_img_catalog_license_text(h, licenseID).map { String(cString: $0) }
+        }
+    }
+}
+
+/// An image in the store, copied out of a store snapshot.
+struct InstalledImage: Identifiable, Hashable, Sendable {
+    var id: String { dir.path }
+
+    var dir: URL
+    var packagePath: String
+    var storeID: String
+    var apiLevel: String
+    var android: String
+    var tag: String
+    var abi: String
+    var licenseID: String
+    var licenseSHA1: String
+    var sourceKind: String
+    var sourceSHA1: String
+    var profileID: String
+    var supportReason: String
+    var revision: Int
+    var apiMajor: Int
+    var apiMinor: Int
+    var pageSize: UInt32
+    var tier: Int
+    var preview: Bool
+    var verified: Bool
+    var sourceSize: UInt64
+
+    /// "<path>@<revision>", the CatalogImage id of the same package.
+    var catalogID: String { "\(packagePath)@\(revision)" }
+
+    init(_ i: van_img_installed_info) {
+        dir = URL(fileURLWithPath: cString(i.dir), isDirectory: true)
+        packagePath = cString(i.package_path)
+        storeID = cString(i.store_id)
+        apiLevel = cString(i.api_level)
+        android = cString(i.android)
+        tag = cString(i.tag)
+        abi = cString(i.abi)
+        licenseID = cString(i.license_id)
+        licenseSHA1 = cString(i.license_sha1)
+        sourceKind = cString(i.source_kind)
+        sourceSHA1 = cString(i.source_sha1)
+        profileID = cString(i.profile_id)
+        supportReason = cString(i.support_reason)
+        revision = Int(i.revision)
+        apiMajor = Int(i.api_major)
+        apiMinor = Int(i.api_minor)
+        pageSize = i.page_size
+        tier = Int(i.tier)
+        preview = i.preview
+        verified = i.verified
+        sourceSize = i.source_size
+    }
+}
+
+/// The image store on disk (<store>/<id>-r<rev>/, licenses.json).
+enum ImageStore {
+    /// Installed images, newest API first, support classified with `profiles`.
+    static func list(store: URL, profiles: ProfileSet?) throws -> [InstalledImage] {
+        var err = van_img_error()
+        guard let st = van_img_store_open(store.path, profiles?.handle, &err) else {
+            throw ImagesError(err)
+        }
+        defer { van_img_store_free(st) }
+        var out: [InstalledImage] = []
+        for i in 0..<van_img_store_count(st) {
+            var info = van_img_installed_info()
+            if van_img_store_image(st, i, &info) {
+                out.append(InstalledImage(info))
+            }
+        }
+        return out
+    }
+
+    /// Deletes the installed image in `dir`.
+    static func remove(store: URL, dir: URL) throws {
+        var err = van_img_error()
+        guard let st = van_img_store_open(store.path, nil, &err) else {
+            throw ImagesError(err)
+        }
+        defer { van_img_store_free(st) }
+        let target = dir.standardizedFileURL.path
+        for i in 0..<van_img_store_count(st) {
+            var info = van_img_installed_info()
+            if van_img_store_image(st, i, &info),
+               URL(fileURLWithPath: cString(info.dir)).standardizedFileURL.path == target {
+                try check(van_img_store_remove(st, i, &err), err)
+                return
+            }
+        }
+        throw ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT), message: "\(dir.path) is not an installed image")
+    }
+
+    /// Removes the staging directories of installs that did not finish; call
+    /// while no install runs.
+    @discardableResult
+    static func cleanPartials(store: URL) throws -> Int {
+        var err = van_img_error()
+        var removed = 0
+        try check(van_img_store_clean_partials(store.path, &removed, &err), err)
+        return removed
+    }
+
+    static func recordLicense(store: URL, licenseID: String, textSHA1: String) throws {
+        var err = van_img_error()
+        try check(van_img_license_record(store.path, licenseID, textSHA1, &err), err)
+    }
+
+    static func licenseAccepted(store: URL, licenseID: String, textSHA1: String) -> Bool {
+        van_img_license_accepted(store.path, licenseID, textSHA1)
+    }
+}

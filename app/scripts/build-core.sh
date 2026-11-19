@@ -1,0 +1,77 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Builds the native libraries the app links (today: van_images) with the
+# project's CMake presets and packs them into an xcframework:
+#
+#   <core>/<slice>/                 CMake build trees
+#   <core>/VanImages.xcframework    ios-arm64, ios-arm64-simulator,
+#                                   macos-arm64 (the model tests)
+#
+# <core> is $VAN_APP_BUILD_DIR/core when VAN_APP_BUILD_DIR is set, else
+# .build/app-core (the default VAN_CORE_DIR of project.yml). The xcframework
+# carries images/include/van/images.h and a module map, so Swift code says
+# `import VanImages`. Run it before xcodegen/xcodebuild, and again after the
+# images library changes.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+if [ -n "${VAN_APP_BUILD_DIR:-}" ]; then
+    mkdir -p "$VAN_APP_BUILD_DIR"
+    out="$(cd "$VAN_APP_BUILD_DIR" && pwd)/core"
+else
+    out="$root/.build/app-core"
+fi
+timeout="$root/tools/dev/timeout"
+limit=${VAN_CORE_BUILD_TIMEOUT:-1800}
+
+build_slice() {
+    local name=$1
+    shift
+    "$timeout" "$limit" cmake "$@" -B "$out/$name" -DVAN_ENABLE=images </dev/null >"$out/$name.configure.log" 2>&1 || {
+        cat "$out/$name.configure.log" >&2
+        echo "build-core: configuring $name failed" >&2
+        exit 1
+    }
+    "$timeout" "$limit" cmake --build "$out/$name" --target van_images </dev/null >"$out/$name.build.log" 2>&1 || {
+        cat "$out/$name.build.log" >&2
+        echo "build-core: building $name failed" >&2
+        exit 1
+    }
+    if grep -q "warning:" "$out/$name.build.log"; then
+        grep "warning:" "$out/$name.build.log" >&2
+        echo "build-core: $name has warnings" >&2
+        exit 1
+    fi
+}
+
+mkdir -p "$out"
+cd "$root"
+build_slice ios-device --preset ios-device
+build_slice ios-simulator --preset ios-simulator
+# The macOS slice serves the model tests that run without a Simulator.
+build_slice macos --preset host -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+
+headers="$out/headers"
+rm -rf "$headers"
+mkdir -p "$headers/van"
+cp "$root/images/include/van/images.h" "$headers/van/images.h"
+cat >"$headers/module.modulemap" <<'EOF'
+module VanImages {
+    header "van/images.h"
+    export *
+}
+EOF
+
+xcf="$out/VanImages.xcframework"
+rm -rf "$xcf"
+"$timeout" 300 xcodebuild -create-xcframework \
+    -library "$out/ios-device/images/libvan_images.a" -headers "$headers" \
+    -library "$out/ios-simulator/images/libvan_images.a" -headers "$headers" \
+    -library "$out/macos/images/libvan_images.a" -headers "$headers" \
+    -output "$xcf" </dev/null >"$out/xcframework.log" 2>&1 || {
+    cat "$out/xcframework.log" >&2
+    echo "build-core: xcodebuild -create-xcframework failed" >&2
+    exit 1
+}
+echo "build-core: $xcf"
