@@ -41,3 +41,29 @@ registers, flags and memory.
 - `repository-environment-portability`: no personal or site values
   (`--list-rules` describes them).
 - `repository-cmake-tests`: no raw `add_test`.
+- `repository-no-x18`: no host source names x18 or w18 outside a comment.
+
+## Component entry points and inputs
+
+| Component | Tests | Inputs (cache variables or environment) |
+|---|---|---|
+| engine | `engine-unit`, `engine-native-diff` (against native execution), `engine-atomic-stress`, `engine-code-stress`, `engine-inventory`, `engine-bench` (perf) | none; run the stress tests under `check-asan` on the build server too (ASan hangs before `main` on macOS 26.6 with Xcode 26.1) |
+| engine/harness | `harness-unit`, `harness-static`, `harness-busybox`, `harness-android-toybox` (Linux aarch64 only) | `VAN_HARNESS_ANDROID_SYSROOT`, made by `engine/harness/tools/make_android_sysroot.py --fs <image>/fs --out <dir>`; `VAN_HARNESS_BUSYBOX` (default: busybox on `PATH`) |
+| images | `images-unit-*`, profile and CLI checks, `images-live-catalog` (network), real-image install and prepare | `VAN_IMAGES_MIRROR_URL` (empty: Google's repository), `VAN_IMAGES_SAMPLES`, `VAN_BOOTCONFIG_TOOL` |
+| devices | `devices-*` unit tests, `devices-dtb-dtc`, stock `genfscon` check | `VAN_DTC`, `VAN_DEVICES_STOCK_ROOT` (an unpacked image's vendor policy) |
+| kernel | `kernel-series`, `kernel-scripts`, `kernel-cpu-profile` (tooling); `kernel-k1-boot-ptrace`, `kernel-k1-boot-seccomp` (integration, Linux aarch64) | `VAN_KERNEL_WORK`: the boot test's own work directory |
+| app | `app-build-and-model-tests`, `app-simulator-tests` (integration, macOS) | Xcode 26.1+, xcodegen; the Simulator test needs the iOS platform (`xcodebuild -downloadPlatform iOS`) and is skipped (exit 2) without it |
+
+A test that needs a service only known at run time (the live repository, an
+Xcode platform) is reported as skipped through `SKIP_RETURN_CODE`; everything
+else is decided at configure time with `REQUIRES`.
+
+The kernel boot test can also run directly on the build server:
+
+```sh
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3'
+```
+
+The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
+`--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use
+`TEST_RUNNER_VAN_APP_LIVE_REPOSITORY=<base>`.

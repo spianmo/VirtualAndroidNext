@@ -45,8 +45,13 @@ do not depend on one another or on `runtime`.
   length; either failure reboots the guest forever.
 - Module sink: `init_module`/`finit_module` answer `-EEXIST`, so first-stage
   init, `dlkm_loader` and `modprobe` accept the stock `.ko` lists unchanged.
+- SMP comes later (S1); until then CPUSETS and UCLAMP cannot be enabled
+  (they need SMP), so Android's cpuset profiles must tolerate their absence.
+- The arm64 tagged-address ABI (`PR_SET/GET_TAGGED_ADDR_CTRL`, untagging in
+  uaccess, untagged `si_addr`) is required before Android userspace runs.
 - Bring-up order: (1) arm64 UML subarch in ptrace mode on a Linux aarch64
-  host, (2) freestanding kernel image with a host bridge table, (3) engine
+  host (in that mode `AT_HWCAP` is the profile limited to the host's
+  features), (2) freestanding kernel image with a host bridge table, (3) engine
   backend replacing the ptrace stub, (4) Darwin host, (5) iOS packaging (kernel
   ELF in a signed `__TEXT` section, text aliased, data copied).
 
@@ -84,15 +89,20 @@ paths:
 | disks | vda system, vdb cache, vdc userdata, vdd metadata, vde vendor | `/dev/block/vdc` and `platform/a003c00.virtio_mmio/by-name/metadata` are in the fstab |
 | goldfish_battery | `0xa040000` | upstream driver |
 | goldfish_pipe | `0xa060000` | tier 2/3, and fallback; tier 1 uses vsock |
-| goldfish_sync | `0xa070000` | `/dev/goldfish_sync` |
-| goldfish_address_space | platform device | `/dev/goldfish_address_space`, host-memory sub-device |
-| RTC | `pl031@9010000` | |
+| goldfish_sync | `0xa070000` | `/dev/goldfish_sync`; the guest driver is patched so it cannot overrun its 32-entry `to_do[]` (`devices/README.md`) |
+| goldfish_address_space | `0xa080000`, area at `0x8_0000_0000` (8 GiB) | platform device `van,goldfish-address-space`, `/dev/goldfish_address_space`, host-memory sub-device |
+| RTC | `pl031@9010000` | AMBA `rtc-pl031`; the kernel makes its resource claim nest under the `logic_iomem` regions (`amba_device_add()` with `insert_resource()`) |
+| interrupt controller | DT node `intc` | `van,uml-intc`, GIC SPI specifier format (`devices/README.md`) |
 | `/firmware/android` | DT node | `hardware = "ranchu"` |
 
 Device registers are reached through the kernel's `logic_iomem` function-call
 bus: stock drivers keep `ioremap`/`readl`/`writel`, and each access is a direct
 call into the host device model. The host generates the device tree from the
-board model and the image profile. userdata is created by the host as an
+board model; the runtime sets the board's device switches and DT fstab
+entries from the image profile. Guest-physical layout: UML physmem (kernel
+image at 0, RAM after it) may span the device-window addresses
+`0x09000000..0x0b000000` (`logic_iomem` cookies, not memory) and stays below
+the goldfish_address_space area; the device tree has no `/memory` node. userdata is created by the host as an
 empty, formatted ext4; vold encrypts it in place on first boot.
 
 Pipe services (qemud, opengles, clipboard, ...) are served over vsock port
@@ -107,8 +117,13 @@ Metal into IOSurfaces.
   next. Gadgets are hand-written assembly produced by a generator, identical on
   Darwin and Linux.
 - Host registers: x20 CpuState, x21 stream cursor, x22 operand, x23/x24 read
-  and write TLB; x18 is never used anywhere (Darwin clears it), x29 stays a
+  and write TLB, x25 vCPU block, x26 budget, x27 current block stream, x28
+  indirect-target table; x18 is never named anywhere (Darwin clears it;
+  `repository-no-x18` and the engine's bank check enforce it), x29 stays a
   valid frame pointer.
+- The register file begins with Linux `struct user_pt_regs`; the kernel's
+  `uml_pt_regs` and the engine's `van_cpu_state` are one layout, agreed in
+  `engine/include/van/engine.h`.
 - Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries; a hit
   is pointer arithmetic, a miss or a page-crossing access leaves the stream.
   Top-byte-ignore is always on (Android tags heap pointers).
@@ -118,6 +133,13 @@ Metal into IOSurfaces.
 - Blocks chain through data-only links (no executable memory is written);
   indirect branches go through a return ring and per-address-space target
   table.
+- Code identity for invalidation is the provider's host page. IC IVAU and
+  `van_engine_invalidate_code()` drop translations in every address space and
+  may run while vCPUs run; a killed block is freed only after every running
+  vCPU has passed a quiescent point. The kernel's frame-free hook calls
+  `van_engine_invalidate_code()`. `van_aspace_flush_tlb()` drops TLB entries
+  and keeps translations, which are revalidated before reuse.
+- Misaligned acquire/release accesses fault (USCAT is not advertised).
 - CPU profile (`engine/include/van/cpu_profile.h`) is fixed, not copied from the
   host: `AT_HWCAP = 0x32BFFF` (fp asimd evtstrm aes pmull sha1 sha2 crc32
   atomics fphp asimdhp cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512),
