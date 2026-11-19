@@ -29,7 +29,13 @@ set(VAN_COMPONENTS
     tools      # developer tools that CMake builds
     tests      # repository-wide checks
 )
+# VAN_ENABLE limits the build to some components (a semicolon list), so work on
+# one component is not blocked by another one's unfinished state.
+set(VAN_ENABLE "" CACHE STRING "Components to build (empty: all)")
 foreach(component IN LISTS VAN_COMPONENTS)
+    if(VAN_ENABLE AND NOT component IN_LIST VAN_ENABLE)
+        continue()
+    endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${component}/CMakeLists.txt")
         add_subdirectory(${component})
     endif()
