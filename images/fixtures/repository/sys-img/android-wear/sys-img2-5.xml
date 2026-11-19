@@ -1,0 +1,90 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Synthetic system-image index for the images unit tests (schema 5). -->
+<sys-img:sdk-sys-img xmlns:sys-img="http://schemas.android.com/sdk/android/repo/sys-img2/05" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <license id="android-sdk-license" type="text">Synthetic SDK licence text for tests.
+Clause 1: &lt;terms&gt; &amp; conditions.</license>
+  <license id="android-sdk-arm-dbt-license" type="text">Synthetic SDK licence text for tests.
+4.7 Synthetic Arm DBT clause.</license>
+  <license id="android-sdk-preview-license" type="text">Synthetic preview licence text for tests.</license>
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-1">beta</channel>
+  <channel id="channel-2">dev</channel>
+  <channel id="channel-3">canary</channel>
+  <remotePackage path="system-images;android-37.0;android-wear-signed;arm64-v8a">
+    <type-details xsi:type="sys-img:sysImgDetailsType">
+      <api-level>37.0</api-level>
+      <extension-level>22</extension-level>
+      <base-extension>true</base-extension>
+      <tag>
+        <id>android-wear</id>
+        <display>Wear OS 6</display>
+      </tag>
+      <abi>arm64-v8a</abi>
+      <abis>arm64-v8a</abis>
+    </type-details>
+    <revision>
+      <major>1</major>
+    </revision>
+    <display-name>ARM 64 v8a System Image</display-name>
+    <uses-license ref="android-sdk-license"/>
+    <dependencies>
+      <dependency path="emulator">
+        <min-revision>
+          <major>37</major>
+          <minor>2</minor>
+          <micro>11</micro>
+        </min-revision>
+      </dependency>
+    </dependencies>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100000001</size>
+          <checksum type="sha1">0f1a0060d59b91ee1e275f1440af0c0afad6faeb</checksum>
+          <url>arm64-v8a-37.0_signed_r01.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="system-images;android-37.2-beta1;android-wear-signed;arm64-v8a">
+    <type-details xsi:type="sys-img:sysImgDetailsType">
+      <api-level>37.2</api-level>
+      <codename>DEV</codename>
+      <beta-api-level>37.2</beta-api-level>
+      <beta-number>1</beta-number>
+      <extension-level>24</extension-level>
+      <base-extension>true</base-extension>
+      <tag>
+        <id>android-wear</id>
+        <display>Wear OS 6</display>
+      </tag>
+      <abi>arm64-v8a</abi>
+      <abis>arm64-v8a</abis>
+    </type-details>
+    <revision>
+      <major>1</major>
+    </revision>
+    <display-name>ARM 64 v8a System Image</display-name>
+    <uses-license ref="android-sdk-preview-license"/>
+    <dependencies>
+      <dependency path="emulator">
+        <min-revision>
+          <major>37</major>
+          <minor>2</minor>
+          <micro>11</micro>
+        </min-revision>
+      </dependency>
+    </dependencies>
+    <channelRef ref="channel-2"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>100000001</size>
+          <checksum type="sha1">caf0eec4097b6124c33551e6eedb9afeb49a183b</checksum>
+          <url>arm64-v8a-37.2-beta1_signed_r01.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+</sys-img:sdk-sys-img>

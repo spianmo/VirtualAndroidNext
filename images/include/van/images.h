@@ -1,0 +1,284 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * C API of the images component (for Swift): catalog of Google's SDK system
+ * images, per-API profiles, verify + install, boot inputs and the ext4
+ * formatter. The library does no networking: the caller downloads the index
+ * files and archives (URLSession on iOS) and hands over bytes or paths.
+ *
+ * Conventions:
+ * - Functions returning int return VAN_IMG_OK (0) or an error code and fill
+ *   *err (which may be NULL) with a message.
+ * - Strings returned by the library are UTF-8 and owned by the handle they
+ *   came from; each function says how long they stay valid. Copy them when
+ *   in doubt.
+ * - Progress callbacks return false to cancel; the operation then fails with
+ *   VAN_IMG_ERR_CANCELLED and leaves no partial result.
+ * - Handles are not thread-safe; use one per thread or lock around calls.
+ */
+#ifndef VAN_IMAGES_H
+#define VAN_IMAGES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VAN_IMG_API_VERSION 2
+
+enum {
+    VAN_IMG_OK = 0,
+    VAN_IMG_ERR_FAILED = 1,     /* I/O, format or verification failure */
+    VAN_IMG_ERR_CANCELLED = 2,  /* a progress callback returned false */
+    VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument */
+    VAN_IMG_ERR_SPACE = 4       /* the output buffer is too small (checked before any work) */
+};
+
+typedef struct van_img_error {
+    int code;
+    char message[512];
+} van_img_error;
+
+typedef bool (*van_img_progress_fn)(void *ctx, const char *stage, uint64_t done,
+                                    uint64_t total);
+
+int van_img_api_version(void);
+
+/* "17" for 37, "12L" for 32, "5.0" for 21; "" when unknown. Static storage. */
+const char *van_img_android_release_name(int api_major);
+
+/* Lower-case hex SHA-1 of a buffer (e.g. a licence text the user accepted). */
+void van_img_sha1_hex(const void *data, size_t len, char out[41]);
+
+/* ---- Profiles ------------------------------------------------------------ */
+
+typedef struct van_img_profiles van_img_profiles;
+
+/* Loads every *.profile file of `dir` (the app bundles images/profiles). */
+van_img_profiles *van_img_profiles_load(const char *dir, van_img_error *err);
+void van_img_profiles_free(van_img_profiles *profiles);
+
+/* ---- Catalog ------------------------------------------------------------- */
+
+typedef struct van_img_catalog van_img_catalog;
+
+van_img_catalog *van_img_catalog_new(void);
+void van_img_catalog_free(van_img_catalog *cat);
+
+/* The site list to fetch first, newest first: "addons_list-7.xml", ... ;
+ * NULL past the end. Relative to the repository base URL. */
+const char *van_img_site_list_name(size_t i);
+/* "https://dl.google.com/android/repository/" */
+const char *van_img_default_base_url(void);
+
+/* Parses addons_list-N.xml fetched from list_url; afterwards the system-image
+ * index URLs are available through van_img_catalog_site_url. */
+int van_img_catalog_add_site_list(van_img_catalog *cat, const char *list_url,
+                                  const void *xml, size_t len, van_img_error *err);
+size_t van_img_catalog_site_count(const van_img_catalog *cat);
+const char *van_img_catalog_site_url(const van_img_catalog *cat, size_t i);
+
+/* Adds a sys-img2-N.xml fetched from index_url (relative archive URLs are
+ * resolved against it). A file that is not an index fails and leaves the
+ * catalog unchanged; a package without a usable archive (no complete
+ * archive with a well-formed SHA-1) is skipped and listed below. */
+int van_img_catalog_add_index(van_img_catalog *cat, const char *index_url, const void *xml,
+                              size_t len, van_img_error *err);
+/* Skipped packages: "<path> r<revision> (<index url>): <reason>". Valid until
+ * the catalog is freed. */
+size_t van_img_catalog_skipped_count(const van_img_catalog *cat);
+const char *van_img_catalog_skipped(const van_img_catalog *cat, size_t i);
+
+/* Rewrites archive URLs from Google's base to a mirror with the same layout;
+ * call after adding indexes fetched from Google. */
+void van_img_catalog_substitute_base(van_img_catalog *cat, const char *mirror_base_url);
+
+/* Borrowed: must outlive the catalog's use of it. Enables tiers. */
+void van_img_catalog_set_profiles(van_img_catalog *cat, const van_img_profiles *profiles);
+
+typedef struct van_img_filter {
+    const char *abi;          /* NULL or "": any ABI */
+    uint32_t page_size;       /* 4096 or 16384; 0: any */
+    bool include_previews;
+    int max_channel;          /* 0 stable .. 3 canary */
+    const char *tag;          /* NULL: any tag */
+    const char *api;          /* "37.0" exact, "37" any minor; NULL: any */
+    bool latest_only;         /* newest revision per package path */
+    bool supported_only;      /* tier > 0 (needs profiles) */
+} van_img_filter;
+
+/* Defaults: arm64-v8a, 4 KiB pages, no previews, all channels, latest only. */
+void van_img_filter_init(van_img_filter *f);
+
+typedef struct van_img_package_info {
+    const char *path;          /* "system-images;android-37.0;default;arm64-v8a" */
+    const char *platform;      /* "android-37.0" */
+    const char *tag;           /* primary tag id ("default") */
+    const char *tag_display;
+    const char *abi;
+    const char *api_level;     /* as published ("37.0", "36x") */
+    const char *android;       /* release name ("17") */
+    const char *codename;
+    const char *display_name;
+    const char *vendor;
+    const char *license_id;
+    const char *channel;       /* "channel-0" */
+    const char *site;          /* "sys-img/android" */
+    const char *url;           /* preferred archive */
+    const char *sha1;
+    const char *store_id;      /* "android-37.0_default_arm64-v8a" */
+    int api_major;
+    int api_minor;
+    int extension_level;
+    int revision;
+    int channel_index;
+    uint32_t page_size;
+    uint64_t size;             /* archive bytes */
+    bool preview;
+    bool license_warning;      /* see van_img_license_warning */
+    int tier;                  /* 1..3, 0 unsupported */
+    const char *profile_id;
+    const char *support_reason;
+} van_img_package_info;
+
+/* The strings of a van_img_package_info (from _result, _default or _find)
+ * belong to the catalog, one copy per package however often it is asked
+ * for. They stay valid until the next van_img_catalog_add_index,
+ * van_img_catalog_substitute_base or van_img_catalog_set_profiles call, or
+ * van_img_catalog_free; a selection does not invalidate them. */
+
+/* Runs a selection; its result indexes stay valid until the next selection
+ * or van_img_catalog_add_index. Returns the number of packages. */
+size_t van_img_catalog_select(van_img_catalog *cat, const van_img_filter *f);
+bool van_img_catalog_result(van_img_catalog *cat, size_t i, van_img_package_info *out);
+/* Android 17 (API 37.0, default tag) or the documented fallback. */
+bool van_img_catalog_default(van_img_catalog *cat, van_img_package_info *out);
+/* revision 0: newest. */
+bool van_img_catalog_find(van_img_catalog *cat, const char *path, int revision,
+                          van_img_package_info *out);
+/* The licence text to show before download; NULL when unknown. Valid until
+ * the catalog is freed. */
+const char *van_img_catalog_license_text(const van_img_catalog *cat, const char *license_id);
+
+/* Writes the warning for licences that restrict where ARM code may run or
+ * forbid devices (arm-dbt, preview); returns its length (0: no warning).
+ * Truncates to buf_len - 1 bytes. */
+size_t van_img_license_warning(const char *license_id, char *buf, size_t buf_len);
+
+/* ---- Verify and install --------------------------------------------------- */
+
+int van_img_verify_file(const char *path, const char *sha1_hex, uint64_t size,
+                        van_img_progress_fn progress, void *ctx, van_img_error *err);
+
+/* A zip is verified against the SHA-1 of its catalog entry (or
+ * expected_sha1); without one, and for an unpacked directory, the install
+ * fails unless allow_unverified is set (developer tools only). */
+typedef struct van_img_install_args {
+    const char *source;               /* downloaded zip, or an unpacked image directory */
+    const char *store_dir;
+    const van_img_catalog *catalog;   /* identity, SHA-1 and size */
+    const char *package_path;         /* with catalog */
+    int revision;                     /* with catalog; 0: newest */
+    const char *expected_sha1;        /* optional override */
+    uint64_t expected_size;           /* optional override */
+    const char *license_sha1;         /* SHA-1 of the accepted licence text */
+    const van_img_profiles *profiles; /* support classification recorded in the manifest */
+    bool replace;
+    bool allow_unverified;
+} van_img_install_args;
+
+/* On success writes the installed directory to out_dir (may be NULL). The
+ * length is checked before any work: VAN_IMG_ERR_SPACE means nothing was
+ * done. */
+int van_img_install(const van_img_install_args *args, van_img_progress_fn progress, void *ctx,
+                    char *out_dir, size_t out_dir_len, van_img_error *err);
+
+/* ---- Image store ---------------------------------------------------------- */
+
+/* Licence acceptance, recorded in <store>/licenses.json as (id, SHA-1 of the
+ * text). A licence counts as accepted only with the same text. */
+int van_img_license_record(const char *store_dir, const char *license_id,
+                           const char *text_sha1, van_img_error *err);
+bool van_img_license_accepted(const char *store_dir, const char *license_id,
+                              const char *text_sha1);
+
+typedef struct van_img_store van_img_store;
+
+typedef struct van_img_installed_info {
+    const char *dir;             /* the installed image (prepare's installed_dir) */
+    const char *package_path;
+    const char *store_id;
+    const char *api_level;
+    const char *android;
+    const char *tag;
+    const char *abi;
+    const char *license_id;
+    const char *license_sha1;    /* the accepted text */
+    const char *source_kind;     /* "zip" or "directory" */
+    const char *source_sha1;
+    const char *profile_id;      /* support under the profiles given to _open */
+    const char *support_reason;
+    int revision;
+    int api_major;
+    int api_minor;
+    uint32_t page_size;
+    int tier;                    /* 0: unsupported */
+    bool preview;
+    bool verified;               /* the archive matched the index's SHA-1 */
+    uint64_t source_size;
+} van_img_installed_info;
+
+/* A snapshot of the installed images of store_dir, newest API first;
+ * profiles (optional, borrowed for the call) classify support. The strings
+ * of a van_img_installed_info stay valid until the snapshot is freed. */
+van_img_store *van_img_store_open(const char *store_dir, const van_img_profiles *profiles,
+                                  van_img_error *err);
+void van_img_store_free(van_img_store *store);
+size_t van_img_store_count(const van_img_store *store);
+/* false past the end and for an image removed through this snapshot. */
+bool van_img_store_image(const van_img_store *store, size_t i, van_img_installed_info *out);
+/* Deletes image i from disk. */
+int van_img_store_remove(van_img_store *store, size_t i, van_img_error *err);
+/* Deletes the staging directories of installs that did not finish; call
+ * while no install into this store runs. *removed (may be NULL) gets the
+ * count. */
+int van_img_store_clean_partials(const char *store_dir, size_t *removed, van_img_error *err);
+
+/* ---- Boot inputs ---------------------------------------------------------- */
+
+/* Writes the boot inputs of one instance (images/README.md, "Boot
+ * inputs"). Support is decided with these profiles, not the ones present at
+ * install time. Paths in boot.json are absolute: prepare before every launch. */
+typedef struct van_img_prepare_args {
+    const char *installed_dir;
+    const char *out_dir;               /* the instance directory */
+    const van_img_profiles *profiles;
+    uint32_t ram_mib;                  /* 0: profile default */
+    uint64_t userdata_mib;             /* 0: profile default */
+    const char *serial;                /* NULL: the instance's own (instance.json) */
+    const char *skin;                  /* "WxH"; NULL: default */
+    uint32_t lcd_density;              /* 0: default */
+    const char *adb_pubkey;            /* NULL: none */
+    const char *avd_name;              /* NULL: instance directory name */
+    const char *timezone;              /* NULL: none */
+    const char *const *prop_keys;      /* androidboot.* overrides */
+    const char *const *prop_values;    /* "" removes a property */
+    size_t prop_count;
+    bool reset_data;                   /* recreate userdata, cache, metadata */
+} van_img_prepare_args;
+
+/* On success writes the path of boot.json (the runtime's input; may be
+ * NULL). The length is checked before any work. */
+int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progress, void *ctx,
+                    char *boot_json, size_t boot_json_len, van_img_error *err);
+
+/* Empty ext4 in a sparse file of size_bytes (at least 16 MiB). */
+int van_img_mkext4(const char *path, uint64_t size_bytes, const char *label, van_img_error *err);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VAN_IMAGES_H */

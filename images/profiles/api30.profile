@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# API 30, Android 11. Properties still on the command line; goldfish and
+# virtio drivers are modules in the ramdisk (overlay). FBE with metadata
+# encryption (dm-default-key) on /data, /metadata on the vdd GPT. binderfs.
+include = era-cmdline.inc
+
+[profile]
+id = api30
+api = 30
+android = 11
+tier = 2
+
+[boot]
+modules_overlay = lib/modules/modules.load
+
+[kernel]
+cmdline = 8250.nr_uarts=1 printk.devkmsg=on loop.max_part=7
+features += binderfs module_sink virtio_input goldfish_address_space dm_verity dm_default_key fscrypt fsverity unicode quota
+
+[transport]
+binder = binderfs
+
+[cmdline_props]
+qemu.camera_protocol_ver = 1
+
+[archive]
+system = gpt-super
+userdata = seed
+vendor = image
+metadata = gpt-metadata

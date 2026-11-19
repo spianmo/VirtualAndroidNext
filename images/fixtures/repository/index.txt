@@ -1,0 +1,3 @@
+sys-img/android/sys-img2-5.xml
+sys-img/google_apis/sys-img2-5.xml
+sys-img/android-wear/sys-img2-5.xml

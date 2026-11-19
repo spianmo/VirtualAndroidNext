@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The C API as Swift uses it.
+#include <cstring>
+
+#include "check.hpp"
+#include "fileio.hpp"
+#include "testutil.hpp"
+#include "van/images.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string fixture(const std::string &rel)
+{
+    return van::images::io::read_file(vt::fixtures() / "repository" / rel);
+}
+
+} // namespace
+
+TEST(capi, catalog)
+{
+    CHECK_EQ(van_img_api_version(), VAN_IMG_API_VERSION);
+    CHECK_EQ(std::string(van_img_android_release_name(37)), std::string("17"));
+    CHECK_EQ(std::string(van_img_android_release_name(32)), std::string("12L"));
+    CHECK_EQ(std::string(van_img_android_release_name(-1)), std::string());
+    CHECK_EQ(std::string(van_img_site_list_name(0)), std::string("addons_list-7.xml"));
+    CHECK(van_img_site_list_name(100) == nullptr);
+    char hex[41];
+    van_img_sha1_hex("abc", 3, hex);
+    CHECK_EQ(std::string(hex), std::string("a9993e364706816aba3e25717850c26c9cd0d89d"));
+
+    van_img_error err;
+    van_img_profiles *pr = van_img_profiles_load(vt::profiles_dir().c_str(), &err);
+    CHECK(pr != nullptr);
+    van_img_catalog *cat = van_img_catalog_new();
+    std::string base = van_img_default_base_url();
+    std::string list = fixture("addons_list-7.xml");
+    CHECK_EQ(van_img_catalog_add_site_list(cat, (base + "addons_list-7.xml").c_str(), list.data(), list.size(), &err),
+             VAN_IMG_OK);
+    CHECK_EQ(van_img_catalog_site_count(cat), std::size_t(3));
+    for (std::size_t i = 0; i < van_img_catalog_site_count(cat); i++) {
+        std::string url = van_img_catalog_site_url(cat, i);
+        std::string xml = fixture(url.substr(base.size()));
+        CHECK_EQ(van_img_catalog_add_index(cat, url.c_str(), xml.data(), xml.size(), &err), VAN_IMG_OK);
+    }
+    CHECK_EQ(van_img_catalog_add_index(cat, "x", "<bad", 4, &err), VAN_IMG_ERR_FAILED);
+    CHECK(std::strlen(err.message) > 0);
+    van_img_catalog_set_profiles(cat, pr);
+    van_img_catalog_substitute_base(cat, "https://mirrors.example.org/AndroidSDK/");
+
+    CHECK_EQ(van_img_catalog_skipped_count(cat), std::size_t(0));
+    CHECK(van_img_catalog_skipped(cat, 0) == nullptr);
+
+    van_img_package_info info;
+    CHECK(van_img_catalog_default(cat, &info));
+    CHECK_EQ(std::string(info.path), std::string("system-images;android-37.0;default;arm64-v8a"));
+    CHECK_EQ(std::string(info.android), std::string("17"));
+    CHECK_EQ(info.revision, 6);
+    CHECK_EQ(info.tier, 1);
+    CHECK_EQ(info.page_size, 4096u);
+    CHECK(!info.license_warning);
+    CHECK_EQ(std::string(info.url).rfind("https://mirrors.example.org/AndroidSDK/sys-img/android/", 0), std::size_t(0));
+    CHECK_EQ(std::string(info.profile_id), std::string("api37.0"));
+    const char *text = van_img_catalog_license_text(cat, info.license_id);
+    CHECK(text != nullptr);
+    CHECK(std::string(text).find("Synthetic SDK licence") != std::string::npos);
+
+    // The default's strings survive selections, and asking again returns the
+    // same storage (one copy per package).
+    van_img_package_info def;
+    CHECK(van_img_catalog_default(cat, &def));
+    const std::string def_url = def.url, def_reason = def.support_reason;
+    CHECK(def.url == info.url);
+    van_img_filter f;
+    van_img_filter_init(&f);
+    f.supported_only = true;
+    std::size_t n = van_img_catalog_select(cat, &f);
+    CHECK(n >= 10);
+    CHECK(van_img_catalog_select(cat, nullptr) > 0);
+    n = van_img_catalog_select(cat, &f);
+    CHECK_EQ(std::string(def.url), def_url);
+    CHECK_EQ(std::string(def.support_reason), def_reason);
+    const char *first_url = nullptr;
+    for (int round = 0; round < 3; round++)
+        for (std::size_t i = 0; i < n; i++) {
+            CHECK(van_img_catalog_result(cat, i, &info));
+            CHECK(info.tier > 0);
+            CHECK(!info.preview);
+            if (i == 0 && round == 0)
+                first_url = info.url;
+            if (i == 0)
+                CHECK(info.url == first_url);
+        }
+    van_img_package_info found;
+    CHECK(van_img_catalog_find(cat, def.path, 0, &found));
+    CHECK(found.url == def.url);
+    CHECK(!van_img_catalog_result(cat, n, &info));
+    f.supported_only = false;
+    f.page_size = 0;
+    f.include_previews = true;
+    f.api = "37";
+    f.tag = "google_apis";
+    n = van_img_catalog_select(cat, &f);
+    bool saw16k = false;
+    for (std::size_t i = 0; i < n; i++) {
+        CHECK(van_img_catalog_result(cat, i, &info));
+        CHECK_EQ(info.api_major, 37);
+        if (info.page_size == 16384) {
+            saw16k = true;
+            CHECK_EQ(info.tier, 0);
+            CHECK(info.license_warning);
+        }
+    }
+    CHECK(saw16k);
+    char warn[16];
+    std::size_t wl = van_img_license_warning("android-sdk-arm-dbt-license", warn, sizeof warn);
+    CHECK(wl > sizeof warn);
+    CHECK_EQ(std::strlen(warn), sizeof warn - 1);
+    CHECK_EQ(van_img_license_warning("android-sdk-license", warn, sizeof warn), std::size_t(0));
+    CHECK(van_img_catalog_find(cat, "system-images;android-24;google_apis;arm64-v8a", 27, &info));
+    CHECK_EQ(info.revision, 27);
+    CHECK(!van_img_catalog_find(cat, "system-images;nope", 0, &info));
+    van_img_catalog_free(cat);
+    van_img_profiles_free(pr);
+}
+
+namespace {
+
+struct Counter {
+    int calls = 0;
+    int cancel_after = -1;
+};
+
+bool on_progress(void *ctx, const char *, uint64_t, uint64_t)
+{
+    auto *c = static_cast<Counter *>(ctx);
+    c->calls++;
+    return c->cancel_after < 0 || c->calls <= c->cancel_after;
+}
+
+} // namespace
+
+TEST(capi, install_prepare_mkext4)
+{
+    fs::path dir = vt::scratch("capi");
+    fs::path zip = dir / "img.zip";
+    vt::write_zip(zip, vt::stock_image(vt::Layout::Api37));
+    van_img_error err;
+    van_img_profiles *pr = van_img_profiles_load(vt::profiles_dir().c_str(), &err);
+    CHECK(pr != nullptr);
+
+    char sha[41];
+    std::string bytes = van::images::io::read_file(zip);
+    van_img_sha1_hex(bytes.data(), bytes.size(), sha);
+    CHECK_EQ(van_img_verify_file(zip.c_str(), sha, bytes.size(), nullptr, nullptr, &err), VAN_IMG_OK);
+    CHECK_EQ(van_img_verify_file(zip.c_str(), "0000000000000000000000000000000000000000", 0, nullptr, nullptr, &err),
+             VAN_IMG_ERR_FAILED);
+
+    van_img_install_args ia;
+    std::memset(&ia, 0, sizeof ia);
+    ia.source = zip.c_str();
+    std::string store = (dir / "store").string();
+    ia.store_dir = store.c_str();
+    ia.profiles = pr;
+    char out[1024];
+    // Nothing to verify against: refused unless asked for.
+    CHECK_EQ(van_img_install(&ia, nullptr, nullptr, out, sizeof out, &err), VAN_IMG_ERR_FAILED);
+    CHECK(std::string(err.message).find("allow_unverified") != std::string::npos);
+    ia.expected_sha1 = sha;
+    // Too small for the result: refused before any work.
+    char tiny[4];
+    CHECK_EQ(van_img_install(&ia, nullptr, nullptr, tiny, sizeof tiny, &err), VAN_IMG_ERR_SPACE);
+    CHECK(!fs::exists(dir / "store" / "android-37.0_default_arm64-v8a-r6"));
+    Counter cancel;
+    cancel.cancel_after = 3;
+    CHECK_EQ(van_img_install(&ia, on_progress, &cancel, out, sizeof out, &err), VAN_IMG_ERR_CANCELLED);
+    CHECK_EQ(err.code, VAN_IMG_ERR_CANCELLED);
+    Counter count;
+    CHECK_EQ(van_img_install(&ia, on_progress, &count, out, sizeof out, &err), VAN_IMG_OK);
+    CHECK(count.calls > 0);
+    CHECK(fs::is_regular_file(fs::path(out) / "manifest.json"));
+    ia.replace = true;
+    CHECK_EQ(van_img_install(&ia, nullptr, nullptr, tiny, sizeof tiny, &err), VAN_IMG_ERR_SPACE);
+    CHECK(fs::is_regular_file(fs::path(out) / "manifest.json"));
+
+    van_img_prepare_args pa;
+    std::memset(&pa, 0, sizeof pa);
+    pa.installed_dir = out;
+    std::string vm = (dir / "vm").string();
+    pa.out_dir = vm.c_str();
+    pa.profiles = pr;
+    pa.userdata_mib = 64;
+    pa.serial = "CAPI1";
+    const char *keys[] = {"qemu.vsync"};
+    const char *values[] = {"30"};
+    pa.prop_keys = keys;
+    pa.prop_values = values;
+    pa.prop_count = 1;
+    char boot[1024];
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, tiny, sizeof tiny, &err), VAN_IMG_ERR_SPACE);
+    CHECK(!fs::exists(dir / "vm"));
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_OK);
+    CHECK_EQ(fs::path(boot), dir / "vm" / "boot.json");
+    std::string json = van::images::io::read_file(boot);
+    CHECK(json.find("\"androidboot.qemu.vsync\": \"30\"") != std::string::npos);
+    CHECK(json.find("\"androidboot.serialno\": \"CAPI1\"") != std::string::npos);
+    pa.profiles = nullptr;
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_ARGUMENT);
+
+    std::string f = (dir / "x.img").string();
+    CHECK_EQ(van_img_mkext4(f.c_str(), 32 << 20, "vol", &err), VAN_IMG_OK);
+    CHECK_EQ(fs::file_size(f), std::uint64_t(32) << 20);
+    CHECK_EQ(van_img_mkext4(f.c_str(), 1 << 20, nullptr, &err), VAN_IMG_ERR_FAILED);
+
+    // Licences and the store.
+    char lsha[41];
+    van_img_sha1_hex("licence", 7, lsha);
+    CHECK(!van_img_license_accepted(store.c_str(), "android-sdk-license", lsha));
+    CHECK_EQ(van_img_license_record(store.c_str(), "android-sdk-license", lsha, &err), VAN_IMG_OK);
+    CHECK(van_img_license_accepted(store.c_str(), "android-sdk-license", lsha));
+    CHECK(!van_img_license_accepted(store.c_str(), "android-sdk-license", sha));
+    CHECK_EQ(van_img_license_record(store.c_str(), "x", "bad", &err), VAN_IMG_ERR_FAILED);
+    fs::create_directories(dir / "store" / ".partial-android-30_default_arm64-v8a-r1");
+    van_img_store *st = van_img_store_open(store.c_str(), pr, &err);
+    CHECK(st != nullptr);
+    CHECK_EQ(van_img_store_count(st), std::size_t(1));
+    van_img_installed_info ii;
+    CHECK(van_img_store_image(st, 0, &ii));
+    CHECK_EQ(std::string(ii.dir), std::string(out));
+    CHECK_EQ(std::string(ii.package_path), std::string("system-images;android-37.0;default;arm64-v8a"));
+    CHECK_EQ(ii.tier, 1);
+    CHECK_EQ(std::string(ii.profile_id), std::string("api37.0"));
+    CHECK(ii.verified);
+    CHECK_EQ(std::string(ii.source_sha1), std::string(sha));
+    CHECK(!van_img_store_image(st, 1, &ii));
+    std::size_t cleaned = 0;
+    CHECK_EQ(van_img_store_clean_partials(store.c_str(), &cleaned, &err), VAN_IMG_OK);
+    CHECK_EQ(cleaned, std::size_t(1));
+    CHECK_EQ(van_img_store_remove(st, 0, &err), VAN_IMG_OK);
+    CHECK(!fs::exists(out));
+    CHECK(!van_img_store_image(st, 0, &ii));
+    CHECK_EQ(van_img_store_remove(st, 0, &err), VAN_IMG_ERR_ARGUMENT);
+    van_img_store_free(st);
+    st = van_img_store_open(store.c_str(), nullptr, &err);
+    CHECK_EQ(van_img_store_count(st), std::size_t(0));
+    van_img_store_free(st);
+
+    van_img_profiles_free(pr);
+    CHECK(van_img_profiles_load("/nonexistent/profiles", &err) == nullptr);
+}

@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Installer and boot inputs on synthetic archives of every layout.
+#include <algorithm>
+
+#include "bootconfig.hpp"
+#include "check.hpp"
+#include "cpio.hpp"
+#include "fileio.hpp"
+#include "json.hpp"
+#include "testutil.hpp"
+#include "van/images/catalog.hpp"
+#include "van/images/ext4.hpp"
+#include "van/images/hash.hpp"
+#include "van/images/install.hpp"
+#include "van/images/prepare.hpp"
+#include "van/images/profile.hpp"
+#include "van/images/store.hpp"
+
+using namespace van::images;
+namespace fs = std::filesystem;
+
+namespace {
+
+const ProfileSet &profiles()
+{
+    static ProfileSet set = ProfileSet::load_dir(vt::profiles_dir());
+    return set;
+}
+
+fs::path make_zip(const fs::path &dir, vt::Layout layout, const std::string &name)
+{
+    fs::path z = dir / name;
+    vt::write_zip(z, vt::stock_image(layout));
+    return z;
+}
+
+InstallResult do_install(const fs::path &zip, const fs::path &store)
+{
+    InstallRequest req;
+    req.source = zip;
+    req.store = store;
+    req.profiles = &profiles();
+    req.expected_sha1 = sha1_file(zip);
+    req.expected_size = fs::file_size(zip);
+    return install(req);
+}
+
+bool has(const std::string &cmdline, const std::string &word)
+{
+    std::string padded = " " + cmdline + " ";
+    return padded.find(" " + word + " ") != std::string::npos;
+}
+
+std::map<std::string, std::string> as_map(const std::vector<std::pair<std::string, std::string>> &kv)
+{
+    return {kv.begin(), kv.end()};
+}
+
+} // namespace
+
+TEST(install, api37_layout_and_manifest)
+{
+    fs::path dir = vt::scratch("install37");
+    fs::path zip = make_zip(dir, vt::Layout::Api37, "arm64-v8a-37.0_r06.zip");
+    std::vector<std::string> stages;
+    InstallRequest req;
+    req.source = zip;
+    req.store = dir / "store";
+    req.profiles = &profiles();
+    req.expected_sha1 = sha1_file(zip);
+    req.license_sha1 = sha1_hex("licence text");
+    InstallResult r = install(req, [&](std::string_view s, std::uint64_t, std::uint64_t) {
+        if (stages.empty() || stages.back() != s)
+            stages.emplace_back(s);
+        return true;
+    });
+    CHECK_EQ(r.dir, dir / "store" / "android-37.0_default_arm64-v8a-r6");
+    CHECK(std::find(stages.begin(), stages.end(), "verify") != stages.end());
+    CHECK(std::find(stages.begin(), stages.end(), "extract") != stages.end());
+    const Manifest &m = r.manifest;
+    CHECK_EQ(m.package_path, std::string("system-images;android-37.0;default;arm64-v8a"));
+    CHECK_EQ(m.api_level, std::string("37.0"));
+    CHECK_EQ(m.android, std::string("17"));
+    CHECK_EQ(m.revision, 6);
+    CHECK_EQ(m.extension_level, 22);
+    CHECK(m.source_verified);
+    CHECK_EQ(m.layout.system, std::string("gpt-super"));
+    CHECK_EQ(m.layout.system_partitions.size(), std::size_t(2));
+    CHECK_EQ(m.layout.userdata, std::string("empty_data_disk"));
+    CHECK_EQ(m.layout.vendor, std::string("image"));
+    CHECK_EQ(m.layout.metadata, std::string("gpt-metadata"));
+    CHECK_EQ(m.layout.kernel, std::string("kernel-ranchu"));
+    CHECK_EQ(m.profile, std::string("api37.0"));
+    CHECK_EQ(m.tier, 1);
+    CHECK_EQ(m.vbmeta.at("size"), std::string("6784"));
+    CHECK_EQ(m.vbmeta.at("hash_alg"), std::string("sha256"));
+    CHECK_EQ(m.kernel_cmdline, std::string("8250.nr_uarts=1"));
+    CHECK_EQ(m.build.at("ro.build.id"), std::string("TEST.1"));
+    CHECK(!m.build.count("ro.unrelated"));
+    CHECK_EQ(m.source_properties.at("SystemImage.TagId"), std::string("default"));
+    CHECK_EQ(m.advanced_features.size(), std::size_t(2));
+    CHECK(m.notes.size() >= 1);   // identity from source.properties
+    for (const auto &n : m.notes)
+        CHECK(n.find("layout:") == std::string::npos);
+    CHECK(fs::is_regular_file(r.dir / "system.img"));
+    CHECK(fs::is_regular_file(r.dir / "data" / "empty_data_disk"));
+    CHECK(m.file("kernel-ranchu") != nullptr);
+    CHECK_EQ(m.file("kernel-ranchu")->size, std::uint64_t(70000));
+    // The manifest round-trips through JSON.
+    Manifest back = Manifest::load(r.dir);
+    CHECK_EQ(back.to_json(), m.to_json());
+    CHECK_EQ(back.license_sha1, sha1_hex("licence text"));
+    // No staging directory is left behind; a second install needs replace.
+    for (const auto &e : fs::directory_iterator(dir / "store"))
+        CHECK(e.path().filename().string().rfind(".partial", 0) != 0);
+    CHECK_THROWS_WITH(install(req), "already installed");
+    req.replace = true;
+    CHECK(install(req).dir == r.dir);
+}
+
+TEST(install, every_layout)
+{
+    fs::path dir = vt::scratch("install-layouts");
+    struct Want {
+        vt::Layout layout;
+        const char *system, *userdata, *vendor, *metadata, *profile;
+        int tier;
+    };
+    for (const Want &w : {Want{vt::Layout::Api33, "gpt-super", "seed", "image", "gpt-metadata", "api33", 1},
+                          Want{vt::Layout::Api30, "gpt-super", "seed", "image", "gpt-metadata", "api30", 2},
+                          Want{vt::Layout::Api28, "gpt-system", "seed", "image", "raw", "api28", 3},
+                          Want{vt::Layout::Api24, "bare-ext4", "seed", "none", "none", "", 0},
+                          Want{vt::Layout::Api37Ps16k, "gpt-super", "empty_data_disk", "image", "gpt-metadata", "", 0}}) {
+        fs::path zip = make_zip(dir, w.layout, "img-" + std::to_string(int(w.layout)) + ".zip");
+        InstallResult r = do_install(zip, dir / "store");
+        CHECK_EQ(r.manifest.layout.system, std::string(w.system));
+        CHECK_EQ(r.manifest.layout.userdata, std::string(w.userdata));
+        CHECK_EQ(r.manifest.layout.vendor, std::string(w.vendor));
+        CHECK_EQ(r.manifest.layout.metadata, std::string(w.metadata));
+        CHECK_EQ(r.manifest.profile, std::string(w.profile));
+        CHECK_EQ(r.manifest.tier, w.tier);
+        for (const auto &n : r.manifest.notes)
+            CHECK(n.find("layout:") == std::string::npos);
+    }
+    // Unexpanded build variables in source.properties count as absent.
+    Manifest m33 = Manifest::load(dir / "store" / "android-33_default_arm64-v8a-r2");
+    CHECK_EQ(m33.extension_level, 0);
+    bool noted = false;
+    for (const auto &n : m33.notes)
+        noted = noted || n.find("ExtensionLevel is not a number") != std::string::npos;
+    CHECK(noted);
+    // The 16 KiB image keeps its identity and the reason.
+    Manifest m = Manifest::load(dir / "store" / "android-37.0_google_apis_ps16k_arm64-v8a-r8");
+    CHECK_EQ(m.page_size, 16384u);
+    CHECK(m.support_reason.find("16 KiB") != std::string::npos);
+    Manifest old = Manifest::load(dir / "store" / "android-24_default_arm64-v8a-r9");
+    CHECK(old.support_reason.find("below 28") != std::string::npos);
+}
+
+TEST(install, catalog_identity_and_checks)
+{
+    fs::path dir = vt::scratch("install-catalog");
+    fs::path zip = make_zip(dir, vt::Layout::Api37, "a.zip");
+    Catalog cat;
+    cat.add_index(io::read_file(vt::fixtures() / "repository" / "sys-img/android/sys-img2-5.xml"),
+                  "https://dl.google.com/android/repository/sys-img/android/sys-img2-5.xml");
+    InstallRequest req;
+    req.source = zip;
+    req.store = dir / "store";
+    req.package = *cat.find(kDefaultPackagePath);
+    req.profiles = &profiles();
+    // The fixture's SHA-1 is made up: verification fails and leaves nothing.
+    req.expected_sha1 = req.package->archive()->sha1;
+    CHECK_THROWS_WITH(install(req), "does not match");
+    req.expected_size = 12345;
+    CHECK_THROWS_WITH(install(req), "size");
+    req.expected_size = 0;
+    req.expected_sha1 = sha1_file(zip);
+    InstallResult r = install(req);
+    CHECK_EQ(r.manifest.license_id, std::string("android-sdk-license"));
+    CHECK_EQ(r.manifest.revision, 6);
+    bool noted = false;
+    for (const auto &n : r.manifest.notes)
+        noted = noted || n.find("identity from source.properties") != std::string::npos;
+    CHECK(!noted);
+    // A package whose API differs from the archive is refused.
+    req.package = *cat.find("system-images;android-36;default;arm64-v8a");
+    req.replace = true;
+    CHECK_THROWS_WITH(install(req), "the archive is API");
+    std::size_t entries = 0;
+    for (const auto &e : fs::directory_iterator(dir / "store")) {
+        (void)e;
+        entries++;
+    }
+    CHECK_EQ(entries, std::size_t(1));
+}
+
+TEST(install, cancel_and_unsafe_archives)
+{
+    fs::path dir = vt::scratch("install-bad");
+    fs::path zip = make_zip(dir, vt::Layout::Api37, "a.zip");
+    InstallRequest req;
+    req.source = zip;
+    req.store = dir / "store";
+    req.profiles = &profiles();
+    req.allow_unverified = true;
+    int calls = 0;
+    CHECK_THROWS_WITH(install(req, [&](std::string_view s, std::uint64_t, std::uint64_t) {
+                          return !(s == "extract" && ++calls > 2);
+                      }),
+                      "cancelled");
+    CHECK(fs::is_empty(dir / "store"));
+    auto members = vt::stock_image(vt::Layout::Api37);
+    members.push_back({"arm64-v8a/../../evil", "x", true, 0100644});
+    vt::write_zip(dir / "evil.zip", members);
+    req.source = dir / "evil.zip";
+    CHECK_THROWS_WITH(install(req), "unsafe path");
+    members.pop_back();
+    members.push_back({"arm64-v8a/link", "target", false, 0120777});
+    vt::write_zip(dir / "link.zip", members);
+    req.source = dir / "link.zip";
+    CHECK_THROWS_WITH(install(req), "symbolic link");
+    CHECK(fs::is_empty(dir / "store"));
+}
+
+TEST(install, from_directory)
+{
+    fs::path dir = vt::scratch("install-dir");
+    fs::path src = dir / "unpacked" / "arm64-v8a";
+    for (const auto &m : vt::stock_image(vt::Layout::Api33)) {
+        if (m.name.back() == '/')
+            continue;
+        fs::path out = dir / "unpacked" / m.name;
+        fs::create_directories(out.parent_path());
+        io::write_file_atomic(out, m.data);
+    }
+    InstallRequest req;
+    req.source = dir / "unpacked";   // finds arm64-v8a/ itself
+    req.store = dir / "store";
+    req.profiles = &profiles();
+    // A directory cannot be verified: importing it must be asked for.
+    CHECK_THROWS_WITH(install(req), "allow_unverified");
+    req.allow_unverified = true;
+    CHECK_EQ(install_target(req), dir / "store" / "android-33_default_arm64-v8a-r2");
+    InstallResult r = install(req);
+    CHECK_EQ(r.dir, install_target(req));
+    CHECK_EQ(r.manifest.source_kind, std::string("directory"));
+    CHECK_EQ(r.manifest.profile, std::string("api33"));
+    CHECK(!r.manifest.source_verified);
+    CHECK(r.manifest.file("system.img") != nullptr);
+    CHECK_EQ(r.manifest.file("source.properties")->crc32,
+             crc32_ieee(0, io::read_file(src / "source.properties").data(),
+                        io::read_file(src / "source.properties").size()));
+}
+
+TEST(install, verification_required)
+{
+    fs::path dir = vt::scratch("install-verify");
+    fs::path zip = make_zip(dir, vt::Layout::Api37, "a.zip");
+    InstallRequest req;
+    req.source = zip;
+    req.store = dir / "store";
+    req.profiles = &profiles();
+    // No expected SHA-1 and no explicit opt-out: refused before any work.
+    CHECK_THROWS_WITH(install(req), "allow_unverified");
+    CHECK(!fs::exists(dir / "store"));
+    CHECK_EQ(install_target(req), dir / "store" / "android-37.0_default_arm64-v8a-r6");
+    req.allow_unverified = true;
+    InstallResult r = install(req);
+    CHECK(!r.manifest.source_verified);
+    CHECK_EQ(r.manifest.source_sha1, sha1_file(zip));
+    bool noted = false;
+    for (const auto &n : r.manifest.notes)
+        noted = noted || n.find("not verified") != std::string::npos;
+    CHECK(noted);
+}
+
+TEST(install, errors_are_error)
+{
+    // Standard-library failures reach C++ callers as van::images::Error.
+    auto is_error = [](auto &&fn) {
+        try {
+            fn();
+        } catch (const Error &) {
+            return true;
+        } catch (...) {
+            return false;
+        }
+        return false;
+    };
+    fs::path dir = vt::scratch("errors");
+    CHECK(is_error([] { verify_file("/nonexistent/van-images/x.zip", "", 0); }));
+    CHECK(is_error([] { (void)sha1_file("/nonexistent/van-images/x.zip"); }));
+    CHECK(is_error([] { (void)ProfileSet::load_dir("/nonexistent/van-images"); }));
+    CHECK(is_error([] { (void)Profile::load("/nonexistent/van-images/x.profile"); }));
+    CHECK(is_error([] { (void)Manifest::load("/nonexistent/van-images"); }));
+    CHECK(is_error([] { (void)BootInputs::load("/nonexistent/van-images/boot.json"); }));
+    io::write_file_atomic(dir / "file", "x");
+    CHECK(is_error([&] {
+        InstallRequest req;
+        req.source = make_zip(dir, vt::Layout::Api37, "a.zip");
+        req.store = dir / "file" / "store";   // below a regular file
+        req.allow_unverified = true;
+        (void)install(req);
+    }));
+    CHECK(is_error([&] {
+        Ext4Options o;
+        o.size_bytes = 32 << 20;
+        (void)make_ext4(dir / "file" / "x.img", o);
+    }));
+    CHECK(is_error([&] { (void)list_installed(dir / "file"); }) || list_installed(dir / "file").empty());
+}
+
+TEST(prepare, api37_bootconfig_initrd_disks)
+{
+    fs::path dir = vt::scratch("prepare37");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api37, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.serial = "TESTSERIAL1";
+    s.userdata_mib = 128;
+    s.adb_pubkey = "QAAAAFAKEKEY= user@host\n";
+    s.props["qemu.vsync"] = "30";
+    s.props["androidboot.extra.key"] = "yes";
+    s.props["logcat"] = "";   // removes
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.profile, std::string("api37.0"));
+    CHECK_EQ(r.boot.tier, 1);
+    CHECK_EQ(r.boot.ram_mib, 4096u);
+    // androidboot.* travel in bootconfig; the command line says "bootconfig".
+    CHECK(has(r.boot.kernel_cmdline, "bootconfig"));
+    CHECK(has(r.boot.kernel_cmdline, "8250.nr_uarts=1"));
+    CHECK(r.boot.kernel_cmdline.find("androidboot.") == std::string::npos);
+    CHECK_EQ(r.boot.kernel_cmdline.find("8250.nr_uarts=1"), r.boot.kernel_cmdline.rfind("8250.nr_uarts=1"));
+    CHECK_EQ(r.boot.props_delivery, std::string("bootconfig"));
+    auto bc = as_map(r.boot.androidboot);
+    CHECK_EQ(bc.at("androidboot.hardware"), std::string("ranchu"));
+    CHECK_EQ(bc.at("androidboot.boot_devices"), std::string("a003600.virtio_mmio"));
+    CHECK_EQ(bc.at("androidboot.qemu"), std::string("1"));
+    CHECK_EQ(bc.at("androidboot.hardware.gltransport"), std::string("pipe"));
+    CHECK_EQ(bc.at("androidboot.opengles.version"), std::string("196608"));
+    CHECK_EQ(bc.at("androidboot.vbmeta.size"), std::string("6784"));
+    CHECK_EQ(bc.at("androidboot.vbmeta.digest"),
+             std::string("3f7c1a0da110857be30997f221bcefb8f0f687866fd41cfa56f0604357d4ca84"));
+    CHECK_EQ(bc.at("androidboot.veritymode"), std::string("enforcing"));
+    CHECK_EQ(bc.at("androidboot.serialno"), std::string("TESTSERIAL1"));
+    CHECK_EQ(bc.at("androidboot.qemu.adb.pubkey"), std::string("QAAAAFAKEKEY= user@host"));
+    CHECK_EQ(bc.at("androidboot.qemu.vsync"), std::string("30"));
+    CHECK_EQ(bc.at("androidboot.extra.key"), std::string("yes"));
+    CHECK_EQ(bc.at("androidboot.hardware.gralloc"), std::string("ranchu"));
+    CHECK_EQ(bc.at("androidboot.dalvik.vm.heapsize"), std::string("576m"));
+    CHECK_EQ(bc.at("androidboot.qemu.cpuvulkan.version"), std::string("4210688"));
+    CHECK(!bc.count("androidboot.logcat"));
+    CHECK(!bc.count("androidboot.selinux"));
+    CHECK(!bc.count("androidboot.first_stage_console"));
+
+    // initrd = stock ramdisk, zero padding, overlay cpio, bootconfig.
+    CHECK(r.boot.initrd.has_value());
+    const BootInitrd &in = *r.boot.initrd;
+    std::string initrd = io::read_file(in.path);
+    std::string ramdisk = io::read_file(inst.dir / "ramdisk.img");
+    CHECK_EQ(initrd.substr(0, ramdisk.size()), ramdisk);
+    CHECK(in.overlay_offset >= ramdisk.size() + 4);
+    CHECK_EQ(in.overlay_offset % 4, std::uint64_t(0));
+    for (std::uint64_t i = ramdisk.size(); i < in.overlay_offset; i++)
+        CHECK_EQ(initrd[std::size_t(i)], '\0');
+    auto entries = cpio::read_newc(std::string_view(initrd).substr(std::size_t(in.overlay_offset),
+                                                                   std::size_t(in.overlay_size)));
+    bool found = false;
+    for (const auto &e : entries)
+        if (e.name == "lib/modules/modules.load") {
+            found = true;
+            CHECK(e.data.empty());
+            CHECK_EQ(e.mode, 0100644u);
+        }
+    CHECK(found);
+    auto parsed = bootconfig::parse(initrd);
+    CHECK_EQ(parsed.offset, in.bootconfig_offset);
+    CHECK_EQ(in.size, std::uint64_t(initrd.size()));
+    CHECK_EQ(in.ramdisk_size, std::uint64_t(ramdisk.size()));
+    CHECK_EQ(as_map(bootconfig::parse_text(parsed.text)), bc);
+    CHECK_EQ(initrd.size() % 4, std::size_t(0));
+
+    CHECK_EQ(r.boot.disks.size(), std::size_t(5));
+    const char *roles[] = {"system", "cache", "userdata", "metadata", "vendor"};
+    // docs/architecture.md, "Virtual hardware": disks at a003600..a003e00.
+    const std::uint64_t mmio[] = {0xa003600, 0xa003800, 0xa003a00, 0xa003c00, 0xa003e00};
+    for (int i = 0; i < 5; i++) {
+        CHECK_EQ(r.boot.disks[i].role, std::string(roles[i]));
+        CHECK_EQ(r.boot.disks[i].mmio, mmio[i]);
+        CHECK(fs::is_regular_file(r.boot.disks[i].path));
+    }
+    CHECK(r.boot.disks[0].read_only);
+    CHECK_EQ(r.boot.disks[0].path, inst.dir / "system.img");
+    CHECK_EQ(r.boot.disks[4].path, inst.dir / "vendor.img");
+    CHECK_EQ(fs::file_size(r.boot.disks[2].path), std::uint64_t(128) << 20);
+    CHECK_EQ(fs::file_size(r.boot.disks[1].path), std::uint64_t(66) << 20);
+    CHECK(io::read_file(r.boot.disks[3].path, 64 << 20) == io::read_file(inst.dir / "encryptionkey.img", 64 << 20));
+
+    json::Value boot = json::parse(io::read_file(r.boot_json));
+    CHECK_EQ(boot.at("format").as_int(), std::int64_t(1));
+    CHECK_EQ(boot.at("kernel_cmdline").as_string(), r.boot.kernel_cmdline);
+    CHECK_EQ(boot.at("disks").items().size(), std::size_t(5));
+    CHECK_EQ(boot.at("transport").get_string("pipe"), std::string("vsock"));
+    CHECK_EQ(boot.at("transport").at("vsock_pipe_port").as_int(), std::int64_t(5000));
+    CHECK_EQ(boot.at("transport").at("vsock_guest_cid").as_int(), std::int64_t(77));
+    CHECK_EQ(boot.at("disks").items()[4].at("mmio").as_int(), std::int64_t(0xa003e00));
+    CHECK_EQ(boot.at("serial").as_string(), std::string("TESTSERIAL1"));
+    // The public reader returns what prepare wrote.
+    BootInputs back = BootInputs::load(r.boot_json);
+    CHECK_EQ(back.to_json(), r.boot.to_json());
+    CHECK_EQ(back.to_json(), io::read_file(r.boot_json));
+    CHECK_EQ(back.transport.vsock_pipe_port, 5000u);
+    CHECK_EQ(back.disks.size(), std::size_t(5));
+    CHECK_EQ(back.disks[2].role, std::string("userdata"));
+    CHECK(back.initrd.has_value());
+    CHECK_EQ(back.initrd->bootconfig_offset, in.bootconfig_offset);
+    CHECK_EQ(back.image_dir, inst.dir);
+    std::string other = io::read_file(r.boot_json);
+    other.replace(other.find("\"format\": 1"), 11, "\"format\": 9");
+    CHECK_THROWS_WITH(BootInputs::from_json(other), "format 9");
+    CHECK_THROWS(BootInputs::from_json("{}"));
+    CHECK_EQ(boot.at("device_tree").get_string("hardware"), std::string("ranchu"));
+    CHECK_EQ(boot.at("qemud_props").get_string("qemu.sf.lcd_density"), std::string("440"));
+    CHECK(boot.at("qemud_props").find("qemu.timezone") == nullptr);
+    CHECK_EQ(io::read_file(dir / "vm" / "cmdline.txt"), r.boot.kernel_cmdline + "\n");
+
+    // Instance data survives a second prepare unless reset.
+    io::File(r.boot.disks[2].path, io::File::Mode::ReadWrite).write_at(100 << 20, "marker", 6);
+    s.userdata_mib = 256;
+    PrepareResult again = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK(!again.was_created("userdata"));
+    CHECK_EQ(fs::file_size(again.boot.disks[2].path), std::uint64_t(128) << 20);
+    s.reset_data = true;
+    PrepareResult reset = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK(reset.was_created("userdata"));
+    CHECK_EQ(fs::file_size(reset.boot.disks[2].path), std::uint64_t(256) << 20);
+}
+
+TEST(prepare, api30_cmdline_props)
+{
+    fs::path dir = vt::scratch("prepare30");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api30, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    s.ram_mib = 3000;
+    s.avd_name = "Pixel_Test";
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.ram_mib, 3000u);
+    CHECK_EQ(r.boot.props_delivery, std::string("cmdline"));
+    CHECK(fs::exists(dir / "vm" / "instance.json"));
+    CHECK(!fs::exists(dir / "vm" / "bootconfig.txt"));
+    CHECK(!has(r.boot.kernel_cmdline, "bootconfig"));
+    CHECK(has(r.boot.kernel_cmdline, "androidboot.hardware=ranchu"));
+    CHECK(has(r.boot.kernel_cmdline, "androidboot.boot_devices=a003600.virtio_mmio"));
+    CHECK(has(r.boot.kernel_cmdline, "androidboot.vbmeta.size=6784"));
+    CHECK(has(r.boot.kernel_cmdline, "qemu=1"));
+    CHECK(has(r.boot.kernel_cmdline, "android.qemud=1"));
+    CHECK(has(r.boot.kernel_cmdline, "qemu.gltransport=pipe"));
+    CHECK(has(r.boot.kernel_cmdline, "qemu.opengles.version=196608"));
+    CHECK(has(r.boot.kernel_cmdline, "qemu.avd_name=Pixel_Test"));
+    CHECK(has(r.boot.kernel_cmdline, "qemu.camera_protocol_ver=1"));
+    CHECK(r.boot.kernel_cmdline.find("androidboot.serialno=VAN") != std::string::npos);
+    CHECK(r.boot.initrd.has_value() && r.boot.initrd->overlay_size > 0);
+    CHECK_EQ(r.boot.initrd->bootconfig_size, std::uint64_t(0));
+    CHECK_THROWS(bootconfig::parse(io::read_file(r.boot.initrd->path)));
+    json::Value boot = json::parse(io::read_file(r.boot_json));
+    CHECK_EQ(boot.at("transport").get_string("pipe"), std::string("goldfish_pipe"));
+    CHECK_EQ(boot.at("transport").get_string("adb"), std::string("qemud"));
+    CHECK_EQ(boot.at("qemud_props").get_string("qemu.logcat"), std::string("start"));
+    // The same instance always gets the same serial, generated once and kept
+    // in instance.json, also when the instance directory moves.
+    PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r2.boot.kernel_cmdline, r.boot.kernel_cmdline);
+    CHECK_EQ(r.boot.serial.rfind("VAN", 0), std::size_t(0));
+    CHECK_EQ(r.boot.serial.size(), std::size_t(15));
+    CHECK(has(r.boot.kernel_cmdline, "androidboot.serialno=" + r.boot.serial));
+    fs::rename(dir / "vm", dir / "moved");
+    PrepareResult r3 = prepare(inst.dir, dir / "moved", profiles(), s);
+    CHECK_EQ(r3.boot.serial, r.boot.serial);
+    // Another instance gets another serial; a given serial wins.
+    PrepareResult r4 = prepare(inst.dir, dir / "vm-other", profiles(), s);
+    CHECK(r4.boot.serial != r.boot.serial);
+    s.serial = "GIVEN1";
+    CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, std::string("GIVEN1"));
+    s.serial.clear();
+    CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, r.boot.serial);
+}
+
+TEST(prepare, classifies_with_the_current_profiles)
+{
+    // Installed without profiles (or before its profile existed): the
+    // manifest says unsupported, prepare decides with the profiles it gets.
+    fs::path dir = vt::scratch("prepare-reclassify");
+    fs::path zip = make_zip(dir, vt::Layout::Api37, "a.zip");
+    InstallRequest req;
+    req.source = zip;
+    req.store = dir / "store";
+    req.expected_sha1 = sha1_file(zip);
+    InstallResult inst = install(req);
+    CHECK_EQ(inst.manifest.tier, 0);
+    CHECK_EQ(inst.manifest.profile, std::string());
+    CHECK(inst.manifest.support_reason.find("no profiles") != std::string::npos);
+    CHECK_EQ(classify(inst.manifest, &profiles()).tier, 1);
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.profile, std::string("api37.0"));
+    CHECK_EQ(r.boot.tier, 1);
+    // A profile directory without the image's API: refused with the reason.
+    fs::path only30 = dir / "profiles30";
+    fs::create_directories(only30);
+    for (const char *f : {"api30.profile", "era-cmdline.inc", "common.inc"})
+        fs::copy_file(vt::profiles_dir() / f, only30 / f);
+    ProfileSet ps30 = ProfileSet::load_dir(only30);
+    CHECK_THROWS_WITH(prepare(inst.dir, dir / "vm2", ps30, s), "no profile for API 37.0");
+}
+
+TEST(prepare, api28_without_initrd)
+{
+    fs::path dir = vt::scratch("prepare28");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api28, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK(!r.boot.initrd.has_value());
+    CHECK(has(r.boot.kernel_cmdline, "root=/dev/vda1"));
+    CHECK(has(r.boot.kernel_cmdline, "init=/init"));
+    CHECK(has(r.boot.kernel_cmdline, "androidboot.selinux=permissive"));
+    CHECK(r.boot.kernel_cmdline.find("vbmeta") == std::string::npos);
+    CHECK(r.boot.kernel_cmdline.find("boot_devices") == std::string::npos);
+    json::Value boot = json::parse(io::read_file(r.boot_json));
+    CHECK(boot.at("initrd").is_null());
+    CHECK_EQ(boot.at("device_tree").at("fstab").get_string("vendor.dev"),
+             std::string("/dev/block/platform/a003e00.virtio_mmio/by-name/vendor"));
+    CHECK_EQ(boot.at("transport").get_string("binder"), std::string("devices"));
+    // The raw 1 MiB key disk is copied as is.
+    CHECK_EQ(fs::file_size(r.boot.disks[3].path), std::uint64_t(1) << 20);
+}
+
+TEST(prepare, refusals)
+{
+    fs::path dir = vt::scratch("prepare-bad");
+    InstallResult k16 = do_install(make_zip(dir, vt::Layout::Api37Ps16k, "a.zip"), dir / "store");
+    CHECK_THROWS_WITH(prepare(k16.dir, dir / "vm", profiles(), {}), "not supported");
+    InstallResult old = do_install(make_zip(dir, vt::Layout::Api24, "b.zip"), dir / "store");
+    CHECK_THROWS_WITH(prepare(old.dir, dir / "vm2", profiles(), {}), "below 28");
+    InstallResult ok = do_install(make_zip(dir, vt::Layout::Api37, "c.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    s.props["huge"] = std::string(40000, 'x');
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm3", profiles(), s), "bootconfig");
+    s.props.clear();
+    s.ram_mib = 512;
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm4", profiles(), s), "RAM");
+    s.ram_mib = 0;
+    s.serial = "bad serial";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm5", profiles(), s), "serial");
+    s.serial.clear();
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm6", profiles(), s,
+                              [](std::string_view st, std::uint64_t, std::uint64_t) { return st != "userdata"; }),
+                      "cancelled");
+    CHECK(!fs::exists(dir / "vm6" / "userdata.img"));
+    CHECK(!fs::exists(dir / "vm6" / "userdata.img.tmp"));
+    InstallResult c30 = do_install(make_zip(dir, vt::Layout::Api30, "d.zip"), dir / "store");
+    s.props["huge"] = std::string(5000, 'x');
+    CHECK_THROWS_WITH(prepare(c30.dir, dir / "vm7", profiles(), s), "command line");
+}
+
+TEST(store, list_remove_clean_licenses)
+{
+    fs::path dir = vt::scratch("store");
+    fs::path store = dir / "store";
+    CHECK(list_installed(store).empty());   // no store yet
+    InstallResult a = do_install(make_zip(dir, vt::Layout::Api30, "a.zip"), store);
+    InstallResult b = do_install(make_zip(dir, vt::Layout::Api37, "b.zip"), store);
+    // A staging directory left by a killed install, a stray file and a
+    // directory with a broken manifest.
+    fs::create_directories(store / ".partial-android-36_default_arm64-v8a-r1" / "x");
+    io::write_file_atomic(store / "stray.txt", "x");
+    fs::create_directories(store / "broken");
+    io::write_file_atomic(store / "broken" / kManifestName, "{not json");
+    std::vector<std::string> problems;
+    auto images = list_installed(store, &problems);
+    CHECK_EQ(images.size(), std::size_t(2));
+    CHECK_EQ(images[0].dir, b.dir);   // newest API first
+    CHECK_EQ(images[1].dir, a.dir);
+    CHECK(images[0].manifest.source_verified);
+    CHECK_EQ(problems.size(), std::size_t(1));
+    CHECK(problems[0].find("broken") != std::string::npos);
+
+    CHECK_EQ(clean_partials(store), std::size_t(1));
+    CHECK(!fs::exists(store / ".partial-android-36_default_arm64-v8a-r1"));
+    CHECK_EQ(clean_partials(store), std::size_t(0));
+
+    CHECK_THROWS_WITH(remove_installed(store, dir), "not an image directory");
+    CHECK_THROWS_WITH(remove_installed(store, store / "stray.txt"), "not an installed image");
+    remove_installed(store, a.dir);
+    CHECK(!fs::exists(a.dir));
+    CHECK_EQ(list_installed(store).size(), std::size_t(1));
+
+    std::string sha = sha1_hex("licence text v1");
+    CHECK(!license_accepted(store, "android-sdk-license", sha));
+    record_license(store, "android-sdk-license", sha);
+    CHECK(license_accepted(store, "android-sdk-license", sha));
+    CHECK(!license_accepted(store, "android-sdk-license", sha1_hex("licence text v2")));
+    CHECK(!license_accepted(store, "android-sdk-preview-license", sha));
+    auto acc = license_acceptance(store, "android-sdk-license");
+    CHECK(acc.has_value());
+    CHECK_EQ(acc->text_sha1, sha);
+    CHECK(acc->accepted_at > 0);
+    record_license(store, "android-sdk-license", sha1_hex("licence text v2"));
+    CHECK(!license_accepted(store, "android-sdk-license", sha));
+    CHECK_THROWS(record_license(store, "x", "not a sha"));
+    CHECK_THROWS(record_license(store, "", sha));
+}
