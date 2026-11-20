@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:00:00 +0000
+Subject: [PATCH] arm64/um: give the register set the layout of the userspace
+ engine
+
+
+The A64 userspace engine runs a task from a register file that begins
+with struct user_pt_regs and has struct user_fpsimd_state at 0x200
+(struct van_cpu_state). Give struct uml_pt_regs that layout, so the
+engine can run a task in place, with no copy at each kernel entry:
+
+- gp[] keeps x0-x30, sp, pc and pstate (the host NT_PRSTATUS layout);
+  slots 34 and 35 are the engine's zero register source and sink,
+  36 tpidr_el0, 37 tpidrro_el0 and 38-63 the engine's exclusive
+  monitor.
+- fp[] is a fixed, 16-byte aligned struct user_fpsimd_state at 0x200
+  instead of a flexible array; a host reporting a larger FP regset is
+  refused.
+- orig_x0 moves out of gp[], after fp[].
+
+The ptrace and seccomp modes keep working unchanged: registers still
+move through NT_PRSTATUS, NT_PRFPREG and NT_ARM_TLS.
+---
+ arch/arm64/um/asm/ptrace.h           |  2 +-
+ arch/arm64/um/os-Linux/registers.c   |  3 +++
+ arch/arm64/um/shared/sysdep/ptrace.h | 37 +++++++++++++++++-----------
+ 3 files changed, 27 insertions(+), 15 deletions(-)
+
+diff --git a/arch/arm64/um/asm/ptrace.h b/arch/arm64/um/asm/ptrace.h
+index 18af961ce456318987e36255e9bf6e2451eef131..b3628a8fae3010e20e249f60ea60b35da73838ed 100644
+--- a/arch/arm64/um/asm/ptrace.h
++++ b/arch/arm64/um/asm/ptrace.h
+@@ -12,7 +12,7 @@
+ #define PT_REGS_BP(r)		PT_REGS_X(r, HOST_FP)
+ #define PT_REGS_LR(r)		PT_REGS_X(r, HOST_LR)
+ #define PT_REGS_PSTATE(r)	((r)->regs.gp[HOST_PSTATE])
+-#define PT_REGS_ORIG_X0(r)	((r)->regs.gp[HOST_ORIG_X0])
++#define PT_REGS_ORIG_X0(r)	((r)->regs.orig_x0)
+ #define PT_REGS_TPIDR(r)	((r)->regs.gp[HOST_TPIDR])
+ 
+ /* x8 holds the number of a restarted syscall, as on native arm64. */
+diff --git a/arch/arm64/um/os-Linux/registers.c b/arch/arm64/um/os-Linux/registers.c
+index ac0fc0c6f26f3b5ce0e315170be1adb263f94b1f..41f17f3e6a1e13ead8a0bcde981965d7f30774ff 100644
+--- a/arch/arm64/um/os-Linux/registers.c
++++ b/arch/arm64/um/os-Linux/registers.c
+@@ -49,6 +49,9 @@ int arch_init_registers(int pid)
+ 	if (ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov) < 0)
+ 		return -errno;
+ 	host_fp_size = iov.iov_len;
++	/* uml_pt_regs.fp holds exactly a struct user_fpsimd_state */
++	if (host_fp_size > sizeof(((struct uml_pt_regs *)0)->fp))
++		return -ENOSPC;
+ 	return 0;
+ }
+ 
+diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
+index 4b8edcd9ef29e75bf4516ded7b03a7d4e1e50b3d..1fca8e0739b4dbddfa697bfc78ae5f402e2016ca 100644
+--- a/arch/arm64/um/shared/sysdep/ptrace.h
++++ b/arch/arm64/um/shared/sysdep/ptrace.h
+@@ -2,10 +2,14 @@
+ /*
+  * Register state of a UML/arm64 process as the generic UML code sees it.
+  *
+- * gp[] starts with the host's NT_PRSTATUS layout (struct user_pt_regs:
+- * x0-x30, sp, pc, pstate), so a register set can be read from and written to
+- * the host in one piece, followed by state the kernel keeps beside it.
+- * fp[] holds a struct user_fpsimd_state (the host's NT_PRFPREG layout).
++ * gp[] and fp[] together have the layout of the userspace engine's register
++ * file (struct van_cpu_state of engine/include/van/engine.h), so the engine
++ * runs a task's registers in place. gp[] starts with the host's NT_PRSTATUS
++ * layout (struct user_pt_regs: x0-x30, sp, pc, pstate), so a register set
++ * can be read from and written to the host in one piece; then two words the
++ * engine uses for the zero register, tpidr_el0, tpidrro_el0 and the engine's
++ * exclusive monitor. fp[] holds a struct user_fpsimd_state (the host's
++ * NT_PRFPREG layout). The kernel's own state follows.
+  *
+  * Derived from arch/x86/um/shared/sysdep/ptrace.h and ptrace_64.h:
+  * Copyright 2003 PathScale, Inc.
+@@ -22,9 +26,14 @@
+ #define HOST_SP		31
+ #define HOST_PC		32
+ #define HOST_PSTATE	33
+-#define HOST_ORIG_X0	34	/* x0 at syscall entry, for restarts */
+-#define HOST_TPIDR	35	/* tpidr_el0 */
+-#define MAX_REG_NR	36
++/* 34 and 35: the engine's zero register source and sink */
++#define HOST_TPIDR	36	/* tpidr_el0 */
++#define HOST_TPIDRRO	37	/* tpidrro_el0, 0 */
++/* 38-63: the engine's exclusive monitor, open at every kernel entry */
++#define MAX_REG_NR	64
++
++/* Words of struct user_fpsimd_state (V0-V31, fpsr, fpcr, two reserved) */
++#define UM_FP_NR	66
+ 
+ /* Number of gp[] words in the host's NT_PRSTATUS regset */
+ #define UM_PRSTATUS_NR	34
+@@ -53,14 +62,14 @@
+ extern unsigned long host_fp_size;
+ 
+ struct uml_pt_regs {
+-	unsigned long gp[MAX_REG_NR];
++	unsigned long gp[MAX_REG_NR];			/* 0x000 */
++	/* struct user_fpsimd_state; host_fp_size bytes are used */
++	unsigned long fp[UM_FP_NR] __attribute__((aligned(16)));	/* 0x200 */
++	unsigned long orig_x0;	/* x0 at syscall entry, for restarts */
+ 	struct faultinfo faultinfo;
+ 	long syscall;
+ 	int is_user;
+-
+-	/* struct user_fpsimd_state, host_fp_size bytes */
+-	unsigned long fp[];
+-};
++} __attribute__((aligned(16)));
+ 
+ #define EMPTY_UML_PT_REGS { }
+ 
+@@ -74,7 +83,7 @@ struct uml_pt_regs {
+  * only for a user-issued syscall(-1).
+  */
+ #define UPT_SYSCALL_ENTER(r) do {					\
+-	(r)->gp[HOST_ORIG_X0] = (r)->gp[0];				\
++	(r)->orig_x0 = (r)->gp[0];					\
+ 	if ((int)UPT_SYSCALL_NR(r) == -1)				\
+ 		(r)->gp[0] = -ENOSYS;					\
+ } while (0)
+@@ -82,7 +91,7 @@ struct uml_pt_regs {
+ /* Restart: re-execute the SVC with the original first argument. */
+ #define UPT_RESTART_SYSCALL(r) do {					\
+ 	(r)->gp[HOST_PC] -= 4;						\
+-	(r)->gp[0] = (r)->gp[HOST_ORIG_X0];				\
++	(r)->gp[0] = (r)->orig_x0;					\
+ } while (0)
+ 
+ extern int arch_init_registers(int pid);

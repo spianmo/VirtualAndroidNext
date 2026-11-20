@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:00:00 +0000
+Subject: [PATCH] um: add an execute-never bit to user page tables
+
+
+UML treats every readable user page as executable. A subarchitecture
+whose struct faultinfo tells instruction fetches apart (FAULT_EXEC) can
+now select UML_PAGE_NX:
+
+- _PAGE_NX (bit 9) in present user PTEs of mappings without VM_EXEC:
+  PAGE_SHARED, PAGE_COPY and PAGE_READONLY carry it, the new
+  PAGE_*_EXEC protections do not, and protection_map uses them for
+  VM_EXEC. pte_exec() is false for NX entries, so the host mapping of a
+  page lacks PROT_EXEC.
+- handle_page_fault() takes whether the fault was an instruction fetch;
+  an instruction fetch needs VM_EXEC (SEGV_ACCERR otherwise, as on
+  native arm64) and passes FAULT_FLAG_INSTRUCTION.
+
+arm64 selects it: a jump into data, a stack or a read-only mapping
+raises SIGSEGV/SEGV_ACCERR as natively. Without UML_PAGE_NX _PAGE_NX is
+0 and nothing changes.
+---
+ arch/arm64/um/Kconfig              |  2 ++
+ arch/um/Kconfig                    |  5 +++++
+ arch/um/include/asm/pgtable.h      | 25 +++++++++++++++++++++----
+ arch/um/include/shared/kern_util.h |  3 ++-
+ arch/um/kernel/mem.c               | 16 ++++++++--------
+ arch/um/kernel/skas/uaccess.c      |  2 +-
+ arch/um/kernel/trap.c              | 17 ++++++++++++++---
+ 7 files changed, 53 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index e583548da4209e6980d3e9f8d88566f7f0ec9628..3c20885d609ed529c8a6f382091ab15dc95d6be4 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -11,6 +11,8 @@ config UML_ARM64
+ 	select HAVE_ARCH_MMAP_RND_BITS
+ 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
+ 	select MODULES_USE_ELF_RELA
++	# pages of mappings without PROT_EXEC are not executable, as natively
++	select UML_PAGE_NX
+ 
+ config 64BIT
+ 	def_bool y
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index c7f2ab53fb8b246e4e58ed8ebe66d6a9dfa875c5..3db1ac67ef32de577f915e50c9b03080231bb441 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -89,6 +89,11 @@ config NR_CPUS
+ 
+ source "arch/$(HEADER_ARCH)/um/Kconfig"
+ 
++# An execute-never bit in user page table entries. The subarchitecture's
++# struct faultinfo must tell instruction fetches apart (FAULT_EXEC).
++config UML_PAGE_NX
++	bool
++
+ # Pages of the stub data area: one for the syscall queue, the rest is the
+ # stub's signal stack, which must hold a host signal frame. A power of two;
+ # a subarchitecture with larger frames sets a default first.
+diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
+index 24fdea6f88c37f4672876f76e9d5067610a87c2f..7f55b070d8e7e692f4d0e70c5da65eb88eaebc7a 100644
+--- a/arch/um/include/asm/pgtable.h
++++ b/arch/um/include/asm/pgtable.h
+@@ -24,6 +24,19 @@
+ /* We borrow bit 10 to store the exclusive marker in swap PTEs. */
+ #define _PAGE_SWP_EXCLUSIVE	0x400
+ 
++/*
++ * Execute-never, in present user entries, on subarchitectures whose fault
++ * information tells instruction fetches apart (CONFIG_UML_PAGE_NX): the
++ * host mapping and the userspace engine then refuse instruction fetches
++ * from pages of mappings without PROT_EXEC. Elsewhere every readable user
++ * page is executable.
++ */
++#ifdef CONFIG_UML_PAGE_NX
++#define _PAGE_NX	0x200
++#else
++#define _PAGE_NX	0
++#endif
++
+ #if CONFIG_PGTABLE_LEVELS == 4
+ #include <asm/pgtable-4level.h>
+ #elif CONFIG_PGTABLE_LEVELS == 2
+@@ -59,9 +72,13 @@ extern unsigned long end_iomem;
+ #define __PAGE_KERNEL_EXEC                                              \
+ 	 (_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED)
+ #define PAGE_NONE	__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED)
+-#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED)
+-#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
+-#define PAGE_READONLY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
++#define PAGE_SHARED_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED)
++#define PAGE_COPY_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
++#define PAGE_READONLY_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED)
++#define PAGE_SHARED	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_USER | _PAGE_ACCESSED | \
++				 _PAGE_NX)
++#define PAGE_COPY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX)
++#define PAGE_READONLY	__pgprot(_PAGE_PRESENT | _PAGE_USER | _PAGE_ACCESSED | _PAGE_NX)
+ #define PAGE_KERNEL	__pgprot(_PAGE_PRESENT | _PAGE_RW | _PAGE_DIRTY | _PAGE_ACCESSED)
+ #define PAGE_KERNEL_EXEC	__pgprot(__PAGE_KERNEL_EXEC)
+ 
+@@ -125,7 +142,7 @@ static inline int pte_read(pte_t pte)
+ 
+ static inline int pte_exec(pte_t pte){
+ 	return((pte_get_bits(pte, _PAGE_USER)) &&
+-	       !(pte_get_bits(pte, _PAGE_PROTNONE)));
++	       !(pte_get_bits(pte, _PAGE_PROTNONE | _PAGE_NX)));
+ }
+ 
+ static inline int pte_write(pte_t pte)
+diff --git a/arch/um/include/shared/kern_util.h b/arch/um/include/shared/kern_util.h
+index 00ca3e12fd9aeef4f9579fca22f9f16b579aeb15..6530d8ac50137c0cf23e3b3c7d743fc814ac6cc8 100644
+--- a/arch/um/include/shared/kern_util.h
++++ b/arch/um/include/shared/kern_util.h
+@@ -31,7 +31,8 @@ extern unsigned long segv(struct faultinfo fi, unsigned long ip,
+ 			  int is_user, struct uml_pt_regs *regs,
+ 			  void *mc);
+ extern int handle_page_fault(unsigned long address, unsigned long ip,
+-			     int is_write, int is_user, int *code_out);
++			     int is_write, int is_exec, int is_user,
++			     int *code_out);
+ 
+ extern unsigned int do_IRQ(int irq, struct uml_pt_regs *regs);
+ extern void initial_thread_cb(void (*proc)(void *), void *arg);
+diff --git a/arch/um/kernel/mem.c b/arch/um/kernel/mem.c
+index 32e3b1972dc12f57620cf6b2d97d5057619845df..5771f47c2d6915a6f6d389bcba0a81a3b077de53 100644
+--- a/arch/um/kernel/mem.c
++++ b/arch/um/kernel/mem.c
+@@ -238,18 +238,18 @@ static const pgprot_t protection_map[16] = {
+ 	[VM_READ]					= PAGE_READONLY,
+ 	[VM_WRITE]					= PAGE_COPY,
+ 	[VM_WRITE | VM_READ]				= PAGE_COPY,
+-	[VM_EXEC]					= PAGE_READONLY,
+-	[VM_EXEC | VM_READ]				= PAGE_READONLY,
+-	[VM_EXEC | VM_WRITE]				= PAGE_COPY,
+-	[VM_EXEC | VM_WRITE | VM_READ]			= PAGE_COPY,
++	[VM_EXEC]					= PAGE_READONLY_EXEC,
++	[VM_EXEC | VM_READ]				= PAGE_READONLY_EXEC,
++	[VM_EXEC | VM_WRITE]				= PAGE_COPY_EXEC,
++	[VM_EXEC | VM_WRITE | VM_READ]			= PAGE_COPY_EXEC,
+ 	[VM_SHARED]					= PAGE_NONE,
+ 	[VM_SHARED | VM_READ]				= PAGE_READONLY,
+ 	[VM_SHARED | VM_WRITE]				= PAGE_SHARED,
+ 	[VM_SHARED | VM_WRITE | VM_READ]		= PAGE_SHARED,
+-	[VM_SHARED | VM_EXEC]				= PAGE_READONLY,
+-	[VM_SHARED | VM_EXEC | VM_READ]			= PAGE_READONLY,
+-	[VM_SHARED | VM_EXEC | VM_WRITE]		= PAGE_SHARED,
+-	[VM_SHARED | VM_EXEC | VM_WRITE | VM_READ]	= PAGE_SHARED
++	[VM_SHARED | VM_EXEC]				= PAGE_READONLY_EXEC,
++	[VM_SHARED | VM_EXEC | VM_READ]			= PAGE_READONLY_EXEC,
++	[VM_SHARED | VM_EXEC | VM_WRITE]		= PAGE_SHARED_EXEC,
++	[VM_SHARED | VM_EXEC | VM_WRITE | VM_READ]	= PAGE_SHARED_EXEC
+ };
+ DECLARE_VM_GET_PAGE_PROT
+ 
+diff --git a/arch/um/kernel/skas/uaccess.c b/arch/um/kernel/skas/uaccess.c
+index 198269e384c43b174208d683ec4f18242d726fac..f56054659e55e6f404eb1fe32b339424e7318f8f 100644
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -50,7 +50,7 @@ static pte_t *maybe_map(unsigned long virt, int is_write)
+ 
+ 	if ((pte == NULL) || !pte_present(*pte) ||
+ 	    (is_write && !pte_write(*pte))) {
+-		err = handle_page_fault(virt, 0, is_write, 1, &dummy_code);
++		err = handle_page_fault(virt, 0, is_write, 0, 1, &dummy_code);
+ 		if (err)
+ 			return NULL;
+ 		pte = virt_to_pte(current->mm, virt);
+diff --git a/arch/um/kernel/trap.c b/arch/um/kernel/trap.c
+index d966467ed95a955725ce1cdf290a991000afcff1..3c6b1a9056faf2d4a4c8a2d1167514098b2933b2 100644
+--- a/arch/um/kernel/trap.c
++++ b/arch/um/kernel/trap.c
+@@ -138,7 +138,7 @@ um_lock_mm_and_find_vma(struct mm_struct *mm,
+  * segv().
+  */
+ int handle_page_fault(unsigned long address, unsigned long ip,
+-		      int is_write, int is_user, int *code_out)
++		      int is_write, int is_exec, int is_user, int *code_out)
+ {
+ 	struct mm_struct *mm = current->mm;
+ 	struct vm_area_struct *vma;
+@@ -164,7 +164,12 @@ int handle_page_fault(unsigned long address, unsigned long ip,
+ 		goto out_nosemaphore;
+ 
+ 	*code_out = SEGV_ACCERR;
+-	if (is_write) {
++	if (is_exec) {
++		/* An instruction fetch needs an executable mapping */
++		if (!(vma->vm_flags & VM_EXEC))
++			goto out;
++		flags |= FAULT_FLAG_INSTRUCTION;
++	} else if (is_write) {
+ 		if (!(vma->vm_flags & VM_WRITE))
+ 			goto out;
+ 		flags |= FAULT_FLAG_WRITE;
+@@ -240,6 +245,11 @@ int handle_page_fault(unsigned long address, unsigned long ip,
+ #define FAULT_ERROR_CODE(fi) ((fi).error_code)
+ #endif
+ 
++/* Whether the fault was an instruction fetch (CONFIG_UML_PAGE_NX) */
++#ifndef FAULT_EXEC
++#define FAULT_EXEC(fi) 0
++#endif
++
+ static void show_segv_info(struct uml_pt_regs *regs)
+ {
+ 	struct task_struct *tsk = current;
+@@ -357,7 +367,8 @@ unsigned long segv(struct faultinfo fi, unsigned long ip, int is_user,
+ 	}
+ 
+ 	if (SEGV_IS_FIXABLE(&fi))
+-		err = handle_page_fault(address, ip, is_write, is_user,
++		err = handle_page_fault(address, ip, is_write,
++					!is_write && FAULT_EXEC(fi), is_user,
+ 					&si_code);
+ 	else {
+ 		err = -EFAULT;

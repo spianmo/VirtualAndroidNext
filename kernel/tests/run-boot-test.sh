@@ -1,30 +1,45 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# K1 boot test: boot the UML/arm64 kernel (ptrace mode by default, or the
-# seccomp mode of the userspace stub) with the test rootfs
+# The boot test: boot the UML/arm64 kernel (userspace on the A64 engine by
+# default, or the ptrace or seccomp mode of skas) with the test rootfs
 # (kernel/tests/init.sh as /init) and require every marker, in order, then
 # a clean power-off with exit status 0, within a time limit. Runs on an
 # aarch64 Linux host.
 #
-#   run-boot-test.sh --work <dir> [--refresh] [--rebuild] [options]
-#   run-boot-test.sh --kernel <linux> --rootfs <image> [options]
-#   options: [--runs N] [--timeout S] [--mem SIZE] [--mode ptrace|seccomp]
+#   run-boot-test.sh --work <dir> [--refresh] [--rebuild]
+#                    [--suite common|android] [--android-sysroot <dir>] [options]
+#   run-boot-test.sh --kernel <linux> --rootfs <image> [--android]
+#                    [--suite common|android] [options]
+#   options: [--runs N] [--timeout S] [--mem SIZE]
+#            [--mode ptrace|seccomp|engine] [--append "<kernel arguments>"]
 #            [--scratch <dir>]
+#
+# Suites: common (the default) is the K1 boot test on the kernel of
+# common.fragment. android runs it on the kernel of common.fragment and
+# android.fragment and adds the Android kernel features (kernel/tests/k3/:
+# binder, ashmem, BPF, the module sink, tagged addresses, dm targets and
+# more) and the image's bionic programs on them; it needs an Android root.
 #
 # With --work, the inputs are made there from the tracked files on every
 # run: <work>/kernel-src (prepare-source.sh, when missing), the kernel
-# <work>/kernel-build/common/linux (build.sh with common.fragment; an
-# incremental make) and the rootfs <work>/kernel-build/k1-rootfs.img
-# (make-test-rootfs.sh). build.sh refuses a kernel-src that is not the
-# series; --refresh recreates it instead (deleting it), --rebuild builds the
-# kernel from scratch. Use a work directory of its own, not one holding a
-# kernel-src with work in progress.
+# <work>/kernel-build/<suite>/linux (build.sh with the suite's fragments;
+# an incremental make) and the rootfs: <work>/kernel-build/k1-rootfs.img
+# (make-test-rootfs.sh), <work>/kernel-build/k1-rootfs-android.img with
+# --android-sysroot (the Android programs of that root under /android), or
+# <work>/kernel-build/android-rootfs.img for the android suite (which needs
+# --android-sysroot). build.sh refuses a kernel-src that is not the series;
+# --refresh recreates it instead (deleting it), --rebuild builds the kernel
+# from scratch. Use a work directory of its own, not one holding a
+# kernel-src with work in progress. --android (with --kernel/--rootfs) says
+# the rootfs has /android, so its markers are required too; --suite android
+# with --kernel/--rootfs implies it.
 #
-# Each run boots a fresh copy of the rootfs; all scratch files (disk copy,
-# umid directory, TMPDIR) stay below <scratch> (default
-# <work>/kernel-build/boot-test, or a directory next to the rootfs). Exit
-# status 0 only if every run passed.
+# Each run boots a fresh copy of the rootfs with umlmode=<mode> and the
+# --append arguments; all scratch files (disk copy, umid directory, TMPDIR)
+# stay below <scratch> (default <work>/kernel-build/boot-test or
+# boot-test-android, or a directory next to the rootfs). Exit status 0 only
+# if every run passed.
 set -euo pipefail
 export LC_ALL=C
 
@@ -33,9 +48,12 @@ kroot=$(cd "$here/.." && pwd)
 # shellcheck source=../source.env
 . "$kroot/source.env"
 
-usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] | --kernel <linux> --rootfs <image>
-       [--runs N] [--timeout S] [--mem SIZE] [--mode ptrace|seccomp] [--scratch <dir>]"
-work= kernel= rootfs= scratch= runs=1 timeout_s=180 mem=256M rebuild=0 refresh=0 mode=ptrace
+usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--android-sysroot <dir>]
+       | --kernel <linux> --rootfs <image> [--android]
+       [--suite common|android] [--runs N] [--timeout S] [--mem SIZE]
+       [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--scratch <dir>]"
+work= kernel= rootfs= scratch= runs=1 timeout_s= mem= rebuild=0 refresh=0 mode=engine
+android_sysroot= android=0 suite=common append=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -48,24 +66,38 @@ while [ $# -gt 0 ]; do
 	--rebuild) rebuild=1; shift ;;
 	--refresh) refresh=1; shift ;;
 	--mode) mode=$2; shift 2 ;;
+	--android-sysroot) android_sysroot=$2; android=1; shift 2 ;;
+	--android) android=1; shift ;;
+	--suite) suite=$2; shift 2 ;;
+	--append) append=$2; shift 2 ;;
 	-h|--help) echo "$usage"; exit 0 ;;
 	*) echo "run-boot-test: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
 done
+case $suite in
+common) timeout_s=${timeout_s:-180} mem=${mem:-256M} ;;
+android) timeout_s=${timeout_s:-600} mem=${mem:-512M} android=1 ;;
+*) echo "run-boot-test: --suite is common or android" >&2; exit 2 ;;
+esac
 positive() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ]; }
 positive "$runs" || { echo "run-boot-test: --runs takes a number of at least 1" >&2; exit 2; }
 positive "$timeout_s" || { echo "run-boot-test: --timeout takes a number of seconds of at least 1" >&2; exit 2; }
 case $mode in
-ptrace) mode_arg=seccomp=off mode_banner='Checking syscall emulation for ptrace...OK' ;;
-seccomp) mode_arg=seccomp=on mode_banner='Checking that seccomp filters can be installed...OK' ;;
-*) echo "run-boot-test: --mode is ptrace or seccomp" >&2; exit 2 ;;
+ptrace) mode_banner='Checking syscall emulation for ptrace...OK' ;;
+seccomp) mode_banner='Checking that seccomp filters can be installed...OK' ;;
+engine) mode_banner='Starting the A64 userspace engine...OK' ;;
+*) echo "run-boot-test: --mode is ptrace, seccomp or engine" >&2; exit 2 ;;
 esac
 if [ -n "$work" ] && { [ -n "$kernel" ] || [ -n "$rootfs" ]; }; then
 	echo "run-boot-test: --work makes the kernel and the rootfs; do not combine it with --kernel or --rootfs" >&2
 	exit 2
 fi
-if [ -z "$work" ] && [ $((rebuild + refresh)) -ne 0 ]; then
-	echo "run-boot-test: --rebuild and --refresh need --work" >&2
+if [ -z "$work" ] && { [ $((rebuild + refresh)) -ne 0 ] || [ -n "$android_sysroot" ]; }; then
+	echo "run-boot-test: --rebuild, --refresh and --android-sysroot need --work" >&2
+	exit 2
+fi
+if [ -n "$work" ] && [ "$suite" = android ] && [ -z "$android_sysroot" ]; then
+	echo "run-boot-test: --suite android needs --android-sysroot <dir>" >&2
 	exit 2
 fi
 
@@ -73,7 +105,16 @@ fi
 MARKERS="init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
 ls-root fork-exec-loop pipeline-sort pipeline-md5 signal-trap
 signal-kill-child pipe-throughput pipe-fifo awk-fp rootfs-write k1test
-all-passed poweroff"
+k2test timeout-busyloop busybox-applets"
+# ... when the rootfs has the Android programs (/android)
+ANDROID_MARKERS="android-toybox-uname android-toybox-ls android-toybox-sha256sum
+android-mksh"
+[ "$android" -eq 0 ] || MARKERS="$MARKERS $ANDROID_MARKERS"
+# ... in the android suite (tests/k3/k3.sh)
+SUITE_MARKERS="mount-cgroup2 mount-binderfs config binder ashmem bpf bpf-android module
+tagged dm misc android-bionic"
+[ "$suite" = common ] || MARKERS="$MARKERS $SUITE_MARKERS"
+MARKERS="$MARKERS all-passed poweroff"
 
 if [ -n "$work" ]; then
 	mkdir -p "$work"
@@ -90,14 +131,31 @@ if [ -n "$work" ]; then
 	elif [ ! -d "$ksrc/.git" ]; then
 		"$kroot/scripts/prepare-source.sh" --work "$work"
 	fi
-	kernel=$work/kernel-build/common/linux
-	[ "$rebuild" -eq 0 ] || rm -rf "$work/kernel-build/common"
-	"$kroot/scripts/build.sh" --src "$ksrc" --out "$work/kernel-build/common" \
-		--fragment "$kroot/config/common.fragment"
-	rootfs=$work/kernel-build/k1-rootfs.img
-	"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
-		--work "$work/kernel-build/k1-rootfs.work"
-	scratch=${scratch:-$work/kernel-build/boot-test}
+	kernel=$work/kernel-build/$suite/linux
+	[ "$rebuild" -eq 0 ] || rm -rf "$work/kernel-build/$suite"
+	fragments=(--fragment "$kroot/config/common.fragment")
+	[ "$suite" = common ] || fragments+=(--fragment "$kroot/config/android.fragment")
+	"$kroot/scripts/build.sh" --src "$ksrc" --out "$work/kernel-build/$suite" "${fragments[@]}"
+	if [ "$suite" = android ]; then
+		rootfs=$work/kernel-build/android-rootfs.img
+		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
+			--work "$work/kernel-build/android-rootfs.work" \
+			--android-sysroot "$android_sysroot" --suite android
+	elif [ -n "$android_sysroot" ]; then
+		rootfs=$work/kernel-build/k1-rootfs-android.img
+		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
+			--work "$work/kernel-build/k1-rootfs-android.work" \
+			--android-sysroot "$android_sysroot"
+	else
+		rootfs=$work/kernel-build/k1-rootfs.img
+		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
+			--work "$work/kernel-build/k1-rootfs.work"
+	fi
+	if [ "$suite" = common ]; then
+		scratch=${scratch:-$work/kernel-build/boot-test}
+	else
+		scratch=${scratch:-$work/kernel-build/boot-test-$suite}
+	fi
 fi
 [ -n "$kernel" ] && [ -n "$rootfs" ] || { echo "$usage" >&2; exit 2; }
 [ -x "$kernel" ] || { echo "run-boot-test: no kernel at $kernel" >&2; exit 2; }
@@ -115,7 +173,7 @@ banner="Linux version $KERNEL_VERSION (kernel@virtualandroidnext) ("
 check_log() {
 	local log=$1 pos=0 m line
 	if grep -q 'K1-MARKER: FAIL' "$log"; then
-		grep 'K1-MARKER: FAIL\|K1TEST .* FAIL' "$log" >&2
+		grep 'K1-MARKER: FAIL\|K1TEST .* FAIL\|K2TEST .* FAIL\|K3TEST .* FAIL\|K3BPF .*FAIL' "$log" >&2
 		return 1
 	fi
 	for m in $MARKERS; do
@@ -136,8 +194,9 @@ check_log() {
 		{ echo "run-boot-test: the kernel did not use $mode mode" >&2; return 1; }
 	grep -qF "$banner" "$log" ||
 		{ echo "run-boot-test: no banner '$banner...': $(grep -m1 -o 'Linux version .*' "$log")" >&2; return 1; }
-	if grep -q 'Kernel panic' "$log"; then
-		echo "run-boot-test: kernel panic" >&2
+	if grep -q 'Kernel panic\|Oops\|BUG:\|WARNING:' "$log"; then
+		grep -m 5 'Kernel panic\|Oops\|BUG:\|WARNING:' "$log" >&2
+		echo "run-boot-test: kernel panic, oops, BUG or WARNING" >&2
 		return 1
 	fi
 	return 0
@@ -150,8 +209,10 @@ for run in $(seq 1 "$runs"); do
 	mkdir -p "$dir/uml" "$dir/tmp"
 	cp --sparse=always "$rootfs" "$dir/disk.img"
 	log=$dir/console.log
-	cmd=("$kernel" "$mode_arg" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
-	     init=/init "uml_dir=$dir/uml" con0=null,fd:1 con=null)
+	# k1mode= reaches /init's environment
+	# shellcheck disable=SC2206
+	cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
+	     init=/init "uml_dir=$dir/uml" con0=null,fd:1 con=null "k1mode=$mode" $append)
 	echo "run-boot-test: run $run/$runs: timeout ${timeout_s}s: ${cmd[*]}"
 	start=$(date +%s%N)
 	set +e
@@ -164,7 +225,9 @@ for run in $(seq 1 "$runs"); do
 	tr -d '\r' <"$dir/console.raw" >"$log"
 	rm -f "$dir/console.raw"
 	if [ "$rc" -eq 0 ] && check_log "$log"; then
-		echo "run-boot-test: run $run ($mode): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers"
+		checks=
+		[ "$suite" = common ] || checks=", $(grep -c '^K3TEST .* ok$' "$log") android checks ok"
+		echo "run-boot-test: run $run ($suite suite, $mode${append:+, $append}): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers$checks"
 		rm -f "$dir/disk.img"
 	else
 		echo "run-boot-test: run $run: FAIL (exit $rc) after ${elapsed_ms} ms; log $log" >&2
@@ -173,9 +236,10 @@ for run in $(seq 1 "$runs"); do
 	fi
 done
 
-grep '^K1-MARKER: \|^K1TEST ' "$scratch/run$runs/console.log" || true
+grep '^K1-MARKER: \|^K1TEST \|^K2TEST \|^K1-TIME: \|^K3TEST .* all ok$\|^K3BPF .*: .*chosen programs\|^K3BPF android' \
+	"$scratch/run$runs/console.log" || true
 if [ "$failures" -ne 0 ]; then
 	echo "run-boot-test: $failures of $runs runs failed" >&2
 	exit 1
 fi
-echo "run-boot-test: all $runs runs passed ($mode mode)"
+echo "run-boot-test: all $runs runs passed ($suite suite, $mode mode${append:+, $append})"

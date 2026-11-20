@@ -5,7 +5,9 @@
 engine/include/van/cpu_profile.h is the source of truth (docs/architecture.md).
 The kernel repeats its values in kernel/config/common.fragment, in the
 Kconfig defaults of the arm64 subarchitecture (kernel/patches/) and in the
-boot test's /init (kernel/tests/init.sh); the "Features" line the kernel
+boot test's /init (kernel/tests/init.sh: AT_HWCAP, the "Features" line, and
+MIDR_EL1, ID_AA64ISAR0_EL1 and ID_AA64PFR0_EL1 as MRS reads them on the
+engine); the "Features" line the kernel
 prints for the profile's AT_HWCAP/AT_HWCAP2 (the name tables of cpuinfo.c in
 kernel/patches/) must be the profile's. Exit status 0 when all agree.
 """
@@ -25,6 +27,11 @@ def profile(header: Path) -> dict[str, object]:
     values: dict[str, object] = {}
     for key, name in (("HWCAP", "VAN_PROFILE_HWCAP"), ("HWCAP2", "VAN_PROFILE_HWCAP2"),
                       ("MIDR", "VAN_PROFILE_MIDR_EL1")):
+        m = re.search(rf"^#define\s+{name}\s+(0x[0-9A-Fa-f]+)u?l?l?\b", text, re.M | re.I)
+        if m:
+            values[key] = int(m.group(1), 16)
+    for key, name in (("ID_AA64ISAR0", "VAN_PROFILE_ID_AA64ISAR0_EL1"),
+                      ("ID_AA64PFR0", "VAN_PROFILE_ID_AA64PFR0_EL1")):
         m = re.search(rf"^#define\s+{name}\s+(0x[0-9A-Fa-f]+)u?l?l?\b", text, re.M | re.I)
         if m:
             values[key] = int(m.group(1), 16)
@@ -103,6 +110,10 @@ def init_script(path: Path) -> dict[str, object]:
     m = re.search(r"\^Features\.\*: ([a-z0-9 ]+)\$", text)
     if m:
         values["FEATURES"] = m.group(1)
+    for key, opt in (("MIDR", "midr"), ("ID_AA64ISAR0", "isar0"), ("ID_AA64PFR0", "pfr0")):
+        m = re.search(rf"--expect-{opt}\s+(0x[0-9A-Fa-f]+)", text)
+        if m:
+            values[key] = int(m.group(1), 16)
     return values
 
 
@@ -118,8 +129,8 @@ def main() -> int:
     init = root / "kernel/tests/init.sh"
 
     want = profile(header)
-    errors = [f"{header.relative_to(root)}: no {k}" for k in KEYS + ("FEATURES",)
-              if k not in want]
+    errors = [f"{header.relative_to(root)}: no {k}"
+              for k in KEYS + ("FEATURES", "ID_AA64ISAR0", "ID_AA64PFR0") if k not in want]
     if errors:
         print("\n".join(f"check-cpu-profile: {e}" for e in errors), file=sys.stderr)
         return 1
@@ -138,7 +149,8 @@ def main() -> int:
         errors.append("kernel/patches: no hwcap_str[] in arch/arm64/um/cpuinfo.c")
     expect = {"kernel/config/common.fragment": KEYS,
               "Kconfig defaults in kernel/patches": KEYS,
-              "kernel/tests/init.sh": ("HWCAP", "FEATURES"),
+              "kernel/tests/init.sh": ("HWCAP", "FEATURES", "MIDR", "ID_AA64ISAR0",
+                                       "ID_AA64PFR0"),
               "cpuinfo.c names in kernel/patches": ("FEATURES",)}
     for where, values in copies.items():
         for key in expect[where]:

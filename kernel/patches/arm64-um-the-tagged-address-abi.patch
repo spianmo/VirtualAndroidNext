@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:05:00 +0000
+Subject: [PATCH] arm64/um: the tagged-address ABI
+
+
+Android's allocator tags heap pointers (top byte 0xb4) once
+prctl(PR_SET_TAGGED_ADDR_CTRL, PR_TAGGED_ADDR_ENABLE) succeeds, and
+passes them to system calls. Implement the arm64 tagged-address ABI
+(Documentation/arch/arm64/tagged-address-abi.rst) without MTE, as
+CONFIG_UML_ARM64_TAGGED_ADDR_ABI (default y):
+
+- untagged_addr() as on arm64: the top byte of an address with bit 55
+  clear is dropped. The generic mm system calls (munmap, mprotect,
+  madvise, mremap, mlock, ...) untag their arguments with it, as on
+  native arm64; brk, mmap and the mremap target stay untagged-only.
+- PR_SET_TAGGED_ADDR_CTRL/PR_GET_TAGGED_ADDR_CTRL with
+  PR_TAGGED_ADDR_ENABLE only (PR_MTE_* bits are EINVAL, as on a CPU
+  without MTE) and the abi.tagged_addr_disabled sysctl, from
+  arch/arm64/kernel/process.c. The state is the per-thread flag
+  TIF_TAGGED_ADDR (bit 24, above the flags of arch/um), inherited by
+  clone and fork, cleared by exec.
+- access_ok() accepts a tagged address when the thread enabled the ABI
+  or is a kernel thread, as arm64's access_ok(): arch/um's __access_ok()
+  takes the address from arch_access_ok_untag(), which the
+  subarchitecture defines (identity elsewhere); only an address with a
+  non-zero top byte takes the out-of-line check.
+- The uaccess helpers ignore the tag when they walk the page tables
+  (maybe_map() in arch/um/kernel/skas/uaccess.c), as the hardware does:
+  copy_{from,to}_user, strncpy_from_user, clear_user and the futex
+  operations accept tagged pointers that access_ok() let through.
+- FAULT_ADDRESS() is the fault address without its tag, as arm64's
+  do_page_fault() uses for the mm lookup, and arch_untagged_si_addr()
+  is arm64's. In ptrace mode the host already reports FAR without the
+  tag; a guest that sets SA_EXPOSE_TAGBITS gets no tag bits.
+- On the userspace engine (umlmode=engine) the engine ignores the top
+  byte of every user address, as TBI does; engine.c reports the FAR of
+  a page or alignment fault through untagged_addr() (instead of a sign
+  extension from bit 55), so si_addr and fault_address are those of
+  native arm64 also when bit 55 is set. access_ok() and the uaccess
+  page walk are the same in every mode.
+
+Not provided: the NT_ARM_TAGGED_ADDR_CTRL regset.
+---
+ arch/arm64/um/Kconfig                   | 13 ++++
+ arch/arm64/um/Makefile                  |  1 +
+ arch/arm64/um/asm/processor.h           | 36 +++++++++-
+ arch/arm64/um/asm/signal.h              | 16 +++++
+ arch/arm64/um/engine.c                  | 13 ++--
+ arch/arm64/um/shared/sysdep/faultinfo.h |  4 +-
+ arch/arm64/um/tagged_addr.c             | 92 +++++++++++++++++++++++++
+ arch/um/include/asm/uaccess.h           | 11 ++-
+ arch/um/kernel/skas/uaccess.c           |  6 +-
+ 9 files changed, 179 insertions(+), 13 deletions(-)
+ create mode 100644 arch/arm64/um/tagged_addr.c
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index 5ea4e759d93cde0c793087e45c75cc1eefb983ca..77c1b7cd8a0a2bc5d161805d95de08aee15750f4 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -42,6 +42,19 @@ config ARCH_MMAP_RND_BITS_MIN
+ config ARCH_MMAP_RND_BITS_MAX
+ 	default 24
+ 
++config UML_ARM64_TAGGED_ADDR_ABI
++	bool "Enable the tagged user addresses syscall ABI"
++	default y
++	help
++	  The arm64 tagged-address ABI
++	  (Documentation/arch/arm64/tagged-address-abi.rst):
++	  prctl(PR_SET_TAGGED_ADDR_CTRL, PR_TAGGED_ADDR_ENABLE) lets a
++	  thread pass user addresses with a non-zero top byte to system
++	  calls, as Android's allocator does for heap pointers. The top
++	  byte of a user address is always ignored when the kernel walks
++	  the page tables, as by the hardware (TBI); this option adds the
++	  prctl interface and the access_ok() untagging.
++
+ config UML_ARM64_ELF_HWCAP
+ 	hex "AT_HWCAP advertised to userspace"
+ 	default 0x32bfff
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index c13c990bc1246fa96e42dc36fd6baa26f8919a5d..903588f296e8c1930d70121ae26e248b1adbaded 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -9,6 +9,7 @@ obj-y := bugs.o cpuinfo.o delay.o fault.o ptrace.o ptrace_user.o \
+ 	 setjmp.o signal.o sigpage.o stub_segv.o sys_call_table.o syscalls.o \
+ 	 sysrq.o tls.o os-Linux/
+ obj-$(CONFIG_UML_ENGINE) += engine.o
++obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
+ 
+ USER_OBJS := bugs.o fault.o ptrace_user.o
+ 
+diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
+index 8c0a29171b76e09bedd86b2d9c1a5f334b6b9612..ee825f8311997f725941425f1e139b1b7e9f6b46 100644
+--- a/arch/arm64/um/asm/processor.h
++++ b/arch/arm64/um/asm/processor.h
+@@ -18,9 +18,43 @@ struct arch_thread {
+ 
+ #define STACKSLOTS_PER_LINE 4
+ 
+-/* The last fault survives exec and fork, as on native arm64. */
++/*
++ * Tagged user addresses: the top byte of a user address (bit 55 clear) is
++ * ignored, as by the arm64 hardware (TBI); as arm64's untagged_addr().
++ */
++#define untagged_addr(addr)	({					\
++	u64 __addr = (__force u64)(addr);				\
++	__addr &= (u64)((s64)(__addr << 8) >> 8);			\
++	(__force __typeof__(addr))__addr;				\
++})
++
++#ifdef CONFIG_UML_ARM64_TAGGED_ADDR_ABI
++/* Thread flag of the tagged-address ABI, above the flags of arch/um. */
++#define TIF_TAGGED_ADDR		24
++
++struct task_struct;
++long set_tagged_addr_ctrl(struct task_struct *task, unsigned long arg);
++long get_tagged_addr_ctrl(struct task_struct *task);
++#define SET_TAGGED_ADDR_CTRL(arg)	set_tagged_addr_ctrl(current, arg)
++#define GET_TAGGED_ADDR_CTRL()		get_tagged_addr_ctrl(current)
++
++/* The address access_ok() checks (arch/um/include/asm/uaccess.h). */
++unsigned long uml_arm64_access_ok_untag(unsigned long addr);
++#define arch_access_ok_untag(addr)					\
++	(unlikely((addr) >> 56) ? uml_arm64_access_ok_untag(addr) : (addr))
++
++void uml_arm64_flush_tagged_addr(void);
++#endif
++
++/*
++ * exec: the last fault survives exec and fork, as on native arm64; the
++ * tagged-address ABI is disabled again.
++ */
+ static inline void arch_flush_thread(struct arch_thread *thread)
+ {
++#ifdef CONFIG_UML_ARM64_TAGGED_ADDR_ABI
++	uml_arm64_flush_tagged_addr();
++#endif
+ }
+ 
+ static inline void arch_copy_thread(struct arch_thread *from,
+diff --git a/arch/arm64/um/asm/signal.h b/arch/arm64/um/asm/signal.h
+index 0d021be6554e5b436e23228890408fb80e8c1e49..3214c24c199c66c90cf837a43bb5f17c96633977 100644
+--- a/arch/arm64/um/asm/signal.h
++++ b/arch/arm64/um/asm/signal.h
+@@ -5,4 +5,20 @@
+ #include <uapi/asm/signal.h>
+ #include <uapi/asm/siginfo.h>
+ 
++/*
++ * As native arm64: si_addr carries no tag unless SA_EXPOSE_TAGBITS,
++ * except for breakpoints.
++ */
++static inline void __user *arch_untagged_si_addr(void __user *addr,
++						 unsigned long sig,
++						 unsigned long si_code)
++{
++	unsigned long a = (unsigned long)addr;
++
++	if (sig == SIGTRAP && si_code == TRAP_BRKPT)
++		return addr;
++	return (void __user *)(a & (unsigned long)((long)(a << 8) >> 8));
++}
++#define arch_untagged_si_addr arch_untagged_si_addr
++
+ #endif
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+index 4dbd9e9b31cc65a3f9ec90007562e764abfc2f28..f77ce92a78fce3774093fe748f1bf18ee9988132 100644
+--- a/arch/arm64/um/engine.c
++++ b/arch/arm64/um/engine.c
+@@ -208,12 +208,6 @@ void engine_flush_tlb(struct mm_struct *mm, unsigned long start,
+ 	local_irq_restore(flags);
+ }
+ 
+-/* A user address with its tag removed (bits 63:56 copy bit 55) */
+-static unsigned long untag(unsigned long addr)
+-{
+-	return (unsigned long)((long)(addr << 8) >> 8);
+-}
+-
+ /*
+  * The syndrome kept as the thread's last fault, as arm64's
+  * set_thread_esr() (arch/arm64/mm/fault.c) keeps it: for an address
+@@ -249,7 +243,8 @@ static void engine_page_fault(struct uml_pt_regs *regs,
+ 			      const struct um_engine_exit *ex)
+ {
+ 	struct faultinfo fi;
+-	unsigned long addr = untag(ex->fault_addr);
++	/* FAR without its tag, as arm64's do_page_fault() */
++	unsigned long addr = untagged_addr(ex->fault_addr);
+ 
+ 	fi.addr = addr;
+ 	fi.esr = engine_thread_esr(addr, ex->esr);
+@@ -307,8 +302,8 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 			force_sig_fault(SIGTRAP, TRAP_BRKPT, (void __user *)ex.pc);
+ 			break;
+ 		case UM_ENGINE_EXIT_ALIGNMENT:
+-			engine_signal(SIGBUS, BUS_ADRALN, untag(ex.fault_addr),
+-				      untag(ex.fault_addr), ex.esr);
++			engine_signal(SIGBUS, BUS_ADRALN, untagged_addr(ex.fault_addr),
++				      untagged_addr(ex.fault_addr), ex.esr);
+ 			break;
+ 		case UM_ENGINE_EXIT_SP_ALIGNMENT:
+ 		case UM_ENGINE_EXIT_PC_ALIGNMENT:
+diff --git a/arch/arm64/um/shared/sysdep/faultinfo.h b/arch/arm64/um/shared/sysdep/faultinfo.h
+index 130e5ac7ac19c078240bda3758fbf5ae82b8656c..668d299a3e568fbe8e366a6e4553e0182659214d 100644
+--- a/arch/arm64/um/shared/sysdep/faultinfo.h
++++ b/arch/arm64/um/shared/sysdep/faultinfo.h
+@@ -27,7 +27,9 @@ struct faultinfo {
+ #define UM_ESR_IS_IABT(esr)	(UM_ESR_EC(esr) == UM_ESR_EC_IABT_LOW || \
+ 				 UM_ESR_EC(esr) == UM_ESR_EC_IABT_CUR)
+ 
+-#define FAULT_ADDRESS(fi)	((fi).addr)
++/* The address of the page fault: FAR without a tag (bit 55 clear), as arm64 */
++#define FAULT_ADDRESS(fi)						\
++	((fi).addr & (unsigned long)((long)((fi).addr << 8) >> 8))
+ /* A write, unless it is a cache maintenance operation */
+ #define FAULT_WRITE(fi)		(UM_ESR_IS_DABT((fi).esr) &&		\
+ 				 ((fi).esr & UM_ESR_WNR) &&		\
+diff --git a/arch/arm64/um/tagged_addr.c b/arch/arm64/um/tagged_addr.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a243c1713e231dac74f2a465f1ff778c076dbf08
+--- /dev/null
++++ b/arch/arm64/um/tagged_addr.c
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The arm64 tagged-address ABI for the User-Mode Linux arm64
++ * subarchitecture: PR_SET_TAGGED_ADDR_CTRL/PR_GET_TAGGED_ADDR_CTRL, the
++ * abi.tagged_addr_disabled sysctl and the access_ok() untagging, without
++ * MTE (Documentation/arch/arm64/tagged-address-abi.rst).
++ *
++ * Derived from arch/arm64/kernel/process.c and arch/arm64/include/asm/uaccess.h:
++ * Original Copyright (C) 1995  Linus Torvalds
++ * Copyright (C) 1996-2000 Russell King - Converted to ARM.
++ * Copyright (C) 2012 ARM Ltd.
++ */
++#include <linux/export.h>
++#include <linux/init.h>
++#include <linux/prctl.h>
++#include <linux/sched.h>
++#include <linux/sysctl.h>
++#include <linux/thread_info.h>
++#include <linux/uaccess.h>
++
++static unsigned int tagged_addr_disabled;
++
++long set_tagged_addr_ctrl(struct task_struct *task, unsigned long arg)
++{
++	struct thread_info *ti = task_thread_info(task);
++
++	/* No MTE: PR_MTE_* bits are invalid, as on a CPU without MTE */
++	if (arg & ~PR_TAGGED_ADDR_ENABLE)
++		return -EINVAL;
++
++	/*
++	 * Do not allow the enabling of the tagged address ABI if globally
++	 * disabled via sysctl abi.tagged_addr_disabled.
++	 */
++	if (arg & PR_TAGGED_ADDR_ENABLE && tagged_addr_disabled)
++		return -EINVAL;
++
++	update_ti_thread_flag(ti, TIF_TAGGED_ADDR, arg & PR_TAGGED_ADDR_ENABLE);
++	return 0;
++}
++
++long get_tagged_addr_ctrl(struct task_struct *task)
++{
++	if (test_ti_thread_flag(task_thread_info(task), TIF_TAGGED_ADDR))
++		return PR_TAGGED_ADDR_ENABLE;
++	return 0;
++}
++
++/*
++ * access_ok() of an address with a non-zero top byte: asynchronous I/O
++ * running in a kernel thread does not have the TIF_TAGGED_ADDR flag of the
++ * process owning the mm, so always untag there.
++ */
++unsigned long uml_arm64_access_ok_untag(unsigned long addr)
++{
++	if (current->flags & PF_KTHREAD || test_thread_flag(TIF_TAGGED_ADDR))
++		return untagged_addr(addr);
++	return addr;
++}
++EXPORT_SYMBOL(uml_arm64_access_ok_untag);
++
++/* exec clears the tagged-address state, as arm64's flush_thread() */
++void uml_arm64_flush_tagged_addr(void)
++{
++	clear_thread_flag(TIF_TAGGED_ADDR);
++}
++
++/*
++ * Global sysctl to disable the tagged user addresses support. This control
++ * only prevents the tagged address ABI enabling via prctl() and does not
++ * disable it for tasks that already opted in to the relaxed ABI.
++ */
++static const struct ctl_table tagged_addr_sysctl_table[] = {
++	{
++		.procname	= "tagged_addr_disabled",
++		.mode		= 0644,
++		.data		= &tagged_addr_disabled,
++		.maxlen		= sizeof(int),
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++};
++
++static int __init tagged_addr_init(void)
++{
++	if (!register_sysctl("abi", tagged_addr_sysctl_table))
++		return -EINVAL;
++	return 0;
++}
++
++core_initcall(tagged_addr_init);
+diff --git a/arch/um/include/asm/uaccess.h b/arch/um/include/asm/uaccess.h
+index 1c6e0ae41b0c5a7251e5ae81bfc57b21f739cec3..85ff67607a41e499dac15aab173f7984c4e8f2ed 100644
+--- a/arch/um/include/asm/uaccess.h
++++ b/arch/um/include/asm/uaccess.h
+@@ -8,9 +8,18 @@
+ #define __UM_UACCESS_H
+ 
+ #include <asm/elf.h>
++#include <asm/processor.h>
+ #include <linux/unaligned.h>
+ #include <sysdep/faultinfo.h>
+ 
++/*
++ * A subarchitecture with tagged user addresses (in its asm/processor.h)
++ * gives the address access_ok() checks for a possibly tagged one.
++ */
++#ifndef arch_access_ok_untag
++#define arch_access_ok_untag(addr) (addr)
++#endif
++
+ #define __under_task_size(addr, size) \
+ 	(((unsigned long) (addr) < TASK_SIZE) && \
+ 	 (((unsigned long) (addr) + (size)) < TASK_SIZE))
+@@ -39,7 +48,7 @@ static inline int __access_ok(const void __user *ptr, unsigned long size);
+ 
+ static inline int __access_ok(const void __user *ptr, unsigned long size)
+ {
+-	unsigned long addr = (unsigned long)ptr;
++	unsigned long addr = arch_access_ok_untag((unsigned long)ptr);
+ 	return __addr_range_nowrap(addr, size) &&
+ 		(__under_task_size(addr, size) ||
+ 		 __access_ok_vsyscall(addr, size));
+diff --git a/arch/um/kernel/skas/uaccess.c b/arch/um/kernel/skas/uaccess.c
+index f56054659e55e6f404eb1fe32b339424e7318f8f..2017737bb89616b7481ff5f112226fea3c5e7231 100644
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -45,9 +45,13 @@ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
+ 
+ static pte_t *maybe_map(unsigned long virt, int is_write)
+ {
+-	pte_t *pte = virt_to_pte(current->mm, virt);
++	pte_t *pte;
+ 	int err, dummy_code;
+ 
++	/* The tag of a tagged user address is no part of the address. */
++	virt = untagged_addr(virt);
++	pte = virt_to_pte(current->mm, virt);
++
+ 	if ((pte == NULL) || !pte_present(*pte) ||
+ 	    (is_write && !pte_write(*pte))) {
+ 		err = handle_page_fault(virt, 0, is_write, 0, 1, &dummy_code);

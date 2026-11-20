@@ -24,17 +24,48 @@ van_add_python_test(NAME kernel-scripts SUITE tooling
 van_add_python_test(NAME kernel-cpu-profile SUITE tooling
     SCRIPT "${PROJECT_SOURCE_DIR}/kernel/scripts/check-cpu-profile.py")
 
-# kernel/: the K1 boot test, on an aarch64 Linux host, in a work directory of
-# its own (the test makes the kernel source, the kernel and the rootfs there)
+# kernel/: the boot test, on an aarch64 Linux host, in a work directory of its
+# own (the test makes the kernel source, the kernels and the rootfs images
+# there): the common suite in every userspace mode; with an Android root
+# (VAN_HARNESS_ANDROID_SYSROOT) also the common suite with the image's toybox
+# and mksh, and the android suite (the Android kernel features) in every
+# mode and with the binder misc devices
 set(VAN_KERNEL_WORK "" CACHE PATH "Work directory of the kernel boot test")
+set(VAN_HARNESS_ANDROID_SYSROOT "" CACHE PATH "Android root for harness-android-toybox")
 if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
    AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    foreach(mode ptrace seccomp)
+    set(kernel_boot bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
+        --work "${VAN_KERNEL_WORK}" --refresh --runs 3)
+    foreach(mode engine ptrace seccomp)
         van_add_test(NAME kernel-k1-boot-${mode} SUITE integration TIMEOUT 1800
-            COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
-                --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --mode ${mode}
+            COMMAND ${kernel_boot} --mode ${mode}
                 --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-k1-boot-${mode}"
             REQUIRES "${VAN_KERNEL_WORK}"
             RESOURCE_LOCK van-kernel-work)
     endforeach()
+    if(VAN_HARNESS_ANDROID_SYSROOT)
+        set(android_root --android-sysroot "${VAN_HARNESS_ANDROID_SYSROOT}")
+        set(android_inputs "${VAN_KERNEL_WORK}" "${VAN_HARNESS_ANDROID_SYSROOT}/system/bin/toybox"
+            "${VAN_HARNESS_ANDROID_SYSROOT}/apex/com.android.tethering/etc/bpf/mainline/netd.o")
+        van_add_test(NAME kernel-k1-boot-engine-android SUITE integration TIMEOUT 1800
+            COMMAND ${kernel_boot} --mode engine ${android_root}
+                --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-k1-boot-engine-android"
+            REQUIRES ${android_inputs}
+            RESOURCE_LOCK van-kernel-work)
+        foreach(mode engine ptrace seccomp)
+            van_add_test(NAME kernel-android-boot-${mode} SUITE integration TIMEOUT 1800
+                COMMAND ${kernel_boot} --suite android --mode ${mode} ${android_root}
+                    --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-${mode}"
+                REQUIRES ${android_inputs}
+                RESOURCE_LOCK van-kernel-work)
+        endforeach()
+        van_add_test(NAME kernel-android-boot-engine-binder-misc SUITE integration TIMEOUT 1800
+            COMMAND ${kernel_boot} --suite android --mode engine ${android_root}
+                --append binder.misc_devices=1
+                --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-engine-binder-misc"
+            REQUIRES ${android_inputs}
+            RESOURCE_LOCK van-kernel-work)
+    else()
+        message(STATUS "kernel android boot tests: skipped, VAN_HARNESS_ANDROID_SYSROOT is not set")
+    endif()
 endif()

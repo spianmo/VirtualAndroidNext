@@ -12,8 +12,9 @@ The work repository must be clean, linear on top of the tag "base", and
 base must have the tree recorded in kernel/source.env. Every commit must
 have the neutral identity of source.env as author and committer, with an
 author date in +0000, and every file it adds must carry
-"SPDX-License-Identifier: GPL-2.0-only" (the rules of series_common.py,
-which verify-series.py applies to the result).
+"SPDX-License-Identifier: GPL-2.0-only", or its upstream identifier when it
+is imported from Linux or the Android common kernel (the rules of
+series_common.py, which verify-series.py applies to the result).
 """
 from __future__ import annotations
 

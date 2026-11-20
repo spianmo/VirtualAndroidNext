@@ -5,7 +5,8 @@
 Darwin reserves x18 and clears it when it interrupts a thread. C, C++,
 Objective-C, Swift and assembly sources are scanned with their comments
 removed. Generated gadget assembly is checked separately by the engine's own
-bank check. Guest-register handling refers to guest x18 through the register
+bank check, and the added lines of the kernel patches by `kernel-series`
+(kernel/scripts/series_common.py). Guest-register handling refers to guest x18 through the register
 file, never by the host register's name.
 """
 from __future__ import annotations

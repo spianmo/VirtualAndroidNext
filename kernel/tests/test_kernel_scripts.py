@@ -4,15 +4,18 @@
 
 export-series.py and verify-series.py run against a small synthetic work
 repository (with its own source.env), check-config.py against fixture
-Kconfig files, fragments and .config files, and check-cpu-profile.py
-against the repository and a copy with one value changed. Each case
-expects a status and, for failures, a message. Needs git and python3;
-works in $VAN_TEST_SCRATCH (or a temporary directory).
+Kconfig files, fragments and .config files, check-cpu-profile.py against
+the repository and a copy with one value changed, and android-subset.py
+against a synthetic Android root of minimal ELF files, and the argument
+checks of run-boot-test.sh and make-test-rootfs.sh that come before any
+build step. Each case expects a status and, for failures, a message. Needs git and python3; works in
+$VAN_TEST_SCRATCH (or a temporary directory).
 """
 from __future__ import annotations
 
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -97,15 +100,21 @@ def series_cases(tmp: Path) -> None:
     commit_file(repo, "lib/b.c", "// SPDX-License-Identifier: GPL-2.0-only\nint b;\n",
                 "lib: add b")
     commit_file(repo, "lib/a.c", "int a = 1;\n", "lib: initialise a")
+    # files imported from Linux or the Android common kernel keep their
+    # upstream identifier; the commit message names them in a "Take" paragraph
+    commit_file(repo, "include/uapi/c.h",
+                "/* SPDX-License-Identifier: LGPL-2.0+ WITH Linux-syscall-note */\n",
+                "uapi: import c.h\n\nTake include/uapi/c.h from the Android common kernel,\n"
+                "branch test, commit 0123456789abcdef0123456789abcdef01234567.")
     expect("export a clean series",
            script("export-series.py", "--src", str(repo), "--out", str(out),
-                  "--source-env", str(env)), 0, "2 patches")
+                  "--source-env", str(env)), 0, "3 patches")
     expect("verify it offline",
            script("verify-series.py", "--patches", str(out), "--source-env", str(env)),
-           0, "2 patches ok (offline)")
+           0, "3 patches ok (offline)")
     expect("verify it by a worktree replay",
            script("verify-series.py", "--patches", str(out), "--source-env", str(env),
-                  "--src", str(repo)), 0, "2 patches ok (worktree replay)")
+                  "--src", str(repo)), 0, "3 patches ok (worktree replay)")
 
     # Offline checks on edited copies of the export
     def edited(case: str, name: str, old: str, new: str, message: str) -> None:
@@ -125,6 +134,22 @@ def series_cases(tmp: Path) -> None:
            "Date is not in +0000")
     edited("verify: a new file without SPDX", first,
            "+// SPDX-License-Identifier: GPL-2.0-only\n", "+// no licence\n", "lacks")
+    edited("verify: a new file under another licence", first,
+           "+// SPDX-License-Identifier: GPL-2.0-only\n",
+           "+// SPDX-License-Identifier: MIT\n", "lacks")
+    edited("verify: an imported identifier on a file the commit does not take", first,
+           "+// SPDX-License-Identifier: GPL-2.0-only\n",
+           "+// SPDX-License-Identifier: GPL-2.0\n", "no 'Take <paths> from ...' paragraph")
+    edited("verify: an added line of C names x18", first, "+int b;\n",
+           "+int b; void f(void) { asm volatile(\"mov x0, x18\"); }\n", "names x18")
+    x18_comment = tmp / "patches-x18-comment"
+    shutil.copytree(out, x18_comment)
+    p = x18_comment / first
+    p.write_text(p.read_text(encoding="utf-8").replace(
+        "+int b;\n", "+int b; /* w18 and x18 in a comment are fine */\n", 1), encoding="utf-8")
+    expect("verify: x18 in a comment",
+           script("verify-series.py", "--patches", str(x18_comment), "--source-env", str(env)),
+           0, "3 patches ok (offline)")
     edited("verify: a subject that differs", first, "Subject: [PATCH] lib: add b",
            "Subject: [PATCH] lib: add c", "subject differs")
     edited("verify: a patch that is not a zero-commit export", first,
@@ -146,6 +171,9 @@ def series_cases(tmp: Path) -> None:
         expect(case, script("export-series.py", "--src", str(r), "--out", str(sub / "out"),
                             "--source-env", str(e)), 1, message)
 
+    refused("export: an imported identifier without a Take paragraph",
+            lambda r: commit_file(r, "lib/c.c", "// SPDX-License-Identifier: GPL-2.0+\nint c;\n",
+                                  "lib: add c"), "no 'Take <paths> from ...' paragraph")
     refused("export: a new file without SPDX",
             lambda r: commit_file(r, "lib/c.c", "int c;\n", "lib: add c"), "lacks")
     refused("export: another author",
@@ -213,6 +241,122 @@ def cpu_profile_cases(tmp: Path) -> None:
            "kernel/config/common.fragment: HWCAP")
 
 
+def tiny_elf(interp: str | None, needed: list[str]) -> bytes:
+    """A 64-bit little-endian ELF with PT_INTERP and DT_NEEDED entries.
+
+    One PT_LOAD maps the file at vaddr = offset, so DT_STRTAB is an offset.
+    """
+    strtab = b"\0"
+    offs = []
+    for n in needed:
+        offs.append(len(strtab))
+        strtab += n.encode() + b"\0"
+    interp_b = interp.encode() + b"\0" if interp else b""
+    phnum = 3 if interp else 2
+    hdr_size, ph_size = 64, 56
+    data_off = hdr_size + ph_size * phnum
+    interp_off = data_off
+    strtab_off = interp_off + len(interp_b)
+    dyn_off = (strtab_off + len(strtab) + 7) & ~7
+    dyn = b"".join(struct.pack("<qQ", 1, o) for o in offs)
+    dyn += struct.pack("<qQ", 5, strtab_off) + struct.pack("<qQ", 0, 0)
+    size = dyn_off + len(dyn)
+    ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+    out = ident + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, hdr_size, 0, 0,
+                              hdr_size, ph_size, phnum, 64, 0, 0)
+    out += struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, size, size, 4096)
+    out += struct.pack("<IIQQQQQQ", 2, 6, dyn_off, dyn_off, dyn_off, len(dyn), len(dyn), 8)
+    if interp:
+        out += struct.pack("<IIQQQQQQ", 3, 4, interp_off, interp_off, interp_off,
+                           len(interp_b), len(interp_b), 1)
+    out += interp_b + strtab
+    out += bytes(dyn_off - len(out)) + dyn
+    return out
+
+
+def android_subset_cases(tmp: Path) -> None:
+    root = tmp / "root"
+    rt = "apex/com.android.runtime"
+
+    def elf(rel: str, interp: str | None = None, needed: tuple = ()) -> None:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(tiny_elf(interp, list(needed)))
+        path.chmod(0o755)
+
+    def link(rel: str, target: str) -> None:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, path)
+
+    elf("system/bin/toybox", "/system/bin/linker64", ("libc.so", "libz.so"))
+    link("system/bin/ls", "toybox")
+    link("system/bin/cat", "toybox")
+    elf("system/bin/unrelated", "/system/bin/linker64", ("libc.so",))
+    link("system/bin/linker64", f"/{rt}/bin/linker64")
+    elf(f"{rt}/bin/linker64")
+    link("system/lib64/libc.so", f"/{rt}/lib64/bionic/libc.so")
+    elf(f"{rt}/lib64/bionic/libc.so", None, ("libdl.so",))
+    elf(f"{rt}/lib64/bionic/libdl.so")
+    elf("system/lib64/libz.so", None, ("libc.so",))
+    elf("system/lib64/libunused.so")
+    out = tmp / "out"
+    expect("android-subset: a program, its interpreter and libraries",
+           script("android-subset.py", "--root", str(root), "--out", str(out),
+                  "system/bin/toybox"), 0, "entries (5 files)")
+    global failures
+    # libc.so is found in bionic/ first (the boot test's search order), so
+    # the system/lib64 link to it is not needed
+    want_links = {"system/bin/ls": "toybox", "system/bin/cat": "toybox",
+                  "system/bin/linker64": f"/{rt}/bin/linker64"}
+    want_files = ["system/bin/toybox", f"{rt}/bin/linker64", f"{rt}/lib64/bionic/libc.so",
+                  f"{rt}/lib64/bionic/libdl.so", "system/lib64/libz.so"]
+    absent = ["system/bin/unrelated", "system/lib64/libunused.so", "system/lib64/libc.so"]
+    bad = [f"link {r}" for r, t in want_links.items()
+           if not (out / r).is_symlink() or os.readlink(out / r) != t]
+    bad += [f"file {r}" for r in want_files
+            if (out / r).is_symlink() or not (out / r).is_file() or
+            (out / r).read_bytes() != (root / r).read_bytes()]
+    bad += [f"extra {r}" for r in absent if os.path.lexists(out / r)]
+    print(f"{'ok' if not bad else 'FAIL'}: android-subset: the copy has the image's layout")
+    if bad:
+        failures += 1
+        print("  " + ", ".join(bad))
+    elf("system/bin/broken", "/system/bin/linker64", ("libmissing.so",))
+    expect("android-subset: a library that is not in the root",
+           script("android-subset.py", "--root", str(root), "--out", str(tmp / "out2"),
+                  "system/bin/broken"), 1, "needs libmissing.so")
+
+
+def shell(path: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", str(path), *args], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=env_for_git(), timeout=60)
+
+
+def boot_test_argument_cases(tmp: Path) -> None:
+    boot = KROOT / "tests" / "run-boot-test.sh"
+    rootfs = SCRIPTS / "make-test-rootfs.sh"
+    work = str(tmp / "work")
+    expect("run-boot-test: an unknown suite", shell(boot, "--suite", "k9"), 2,
+           "--suite is common or android")
+    expect("run-boot-test: the android suite without an Android root",
+           shell(boot, "--work", work, "--suite", "android"), 2,
+           "--suite android needs --android-sysroot")
+    expect("run-boot-test: an unknown mode", shell(boot, "--work", work, "--mode", "kvm"), 2,
+           "--mode is ptrace, seccomp or engine")
+    expect("make-test-rootfs: the android suite without an Android root",
+           shell(rootfs, "--out", str(tmp / "x.img"), "--suite", "android"), 2,
+           "--suite android needs --android-sysroot")
+    expect("make-test-rootfs: an unknown suite",
+           shell(rootfs, "--out", str(tmp / "x.img"), "--suite", "k9"), 2,
+           "--suite is common or android")
+    global failures
+    ok = not os.path.exists(work)
+    print(f"{'ok' if ok else 'FAIL'}: run-boot-test: refused arguments make no work directory")
+    if not ok:
+        failures += 1
+
+
 def main() -> int:
     if shutil.which("git") is None:
         print("test_kernel_scripts: git is required", file=sys.stderr)
@@ -222,7 +366,8 @@ def main() -> int:
         Path(base).mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix="kernel-scripts-", dir=base or None))
     try:
-        for cases in (series_cases, config_cases, cpu_profile_cases):
+        for cases in (series_cases, config_cases, cpu_profile_cases, android_subset_cases,
+                      boot_test_argument_cases):
             sub = tmp / cases.__name__
             sub.mkdir()
             cases(sub)

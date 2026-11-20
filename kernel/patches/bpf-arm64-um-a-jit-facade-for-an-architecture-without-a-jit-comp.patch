@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:04:00 +0000
+Subject: [PATCH] bpf, arm64/um: a JIT facade for an architecture without a JIT
+ compiler
+
+
+Android's BPF loader (netbpfload, bpfloader) writes 1 to
+/proc/sys/net/core/bpf_jit_enable and bpf_jit_kallsyms and fails when
+it cannot (Android 14 and later), and rejects every program whose
+BPF_OBJ_GET_INFO_BY_FD reports jited_prog_len == 0 (Android 16 and
+later); a failed load reboots the device. The sysctls exist only with
+CONFIG_BPF_JIT, which needs HAVE_EBPF_JIT. The arm64 subarchitecture of
+User-Mode Linux has no JIT compiler: its target hosts give a process no
+executable memory to write code into.
+
+Add CONFIG_BPF_JIT_FACADE, selected with HAVE_EBPF_JIT by such an
+architecture. BPF_JIT and its sysctls then exist and the weak
+bpf_int_jit_compile() leaves every program on the interpreter.
+bpf_prog_get_info_by_fd() reports the size of an interpreted program's
+instructions as jited_prog_len and as its jited_func_lens entry, and
+copies no image: jited_prog_insns is set to 0, as when raw dumps are
+not allowed. BPF_JIT_ALWAYS_ON cannot be combined with the facade.
+
+Callbacks (bpf_loop(), bpf_for_each_map_elem(), timers, ...) run on the
+interpreter: a helper calls a callback as a C function of five
+arguments, so the kernel has 256 trampolines compiled in, each of which
+runs the subprogram of its slot on the interpreter. The verifier's
+fixup_call_args() gives every callback subprogram of an interpreted
+program a slot and loads the trampoline's address with the ld_imm64
+(-ENOSPC when every slot is taken; a JIT is not needed for them any
+more), and the program returns its slots when it is freed. When
+jit_subprogs() falls back to the interpreter it now restores these
+ld_imm64 instructions too, as it does the calls. Android 17's
+netbpfload needs this: on a kernel newer than 6.6.117 it loads
+dscpPolicy@funcs.o, whose mandatory schedcls program calls
+bpf_for_each_map_elem().
+
+Programs that need a JIT still fail to load: kfunc calls, trampolines
+and struct_ops with -ENOTSUPP.
+
+arch/arm64/um selects BPF_JIT_FACADE and HAVE_EBPF_JIT.
+---
+ arch/arm64/um/Kconfig |   4 ++
+ include/linux/bpf.h   |   5 +++
+ kernel/bpf/Kconfig    |  10 ++++-
+ kernel/bpf/core.c     | 101 ++++++++++++++++++++++++++++++++++++++++++
+ kernel/bpf/syscall.c  |  12 ++++-
+ kernel/bpf/verifier.c |  25 ++++++++++-
+ 6 files changed, 154 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index a8ba003994c0e675d56efd8b3c668a55eddba466..5ea4e759d93cde0c793087e45c75cc1eefb983ca 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -7,8 +7,12 @@ config UML_ARM64
+ 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+ 	# x29 is always a frame record, as the AAPCS64 hosts (Darwin) require
+ 	select ARCH_WANT_FRAME_POINTERS
++	# No eBPF JIT compiler: with HAVE_EBPF_JIT, BPF_JIT and its sysctls
++	# exist; programs run on the interpreter
++	select BPF_JIT_FACADE
+ 	select CLONE_BACKWARDS
+ 	select HAVE_ARCH_MMAP_RND_BITS
++	select HAVE_EBPF_JIT
+ 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
+ 	select MODULES_USE_ELF_RELA
+ 	# pages of mappings without PROT_EXEC are not executable, as natively
+diff --git a/include/linux/bpf.h b/include/linux/bpf.h
+index d018a74a882d087a6bcc6664248ff5e850c7e5d2..58ee06786cf80eedb4b32ebf014ad055905ac966 100644
+--- a/include/linux/bpf.h
++++ b/include/linux/bpf.h
+@@ -2740,6 +2740,11 @@ int bpf_check(struct bpf_prog **fp, union bpf_attr *attr, bpfptr_t uattr, u32 ua
+ #ifndef CONFIG_BPF_JIT_ALWAYS_ON
+ void bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth);
+ #endif
++#ifdef CONFIG_BPF_JIT_FACADE
++unsigned long bpf_facade_callback(const struct bpf_prog *prog,
++				  const struct bpf_insn *insn, u32 stack_depth);
++void bpf_facade_release_callbacks(const struct bpf_prog_aux *aux);
++#endif
+ 
+ struct btf *bpf_get_btf_vmlinux(void);
+ 
+diff --git a/kernel/bpf/Kconfig b/kernel/bpf/Kconfig
+index eb3de35734f09222afc136fe7f3931954b64bc46..c72d6f0eca0f3dca2929968db9212150205d9433 100644
+--- a/kernel/bpf/Kconfig
++++ b/kernel/bpf/Kconfig
+@@ -17,6 +17,14 @@ config HAVE_CBPF_JIT
+ config HAVE_EBPF_JIT
+ 	bool
+ 
++# Selected with HAVE_EBPF_JIT by an architecture without a JIT compiler:
++# BPF_JIT and its sysctls exist, every program runs on the interpreter, and
++# BPF_OBJ_GET_INFO_BY_FD reports the size of an interpreted program's
++# instructions as its jited_prog_len (copying no image), for userspace
++# that requires JIT-compiled programs.
++config BPF_JIT_FACADE
++	bool
++
+ # Used by archs to tell that they want the BPF JIT compiler enabled by
+ # default for kernels that were compiled with BPF JIT support.
+ config ARCH_WANT_DEFAULT_BPF_JIT
+@@ -57,7 +65,7 @@ config BPF_JIT
+ 
+ config BPF_JIT_ALWAYS_ON
+ 	bool "Permanently enable BPF JIT and remove BPF interpreter"
+-	depends on BPF_SYSCALL && HAVE_EBPF_JIT && BPF_JIT
++	depends on BPF_SYSCALL && HAVE_EBPF_JIT && BPF_JIT && !BPF_JIT_FACADE
+ 	help
+ 	  Enables BPF JIT and removes BPF interpreter to avoid speculative
+ 	  execution of BPF instructions by the interpreter.
+diff --git a/kernel/bpf/core.c b/kernel/bpf/core.c
+index c99d3f396fdc0cdaae18bd1cd1bbd127d95b9bf7..22d59992b6209ef620a5635b642c8124c22ea5e7 100644
+--- a/kernel/bpf/core.c
++++ b/kernel/bpf/core.c
+@@ -2412,6 +2412,104 @@ void bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth)
+ 		__bpf_call_base_args;
+ 	insn->code = BPF_JMP | BPF_CALL_ARGS;
+ }
++
++#ifdef CONFIG_BPF_JIT_FACADE
++/*
++ * JIT facade: callbacks of interpreted programs (bpf_loop(),
++ * bpf_for_each_map_elem(), timers, ...). A helper calls a callback as a
++ * function of five arguments (bpf_callback_t), but the interpreter also
++ * needs the subprogram's first instruction and the size of its stack, and
++ * an architecture with the facade cannot write code. So a fixed pool of
++ * trampolines is compiled in: trampoline n runs the subprogram of slot n
++ * on the interpreter. The verifier takes a slot for each callback
++ * subprogram of a program (bpf_facade_callback()); the program gives its
++ * slots back when it is freed, after its last run.
++ */
++#define BPF_FACADE_CALLBACKS 256
++
++struct bpf_facade_cb {
++	u64 (*run)(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5,
++		   const struct bpf_insn *insn);
++	const struct bpf_insn *insn;
++	const struct bpf_prog_aux *owner;
++};
++
++static struct bpf_facade_cb bpf_facade_cbs[BPF_FACADE_CALLBACKS];
++static DEFINE_MUTEX(bpf_facade_cb_lock);
++
++#define BPF_FACADE_CB(n)						\
++static u64 bpf_facade_cb_##n(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5)	\
++{									\
++	const struct bpf_facade_cb *cb = &bpf_facade_cbs[n];		\
++									\
++	return cb->run(r1, r2, r3, r4, r5, cb->insn);			\
++}
++#define BPF_FACADE_CB_PTR(n) bpf_facade_cb_##n,
++#define BPF_FACADE_16(F, h)						\
++	F(h##0) F(h##1) F(h##2) F(h##3) F(h##4) F(h##5) F(h##6) F(h##7)	\
++	F(h##8) F(h##9) F(h##a) F(h##b) F(h##c) F(h##d) F(h##e) F(h##f)
++#define BPF_FACADE_256(F)						\
++	BPF_FACADE_16(F, 0x0) BPF_FACADE_16(F, 0x1) BPF_FACADE_16(F, 0x2)	\
++	BPF_FACADE_16(F, 0x3) BPF_FACADE_16(F, 0x4) BPF_FACADE_16(F, 0x5)	\
++	BPF_FACADE_16(F, 0x6) BPF_FACADE_16(F, 0x7) BPF_FACADE_16(F, 0x8)	\
++	BPF_FACADE_16(F, 0x9) BPF_FACADE_16(F, 0xa) BPF_FACADE_16(F, 0xb)	\
++	BPF_FACADE_16(F, 0xc) BPF_FACADE_16(F, 0xd) BPF_FACADE_16(F, 0xe)	\
++	BPF_FACADE_16(F, 0xf)
++
++BPF_FACADE_256(BPF_FACADE_CB)
++
++static const bpf_callback_t bpf_facade_cb_fns[] = {
++	BPF_FACADE_256(BPF_FACADE_CB_PTR)
++};
++static_assert(ARRAY_SIZE(bpf_facade_cb_fns) == BPF_FACADE_CALLBACKS);
++
++/*
++ * The address a helper calls the callback subprogram of prog that starts
++ * at insn and uses stack_depth bytes of stack at; 0 when the stack is too
++ * large for the interpreter or every trampoline is taken.
++ */
++unsigned long bpf_facade_callback(const struct bpf_prog *prog,
++				  const struct bpf_insn *insn, u32 stack_depth)
++{
++	u32 idx = (round_up(max_t(u32, stack_depth, 1), 32) / 32) - 1;
++	unsigned long addr = 0;
++	int i, free = -1;
++
++	if (idx >= ARRAY_SIZE(interpreters_args))
++		return 0;
++	mutex_lock(&bpf_facade_cb_lock);
++	for (i = 0; i < BPF_FACADE_CALLBACKS; i++) {
++		struct bpf_facade_cb *cb = &bpf_facade_cbs[i];
++
++		if (cb->owner == prog->aux && cb->insn == insn) {
++			free = i;
++			break;
++		}
++		if (!cb->owner && free < 0)
++			free = i;
++	}
++	if (free >= 0) {
++		bpf_facade_cbs[free].run = interpreters_args[idx];
++		bpf_facade_cbs[free].insn = insn;
++		bpf_facade_cbs[free].owner = prog->aux;
++		addr = (unsigned long)bpf_facade_cb_fns[free];
++	}
++	mutex_unlock(&bpf_facade_cb_lock);
++	return addr;
++}
++
++/* The program is freed: nothing runs its callbacks any more */
++void bpf_facade_release_callbacks(const struct bpf_prog_aux *aux)
++{
++	int i;
++
++	mutex_lock(&bpf_facade_cb_lock);
++	for (i = 0; i < BPF_FACADE_CALLBACKS; i++)
++		if (bpf_facade_cbs[i].owner == aux)
++			memset(&bpf_facade_cbs[i], 0, sizeof(bpf_facade_cbs[i]));
++	mutex_unlock(&bpf_facade_cb_lock);
++}
++#endif /* CONFIG_BPF_JIT_FACADE */
+ #endif
+ #endif
+ 
+@@ -2954,6 +3052,9 @@ static void bpf_prog_free_deferred(struct work_struct *work)
+ 	bpf_free_kfunc_btf_tab(aux->kfunc_btf_tab);
+ 	bpf_prog_stream_free(aux->prog);
+ #endif
++#if defined(CONFIG_BPF_JIT_FACADE) && defined(CONFIG_BPF_SYSCALL)
++	bpf_facade_release_callbacks(aux);
++#endif
+ #ifdef CONFIG_CGROUP_BPF
+ 	if (aux->cgroup_atype != CGROUP_BPF_ATTACH_TYPE_INVALID)
+ 		bpf_cgroup_atype_put(aux->cgroup_atype);
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+index 144d8b1183a98e470f91e43fed493c683a97b1ab..cb631b0055ba79966480f0e806650adc72d8e60b 100644
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -5112,8 +5112,16 @@ static int bpf_prog_get_info_by_fd(struct file *file,
+ 		info.jited_prog_len = prog->jited_len;
+ 	}
+ 
++	/*
++	 * JIT facade: an interpreted program reports the size of its
++	 * instructions as the JITed length; there is no image to copy.
++	 */
++	if (IS_ENABLED(CONFIG_BPF_JIT_FACADE) && !prog->jited)
++		info.jited_prog_len = bpf_prog_insn_size(prog);
++
+ 	if (info.jited_prog_len && ulen) {
+-		if (bpf_dump_raw_ok(file->f_cred)) {
++		if (bpf_dump_raw_ok(file->f_cred) &&
++		    (!IS_ENABLED(CONFIG_BPF_JIT_FACADE) || prog->jited)) {
+ 			uinsns = u64_to_user_ptr(info.jited_prog_insns);
+ 			ulen = min_t(u32, info.jited_prog_len, ulen);
+ 
+@@ -5195,6 +5203,8 @@ static int bpf_prog_get_info_by_fd(struct file *file,
+ 				}
+ 			} else {
+ 				func_len = prog->jited_len;
++				if (IS_ENABLED(CONFIG_BPF_JIT_FACADE) && !prog->jited)
++					func_len = bpf_prog_insn_size(prog);
+ 				if (put_user(func_len, &user_lens[0]))
+ 					return -EFAULT;
+ 			}
+diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
+index b89a5d717e42212206125cd8168d14d570159457..8ec7ff8efec6aef38d1412525ef18cb652bb9070 100644
+--- a/kernel/bpf/verifier.c
++++ b/kernel/bpf/verifier.c
+@@ -22406,7 +22406,9 @@ static int jit_subprogs(struct bpf_verifier_env *env)
+ 	prog->jit_requested = 0;
+ 	prog->blinding_requested = 0;
+ 	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
+-		if (!bpf_pseudo_call(insn))
++		/* the JIT facade interprets callbacks too (fixup_call_args()) */
++		if (!bpf_pseudo_call(insn) &&
++		    !(IS_ENABLED(CONFIG_BPF_JIT_FACADE) && bpf_pseudo_func(insn)))
+ 			continue;
+ 		insn->off = 0;
+ 		insn->imm = env->insn_aux_data[i].call_imm;
+@@ -22447,11 +22449,32 @@ static int fixup_call_args(struct bpf_verifier_env *env)
+ 	}
+ 	for (i = 0; i < prog->len; i++, insn++) {
+ 		if (bpf_pseudo_func(insn)) {
++#ifdef CONFIG_BPF_JIT_FACADE
++			/*
++			 * JIT facade: the ld_imm64 loads the address of a
++			 * trampoline that runs the callback on the interpreter.
++			 */
++			unsigned long addr;
++
++			depth = get_callee_stack_depth(env, insn, i);
++			if (depth < 0)
++				return depth;
++			addr = bpf_facade_callback(prog, insn + insn->imm + 1, depth);
++			if (!addr) {
++				verbose(env, "no interpreter trampoline for the callback at insn %d (stack %d)\n",
++					i + insn->imm + 1, depth);
++				return -ENOSPC;
++			}
++			insn[0].imm = (u32)addr;
++			insn[1].imm = addr >> 32;
++			continue;
++#else
+ 			/* When JIT fails the progs with callback calls
+ 			 * have to be rejected, since interpreter doesn't support them yet.
+ 			 */
+ 			verbose(env, "callbacks are not allowed in non-JITed programs\n");
+ 			return -EINVAL;
++#endif
+ 		}
+ 
+ 		if (!bpf_pseudo_call(insn))

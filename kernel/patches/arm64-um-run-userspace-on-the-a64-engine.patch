@@ -1,0 +1,845 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:00:00 +0000
+Subject: [PATCH] arm64/um: run userspace on the A64 engine
+
+
+The engine backend of umlmode=engine for arm64: the VirtualAndroidNext
+A64 userspace engine (engine/include/van/engine.h), a threaded gadget
+interpreter with a software MMU, runs guest EL0 code in the kernel's
+host thread.
+
+- engine-host.c is the only object that sees the engine's interface.
+  It is linked with libvan_engine.a and the parts of libstdc++.a it
+  needs into one relocatable object; operator new/delete, the throw
+  helpers and the static-initialisation guards are defined there, and
+  the object's malloc, calloc and free become the C library's
+  (__real_*), so no kernel allocator runs inside the engine. The
+  engine runs on a 512 KiB host stack of its own. Static assertions
+  check that struct uml_pt_regs is struct van_cpu_state and that the
+  configured AT_HWCAP, AT_HWCAP2 and MIDR are the engine's profile.
+- engine.c: one vCPU, one engine address space per mm. The page
+  provider walks the mm's page tables with signals disabled (no
+  sleeping, no locks): present, user and readable entries map to their
+  physmem frame, writable only when dirty, executable unless _PAGE_NX.
+  It sets the accessed and dirty bits with a compare-and-exchange when
+  it grants an access, as a hardware walker with access-flag and
+  dirty-state management would. A present entry that is not RAM gives
+  SIGBUS. The engine drops the translations of a frame when it is
+  freed or the kernel writes it (flush_dcache_page(),
+  flush_dcache_folio(), a debugger's write; a bitmap of frames code was
+  translated from keeps that cheap), and its TLB entries for every
+  range um_tlb_sync() reports.
+- userspace(): runs the task's registers in place with a budget of
+  2^20 instructions, after a TLB sync with signals disabled. Exits:
+  SVC -> handle_syscall(); page fault -> segv() with FAR and a native
+  ESR (level 0 translation fault outside the user address space);
+  undefined -> SIGILL ILL_ILLOPC (logged once when the form is valid
+  but not implemented); BRK -> SIGTRAP TRAP_BRKPT; alignment, SP and
+  PC alignment -> SIGBUS BUS_ADRALN, with the last fault recorded as
+  native arm64 does (outside the user address space a level 0
+  translation fault); IRQ and budget -> the pending signals run, then
+  the scheduler. PTRACE_SINGLESTEP steps one instruction with
+  van_run_step() and reports TRAP_TRACE.
+- In this mode AT_HWCAP and AT_HWCAP2 are the configured profile, not
+  limited to the host's, and MRS of the ID registers reads the
+  profile (the engine answers them).
+---
+ arch/arm64/um/Kconfig                |  10 +-
+ arch/arm64/um/Makefile               |   1 +
+ arch/arm64/um/cpuinfo.c              |  16 +-
+ arch/arm64/um/engine.c               | 333 +++++++++++++++++++++++++++
+ arch/arm64/um/os-Linux/Makefile      |  21 ++
+ arch/arm64/um/os-Linux/engine-host.c | 332 ++++++++++++++++++++++++++
+ 6 files changed, 706 insertions(+), 7 deletions(-)
+ create mode 100644 arch/arm64/um/engine.c
+ create mode 100644 arch/arm64/um/os-Linux/engine-host.c
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index 3c20885d609ed529c8a6f382091ab15dc95d6be4..a8ba003994c0e675d56efd8b3c668a55eddba466 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -13,6 +13,9 @@ config UML_ARM64
+ 	select MODULES_USE_ELF_RELA
+ 	# pages of mappings without PROT_EXEC are not executable, as natively
+ 	select UML_PAGE_NX
++	# the A64 userspace engine (engine/ of VirtualAndroidNext): UML_ENGINE
++	# links libvan_engine.a and engine/include
++	select UML_HAVE_ENGINE
+ 
+ config 64BIT
+ 	def_bool y
+@@ -42,9 +45,10 @@ config UML_ARM64_ELF_HWCAP
+ 	  The AT_HWCAP word every process gets, and the "Features" line of
+ 	  /proc/cpuinfo. The default is the project's guest CPU profile
+ 	  (fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp
+-	  cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512). Bits the host CPU
+-	  lacks are dropped at boot, because userspace runs natively on the
+-	  host in this mode.
++	  cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512). In the ptrace and
++	  seccomp modes bits the host CPU lacks are dropped at boot, because
++	  userspace runs natively on the host there. With CONFIG_UML_ENGINE
++	  it must equal the engine's profile.
+ 
+ config UML_ARM64_ELF_HWCAP2
+ 	hex "AT_HWCAP2 advertised to userspace"
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index deb2ee6505813b46d29404b25a600c27b8c96747..c13c990bc1246fa96e42dc36fd6baa26f8919a5d 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -8,6 +8,7 @@
+ obj-y := bugs.o cpuinfo.o delay.o fault.o ptrace.o ptrace_user.o \
+ 	 setjmp.o signal.o sigpage.o stub_segv.o sys_call_table.o syscalls.o \
+ 	 sysrq.o tls.o os-Linux/
++obj-$(CONFIG_UML_ENGINE) += engine.o
+ 
+ USER_OBJS := bugs.o fault.o ptrace_user.o
+ 
+diff --git a/arch/arm64/um/cpuinfo.c b/arch/arm64/um/cpuinfo.c
+index f9cf3868a953ca3f80144e556cfec4e2357d661a..dc437a97733b7b11d23be9cc666eed909f115dcc 100644
+--- a/arch/arm64/um/cpuinfo.c
++++ b/arch/arm64/um/cpuinfo.c
+@@ -1,8 +1,10 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+  * The CPU userspace sees: AT_HWCAP/AT_HWCAP2 and /proc/cpuinfo in the
+- * native arm64 format, from the configured profile. Userspace runs on the
+- * host CPU in this mode, so features the host lacks are dropped.
++ * native arm64 format, from the configured profile. On the userspace
++ * engine that is the engine's profile (engine-host.c checks that they
++ * agree); in the ptrace and seccomp modes userspace runs on the host CPU,
++ * so features the host lacks are dropped.
+  *
+  * The feature names and the format follow arch/arm64/kernel/cpuinfo.c:
+  * Copyright (C) 2014 ARM Ltd.
+@@ -12,6 +14,7 @@
+ #include <linux/kernel.h>
+ #include <linux/seq_file.h>
+ #include <asm/hwcap.h>
++#include <um_engine.h>
+ 
+ unsigned long um_elf_hwcap __ro_after_init;
+ unsigned long um_elf_hwcap2 __ro_after_init;
+@@ -41,8 +44,13 @@ static int __init um_arm64_cpu_init(void)
+ 	BUILD_BUG_ON((unsigned long)CONFIG_UML_ARM64_ELF_HWCAP2 >>
+ 		     ARRAY_SIZE(hwcap2_str));
+ 
+-	um_elf_hwcap = CONFIG_UML_ARM64_ELF_HWCAP & um_host_hwcap();
+-	um_elf_hwcap2 = CONFIG_UML_ARM64_ELF_HWCAP2 & um_host_hwcap2();
++	um_elf_hwcap = CONFIG_UML_ARM64_ELF_HWCAP;
++	um_elf_hwcap2 = CONFIG_UML_ARM64_ELF_HWCAP2;
++	/* The engine implements the profile; host userspace only the host's */
++	if (using_engine)
++		return 0;
++	um_elf_hwcap &= um_host_hwcap();
++	um_elf_hwcap2 &= um_host_hwcap2();
+ 
+ 	if (um_elf_hwcap != CONFIG_UML_ARM64_ELF_HWCAP)
+ 		pr_warn("AT_HWCAP: host lacks 0x%lx of the profile\n",
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..4dbd9e9b31cc65a3f9ec90007562e764abfc2f28
+--- /dev/null
++++ b/arch/arm64/um/engine.c
+@@ -0,0 +1,333 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Userspace on the A64 engine (umlmode=engine), kernel side: one engine
++ * address space per mm, the page provider that walks the mm's page tables,
++ * TLB synchronisation, invalidation of translated code when the kernel
++ * frees or writes a frame, and userspace() for this mode: the engine runs
++ * a task's registers in place until an exit, which becomes a system call,
++ * a page fault, a signal or a chance to handle interrupts and reschedule.
++ *
++ * The engine keeps translated code by the host page it was read from; the
++ * kernel tells it when such a page is freed (arch_free_page), written by
++ * the kernel (flush_dcache_page, flush_dcache_folio, ptrace writes) or
++ * remapped (the TLB sync, which lets the engine check the page of its
++ * translations again). Accessed and dirty bits are set by the page walk
++ * when it grants an access, with a compare-and-exchange on the entry, as
++ * a hardware walker with hardware access-flag and dirty-state management
++ * would.
++ */
++#include <linux/bitmap.h>
++#include <linux/cacheflush.h>
++#include <linux/irqflags.h>
++#include <linux/mm.h>
++#include <linux/printk.h>
++#include <linux/ptrace.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/slab.h>
++#include <asm/mmu_context.h>
++#include <as-layout.h>
++#include <kern_util.h>
++#include <os.h>
++#include <skas.h>
++#include <um_engine.h>
++
++/* Guest instructions per van_run() call; interrupts end a run earlier */
++#define ENGINE_BUDGET		(1UL << 20)
++
++/* ESR_EL1 fields (sysdep/faultinfo.h has the exception classes) */
++#define ESR_EC_MASK		(0x3fUL << 26)
++#define ESR_IL			(1UL << 25)
++#define ESR_FSC_TRANSLATION_L0	0x04UL
++
++/* Frames the engine translated code from, one bit per page of physmem */
++static unsigned long *code_frames;
++static unsigned long code_frames_nr;
++
++/*
++ * The page walk of the current run refused a present page that is not
++ * RAM (a PFN mapping of device memory, not supported yet): its fault
++ * becomes SIGBUS instead of a page fault the kernel would resolve again.
++ */
++static unsigned long unbacked_page = -1UL;
++
++static int __init engine_frames_init(void)
++{
++	if (!using_engine)
++		return 0;
++	code_frames_nr = physmem_size >> PAGE_SHIFT;
++	code_frames = bitmap_zalloc(code_frames_nr, GFP_KERNEL);
++	if (!code_frames)
++		panic("engine: no memory for the code frame bitmap");
++	return 0;
++}
++early_initcall(engine_frames_init);
++
++/* Drops the engine's translations of code read from frames [pfn, pfn+n) */
++static void engine_frames_changed(unsigned long pfn, unsigned long n)
++{
++	unsigned long end, flags;
++
++	if (!using_engine || !code_frames || pfn >= code_frames_nr)
++		return;
++	end = min(pfn + n, code_frames_nr);
++	for (pfn = find_next_bit(code_frames, end, pfn); pfn < end;
++	     pfn = find_next_bit(code_frames, end, pfn + 1)) {
++		if (!test_and_clear_bit(pfn, code_frames))
++			continue;
++		local_irq_save(flags);
++		os_engine_invalidate_code(uml_to_virt(pfn << PAGE_SHIFT), PAGE_SIZE);
++		local_irq_restore(flags);
++	}
++}
++
++/* Frame-free hook (HAVE_ARCH_FREE_PAGE) */
++void arch_free_page(struct page *page, int order)
++{
++	engine_frames_changed(page_to_pfn(page), 1UL << order);
++}
++
++/*
++ * The kernel wrote a page cache folio or page: write(2) of a mapped file,
++ * zeroing the tail of a truncated or hole-punched page, ...
++ */
++void flush_dcache_folio(struct folio *folio)
++{
++	engine_frames_changed(folio_pfn(folio), folio_nr_pages(folio));
++}
++EXPORT_SYMBOL(flush_dcache_folio);
++
++void flush_dcache_page(struct page *page)
++{
++	engine_frames_changed(page_to_pfn(page), 1);
++}
++EXPORT_SYMBOL(flush_dcache_page);
++
++/* A debugger wrote a process's memory (PTRACE_POKETEXT, /proc/pid/mem) */
++void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
++			    unsigned long addr, int len)
++{
++	engine_frames_changed(page_to_pfn(page), 1);
++}
++
++/*
++ * Page provider: runs inside van_run() on this thread, with signals
++ * disabled; it must not sleep. Maps the user page that holds va to its
++ * physmem frame and the permissions the engine may use until the next TLB
++ * sync. A present page without the requested permission is returned with
++ * the permissions it has (the engine reports a permission fault).
++ */
++int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
++			void **host, unsigned int *prot)
++{
++	struct mm_struct *mm = ctx;
++	unsigned long phys, pfn;
++	unsigned int p = UM_ENGINE_PROT_READ;
++	pte_t *ptep, pte;
++
++	if (va >= TASK_SIZE)
++		return -1;
++	ptep = virt_to_pte(mm, va);
++	if (!ptep)
++		return -1;
++	pte = ptep_get(ptep);
++	if (!(pte_val(pte) & _PAGE_PRESENT) || !pte_read(pte))
++		return -1;
++	phys = pte_val(pte) & PAGE_MASK;
++	if (phys >= physmem_size) {
++		unbacked_page = va;
++		return -1;
++	}
++	pfn = phys >> PAGE_SHIFT;
++
++	/*
++	 * Access flag and dirty state, as a hardware walker sets them: one
++	 * atomic update of the entry; if the entry changed meanwhile, the
++	 * access faults and is tried again.
++	 */
++	if (!pte_young(pte) ||
++	    ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(pte) && !pte_dirty(pte))) {
++		pte_t old = pte;
++
++		pte = pte_mkyoung(pte);
++		if ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(pte))
++			pte = pte_mkdirty(pte);
++		if (cmpxchg(&ptep->pte, pte_val(old), pte_val(pte)) != pte_val(old))
++			return -1;
++	}
++	if (pte_write(pte) && pte_dirty(pte))
++		p |= UM_ENGINE_PROT_WRITE;
++	if (pte_exec(pte)) {
++		p |= UM_ENGINE_PROT_EXEC;
++		if ((access & UM_ENGINE_ACCESS_EXEC) && pfn < code_frames_nr)
++			set_bit(pfn, code_frames);
++	}
++	*host = uml_to_virt(phys);
++	*prot = p;
++	return 0;
++}
++
++int engine_init_context(struct mm_struct *mm)
++{
++	unsigned long flags;
++	void *as;
++
++	/* dup_mm() copied the parent's context: nothing of it is ours */
++	memset(&mm->context, 0, sizeof(mm->context));
++	mm->context.id.pid = -1;
++	INIT_LIST_HEAD(&mm->context.list);
++	local_irq_save(flags);
++	as = os_engine_aspace_create(mm);
++	local_irq_restore(flags);
++	if (!as)
++		return -ENOMEM;
++	mm->context.engine = as;
++	return 0;
++}
++
++void engine_destroy_context(struct mm_struct *mm)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	os_engine_aspace_destroy(mm->context.engine);
++	local_irq_restore(flags);
++	mm->context.engine = NULL;
++}
++
++/* The mappings of [start, end) changed: called by um_tlb_sync() */
++void engine_flush_tlb(struct mm_struct *mm, unsigned long start,
++		      unsigned long end)
++{
++	unsigned long flags;
++
++	if (end <= start)
++		return;
++	local_irq_save(flags);
++	os_engine_flush_tlb(mm->context.engine, start, end - start);
++	local_irq_restore(flags);
++}
++
++/* A user address with its tag removed (bits 63:56 copy bit 55) */
++static unsigned long untag(unsigned long addr)
++{
++	return (unsigned long)((long)(addr << 8) >> 8);
++}
++
++/*
++ * The syndrome kept as the thread's last fault, as arm64's
++ * set_thread_esr() (arch/arm64/mm/fault.c) keeps it: for an address
++ * outside the user address space a level 0 translation fault with nothing
++ * more of the syndrome than EC and IL (and CM and WnR of a data abort).
++ */
++static unsigned long engine_thread_esr(unsigned long addr, unsigned long esr)
++{
++	if (addr < TASK_SIZE)
++		return esr;
++	if (UM_ESR_IS_DABT(esr))
++		return (esr & (ESR_EC_MASK | ESR_IL | UM_ESR_CM | UM_ESR_WNR)) |
++		       ESR_FSC_TRANSLATION_L0;
++	if (UM_ESR_IS_IABT(esr))
++		return (esr & (ESR_EC_MASK | ESR_IL)) | ESR_FSC_TRANSLATION_L0;
++	return 0;
++}
++
++/*
++ * The last fault of the thread and the signal, as native arm64 records
++ * them (arch/arm64/mm/fault.c set_thread_esr(), traps.c
++ * arm64_notify_die()).
++ */
++static void engine_signal(int sig, int code, unsigned long addr,
++			  unsigned long fault_addr, unsigned long esr)
++{
++	current->thread.arch.faultinfo.addr = fault_addr;
++	current->thread.arch.faultinfo.esr = engine_thread_esr(fault_addr, esr);
++	force_sig_fault(sig, code, (void __user *)addr);
++}
++
++static void engine_page_fault(struct uml_pt_regs *regs,
++			      const struct um_engine_exit *ex)
++{
++	struct faultinfo fi;
++	unsigned long addr = untag(ex->fault_addr);
++
++	fi.addr = addr;
++	fi.esr = engine_thread_esr(addr, ex->esr);
++
++	if (unbacked_page != -1UL && (unbacked_page & PAGE_MASK) == (addr & PAGE_MASK)) {
++		engine_signal(SIGBUS, BUS_ADRERR, addr, fi.addr, fi.esr);
++		return;
++	}
++
++	regs->faultinfo = fi;
++	segv(fi, UPT_IP(regs), 1, regs, NULL);
++}
++
++void engine_userspace(struct uml_pt_regs *regs)
++{
++	struct um_engine_exit ex;
++	unsigned int kind;
++
++	interrupt_end();
++	for (;;) {
++		struct mm_struct *mm = current->mm;
++		int step = singlestepping();
++
++		/*
++		 * Signals stay disabled from the TLB sync until the run
++		 * ends: no kernel code runs on top of the engine, and the
++		 * engine sees every page table change made before it runs.
++		 */
++		local_irq_disable();
++		current_mm_sync();
++		unbacked_page = -1UL;
++		kind = os_engine_run(mm->context.engine, regs, ENGINE_BUDGET,
++				     step, &ex);
++		local_irq_enable();
++
++		regs->is_user = 1;
++		UPT_SYSCALL_NR(regs) = -1;
++
++		switch (kind) {
++		case UM_ENGINE_EXIT_SYSCALL:
++			handle_syscall(regs);
++			break;
++		case UM_ENGINE_EXIT_PAGE_FAULT:
++			engine_page_fault(regs, &ex);
++			break;
++		case UM_ENGINE_EXIT_UNDEFINED:
++			if (ex.flags & UM_ENGINE_EXIT_F_UNIMPLEMENTED)
++				pr_warn_once("engine: %s[%d]: unimplemented instruction 0x%08x at 0x%lx\n",
++					     current->comm, task_pid_nr(current),
++					     ex.insn, ex.pc);
++			engine_signal(SIGILL, ILL_ILLOPC, ex.pc, 0, 0);
++			break;
++		case UM_ENGINE_EXIT_BREAKPOINT:
++			/* the thread's last fault stays */
++			force_sig_fault(SIGTRAP, TRAP_BRKPT, (void __user *)ex.pc);
++			break;
++		case UM_ENGINE_EXIT_ALIGNMENT:
++			engine_signal(SIGBUS, BUS_ADRALN, untag(ex.fault_addr),
++				      untag(ex.fault_addr), ex.esr);
++			break;
++		case UM_ENGINE_EXIT_SP_ALIGNMENT:
++		case UM_ENGINE_EXIT_PC_ALIGNMENT:
++			engine_signal(SIGBUS, BUS_ADRALN, ex.fault_addr, 0, ex.esr);
++			break;
++		case UM_ENGINE_EXIT_BUDGET:
++			/* a single step completed */
++			if (step)
++				force_sig_fault(SIGTRAP, TRAP_TRACE,
++						(void __user *)UPT_IP(regs));
++			break;
++		case UM_ENGINE_EXIT_IRQ:
++		case UM_ENGINE_EXIT_STOP:
++			/* interrupts ran when signals were enabled again */
++			break;
++		default:
++			pr_err("engine: unknown exit %u at 0x%lx\n", kind, ex.pc);
++			fatal_sigsegv();
++		}
++		interrupt_end();
++	}
++}
+diff --git a/arch/arm64/um/os-Linux/Makefile b/arch/arm64/um/os-Linux/Makefile
+index f29ab78840a6c88ed9c9da6c8d02e21254f82fe8..6ee5bec30ca412c72766239dd27dbf00afe07635 100644
+--- a/arch/arm64/um/os-Linux/Makefile
++++ b/arch/arm64/um/os-Linux/Makefile
+@@ -9,4 +9,25 @@ obj-y = mcontext.o registers.o
+ 
+ USER_OBJS := $(obj-y)
+ 
++# umlmode=engine: the host shim, the engine's static library and the parts
++# of the C++ runtime the library uses, as one relocatable object, so the
++# kernel's own link needs no extra libraries.
++obj-$(CONFIG_UML_ENGINE) += van-engine.o
++USER_OBJS += engine-host.o
++targets += engine-host.o
++CFLAGS_engine-host.o += -I$(UML_ENGINE_INCLUDE)
++
++# The bundle allocates from the C library, not through the kernel's malloc
++# wrappers (see engine-host.c).
++ENGINE_REAL_ALLOC := $(foreach f,malloc calloc free,--redefine-sym $(f)=__real_$(f))
++
++quiet_cmd_engine_bundle = LD      $@
++      cmd_engine_bundle = $(LD) -r -o $@ $(obj)/engine-host.o \
++			  --whole-archive $(UML_ENGINE_LIB) --no-whole-archive \
++			  $(UML_ENGINE_CXXLIB) && \
++			  $(OBJCOPY) $(ENGINE_REAL_ALLOC) $@
++
++$(obj)/van-engine.o: $(obj)/engine-host.o $(UML_ENGINE_LIB) FORCE
++	$(call if_changed,engine_bundle)
++
+ include $(srctree)/arch/um/scripts/Makefile.rules
+diff --git a/arch/arm64/um/os-Linux/engine-host.c b/arch/arm64/um/os-Linux/engine-host.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a60774ec8bf520268c04ecf8c2fff9702f425dfc
+--- /dev/null
++++ b/arch/arm64/um/os-Linux/engine-host.c
+@@ -0,0 +1,332 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Host side of the engine mode: the only object that sees the engine's
++ * interface (van/engine.h). The build links it with the engine's static
++ * library and the parts of the C++ runtime that library uses into one
++ * relocatable object.
++ *
++ * struct uml_pt_regs and the engine's struct van_cpu_state are one layout,
++ * so a task's registers run in place. Every function here runs with the
++ * kernel's signals disabled (the kernel side makes sure of it), so no
++ * kernel code runs on top of the engine. The engine runs on a host stack of
++ * its own, not on the task's 16 KiB kernel stack; nothing on it sleeps or
++ * switches tasks.
++ */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <asm/ptrace.h>
++#include <van/cpu_profile.h>
++#include <van/engine.h>
++#include <sysdep/ptrace.h>
++#include <um_engine.h>
++
++#define LAYOUT(cond) _Static_assert(cond, #cond)
++
++LAYOUT(offsetof(struct uml_pt_regs, gp) == offsetof(van_cpu_state, x));
++LAYOUT(HOST_SP * 8 == offsetof(van_cpu_state, sp));
++LAYOUT(HOST_PC * 8 == offsetof(van_cpu_state, pc));
++LAYOUT(HOST_PSTATE * 8 == offsetof(van_cpu_state, pstate));
++LAYOUT(HOST_TPIDR * 8 == offsetof(van_cpu_state, tpidr_el0));
++LAYOUT(HOST_TPIDRRO * 8 == offsetof(van_cpu_state, tpidrro_el0));
++LAYOUT(MAX_REG_NR * 8 == offsetof(van_cpu_state, v));
++LAYOUT(offsetof(struct uml_pt_regs, fp) == offsetof(van_cpu_state, v));
++LAYOUT(offsetof(struct uml_pt_regs, fp) + offsetof(struct user_fpsimd_state, fpsr) ==
++       offsetof(van_cpu_state, fpsr));
++LAYOUT(offsetof(struct uml_pt_regs, fp) + offsetof(struct user_fpsimd_state, fpcr) ==
++       offsetof(van_cpu_state, fpcr));
++LAYOUT(offsetof(struct uml_pt_regs, fp) + sizeof(struct user_fpsimd_state) ==
++       sizeof(van_cpu_state));
++LAYOUT(sizeof(((struct uml_pt_regs *)0)->fp) == sizeof(struct user_fpsimd_state));
++LAYOUT(offsetof(struct uml_pt_regs, orig_x0) >= sizeof(van_cpu_state));
++
++LAYOUT(UM_ENGINE_EXIT_SYSCALL == VAN_EXIT_SYSCALL);
++LAYOUT(UM_ENGINE_EXIT_PAGE_FAULT == VAN_EXIT_PAGE_FAULT);
++LAYOUT(UM_ENGINE_EXIT_UNDEFINED == VAN_EXIT_UNDEFINED);
++LAYOUT(UM_ENGINE_EXIT_BREAKPOINT == VAN_EXIT_BREAKPOINT);
++LAYOUT(UM_ENGINE_EXIT_ALIGNMENT == VAN_EXIT_ALIGNMENT);
++LAYOUT(UM_ENGINE_EXIT_PC_ALIGNMENT == VAN_EXIT_PC_ALIGNMENT);
++LAYOUT(UM_ENGINE_EXIT_IRQ == VAN_EXIT_IRQ);
++LAYOUT(UM_ENGINE_EXIT_STOP == VAN_EXIT_STOP);
++LAYOUT(UM_ENGINE_EXIT_BUDGET == VAN_EXIT_BUDGET);
++LAYOUT(UM_ENGINE_EXIT_SP_ALIGNMENT == VAN_EXIT_SP_ALIGNMENT);
++LAYOUT(UM_ENGINE_EXIT_F_UNIMPLEMENTED == VAN_EXIT_F_UNIMPLEMENTED);
++LAYOUT(UM_ENGINE_ACCESS_READ == VAN_ACCESS_READ);
++LAYOUT(UM_ENGINE_ACCESS_WRITE == VAN_ACCESS_WRITE);
++LAYOUT(UM_ENGINE_ACCESS_EXEC == VAN_ACCESS_EXEC);
++LAYOUT(UM_ENGINE_PROT_READ == VAN_PROT_READ);
++LAYOUT(UM_ENGINE_PROT_WRITE == VAN_PROT_WRITE);
++LAYOUT(UM_ENGINE_PROT_EXEC == VAN_PROT_EXEC);
++
++/* The kernel advertises the engine's CPU profile */
++LAYOUT(CONFIG_UML_ARM64_ELF_HWCAP == VAN_PROFILE_HWCAP);
++LAYOUT(CONFIG_UML_ARM64_ELF_HWCAP2 == VAN_PROFILE_HWCAP2);
++LAYOUT(CONFIG_UML_ARM64_MIDR == VAN_PROFILE_MIDR_EL1);
++
++extern unsigned long host_fp_size;
++extern unsigned long *exec_fp_regs;
++
++static van_engine *engine;
++static van_cpu *cpu;
++static van_aspace *selected;
++
++/* The engine's stack, with a guard page below it */
++#define ENGINE_STACK_SIZE	(512 * 1024)
++#define ENGINE_STACK_GUARD	(64 * 1024)
++static char *engine_stack_top;
++
++/*
++ * Calls fn(arg) on the stack that ends at top. A frame record on the
++ * caller's stack keeps the x29 chain valid across the switch.
++ *   void um_engine_call_on_stack(void *arg, void (*fn)(void *), void *top)
++ */
++void um_engine_call_on_stack(void *arg, void (*fn)(void *), void *top);
++asm(".text\n"
++    ".balign 4\n"
++    ".type um_engine_call_on_stack, %function\n"
++    "um_engine_call_on_stack:\n"
++    "	stp	x29, x30, [sp, #-16]!\n"
++    "	mov	x29, sp\n"
++    "	mov	x3, sp\n"
++    "	and	x2, x2, #~15\n"
++    "	str	x3, [x2, #-16]!\n"
++    "	mov	sp, x2\n"
++    "	blr	x1\n"
++    "	ldr	x3, [sp]\n"
++    "	mov	sp, x3\n"
++    "	ldp	x29, x30, [sp], #16\n"
++    "	ret\n"
++    ".size um_engine_call_on_stack, . - um_engine_call_on_stack\n");
++
++volatile int os_engine_running;
++
++/*
++ * The engine allocates with operator new and delete, aligned_alloc and
++ * free. The kernel's link wraps malloc, calloc and free (kmalloc and kfree
++ * once the kernel is up, which may sleep and must not see C library
++ * memory), so the engine's allocations go to the C library's allocator
++ * directly: these definitions keep the C++ runtime's operator new out of
++ * the link, and the build renames the bundle's malloc, calloc and free
++ * references to the __real_ ones (realloc is not wrapped).
++ */
++extern void *__real_malloc(size_t size);
++extern void __real_free(void *ptr);
++
++void *_Znwm(size_t size);
++void *_ZnwmRKSt9nothrow_t(size_t size, const void *tag);
++void _ZdlPv(void *ptr);
++void _ZdlPvm(void *ptr, size_t size);
++
++void *_Znwm(size_t size)
++{
++	void *p = __real_malloc(size ? size : 1);
++
++	if (!p)
++		abort();
++	return p;
++}
++
++void *_ZnwmRKSt9nothrow_t(size_t size, const void *tag)
++{
++	(void)tag;
++	return __real_malloc(size ? size : 1);
++}
++
++void _ZdlPv(void *ptr)
++{
++	__real_free(ptr);
++}
++
++void _ZdlPvm(void *ptr, size_t size)
++{
++	(void)size;
++	__real_free(ptr);
++}
++
++/*
++ * The engine is built without exceptions: the C++ runtime's throw helpers
++ * would only terminate. Defining them keeps its exception and locale
++ * machinery out of the link.
++ */
++#define NORETURN_ABORT(name, ...)					\
++	void name(__VA_ARGS__) __attribute__((noreturn));		\
++	void name(__VA_ARGS__) { abort(); }
++NORETURN_ABORT(_ZSt17__throw_bad_allocv, void)
++NORETURN_ABORT(_ZSt28__throw_bad_array_new_lengthv, void)
++NORETURN_ABORT(_ZSt20__throw_length_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt20__throw_system_errori, int err)
++NORETURN_ABORT(_ZSt24__throw_out_of_range_fmtPKcz, const char *fmt, ...)
++NORETURN_ABORT(_ZSt20__throw_out_of_rangePKc, const char *what)
++
++/*
++ * Guards of function-local statics (Itanium C++ ABI): byte 0 of the guard
++ * says "initialized", byte 1 "being initialized". No recursion detection,
++ * which needs the exception runtime; the engine has no recursive
++ * initialization.
++ */
++int __cxa_guard_acquire(uint64_t *guard);
++void __cxa_guard_release(uint64_t *guard);
++void __cxa_guard_abort(uint64_t *guard);
++
++int __cxa_guard_acquire(uint64_t *guard)
++{
++	uint8_t *g = (uint8_t *)guard;
++
++	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE))
++		return 0;
++	while (__atomic_exchange_n(&g[1], 1, __ATOMIC_ACQUIRE))
++		;
++	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE)) {
++		__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
++		return 0;
++	}
++	return 1;
++}
++
++void __cxa_guard_release(uint64_t *guard)
++{
++	uint8_t *g = (uint8_t *)guard;
++
++	__atomic_store_n(&g[0], 1, __ATOMIC_RELEASE);
++	__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
++}
++
++void __cxa_guard_abort(uint64_t *guard)
++{
++	__atomic_store_n(&((uint8_t *)guard)[1], 0, __ATOMIC_RELEASE);
++}
++
++static int translate(void *ctx, uint64_t va, uint32_t access, van_page *page)
++{
++	void *host;
++	unsigned int prot;
++
++	if (um_engine_translate(ctx, va, access, &host, &prot))
++		return -1;
++	page->host = host;
++	page->prot = prot;
++	return 0;
++}
++
++static const van_mmu_ops mmu_ops = { translate };
++
++int os_engine_init(void)
++{
++	void *stack;
++
++	engine = van_engine_create(NULL);
++	if (!engine)
++		return -1;
++	cpu = van_cpu_create(engine);
++	if (!cpu)
++		return -1;
++	stack = mmap(NULL, ENGINE_STACK_SIZE + ENGINE_STACK_GUARD, PROT_READ | PROT_WRITE,
++		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	if (stack == MAP_FAILED ||
++	    mprotect(stack, ENGINE_STACK_GUARD, PROT_NONE))
++		return -1;
++	engine_stack_top = (char *)stack + ENGINE_STACK_GUARD + ENGINE_STACK_SIZE;
++	/*
++	 * Registers of new kernel threads and exec: no host process to copy
++	 * them from, so zero, with the FP/SIMD state of user_fpsimd_state.
++	 */
++	host_fp_size = sizeof(struct user_fpsimd_state);
++	exec_fp_regs = calloc(1, host_fp_size);
++	return exec_fp_regs ? 0 : -1;
++}
++
++void *os_engine_aspace_create(void *mm)
++{
++	return van_aspace_create(engine, &mmu_ops, mm);
++}
++
++void os_engine_aspace_destroy(void *as)
++{
++	if (!as)
++		return;
++	if (selected == as) {
++		van_cpu_set_aspace(cpu, NULL);
++		selected = NULL;
++	}
++	van_aspace_destroy(as);
++}
++
++void os_engine_flush_tlb(void *as, unsigned long va, unsigned long len)
++{
++	if (as)
++		van_aspace_flush_tlb(as, va, len);
++}
++
++void os_engine_invalidate_code(void *host, unsigned long len)
++{
++	van_engine_invalidate_code(engine, host, len);
++}
++
++void os_engine_kick(void)
++{
++	van_cpu_post(cpu, VAN_PENDING_IRQ);
++}
++
++struct run_args {
++	van_cpu_state *st;
++	uint64_t budget;
++	int step;
++	uint32_t kind;
++	van_exit ex;
++};
++
++static void run_on_engine_stack(void *p)
++{
++	struct run_args *a = p;
++
++	if (a->step)
++		a->kind = van_run_step(cpu, a->st, &a->ex);
++	else
++		a->kind = van_run(cpu, a->st, a->budget, &a->ex);
++}
++
++unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
++			   unsigned long budget, int step,
++			   struct um_engine_exit *out)
++{
++	struct run_args a = {
++		.st = (van_cpu_state *)regs, .budget = budget, .step = step,
++	};
++	van_exit ex;
++	uint32_t kind;
++
++	if (selected != as) {
++		van_cpu_set_aspace(cpu, as);
++		selected = as;
++	}
++
++	/*
++	 * A host signal from here on posts VAN_PENDING_IRQ; one that came
++	 * before is pending in the kernel's bookkeeping already.
++	 */
++	os_engine_running = 1;
++	__atomic_signal_fence(__ATOMIC_SEQ_CST);
++	if (os_signals_pending())
++		van_cpu_post(cpu, VAN_PENDING_IRQ);
++
++	um_engine_call_on_stack(&a, run_on_engine_stack, engine_stack_top);
++	kind = a.kind;
++	ex = a.ex;
++
++	os_engine_running = 0;
++	__atomic_signal_fence(__ATOMIC_SEQ_CST);
++	van_cpu_clear(cpu, VAN_PENDING_IRQ);
++
++	out->kind = kind;
++	out->flags = ex.flags;
++	out->pc = ex.pc;
++	out->fault_addr = ex.fault_addr;
++	out->esr = ex.esr;
++	out->access = ex.access;
++	out->fault = ex.fault;
++	out->insn = ex.insn;
++	out->imm = ex.imm;
++	return kind;
++}

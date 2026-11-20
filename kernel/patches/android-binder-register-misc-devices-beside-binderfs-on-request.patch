@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:02:00 +0000
+Subject: [PATCH] android: binder: register misc devices beside binderfs on
+ request
+
+
+With CONFIG_ANDROID_BINDERFS, binder_init() registers no misc devices:
+the names in binder.devices exist only inside binderfs mounts. Android
+9 and 10 (API 28, 29) do not mount binderfs; their ueventd creates
+/dev/binder, /dev/hwbinder and /dev/vndbinder for the misc devices a
+kernel without binderfs registers. Android 11 and later mount binderfs
+and symlink /dev/binder to /dev/binderfs/binder.
+
+Add the boot parameter binder.misc_devices, with the default
+CONFIG_ANDROID_BINDER_MISC_DEVICES (n). When it is true, binder_init()
+also registers the misc devices for binder.devices, exactly as without
+binderfs, so one kernel serves both userspaces: the host passes
+binder.misc_devices=1 for the images that do not mount binderfs. A
+misc device is a binder context of its own, separate from the binderfs
+device of the same name.
+---
+ drivers/android/Kconfig  | 20 ++++++++++++++++++++
+ drivers/android/binder.c |  6 +++++-
+ 2 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/android/Kconfig b/drivers/android/Kconfig
+index e2e402c9d1759c81591473ad02ab7ad011bc61d0..4a74e3893e71b2dcaf78be08c8f26b1389263d17 100644
+--- a/drivers/android/Kconfig
++++ b/drivers/android/Kconfig
+@@ -39,6 +39,26 @@ config ANDROID_BINDERFS
+ 	  It can be used to dynamically allocate new binder IPC devices via
+ 	  ioctls.
+ 
++config ANDROID_BINDER_MISC_DEVICES
++	bool "Also register binder misc devices beside binderfs"
++	depends on ANDROID_BINDERFS
++	default n
++	help
++	  With binderfs, the devices named by binder.devices exist only in
++	  binderfs mounts. Userspace that does not mount binderfs, such as
++	  Android 9 and 10, opens /dev/binder, /dev/hwbinder and
++	  /dev/vndbinder, the misc devices binder registers when binderfs is
++	  disabled.
++
++	  This option is the default of the binder.misc_devices boot
++	  parameter. When the parameter is true, binder also registers one
++	  misc device per name in binder.devices, as without binderfs. Each
++	  misc device is a binder context of its own, separate from the
++	  binderfs device of the same name, so userspace should use one of
++	  the two sets.
++
++	  If unsure, say N.
++
+ config ANDROID_BINDER_DEVICES
+ 	string "Android Binder devices"
+ 	depends on ANDROID_BINDER_IPC || ANDROID_BINDER_IPC_RUST
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index ca8e5ddf991b38ed35ec65a8f706fef75e862a77..558ac02ce467f800ca6f6988870e100f6a628ae5 100644
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -123,6 +123,10 @@ module_param_named(debug_mask, binder_debug_mask, uint, 0644);
+ char *binder_devices_param = CONFIG_ANDROID_BINDER_DEVICES;
+ module_param_named(devices, binder_devices_param, charp, 0444);
+ 
++/* Register misc devices for binder.devices even when binderfs is enabled. */
++static bool binder_misc_devices = IS_ENABLED(CONFIG_ANDROID_BINDER_MISC_DEVICES);
++module_param_named(misc_devices, binder_misc_devices, bool, 0444);
++
+ static DECLARE_WAIT_QUEUE_HEAD(binder_user_error_wait);
+ static int binder_stop_on_user_error;
+ 
+@@ -7132,7 +7136,7 @@ static int __init binder_init(void)
+ 	binder_debugfs_dir_entry_proc = debugfs_create_dir("proc",
+ 						binder_debugfs_dir_entry_root);
+ 
+-	if (!IS_ENABLED(CONFIG_ANDROID_BINDERFS) &&
++	if ((!IS_ENABLED(CONFIG_ANDROID_BINDERFS) || binder_misc_devices) &&
+ 	    strcmp(binder_devices_param, "") != 0) {
+ 		/*
+ 		* Copy the module_parameter string, because we don't want to

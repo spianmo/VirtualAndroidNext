@@ -450,6 +450,33 @@ static void test_faults(void)
 	      (long)fault_pc, (long)insn, (long)fault_sc_addr, fault_has_esr,
 	      (unsigned long long)fault_esr);
 
+	/*
+	 * A misaligned exclusive load outside the user address space (a
+	 * TTBR1 address): a CPU that checks the alignment first raises
+	 * SIGBUS BUS_ADRALN, one that may complete a misaligned exclusive
+	 * within 16 bytes (FEAT_LSE2 hosts) a translation fault, SIGSEGV
+	 * SEGV_MAPERR. Either way the thread's last fault is the address
+	 * and a level 0 translation fault with nothing more of the syndrome
+	 * than EC, IL, CM and WnR (arm64's set_thread_esr()).
+	 */
+	{
+		const uintptr_t kern = 0xffff000000001001ul;
+
+		fault_sig = 0;
+		asm volatile("adr	%0, 1f\n"
+			     "1:\tldxr	x11, [%1]\n\t"
+			     "clrex" : "=&r" (insn) : "r" (kern) : "x11", "memory");
+		CHECK("misaligned-exclusive-outside-user",
+		      ((fault_sig == SIGBUS && fault_code == BUS_ADRALN) ||
+		       (fault_sig == SIGSEGV && fault_code == SEGV_MAPERR)) &&
+		      fault_addr == kern && fault_sc_addr == kern && fault_pc == insn &&
+		      fault_has_esr && fault_esr == 0x92000004,
+		      "sig %d code %d addr %#lx sc %#lx pc %#lx/%#lx esr %d/%#llx",
+		      fault_sig, fault_code, (long)fault_addr, (long)fault_sc_addr,
+		      (long)fault_pc, (long)insn, fault_has_esr,
+		      (unsigned long long)fault_esr);
+	}
+
 	signal(SIGSEGV, SIG_DFL);
 	signal(SIGILL, SIG_DFL);
 	signal(SIGTRAP, SIG_DFL);

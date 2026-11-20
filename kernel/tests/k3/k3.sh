@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The Android suite's part of the boot test's /init (busybox sh): installed
+# as /etc/k3.sh by make-test-rootfs.sh --suite android and sourced by
+# kernel/tests/init.sh after its own steps, with its mark, fail and check
+# functions. It checks the Android kernel features of android.fragment with
+# the programs of kernel/tests/k3/, then the image's bionic programs in
+# /android on them. With binder.misc_devices=1 on the kernel command line
+# the binder misc devices must exist, without it they must not.
+
+check mount-cgroup2 mount -t cgroup2 none /sys/fs/cgroup
+mkdir -p /dev/binderfs
+check mount-binderfs mount -t binder binder /dev/binderfs -o stats=global
+
+# The Android options of the running kernel (CONFIG_IKCONFIG_PROC)
+k3_config_ok() {
+	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
+		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER; do
+		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
+			{ echo "config: CONFIG_$o is not y"; return 1; }
+	done
+	# BPF_JIT_ALWAYS_ON is not even offered with the JIT facade
+	! zcat /proc/config.gz | grep -q '^CONFIG_BPF_JIT_ALWAYS_ON=y'
+}
+check config k3_config_ok
+
+if grep -q 'binder.misc_devices=1' /proc/cmdline; then k3_misc=--misc; else k3_misc=--no-misc; fi
+check binder /bin/k3binder --binderfs /dev/binderfs $k3_misc
+check ashmem /bin/k3ashmem
+check bpf /bin/k3bpf --cgroup2 /sys/fs/cgroup
+# the objects netbpfload loads on this kernel, in its order, then the
+# variants it loads on kernels up to 6.6.117
+check bpf-android /bin/k3bpf --android --netbpfload /android/bpf \
+	/android/bpf/dscpPolicy.o /android/bpf/netd.o
+check module /bin/k3module
+check tagged /bin/k3tagged
+check dm /bin/k3dm
+check misc /bin/k3misc --cgroup2 /sys/fs/cgroup
+
+# The image's toybox and mksh (bionic, through its linker64) in a chroot to
+# /android, on binderfs, ashmem and the rest of the Android kernel
+k3_android_ok() {
+	a=/android
+	mount -t proc proc $a/proc && mount -t sysfs sysfs $a/sys && mount -t tmpfs tmpfs $a/tmp &&
+		mount -o rbind /dev $a/dev || return 1
+	: >/tmp/k3-android.err
+	k3_run() {
+		env -i PATH=/system/bin TZ=UTC ANDROID_ROOT=/system \
+			LD_LIBRARY_PATH=/apex/com.android.runtime/lib64/bionic:/system/lib64:/apex/com.android.runtime/lib64 \
+			chroot $a "$@" 2>>/tmp/k3-android.err
+	}
+	r=0
+	out=$(k3_run /system/bin/toybox uname -m)
+	[ "$out" = aarch64 ] || { echo "toybox uname: '$out'"; r=1; }
+	out=$(k3_run /system/bin/toybox ls /dev/binderfs | tr '\n' ' ')
+	echo "android: toybox ls /dev/binderfs: $out"
+	case "$out" in *binder-control*hwbinder*vndbinder*) ;; *) r=1 ;; esac
+	out=$(k3_run /system/bin/toybox cat /proc/version)
+	case "$out" in "Linux version 6.18.64"*) ;; *) echo "toybox cat /proc/version: '$out'"; r=1 ;; esac
+	out=$(k3_run /system/bin/toybox id -u)
+	[ "$out" = 0 ] || { echo "toybox id: '$out'"; r=1; }
+	out=$(k3_run /system/bin/toybox seq 1 20000 | k3_run /system/bin/toybox md5sum)
+	[ "$out" = "$(seq 1 20000 | md5sum)" ] || { echo "toybox seq|md5sum: '$out'"; r=1; }
+	out=$(k3_run /system/bin/sh -c 'x=0; i=0; while [ $i -lt 50 ]; do x=$((x + i)); i=$((i + 1)); done; echo $x')
+	[ "$out" = 1225 ] || { echo "mksh loop: '$out'"; r=1; }
+	out=$(k3_run /system/bin/sh -c '/system/bin/toybox echo forked-$((6 * 7))')
+	[ "$out" = forked-42 ] || { echo "mksh fork+exec toybox: '$out'"; r=1; }
+	out=$(k3_run /system/bin/toybox stat -c %F /dev/ashmem)
+	[ "$out" = "character device" ] || { echo "toybox stat /dev/ashmem: '$out'"; r=1; }
+	# linker64 has no /linkerconfig/ld.config.txt here and says so; nothing
+	# else may reach stderr
+	if grep -v 'failed to find generated linker configuration' /tmp/k3-android.err |
+	   grep -q .; then
+		echo "android stderr:"
+		cat /tmp/k3-android.err
+		r=1
+	fi
+	umount -l $a/dev
+	umount $a/tmp $a/sys $a/proc
+	return $r
+}
+check android-bionic k3_android_ok

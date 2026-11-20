@@ -7,9 +7,15 @@ fragments, and the scripts that build and test the kernel on an aarch64
 Linux host. It keeps Kbuild and is not a CMake component; the kernel tree is
 generated, never stored here.
 
-Current milestone (roadmap K1): the kernel runs userspace in UML's skas
-modes on an aarch64 Linux host, in host child processes driven by ptrace or
-by the seccomp stub, and boots a static busybox `/init`.
+Current milestone (roadmap K2, K3): on an aarch64 Linux host the kernel
+runs userspace on the A64 engine (`engine/`) in its own host thread
+(`umlmode=engine`, the default), or in UML's skas modes in host child
+processes driven by ptrace or by the seccomp stub, which stay as
+references. It boots a static busybox `/init` and runs the Android 37
+image's toybox and mksh. With `android.fragment` it has the Android kernel
+features that need no device bus: binder (binderfs, and the misc devices of
+`binder.misc_devices=1`), ashmem, the BPF JIT facade, the module sink, the
+tagged-address ABI, dm-default-key, dm-bow and dm-user.
 
 ## Layout
 
@@ -23,12 +29,16 @@ by the seccomp stub, and boots a static busybox `/init`.
 | `scripts/export-series.py` | turn the topic commits of a work repository into `patches/` |
 | `scripts/verify-series.py` | check `patches/` offline, or replay it and compare trees |
 | `scripts/series_common.py` | the series rules both of them apply |
-| `scripts/build.sh` | configure (defconfig + fragments + check) and build `linux` |
+| `scripts/build.sh` | configure (defconfig + fragments + check), build the engine library, build `linux` |
 | `scripts/check-config.py` | compare a `.config` with fragments |
 | `scripts/check-cpu-profile.py` | compare the kernel's copies of the CPU profile with the engine's |
-| `scripts/make-test-rootfs.sh` | ext4 rootfs with static busybox, `k1test` and the test `/init` |
+| `scripts/make-test-rootfs.sh` | ext4 rootfs with static busybox, `k1test`, `k2test`, the applet cases and the test `/init`; optionally the Android programs; for the android suite also the `tests/k3/` programs and the BPF objects |
+| `scripts/android-subset.py` | copy programs of an Android root with their linker and libraries |
 | `tests/rootfs.env` | the pinned busybox package (version, sha256) |
 | `tests/init.sh`, `tests/k1test.c` | the boot test's `/init` and its user-ABI checks |
+| `tests/k2test.c` | execute permission, code invalidation, preemption, user time, single steps, ID registers |
+| `tests/applets.sh` | busybox applet cases, compared with their output on the build host |
+| `tests/k3/` | the android suite: `k3.sh` (its part of `/init`) and the checks of the Android kernel features (`k3binder.c`, `k3ashmem.c`, `k3bpf.c` with `k3bpf_android.c`, `k3module.c`, `k3tagged.c`, `k3dm.c`, `k3misc.c`, `k3common.h`) |
 | `tests/run-boot-test.sh` | the boot test (entry point) |
 | `tests/test_kernel_scripts.py` | tooling test of the scripts that need no kernel tree |
 
@@ -48,20 +58,33 @@ by the seccomp stub, and boots a static busybox `/init`.
   `series.tsv` (patch, tree after it, subject). It refuses uncommitted
   changes, merges, a base with another tree, duplicate subjects, an author
   or committer other than the neutral identity of `source.env`, an author
-  date outside `+0000`, and new files without
-  `SPDX-License-Identifier: GPL-2.0-only`. File names derive from the
-  subject; patches are `--zero-commit --no-numbered --full-index`.
+  date outside `+0000`, new files without an accepted SPDX identifier:
+  `GPL-2.0-only`, or for a file imported from Linux or the Android common
+  kernel its upstream identifier, one of `GPL-2.0`, `GPL-2.0+`,
+  `GPL-2.0 OR Apache-2.0` and `LGPL-2.0+ WITH Linux-syscall-note`
+  (`SPDX_IMPORTED` in `series_common.py`), which only a file that a
+  "Take <paths> from ..." paragraph of the commit message names may carry
+  (`{a,b}` stands for each name), and added lines of C or assembly files
+  (`.c`, `.h`, `.S`, `.s`) that name `x18` or `w18` outside a comment
+  (`repository-no-x18` does not scan `patches/`). File names derive from
+  the subject; patches are `--zero-commit --no-numbered --full-index`.
+- Topics 1 and 2 change generic UML code only; `SUBARCH=arm64` builds from
+  topic 3 on (topics 1 and 2 build for x86_64 UML), and every later topic
+  builds on its own with `CONFIG_WERROR`.
 - `verify-series.py` checks `patches/` against `series.tsv` without a kernel
   tree, with the same rules (`series_common.py`: `From:` the neutral
-  identity, `Date:` in `+0000`, SPDX of new files, names from subjects);
+  identity, `Date:` in `+0000`, SPDX identifiers of new files and their
+  provenance, no `x18`, names from subjects);
   `--src <repo>` replays the series in a temporary worktree of a work
   repository; `--work <dir>` replays from the tarball through
   `prepare-source.sh`.
 - `prepare-source.sh` gives the work repository the neutral identity of
   `source.env`, so exported patches carry no personal data.
-- Licence: kernel patches and files derived from Linux are GPL-2.0-only. A
-  new file derived from a Linux file names it and keeps its copyright
-  lines.
+- Licence: kernel patches and the series' own new files are GPL-2.0-only.
+  A new file derived from a Linux file names it and keeps its copyright
+  lines; a file imported from Linux or the Android common kernel keeps its
+  copyright lines and SPDX identifier, and its commit names the source
+  branch and commit.
 
 ## Build
 
@@ -83,10 +106,22 @@ under `nice` and `timeout`. The build identity is fixed
 (`KBUILD_BUILD_USER=kernel`, `KBUILD_BUILD_HOST=virtualandroidnext`,
 `KBUILD_BUILD_VERSION=1`, the `HEAD` commit's date, `LOCALVERSION=`), so the
 banner reads `Linux version 6.18.64 (kernel@virtualandroidnext) (...) #1
-<date>`. `common.fragment` sets `CONFIG_WERROR` and `CONFIG_FRAME_POINTER`.
+<date>`. `common.fragment` sets `CONFIG_WERROR` (which also makes the
+host objects' warnings errors) and `CONFIG_FRAME_POINTER`.
 The result is `<out>/linux`, a static host executable, and
-`<out>/build-stamp` (source tree, fragment digests). `--no-build` stops
-after the configuration check.
+`<out>/build-stamp` (source tree, fragment digests, engine library digest).
+`--no-build` stops after the configuration check.
+
+`common.fragment` sets `CONFIG_UML_ENGINE`, so the kernel links the
+userspace engine: `build.sh` builds `libvan_engine.a` from `engine/` of the
+same checkout (CMake, Release, `<out>/van-engine`, with the kernel's code
+generation: `-mno-outline-atomics -fno-stack-protector -U_FORTIFY_SOURCE`)
+unless `--engine-lib <libvan_engine.a>` names one, and passes it with
+`engine/include` to make (`UML_ENGINE_LIB`, `UML_ENGINE_INCLUDE`). The
+build links the engine, `arch/arm64/um/os-Linux/engine-host.c` and the
+parts of the compiler's `libstdc++.a` the engine needs into one
+relocatable object (`van-engine.o`). This bundle is specific to a Linux
+host (see Limitations).
 
 `# pending: CONFIG_X=v <reason>` lines name options Android needs that this
 tree cannot enable yet. `check-config.py` reports each as "absent upstream"
@@ -95,48 +130,106 @@ fragment has to be updated. Pending in `android.fragment` today:
 
 | Absent upstream (port from ACK or not needed) | Dependencies not met |
 |---|---|
-| ASHMEM, DM_DEFAULT_KEY, DM_BOW, DM_USER, FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, SDCARD_FS | BPF_JIT (needs HAVE_EBPF_JIT), CPUSETS, CPUSETS_V1, UCLAMP_TASK, UCLAMP_TASK_GROUP (need SMP), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
+| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | CPUSETS, CPUSETS_V1, UCLAMP_TASK, UCLAMP_TASK_GROUP (need SMP), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
+
+`android.fragment` follows AOSP `kernel/configs`
+`c/android-6.12/android-base.config` and `android-base-conditional.xml`; the
+options it does not set are not available on UML (no USB, sound, cpufreq,
+joystick or magic SysRq; MAGIC_SYSRQ and INPUT_JOYSTICK depend on `!UML`),
+toolchain options of a clang build, AArch32 options, ACK-only drivers
+(UID_SYS_STATS, CPU_FREQ_TIMES, xt_quota2), BPF_JIT_ALWAYS_ON (the JIT
+facade keeps the interpreter), PREEMPT (the kernels run PREEMPT_NONE) and OF
+(with the device bus). `common.fragment` leaves `CONFIG_MODULES` and
+`CONFIG_SYSVIPC` to `arm64_defconfig` (off and on); `android.fragment` turns
+modules on for the module sink and SYSVIPC off.
 
 ## Test
 
 ```sh
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --mode ptrace'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --mode seccomp'
-kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--runs N] [--timeout S] [--mem SIZE] [--mode ptrace|seccomp] [--scratch <dir>]
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --android-sysroot ../harness-sysroot-37'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --mode ptrace --append binder.misc_devices=1'
+kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--suite common|android] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--scratch <dir>]
 python3 -I -B kernel/tests/test_kernel_scripts.py      # any host with git
 python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 ```
 
+- Two suites: `common` (the default) boots the kernel of
+  `common.fragment`; `android` boots the kernel of `common.fragment` and
+  `android.fragment`, runs the same steps and then the checks of the
+  Android kernel features (`tests/k3/`), and needs an Android root.
 - `--work` takes a directory of its own (the server's work root holds
   development trees). Every run makes the inputs there from the tracked
   files: `kernel-src` from the tarball and the series when it is missing,
-  `kernel-build/common/linux` with `build.sh` (an incremental make; it
+  `kernel-build/<suite>/linux` with `build.sh` (an incremental make; it
   refuses a `kernel-src` that is not the series, and `--refresh` recreates
   `kernel-src` instead), and `kernel-build/k1-rootfs.img`. `--rebuild`
-  builds the kernel from scratch.
+  builds the kernel from scratch. `--android-sysroot <dir>` (an Android
+  root made by `engine/harness/tools/make_android_sysroot.py`) makes
+  `kernel-build/k1-rootfs-android.img` instead, with the Android programs;
+  the android suite makes `kernel-build/android-rootfs.img`
+  (`make-test-rootfs.sh --suite android`).
 - `make-test-rootfs.sh` takes busybox from the `busybox-static` package
   that `tests/rootfs.env` pins by version and sha256 (`apt-get download`,
   `dpkg -x`, no root) unless `--busybox` names one, builds `tests/k1test.c`
-  statically with the host compiler, installs `tests/init.sh` as `/init`,
-  and checks the image with `e2fsck -fn`.
+  and `tests/k2test.c` statically with the host compiler, installs
+  `tests/init.sh` as `/init`, runs `tests/applets.sh` with that busybox on
+  the host into `/etc/applets.expected`, and checks the image with
+  `e2fsck -fn`. With `--android-sysroot` it copies the image's
+  `/system/bin/toybox` and `/system/bin/sh` (mksh) with `linker64` and the
+  libraries they need, links included, to `/android`
+  (`scripts/android-subset.py`; libraries are found in
+  `apex/com.android.runtime/lib64/bionic`, `system/lib64`,
+  `apex/com.android.runtime/lib64`), and records `toybox ls -l system/bin`
+  and `toybox sha256sum` of three files, run natively through the copy's
+  `linker64`, in `/etc/android/`. `--suite android` adds the programs of
+  `tests/k3/` (static, built with the host compiler), `tests/k3/k3.sh` as
+  `/etc/k3.sh` and the tethering APEX's BPF objects
+  (`apex/com.android.tethering/etc/bpf/mainline/{netd,netd@funcs,offload,clatd,dscpPolicy,dscpPolicy@funcs}.o`)
+  in `/android/bpf`; that image is 384 MB.
 - Each run boots a fresh copy of the rootfs with
-  `linux seccomp=off|on mem=256M ubd0=<copy> root=/dev/ubda rw init=/init
-  uml_dir=<scratch> con0=null,fd:1 con=null` under `timeout` (default
-  180 s), with `TMPDIR` and the umid directory in the scratch directory.
+  `linux umlmode=<mode> mem=<mem> ubd0=<copy> root=/dev/ubda rw init=/init
+  uml_dir=<scratch> con0=null,fd:1 con=null k1mode=<mode> <--append>`
+  under `timeout` (common suite: 256M and 180 s, android suite: 512M and
+  600 s), with `TMPDIR` and the umid directory in the scratch directory;
+  `k1mode` reaches `/init`'s environment.
 - A run passes when the kernel exits 0 after `reboot: Power down`, reports
-  the requested userspace mode and the fixed banner, prints no panic and no
-  `FAIL`, and prints these markers in order: `init-start mount-proc mount-sys mount-tmp
-  dev-nodes uname cpuinfo ls-root fork-exec-loop pipeline-sort pipeline-md5
-  signal-trap signal-kill-child pipe-throughput pipe-fifo awk-fp
-  rootfs-write k1test all-passed poweroff`. The exit status is non-zero
-  unless every run passes.
+  the requested userspace mode and the fixed banner, prints no panic, oops,
+  `BUG:`, `WARNING:` and no `FAIL`, and prints these markers in order:
+  `init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
+  ls-root fork-exec-loop pipeline-sort pipeline-md5 signal-trap
+  signal-kill-child pipe-throughput pipe-fifo awk-fp rootfs-write k1test
+  k2test timeout-busyloop busybox-applets`, with the Android programs
+  (`--android`, implied by `--android-sysroot` and the android suite) also
+  `android-toybox-uname android-toybox-ls android-toybox-sha256sum
+  android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
+  config binder ashmem bpf bpf-android module tagged dm misc
+  android-bionic`, then `all-passed poweroff`. The exit status is non-zero
+  unless every run passes. `/init` prints `K1-TIME: <step> <seconds>` for
+  the fork/exec loop, k1test, k2test, the busy loop, the android suite and
+  boot to `all-passed`; the script repeats them for the last run, with the
+  summary lines of the android suite's programs.
+- `timeout-busyloop`: `timeout 1 k2test --busyloop` (a loop without system
+  calls) ends with status 143 after 0.9 to 3 s. `busybox-applets`:
+  `tests/applets.sh` (60 deterministic cases: text tools, checksums,
+  compressors, archives, file operations, shell) prints in the guest what it
+  printed on the host. The Android checks run in a chroot to `/android`
+  with `LD_LIBRARY_PATH` as above: `toybox uname` equals busybox's,
+  `toybox ls -l system/bin` and `toybox sha256sum` equal the host run, and
+  mksh forks and execs toybox applets in a pipeline with the expected
+  output.
 - `k1test` checks the user ABI against native behaviour: it passes
   unchanged on a native arm64 Linux host (only `--expect-hwcap` is
   guest-specific). It covers register preservation across a syscall and
   across a signal delivered on syscall return (x0-x30 without x18, d0-d31);
   SIGSEGV (read, write), SIGILL (UDF), SIGTRAP (BRK) and SIGBUS (SP
   alignment) with si_code, si_addr, fault_address and the ESR record or
-  its absence; the last fault kept across a signal, a breakpoint, a
+  its absence; a misaligned exclusive load outside the user address space
+  (SIGBUS `BUS_ADRALN`, or SIGSEGV `SEGV_MAPERR` on a CPU with FEAT_LSE2,
+  and in both cases an ESR record of a level 0 translation fault); the last fault kept across a signal, a breakpoint, a
   resolved page fault, fork and exec; SA_ONSTACK on an alternate stack;
   SA_RESTART, EINTR, `restart_syscall` after SIGSTOP/SIGCONT; first
   arguments that equal -ERESTARTSYS, -ERESTARTNOINTR, -ERESTARTNOHAND and
@@ -144,14 +237,80 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   threads with TLS, fork copy-on-write, mmap/mprotect, vfork+exec; ptrace
   regsets, and every register (x18 included) written at a breakpoint and
   read back across a traced syscall's entry and exit stops; the auxiliary
-  vector.
+  vector. It is the same in every mode.
+- `k2test`, also native-correct (only the `--expect-*` values are
+  guest-specific), checks: instruction fetches from anonymous read-write
+  and read-only pages, the stack, after `mprotect` drops `PROT_EXEC`
+  (`SIGSEGV`/`SEGV_ACCERR`, address, pc, `fault_address`, ESR EC 0x20) and
+  from an unmapped page (`SEGV_MAPERR`); code rewritten in place 4000 times
+  with cache maintenance; a `memfd` mapped writable and executable at two
+  addresses; munmap and remap of code at one address; W^X toggling with
+  `mprotect`; a file rewritten with `write(2)` under an executable mapping;
+  code in a `MAP_SHARED` mapping of a memfd or a disk file that a partial
+  `ftruncate` or `FALLOC_FL_PUNCH_HOLE` zeroes in the page cache, mapped
+  again (munmap and mmap, or an `mprotect` round trip): `SIGILL`
+  `ILL_ILLOPC` at the call; 64 frames that held code freed and reused for
+  file pages read from disk at the same addresses; fork copy-on-write of
+  code and 40 exec rounds; `mremap` of code; munmap of data; two spinning
+  children both make progress while the parent sleeps on time; a loop
+  without system calls is user time (`ITIMER_VIRTUAL` of 100 ms fires,
+  `getrusage` utime; `--no-user-time` in the ptrace and seccomp modes);
+  registers x0-x28 (x18 excluded)
+  and d0-d31 through a preempted register-only loop in three processes;
+  `tpidr_el0` and FPCR's rounding mode per thread across preemption;
+  `PTRACE_POKETEXT` into code the tracee ran (twice: copy, then in place);
+  `PTRACE_SINGLESTEP` over three instructions and over an SVC (the stop
+  after the SVC is `SIGTRAP` with `SI_USER`, the others `TRAP_TRACE` at
+  the next pc; `--no-singlestep` in seccomp mode); with `--expect-midr/-isar0/-pfr0` (engine mode), `MRS` of
+  `MIDR_EL1`, `ID_AA64ISAR0_EL1` and `ID_AA64PFR0_EL1`.
+- The android suite (`tests/k3/k3.sh`, after the common steps) mounts
+  cgroup2 on `/sys/fs/cgroup` and binderfs on `/dev/binderfs`, checks the
+  Android options in `/proc/config.gz`, and runs: `k3binder` (binderfs, its
+  control device and `BINDER_CTL_ADD`, a context manager and a client
+  exchanging a transaction on several devices, and the misc devices only
+  with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
+  sizes, mmap limits, `/proc/self/maps`, sharing over `SCM_RIGHTS`,
+  pin/unpin/purge, `PURGE_ALL_CACHES`, `SET_PROT_MASK`), `k3bpf` (JIT
+  sysctls, maps, a socket filter by `PROG_TEST_RUN` and on a socket,
+  callbacks of `bpf_loop` and `bpf_for_each_map_elem` with func_info, 600
+  programs with a callback loaded one after another (trampolines are
+  reused), a `cgroup_skb` egress program that counts and drops,
+  `jited_prog_len`), `k3bpf --android --netbpfload /android/bpf` (the
+  objects the API 37 netbpfload loads on this kernel, in its order:
+  `offload.o`, `test.o`, `clatd.o`, then `dscpPolicy@funcs.o` and
+  `netd@funcs.o`, its choice for a kernel newer than 6.6.117 and loader
+  version 3700; then `dscpPolicy.o` and `netd.o`, its choice for older
+  kernels; its map and program records, kernel and loader version
+  selection, BTF for map types, `.text` functions linked per program,
+  func_info; every chosen non-optional program must load with
+  `jited_prog_len > 0`), `k3module` (`init_module`/`finit_module` give
+  `EEXIST`, `delete_module` `EBUSY`, the argument and permission errors of
+  a real load kept: flags, file descriptors, a directory or an empty file,
+  an image shorter than an ELF header or unreadable),
+  `k3tagged` (the tagged-address ABI: syscalls on tagged pointers,
+  futexes across threads, the mm calls that untag and those that refuse
+  tags, `si_addr` and `fault_address` of faults, inheritance and exec, the
+  sysctl), `k3dm` (default-key with 512 and 4096-byte sectors and
+  Adiantum against dm-crypt with the same key, bow constructor errors,
+  bow states and its log, user with a test daemon), `k3misc` (userfaultfd with
+  `UFFD_FEATURE_SIGBUS` and a handler thread, `MREMAP_DONTUNMAP`, memfd
+  seals, PSI files and a trigger, io_uring, the cgroup v2 controllers and
+  `cgroup.freeze`), then toybox and mksh of `/android` in a chroot on
+  binderfs and ashmem; linker64's missing-configuration warning is the only
+  stderr output allowed. `k3tagged` passes unchanged on a native arm64
+  Linux host; `k3dm`'s oracle is dm-crypt; `k3bpf` checks
+  `jited_prog_len` against `xlated_prog_len` under the facade.
 
 ## Contracts of the arm64 subarchitecture
 
-- Register set (`arch/arm64/um/shared/sysdep/ptrace.h`): `gp[0..33]` is the
-  host's `NT_PRSTATUS` layout (`x0`-`x30`, `sp`, `pc`, `pstate`), then
-  `gp[34]` = `orig_x0`, `gp[35]` = `tpidr_el0`; `fp[]` is a
-  `struct user_fpsimd_state` (528 bytes). `faultinfo` is `{FAR, ESR}`.
+- Register set (`arch/arm64/um/shared/sysdep/ptrace.h`): `gp[]` and `fp[]`
+  are the engine's `struct van_cpu_state` (`engine/include/van/engine.h`;
+  `engine-host.c` asserts it): `gp[0..33]` is the host's `NT_PRSTATUS`
+  layout (`x0`-`x30`, `sp`, `pc`, `pstate`), `gp[34..35]` the engine's
+  zero-register slots, `gp[36]` = `tpidr_el0`, `gp[37]` = `tpidrro_el0`,
+  `gp[38..63]` the engine's exclusive monitor; `fp[]` at 0x200 is a
+  `struct user_fpsimd_state` (528 bytes). `orig_x0`, `faultinfo` (`{FAR,
+  ESR}`), the syscall number and `is_user` follow.
 - Syscalls: number in `x8`, arguments `x0`-`x5`, result in `x0`; `pc` is past
   the SVC when the kernel sees it. The generic table of native arm64
   (`asm-generic/unistd.h`, 470 entries) with `CLONE_BACKWARDS`, the arm64
@@ -183,9 +342,16 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `1 << 39`), top-down mmap with randomisation, PIE base `2/3 TASK_SIZE`.
 - CPU identity: `AT_HWCAP` = `CONFIG_UML_ARM64_ELF_HWCAP` (default
   `0x32bfff`, the project CPU profile) and `AT_HWCAP2` =
-  `CONFIG_UML_ARM64_ELF_HWCAP2` (default 0), each limited to the host's;
-  `/proc/cpuinfo` in the native format with `CONFIG_UML_ARM64_MIDR`
-  (default `0x000f0010`); `uname -m` is `aarch64`.
+  `CONFIG_UML_ARM64_ELF_HWCAP2` (default 0), exactly in engine mode (with
+  `CONFIG_UML_ENGINE` the build asserts they and `CONFIG_UML_ARM64_MIDR`
+  are the engine's profile), each limited to the host's in the ptrace and
+  seccomp modes; `/proc/cpuinfo` in the native format with
+  `CONFIG_UML_ARM64_MIDR` (default `0x000f0010`); `uname -m` is `aarch64`.
+- Execute permission (`CONFIG_UML_PAGE_NX`, selected by arm64): present
+  user PTEs of mappings without `VM_EXEC` carry `_PAGE_NX` (bit 9);
+  `pte_exec()` is false for them, so neither the engine nor a host mapping
+  executes them. An instruction fetch needs a `VM_EXEC` mapping
+  (`SEGV_ACCERR` otherwise) and faults with `FAULT_FLAG_INSTRUCTION`.
 - Guest ptrace: the regsets `NT_PRSTATUS`, `NT_PRFPREG`, `NT_ARM_TLS` and
   `NT_ARM_SYSTEM_CALL`; syscall stops show their direction in `x7` (0 at
   entry, 1 at exit) and discard a tracer's write to it, as natively.
@@ -215,22 +381,180 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   build) and `tests/init.sh`; `check-cpu-profile.py` compares them with
   `engine/include/van/cpu_profile.h`.
 
+## Userspace on the engine (`umlmode=engine`)
+
+`umlmode=ptrace|seccomp|engine` selects the mode and overrides `seccomp=`;
+a kernel with `CONFIG_UML_ENGINE` runs the engine unless `seccomp=` is
+given. Generic code (`arch/um/`) owns the mode switch, the mm hooks, the
+TLB-sync ranges and the signal deferral; `arch/arm64/um/engine.c` (kernel
+side) and `arch/arm64/um/os-Linux/engine-host.c` (host side, the only
+object that includes `van/engine.h`) the backend. The interface between
+them is `arch/um/include/shared/um_engine.h`.
+
+- One engine and one vCPU per kernel (UML 6.18 is uniprocessor), one
+  engine address space per mm, made by `init_new_context()` (also for a
+  forked mm, which starts with no translations) and destroyed by
+  `destroy_context()`. No host child process exists.
+- `userspace()`: with signals disabled, sync the TLB of `current->mm`, run
+  `van_run()` on the task's registers in place (budget 2^20 instructions,
+  `van_run_step()` when `TIF_SINGLESTEP`), enable signals (pending ones run
+  then), handle the exit, `interrupt_end()`. Exits: SVC ->
+  `handle_syscall()`; page fault -> `segv()` with the untagged FAR and the
+  engine's ESR (outside the user address space a level 0 translation fault
+  with only EC, IL, CM and WnR kept, as natively); undefined -> `SIGILL`
+  `ILL_ILLOPC` at pc, last fault 0/0 (logged once when the form is valid
+  but unimplemented); BRK -> `SIGTRAP` `TRAP_BRKPT`, last fault kept;
+  alignment of an ordered access -> `SIGBUS` `BUS_ADRALN`, last fault
+  {address, ESR} (outside the user address space the ESR as for a page
+  fault there); SP and PC alignment -> `SIGBUS` `BUS_ADRALN` at SP or pc,
+  last fault {0, ESR}; a completed single step -> `SIGTRAP` `TRAP_TRACE`;
+  IRQ and budget -> nothing (signals and the scheduler ran).
+- Page provider (`um_engine_translate`, on the vCPU's thread inside
+  `van_run`, with signals disabled; no sleeping, no locks): a present,
+  user, readable PTE maps to its physmem frame (host address
+  `uml_to_virt(phys)`), readable, writable only when writable and dirty,
+  executable unless `_PAGE_NX`. It sets the accessed bit, and the dirty bit
+  for a write it allows, with a compare-and-exchange of the PTE (a PTE
+  that changed meanwhile fails the walk, and the access faults and is
+  tried again), as a hardware walker with access-flag and dirty-state
+  management (UML's ptrace modes emulate both with host protections
+  instead). A present PTE whose frame is not RAM (a PFN mapping
+  of device memory) is refused and its fault becomes `SIGBUS`
+  `BUS_ADRERR`.
+- TLB: `um_tlb_sync()` of a user mm collects the ranges whose PTEs changed
+  (at most 8 runs, merged beyond) and calls `van_aspace_flush_tlb()` for
+  them before the next run: TLB entries go, translations stay and are
+  checked against `translate(EXEC)` before reuse, so a remap to another
+  frame or a lost execute permission drops them.
+- Code identity is the frame: a bitmap marks the frames code was
+  translated from; `arch_free_page()` (frame freed), `flush_dcache_page()`
+  and `flush_dcache_folio()` (the kernel wrote a page cache page:
+  `write(2)`, the zeroed tail of a truncated or hole-punched page, ...) and
+  `flush_icache_user_page()` (a debugger's write) call
+  `van_engine_invalidate_code()` for marked frames.
+- Host signals: while the thread is in the engine the kernel's signals are
+  disabled, so `SIGIO`, `SIGCHLD`, `SIGALRM` and `SIGWINCH` are recorded in
+  UML's pending bits and `os_engine_kick()` (`van_cpu_post`,
+  async-signal-safe) makes the engine exit at its next block boundary; a
+  signal recorded just before the run posts the bit at entry. No kernel
+  code runs on top of the engine. Preemption comes from the kick; the
+  budget only bounds a run. A `SIGALRM` recorded while the engine ran
+  guest code is handled as a tick of user mode (`is_user`), so the time
+  counts as user time and `ITIMER_VIRTUAL` runs; the ptrace and seccomp
+  modes count every tick as system time (generic UML).
+- The engine runs on a host stack of its own (512 KiB and a 64 KiB guard),
+  not on the task's 16 KiB kernel stack. Its allocations (operator new,
+  `aligned_alloc`, `free`) use the C library's allocator, never the
+  kernel's `malloc` wrappers; the throw helpers and static-initialisation
+  guards it needs are defined in `engine-host.c` (aborts and an atomic
+  guard), which keeps the C++ exception and locale runtime out of the link.
+- FP/SIMD and TLS: the guest's V registers, FPCR, FPSR and `tpidr_el0` live
+  in the task's register set; the engine installs the guest FPCR/FPSR only
+  inside `van_run`, so kernel code and host TLS never see guest state.
+- Not used in this mode: the stub, `PTRACE_GETREGSET`, the x7 syscall-stop
+  fixup and the disabled pointer-authentication keys (HINT-space PAC
+  instructions are NOPs in the engine).
+
+## Contracts of the Android features
+
+- Binder: `CONFIG_ANDROID_BINDERFS`; binderfs mounts get the devices of
+  `binder.devices` (`binder,hwbinder,vndbinder`). The boot parameter
+  `binder.misc_devices=1` (default `CONFIG_ANDROID_BINDER_MISC_DEVICES`,
+  off) also registers them as the misc devices `/dev/binder`,
+  `/dev/hwbinder` and `/dev/vndbinder`, for Android 9 and 10, which do not
+  mount binderfs; a misc device is a context of its own, separate from the
+  binderfs device of the same name. Android 9 and 10 (API 28, 29) need
+  it; later releases mount binderfs and link `/dev/binder` to it, so they
+  must boot without it.
+- ashmem: the misc device `ashmem` with the ioctl ABI of the Android common
+  kernel (`drivers/staging/android/uapi/ashmem.h`); ueventd copies it to
+  `/dev/ashmem<boot_id>`.
+- BPF: `CONFIG_BPF_JIT_FACADE` (selected by the subarchitecture with
+  `HAVE_EBPF_JIT`): `BPF_JIT` and the sysctls `net.core.bpf_jit_enable`,
+  `bpf_jit_kallsyms` and `bpf_jit_harden` exist, every program runs on the
+  interpreter, and `BPF_OBJ_GET_INFO_BY_FD` reports the size of the
+  translated instructions as `jited_prog_len` (and as the only
+  `jited_func_lens` entry) and copies no image (`jited_prog_insns` 0).
+  Callbacks (`bpf_loop`, `bpf_for_each_map_elem`, timers, ...) run on the
+  interpreter through one of 256 compiled-in trampolines, which the
+  verifier assigns per callback subprogram and a freed program returns
+  (`ENOSPC` while all are taken). Programs that need a JIT do not load:
+  kfunc calls, trampolines and struct_ops (`ENOTSUPP`).
+  `BPF_JIT_ALWAYS_ON` cannot be combined with the facade.
+- Module sink (`CONFIG_VAN_MODULE_SINK`, android.fragment): `init_module`
+  copies the image and `finit_module` reads the file with the checks and
+  security hooks of a real load (capability, flags, a readable regular
+  file that is not empty, an image at least as large as an ELF header),
+  then both return `EEXIST` and load nothing; `delete_module` returns `EBUSY`; `/proc/modules` is
+  empty. Each request is logged (rate limited).
+- Tagged addresses (`CONFIG_UML_ARM64_TAGGED_ADDR_ABI`, default y):
+  `PR_SET_TAGGED_ADDR_CTRL`/`PR_GET_TAGGED_ADDR_CTRL` with
+  `PR_TAGGED_ADDR_ENABLE` (MTE bits are `EINVAL`), the
+  `abi.tagged_addr_disabled` sysctl, per-thread state inherited by clone
+  and fork and cleared by exec; `access_ok()` untags for an enabled thread
+  or a kernel thread; the uaccess page walk ignores the tag; the generic mm
+  calls untag as on arm64 (brk, mmap and the mremap target do not); the
+  fault address used for the mm lookup, `si_addr` and `fault_address` are
+  `untagged_addr(FAR)` (bits 63:56 cleared when bit 55 is clear). In engine
+  mode the engine ignores the top byte of every data and instruction
+  address (TBI; branch targets take the sign extension of bit 55) and
+  reports FAR with its tag, which `engine.c` untags the same way; the
+  ptrace and seccomp modes get FAR untagged from the host.
+- Device mapper (android.fragment): `default-key` (blk-crypto with the
+  crypto API fallback, `aes-xts-plain64` and Adiantum, 512 or 4096-byte
+  sectors with `iv_large_sectors`), `bow` (`/sys/block/dm-N/bow/state`
+  0 trim, 1 checkpoint, 2 committed; `free`), `user`
+  (`/dev/dm-user/<name>`, `<uapi/linux/dm-user.h>`).
+
 ## Limitations
 
-- Userspace runs natively on the host CPU in this mode: instructions the
-  profile does not advertise (SVE, for example) still execute, and `MRS` of
-  ID registers and `MIDR_EL1` returns the host's values, not the profile's.
-- Pages are executable whenever readable (UML has no NX bit yet).
-- No tagged-address ABI: `PR_SET_TAGGED_ADDR_CTRL`/`PR_GET_TAGGED_ADDR_CTRL`
-  fail and `access_ok` compares untagged against `TASK_SIZE`, so a syscall
-  given a tagged pointer gets `EFAULT`. Android's tagged heap pointers need
-  it (K2/K3: the prctls, untagging in `access_ok` and the uaccess helpers
-  when the task enables it, untagged `si_addr`).
+- ptrace and seccomp modes: userspace runs natively on the host CPU, so
+  instructions the profile does not advertise (SVE, for example) still
+  execute, and `MRS` of ID registers and `MIDR_EL1` returns the host's
+  values, not the profile's. The engine mode has neither limitation.
+- Engine mode: a PFN mapping of non-RAM memory (device memory such as
+  the goldfish_address_space area) cannot be backed yet and faults with
+  `SIGBUS`. Before B1 the page provider has to return a host address for
+  such an area (with its own permissions and invalidation), or the tier-1
+  images have to be shown never to map it.
+- Engine mode is a Linux-host build: `engine-host.c` and the bundle
+  (`van-engine.o`) use the C library, `libstdc++.a`, ELF-only assembly
+  directives and the kernel's `malloc` wrapping, and the host side calls
+  `um_engine_translate()` and `os_signals_pending()` by name. For the
+  freestanding kernel `um_engine.h` becomes a function table that the
+  runtime fills, with the page provider and the pending-signal test passed
+  as callbacks, and the stack switch, allocator and C++ runtime move to
+  the runtime.
+- Engine mode is uniprocessor: one engine context (vCPU, selected address
+  space, stack, pending-signal deferral, TLB-sync ranges) and a TLB sync
+  at user entry. SMP needs a per-vCPU engine context, per-thread signal
+  deferral, a page walk under GUP-fast rules and a TLB shootdown that
+  stops (`VAN_PENDING_STOP`) every vCPU running the mm before
+  `van_aspace_flush_tlb()`.
+- Single-stepping on from the pseudo-step at the exit of a stepped system
+  call: native arm64 stops once more at the same pc (`TRAP_TRACE`, the
+  hardware step of the SVC completing); this kernel runs the next
+  instruction.
+- Tagged-address ABI: no `NT_ARM_TAGGED_ADDR_CTRL` regset, and a handler
+  with `SA_EXPOSE_TAGBITS` gets no tag bits in `si_addr` (native arm64
+  gives them).
+- BPF: no JIT, so programs that call kfuncs or mix tail calls with
+  BPF-to-BPF calls do not load (none of the API 37 tethering objects
+  does); programs of tracepoint, raw_tp, iter and fuse types cannot load
+  (no `PERF_EVENTS`, `BPF_EVENTS` or ACK's `FUSE_BPF`). The android suite
+  loads netbpfload's objects with its own loader, not netbpfload itself
+  (no pinning, bpffs or SELinux).
+- Not ported (ACK only): FUSE_BPF, INCREMENTAL_FS, xt_quota2,
+  UID_SYS_STATS, CPU_FREQ_TIMES and SELinux's `memfd_class` policy
+  capability (so API 37's libcutils keeps using ashmem).
+- Device mapper coverage: dm-user has a smoke test only (no snapuserd),
+  dm-bow no restore path, dm-default-key raw keys only (`wrappedkey_v0`
+  cannot work with the software fallback).
 - Seccomp mode: a first argument whose low half is an -ERESTART* code and
   whose upper half is between 0xfff and 0xfffffffe reaches the kernel with
   the upper half 0xffffffff. No syscall can tell the two apart (an int
   argument ignores the upper half, an address argument is invalid either
   way), but a guest tracer or seccomp filter sees the changed value.
-- Not tested: single-step (`PTRACE_SINGLESTEP`; unsupported in seccomp
-  mode), core dumps.
+- Not tested: core dumps. `PTRACE_SINGLESTEP` is tested in engine and
+  ptrace mode and unsupported in seccomp mode.
 - UML 6.18 is uniprocessor.

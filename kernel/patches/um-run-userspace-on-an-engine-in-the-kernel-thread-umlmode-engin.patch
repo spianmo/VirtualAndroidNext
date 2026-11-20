@@ -1,0 +1,661 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:00:00 +0000
+Subject: [PATCH] um: run userspace on an engine in the kernel thread
+ (umlmode=engine)
+
+
+A third way to run userspace besides the ptrace and seccomp transports
+of skas: a subarchitecture that selects UML_HAVE_ENGINE provides an
+instruction-set engine that runs a task's registers in the kernel's
+own host thread until a system call, a fault or a pending signal
+(CONFIG_UML_ENGINE). The generic part:
+
+- umlmode=ptrace|seccomp|engine selects the mode and overrides
+  seccomp=; a kernel with the engine uses it unless seccomp= is given.
+  The engine is started in os_early_checks() ("Starting the ... engine")
+  and no host child is ever created.
+- mm contexts: init_new_context()/destroy_context() create and destroy
+  one engine address space per mm (mm_context.engine) instead of a stub
+  process.
+- TLB: um_tlb_sync() of a user mm collects the ranges whose entries
+  changed and passes them to engine_flush_tlb() instead of mapping
+  them in a host process.
+- userspace() hands over to engine_userspace().
+- Host signals: with signals disabled, SIGIO, SIGCHLD, SIGALRM and
+  (in engine mode) SIGWINCH are only recorded, and a signal that
+  arrives while the thread is inside the engine calls
+  os_engine_kick(), so the engine leaves at its next block boundary;
+  the kernel handles the signal when it enables signals again. No
+  kernel code runs on top of the engine. os_signals_pending() lets the
+  engine shim see a signal recorded just before it entered. A SIGALRM
+  deferred while the engine ran guest code is handled as a tick of
+  user mode, so user time and ITIMER_VIRTUAL count it.
+- Code invalidation hooks (HAVE_ARCH_FREE_PAGE, flush_dcache_page/folio
+  and flush_icache_user_page): the engine keeps translated code by the
+  frame it was read from, and drops it when the frame is freed or the
+  kernel writes it.
+- UML_ENGINE_LIB and UML_ENGINE_INCLUDE name the engine's library
+  and headers on the make command line; the build links libstdc++.a
+  from the compiler for the parts of the C++ runtime it uses.
+---
+ arch/um/Kconfig                    | 17 ++++++
+ arch/um/Makefile                   | 10 ++++
+ arch/um/include/asm/cacheflush.h   | 18 +++++++
+ arch/um/include/asm/mmu.h          |  5 ++
+ arch/um/include/asm/page.h         |  6 +++
+ arch/um/include/shared/um_engine.h | 85 ++++++++++++++++++++++++++++++
+ arch/um/kernel/skas/mmu.c          | 14 +++++
+ arch/um/kernel/tlb.c               | 77 +++++++++++++++++++++++++++
+ arch/um/os-Linux/signal.c          | 64 ++++++++++++++++++++--
+ arch/um/os-Linux/skas/process.c    |  7 +++
+ arch/um/os-Linux/start_up.c        | 58 ++++++++++++++++++++
+ 11 files changed, 358 insertions(+), 3 deletions(-)
+ create mode 100644 arch/um/include/shared/um_engine.h
+
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 3db1ac67ef32de577f915e50c9b03080231bb441..87060a95778d4654e29ffb03a3578561dbc0e74a 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -94,6 +94,23 @@ source "arch/$(HEADER_ARCH)/um/Kconfig"
+ config UML_PAGE_NX
+ 	bool
+ 
++# The subarchitecture can run userspace on an instruction-set engine in the
++# kernel's own host thread (engine_userspace() and the os_engine_* shim).
++config UML_HAVE_ENGINE
++	bool
++
++config UML_ENGINE
++	bool "Userspace on the subarchitecture's engine (umlmode=engine)"
++	depends on UML_HAVE_ENGINE
++	select UML_PAGE_NX
++	help
++	  Link the subarchitecture's userspace engine into the kernel. With
++	  umlmode=engine (the default when this is set and seccomp= is not
++	  given) userspace runs on it in the kernel's own host thread, with a
++	  software MMU over the kernel's page tables, instead of in host child
++	  processes. The build needs the engine's static library and headers:
++	  make UML_ENGINE_LIB=<library> UML_ENGINE_INCLUDE=<include dir>.
++
+ # Pages of the stub data area: one for the syscall queue, the rest is the
+ # stub's signal stack, which must hold a host signal frame. A power of two;
+ # a subarchitecture with larger frames sets a default first.
+diff --git a/arch/um/Makefile b/arch/um/Makefile
+index 49c770b8147248b006ad9413c8d296f58384bafc..733c9b534c7826cee11d45077fcb8a6211e42dc6 100644
+--- a/arch/um/Makefile
++++ b/arch/um/Makefile
+@@ -149,6 +149,16 @@ LD_FLAGS_CMDLINE = $(foreach opt,$(KBUILD_LDFLAGS) $(LDFLAGS_EXECSTACK),-Wl,$(op
+ # Used by link-vmlinux.sh which has special support for um link
+ export CFLAGS_vmlinux := $(LINK-y) $(LINK_WRAPS) $(LD_FLAGS_CMDLINE) $(CC_FLAGS_LTO)
+ 
++# The userspace engine (CONFIG_UML_ENGINE): its static library and public
++# headers, given on the command line, and the C++ runtime it needs.
++ifdef CONFIG_UML_ENGINE
++ifeq ($(and $(UML_ENGINE_LIB),$(UML_ENGINE_INCLUDE)),)
++$(error CONFIG_UML_ENGINE needs UML_ENGINE_LIB=<libvan_engine.a> UML_ENGINE_INCLUDE=<engine/include>)
++endif
++UML_ENGINE_CXXLIB := $(shell $(CC) -print-file-name=libstdc++.a)
++export UML_ENGINE_LIB UML_ENGINE_INCLUDE UML_ENGINE_CXXLIB
++endif
++
+ # When cleaning we don't include .config, so we don't include
+ # TT or skas makefiles and don't clean skas_ptregs.h.
+ CLEAN_FILES += linux x.i gmon.out
+diff --git a/arch/um/include/asm/cacheflush.h b/arch/um/include/asm/cacheflush.h
+index 4c9858cd36ecb26b0da0fae25fac732ff4125717..4be236a831899fba20ef58b611cf571ce37fb62d 100644
+--- a/arch/um/include/asm/cacheflush.h
++++ b/arch/um/include/asm/cacheflush.h
+@@ -5,5 +5,23 @@
+ #define flush_cache_vmap flush_tlb_kernel_range
+ #define flush_cache_vunmap flush_tlb_kernel_range
+ 
++#ifdef CONFIG_UML_ENGINE
++/*
++ * The userspace engine keeps code it translated by frame: a frame the
++ * kernel writes (a page cache page, a debugger's write) drops it.
++ */
++#define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
++struct folio;
++struct page;
++struct vm_area_struct;
++extern void flush_dcache_page(struct page *page);
++extern void flush_dcache_folio(struct folio *folio);
++#define flush_dcache_folio flush_dcache_folio
++#define flush_icache_user_page flush_icache_user_page
++extern void flush_icache_user_page(struct vm_area_struct *vma,
++				   struct page *page,
++				   unsigned long addr, int len);
++#endif
++
+ #include <asm-generic/cacheflush.h>
+ #endif /* __UM_ASM_CACHEFLUSH_H */
+diff --git a/arch/um/include/asm/mmu.h b/arch/um/include/asm/mmu.h
+index 4d0e4239f3ccc4ed57402643aed64efc470cdbd3..033e271b408369b5ff28a5be2f20c5f72f08546c 100644
+--- a/arch/um/include/asm/mmu.h
++++ b/arch/um/include/asm/mmu.h
+@@ -17,6 +17,11 @@ typedef struct mm_context {
+ 	/* Address range in need of a TLB sync */
+ 	unsigned long sync_tlb_range_from;
+ 	unsigned long sync_tlb_range_to;
++
++#ifdef CONFIG_UML_ENGINE
++	/* The userspace engine's address space (umlmode=engine) */
++	void *engine;
++#endif
+ } mm_context_t;
+ 
+ #endif
+diff --git a/arch/um/include/asm/page.h b/arch/um/include/asm/page.h
+index 6f54254aaf443d0420bc02e6e67e3285ce99c68e..6f3970b4abc80557113f77b93bc1119847d35263 100644
+--- a/arch/um/include/asm/page.h
++++ b/arch/um/include/asm/page.h
+@@ -91,6 +91,12 @@ extern unsigned long uml_physmem;
+ 
+ #define virt_addr_valid(v) pfn_valid(phys_to_pfn(__pa(v)))
+ 
++#ifdef CONFIG_UML_ENGINE
++/* The userspace engine drops code it translated from a freed frame */
++#define HAVE_ARCH_FREE_PAGE
++extern void arch_free_page(struct page *page, int order);
++#endif
++
+ #include <asm-generic/memory_model.h>
+ #include <asm-generic/getorder.h>
+ 
+diff --git a/arch/um/include/shared/um_engine.h b/arch/um/include/shared/um_engine.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..84d20ea4f85bf37be353b8a2212dbd8a895bd082
+--- /dev/null
++++ b/arch/um/include/shared/um_engine.h
+@@ -0,0 +1,85 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Userspace on the A64 engine (umlmode=engine, CONFIG_UML_ENGINE): the
++ * interface between the kernel and the host shim that drives the engine
++ * (engine/include/van/engine.h). Shared by kernel and host objects, so it
++ * uses no kernel or libc types.
++ *
++ * One engine and one vCPU per kernel, one engine address space per mm. The
++ * engine runs a task's struct uml_pt_regs in place, on the host thread of
++ * the kernel, until a system call, fault, undefined instruction or pending
++ * host signal; the kernel handles the exit and runs it again.
++ */
++#ifndef __UM_ENGINE_H
++#define __UM_ENGINE_H
++
++/* Exit kinds (VAN_EXIT_*), access types and page permissions of the engine */
++#define UM_ENGINE_EXIT_SYSCALL		1
++#define UM_ENGINE_EXIT_PAGE_FAULT	2
++#define UM_ENGINE_EXIT_UNDEFINED	3
++#define UM_ENGINE_EXIT_BREAKPOINT	4
++#define UM_ENGINE_EXIT_ALIGNMENT	5
++#define UM_ENGINE_EXIT_PC_ALIGNMENT	6
++#define UM_ENGINE_EXIT_IRQ		7
++#define UM_ENGINE_EXIT_STOP		8
++#define UM_ENGINE_EXIT_BUDGET		9
++#define UM_ENGINE_EXIT_SP_ALIGNMENT	10
++
++#define UM_ENGINE_EXIT_F_UNIMPLEMENTED	0x1
++
++#define UM_ENGINE_ACCESS_READ		0x1
++#define UM_ENGINE_ACCESS_WRITE		0x2
++#define UM_ENGINE_ACCESS_EXEC		0x4
++
++#define UM_ENGINE_PROT_READ		0x1
++#define UM_ENGINE_PROT_WRITE		0x2
++#define UM_ENGINE_PROT_EXEC		0x4
++
++/* What van_run() reported (struct van_exit) */
++struct um_engine_exit {
++	unsigned int kind;
++	unsigned int flags;
++	unsigned long pc;
++	unsigned long fault_addr;	/* tag byte included */
++	unsigned long esr;		/* ESR_EL1 format */
++	unsigned int access;
++	unsigned int fault;
++	unsigned int insn;
++	unsigned int imm;
++};
++
++struct uml_pt_regs;
++struct mm_struct;
++
++/* Set at boot: userspace runs on the engine */
++extern int using_engine;
++
++/* Host side (the shim, linked with the engine library) */
++extern int os_engine_init(void);
++extern void *os_engine_aspace_create(void *mm);
++extern void os_engine_aspace_destroy(void *as);
++extern void os_engine_flush_tlb(void *as, unsigned long va, unsigned long len);
++extern void os_engine_invalidate_code(void *host, unsigned long len);
++extern unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
++				  unsigned long budget, int step,
++				  struct um_engine_exit *exit);
++/* Async-signal-safe: make a running vCPU exit with UM_ENGINE_EXIT_IRQ */
++extern void os_engine_kick(void);
++/* Nonzero while the host thread is inside the engine */
++extern volatile int os_engine_running;
++/* Host signals the kernel has recorded but not handled yet */
++extern int os_signals_pending(void);
++
++/* Kernel side, called by the shim inside os_engine_run() */
++extern int um_engine_translate(void *mm, unsigned long va, unsigned int access,
++			       void **host, unsigned int *prot);
++
++/* Kernel side, called by the generic UML code */
++extern int engine_init_context(struct mm_struct *mm);
++extern void engine_destroy_context(struct mm_struct *mm);
++extern void engine_flush_tlb(struct mm_struct *mm, unsigned long start,
++			     unsigned long end);
++extern void engine_userspace(struct uml_pt_regs *regs)
++	__attribute__((noreturn));
++
++#endif
+diff --git a/arch/um/kernel/skas/mmu.c b/arch/um/kernel/skas/mmu.c
+index afe9a2f251efd26f20cb4517f84d1b2e00e51a35..a84e80c7d5238b9d61942db5b6bdad9034b23cb5 100644
+--- a/arch/um/kernel/skas/mmu.c
++++ b/arch/um/kernel/skas/mmu.c
+@@ -16,6 +16,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <stub-data.h>
++#include <um_engine.h>
+ 
+ /* Ensure the stub_data struct covers the allocated area */
+ static_assert(sizeof(struct stub_data) == STUB_DATA_PAGES * UM_KERN_PAGE_SIZE);
+@@ -29,6 +30,12 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
+ 	unsigned long stack = 0;
+ 	int ret = -ENOMEM;
+ 
++#ifdef CONFIG_UML_ENGINE
++	/* No host process: the engine runs the mm in this one */
++	if (using_engine)
++		return engine_init_context(mm);
++#endif
++
+ 	stack = __get_free_pages(GFP_KERNEL | __GFP_ZERO, ilog2(STUB_DATA_PAGES));
+ 	if (stack == 0)
+ 		goto out;
+@@ -59,6 +66,13 @@ void destroy_context(struct mm_struct *mm)
+ {
+ 	struct mm_context *mmu = &mm->context;
+ 
++#ifdef CONFIG_UML_ENGINE
++	if (using_engine) {
++		engine_destroy_context(mm);
++		return;
++	}
++#endif
++
+ 	/*
+ 	 * If init_new_context wasn't called, this will be
+ 	 * zero, resulting in a kill(0), which will result in the
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index cf7e0d4407f2cd73777870ee6b087962bab79489..e59336c20e435ac046c0b311158a054e4090c91e 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -14,6 +14,21 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <kern_util.h>
++#include <um_engine.h>
++
++#ifdef CONFIG_UML_ENGINE
++/*
++ * umlmode=engine: the ranges whose mappings changed, coalesced; the engine
++ * drops its TLB entries for them (and checks its translations there again)
++ * at the end of the sync.
++ */
++#define ENGINE_FLUSH_RUNS 8
++
++struct engine_flush {
++	int n;
++	unsigned long start[ENGINE_FLUSH_RUNS], end[ENGINE_FLUSH_RUNS];
++};
++#endif
+ 
+ struct vm_ops {
+ 	struct mm_id *mm_idp;
+@@ -41,6 +56,51 @@ static int kern_unmap(struct mm_id *mm_idp,
+ 	return os_unmap_memory((void *)virt, len);
+ }
+ 
++#ifdef CONFIG_UML_ENGINE
++static void engine_flush_add(struct engine_flush *f, unsigned long start,
++			     unsigned long end)
++{
++	int i;
++
++	if (f->n && f->end[f->n - 1] == start) {
++		f->end[f->n - 1] = end;
++		return;
++	}
++	if (f->n == ENGINE_FLUSH_RUNS) {
++		/* too many runs: one range over all of them */
++		for (i = 1; i < f->n; i++) {
++			f->start[0] = min(f->start[0], f->start[i]);
++			f->end[0] = max(f->end[0], f->end[i]);
++		}
++		f->n = 1;
++		f->start[0] = min(f->start[0], start);
++		f->end[0] = max(f->end[0], end);
++		return;
++	}
++	f->start[f->n] = start;
++	f->end[f->n] = end;
++	f->n++;
++}
++
++/* The ranges of the sync in progress (user mms sync in process context) */
++static struct engine_flush engine_flush_cur;
++
++static int engine_map(struct mm_id *mm_idp, unsigned long virt,
++		      unsigned long len, int prot, int phys_fd,
++		      unsigned long long offset)
++{
++	engine_flush_add(&engine_flush_cur, virt, virt + len);
++	return 0;
++}
++
++static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
++			unsigned long len)
++{
++	engine_flush_add(&engine_flush_cur, virt, virt + len);
++	return 0;
++}
++#endif
++
+ void report_enomem(void)
+ {
+ 	printk(KERN_ERR "UML ran out of memory on the host side! "
+@@ -172,6 +232,12 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	if (mm == &init_mm) {
+ 		ops.mmap = kern_map;
+ 		ops.unmap = kern_unmap;
++#ifdef CONFIG_UML_ENGINE
++	} else if (using_engine) {
++		ops.mmap = engine_map;
++		ops.unmap = engine_unmap;
++		engine_flush_cur.n = 0;
++#endif
+ 	} else {
+ 		ops.mmap = map;
+ 		ops.unmap = unmap;
+@@ -194,6 +260,17 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	if (ret == -ENOMEM)
+ 		report_enomem();
+ 
++#ifdef CONFIG_UML_ENGINE
++	if (mm != &init_mm && using_engine) {
++		int i;
++
++		for (i = 0; i < engine_flush_cur.n; i++)
++			engine_flush_tlb(mm, engine_flush_cur.start[i],
++					 engine_flush_cur.end[i]);
++		engine_flush_cur.n = 0;
++	}
++#endif
++
+ 	mm->context.sync_tlb_range_from = 0;
+ 	mm->context.sync_tlb_range_to = 0;
+ 
+diff --git a/arch/um/os-Linux/signal.c b/arch/um/os-Linux/signal.c
+index bebeb6b4bee8b561ecc9643af83298c38f72a353..936004d9a921184286733943af152c7395b2d50d 100644
+--- a/arch/um/os-Linux/signal.c
++++ b/arch/um/os-Linux/signal.c
+@@ -20,6 +20,7 @@
+ #include <um_malloc.h>
+ #include <sys/ucontext.h>
+ #include <timetravel.h>
++#include <um_engine.h>
+ 
+ void (*sig_info[NSIG])(int, struct siginfo *, struct uml_pt_regs *, void *mc) = {
+ 	[SIGTRAP]	= relay_signal,
+@@ -65,6 +66,14 @@ static void sig_handler_common(int sig, struct siginfo *si, mcontext_t *mc)
+ #define SIGCHLD_BIT 2
+ #define SIGCHLD_MASK (1 << SIGCHLD_BIT)
+ 
++/* Only deferred in umlmode=engine */
++#define SIGWINCH_BIT 3
++#define SIGWINCH_MASK (1 << SIGWINCH_BIT)
++
++/* umlmode=engine: the deferred SIGALRM interrupted guest code */
++#define SIGALRM_USER_BIT 4
++#define SIGALRM_USER_MASK (1 << SIGALRM_USER_BIT)
++
+ int signals_enabled;
+ #if IS_ENABLED(CONFIG_UML_TIME_TRAVEL_SUPPORT)
+ static int signals_blocked, signals_blocked_pending;
+@@ -72,6 +81,34 @@ static int signals_blocked, signals_blocked_pending;
+ static unsigned int signals_pending;
+ static unsigned int signals_active = 0;
+ 
++/* umlmode=engine: the host thread runs guest code in the engine */
++static inline int engine_running(void)
++{
++#ifdef CONFIG_UML_ENGINE
++	return os_engine_running;
++#else
++	return 0;
++#endif
++}
++
++/*
++ * umlmode=engine: a signal that arrives while the host thread runs guest
++ * code in the engine is only recorded; the engine leaves at its next block
++ * boundary and the kernel handles the signal when it enables signals.
++ */
++static inline void engine_kick(void)
++{
++#ifdef CONFIG_UML_ENGINE
++	if (os_engine_running)
++		os_engine_kick();
++#endif
++}
++
++int os_signals_pending(void)
++{
++	return signals_pending != 0;
++}
++
+ static void sig_handler(int sig, struct siginfo *si, mcontext_t *mc)
+ {
+ 	int enabled = signals_enabled;
+@@ -100,11 +137,20 @@ static void sig_handler(int sig, struct siginfo *si, mcontext_t *mc)
+ 			sigio_run_timetravel_handlers();
+ 		else
+ 			signals_pending |= SIGIO_MASK;
++		engine_kick();
+ 		return;
+ 	}
+ 
+ 	if (!enabled && (sig == SIGCHLD)) {
+ 		signals_pending |= SIGCHLD_MASK;
++		engine_kick();
++		return;
++	}
++
++	/* No kernel code on top of the engine or under its locks */
++	if (!enabled && (sig == SIGWINCH) && using_engine) {
++		signals_pending |= SIGWINCH_MASK;
++		engine_kick();
+ 		return;
+ 	}
+ 
+@@ -115,7 +161,11 @@ static void sig_handler(int sig, struct siginfo *si, mcontext_t *mc)
+ 	um_set_signals_trace(enabled);
+ }
+ 
+-static void timer_real_alarm_handler(mcontext_t *mc)
++/*
++ * A timer tick; user is nonzero when it interrupted userspace (a tick the
++ * engine mode deferred while guest code ran), so the tick is user time.
++ */
++static void timer_real_alarm_handler(mcontext_t *mc, int user)
+ {
+ 	struct uml_pt_regs regs;
+ 
+@@ -123,6 +173,7 @@ static void timer_real_alarm_handler(mcontext_t *mc)
+ 		get_regs_from_mc(&regs, mc);
+ 	else
+ 		memset(&regs, 0, sizeof(regs));
++	regs.is_user = user;
+ 	timer_handler(SIGALRM, NULL, &regs);
+ }
+ 
+@@ -133,6 +184,9 @@ static void timer_alarm_handler(int sig, struct siginfo *unused_si, mcontext_t *
+ 	enabled = signals_enabled;
+ 	if (!signals_enabled) {
+ 		signals_pending |= SIGALRM_MASK;
++		if (engine_running())
++			signals_pending |= SIGALRM_USER_MASK;
++		engine_kick();
+ 		return;
+ 	}
+ 
+@@ -140,7 +194,7 @@ static void timer_alarm_handler(int sig, struct siginfo *unused_si, mcontext_t *
+ 
+ 	signals_active |= SIGALRM_MASK;
+ 
+-	timer_real_alarm_handler(mc);
++	timer_real_alarm_handler(mc, 0);
+ 
+ 	signals_active &= ~SIGALRM_MASK;
+ 
+@@ -326,10 +380,14 @@ void unblock_signals(void)
+ 			sigchld_handler(SIGCHLD, NULL, &regs, NULL);
+ 		}
+ 
++		if (save_pending & SIGWINCH_MASK)
++			sig_handler_common(SIGWINCH, NULL, NULL);
++
+ 		/* Do not reenter the handler */
+ 
+ 		if ((save_pending & SIGALRM_MASK) && (!(signals_active & SIGALRM_MASK)))
+-			timer_real_alarm_handler(NULL);
++			timer_real_alarm_handler(NULL,
++						 !!(save_pending & SIGALRM_USER_MASK));
+ 
+ 		/* Rerun the loop only if there is still pending SIGIO and not in TIMER handler */
+ 
+diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
+index 66f85df2c1a59ff331e1fa5b403c84dbb20ecde6..900065e6f398dfd311421bf74615236f2add05ad 100644
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -31,6 +31,7 @@
+ #include <linux/futex.h>
+ #include <linux/threads.h>
+ #include <timetravel.h>
++#include <um_engine.h>
+ #include <asm-generic/rwonce.h>
+ #include "../internal.h"
+ 
+@@ -568,6 +569,12 @@ void userspace(struct uml_pt_regs *regs)
+ 	siginfo_t *si;
+ 	int sig;
+ 
++#ifdef CONFIG_UML_ENGINE
++	/* userspace on the engine, in this host thread */
++	if (using_engine)
++		engine_userspace(regs);
++#endif
++
+ 	/* Handle any immediate reschedules or signals */
+ 	interrupt_end();
+ 
+diff --git a/arch/um/os-Linux/start_up.c b/arch/um/os-Linux/start_up.c
+index 96b247ab19e16587811f30a628037e79b916bc7a..4a081d896ae2c432640c557b8b739cd1923a8718 100644
+--- a/arch/um/os-Linux/start_up.c
++++ b/arch/um/os-Linux/start_up.c
+@@ -23,6 +23,7 @@
+ #endif
+ #include <asm/unistd.h>
+ #include <init.h>
++#include <um_engine.h>
+ #include <os.h>
+ #include <kern_util.h>
+ #include <mem_user.h>
+@@ -438,9 +439,19 @@ void  __init get_host_cpu_features(
+ 
+ static int seccomp_config __initdata;
+ 
++/*
++ * umlmode=: how userspace runs. Without it, seccomp= selects ptrace or
++ * seccomp; without either, a kernel with the userspace engine uses it.
++ */
++enum { UML_MODE_DEFAULT, UML_MODE_PTRACE, UML_MODE_SECCOMP, UML_MODE_ENGINE };
++static int uml_mode __initdata = UML_MODE_DEFAULT;
++static int seccomp_given __initdata;
++int using_engine;
++
+ static int __init uml_seccomp_config(char *line, int *add)
+ {
+ 	*add = 0;
++	seccomp_given = 1;
+ 
+ 	if (strcmp(line, "off") == 0)
+ 		seccomp_config = 0;
+@@ -475,6 +486,34 @@ __uml_setup("seccomp=", uml_seccomp_config,
+ "    This is insecure and should only be used with a trusted userspace\n\n"
+ );
+ 
++static int __init uml_mode_config(char *line, int *add)
++{
++	*add = 0;
++
++	if (strcmp(line, "ptrace") == 0) {
++		uml_mode = UML_MODE_PTRACE;
++	} else if (strcmp(line, "seccomp") == 0) {
++		uml_mode = UML_MODE_SECCOMP;
++	} else if (strcmp(line, "engine") == 0) {
++		if (!IS_ENABLED(CONFIG_UML_ENGINE))
++			fatal("umlmode=engine: this kernel has no userspace engine (CONFIG_UML_ENGINE)\n");
++		uml_mode = UML_MODE_ENGINE;
++	} else {
++		fatal("Invalid umlmode '%s', expected ptrace/seccomp/engine\n", line);
++	}
++
++	return 0;
++}
++
++__uml_setup("umlmode=", uml_mode_config,
++"umlmode=<ptrace/seccomp/engine>\n"
++"    How userspace runs: in host child processes traced with ptrace or\n"
++"    driven by a seccomp stub (as seccomp=off and seccomp=on), or on the\n"
++"    A64 userspace engine in the kernel's own host thread\n"
++"    (CONFIG_UML_ENGINE). Overrides seccomp=. The default is the engine\n"
++"    when the kernel has it and seccomp= is not given.\n\n"
++);
++
+ void __init os_early_checks(void)
+ {
+ 	int pid;
+@@ -487,6 +526,25 @@ void __init os_early_checks(void)
+ 	 */
+ 	check_tmpexec();
+ 
++	if (uml_mode == UML_MODE_DEFAULT && !seccomp_given &&
++	    IS_ENABLED(CONFIG_UML_ENGINE))
++		uml_mode = UML_MODE_ENGINE;
++	if (uml_mode == UML_MODE_PTRACE)
++		seccomp_config = 0;
++	else if (uml_mode == UML_MODE_SECCOMP)
++		seccomp_config = 2;
++#ifdef CONFIG_UML_ENGINE
++	if (uml_mode == UML_MODE_ENGINE) {
++		os_info("Starting the A64 userspace engine...");
++		if (os_engine_init())
++			fatal("failed\n");
++		using_engine = 1;
++		using_seccomp = 0;
++		os_info("OK\n");
++		return;
++	}
++#endif
++
+ 	if (seccomp_config) {
+ 		if (init_seccomp()) {
+ 			using_seccomp = 1;

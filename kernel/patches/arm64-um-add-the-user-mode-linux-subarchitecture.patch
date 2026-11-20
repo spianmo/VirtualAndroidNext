@@ -29,7 +29,8 @@ skas:
 - The generic syscall table of native arm64 with CLONE_BACKWARDS,
   sys_mmap and the arm64 personality check; syscall restart through
   orig_x0 and x8 as on native arm64. Syscall stops show a guest tracer
-  their direction in x7, as natively.
+  their direction in x7, and a single step over an SVC ends with the
+  pseudo-step of syscall exit (SIGTRAP, SI_USER), as natively.
 - Signal frames in the native arm64 layout (rt_sigframe with
   fpsimd_context, frame record), rt_sigreturn, and a one-page
   "[sigpage]" with the __kernel_rt_sigreturn sequence for handlers
@@ -60,7 +61,7 @@ lines.
  arch/arm64/um/asm/mman.h                     |   8 +
  arch/arm64/um/asm/processor.h                |  55 ++++
  arch/arm64/um/asm/ptrace-abi.h               |   8 +
- arch/arm64/um/asm/ptrace.h                   |  44 ++++
+ arch/arm64/um/asm/ptrace.h                   |  49 ++++
  arch/arm64/um/asm/segment.h                  |   7 +
  arch/arm64/um/asm/signal.h                   |   8 +
  arch/arm64/um/asm/string.h                   |   7 +
@@ -95,7 +96,7 @@ lines.
  arch/arm64/um/tls.c                          |  23 ++
  arch/arm64/um/user-offsets.c                 |  26 ++
  arch/um/configs/arm64_defconfig              |  36 +++
- 46 files changed, 2356 insertions(+)
+ 46 files changed, 2361 insertions(+)
  create mode 100644 arch/arm64/Makefile.um
  create mode 100644 arch/arm64/um/Kconfig
  create mode 100644 arch/arm64/um/Makefile
@@ -513,10 +514,10 @@ index 0000000000000000000000000000000000000000..3759f2a5c30520a63b6c5325f7f418fc
 +#endif
 diff --git a/arch/arm64/um/asm/ptrace.h b/arch/arm64/um/asm/ptrace.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd5e2194063774570903133eda8faa447e897c8e
+index 0000000000000000000000000000000000000000..18af961ce456318987e36255e9bf6e2451eef131
 --- /dev/null
 +++ b/arch/arm64/um/asm/ptrace.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,49 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __UM_ARM64_PTRACE_H
 +#define __UM_ARM64_PTRACE_H
@@ -559,6 +560,11 @@ index 0000000000000000000000000000000000000000..fd5e2194063774570903133eda8faa44
 +#define subarch_report_syscall_entry(regs) um_arm64_report_syscall_entry(regs)
 +#define subarch_report_syscall_exit(regs, step) \
 +	um_arm64_report_syscall_exit(regs, step)
++/*
++ * A single step that ends at syscall exit is a pseudo-step: SIGTRAP with
++ * SI_USER, as arm64's report_syscall() sends it (x7 is not changed)
++ */
++#define subarch_report_syscall_step(regs) ptrace_report_syscall_exit(regs, 1)
 +
 +#endif /* __UM_ARM64_PTRACE_H */
 diff --git a/arch/arm64/um/asm/segment.h b/arch/arm64/um/asm/segment.h

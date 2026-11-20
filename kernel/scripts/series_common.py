@@ -5,7 +5,12 @@ verify-series.py (loaded by path, so both run under python3 -I).
 A patch of the series is a `git format-patch --zero-commit` export of one
 topic commit: its file name derives from the subject, its author is the
 neutral identity of kernel/source.env with a +0000 date, and every file it
-adds carries SPDX_NEW_FILE in its first three lines.
+adds carries an SPDX identifier in its first three lines: SPDX_NEW_FILE, or
+for a file imported from Linux or the Android common kernel its upstream
+identifier, one of SPDX_IMPORTED, which only a file that a "Take <paths>
+from ..." paragraph of the commit message names may carry. No added line of
+a C or assembly file names x18 or w18 outside a comment (AGENTS.md: Darwin
+reserves x18; the flag -ffixed-x18 in a Makefile is not code).
 """
 from __future__ import annotations
 
@@ -15,7 +20,12 @@ import subprocess
 from pathlib import Path
 
 KROOT = Path(__file__).resolve().parents[1]
-SPDX_NEW_FILE = "SPDX-License-Identifier: GPL-2.0-only"
+SPDX_TAG = "SPDX-License-Identifier:"
+SPDX_NEW_FILE = f"{SPDX_TAG} GPL-2.0-only"
+# Upstream identifiers that files imported from Linux or the Android common
+# kernel keep (the licence of the series' own new files is GPL-2.0-only)
+SPDX_IMPORTED = ("GPL-2.0", "GPL-2.0+", "GPL-2.0 OR Apache-2.0",
+                 "LGPL-2.0+ WITH Linux-syscall-note")
 ZERO_FROM = "From 0000000000000000000000000000000000000000 "
 # Long enough for a kernel-sized git operation on a loaded server.
 GIT_TIMEOUT = 900
@@ -85,8 +95,56 @@ def patch_subject(text: str) -> str:
     return ""
 
 
-def new_files_without_spdx(text: str) -> list[str]:
+def spdx_expr(line: str) -> str | None:
+    """The SPDX expression of a line, or None."""
+    if SPDX_TAG not in line:
+        return None
+    expr = line.split(SPDX_TAG, 1)[1].strip()
+    if expr.endswith("*/"):
+        expr = expr[:-2].strip()
+    return expr
+
+
+def spdx_ok(line: str) -> bool:
+    """A line holding SPDX_NEW_FILE or an identifier of SPDX_IMPORTED."""
+    expr = spdx_expr(line)
+    return expr == "GPL-2.0-only" or expr in SPDX_IMPORTED
+
+
+def message_body(text: str) -> str:
+    """The commit message of a patch, without its subject."""
+    lines = text.splitlines()
+    try:
+        start = lines.index("", 1) + 1
+    except ValueError:
+        return ""
+    end = lines.index("---", start) if "---" in lines[start:] else len(lines)
+    return "\n".join(lines[start:end])
+
+
+def taken_paths(text: str) -> set[str]:
+    """The paths that the "Take <paths> from ..." paragraphs of a patch's
+    commit message name (a {a,b} group stands for each of its names)."""
+    paths: set[str] = set()
+    for para in re.split(r"\n\s*\n", message_body(text)):
+        if not para.lstrip().startswith("Take "):
+            continue
+        for tok in para.split():
+            tok = tok.strip("(),.:;")
+            if "/" not in tok:
+                continue
+            m = re.fullmatch(r"(.*?)\{([^}]*)\}(.*)", tok)
+            names = [m.group(1) + alt + m.group(3) for alt in m.group(2).split(",")] \
+                if m else [tok]
+            paths.update(n.strip("(),.:;") for n in names)
+    return paths
+
+
+def new_file_spdx_problems(text: str) -> list[str]:
+    """New files without an accepted SPDX identifier, and new files with an
+    imported identifier that the commit message does not take."""
     bad = []
+    taken = None
     lines = text.splitlines()
     for i, line in enumerate(lines):
         if not line.startswith("diff --git "):
@@ -102,8 +160,69 @@ def new_files_without_spdx(text: str) -> list[str]:
                 added.append(body[1:])
                 if len(added) == 3:
                     break
-        if not any(SPDX_NEW_FILE in a for a in added):
-            bad.append(path)
+        exprs = [spdx_expr(a) for a in added if spdx_ok(a)]
+        if not exprs:
+            bad.append(f"new file {path} lacks '{SPDX_NEW_FILE}' (or the upstream "
+                       f"identifier of an imported file: {', '.join(SPDX_IMPORTED)})")
+            continue
+        if exprs[0] != "GPL-2.0-only":
+            if taken is None:
+                taken = taken_paths(text)
+            if path not in taken:
+                bad.append(f"new file {path} has the imported identifier {exprs[0]}, but "
+                           f"no 'Take <paths> from ...' paragraph of the commit message "
+                           f"names it")
+    return bad
+
+
+# x18 (AGENTS.md): C and assembly files, comments removed
+X18_SUFFIXES = (".c", ".h", ".S", ".s")
+X18_TOKEN = re.compile(r"(?<![A-Za-z0-9_])[xw]18(?![A-Za-z0-9_])")
+
+
+def _strip_comments(text: str) -> str:
+    """C comments; AArch64 assembly has the same ones ("//" and "/* */")."""
+    def blank(m: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+    text = re.sub(r"/\*.*?\*/", blank, text, flags=re.S)
+    return re.sub(r"//[^\n]*", blank, text)
+
+
+def x18_uses(text: str) -> list[str]:
+    """Added lines of C and assembly files that name x18 or w18 outside a
+    comment. Each hunk is read as its new text (context and added lines),
+    so a comment that spans lines is recognised within the hunk."""
+    bad: list[str] = []
+    path = ""
+    hunk: list[tuple[str, bool]] = []
+    in_header = False
+
+    def flush() -> None:
+        if path.endswith(X18_SUFFIXES) and any(added for _, added in hunk):
+            code = _strip_comments("\n".join(t for t, _ in hunk))
+            for (orig, added), line in zip(hunk, code.split("\n")):
+                m = X18_TOKEN.search(line)
+                if added and m:
+                    bad.append(f"{path}: an added line names {m.group(0)}: {orig.strip()}")
+        hunk.clear()
+
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            flush()
+            path = line.split(" b/", 1)[1]
+            in_header = True
+        elif line.startswith("@@") and path:
+            flush()
+            in_header = False
+        elif path and not in_header:
+            if line.startswith("+"):
+                hunk.append((line[1:], True))
+            elif line.startswith(" "):
+                hunk.append((line[1:], False))
+            elif not line.startswith(("-", "\\")):
+                flush()
+                path = ""
+    flush()
     return bad
 
 
@@ -123,6 +242,8 @@ def patch_problems(name: str, text: str, subject: str,
         errors.append(f"{name}: subject differs from series.tsv")
     if slug(subject) + ".patch" != name:
         errors.append(f"{name}: file name does not derive from the subject")
-    for bad in new_files_without_spdx(text):
-        errors.append(f"{name}: new file {bad} lacks '{SPDX_NEW_FILE}'")
+    for bad in new_file_spdx_problems(text):
+        errors.append(f"{name}: {bad}")
+    for bad in x18_uses(text):
+        errors.append(f"{name}: {bad}")
     return errors

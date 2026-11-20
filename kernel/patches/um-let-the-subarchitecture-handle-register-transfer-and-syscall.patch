@@ -21,7 +21,9 @@ direct uses through the subarchitecture and add the hooks it needs:
   presets -ENOSYS where the first argument and the result share a
   register.
 - subarch_report_syscall_entry()/_exit() report syscall stops to a
-  guest tracer the way the subarchitecture's native kernel does.
+  guest tracer the way the subarchitecture's native kernel does, and
+  subarch_report_syscall_step() the end of a single-stepped syscall
+  (by default SIGTRAP with TRAP_BRKPT, as before).
 - STUB_ENTRY_SP_OFFSET for the stack alignment of the stub,
   STUB_EXE_START_ASM for compilers without naked functions,
   STUB_SIGNAL_RESTORER_ASM for a restorer that touches no stack,
@@ -43,7 +45,7 @@ direct uses through the subarchitecture and add the hooks it needs:
  arch/um/Kconfig                         |  7 +++
  arch/um/include/shared/as-layout.h      |  2 +-
  arch/um/include/shared/skas/stub-data.h |  3 +-
- arch/um/kernel/ptrace.c                 | 13 +++++-
+ arch/um/kernel/ptrace.c                 | 22 ++++++++--
  arch/um/kernel/skas/stub.c              | 10 +++++
  arch/um/kernel/skas/stub_exe.c          | 54 ++++++++++++++++++++---
  arch/um/kernel/skas/syscall.c           | 15 +++++++
@@ -52,7 +54,7 @@ direct uses through the subarchitecture and add the hooks it needs:
  arch/um/os-Linux/skas/mem.c             |  7 ++-
  arch/um/os-Linux/skas/process.c         | 58 ++++++++++++++++++++-----
  arch/um/os-Linux/start_up.c             | 28 +++++++++---
- 12 files changed, 185 insertions(+), 32 deletions(-)
+ 12 files changed, 193 insertions(+), 33 deletions(-)
 
 diff --git a/arch/um/Kconfig b/arch/um/Kconfig
 index 93ed850d508ed25952c5b62b4b27680b87a490d7..c7f2ab53fb8b246e4e58ed8ebe66d6a9dfa875c5 100644
@@ -100,13 +102,28 @@ index 27db38e95df9166b31b5dc25aa30c30a1ad67791..462a20bbcd096aa40207b0cc4ac36045
  
  #endif
 diff --git a/arch/um/kernel/ptrace.c b/arch/um/kernel/ptrace.c
-index 7092caacb241152541c50155280571f7e768a108..e89cf205e90710fc44287317e30b923616fc4da1 100644
+index 7092caacb241152541c50155280571f7e768a108..d6481ab824306a06d0b5d78ab89e94336bc862c9 100644
 --- a/arch/um/kernel/ptrace.c
 +++ b/arch/um/kernel/ptrace.c
-@@ -119,6 +119,15 @@ static void send_sigtrap(struct uml_pt_regs *regs, int error_code)
- 			UPT_IS_USER(regs) ? (void __user *) UPT_IP(regs) : NULL);
+@@ -111,6 +111,11 @@ long arch_ptrace(struct task_struct *child, long request,
+ 	return ret;
  }
  
++/*
++ * A subarchitecture may report the end of a single-stepped syscall the way
++ * its native kernel does; by default a fake SIGTRAP
++ */
++#ifndef subarch_report_syscall_step
+ static void send_sigtrap(struct uml_pt_regs *regs, int error_code)
+ {
+ 	/* Send us the fake SIGTRAP */
+@@ -118,6 +123,17 @@ static void send_sigtrap(struct uml_pt_regs *regs, int error_code)
+ 			/* User-mode eip? */
+ 			UPT_IS_USER(regs) ? (void __user *) UPT_IP(regs) : NULL);
+ }
++#define subarch_report_syscall_step(regs) send_sigtrap(&(regs)->regs, 0)
++#endif
++
 +/* A subarchitecture may report syscall stops the way its native kernel does */
 +#ifndef subarch_report_syscall_entry
 +#define subarch_report_syscall_entry(regs) ptrace_report_syscall_entry(regs)
@@ -115,11 +132,10 @@ index 7092caacb241152541c50155280571f7e768a108..e89cf205e90710fc44287317e30b9236
 +#define subarch_report_syscall_exit(regs, step) \
 +	ptrace_report_syscall_exit(regs, step)
 +#endif
-+
+ 
  /*
   * XXX Check TIF_SINGLESTEP for singlestepping check and
-  * PT_PTRACED vs TIF_SYSCALL_TRACE for syscall tracing check
-@@ -137,7 +146,7 @@ int syscall_trace_enter(struct pt_regs *regs)
+@@ -137,7 +153,7 @@ int syscall_trace_enter(struct pt_regs *regs)
  	if (!test_thread_flag(TIF_SYSCALL_TRACE))
  		return 0;
  
@@ -128,7 +144,16 @@ index 7092caacb241152541c50155280571f7e768a108..e89cf205e90710fc44287317e30b9236
  }
  
  void syscall_trace_leave(struct pt_regs *regs)
-@@ -156,7 +165,7 @@ void syscall_trace_leave(struct pt_regs *regs)
+@@ -148,7 +164,7 @@ void syscall_trace_leave(struct pt_regs *regs)
+ 
+ 	/* Fake a debug trap */
+ 	if (test_thread_flag(TIF_SINGLESTEP))
+-		send_sigtrap(&regs->regs, 0);
++		subarch_report_syscall_step(regs);
+ 
+ 	if (test_thread_flag(TIF_SYSCALL_TRACEPOINT))
+ 		trace_sys_exit(regs, PT_REGS_SYSCALL_RET(regs));
+@@ -156,7 +172,7 @@ void syscall_trace_leave(struct pt_regs *regs)
  	if (!test_thread_flag(TIF_SYSCALL_TRACE))
  		return;
  

@@ -20,8 +20,11 @@ path:
   exist; a 64-byte L1 cache line on arm64.
 - CFLAGS_NO_HARDENING_ARCH adds subarchitecture flags for the stub code.
 - __sprintf_chk is declared variadic, as the compiler's builtin is.
+
+CONFIG_WERROR and W=e make warnings errors through KBUILD_CPPFLAGS,
+which the host objects (USER_CFLAGS) do not use; they get -Werror too.
 ---
- arch/um/Makefile                        |  5 +++--
+ arch/um/Makefile                        | 11 +++++++++--
  arch/um/include/asm/cache.h             |  2 ++
  arch/um/include/asm/cpufeature.h        |  3 ++-
  arch/um/include/asm/processor-generic.h |  4 ++++
@@ -31,10 +34,10 @@ path:
  arch/um/kernel/ptrace.c                 |  6 ++++--
  arch/um/kernel/um_arch.c                | 19 +++++++++++++++++++
  arch/um/os-Linux/user_syms.c            |  4 ++--
- 10 files changed, 44 insertions(+), 8 deletions(-)
+ 10 files changed, 50 insertions(+), 8 deletions(-)
 
 diff --git a/arch/um/Makefile b/arch/um/Makefile
-index 721b652ffb6584f10504121303ea8d2bc2b2fe2f..c30ec33a033cebb26238d588a7a93a9a64eb9ff9 100644
+index 721b652ffb6584f10504121303ea8d2bc2b2fe2f..49c770b8147248b006ad9413c8d296f58384bafc 100644
 --- a/arch/um/Makefile
 +++ b/arch/um/Makefile
 @@ -30,7 +30,7 @@ ifneq ($(filter $(SUBARCH),x86 x86_64 i386),)
@@ -46,7 +49,20 @@ index 721b652ffb6584f10504121303ea8d2bc2b2fe2f..c30ec33a033cebb26238d588a7a93a9a
  	KBUILD_CFLAGS += -mcmodel=large
  endif
  
-@@ -120,7 +120,8 @@ LINK-$(CONFIG_LD_SCRIPT_DYN) += -no-pie
+@@ -73,6 +73,12 @@ USER_CFLAGS = $(patsubst $(KERNEL_DEFINES),,$(patsubst -I%,,$(KBUILD_CFLAGS))) \
+ 		-include $(srctree)/include/linux/compiler-version.h \
+ 		-include $(srctree)/include/linux/kconfig.h
+ 
++# W=e and CONFIG_WERROR put -Werror in KBUILD_CPPFLAGS
++# (scripts/Makefile.extrawarn), which the host objects do not use
++ifneq ($(findstring e, $(KBUILD_EXTRA_WARN))$(CONFIG_WERROR),)
++USER_CFLAGS += -Werror
++endif
++
+ #This will adjust *FLAGS accordingly to the platform.
+ include $(srctree)/$(ARCH_DIR)/Makefile-os-Linux
+ 
+@@ -120,7 +126,8 @@ LINK-$(CONFIG_LD_SCRIPT_DYN) += -no-pie
  LINK-$(CONFIG_LD_SCRIPT_DYN_RPATH) += -Wl,-rpath,/lib
  
  CFLAGS_NO_HARDENING := $(call cc-option, -fno-PIC,) $(call cc-option, -fno-pic,) \

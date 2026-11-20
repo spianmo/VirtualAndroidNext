@@ -1,0 +1,755 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:06:00 +0000
+Subject: [PATCH] dm: add dm-default-key from the Android common kernel
+
+
+Android's metadata encryption (vold, from Android 10) maps /data
+through a "default-key" target: every bio gets the default key through
+blk-crypto, except the contents of fscrypt-encrypted files, which
+fscrypt already encrypts; without the target the first boot cannot
+encrypt /data and fails.
+
+Take drivers/md/dm-default-key.c and its block and fscrypt hooks from
+the Android common kernel, branch android17-6.18, commit
+985d62f28a8337a06f48207bc836c92969d20b66, with their copyright and
+SPDX identifier (GPL-2.0):
+
+- drivers/md/{Kconfig,Makefile}: CONFIG_DM_DEFAULT_KEY (depends on
+  BLK_INLINE_ENCRYPTION and FS_ENCRYPTION_INLINE_CRYPT), as in ACK;
+- struct bio gets bi_skip_dm_default_key (with
+  CONFIG_BLK_INLINE_ENCRYPTION and DM_DEFAULT_KEY), cleared by
+  bio_init(), copied by bio_crypt_clone() and by the blk-crypto
+  fallback's bounce bios; bio_set/should_skip_dm_default_key() in
+  <linux/blk-crypto.h>;
+- fscrypt_inode_should_skip_dm_default_key() (regular files of an
+  encrypted inode); fscrypt_set_bio_crypt_ctx() sets the flag, and
+  fscrypt_mergeable_bio()/_bh() do not merge bios that differ in it;
+- f2fs sets the flag for the raw encrypted pages its garbage collector
+  moves, and does not merge across it.
+
+Differences from ACK: the io_hints callback does not set
+BLK_FEAT_ORDERED_HWQ, an ACK-only queue feature for ordered zoned
+writes; the f2fs hunks leave out ACK's f2fs-only is_cache pages. On a
+device without inline encryption hardware the key is applied by the
+blk-crypto crypto API fallback (CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK).
+---
+ block/bio.c                 |   3 +
+ block/blk-crypto-fallback.c |   1 +
+ drivers/md/Kconfig          |  21 ++
+ drivers/md/Makefile         |   1 +
+ drivers/md/dm-default-key.c | 456 ++++++++++++++++++++++++++++++++++++
+ fs/crypto/inline_crypt.c    |  14 +-
+ fs/f2fs/data.c              |   7 +-
+ include/linux/blk-crypto.h  |  36 +++
+ include/linux/blk_types.h   |   3 +
+ include/linux/fscrypt.h     |  14 ++
+ 10 files changed, 554 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/md/dm-default-key.c
+
+diff --git a/block/bio.c b/block/bio.c
+index 63994b8cd8e1f6e51f27edd82978107e9f36e72f..f7aa718aea9d81031c615595c9c8e8b604fb08f1 100644
+--- a/block/bio.c
++++ b/block/bio.c
+@@ -271,6 +271,9 @@ void bio_init(struct bio *bio, struct block_device *bdev, struct bio_vec *table,
+ #endif
+ #ifdef CONFIG_BLK_INLINE_ENCRYPTION
+ 	bio->bi_crypt_context = NULL;
++#if IS_ENABLED(CONFIG_DM_DEFAULT_KEY)
++	bio->bi_skip_dm_default_key = false;
++#endif
+ #endif
+ #ifdef CONFIG_BLK_DEV_INTEGRITY
+ 	bio->bi_integrity = NULL;
+diff --git a/block/blk-crypto-fallback.c b/block/blk-crypto-fallback.c
+index df0471a7194358ca13041436cf561ffb42cad29b..11567a6669cdd93ada479580d960f06bfa4f8f0a 100644
+--- a/block/blk-crypto-fallback.c
++++ b/block/blk-crypto-fallback.c
+@@ -173,6 +173,7 @@ static struct bio *blk_crypto_alloc_enc_bio(struct bio *bio_src,
+ 	bio->bi_write_stream	= bio_src->bi_write_stream;
+ 	bio->bi_iter.bi_sector	= bio_src->bi_iter.bi_sector;
+ 	bio_clone_blkg_association(bio, bio_src);
++	bio_clone_skip_dm_default_key(bio, bio_src);
+ 	return bio;
+ }
+ 
+diff --git a/drivers/md/Kconfig b/drivers/md/Kconfig
+index 104aa53550905d75d514a1e123dea5c4d573950f..ee34d4ede270ac43e6bc7c40629763ec15c9f7f1 100644
+--- a/drivers/md/Kconfig
++++ b/drivers/md/Kconfig
+@@ -312,6 +312,27 @@ config DM_CRYPT
+ 
+ 	  If unsure, say N.
+ 
++config DM_DEFAULT_KEY
++	tristate "Default-key target support"
++	depends on BLK_DEV_DM
++	depends on BLK_INLINE_ENCRYPTION
++	# dm-default-key doesn't require -o inlinecrypt, but it does currently
++	# rely on the inline encryption hooks being built into the kernel.
++	depends on FS_ENCRYPTION_INLINE_CRYPT
++	help
++	  This device-mapper target allows you to create a device that
++	  assigns a default encryption key to bios that aren't for the
++	  contents of an encrypted file.
++
++	  This ensures that all blocks on-disk will be encrypted with
++	  some key, without the performance hit of file contents being
++	  encrypted twice when fscrypt (File-Based Encryption) is used.
++
++	  It is only appropriate to use dm-default-key when key
++	  configuration is tightly controlled, like it is in Android,
++	  such that all fscrypt keys are at least as hard to compromise
++	  as the default key.
++
+ config DM_SNAPSHOT
+        tristate "Snapshot target"
+        depends on BLK_DEV_DM
+diff --git a/drivers/md/Makefile b/drivers/md/Makefile
+index c338cc6fbe2ebd26736eb9f18872e68e4b239f04..4869108d7ce4464680f930965c6e77a7b47ba7f3 100644
+--- a/drivers/md/Makefile
++++ b/drivers/md/Makefile
+@@ -55,6 +55,7 @@ obj-$(CONFIG_DM_UNSTRIPED)	+= dm-unstripe.o
+ obj-$(CONFIG_DM_BUFIO)		+= dm-bufio.o
+ obj-$(CONFIG_DM_BIO_PRISON)	+= dm-bio-prison.o
+ obj-$(CONFIG_DM_CRYPT)		+= dm-crypt.o
++obj-$(CONFIG_DM_DEFAULT_KEY)	+= dm-default-key.o
+ obj-$(CONFIG_DM_DELAY)		+= dm-delay.o
+ obj-$(CONFIG_DM_DUST)		+= dm-dust.o
+ obj-$(CONFIG_DM_FLAKEY)		+= dm-flakey.o
+diff --git a/drivers/md/dm-default-key.c b/drivers/md/dm-default-key.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e36c15cb4522e2bb8e98ca3b4af3973bfce54c4d
+--- /dev/null
++++ b/drivers/md/dm-default-key.c
+@@ -0,0 +1,456 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (C) 2017 Google, Inc.
++ */
++
++#include <linux/blk-crypto.h>
++#include <linux/device-mapper.h>
++#include <linux/module.h>
++
++#define DM_MSG_PREFIX		"default-key"
++
++static const struct dm_default_key_cipher {
++	const char *name;
++	enum blk_crypto_mode_num mode_num;
++	int key_size;
++} dm_default_key_ciphers[] = {
++	{
++		.name = "aes-xts-plain64",
++		.mode_num = BLK_ENCRYPTION_MODE_AES_256_XTS,
++		.key_size = 64,
++	}, {
++		.name = "xchacha12,aes-adiantum-plain64",
++		.mode_num = BLK_ENCRYPTION_MODE_ADIANTUM,
++		.key_size = 32,
++	},
++};
++
++/**
++ * struct dm_default_c - private data of a default-key target
++ * @dev: the underlying device
++ * @start: starting sector of the range of @dev which this target actually maps.
++ *	   For this purpose a "sector" is 512 bytes.
++ * @cipher_string: the name of the encryption algorithm being used
++ * @iv_offset: starting offset for IVs.  IVs are generated as if the target were
++ *	       preceded by @iv_offset 512-byte sectors.
++ * @sector_size: crypto sector size in bytes (usually 4096)
++ * @sector_bits: log2(sector_size)
++ * @key: the encryption key to use
++ * @max_dun: the maximum DUN that may be used (computed from other params)
++ */
++struct default_key_c {
++	struct dm_dev *dev;
++	sector_t start;
++	const char *cipher_string;
++	u64 iv_offset;
++	unsigned int sector_size;
++	unsigned int sector_bits;
++	struct blk_crypto_key key;
++	enum blk_crypto_key_type key_type;
++	u64 max_dun;
++};
++
++static const struct dm_default_key_cipher *
++lookup_cipher(const char *cipher_string)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(dm_default_key_ciphers); i++) {
++		if (strcmp(cipher_string, dm_default_key_ciphers[i].name) == 0)
++			return &dm_default_key_ciphers[i];
++	}
++	return NULL;
++}
++
++static void default_key_dtr(struct dm_target *ti)
++{
++	struct default_key_c *dkc = ti->private;
++	struct blk_crypto_key *blk_key = &dkc->key;
++
++	if (dkc->dev) {
++		if (blk_key->size > 0)
++			blk_crypto_evict_key(dkc->dev->bdev, blk_key);
++		dm_put_device(ti, dkc->dev);
++	}
++	kfree_sensitive(dkc->cipher_string);
++	kfree_sensitive(dkc);
++}
++
++static int default_key_ctr_optional(struct dm_target *ti,
++				    unsigned int argc, char **argv)
++{
++	struct default_key_c *dkc = ti->private;
++	struct dm_arg_set as;
++	static const struct dm_arg _args[] = {
++		{0, 4, "Invalid number of feature args"},
++	};
++	unsigned int opt_params;
++	const char *opt_string;
++	bool iv_large_sectors = false;
++	char dummy;
++	int err;
++
++	as.argc = argc;
++	as.argv = argv;
++
++	err = dm_read_arg_group(_args, &as, &opt_params, &ti->error);
++	if (err)
++		return err;
++
++	while (opt_params--) {
++		opt_string = dm_shift_arg(&as);
++		if (!opt_string) {
++			ti->error = "Not enough feature arguments";
++			return -EINVAL;
++		}
++		if (!strcmp(opt_string, "allow_discards")) {
++			ti->num_discard_bios = 1;
++		} else if (sscanf(opt_string, "sector_size:%u%c",
++				  &dkc->sector_size, &dummy) == 1) {
++			if (dkc->sector_size < SECTOR_SIZE ||
++			    dkc->sector_size > 4096 ||
++			    !is_power_of_2(dkc->sector_size)) {
++				ti->error = "Invalid sector_size";
++				return -EINVAL;
++			}
++		} else if (!strcmp(opt_string, "iv_large_sectors")) {
++			iv_large_sectors = true;
++		} else if (!strcmp(opt_string, "wrappedkey_v0")) {
++			dkc->key_type = BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
++		} else {
++			ti->error = "Invalid feature arguments";
++			return -EINVAL;
++		}
++	}
++
++	/* dm-default-key doesn't implement iv_large_sectors=false. */
++	if (dkc->sector_size != SECTOR_SIZE && !iv_large_sectors) {
++		ti->error = "iv_large_sectors must be specified";
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/*
++ * Construct a default-key mapping:
++ * <cipher> <key> <iv_offset> <dev_path> <start>
++ *
++ * This syntax matches dm-crypt's, but lots of unneeded functionality has been
++ * removed.  Also, dm-default-key requires that the "iv_large_sectors" option be
++ * given whenever a non-default sector size is used.
++ */
++static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
++{
++	struct default_key_c *dkc;
++	const struct dm_default_key_cipher *cipher;
++	u8 key_bytes[BLK_CRYPTO_MAX_ANY_KEY_SIZE];
++	unsigned int key_size;
++	unsigned int dun_bytes;
++	unsigned long long tmpll;
++	char dummy;
++	int err;
++
++	if (argc < 5) {
++		ti->error = "Not enough arguments";
++		return -EINVAL;
++	}
++
++	dkc = kzalloc(sizeof(*dkc), GFP_KERNEL);
++	if (!dkc) {
++		ti->error = "Out of memory";
++		return -ENOMEM;
++	}
++	ti->private = dkc;
++	dkc->key_type = BLK_CRYPTO_KEY_TYPE_RAW;
++
++	/* <cipher> */
++	dkc->cipher_string = kstrdup(argv[0], GFP_KERNEL);
++	if (!dkc->cipher_string) {
++		ti->error = "Out of memory";
++		err = -ENOMEM;
++		goto bad;
++	}
++	cipher = lookup_cipher(dkc->cipher_string);
++	if (!cipher) {
++		ti->error = "Unsupported cipher";
++		err = -EINVAL;
++		goto bad;
++	}
++
++	/* <key> */
++	key_size = strlen(argv[1]);
++	if (key_size > 2 * BLK_CRYPTO_MAX_ANY_KEY_SIZE || key_size % 2) {
++		ti->error = "Invalid keysize";
++		err = -EINVAL;
++		goto bad;
++	}
++	key_size /= 2;
++	if (hex2bin(key_bytes, argv[1], key_size) != 0) {
++		ti->error = "Malformed key string";
++		err = -EINVAL;
++		goto bad;
++	}
++
++	/* <iv_offset> */
++	if (sscanf(argv[2], "%llu%c", &dkc->iv_offset, &dummy) != 1) {
++		ti->error = "Invalid iv_offset sector";
++		err = -EINVAL;
++		goto bad;
++	}
++
++	/* <dev_path> */
++	err = dm_get_device(ti, argv[3], dm_table_get_mode(ti->table),
++			    &dkc->dev);
++	if (err) {
++		ti->error = "Device lookup failed";
++		goto bad;
++	}
++
++	/* <start> */
++	if (sscanf(argv[4], "%llu%c", &tmpll, &dummy) != 1 ||
++	    tmpll != (sector_t)tmpll) {
++		ti->error = "Invalid start sector";
++		err = -EINVAL;
++		goto bad;
++	}
++	dkc->start = tmpll;
++
++	if (bdev_is_zoned(dkc->dev->bdev)) {
++		/*
++		 * All zone append writes to a zone of a zoned block device will
++		 * have the same BIO sector, the start of the zone. When the
++		 * cypher IV mode uses sector values, all data targeting a
++		 * zone will be encrypted using the first sector numbers of the
++		 * zone. This will not result in write errors but will
++		 * cause most reads to fail as reads will use the sector values
++		 * for the actual data locations, resulting in IV mismatch.
++		 * To avoid this problem, ask DM core to emulate zone append
++		 * operations with regular writes.
++		 */
++		DMDEBUG("Zone append operations will be emulated");
++		ti->emulate_zone_append = true;
++	}
++
++	/* optional arguments */
++	dkc->sector_size = SECTOR_SIZE;
++	if (argc > 5) {
++		err = default_key_ctr_optional(ti, argc - 5, &argv[5]);
++		if (err)
++			goto bad;
++	}
++	dkc->sector_bits = ilog2(dkc->sector_size);
++	if (ti->len & ((dkc->sector_size >> SECTOR_SHIFT) - 1)) {
++		ti->error = "Device size is not a multiple of sector_size";
++		err = -EINVAL;
++		goto bad;
++	}
++
++	dkc->max_dun = (dkc->iv_offset + ti->len - 1) >>
++		       (dkc->sector_bits - SECTOR_SHIFT);
++	dun_bytes = DIV_ROUND_UP(fls64(dkc->max_dun), 8);
++
++	err = blk_crypto_init_key(&dkc->key, key_bytes, key_size,
++				  dkc->key_type, cipher->mode_num,
++				  dun_bytes, dkc->sector_size);
++	if (err) {
++		ti->error = "Error initializing blk-crypto key";
++		goto bad;
++	}
++
++	err = blk_crypto_start_using_key(dkc->dev->bdev, &dkc->key);
++	if (err) {
++		ti->error = "Error starting to use blk-crypto";
++		goto bad;
++	}
++
++	ti->num_flush_bios = 1;
++	ti->flush_bypasses_map = true;
++
++	err = 0;
++	goto out;
++
++bad:
++	default_key_dtr(ti);
++out:
++	memzero_explicit(key_bytes, sizeof(key_bytes));
++	return err;
++}
++
++static int default_key_map(struct dm_target *ti, struct bio *bio)
++{
++	const struct default_key_c *dkc = ti->private;
++	sector_t sector_in_target;
++	u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE] = { 0 };
++
++	bio_set_dev(bio, dkc->dev->bdev);
++
++	/*
++	 * If the bio is a device-level request which doesn't target a specific
++	 * sector, there's nothing more to do.
++	 */
++	if (bio_sectors(bio) == 0)
++		return DM_MAPIO_REMAPPED;
++
++	/* Map the bio's sector to the underlying device. (512-byte sectors) */
++	sector_in_target = dm_target_offset(ti, bio->bi_iter.bi_sector);
++	bio->bi_iter.bi_sector = dkc->start + sector_in_target;
++
++	/*
++	 * If the bio should skip dm-default-key (i.e. if it's for an encrypted
++	 * file's contents), or if it doesn't have any data (e.g. if it's a
++	 * DISCARD request), there's nothing more to do.
++	 */
++	if (bio_should_skip_dm_default_key(bio) || !bio_has_data(bio))
++		return DM_MAPIO_REMAPPED;
++
++	/*
++	 * Else, dm-default-key needs to set this bio's encryption context.
++	 * It must not already have one.
++	 */
++	if (WARN_ON_ONCE(bio_has_crypt_ctx(bio)))
++		return DM_MAPIO_KILL;
++
++	/* Calculate the DUN and enforce data-unit (crypto sector) alignment. */
++	dun[0] = dkc->iv_offset + sector_in_target; /* 512-byte sectors */
++	if (dun[0] & ((dkc->sector_size >> SECTOR_SHIFT) - 1))
++		return DM_MAPIO_KILL;
++	dun[0] >>= dkc->sector_bits - SECTOR_SHIFT; /* crypto sectors */
++
++	/*
++	 * This check isn't necessary as we should have calculated max_dun
++	 * correctly, but be safe.
++	 */
++	if (WARN_ON_ONCE(dun[0] > dkc->max_dun))
++		return DM_MAPIO_KILL;
++
++	bio_crypt_set_ctx(bio, &dkc->key, dun, GFP_NOIO);
++
++	return DM_MAPIO_REMAPPED;
++}
++
++static void default_key_status(struct dm_target *ti, status_type_t type,
++			       unsigned int status_flags, char *result,
++			       unsigned int maxlen)
++{
++	const struct default_key_c *dkc = ti->private;
++	unsigned int sz = 0;
++	int num_feature_args = 0;
++
++	switch (type) {
++	case STATUSTYPE_INFO:
++	case STATUSTYPE_IMA:
++		result[0] = '\0';
++		break;
++
++	case STATUSTYPE_TABLE:
++		/* Omit the key for now. */
++		DMEMIT("%s - %llu %s %llu", dkc->cipher_string, dkc->iv_offset,
++		       dkc->dev->name, (unsigned long long)dkc->start);
++
++		num_feature_args += !!ti->num_discard_bios;
++		if (dkc->sector_size != SECTOR_SIZE)
++			num_feature_args += 2;
++		if (dkc->key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)
++			num_feature_args += 1;
++		if (num_feature_args != 0) {
++			DMEMIT(" %d", num_feature_args);
++			if (ti->num_discard_bios)
++				DMEMIT(" allow_discards");
++			if (dkc->sector_size != SECTOR_SIZE) {
++				DMEMIT(" sector_size:%u", dkc->sector_size);
++				DMEMIT(" iv_large_sectors");
++			}
++			if (dkc->key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)
++				DMEMIT(" wrappedkey_v0");
++		}
++		break;
++	}
++}
++
++static int default_key_prepare_ioctl(struct dm_target *ti,
++				     struct block_device **bdev,
++				     unsigned int cmd, unsigned long arg,
++				     bool *forward)
++{
++	const struct default_key_c *dkc = ti->private;
++	const struct dm_dev *dev = dkc->dev;
++
++	*bdev = dev->bdev;
++
++	/* Only pass ioctls through if the device sizes match exactly. */
++	if (dkc->start != 0 ||
++	    ti->len != bdev_nr_sectors(dev->bdev))
++		return 1;
++	return 0;
++}
++
++static int default_key_iterate_devices(struct dm_target *ti,
++				       iterate_devices_callout_fn fn,
++				       void *data)
++{
++	const struct default_key_c *dkc = ti->private;
++
++	return fn(ti, dkc->dev, dkc->start, ti->len, data);
++}
++
++static void default_key_io_hints(struct dm_target *ti,
++				 struct queue_limits *limits)
++{
++	const struct default_key_c *dkc = ti->private;
++	const unsigned int sector_size = dkc->sector_size;
++
++	limits->logical_block_size =
++		max_t(unsigned int, limits->logical_block_size, sector_size);
++	limits->physical_block_size =
++		max_t(unsigned int, limits->physical_block_size, sector_size);
++	limits->io_min = max_t(unsigned int, limits->io_min, sector_size);
++}
++
++#ifdef CONFIG_BLK_DEV_ZONED
++static int default_key_report_zones(struct dm_target *ti,
++		struct dm_report_zones_args *args, unsigned int nr_zones)
++{
++	struct default_key_c *dkc = ti->private;
++
++	return dm_report_zones(dkc->dev->bdev, dkc->start,
++			dkc->start + dm_target_offset(ti, args->next_sector),
++			args, nr_zones);
++}
++#else
++#define default_key_report_zones NULL
++#endif
++
++static struct target_type default_key_target = {
++	.name			= "default-key",
++	.version		= {2, 1, 0},
++	.features		= DM_TARGET_PASSES_CRYPTO | DM_TARGET_ZONED_HM,
++	.report_zones		= default_key_report_zones,
++	.module			= THIS_MODULE,
++	.ctr			= default_key_ctr,
++	.dtr			= default_key_dtr,
++	.map			= default_key_map,
++	.status			= default_key_status,
++	.prepare_ioctl		= default_key_prepare_ioctl,
++	.iterate_devices	= default_key_iterate_devices,
++	.io_hints		= default_key_io_hints,
++};
++
++static int __init dm_default_key_init(void)
++{
++	return dm_register_target(&default_key_target);
++}
++
++static void __exit dm_default_key_exit(void)
++{
++	dm_unregister_target(&default_key_target);
++}
++
++module_init(dm_default_key_init);
++module_exit(dm_default_key_exit);
++
++MODULE_AUTHOR("Paul Lawrence <paullawrence@google.com>");
++MODULE_AUTHOR("Paul Crowley <paulcrowley@google.com>");
++MODULE_AUTHOR("Eric Biggers <ebiggers@google.com>");
++MODULE_DESCRIPTION(DM_NAME " target for encrypting filesystem metadata");
++MODULE_LICENSE("GPL");
+diff --git a/fs/crypto/inline_crypt.c b/fs/crypto/inline_crypt.c
+index 500397ca8a26fa20f9d4766716450dc5b93cf655..20db6e55b8a01df761332d4142dca5386520c11f 100644
+--- a/fs/crypto/inline_crypt.c
++++ b/fs/crypto/inline_crypt.c
+@@ -275,6 +275,8 @@ static void fscrypt_generate_dun(const struct fscrypt_inode_info *ci,
+  * otherwise fscrypt_mergeable_bio() won't work as intended.
+  *
+  * The encryption context will be freed automatically when the bio is freed.
++ *
++ * This function also handles setting bi_skip_dm_default_key when needed.
+  */
+ void fscrypt_set_bio_crypt_ctx(struct bio *bio, const struct inode *inode,
+ 			       u64 first_lblk, gfp_t gfp_mask)
+@@ -282,6 +284,9 @@ void fscrypt_set_bio_crypt_ctx(struct bio *bio, const struct inode *inode,
+ 	const struct fscrypt_inode_info *ci;
+ 	u64 dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
+ 
++	if (fscrypt_inode_should_skip_dm_default_key(inode))
++		bio_set_skip_dm_default_key(bio);
++
+ 	if (!fscrypt_inode_uses_inline_crypto(inode))
+ 		return;
+ 	ci = fscrypt_get_inode_info_raw(inode);
+@@ -355,6 +360,9 @@ EXPORT_SYMBOL_GPL(fscrypt_set_bio_crypt_ctx_bh);
+  * another way, such as I/O targeting only a single file (and thus a single key)
+  * combined with fscrypt_limit_io_blocks() to ensure DUN contiguity.
+  *
++ * This function also returns false if the next part of the I/O would need to
++ * have a different value for the bi_skip_dm_default_key flag.
++ *
+  * Return: true iff the I/O is mergeable
+  */
+ bool fscrypt_mergeable_bio(struct bio *bio, const struct inode *inode,
+@@ -366,6 +374,9 @@ bool fscrypt_mergeable_bio(struct bio *bio, const struct inode *inode,
+ 
+ 	if (!!bc != fscrypt_inode_uses_inline_crypto(inode))
+ 		return false;
++	if (bio_should_skip_dm_default_key(bio) !=
++	    fscrypt_inode_should_skip_dm_default_key(inode))
++		return false;
+ 	if (!bc)
+ 		return true;
+ 	ci = fscrypt_get_inode_info_raw(inode);
+@@ -400,7 +411,8 @@ bool fscrypt_mergeable_bio_bh(struct bio *bio,
+ 	u64 next_lblk;
+ 
+ 	if (!bh_get_inode_and_lblk_num(next_bh, &inode, &next_lblk))
+-		return !bio->bi_crypt_context;
++		return !bio->bi_crypt_context &&
++		       !bio_should_skip_dm_default_key(bio);
+ 
+ 	return fscrypt_mergeable_bio(bio, inode, next_lblk);
+ }
+diff --git a/fs/f2fs/data.c b/fs/f2fs/data.c
+index 868af1675510943dab318eb882cdd63f01b5377b..aaf14ac94a1aa9a03a54d5731734b81dd8bcd691 100644
+--- a/fs/f2fs/data.c
++++ b/fs/f2fs/data.c
+@@ -511,6 +511,8 @@ static void f2fs_set_bio_crypt_ctx(struct bio *bio, const struct inode *inode,
+ 	 */
+ 	if (!fio || !fio->encrypted_page)
+ 		fscrypt_set_bio_crypt_ctx(bio, inode, first_idx, gfp_mask);
++	else if (inode && fscrypt_inode_should_skip_dm_default_key(inode))
++		bio_set_skip_dm_default_key(bio);
+ }
+ 
+ static bool f2fs_crypt_mergeable_bio(struct bio *bio, const struct inode *inode,
+@@ -522,7 +524,10 @@ static bool f2fs_crypt_mergeable_bio(struct bio *bio, const struct inode *inode,
+ 	 * read/write raw data without encryption.
+ 	 */
+ 	if (fio && fio->encrypted_page)
+-		return !bio_has_crypt_ctx(bio);
++		return !bio_has_crypt_ctx(bio) &&
++			(bio_should_skip_dm_default_key(bio) ==
++			 (inode &&
++			  fscrypt_inode_should_skip_dm_default_key(inode)));
+ 
+ 	return fscrypt_mergeable_bio(bio, inode, next_idx);
+ }
+diff --git a/include/linux/blk-crypto.h b/include/linux/blk-crypto.h
+index 58b0c5254a678a296483bfaa72f069bc219b0d94..1858ed81c82346d4b129e7c29698edf235c256ef 100644
+--- a/include/linux/blk-crypto.h
++++ b/include/linux/blk-crypto.h
+@@ -171,6 +171,9 @@ static inline bool bio_has_crypt_ctx(struct bio *bio)
+ 
+ #endif /* CONFIG_BLK_INLINE_ENCRYPTION */
+ 
++static inline void bio_clone_skip_dm_default_key(struct bio *dst,
++						 const struct bio *src);
++
+ int __bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask);
+ /**
+  * bio_crypt_clone - clone bio encryption context
+@@ -186,9 +189,42 @@ int __bio_crypt_clone(struct bio *dst, struct bio *src, gfp_t gfp_mask);
+ static inline int bio_crypt_clone(struct bio *dst, struct bio *src,
+ 				  gfp_t gfp_mask)
+ {
++	bio_clone_skip_dm_default_key(dst, src);
+ 	if (bio_has_crypt_ctx(src))
+ 		return __bio_crypt_clone(dst, src, gfp_mask);
+ 	return 0;
+ }
+ 
++#if IS_ENABLED(CONFIG_DM_DEFAULT_KEY)
++static inline void bio_set_skip_dm_default_key(struct bio *bio)
++{
++	bio->bi_skip_dm_default_key = true;
++}
++
++static inline bool bio_should_skip_dm_default_key(const struct bio *bio)
++{
++	return bio->bi_skip_dm_default_key;
++}
++
++static inline void bio_clone_skip_dm_default_key(struct bio *dst,
++						 const struct bio *src)
++{
++	dst->bi_skip_dm_default_key = src->bi_skip_dm_default_key;
++}
++#else /* CONFIG_DM_DEFAULT_KEY */
++static inline void bio_set_skip_dm_default_key(struct bio *bio)
++{
++}
++
++static inline bool bio_should_skip_dm_default_key(const struct bio *bio)
++{
++	return false;
++}
++
++static inline void bio_clone_skip_dm_default_key(struct bio *dst,
++						 const struct bio *src)
++{
++}
++#endif /* !CONFIG_DM_DEFAULT_KEY */
++
+ #endif /* __LINUX_BLK_CRYPTO_H */
+diff --git a/include/linux/blk_types.h b/include/linux/blk_types.h
+index 47fe5631d9e2a1e5dbcea3c00a64d98422dc79cf..5c58cad4dd6999166777598fee769072bd88d7e9 100644
+--- a/include/linux/blk_types.h
++++ b/include/linux/blk_types.h
+@@ -259,6 +259,9 @@ struct bio {
+ 
+ #ifdef CONFIG_BLK_INLINE_ENCRYPTION
+ 	struct bio_crypt_ctx	*bi_crypt_context;
++#if IS_ENABLED(CONFIG_DM_DEFAULT_KEY)
++	bool			bi_skip_dm_default_key;
++#endif
+ #endif
+ 
+ #if defined(CONFIG_BLK_DEV_INTEGRITY)
+diff --git a/include/linux/fscrypt.h b/include/linux/fscrypt.h
+index c009d4afe91857042732afcacb7a5f56c123c9b0..0bd5560b38927bf73ad8c6547190c84cd05c11be 100644
+--- a/include/linux/fscrypt.h
++++ b/include/linux/fscrypt.h
+@@ -926,6 +926,20 @@ static inline u64 fscrypt_limit_io_blocks(const struct inode *inode, u64 lblk,
+ }
+ #endif /* !CONFIG_FS_ENCRYPTION_INLINE_CRYPT */
+ 
++#if IS_ENABLED(CONFIG_FS_ENCRYPTION) && IS_ENABLED(CONFIG_DM_DEFAULT_KEY)
++static inline bool
++fscrypt_inode_should_skip_dm_default_key(const struct inode *inode)
++{
++	return IS_ENCRYPTED(inode) && S_ISREG(inode->i_mode);
++}
++#else
++static inline bool
++fscrypt_inode_should_skip_dm_default_key(const struct inode *inode)
++{
++	return false;
++}
++#endif
++
+ /**
+  * fscrypt_inode_uses_inline_crypto() - test whether an inode uses inline
+  *					encryption

@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 12:01:00 +0000
+Subject: [PATCH] module: add a module sink that reports every module as loaded
+
+
+The Android images ship kernel modules built for their own kernel; a
+kernel with every driver built in can load none of them, and Android's
+first-stage init stops the boot when a listed module fails to load.
+Android's loaders count EEXIST as success: libmodprobe's Insmod()
+records the module as loaded, and first-stage init compares errno with
+EEXIST right after finit_module().
+
+Add CONFIG_VAN_MODULE_SINK (default n). init_module() copies the
+module image and finit_module() reads the module file as for a load,
+with its checks (capability, flags, a readable regular file that is
+not empty, an image at least as large as an ELF header) and security
+hooks; then they log the request (rate limited, with the file for
+finit_module()) and return -EEXIST without loading anything.
+delete_module() returns -EBUSY after its checks. No module is ever
+loaded, so /proc/modules stays empty. A weak apply_relocate_add() that
+fails lets an architecture without a module loader build with
+CONFIG_MODULES and CONFIG_MODULES_USE_ELF_RELA.
+---
+ kernel/module/Kconfig | 18 ++++++++++++++++++
+ kernel/module/main.c  | 40 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 58 insertions(+)
+
+diff --git a/kernel/module/Kconfig b/kernel/module/Kconfig
+index 2a1beebf1d37a1b1d56495cda90a124316f5d15d..adf076eed86139450cec45dd19b847e733890614 100644
+--- a/kernel/module/Kconfig
++++ b/kernel/module/Kconfig
+@@ -129,6 +129,24 @@ config MODULE_FORCE_LOAD
+ 	  --force).  Forced module loading sets the 'F' (forced) taint flag and
+ 	  is usually a really bad idea.
+ 
++config VAN_MODULE_SINK
++	bool "Module sink: report every module as loaded, load none"
++	help
++	  For a kernel with every driver built in that runs a userspace
++	  made for another kernel's modules, such as the Android images of
++	  VirtualAndroidNext. init_module() copies the module image and
++	  finit_module() reads the module file with the checks of a real
++	  load (capability, flags, a readable regular file, an image at least
++	  as large as an ELF header, security hooks), then both return
++	  -EEXIST without loading anything; module loaders (Android's
++	  first-stage init and libmodprobe, kmod) count that as an already
++	  loaded module.
++	  delete_module() returns -EBUSY. As no module is ever loaded,
++	  /proc/modules stays empty and the architecture needs no module
++	  loader (apply_relocate_add() has a default that fails).
++
++	  If unsure, say N.
++
+ config MODULE_UNLOAD
+ 	bool "Module unloading"
+ 	help
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+index fc5b17befb0b89da6027afa748e94e6eb047e618..5d798aaa04e25e8b6cee930cff043a9720705b24 100644
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -790,6 +790,10 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
+ 	if (len < 0)
+ 		return len;
+ 
++	/* The module sink loaded nothing and unloads nothing. */
++	if (IS_ENABLED(CONFIG_VAN_MODULE_SINK))
++		return -EBUSY;
++
+ 	audit_log_kern_module(name);
+ 
+ 	if (mutex_lock_interruptible(&module_mutex) != 0)
+@@ -2949,6 +2953,17 @@ static void module_deallocate(struct module *mod, struct load_info *info)
+ 	free_mod_mem(mod);
+ }
+ 
++#if defined(CONFIG_VAN_MODULE_SINK) && defined(CONFIG_MODULES_USE_ELF_RELA)
++/* The module sink loads nothing: an architecture may have no loader. */
++int __weak apply_relocate_add(Elf_Shdr *sechdrs, const char *strtab,
++			      unsigned int symindex, unsigned int relsec,
++			      struct module *me)
++{
++	pr_err("module %s: no module loader\n", module_name(me));
++	return -ENOEXEC;
++}
++#endif
++
+ int __weak module_finalize(const Elf_Ehdr *hdr,
+ 			   const Elf_Shdr *sechdrs,
+ 			   struct module *me)
+@@ -3603,6 +3618,14 @@ SYSCALL_DEFINE3(init_module, void __user *, umod,
+ 		return err;
+ 	}
+ 
++	/* The module sink: the image was copied and checked as for a load */
++	if (IS_ENABLED(CONFIG_VAN_MODULE_SINK)) {
++		pr_info_ratelimited("module sink: init_module of %lu bytes by %s[%d] ignored\n",
++				    len, current->comm, task_pid_nr(current));
++		free_copy(&info, 0);
++		return -EEXIST;
++	}
++
+ 	return load_module(&info, uargs, 0);
+ }
+ 
+@@ -3764,6 +3787,23 @@ SYSCALL_DEFINE3(finit_module, int, fd, const char __user *, uargs, int, flags)
+ 	CLASS(fd, f)(fd);
+ 	if (fd_empty(f))
+ 		return -EBADF;
++	if (IS_ENABLED(CONFIG_VAN_MODULE_SINK)) {
++		void *buf = NULL;
++		ssize_t len;
++
++		if (!(fd_file(f)->f_mode & FMODE_READ))
++			return -EBADF;
++		/* read as for a load (a regular file, its size, security) */
++		len = kernel_read_file(fd_file(f), 0, &buf, INT_MAX, NULL,
++				       (flags & MODULE_INIT_COMPRESSED_FILE) ?
++				       READING_MODULE_COMPRESSED : READING_MODULE);
++		if (len < 0)
++			return len;
++		vfree(buf);
++		pr_info_ratelimited("module sink: finit_module of %pD by %s[%d] ignored\n",
++				    fd_file(f), current->comm, task_pid_nr(current));
++		return -EEXIST;
++	}
+ 	return idempotent_init_module(fd_file(f), uargs, flags);
+ }
+ 

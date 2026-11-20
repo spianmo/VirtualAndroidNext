@@ -7,7 +7,8 @@ one, the base row has the tree of kernel/source.env, and every patch follows
 the rules of series_common.py: a --zero-commit export whose file name
 derives from its subject, whose author is the neutral identity of
 source.env with a +0000 date, and whose new files carry
-"SPDX-License-Identifier: GPL-2.0-only".
+"SPDX-License-Identifier: GPL-2.0-only" (files imported from Linux or the
+Android common kernel: their upstream identifier).
 
 --src <repo>: replay the series in a temporary worktree of a work repository
 at tag "base" and check the tree after every patch (fast; shares objects).

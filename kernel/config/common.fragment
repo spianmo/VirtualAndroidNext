@@ -16,10 +16,9 @@ CONFIG_LOG_BUF_SHIFT=17
 CONFIG_PRINTK_TIME=y
 CONFIG_FRAME_WARN=2048
 
-# The binary is one static host executable; no modules (stock .ko files
-# target another kernel).
+# The binary is one static host executable. Modules stay off here (stock
+# .ko files target another kernel); android.fragment adds the module sink.
 CONFIG_STATIC_LINK=y
-# CONFIG_MODULES is not set
 CONFIG_KERNEL_STACK_ORDER=2
 # CONFIG_UML_TIME_TRAVEL_SUPPORT is not set
 
@@ -55,7 +54,6 @@ CONFIG_TMPFS_XATTR=y
 CONFIG_BINFMT_ELF=y
 CONFIG_BINFMT_SCRIPT=y
 CONFIG_MULTIUSER=y
-CONFIG_SYSVIPC=y
 CONFIG_POSIX_MQUEUE=y
 CONFIG_FUTEX=y
 CONFIG_EPOLL=y
@@ -68,6 +66,9 @@ CONFIG_SECCOMP_FILTER=y
 CONFIG_UML_ARM64_ELF_HWCAP=0x32bfff
 CONFIG_UML_ARM64_ELF_HWCAP2=0x0
 CONFIG_UML_ARM64_MIDR=0x000f0010
+
+# The A64 userspace engine (umlmode=engine); build.sh links its library
+CONFIG_UML_ENGINE=y
 
 # Networking core (UNIX sockets are needed by any init)
 CONFIG_NET=y
