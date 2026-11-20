@@ -25,6 +25,8 @@ set(VAN_COMPONENTS
     engine     # A64 userspace execution engine (gadget interpreter, soft MMU)
     images     # stock emulator image catalog, profiles, installer, boot inputs
     devices    # host device models of the ranchu board
+    services   # AndroidPipe services (qemud, misc, clipboard, ...)
+    gfx        # host renderer (gfxstream) behind the graphics pipes
     runtime    # kernel loader and host bridge
     app        # iOS app: registers scripts/test.sh with CTest (macOS)
     tools      # developer tools that CMake builds
