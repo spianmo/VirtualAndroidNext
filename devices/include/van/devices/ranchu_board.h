@@ -28,9 +28,12 @@
 #include "van/devices/mmio.h"
 #include "van/devices/pl031.h"
 #include "van/devices/virtio/blk.h"
+#include "van/devices/virtio/console.h"
+#include "van/devices/virtio/input.h"
 #include "van/devices/virtio/mmio_transport.h"
-#include "van/devices/virtio/net_placeholder.h"
+#include "van/devices/virtio/net.h"
 #include "van/devices/virtio/rng.h"
+#include "van/devices/virtio/vsock.h"
 
 namespace van::devices::ranchu {
 
@@ -47,6 +50,7 @@ inline constexpr unsigned kSlotNet = 26;        // a003400
 inline constexpr unsigned kSlotFirstDisk = 27;  // a003600 .. a003e00
 inline constexpr unsigned kDiskCount = 5;
 inline constexpr unsigned kMaxExtraVirtio = 64;  // slots 32.., after a003e00
+inline constexpr unsigned kMaxTouchscreens = 11;  // virtio_input_multi_touch_1..11
 
 inline constexpr uint64_t kRtcBase = 0x09010000;
 inline constexpr unsigned kRtcSpi = 2;
@@ -122,7 +126,10 @@ struct BoardOptions {
     // (images/profiles owns everything that varies by API level); the
     // defaults are the stock board without the MMIO pipe.
     bool rng = true;
-    bool net = true;  // placeholder virtio-net at a003400
+    bool net = true;  // virtio-net at a003400
+    // Null: no network (link down, frames dropped). Must outlive the board.
+    virtio::NetBackend* net_backend = nullptr;
+    virtio::VirtioNet::Config net_config;
     std::array<DiskSpec, kDiskCount> disks{};
     bool battery = true;
     bool sync = true;
@@ -132,7 +139,19 @@ struct BoardOptions {
     // /firmware/android/fstab entries (first-stage mounts from the DT);
     // empty: no fstab node.
     std::vector<DtFstabEntry> dt_fstab;
-    // Further virtio devices, in slots 32.. (after a003e00), in order.
+    // Virtio devices after a003e00 (virtio7 and up), in this order: vsock,
+    // console, touchscreens 1..N, keyboard, then extra_virtio.
+    bool vsock = false;
+    uint64_t vsock_guest_cid = virtio::vsock::kDefaultGuestCid;
+    // AndroidPipe services (pipe_core) on vsock port 5000 (needs an
+    // executor); every other port is refused until the embedder listens on it.
+    bool vsock_pipe = true;
+    bool console = false;
+    std::vector<virtio::ConsolePortConfig> console_ports;
+    unsigned touchscreens = 0;  // virtio_input_multi_touch_1..N, N <= kMaxTouchscreens
+    bool keyboard = false;
+    std::string keyboard_name = "qwerty2";
+    // Further virtio devices, owned by the embedder, after the ones above.
     std::vector<virtio::VirtioDevice*> extra_virtio;
 
     // Boot.
@@ -148,15 +167,21 @@ struct BoardOptions {
     // Services the embedder provides. clock is required when rtc is set.
     const Clock* clock = nullptr;
     Scheduler* scheduler = nullptr;
+    // Runs the virtio transports' queue notifications (null: on the vCPU).
     Executor* virtio_executor = nullptr;
+    // Background work of the models: vsock notifications from host threads
+    // (pipe services' wakes); null: virtio_executor. vsock with vsock_pipe
+    // needs one of the two, or a wake would wait for the guest's next kick.
+    Executor* executor = nullptr;
     goldfish::AddressSpaceMemory* address_space_memory = nullptr;  // null: anonymous blocks
     goldfish::PipeCore* pipe_core = nullptr;                       // null: PipeCore::global()
     std::optional<int64_t> rtc_utc_seconds_at_zero;                // null: host time now
 
     // Defaults for tools and tests, not authoritative: the stock device set
-    // of an API level (MMIO pipe on 28-32, goldfish_address_space from 29).
-    // Minor versions are not told apart, and no DT fstab entries are set.
-    // The runtime fills BoardOptions from the image profile instead.
+    // of an API level (MMIO pipe on 28-32, goldfish_address_space and
+    // virtio-input from 29, vsock and virtio-serial with the stock ports
+    // from 31). Minor versions are not told apart, and no DT fstab entries
+    // are set. The runtime fills BoardOptions from the image profile instead.
     static BoardOptions for_api_level(int api_level);
 };
 
@@ -184,7 +209,12 @@ public:
     virtio::VirtioMmioTransport* virtio_slot(unsigned slot) const;
     virtio::VirtioBlk* disk(Disk disk) const;
     virtio::VirtioRng* rng() const { return rng_.get(); }
-    virtio::VirtioNetPlaceholder* net() const { return net_.get(); }
+    virtio::VirtioNet* net() const { return net_.get(); }
+    virtio::VirtioVsock* vsock() const { return vsock_.get(); }
+    virtio::VirtioConsole* console() const { return console_.get(); }
+    // virtio_input_multi_touch_<index>, index 1..touchscreens.
+    virtio::VirtioTouchscreen* touchscreen(unsigned index = 1) const;
+    virtio::VirtioKeyboard* keyboard() const { return keyboard_.get(); }
     goldfish::GoldfishBattery* battery() const { return battery_.get(); }
     goldfish::GoldfishSync* sync() const { return sync_.get(); }
     goldfish::GoldfishPipe* pipe() const { return pipe_.get(); }
@@ -208,8 +238,13 @@ private:
     MmioBus bus_;
     std::vector<unsigned> lines_;  // every interrupt line the board drives
 
+    // Devices before slots_: the transports are destroyed first.
     std::unique_ptr<virtio::VirtioRng> rng_;
-    std::unique_ptr<virtio::VirtioNetPlaceholder> net_;
+    std::unique_ptr<virtio::VirtioNet> net_;
+    std::unique_ptr<virtio::VirtioVsock> vsock_;
+    std::unique_ptr<virtio::VirtioConsole> console_;
+    std::vector<std::unique_ptr<virtio::VirtioTouchscreen>> touchscreens_;
+    std::unique_ptr<virtio::VirtioKeyboard> keyboard_;
     std::array<std::unique_ptr<virtio::MemoryBlockBackend>, kDiskCount> placeholder_disks_;
     std::array<std::unique_ptr<virtio::VirtioBlk>, kDiskCount> disks_;
     std::vector<std::unique_ptr<virtio::VirtioMmioTransport>> slots_;

@@ -4,7 +4,7 @@
 // hw/android/android_pipe.c: the service registry behind android_pipe.h, the
 // "pipe:<service>[:<args>]" connector handshake, snapshot streams, and the
 // built-in "zero" and "pingpong" services. Transport-neutral: goldfish_pipe
-// drives it today, a vsock transport can drive it later.
+// and the vsock pipe port (virtio/vsock_pipe.h) drive it.
 //
 // Connector semantics (android-emu AndroidPipe / ConnectorPipe): a new guest
 // pipe's first write(s) carry a NUL-terminated name, normally

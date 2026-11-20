@@ -47,6 +47,7 @@ VirtioMmioTransport::VirtioMmioTransport(const GuestMemory& memory, IrqLine irq,
 {
     if (device_) {
         queues_.resize(device_->num_queues());
+        device_->bind(this);
     }
 }
 
@@ -57,6 +58,9 @@ VirtioMmioTransport::~VirtioMmioTransport()
     if (!wait_idle(10 * kNsPerSec)) {
         log(LogLevel::Error, "virtio-mmio", "executor tasks still pending 10 s into destruction");
         std::abort();
+    }
+    if (device_) {
+        device_->bind(nullptr);
     }
 }
 
@@ -419,6 +423,12 @@ bool VirtioMmioTransport::run_locked(const std::function<void(VirtioTransport&)>
     if (!live()) return false;
     fn(*this);
     return true;
+}
+
+void VirtioMmioTransport::run_host(const std::function<void(VirtioTransport&)>& fn)
+{
+    std::lock_guard lock(mutex_);
+    fn(*this);
 }
 
 }  // namespace van::devices::virtio

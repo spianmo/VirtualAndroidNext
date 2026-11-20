@@ -12,7 +12,9 @@ at most three directory levels below the image directory) this runs
     device there and runs through its path (same name, same virtioN, same
     vdX); a labelled address without a board device is an error,
   - every board disk and the network device are labelled, when the policy
-    labels arm64 virtio_mmio paths at all, and
+    labels arm64 virtio_mmio paths at all,
+  - every other board virtio device (vsock, console, input, ...) lies after
+    a003e00 and is virtio7 or later, so that no labelled path moves, and
   - on API 33 and later, whose vendor policies label the ranchu paths,
     at least one labelled path was checked.
 """
@@ -38,6 +40,10 @@ RANCHU_ADDRESSES = {f"{0xa000000 + 0x200 * n:x}" for n in range(32)} | {
 }
 # The first API level whose vendor policy labels ranchu platform paths.
 FIRST_LABELLED_API = 33
+# The last stock slot (vde) and its virtio index.
+LAST_STOCK_SLOT = 0xa003e00
+LAST_STOCK_INDEX = 6
+VIRTIO_PATH = re.compile(r"^/devices/platform/([0-9a-f]+)\.virtio_mmio/virtio(\d+)(/.*)?$")
 
 
 def board_paths(tool: str, api: int) -> list[str]:
@@ -79,6 +85,15 @@ def check(tool: str, api: int, policy: Path) -> tuple[list[str], int]:
             if "/block/" in p or p.endswith("/net"):
                 if not any(g == p or g.startswith(p + "/") for g in labelled):
                     errors.append(f"api {api}: the board's {p} is not labelled by the policy")
+    for p in ours:
+        m = VIRTIO_PATH.match(p)
+        if not m or m.group(3):
+            continue  # not virtio, or a disk / the network device (checked above)
+        addr, index = int(m.group(1), 16), int(m.group(2))
+        if addr == 0xa003200:
+            continue  # virtio-rng, the stock virtio0
+        if addr <= LAST_STOCK_SLOT or index <= LAST_STOCK_INDEX:
+            errors.append(f"api {api}: the board's {p} is not after the stock slots (virtio7+)")
     if api >= FIRST_LABELLED_API and checked == 0:
         errors.append(f"api {api}: no labelled ranchu platform path was checked")
     return errors, checked

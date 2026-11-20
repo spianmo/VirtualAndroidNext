@@ -61,7 +61,7 @@ inline constexpr uint32_t kMmioWindowSize = 0x200;
 inline constexpr uint32_t kInterruptVring = 1;
 inline constexpr uint32_t kInterruptConfig = 2;
 
-class VirtioMmioTransport final : public MmioDevice, private VirtioTransport {
+class VirtioMmioTransport final : public MmioDevice, private VirtioTransport, private VirtioHost {
 public:
     struct Options {
         // How the interrupt line is driven: Edge pulses the line when new
@@ -82,7 +82,7 @@ public:
     VirtioMmioTransport(const GuestMemory& memory, IrqLine irq, VirtioDevice* device)
         : VirtioMmioTransport(memory, irq, device, Options{}) {}
     // Waits (10 s at most, then aborts) until every executor task of this
-    // transport has run or been destroyed.
+    // transport has run or been destroyed, then unbinds the device.
     ~VirtioMmioTransport() override;
 
     uint64_t mmio_read(uint64_t offset, unsigned size) override;
@@ -93,6 +93,9 @@ public:
     // live (DRIVER_OK unset, or broken) `fn` is not called; returns whether
     // it ran.
     bool run_locked(const std::function<void(VirtioTransport&)>& fn);
+    // Runs `fn` with the transport lock held even when the device is not
+    // live (VirtioHost; devices' host APIs use it through bind()).
+    void run_host(const std::function<void(VirtioTransport&)>& fn) override;
 
     VirtioDevice* device() const { return device_; }
     uint32_t device_id() const;
@@ -123,6 +126,7 @@ private:
     SplitVirtqueue* queue(unsigned index) override;
     const GuestMemory& memory() const override { return memory_; }
     uint64_t negotiated_features() const override { return driver_features_; }
+    bool driver_ok() const override { return live(); }
     void notify_used(unsigned index) override;
     void notify_config() override;
     void device_error(const char* reason) override;
@@ -145,7 +149,9 @@ private:
     Options options_;
     std::vector<QueueState> queues_;
 
-    mutable std::mutex mutex_;
+    // Re-entrant: device callbacks into host code may call the device's host
+    // API (run_host) on the same thread.
+    mutable std::recursive_mutex mutex_;
     uint32_t status_ = 0;
     uint32_t device_features_sel_ = 0;
     uint32_t driver_features_sel_ = 0;

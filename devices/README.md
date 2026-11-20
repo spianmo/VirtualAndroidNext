@@ -14,7 +14,7 @@ engine or the runtime.
 | `include/van/devices/guest_memory.h` | `GuestMemory` (guest-physical regions, bounds-checked access) |
 | `include/van/devices/clock.h`, `event_loop.h` | `Clock`, `Scheduler`, `Timer`, `Executor`, `EventLoop` |
 | `include/van/devices/fdt.h` | FDT tree, writer (version 17) and strict reader (16 and 17) |
-| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net placeholder |
+| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard) |
 | `include/van/devices/goldfish/` | goldfish_battery, goldfish_sync, goldfish_pipe v2 + pipe core, goldfish_address_space |
 | `include/van/devices/android_pipe.h` | the AndroidPipe service ABI (C) |
 | `include/van/devices/pl031.h` | PL031 RTC |
@@ -87,7 +87,7 @@ paths (fstab, ueventd, SELinux genfscon):
 | `virtio_mmio@a003200` | | `<0 57 1>` | virtio-rng, probes as virtio0 |
 | `virtio_mmio@a003400` | | `<0 58 1>` | virtio-net, virtio1 |
 | `virtio_mmio@a003600` .. `@a003e00` | | `<0 59..63 1>` | disks vda system, vdb cache, vdc userdata, vdd metadata, vde vendor = virtio2..6 |
-| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+ |
+| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, touchscreens 1..N, keyboard, then `BoardOptions::extra_virtio` (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`) |
 | `goldfish_sync@a070000` | 0x2000 | `<0 21 4>` | `google,goldfish-sync` |
 | `goldfish_pipe@a060000` | 0x2000 | `<0 20 4>` | `google,android-pipe`; when `BoardOptions::pipe` is set |
 | `goldfish_battery@a040000` | 0x1000 | `<0 17 4>` | `google,goldfish-battery` |
@@ -106,6 +106,10 @@ resulting device names, virtioN numbers and vdX names in probe order.
 Kernel requirements that follow:
 
 - `OF`, `OF_IRQ` and an irqchip for `van,uml-intc`; `VIRTIO_MMIO`.
+- Built in (`=y`), because the module sink drops the stock modules:
+  `VIRTIO_VSOCKETS` (with `VSOCKETS`), `VIRTIO_CONSOLE` (selects
+  `HVC_DRIVER`), `VIRTIO_INPUT` and `VIRTIO_NET`. The console ports' hvcN
+  numbers hold only if no other hvc backend registers before virtio_console.
 - The PL031 is an AMBA device: `ARM_AMBA`, `COMMON_CLK` (fixed clock
   `apb-pclk` named `apb_pclk`), `RTC_DRV_PL031`, and nesting resource claims
   under the logic_iomem regions (MMIO-call bus contract).
@@ -150,8 +154,79 @@ base. The runtime maps host blocks into that guest-physical range through
   WRITE_ZEROES (with UNMAP), read-only, seg_max, blk_size, topology, MQ
   advertisement. `FileBlockBackend` (pread/pwrite, hole punching) and
   `MemoryBlockBackend`.
-- **virtio-rng**, **virtio-net placeholder** (link down, TX dropped, keeps
-  a003400 = virtio1).
+- **Host-side APIs** of the virtio devices run under the transport lock
+  through `VirtioDevice::bind()` (the transport binds itself) and
+  `VirtioHost::run_host()`, which runs even when the driver is not live; the
+  lock is re-entrant, so a device callback into host code may call the
+  device's API again. Callbacks into host code must not block. A device's
+  `VirtioHostLink` counts the calls in flight: destroying a transport waits
+  for them, and later calls do nothing until the device is destroyed.
+- **virtio-rng**.
+- **virtio-net**: MAC, STATUS, MRG_RXBUF (optional), MTU (optional); no
+  offloads, one queue pair. The 12-byte `virtio_net_hdr_v1` with
+  `num_buffers` (1 unless a frame spans merged buffers). Frames from the
+  `NetBackend` (`NetReceiver::receive()`, any thread) wait for rx buffers
+  (bounded) and drop while the driver is not live or the link is down;
+  guest frames go to `NetBackend::send()` under the transport lock. The
+  device attaches to its backend when its transport binds it and detaches
+  when the transport goes or the device is destroyed; `attach(nullptr)`
+  returns only after the backend's `receive()` calls in flight.
+  `NullNetBackend` (link down; the board's default) and `LoopbackNetBackend`
+  (echo, tests). A backend must not hold a lock across `receive()` that its
+  `send()` takes.
+- **virtio-vsock**: stream sockets, guest CID 77 (configurable), host CID 2.
+  Guest REQUESTs to a host port with a listener become a `VsockStream`
+  (RESPONSE), every other port gets RST (the guest's 5001 probe must fail);
+  `connect()` opens host -> guest connections (adbd on 5555). Credit flow
+  control both ways: host writes are bounded by the guest's buf_alloc minus
+  the bytes in flight, with CREDIT_REQUEST when out of credit; the guest may
+  have `buf_alloc` (256 KiB) unconsumed bytes per connection (beyond that:
+  RST), consumed bytes advance fwd_cnt in every header and in a
+  CREDIT_UPDATE once the guest's view of the free space drops below
+  min(64 KiB, buf_alloc / 2) or on CREDIT_REQUEST. SHUTDOWN is reported
+  after the data before it; SHUTDOWN of both directions is answered with
+  RST. Replies wait for rx buffers (the tx ring is left alone past
+  `max_queued_packets`). `transport_reset()` closes everything and sends
+  VIRTIO_VSOCK_EVENT_TRANSPORT_RESET (the driver rereads the CID).
+  `VsockStream::notify()` is the only call allowed with foreign locks held;
+  it runs `on_notify()` on the device's executor (or at the next device
+  activity without one).
+- **AndroidPipe over vsock** (`vsock_pipe_acceptor()`, port 5000): the
+  connector string `pipe:<service>[:<args>]\0` and the service stream go
+  through the same `PipeCore` as goldfish_pipe; unknown or refused services
+  get RST; after a short `sendBuffers()` count the rest is offered again
+  (as the goldfish_pipe guest driver retries), and once the service takes
+  nothing (`PIPE_ERROR_AGAIN` or 0) the bytes stay in the stream (credit
+  backpressure) until `PIPE_WAKE_WRITE`; `android_pipe_host_close()`
+  becomes SHUTDOWN after the service is drained, the guest's close closes
+  the service. Lock order: transport lock, then pipe lock; service wakes
+  only set flags and `notify()`.
+- **virtio-console** with MULTIPORT (31 ports, QEMU's queue sizes): the
+  DEVICE_READY / PORT_ADD / PORT_READY handshake, then CONSOLE_PORT, RESIZE
+  (console ports with a size), PORT_NAME and PORT_OPEN per port in QEMU's
+  order; the guest's PORT_OPEN tracks open()/close(); host data waits
+  (bounded) until the guest has the port open. Guest data a handler does
+  not take is offered again after `resume_read()`: a generic port keeps
+  the guest's buffer until then (the guest's writes block); a console port
+  returns every buffer at once, as QEMU does (Linux's hvc `put_chars()`
+  spins for it with interrupts off), and buffers up to `port_buffer` bytes,
+  dropping guest output beyond that. A handler may remove its own port
+  from a callback (freed after the outermost call). Hotplug sends
+  PORT_ADD / PORT_REMOVE. `stock_ports(api)`: 31+ hvc0 and hvc1 (console
+  ports 0, 1) and "bluetooth"; 36+ also "uwb" (console port 2, hvc2) before
+  it. hvcN follows CONSOLE_PORT order (port id order) as long as no other
+  hvc backend registers first. A device reset drops buffered host data.
+- **virtio-input**: the config selectors (ID_NAME, ID_SERIAL, ID_DEVIDS,
+  PROP_BITS, EV_BITS, ABS_INFO), the event queue (bounded FIFO, whole
+  frames dropped when full or when the driver is not live) and the status
+  queue. `VirtioTouchscreen`: `virtio_input_multi_touch_<N>` (QEMU's
+  0627:0003), INPUT_PROP_DIRECT, BTN_TOUCH, ABS_MT_SLOT (10 slots),
+  TRACKING_ID (0..0xffff), POSITION_X/Y (0..0x7fff), PRESSURE (0..0x400; a
+  contact always reports pressure > 0, which Android otherwise reads as
+  hovering); `touch()` sends type-B frames. `VirtioKeyboard`: "qwerty2"
+  (0627:0001) with exactly the keys of `/vendor/usr/keylayout/qwerty2.kl`,
+  LEDs on the status queue, no EV_REP (Android repeats keys itself);
+  KEY_HOMEPAGE (172) is sent as KEY_HOME (102), the layout's only Home key.
 - **goldfish_battery**: every register of the upstream driver; `update()`
   raises AC/BATTERY_STATUS_CHANGED for the fields that changed.
 - **goldfish_sync**: the ACK driver's protocol; host API as the renderer's
@@ -171,9 +246,14 @@ base. The runtime maps host blocks into that guest-physical range through
 ## Threading rules
 
 - Every model is thread-safe on its own lock (the pipe models on the pipe
-  lock). Models never create threads; time comes from the embedder's
-  `Scheduler`, background work from its `Executor`; both, the `Clock`,
-  `GuestMemory`, `IrqController` and the backends must outlive the board.
+  lock, the virtio devices on their transport's re-entrant lock). Models
+  never create threads; time comes from the embedder's `Scheduler`,
+  background work from its `Executor`; both, the `Clock`, `GuestMemory`,
+  `IrqController` and the backends must outlive the board.
+- Destroying the board destroys the transports first (each waits for the
+  host calls in flight), then the models. A `NetBackend` may deliver
+  frames until its device detaches it; every other host thread must stop
+  calling the models' APIs before the board is destroyed.
 - An `Executor` runs every posted task or destroys it (when it stops, or
   inside `post()` once stopped); it never runs one inside `post()`, which
   callers may invoke with a device lock held. A virtio transport's task
@@ -181,9 +261,9 @@ base. The runtime maps host blocks into that guest-physical range through
   example `EventLoop::stop()`) before destroying the board is allowed.
 - `Timer::arm*`/`disarm` never wait; `Timer::cancel()` and destruction wait
   for a running callback, so never call them with a lock the callback takes.
-- Waits in destructors are bounded: a timer callback or transport task still
-  running after 10 s aborts the process (as `EventLoop::stop()` does) rather
-  than letting it run on freed memory.
+- Waits in destructors are bounded: a timer callback, transport task or
+  host call still running after 10 s aborts the process (as
+  `EventLoop::stop()` does) rather than letting it run on freed memory.
 - Host APIs that wait for the guest (`GoldfishSync::create_*`) are bounded
   (5 s default) and must run on host threads, not vCPUs.
 
@@ -192,16 +272,25 @@ base. The runtime maps host blocks into that guest-physical range through
 Everything that varies by API level (support tier, pipe transport, DT fstab,
 default RAM) is owned by the image profiles (`images/profiles/`). The
 runtime joins the two: it sets `BoardOptions`' device switches (`pipe`,
-`address_space`, ...) and `dt_fstab` entries (the profile's `[dt_fstab]`
+`address_space`, `vsock`, `console` and `console_ports`, `touchscreens`,
+`keyboard`, ...) and `dt_fstab` entries (the profile's `[dt_fstab]`
 section, variables expanded) from the profile; devices does not depend on
 images. RAM is not a board option: physmem is set up by the kernel, and
-`memory_node` only adds an explicit `/memory` node.
+`memory_node` only adds an explicit `/memory` node. `net_backend` (null: no
+network), `vsock_guest_cid` (77), `vsock_pipe` (serve `pipe_core` on port
+5000), `virtio_executor` (the transports' queue notifications; null: on the
+vCPU) and `executor` (the models' background work: vsock notifications
+from host threads; null: `virtio_executor`) are the embedder's. `vsock`
+with `vsock_pipe` needs one of the two executors (`create()` fails
+otherwise): a service's wake would wait for the guest's next kick.
 
 `BoardOptions::for_api_level(api)` is a default for tools and tests, not a
-second profile: the MMIO pipe on 28-32 and goldfish_address_space from 29,
-without minor versions, fstab entries or RAM. `van-devices-dtb` uses it and
-takes `--pipe`, `--memory BASE SIZE` and `--dt-fstab NAME.PROP=VALUE` on
-top.
+second profile: the MMIO pipe on 28-32, goldfish_address_space and
+virtio-input (one touchscreen and the keyboard) from 29, vsock and
+virtio-serial with `VirtioConsole::stock_ports(api)` from 31, without minor
+versions, fstab entries or RAM. `van-devices-dtb` uses it (without pipe
+services: it runs nothing) and takes `--pipe`, `--memory BASE SIZE` and
+`--dt-fstab NAME.PROP=VALUE` on top.
 
 ## Build and test
 
@@ -213,11 +302,19 @@ ctest --test-dir .build/devices -L tooling --output-on-failure
 ```
 
 Unit tests drive each model as its Linux driver does, against fake guest
-memory. `devices-dtb-dtc` (tooling) decompiles the board DTB with `dtc`,
-checks the node set and that `dtc` reports no warnings; it is registered when
+memory (`tests/support/`: the virtio-mmio driver and split rings, and the
+vsock guest of `virtio_transport.c`, which also checks the host's credit).
+The vsock, pipe-over-vsock, net and console tests also run host threads
+against the device, and `devices-teardown` destroys transports and the
+board under host threads; run them under ThreadSanitizer on the build
+server (`-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-fsanitize=thread
+-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread`) and under `host-asan`.
+`devices-dtb-dtc` (tooling) decompiles the board DTB with `dtc`, checks
+the node set and that `dtc` reports no warnings; it is registered when
 `dtc` is found (`-DVAN_DTC=<path>` points at one). `devices-stock-genfscon`
 (integration) checks `--sysfs` against the genfscon paths of the stock
 vendor policies: every labelled path at a ranchu platform address must run
-through a board device there, and API 33+ policies must yield checked paths;
+through a board device there, every other virtio device must lie after
+a003e00 as virtio7 or later, and API 33+ policies must yield checked paths;
 `-DVAN_DEVICES_STOCK_ROOT=<dir>` names a directory of unpacked
 `<api>-default/` trees.

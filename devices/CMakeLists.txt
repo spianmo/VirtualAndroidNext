@@ -15,11 +15,16 @@ add_library(van_devices STATIC
     src/pl031.cpp
     src/ranchu_board.cpp
     src/virtio/split_queue.cpp
+    src/virtio/host_link.cpp
     src/virtio/mmio_transport.cpp
     src/virtio/block_backend.cpp
     src/virtio/blk.cpp
     src/virtio/rng.cpp
-    src/virtio/net_placeholder.cpp
+    src/virtio/net.cpp
+    src/virtio/vsock.cpp
+    src/virtio/vsock_pipe.cpp
+    src/virtio/console.cpp
+    src/virtio/input.cpp
     src/goldfish/battery.cpp
     src/goldfish/sync.cpp
     src/goldfish/pipe_core.cpp

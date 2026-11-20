@@ -13,12 +13,18 @@ set(VAN_DEVICES_TESTS
     virtio_mmio
     virtio_blk
     virtio_rng
+    virtio_vsock
+    vsock_pipe
+    virtio_console
+    virtio_input
+    virtio_net
     battery
     sync
     pipe
     address_space
     pl031
     board
+    teardown
 )
 foreach(name IN LISTS VAN_DEVICES_TESTS)
     add_executable(van-devices-test-${name} test_${name}.cpp)

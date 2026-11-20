@@ -119,6 +119,9 @@ int main(int argc, char** argv)
     options.memory_node = memory_node;
     options.dt_fstab = fstab;
     options.pipe = options.pipe || pipe;
+    // Nothing runs here: no executor, so no pipe services (the DTB and the
+    // sysfs paths do not depend on them).
+    options.vsock_pipe = false;
     if (initrd) {
         options.initrd_start = initrd_start;
         options.initrd_end = initrd_end;

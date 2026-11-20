@@ -3,7 +3,6 @@
 #include "fake_guest.h"
 #include "van/devices/irq.h"
 #include "van/devices/virtio/mmio_transport.h"
-#include "van/devices/virtio/net_placeholder.h"
 #include "van/devices/virtio/rng.h"
 #include "virtio_driver.h"
 
@@ -53,29 +52,4 @@ TEST(system_entropy_source_produces_bytes)
     int nonzero = 0;
     for (uint8_t v : buf) nonzero += v != 0;
     CHECK(nonzero > 500);
-}
-
-TEST(net_placeholder_identity_config_and_tx_drop)
-{
-    FakeGuest g;
-    IrqController irqs;
-    VirtioNetPlaceholder net;
-    VirtioMmioTransport t(g.memory, IrqLine(&irqs, 90), &net);
-    VirtioDriver d(t, g);
-    CHECK_EQ(d.r(mmio_reg::kDeviceId), kDeviceIdNet);
-    const uint64_t f = d.device_features();
-    CHECK(f & feature_bit(net::kFeatureMac));
-    CHECK(f & feature_bit(net::kFeatureStatus));
-    CHECK_EQ(t.mmio_read(mmio_reg::kConfig + 0, 1), 0x52u);
-    CHECK_EQ(t.mmio_read(mmio_reg::kConfig + 5, 1), 0x56u);
-    CHECK_EQ(t.mmio_read(mmio_reg::kConfig + 6, 2), 0u);  // link down
-    REQUIRE(d.probe(f, {256, 256}));
-    const uint64_t rx = g.alloc(1526), tx = g.alloc(64);
-    d.submit(0, {{rx, 1526, true}});
-    uint32_t id, len;
-    CHECK(!d.queues[0]->get_used(id, len));  // nothing ever arrives
-    d.submit(1, {{tx, 64, false}});
-    REQUIRE(d.queues[1]->get_used(id, len));
-    CHECK_EQ(len, 0u);
-    CHECK_EQ(net.dropped_frames(), 1u);
 }

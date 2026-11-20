@@ -106,8 +106,10 @@ public:
         return true;
     }
 
-    void set_used_event(uint16_t v) { guest_.put<uint16_t>(avail + 4 + 2 * uint64_t{size_}, v); }
-    void set_avail_flags(uint16_t f) { guest_.put<uint16_t>(avail, f); }
+    // Ring indices and flags are shared with the device while it runs on
+    // another thread: atomic, as the device side reads them.
+    void set_used_event(uint16_t v) { store_index(avail + 4 + 2 * uint64_t{size_}, v); }
+    void set_avail_flags(uint16_t f) { store_index(avail, f); }
     void write_raw_desc(uint16_t i, uint64_t addr, uint32_t len, uint16_t flags, uint16_t next)
     {
         const uint64_t d = desc + 16 * uint64_t{i};
@@ -139,6 +141,10 @@ private:
     uint16_t load_index(uint64_t gpa) const
     {
         return __atomic_load_n(reinterpret_cast<const uint16_t*>(guest_.host(gpa)), __ATOMIC_SEQ_CST);
+    }
+    void store_index(uint64_t gpa, uint16_t v)
+    {
+        __atomic_store_n(reinterpret_cast<uint16_t*>(guest_.host(gpa)), v, __ATOMIC_SEQ_CST);
     }
     uint16_t take()
     {

@@ -7,8 +7,10 @@
 
 #include "check.h"
 #include "fake_guest.h"
+#include "van/devices/event_loop.h"
 #include "van/devices/ranchu_board.h"
 #include "virtio_driver.h"
+#include "vsock_guest.h"
 
 using namespace van::devices;
 using namespace van::devices::ranchu;
@@ -32,11 +34,13 @@ uint64_t reg_address(const FdtNode& n)
 struct Rig {
     FakeGuest guest;
     HostClock clock;
+    EventLoop loop{clock};  // outlives the board
     IrqController irqs;
     std::unique_ptr<RanchuBoard> board;
     explicit Rig(BoardOptions o = BoardOptions::for_api_level(37))
     {
         o.clock = &clock;
+        if (!o.executor) o.executor = &loop;
         o.rtc_utc_seconds_at_zero = 0;
         std::string error;
         board = RanchuBoard::create(guest.memory, irqs, o, &error);
@@ -88,7 +92,8 @@ TEST(stock_layout_on_the_bus)
     REQUIRE(rig.board != nullptr);
     const MmioBus& bus = rig.board->bus();
     CHECK(bus.sealed());
-    CHECK_EQ(rig.board->virtio_slot_count(), 32u);
+    // 32 stock slots, then vsock, console, touchscreen 1, keyboard.
+    CHECK_EQ(rig.board->virtio_slot_count(), 36u);
     for (unsigned n = 0; n < 32; n++) {
         const MmioRegion* r = bus.find(0xa000000 + 0x200 * uint64_t{n});
         REQUIRE(r != nullptr);
@@ -101,6 +106,12 @@ TEST(stock_layout_on_the_bus)
                                                     : 0;
         CHECK_EQ(id, want);
     }
+    const uint32_t extra_ids[] = {virtio::kDeviceIdVsock, virtio::kDeviceIdConsole, virtio::kDeviceIdInput,
+                                  virtio::kDeviceIdInput};
+    for (unsigned n = 32; n < 36; n++) {
+        CHECK_EQ(*bus.read_phys(virtio_slot_base(n) + virtio::mmio_reg::kDeviceId, 4), extra_ids[n - 32]);
+    }
+    CHECK_EQ(virtio_slot_base(32), 0xa004000u);
     CHECK_EQ(virtio_slot_base(kSlotRng), 0xa003200u);
     CHECK_EQ(virtio_slot_base(kSlotNet), 0xa003400u);
     CHECK_EQ(virtio_slot_base(kSlotFirstDisk), 0xa003600u);
@@ -172,7 +183,7 @@ TEST(device_tree_matches_the_stock_contract)
         CHECK(n->prop("dma-coherent") != nullptr);
         virtio_nodes++;
     }
-    CHECK_EQ(virtio_nodes, 32u);
+    CHECK_EQ(virtio_nodes, 36u);
 
     const FdtNode* batt = fdt->find("/goldfish_battery@a040000");
     REQUIRE(batt != nullptr);
@@ -269,15 +280,24 @@ TEST(platform_devices_as_linux_names_them)
         }
     }
     CHECK(paths == simulated);
-    REQUIRE(devices.size() == 7 + 4);  // 7 virtio + sync, battery, address space, RTC
+    // 7 stock virtio + 4 after a003e00 + sync, battery, address space, RTC.
+    REQUIRE(devices.size() == 11 + 4);
     CHECK_STR(devices[0].name, "a003200.virtio_mmio");
     CHECK_EQ(devices[0].virtio_index, 0);
     CHECK_EQ(devices[0].virtio_device_id, virtio::kDeviceIdEntropy);
+    CHECK_STR(devices[1].sysfs_path(), "/devices/platform/a003400.virtio_mmio/virtio1/net");
     CHECK_STR(devices[2].sysfs_path(), "/devices/platform/a003600.virtio_mmio/virtio2/block/vda");
     CHECK_STR(devices[6].block_name, "vde");
-    CHECK_STR(devices[7].name, "a070000.goldfish_sync");
-    CHECK_EQ(devices[7].virtio_index, -1);
-    CHECK_STR(devices[10].sysfs_path(), "/devices/platform/9010000.pl031");
+    // The extra devices follow, as virtio7.., leaving virtio0..6 in place.
+    CHECK_STR(devices[7].sysfs_path(), "/devices/platform/a004000.virtio_mmio/virtio7");
+    CHECK_EQ(devices[7].virtio_device_id, virtio::kDeviceIdVsock);
+    CHECK_STR(devices[8].sysfs_path(), "/devices/platform/a004200.virtio_mmio/virtio8");
+    CHECK_EQ(devices[8].virtio_device_id, virtio::kDeviceIdConsole);
+    CHECK_STR(devices[9].sysfs_path(), "/devices/platform/a004400.virtio_mmio/virtio9");
+    CHECK_STR(devices[10].sysfs_path(), "/devices/platform/a004600.virtio_mmio/virtio10");
+    CHECK_STR(devices[11].name, "a070000.goldfish_sync");
+    CHECK_EQ(devices[11].virtio_index, -1);
+    CHECK_STR(devices[14].sysfs_path(), "/devices/platform/9010000.pl031");
 }
 
 TEST(bootargs_initrd_and_extra_virtio)
@@ -297,14 +317,24 @@ TEST(bootargs_initrd_and_extra_virtio)
     CHECK_EQ(*chosen->prop("linux,initrd-start")->u32(), 0x48000000u);
     CHECK_EQ(*chosen->prop("linux,initrd-end")->u32(), 0x481c1ec0u);
     CHECK(fdt.find("/memory@40000000") == nullptr);
-    // The extra device comes after a003e00 and becomes virtio7.
-    CHECK_EQ(rig.board->virtio_slot_count(), 33u);
-    const FdtNode* extra = fdt.find("/virtio_mmio@a004000");
+    // The embedder's device comes after the board's own extras (vsock,
+    // console, touchscreen, keyboard): slot 36 = a004800, virtio11.
+    CHECK_EQ(rig.board->virtio_slot_count(), 37u);
+    const FdtNode* extra = fdt.find("/virtio_mmio@a004800");
     REQUIRE(extra != nullptr);
-    CHECK((*extra->prop("interrupts")->cells()) == std::vector<uint32_t>({0, 64, 1}));
-    CHECK_EQ(*rig.board->bus().read_phys(0xa004000 + virtio::mmio_reg::kDeviceId, 4), virtio::kDeviceIdEntropy);
+    CHECK((*extra->prop("interrupts")->cells()) == std::vector<uint32_t>({0, 68, 1}));
+    CHECK_EQ(*rig.board->bus().read_phys(0xa004800 + virtio::mmio_reg::kDeviceId, 4), virtio::kDeviceIdEntropy);
     const auto paths = simulate_linux(*rig.board, fdt);
-    CHECK(std::find(paths.begin(), paths.end(), "/devices/platform/a004000.virtio_mmio/virtio7") != paths.end());
+    CHECK(std::find(paths.begin(), paths.end(), "/devices/platform/a004800.virtio_mmio/virtio11") != paths.end());
+    // Without the board's extras it is the first after a003e00.
+    BoardOptions bare = BoardOptions::for_api_level(37);
+    bare.vsock = bare.console = bare.keyboard = false;
+    bare.touchscreens = 0;
+    bare.extra_virtio.push_back(&extra_rng);
+    Rig rig_bare(bare);
+    REQUIRE(rig_bare.board != nullptr);
+    CHECK_EQ(rig_bare.board->virtio_slot_count(), 33u);
+    CHECK_EQ(*rig_bare.board->bus().read_phys(0xa004000 + virtio::mmio_reg::kDeviceId, 4), virtio::kDeviceIdEntropy);
 
     BoardOptions big = BoardOptions::for_api_level(37);
     big.initrd_start = 0x100000000ull;
@@ -328,6 +358,17 @@ TEST(tool_defaults_per_api_level)
     CHECK(!BoardOptions::for_api_level(28).address_space);
     CHECK(BoardOptions::for_api_level(29).address_space);
     CHECK(BoardOptions::for_api_level(28).dt_fstab.empty());
+    // virtio-input from 29 (28 has goldfish_events); vsock and
+    // virtio-serial with the stock ports from 31.
+    for (int api : {28, 29, 30, 31, 33, 35, 36, 37}) {
+        const BoardOptions o = BoardOptions::for_api_level(api);
+        CHECK_EQ(o.touchscreens, api >= 29 ? 1u : 0u);
+        CHECK_EQ(o.keyboard, api >= 29);
+        CHECK_EQ(o.vsock, api >= 31);
+        CHECK_EQ(o.console, api >= 31);
+        CHECK_EQ(o.console_ports.size(), api >= 36 ? 4u : api >= 31 ? 3u : 0u);
+        CHECK_EQ(o.vsock_guest_cid, 77u);
+    }
 
     Rig r28(BoardOptions::for_api_level(28));
     REQUIRE(r28.board != nullptr);
@@ -422,15 +463,18 @@ TEST(bad_options_are_refused)
         CHECK(!error.empty());
     }
     HostClock clock;
+    EventLoop loop(clock);
     {
         IrqController small(64);
         BoardOptions o = BoardOptions::for_api_level(37);
         o.clock = &clock;
+        o.executor = &loop;
         CHECK(RanchuBoard::create(g.memory, small, o, &error) == nullptr);
     }
     auto refused = [&](BoardOptions o) {
         IrqController irqs;
         o.clock = &clock;
+        o.executor = &loop;
         error.clear();
         const bool ok = RanchuBoard::create(g.memory, irqs, o, &error) == nullptr;
         if (ok) CHECK(!error.empty());
@@ -466,6 +510,106 @@ TEST(bad_options_are_refused)
         IrqController irqs;
         BoardOptions o = BoardOptions::for_api_level(37);
         o.clock = &clock;
+        o.executor = &loop;
         CHECK(RanchuBoard::create(g.memory, irqs, o, &error) != nullptr);
     }
+    {
+        // Pipe services over vsock wake the guest from host threads: they
+        // need an executor (virtio_executor serves when executor is unset).
+        IrqController irqs;
+        BoardOptions o = BoardOptions::for_api_level(37);
+        o.clock = &clock;
+        error.clear();
+        CHECK(RanchuBoard::create(g.memory, irqs, o, &error) == nullptr);
+        CHECK(error.find("executor") != std::string::npos);
+        o.virtio_executor = &loop;
+        CHECK(RanchuBoard::create(g.memory, irqs, o, &error) != nullptr);
+        o.virtio_executor = nullptr;
+        o.vsock_pipe = false;
+        CHECK(RanchuBoard::create(g.memory, irqs, o, &error) != nullptr);
+    }
+    loop.stop();
+}
+
+TEST(extra_devices_never_move_labelled_paths)
+{
+    // For every API level's default set, the paths of the stock slots are
+    // the ones of the bare stock board: extras only add virtio7 and up.
+    BoardOptions bare = BoardOptions::for_api_level(37);
+    bare.vsock = bare.console = bare.keyboard = false;
+    bare.touchscreens = 0;
+    Rig base(bare);
+    REQUIRE(base.board != nullptr);
+    const std::vector<std::string> stock = simulate_linux(*base.board, base.board->device_tree());
+    for (int api = 28; api <= 37; api++) {
+        BoardOptions o = BoardOptions::for_api_level(api);
+        o.touchscreens = api >= 29 ? kMaxTouchscreens : 0;
+        o.pipe = false;
+        o.address_space = true;
+        Rig rig(o);
+        REQUIRE(rig.board != nullptr);
+        const std::vector<std::string> paths = simulate_linux(*rig.board, rig.board->device_tree());
+        std::vector<std::string> kept;
+        for (const std::string& p : paths) {
+            if (p.find("virtio_mmio") == std::string::npos || p < "/devices/platform/a004000") {
+                kept.push_back(p);
+            } else {
+                // a004000 and up: virtio7 or later.
+                const size_t at = p.find("/virtio", p.find(".virtio_mmio") + 12);
+                REQUIRE(at != std::string::npos);
+                CHECK(std::stoi(p.substr(at + 7)) >= 7);
+            }
+        }
+        CHECK(kept == stock);
+    }
+    std::string error;
+    BoardOptions many = BoardOptions::for_api_level(37);
+    many.touchscreens = kMaxTouchscreens + 1;
+    HostClock clock;
+    many.clock = &clock;
+    many.vsock_pipe = false;
+    IrqController irqs;
+    FakeGuest g;
+    CHECK(RanchuBoard::create(g.memory, irqs, many, &error) == nullptr);
+}
+
+TEST(tier1_devices_on_the_board)
+{
+    goldfish::PipeCore core;
+    virtio::LoopbackNetBackend loop;
+    BoardOptions o = BoardOptions::for_api_level(37);
+    o.pipe_core = &core;
+    o.net_backend = &loop;
+    Rig rig(o);
+    REQUIRE(rig.board != nullptr);
+    // Network: the backend's link state, the emulator's MAC.
+    REQUIRE(rig.board->net() != nullptr);
+    CHECK(rig.board->net()->link_up());
+    CHECK_EQ(rig.board->virtio_slot(kSlotNet)->mmio_read(virtio::mmio_reg::kConfig, 1), 0x52u);
+    // Input: the idc names.
+    REQUIRE(rig.board->touchscreen(1) != nullptr);
+    CHECK_STR(rig.board->touchscreen(1)->config().name, "virtio_input_multi_touch_1");
+    CHECK(rig.board->touchscreen(2) == nullptr);
+    REQUIRE(rig.board->keyboard() != nullptr);
+    CHECK_STR(rig.board->keyboard()->config().name, "qwerty2");
+    // Console: the stock ports.
+    REQUIRE(rig.board->console() != nullptr);
+    CHECK(rig.board->console()->find_port("uwb") != nullptr);
+    CHECK(rig.board->console()->find_port("bluetooth") != nullptr);
+    // vsock: CID 77, pipe services on 5000, 5001 refused.
+    REQUIRE(rig.board->vsock() != nullptr);
+    CHECK_EQ(rig.board->vsock()->guest_cid(), 77u);
+    van_test::GuestVsock gv(*rig.board->virtio_slot(32), rig.guest);
+    REQUIRE(gv.probe(16));
+    namespace vs = virtio::vsock;
+    gv.send(gv.to_host(4000, vs::kPingPort, vs::kOpRequest));
+    van_test::VsockPacket p;
+    CHECK(gv.take(vs::kOpRst, p));
+    gv.send(gv.to_host(4001, vs::kPipePort, vs::kOpRequest));
+    REQUIRE(gv.take(vs::kOpResponse, p));
+    gv.send_rw(4001, vs::kPipePort, std::string("pipe:pingpong\0ok", 16));
+    CHECK_STR(gv.take_data(vs::kPipePort, 4001), "ok");
+    // A board reset closes the connection.
+    rig.board->reset();
+    CHECK_EQ(rig.board->vsock()->connection_count(), 0u);
 }

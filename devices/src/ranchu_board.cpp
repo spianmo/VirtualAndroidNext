@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <ctime>
 
+#include "van/devices/virtio/vsock_pipe.h"
+
 namespace van::devices::ranchu {
 namespace {
 
@@ -67,6 +69,14 @@ BoardOptions BoardOptions::for_api_level(int api_level)
     o.pipe = api_level >= 28 && api_level <= 32;
     // The API 28 kernel was built without goldfish_address_space.
     o.address_space = api_level >= 29;
+    // 28 has goldfish_events; 29+ virtio-input (one screen is enough here,
+    // the stock emulator adds 11 for its extra displays).
+    o.touchscreens = api_level >= 29 ? 1 : 0;
+    o.keyboard = api_level >= 29;
+    // 31+: virtio-vsock (CID 77) and virtio-serial.
+    o.vsock = api_level >= 31;
+    o.console = api_level >= 31;
+    o.console_ports = virtio::VirtioConsole::stock_ports(api_level);
     return o;
 }
 
@@ -105,10 +115,15 @@ void RanchuBoard::configure_line(unsigned line, IrqTrigger trigger)
 bool RanchuBoard::build(std::string* error)
 {
     const BoardOptions& o = options_;
-    if (o.extra_virtio.size() > kMaxExtraVirtio) {
+    if (o.touchscreens > kMaxTouchscreens) {
+        return fail(error, "at most 11 touchscreens");
+    }
+    const size_t extras = (o.vsock ? 1 : 0) + (o.console ? 1 : 0) + o.touchscreens + (o.keyboard ? 1 : 0) +
+                          o.extra_virtio.size();
+    if (extras > kMaxExtraVirtio) {
         return fail(error, "too many extra virtio devices");
     }
-    const unsigned slots = kVirtioStockSlots + static_cast<unsigned>(o.extra_virtio.size());
+    const unsigned slots = kVirtioStockSlots + static_cast<unsigned>(extras);
     const unsigned highest_line = spi_line(kVirtioSpiBase + slots - 1);
     if (highest_line >= irqs_.size()) {
         return fail(error, "the interrupt controller has too few lines for the board");
@@ -118,6 +133,12 @@ bool RanchuBoard::build(std::string* error)
     }
     if (o.scheduler && o.clock && &o.scheduler->clock() != o.clock) {
         return fail(error, "the scheduler must use the board clock");
+    }
+    // Pipe services wake the guest from their own threads; without an
+    // executor that wake would wait for the guest's next kick.
+    Executor* const background = o.executor ? o.executor : o.virtio_executor;
+    if (o.vsock && o.vsock_pipe && !background) {
+        return fail(error, "vsock pipe services need an executor (BoardOptions::executor)");
     }
     if (o.memory_node) {
         const MemoryRange& m = *o.memory_node;
@@ -156,7 +177,7 @@ bool RanchuBoard::build(std::string* error)
         devices[kSlotRng] = rng_.get();
     }
     if (o.net) {
-        net_ = std::make_unique<virtio::VirtioNetPlaceholder>();
+        net_ = std::make_unique<virtio::VirtioNet>(o.net_backend, o.net_config);
         devices[kSlotNet] = net_.get();
     }
     for (unsigned d = 0; d < kDiskCount; d++) {
@@ -169,8 +190,37 @@ bool RanchuBoard::build(std::string* error)
         disks_[d] = std::make_unique<virtio::VirtioBlk>(*backend, spec.config);
         devices[kSlotFirstDisk + d] = disks_[d].get();
     }
-    for (size_t i = 0; i < o.extra_virtio.size(); i++) {
-        devices[kVirtioStockSlots + i] = o.extra_virtio[i];
+    // After a003e00: the vendor genfscon pins virtio0..6 to the stock slots.
+    unsigned next = kVirtioStockSlots;
+    if (o.vsock) {
+        virtio::VirtioVsock::Options vo;
+        vo.guest_cid = o.vsock_guest_cid;
+        vo.executor = background;
+        vsock_ = std::make_unique<virtio::VirtioVsock>(vo);
+        if (o.vsock_pipe) {
+            goldfish::PipeCore& core = o.pipe_core ? *o.pipe_core : goldfish::PipeCore::global();
+            vsock_->listen(virtio::vsock::kPipePort, virtio::vsock_pipe_acceptor(core));
+        }
+        devices[next++] = vsock_.get();
+    }
+    if (o.console) {
+        virtio::VirtioConsole::Options co;
+        co.ports = o.console_ports;
+        console_ = std::make_unique<virtio::VirtioConsole>(co);
+        devices[next++] = console_.get();
+    }
+    for (unsigned i = 1; i <= o.touchscreens; i++) {
+        virtio::VirtioTouchscreen::Options to;
+        to.index = i;
+        touchscreens_.push_back(std::make_unique<virtio::VirtioTouchscreen>(to));
+        devices[next++] = touchscreens_.back().get();
+    }
+    if (o.keyboard) {
+        keyboard_ = std::make_unique<virtio::VirtioKeyboard>(o.keyboard_name);
+        devices[next++] = keyboard_.get();
+    }
+    for (virtio::VirtioDevice* d : o.extra_virtio) {
+        devices[next++] = d;
     }
     virtio::VirtioMmioTransport::Options topt;
     topt.trigger = IrqTrigger::Edge;
@@ -245,6 +295,11 @@ bool RanchuBoard::build(std::string* error)
 virtio::VirtioMmioTransport* RanchuBoard::virtio_slot(unsigned slot) const
 {
     return slot < slots_.size() ? slots_[slot].get() : nullptr;
+}
+
+virtio::VirtioTouchscreen* RanchuBoard::touchscreen(unsigned index) const
+{
+    return index >= 1 && index <= touchscreens_.size() ? touchscreens_[index - 1].get() : nullptr;
 }
 
 virtio::VirtioBlk* RanchuBoard::disk(Disk disk) const

@@ -4,9 +4,10 @@
 
 For the tool's default device set of several API levels: dtc accepts the
 blob without warnings, the node set is the stock one (names that become the
-sysfs paths the vendor partition hard-codes), and recompiling the decompiled
-source gives the same tree. The optional /memory node and DT fstab entries
-are exercised on one API level each.
+sysfs paths the vendor partition hard-codes) plus the extra virtio slots
+after a003e00, and recompiling the decompiled source gives the same tree.
+The optional /memory node and DT fstab entries are exercised on one API
+level each.
 """
 from __future__ import annotations
 
@@ -19,6 +20,13 @@ import tempfile
 from pathlib import Path
 
 STOCK_VIRTIO = [f"virtio_mmio@{0xa000000 + 0x200 * n:x}" for n in range(32)]
+
+
+def extra_virtio(api: int) -> list[str]:
+    """The tool defaults' slots after a003e00: vsock and console from 31,
+    touchscreen 1 and keyboard from 29 (BoardOptions::for_api_level)."""
+    count = (2 if api >= 31 else 0) + (2 if api >= 29 else 0)
+    return [f"virtio_mmio@{0xa000000 + 0x200 * n:x}" for n in range(32, 32 + count)]
 COMMON = {
     "goldfish_battery@a040000",
     "goldfish_sync@a070000",
@@ -71,8 +79,9 @@ def check_api(tool: str, dtc: str, api: int, work: Path) -> list[str]:
     dts = r.stdout
     nodes = top_level_nodes(dts)
     virtio = [n for n in nodes if n.startswith("virtio_mmio@")]
-    if virtio != STOCK_VIRTIO:
-        errors.append(f"api {api}: virtio_mmio nodes not in stock ascending order: {virtio[:3]}...")
+    if virtio != STOCK_VIRTIO + extra_virtio(api):
+        errors.append(f"api {api}: virtio_mmio nodes are not the stock slots then the extras, ascending: "
+                      f"{len(virtio)} nodes, first {virtio[:3]}")
     want = set(COMMON)
     if api == 37:
         want.add("memory@100000000")
@@ -83,7 +92,7 @@ def check_api(tool: str, dtc: str, api: int, work: Path) -> list[str]:
     missing = want - set(nodes)
     if missing:
         errors.append(f"api {api}: missing nodes {sorted(missing)}")
-    unexpected = set(nodes) - want - set(STOCK_VIRTIO)
+    unexpected = set(nodes) - want - set(STOCK_VIRTIO) - set(extra_virtio(api))
     if unexpected:
         errors.append(f"api {api}: unexpected nodes {sorted(unexpected)}")
     for needle in ('compatible = "linux,ranchu";', 'compatible = "van,uml-intc";',
@@ -123,7 +132,7 @@ def main() -> int:
     scratch = os.environ.get("VAN_TEST_SCRATCH")
     errors: list[str] = []
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
-        for api in (28, 29, 30, 33, 37):
+        for api in (28, 29, 30, 31, 33, 36, 37):
             errors += check_api(args.tool, args.dtc, api, Path(tmp))
     for e in errors:
         print(e, file=sys.stderr)
