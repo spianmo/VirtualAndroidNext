@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # API 28, Android 9 (kernel 4.4 era). The kernel mounts system (vda1) as root
-# itself: no initrd. vendor is mounted early from the device-tree fstab.
-# /data uses FDE (dm-crypt, key on vdd). Binder misc devices, no binderfs.
-# The SELinux policy lacks permissions newer kernels check: permissive.
+# itself: no initrd, hence no debug ramdisk (init has no force_debuggable
+# either). vendor is mounted early from the device-tree fstab. /data uses FDE
+# (dm-crypt, key on vdd). Binder misc devices, no binderfs. Input is
+# goldfish_events. The SELinux policy lacks permissions newer kernels check:
+# permissive.
 include = era-cmdline.inc
 
 [profile]
@@ -19,9 +21,19 @@ initrd = none
 root = /dev/vda1
 dt_fstab = vendor
 selinux = permissive
+debug_ramdisk = none
 
 [kernel]
+# /dev/binder, /dev/hwbinder, /dev/vndbinder beside binderfs.
+cmdline += binder.misc_devices=1
 features += binder_devices devicetree_fstab dm_crypt goldfish_events
+
+[devices]
+# The stock kernel has no goldfish_address_space; input is goldfish_events.
+address_space = 0
+touchscreens = 0
+keyboard = 0
+goldfish_events = 1
 
 [transport]
 binder = devices

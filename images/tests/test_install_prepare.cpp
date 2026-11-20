@@ -129,6 +129,7 @@ TEST(install, every_layout)
     };
     for (const Want &w : {Want{vt::Layout::Api33, "gpt-super", "seed", "image", "gpt-metadata", "api33", 1},
                           Want{vt::Layout::Api30, "gpt-super", "seed", "image", "gpt-metadata", "api30", 2},
+                          Want{vt::Layout::Api29, "gpt-super", "seed", "image", "raw", "api29", 3},
                           Want{vt::Layout::Api28, "gpt-system", "seed", "image", "raw", "api28", 3},
                           Want{vt::Layout::Api24, "bare-ext4", "seed", "none", "none", "", 0},
                           Want{vt::Layout::Api37Ps16k, "gpt-super", "empty_data_disk", "image", "gpt-metadata", "", 0}}) {
@@ -347,12 +348,29 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(bc.at("androidboot.qemu.adb.pubkey"), std::string("QAAAAFAKEKEY= user@host"));
     CHECK_EQ(bc.at("androidboot.qemu.vsync"), std::string("30"));
     CHECK_EQ(bc.at("androidboot.extra.key"), std::string("yes"));
-    CHECK_EQ(bc.at("androidboot.hardware.gralloc"), std::string("ranchu"));
     CHECK_EQ(bc.at("androidboot.dalvik.vm.heapsize"), std::string("576m"));
-    CHECK_EQ(bc.at("androidboot.qemu.cpuvulkan.version"), std::string("4210688"));
+    CHECK_EQ(bc.at("androidboot.qemu.skin"), std::string("720x1280"));
+    // Not in the B1 set: the host has no Wi-Fi, codecs or CPU Vulkan; gralloc
+    // defaults to ranchu.
+    for (const char *k : {"androidboot.hardware.gralloc", "androidboot.qemu.cpuvulkan.version",
+                          "androidboot.qemu.virtiowifi", "androidboot.qemu.hwcodec.avcdec",
+                          "androidboot.qemu.avd_name", "androidboot.qemu.camera_hq_edge_processing"})
+        CHECK(!bc.count(k));
     CHECK(!bc.count("androidboot.logcat"));
     CHECK(!bc.count("androidboot.selinux"));
     CHECK(!bc.count("androidboot.first_stage_console"));
+    CHECK(!bc.count("androidboot.verifiedbootstate"));
+    CHECK(!bc.count("androidboot.debug.sf.nobootanimation"));
+    CHECK_EQ(r.boot.selinux, std::string("enforcing"));
+    CHECK(r.boot.boot_animation);
+    CHECK_EQ(r.boot.hw_timeout_multiplier, 0u);
+    CHECK(r.boot.debug_props.empty());
+    // The display the host reports: the default skin and density, the
+    // overridden vsync.
+    CHECK_EQ(r.boot.display.width, 720u);
+    CHECK_EQ(r.boot.display.height, 1280u);
+    CHECK_EQ(r.boot.display.density, 320u);
+    CHECK_EQ(r.boot.display.vsync, 30u);
 
     // initrd = stock ramdisk, zero padding, overlay cpio, bootconfig.
     CHECK(r.boot.initrd.has_value());
@@ -398,12 +416,43 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK(io::read_file(r.boot.disks[3].path, 64 << 20) == io::read_file(inst.dir / "encryptionkey.img", 64 << 20));
 
     json::Value boot = json::parse(io::read_file(r.boot_json));
-    CHECK_EQ(boot.at("format").as_int(), std::int64_t(1));
+    CHECK_EQ(boot.at("format").as_int(), std::int64_t(2));
     CHECK_EQ(boot.at("kernel_cmdline").as_string(), r.boot.kernel_cmdline);
     CHECK_EQ(boot.at("disks").items().size(), std::size_t(5));
-    CHECK_EQ(boot.at("transport").get_string("pipe"), std::string("vsock"));
-    CHECK_EQ(boot.at("transport").at("vsock_pipe_port").as_int(), std::int64_t(5000));
-    CHECK_EQ(boot.at("transport").at("vsock_guest_cid").as_int(), std::int64_t(77));
+    // docs/architecture.md: graphics on the goldfish pipe, the rest on vsock.
+    const json::Value &tr = boot.at("transport");
+    CHECK_EQ(tr.get_string("graphics"), std::string("goldfish_pipe"));
+    CHECK_EQ(tr.get_string("pipe_device"), std::string("goldfish_pipe_dprctd"));
+    CHECK_EQ(tr.get_string("services"), std::string("vsock"));
+    CHECK_EQ(tr.get_string("services_fallback"), std::string("none"));
+    CHECK_EQ(tr.get_string("adb"), std::string("vsock"));
+    CHECK_EQ(tr.at("graphics_services").items().size(), std::size_t(3));
+    CHECK_EQ(tr.at("graphics_services").items()[0].as_string(), std::string("opengles"));
+    CHECK(tr.find("pipe") == nullptr);
+    CHECK_EQ(tr.at("vsock_pipe_port").as_int(), std::int64_t(5000));
+    CHECK_EQ(tr.at("vsock_guest_cid").as_int(), std::int64_t(77));
+    CHECK_EQ(tr.at("vsock_host_cid").as_int(), std::int64_t(2));
+    CHECK_EQ(tr.at("vsock_refused_port").as_int(), std::int64_t(5001));
+    CHECK_EQ(tr.at("adb_port").as_int(), std::int64_t(5555));
+    // The board: every stock device of API 37, uwb console port included.
+    const json::Value &dev = boot.at("devices");
+    for (const char *k : {"rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
+                          "keyboard"})
+        CHECK(dev.at(k).as_bool());
+    CHECK(!dev.at("goldfish_events").as_bool());
+    CHECK_EQ(dev.at("touchscreens").as_int(), std::int64_t(1));
+    const auto &ports = dev.at("console_ports").items();
+    CHECK_EQ(ports.size(), std::size_t(4));
+    CHECK_EQ(ports[2].get_string("name"), std::string("uwb"));
+    CHECK(ports[2].at("console").as_bool());
+    CHECK_EQ(ports[3].get_string("name"), std::string("bluetooth"));
+    CHECK(!ports[3].at("console").as_bool());
+    CHECK_EQ(ports[3].at("id").as_int(), std::int64_t(3));
+    CHECK_EQ(boot.at("display").at("width").as_int(), std::int64_t(720));
+    CHECK_EQ(boot.at("display").at("density").as_int(), std::int64_t(320));
+    CHECK(boot.at("boot_animation").as_bool());
+    CHECK_EQ(boot.at("hw_timeout_multiplier").as_int(), std::int64_t(0));
+    CHECK(boot.at("debug_props").members().empty());
     CHECK_EQ(boot.at("disks").items()[4].at("mmio").as_int(), std::int64_t(0xa003e00));
     CHECK_EQ(boot.at("serial").as_string(), std::string("TESTSERIAL1"));
     // The public reader returns what prepare wrote.
@@ -416,12 +465,14 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK(back.initrd.has_value());
     CHECK_EQ(back.initrd->bootconfig_offset, in.bootconfig_offset);
     CHECK_EQ(back.image_dir, inst.dir);
+    CHECK_EQ(back.devices.console_ports, r.boot.devices.console_ports);
+    CHECK_EQ(back.transport.graphics_services, r.boot.transport.graphics_services);
     std::string other = io::read_file(r.boot_json);
-    other.replace(other.find("\"format\": 1"), 11, "\"format\": 9");
-    CHECK_THROWS_WITH(BootInputs::from_json(other), "format 9");
+    other.replace(other.find("\"format\": 2"), 11, "\"format\": 1");
+    CHECK_THROWS_WITH(BootInputs::from_json(other), "format 1");
     CHECK_THROWS(BootInputs::from_json("{}"));
     CHECK_EQ(boot.at("device_tree").get_string("hardware"), std::string("ranchu"));
-    CHECK_EQ(boot.at("qemud_props").get_string("qemu.sf.lcd_density"), std::string("440"));
+    CHECK_EQ(boot.at("qemud_props").get_string("qemu.sf.lcd_density"), std::string("320"));
     CHECK(boot.at("qemud_props").find("qemu.timezone") == nullptr);
     CHECK_EQ(io::read_file(dir / "vm" / "cmdline.txt"), r.boot.kernel_cmdline + "\n");
 
@@ -465,9 +516,21 @@ TEST(prepare, api30_cmdline_props)
     CHECK_EQ(r.boot.initrd->bootconfig_size, std::uint64_t(0));
     CHECK_THROWS(bootconfig::parse(io::read_file(r.boot.initrd->path)));
     json::Value boot = json::parse(io::read_file(r.boot_json));
-    CHECK_EQ(boot.at("transport").get_string("pipe"), std::string("goldfish_pipe"));
+    // 28-30: every pipe service, adb included, on the goldfish pipe.
+    CHECK_EQ(boot.at("transport").get_string("graphics"), std::string("goldfish_pipe"));
+    CHECK_EQ(boot.at("transport").get_string("services"), std::string("goldfish_pipe"));
+    CHECK_EQ(boot.at("transport").get_string("services_fallback"), std::string("none"));
+    CHECK_EQ(boot.at("transport").get_string("pipe_device"), std::string("goldfish_pipe"));
     CHECK_EQ(boot.at("transport").get_string("adb"), std::string("qemud"));
     CHECK_EQ(boot.at("qemud_props").get_string("qemu.logcat"), std::string("start"));
+    CHECK_EQ(boot.at("qemud_props").get_string("qemu.cmdline"),
+             std::string("androidboot.logcat=*:I androidboot.consolepipe=qemu_pipe,pipe:logcat"));
+    CHECK(!boot.at("devices").at("vsock").as_bool());
+    CHECK(!boot.at("devices").at("console").as_bool());
+    CHECK(boot.at("devices").at("console_ports").items().empty());
+    CHECK(boot.at("devices").at("pipe").as_bool());
+    CHECK(has(r.boot.kernel_cmdline, "qemu.skin=720x1280"));
+    CHECK(!has(r.boot.kernel_cmdline, "binder.misc_devices=1"));
     // The same instance always gets the same serial, generated once and kept
     // in instance.json, also when the instance directory moves.
     PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), s);
@@ -485,6 +548,153 @@ TEST(prepare, api30_cmdline_props)
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, std::string("GIVEN1"));
     s.serial.clear();
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, r.boot.serial);
+}
+
+TEST(prepare, api37_b1_options)
+{
+    // The B1 launch: no boot animation, permissive SELinux, the debug ramdisk
+    // with ro.hw_timeout_multiplier.
+    fs::path dir = vt::scratch("prepare37-b1");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api37, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.serial = "B1SERIAL";
+    s.userdata_mib = 64;
+    s.no_boot_animation = true;
+    s.selinux = "permissive";
+    s.hw_timeout_multiplier = 20;
+    s.debug_props["persist.example"] = "x y";
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.kernel_cmdline,
+             std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on bootconfig"));
+    // research R1 section 6: the exact bootconfig.
+    const std::map<std::string, std::string> want = {
+        {"androidboot.boot_devices", "a003600.virtio_mmio"},
+        {"androidboot.dalvik.vm.heapsize", "576m"},
+        {"androidboot.debug.hwui.renderer", "skiagl"},
+        {"androidboot.debug.sf.nobootanimation", "1"},
+        {"androidboot.hardware", "ranchu"},
+        {"androidboot.hardware.gltransport", "pipe"},
+        {"androidboot.hardware.vulkan", "ranchu"},
+        {"androidboot.logcat", "*:I"},
+        {"androidboot.opengles.version", "196608"},
+        {"androidboot.qemu", "1"},
+        {"androidboot.qemu.camera_protocol_ver", "1"},
+        {"androidboot.qemu.gltransport.drawFlushInterval", "800"},
+        {"androidboot.qemu.gltransport.name", "pipe"},
+        {"androidboot.qemu.settings.system.screen_off_timeout", "2147483647"},
+        {"androidboot.qemu.skin", "720x1280"},
+        {"androidboot.qemu.vsync", "60"},
+        {"androidboot.selinux", "permissive"},
+        {"androidboot.serialno", "B1SERIAL"},
+        {"androidboot.vbmeta.digest", "3f7c1a0da110857be30997f221bcefb8f0f687866fd41cfa56f0604357d4ca84"},
+        {"androidboot.vbmeta.hash_alg", "sha256"},
+        {"androidboot.vbmeta.size", "6784"},
+        {"androidboot.verifiedbootstate", "orange"},
+        {"androidboot.veritymode", "enforcing"},
+    };
+    CHECK_EQ(as_map(r.boot.androidboot), want);
+    CHECK_EQ(r.boot.selinux, std::string("permissive"));
+    CHECK(!r.boot.boot_animation);
+    CHECK_EQ(r.boot.hw_timeout_multiplier, 20u);
+    CHECK_EQ(as_map(r.boot.debug_props),
+             (std::map<std::string, std::string>{{"persist.example", "x y"}, {"ro.hw_timeout_multiplier", "20"}}));
+    // The overlay: modules.load, /force_debuggable and /adb_debug.prop.
+    std::string initrd = io::read_file(r.boot.initrd->path);
+    auto entries = cpio::read_newc(std::string_view(initrd).substr(std::size_t(r.boot.initrd->overlay_offset),
+                                                                   std::size_t(r.boot.initrd->overlay_size)));
+    std::map<std::string, std::string> files;
+    for (const auto &e : entries)
+        if ((e.mode & 0170000) == 0100000)
+            files[e.name] = e.data;
+    CHECK_EQ(files, (std::map<std::string, std::string>{
+                        {"adb_debug.prop", "persist.example=x y\nro.hw_timeout_multiplier=20\n"},
+                        {"force_debuggable", ""},
+                        {"lib/modules/modules.load", ""}}));
+    auto parsed = bootconfig::parse(initrd);
+    CHECK_EQ(as_map(bootconfig::parse_text(parsed.text)), want);
+    BootInputs back = BootInputs::load(r.boot_json);
+    CHECK_EQ(back.to_json(), r.boot.to_json());
+    CHECK_EQ(back.hw_timeout_multiplier, 20u);
+    CHECK(!back.boot_animation);
+
+    // A later launch without the options drops them again.
+    PrepareSettings plain;
+    plain.serial = "B1SERIAL";
+    PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), plain);
+    auto bc2 = as_map(r2.boot.androidboot);
+    CHECK(!bc2.count("androidboot.verifiedbootstate"));
+    CHECK(!bc2.count("androidboot.selinux"));
+    CHECK(!bc2.count("androidboot.debug.sf.nobootanimation"));
+    std::string initrd2 = io::read_file(r2.boot.initrd->path);
+    auto entries2 = cpio::read_newc(std::string_view(initrd2).substr(std::size_t(r2.boot.initrd->overlay_offset),
+                                                                     std::size_t(r2.boot.initrd->overlay_size)));
+    for (const auto &e : entries2)
+        CHECK(e.name != "force_debuggable" && e.name != "adb_debug.prop");
+
+    // Skin and density are per launch; a 1080x2340 stock-sized display.
+    plain.skin = "1080x2340";
+    plain.lcd_density = 440;
+    PrepareResult r3 = prepare(inst.dir, dir / "vm", profiles(), plain);
+    CHECK_EQ(as_map(r3.boot.androidboot).at("androidboot.qemu.skin"), std::string("1080x2340"));
+    CHECK_EQ(r3.boot.display.width, 1080u);
+    CHECK_EQ(r3.boot.display.height, 2340u);
+    CHECK_EQ(r3.boot.display.density, 440u);
+    CHECK_EQ(as_map(r3.boot.qemud_props).at("qemu.sf.lcd_density"), std::string("440"));
+}
+
+TEST(prepare, api29_binder_devices_and_options)
+{
+    fs::path dir = vt::scratch("prepare29");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api29, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    PrepareResult plain = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(plain.boot.profile, std::string("api29"));
+    CHECK(has(plain.boot.kernel_cmdline, "binder.misc_devices=1"));
+    CHECK(has(plain.boot.kernel_cmdline, "androidboot.selinux=permissive"));
+    CHECK_EQ(plain.boot.selinux, std::string("permissive"));
+    CHECK_EQ(plain.boot.initrd->overlay_size, std::uint64_t(0));
+    CHECK_EQ(plain.boot.transport.binder, std::string("devices"));
+    CHECK(plain.boot.devices.address_space);
+    CHECK(!plain.boot.devices.vsock);
+    // First-stage init of 29-31 needs /userdebug_plat_sepolicy.cil as well:
+    // no debug ramdisk there.
+    s.hw_timeout_multiplier = 10;
+    CHECK_THROWS_WITH(prepare(inst.dir, dir / "vm", profiles(), s), "no debug ramdisk");
+    s.hw_timeout_multiplier = 0;
+    s.no_boot_animation = true;
+    s.selinux = "enforcing";
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK(!has(r.boot.kernel_cmdline, "androidboot.selinux=permissive"));
+    CHECK_EQ(r.boot.selinux, std::string("enforcing"));
+    CHECK_EQ(as_map(r.boot.qemud_props).at("qemu.android.bootanim"), std::string("0"));
+    CHECK(!r.boot.boot_animation);
+
+    // A profile with a debug ramdisk but no modules overlay (a gzip
+    // ramdisk): the overlay holds only the debug ramdisk files.
+    fs::path pdir = dir / "profiles";
+    fs::create_directories(pdir);
+    for (const auto &e : fs::directory_iterator(vt::profiles_dir()))
+        fs::copy_file(e.path(), pdir / e.path().filename());
+    std::string text = io::read_file(pdir / "api29.profile");
+    text.replace(text.find("debug_ramdisk = none"), 20, "debug_ramdisk = force_debuggable");
+    io::write_file_atomic(pdir / "api29.profile", text);
+    ProfileSet custom = ProfileSet::load_dir(pdir);
+    s.hw_timeout_multiplier = 10;
+    PrepareResult d = prepare(inst.dir, dir / "vm", custom, s);
+    CHECK(has(d.boot.kernel_cmdline, "androidboot.verifiedbootstate=orange"));
+    const BootInitrd &in = *d.boot.initrd;
+    std::string initrd = io::read_file(in.path);
+    CHECK(in.overlay_size > 0);
+    CHECK_EQ(in.overlay_offset % 4, std::uint64_t(0));
+    CHECK(in.overlay_offset >= in.ramdisk_size + 4);
+    CHECK_EQ(in.overlay_offset + in.overlay_size, in.size);
+    auto entries = cpio::read_newc(std::string_view(initrd).substr(std::size_t(in.overlay_offset)));
+    std::map<std::string, std::string> files;
+    for (const auto &e : entries)
+        files[e.name] = e.data;
+    CHECK_EQ(files, (std::map<std::string, std::string>{{"adb_debug.prop", "ro.hw_timeout_multiplier=10\n"},
+                                                        {"force_debuggable", ""}}));
 }
 
 TEST(prepare, classifies_with_the_current_profiles)
@@ -534,8 +744,21 @@ TEST(prepare, api28_without_initrd)
     CHECK_EQ(boot.at("device_tree").at("fstab").get_string("vendor.dev"),
              std::string("/dev/block/platform/a003e00.virtio_mmio/by-name/vendor"));
     CHECK_EQ(boot.at("transport").get_string("binder"), std::string("devices"));
+    CHECK(has(r.boot.kernel_cmdline, "binder.misc_devices=1"));
+    // The stock 28 board: goldfish_events input, no address space device.
+    CHECK(boot.at("devices").at("goldfish_events").as_bool());
+    CHECK(!boot.at("devices").at("address_space").as_bool());
+    CHECK_EQ(boot.at("devices").at("touchscreens").as_int(), std::int64_t(0));
+    CHECK(!boot.at("devices").at("keyboard").as_bool());
     // The raw 1 MiB key disk is copied as is.
     CHECK_EQ(fs::file_size(r.boot.disks[3].path), std::uint64_t(1) << 20);
+    // No initrd, no debug ramdisk.
+    s.hw_timeout_multiplier = 5;
+    CHECK_THROWS_WITH(prepare(inst.dir, dir / "vm", profiles(), s), "no debug ramdisk");
+    s.hw_timeout_multiplier = 0;
+    s.no_boot_animation = true;
+    CHECK_EQ(as_map(prepare(inst.dir, dir / "vm", profiles(), s).boot.qemud_props).at("qemu.android.bootanim"),
+             std::string("0"));
 }
 
 TEST(prepare, refusals)
@@ -565,6 +788,30 @@ TEST(prepare, refusals)
     InstallResult c30 = do_install(make_zip(dir, vt::Layout::Api30, "d.zip"), dir / "store");
     s.props["huge"] = std::string(5000, 'x');
     CHECK_THROWS_WITH(prepare(c30.dir, dir / "vm7", profiles(), s), "command line");
+    s.props.clear();
+    // Launch options are checked before any disk is made.
+    PrepareSettings bad;
+    bad.userdata_mib = 64;
+    bad.skin = "720";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "WxH");
+    bad.skin = "0x1280";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "WxH");
+    bad.skin.clear();
+    bad.lcd_density = 5;
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "density");
+    bad.lcd_density = 0;
+    bad.selinux = "disabled";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "SELinux");
+    bad.selinux.clear();
+    bad.debug_props["bad name"] = "1";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "debug property");
+    bad.debug_props.clear();
+    bad.debug_props["ro.x"] = "a\nb";
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "debug property");
+    bad.debug_props.clear();
+    bad.hw_timeout_multiplier = 5000;
+    CHECK_THROWS_WITH(prepare(ok.dir, dir / "vm8", profiles(), bad), "hw_timeout_multiplier");
+    CHECK(!fs::exists(dir / "vm8" / "userdata.img"));
 }
 
 TEST(store, list_remove_clean_licenses)

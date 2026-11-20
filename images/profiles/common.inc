@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Contract shared by every API level: the ranchu board, the disk order and the
-# defaults the stock emulator uses. Included by the era files; not a profile.
+# Contract shared by every API level: the ranchu board, the disk order, the
+# graphics pipe transport and the defaults. Included by the era files; not a
+# profile.
 
 [profile]
 abi = arm64-v8a
@@ -25,26 +26,62 @@ vdc = userdata
 vdd = metadata
 vde = vendor
 
+# Device switches of the ranchu board (1 present, 0 absent). The disks are
+# always present.
+[devices]
+# virtio-rng a003200, virtio-net a003400
+rng = 1
+net = 1
+# goldfish_battery a040000, goldfish_sync a070000, pl031 9010000
+battery = 1
+sync = 1
+rtc = 1
+# goldfish_pipe a060000: the graphics pipes on every API level
+pipe = 1
+address_space = 1
+# virtio devices after a003e00 (virtio7+): vsock, console (ports below),
+# touchscreens virtio_input_multi_touch_1..N, keyboard
+vsock = 0
+console = 0
+console_ports =
+touchscreens = 1
+keyboard = 1
+# goldfish_events a050000 (keypad and touch before virtio-input)
+goldfish_events = 0
+
 [boot]
 initrd = ramdisk
 dt_fstab = none
 selinux = enforcing
+# First-stage init copies /adb_debug.prop to /debug_ramdisk when
+# /force_debuggable exists (Android 12L+ needs no other file); second-stage
+# init loads it on an unlocked device (androidboot.verifiedbootstate other
+# than green).
+debug_ramdisk = force_debuggable
 
 [defaults]
 # Values a profile or the user may change; referenced as ${name}.
 userdata_mib = 6144
 cache_mib = 66
-lcd_density = 440
-skin = 1080x2340
+# 720x1280 at xhdpi (360 dp wide): smaller frames for the interpreter; the
+# stock emulator uses 1080x2340 at 440.
+lcd_density = 320
+skin = 720x1280
+vsync = 60
 # gfxstream over ANGLE reports OpenGL ES 3.0.
 opengles_version = 196608
 vulkan = ranchu
-# 0: no virtio-wifi device (mac80211_hwsim over virtio is not modelled).
-virtiowifi = 0
+# Filter of the logcat stream on hvc1 (or the logcat pipe); the stock *:V
+# costs guest CPU.
+logcat = *:I
 wifi = 0
 first_stage_console =
 
 [transport]
+# The graphics pipe services reach the host only through the goldfish pipe
+# device (libqemupipe: strcmp against these names, then open the device).
+graphics = goldfish_pipe
+graphics_services = opengles GLProcessPipe refcount
 vsock_guest_cid = 77
 vsock_host_cid = 2
 vsock_pipe_port = 5000

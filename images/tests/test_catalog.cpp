@@ -345,6 +345,18 @@ TEST(profiles, all_valid)
     CHECK_EQ(ps.by_id("api34")->get_int("defaults.ram_mib", 0), 2560L);
     CHECK_EQ(ps.by_id("api35")->get_int("defaults.ram_mib", 0), 2560L);
     CHECK_EQ(ps.by_id("api37.0")->get("props.opengles.version"), std::string("${opengles_version}"));
+    // The pipe transport per API level (libqemupipe of each image).
+    for (int api = 28; api <= 37; api++) {
+        const Profile *p = ps.for_api(api, 0);
+        CHECK_EQ(p->get("transport.graphics"), std::string("goldfish_pipe"));
+        CHECK_EQ(p->get("transport.services"), std::string(api >= 31 ? "vsock" : "goldfish_pipe"));
+        CHECK_EQ(p->get("transport.services_fallback"),
+                 std::string(api >= 31 && api <= 33 ? "goldfish_pipe" : "none"));
+        CHECK_EQ(p->get("transport.pipe_device"), std::string(api >= 34 ? "goldfish_pipe_dprctd" : "goldfish_pipe"));
+        CHECK_EQ(p->get("devices.pipe"), std::string("1"));
+        bool misc = p->get("kernel.cmdline").find("binder.misc_devices=1") != std::string::npos;
+        CHECK_EQ(misc, api <= 29);
+    }
     CHECK_EQ(ps.by_id("api37.0")->get("defaults.opengles_version"), std::string("196608"));
     CHECK_EQ(ps.by_id("api28")->get("boot.initrd"), std::string("none"));
     CHECK_EQ(ps.by_id("api30")->get("boot.props"), std::string("cmdline"));
@@ -387,4 +399,51 @@ TEST(profiles, format)
     }
     CHECK(feature);
     CHECK(placeholder);
+
+    // The transport, device and binder invariants.
+    auto problems = [&](const std::string &extra) {
+        io::write_file_atomic(dir / "t.profile", text + "\n" + extra);
+        auto v = Profile::load(dir / "t.profile").validate();
+        std::string all;
+        for (const auto &b : v)
+            all += b + "\n";
+        return all;
+    };
+    CHECK_EQ(problems(""), std::string());
+    CHECK(problems("[transport]\npipe = vsock\n").find("unknown key transport.pipe") != std::string::npos);
+    CHECK(problems("[transport]\nservices = goldfish_pipe\n").find("services_fallback must be none") !=
+          std::string::npos);
+    CHECK(problems("[transport]\ngraphics = vsock\n").find("transport.graphics") != std::string::npos);
+    CHECK(problems("[devices]\nvsock = 0\n").find("devices.vsock and kernel feature vsock") != std::string::npos);
+    CHECK(problems("[devices]\nvsock = 0\n").find("needs devices.vsock") != std::string::npos);
+    CHECK(problems("[devices]\npipe = 0\n").find("graphics pipes need devices.pipe") != std::string::npos);
+    CHECK(problems("[devices]\nconsole_ports = hvc bogus\n").find("bogus") != std::string::npos);
+    CHECK(problems("[devices]\nconsole_ports =\n").find("exactly when devices.console") != std::string::npos);
+    CHECK(problems("[devices]\nwarp = 1\n").find("unknown key devices.warp") != std::string::npos);
+    CHECK(problems("[devices]\nrng = yes\n").find("devices.rng must be 0 or 1") != std::string::npos);
+    CHECK(problems("[kernel]\ncmdline += binder.misc_devices=1\n").find("binder.misc_devices=1 with") !=
+          std::string::npos);
+    CHECK(problems("[transport]\nbinder = devices\n").find("needs binder.misc_devices=1") != std::string::npos);
+    CHECK(problems("[boot]\ndebug_ramdisk = maybe\n").find("boot.debug_ramdisk") != std::string::npos);
+    CHECK(problems("[options]\nno_boot_animation = cmdline_props:x=1\n").find("boot.props = cmdline") !=
+          std::string::npos);
+    CHECK(problems("[options]\nno_boot_animation = x=1\n").find("options.no_boot_animation") !=
+          std::string::npos);
+    CHECK(problems("[options]\nspeed = props:x=1\n").find("unknown key options.speed") != std::string::npos);
+    CHECK(problems("[defaults]\nskin = 0x10\n").find("defaults.skin") != std::string::npos);
+
+    auto ports = parse_console_ports("hvc hvc hvc:uwb port:bluetooth");
+    CHECK_EQ(ports.size(), std::size_t(4));
+    CHECK(ports[0].console && ports[0].name.empty() && ports[0].id == 0);
+    CHECK(ports[2].console && ports[2].name == "uwb");
+    CHECK(!ports[3].console && ports[3].name == "bluetooth" && ports[3].id == 3);
+    CHECK(parse_console_ports("").empty());
+    CHECK_THROWS(parse_console_ports("port:"));
+    CHECK_THROWS(parse_console_ports("port:a port:a"));
+    auto effects = parse_option_effects("props:debug.sf.nobootanimation=1 qemud_props:qemu.x=0");
+    CHECK_EQ(effects.size(), std::size_t(2));
+    CHECK_EQ(effects[1].target, std::string("qemud_props"));
+    CHECK_EQ(effects[1].key, std::string("qemu.x"));
+    CHECK_EQ(effects[1].value, std::string("0"));
+    CHECK_THROWS(parse_option_effects("env:x=1"));
 }

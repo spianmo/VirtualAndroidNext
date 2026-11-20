@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Boot inputs for one virtual device ("instance") from an installed image, its
-// profile and the user's settings: kernel command line, bootconfig, the initrd
-// (stock ramdisk + modules.load overlay + bootconfig), the five disks and
-// boot.json, the contract read by the runtime (BootInputs; key names and
-// types in images/README.md, "Boot inputs").
+// profile and the user's launch settings: kernel command line, bootconfig, the
+// initrd (stock ramdisk + overlay with modules.load and the debug ramdisk
+// files + bootconfig), the five disks and boot.json, the contract read by the
+// runtime (BootInputs: board devices, display, pipe transport per service
+// class; key names and types in images/README.md, "Boot inputs").
 #pragma once
 
 #include <cstdint>
@@ -17,12 +18,11 @@
 #include <vector>
 
 #include "van/images/common.hpp"
+#include "van/images/profile.hpp"
 
 namespace van::images {
 
-class ProfileSet;
-
-inline constexpr int kBootJsonFormat = 1;
+inline constexpr int kBootJsonFormat = 2;
 inline constexpr const char *kBootJsonName = "boot.json";
 // The instance's persistent identity (its serial number).
 inline constexpr const char *kInstanceJsonName = "instance.json";
@@ -38,7 +38,14 @@ struct PrepareSettings {
     std::string adb_pubkey;             // contents of adbkey.pub; optional
     std::string avd_name;               // empty: instance directory name
     std::string timezone;               // optional (qemud boot property)
-    std::map<std::string, std::string> props;   // androidboot.* overrides ("key" without prefix)
+    std::string selinux;                // "enforcing" or "permissive"; empty: profile default
+    bool no_boot_animation = false;     // the profile's options.no_boot_animation
+    // Debug ramdisk fragment (boot.debug_ramdisk = force_debuggable):
+    // /force_debuggable and /adb_debug.prop in the initrd overlay, and
+    // androidboot.verifiedbootstate=orange. 0: no ro.hw_timeout_multiplier.
+    std::uint32_t hw_timeout_multiplier = 0;
+    std::map<std::string, std::string> debug_props;   // more adb_debug.prop lines
+    std::map<std::string, std::string> props;   // androidboot.* overrides ("key" without prefix), applied last
     bool reset_data = false;            // recreate userdata, cache and metadata
 };
 
@@ -56,20 +63,46 @@ struct BootInitrd {
     std::filesystem::path path;    // absolute
     std::uint64_t size = 0;        // whole file
     std::uint64_t ramdisk_size = 0;
-    std::uint64_t overlay_offset = 0, overlay_size = 0;         // size 0: no overlay
+    // Uncompressed newc cpio after the ramdisk: modules.load and the debug
+    // ramdisk files. Size 0: no overlay.
+    std::uint64_t overlay_offset = 0, overlay_size = 0;
     std::uint64_t bootconfig_offset = 0, bootconfig_size = 0;   // size 0: no bootconfig
 };
 
+// Pipe services by class: the graphics services (graphics_services) reach the
+// host only through the goldfish pipe device; every other service through
+// `services`, and through `services_fallback` when that fails.
 struct BootTransport {
-    std::string pipe;          // "vsock" or "goldfish_pipe"
-    std::string pipe_device;   // "goldfish_pipe", "goldfish_pipe_dprctd" or "none"
-    std::string adb;           // "vsock" or "qemud"
-    std::string binder;        // "binderfs" or "devices"
+    std::string pipe_device;                    // guest misc device: "goldfish_pipe" or "goldfish_pipe_dprctd"
+    std::string graphics;                       // "goldfish_pipe"
+    std::vector<std::string> graphics_services; // opengles GLProcessPipe refcount
+    std::string services;                       // "vsock" or "goldfish_pipe"
+    std::string services_fallback;              // "goldfish_pipe" or "none"
+    std::string adb;                            // "vsock" (adb_port) or "qemud" (qemud:adb service)
+    std::string binder;                         // "binderfs" or "devices"
     std::uint32_t vsock_guest_cid = 0;
     std::uint32_t vsock_host_cid = 0;
     std::uint32_t vsock_pipe_port = 0;
     std::uint32_t vsock_refused_port = 0;
     std::uint32_t adb_port = 0;
+};
+
+// The ranchu board's device switches (README, "boot.json"; the five disks
+// are always present).
+struct BootDevices {
+    bool rng = false, net = false, battery = false, sync = false, rtc = false;
+    bool pipe = false, address_space = false, vsock = false, console = false;
+    bool keyboard = false, goldfish_events = false;
+    std::uint32_t touchscreens = 0;
+    std::vector<ConsolePortSpec> console_ports;   // empty without console
+};
+
+// What the host renderer reports as the display (HWC asks the host for the
+// framebuffer size and density).
+struct BootDisplay {
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t density = 0;   // dpi (qemu.sf.lcd_density)
+    std::uint32_t vsync = 0;     // Hz
 };
 
 // The contents of boot.json. Paths are absolute, so boot.json is written
@@ -87,6 +120,8 @@ struct BootInputs {
     std::string license;               // licence id
     std::string serial;                // androidboot.serialno
     std::uint32_t ram_mib = 0;
+    BootDisplay display;
+    BootDevices devices;
     std::string kernel_cmdline;        // without the runtime's console and memory words
     std::optional<BootInitrd> initrd;  // none: the kernel mounts root= itself
     std::string props_delivery;        // "bootconfig" or "cmdline"
@@ -98,6 +133,9 @@ struct BootInputs {
     BootTransport transport;
     std::vector<std::string> kernel_features;
     std::string selinux;               // "enforcing" or "permissive"
+    bool boot_animation = true;
+    std::uint32_t hw_timeout_multiplier = 0;   // 0: not set
+    StringPairs debug_props;           // adb_debug.prop; empty: no debug ramdisk fragment
 
     std::string to_json() const;
     // Throws Error when the text is not boot.json of format kBootJsonFormat.

@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # API 37.0, Android 17: the default image. /data adds checkpoint=block
-# (dm-bow); cgroup v1 memory is optional; gralloc is selectable (ranchu is the
-# host-composer path, minigbm needs virtio-gpu).
+# (dm-bow); cgroup v1 memory is optional; gralloc defaults to ranchu (the
+# host-composer path; minigbm needs virtio-gpu). libqemupipe opens the
+# graphics pipes only on /dev/goldfish_pipe_dprctd and every other service
+# only on vsock: no fallback either way.
 include = era-bootconfig.inc
 
 [profile]
@@ -12,18 +14,19 @@ android = 17
 tier = 1
 
 [kernel]
-features += goldfish_pipe erofs_lz4 bpf_jit_sysctl bpf_jited_len dm_bow
+features += erofs_lz4 bpf_jit_sysctl bpf_jited_len dm_bow
+
+[devices]
+# hvc2 "uwb" (UWB HAL) from 36 on
+console_ports = hvc hvc hvc:uwb port:bluetooth
 
 [transport]
 pipe_device = goldfish_pipe_dprctd
-
-[props]
-hardware.gralloc = ranchu
+services_fallback = none
 
 [defaults]
 ram_mib = 4096
 dalvik_heap = 576m
-cpuvulkan_version = 4210688
 
 [archive]
 userdata = empty_data_disk

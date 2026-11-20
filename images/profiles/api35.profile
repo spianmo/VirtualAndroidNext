@@ -11,15 +11,15 @@ android = 15
 tier = 1
 
 [kernel]
-features += goldfish_pipe erofs_lz4 bpf_jit_sysctl cgroup1_memory
+features += erofs_lz4 bpf_jit_sysctl cgroup1_memory
 
 [transport]
 pipe_device = goldfish_pipe_dprctd
+services_fallback = none
 
 [defaults]
 ram_mib = 2560
 dalvik_heap = 576m
-cpuvulkan_version = 4206592
 
 [archive]
 userdata = empty_data_disk

@@ -271,6 +271,7 @@ std::vector<ZipMember> stock_image(Layout layout)
     // The real API 33 r02 archive ships this unexpanded build variable.
     case Layout::Api33: api = "33"; rev = "2"; ext = "${PLATFORM_SDK_EXTENSION_VERSION}"; break;
     case Layout::Api30: api = "30"; rev = "2"; break;
+    case Layout::Api29: api = "29"; rev = "8"; break;
     case Layout::Api28: api = "28"; rev = "2"; break;
     case Layout::Api24: api = "24"; rev = "9"; break;
     }
@@ -312,6 +313,12 @@ std::vector<ZipMember> stock_image(Layout layout)
         add("system.img", gpt_image({{"vbmeta", 64}, {"super", 2048}}));
         add("vendor.img", gpt_image({{"vendor", 256}}, 0));
         add("encryptionkey.img", gpt_image({{"metadata", 512}}, 0));
+        add("userdata.img", std::string(1 << 20, '\0'));
+        break;
+    case Layout::Api29:
+        add("system.img", gpt_image({{"vbmeta", 64}, {"super", 2048}}));
+        add("vendor.img", gpt_image({{"vendor", 256}}, 0));
+        add("encryptionkey.img", std::string(1 << 20, '\0'));
         add("userdata.img", std::string(1 << 20, '\0'));
         break;
     case Layout::Api28:

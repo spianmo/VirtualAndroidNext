@@ -64,6 +64,47 @@ struct SettingsView: View {
                          + "until the device data is reset.")
                 }
 
+                Section {
+                    Picker("Display", selection: $model.settings.skin) {
+                        ForEach(AppSettings.displayChoices) { Text($0.title).tag($0.skin) }
+                    }
+                    .accessibilityIdentifier("settings.display")
+                    Toggle("Boot animation", isOn: $model.settings.bootAnimation)
+                        .accessibilityIdentifier("settings.bootAnimation")
+                } header: {
+                    Text("Launch options")
+                } footer: {
+                    Text("The display size the guest is given; 720 × 1280 keeps frames small for the interpreter. "
+                         + "Without the boot animation the guest spends no time drawing it.")
+                }
+
+                Section {
+                    Toggle(isOn: $model.settings.selinuxPermissive) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("SELinux permissive")
+                            Text(model.settings.selinuxPermissive ? "Bring-up only: denials are logged, not enforced"
+                                                                  : "Off: the profile's mode, enforcing by default")
+                                .font(.caption)
+                                .foregroundStyle(model.settings.selinuxPermissive ? Color.orange : Color.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.selinuxPermissive")
+                    Picker("Timeout multiplier", selection: $model.settings.hwTimeoutMultiplier) {
+                        ForEach(AppSettings.hwTimeoutMultiplierChoices, id: \.self) { n in
+                            Text(n == 0 ? "Off" : "\(n)×").tag(n)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.hwTimeoutMultiplier")
+                } header: {
+                    Text("Bring-up options")
+                } footer: {
+                    Text("For bringing up the device, not for normal use. SELinux stays enforcing unless this is on "
+                         + "(the API 28 and 29 profiles are permissive by themselves); only userdebug images honour "
+                         + "it, not the Play Store images (user builds). The timeout multiplier sets ro.hw_timeout_multiplier "
+                         + "through the debug ramdisk, which also marks the device unlocked (verified boot "
+                         + "orange); it needs API 32 or later, and prepare refuses it on older images.")
+                }
+
                 Section("Storage") {
                     Button("Clear the catalog cache") { Task { await model.clearCatalogCache() } }
                     Text("Without a cache the catalog needs the network at the next start.")

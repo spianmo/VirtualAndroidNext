@@ -177,6 +177,33 @@ def main() -> int:
     check("bootconfig" in (out / "cmdline.txt").read_text().split(), "cmdline has bootconfig")
     check((out / "bootconfig.txt").read_text().startswith("androidboot."), "bootconfig.txt")
     run(v + ["prepare", str(inst2), "--out", str(out), "--ram", "100"] + common, expect=1, env=env)
+    check(boot.get("format") == 2, f"boot.json format {boot.get('format')}")
+    check(boot.get("transport", {}).get("services") == "vsock" and
+          boot.get("transport", {}).get("graphics") == "goldfish_pipe", "transport per service class")
+    check("androidboot.verifiedbootstate" not in ab and boot.get("boot_animation") is True, "no options by default")
+    # The B1 launch options.
+    r = run(v + ["prepare", str(inst2), "--out", str(out), "--serial", "SMOKE1", "--no-boot-anim",
+                 "--selinux", "permissive", "--hw-timeout-multiplier", "20", "--debug-prop", "persist.smoke=1",
+                 "--skin", "1080x2340", "--density", "440"] + common, env=env)
+    boot = json.loads((out / "boot.json").read_text()) if (out / "boot.json").exists() else {}
+    ab = boot.get("androidboot", {})
+    check(ab.get("androidboot.verifiedbootstate") == "orange" and ab.get("androidboot.selinux") == "permissive" and
+          ab.get("androidboot.debug.sf.nobootanimation") == "1" and ab.get("androidboot.qemu.skin") == "1080x2340",
+          f"B1 options: {ab}")
+    check(boot.get("debug_props") == {"persist.smoke": "1", "ro.hw_timeout_multiplier": "20"} and
+          boot.get("hw_timeout_multiplier") == 20, f"debug props: {boot.get('debug_props')}")
+    check(boot.get("display") == {"width": 1080, "height": 2340, "density": 440, "vsync": 60},
+          f"display: {boot.get('display')}")
+    check("display: 1080x2340, 440 dpi, 60 Hz; SELinux permissive; boot animation off; hw_timeout_multiplier 20"
+          in r.stdout, f"prepare summary: {r.stdout!r}")
+    check("pipes: graphics on goldfish_pipe (/dev/goldfish_pipe_dprctd), services on vsock, adb on vsock" in r.stdout,
+          f"prepare summary: {r.stdout!r}")
+    ini = boot.get("initrd") or {}
+    if ini:
+        blob = Path(ini["path"]).read_bytes()[ini["overlay_offset"]:ini["overlay_offset"] + ini["overlay_size"]]
+        check(b"force_debuggable\0" in blob and b"ro.hw_timeout_multiplier=20\n" in blob, "debug ramdisk overlay")
+    run(v + ["prepare", str(inst2), "--out", str(out), "--selinux", "off"] + common, expect=1, env=env)
+    run(v + ["prepare", str(inst2), "--out", str(out), "--debug-prop", "novalue"] + common, expect=2, env=env)
 
     f = scratch / "fs.img"
     r = run(v + ["mkext4", str(f), "48M", "--label", "x"] + common, env=env)

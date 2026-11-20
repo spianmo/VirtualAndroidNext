@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The virtual device: the installed image it boots, its profile tier, the
-// boot plan prepared by the images library (kernel command line, initrd,
-// disks) and the engine status. This build cannot boot: the kernel and the
-// A64 engine are not part of the app yet.
+// boot plan prepared by the images library (display, board devices, pipe
+// transports, kernel command line, initrd, disks, launch options) and the
+// engine status. This build cannot boot: the kernel and the A64 engine are
+// not part of the app yet.
 import SwiftUI
 
 struct DeviceView: View {
@@ -90,6 +91,15 @@ struct DeviceView: View {
     private func planSections(_ image: InstalledImage) -> some View {
         let state = model.bootPlanImage == image.id ? model.bootPlan : .none
         Section {
+            // Not twice: a failed prepare with the conflict names it already
+            // (LaunchOptionNotes.failure).
+            if let conflict = LaunchOptionNotes.conflict(model.settings, apiMajor: image.apiMajor),
+               state.failureMessage?.contains(conflict) != true {
+                Label(conflict, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("device.launchConflict")
+            }
             switch state {
             case .none:
                 Button("Prepare boot plan") { Task { await model.prepareBootPlan(for: image) } }
@@ -109,27 +119,87 @@ struct DeviceView: View {
             Text("Boot plan")
         } footer: {
             Text("Prepare writes the initrd, the kernel command line and the disks (userdata, cache, metadata) "
-                 + "with RAM \(model.settings.ramMiB == 0 ? "from the profile" : ByteFormat.mib(UInt64(model.settings.ramMiB))) "
-                 + "and userdata \(model.settings.userdataMiB == 0 ? "from the profile" : ByteFormat.mib(model.settings.userdataMiB)).")
+                 + "with RAM \(model.settings.ramMiB == 0 ? "from the profile" : ByteFormat.mib(UInt64(model.settings.ramMiB))), "
+                 + "userdata \(model.settings.userdataMiB == 0 ? "from the profile" : ByteFormat.mib(model.settings.userdataMiB)) "
+                 + "and the launch options of Settings: \(Self.launchSummary(model.settings)).")
         }
         if case .ready(let plan, let json) = state {
-            BootPlanSections(plan: plan, bootJSON: json)
+            BootPlanSections(plan: plan, bootJSON: json, imageTag: image.tag)
         }
+    }
+
+    static func launchSummary(_ s: AppSettings) -> String {
+        var parts = [s.display.title, s.bootAnimation ? "boot animation on" : "no boot animation"]
+        if s.selinuxPermissive {
+            parts.append("SELinux permissive (bring-up)")
+        }
+        if s.hwTimeoutMultiplier > 0 {
+            parts.append("timeout multiplier \(s.hwTimeoutMultiplier)")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
 struct BootPlanSections: View {
     let plan: BootPlan
     let bootJSON: URL
+    /// The installed image's primary tag.
+    let imageTag: String
 
     var body: some View {
+        let selinuxNote = LaunchOptionNotes.selinux(delivered: plan.selinux, imageTag: imageTag)
         Section("Device") {
             LabeledContent("Profile", value: "\(plan.profile) (tier \(plan.tier))")
             LabeledContent("RAM", value: ByteFormat.mib(UInt64(plan.ramMiB)))
             LabeledContent("Serial", value: plan.serial)
-            LabeledContent("SELinux", value: plan.selinux)
+            // boot.json's `selinux` is the mode as delivered.
+            LabeledContent("SELinux (delivered)") {
+                HStack {
+                    Text(plan.selinux)
+                    if selinuxNote != nil {
+                        Badge(text: "ignored", color: .secondary)
+                    } else if plan.selinux == "permissive" {
+                        Badge(text: "bring-up", color: .orange)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("device.selinux")
+            if let selinuxNote {
+                Text(selinuxNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("device.selinuxNote")
+            }
             LabeledContent("Hardware", value: plan.deviceTree.hardware)
             LabeledContent("Boot properties", value: "\(plan.androidboot.count) via \(plan.propsDelivery)")
+        }
+        Section("Display") {
+            LabeledContent("Size", value: "\(plan.display.width) × \(plan.display.height)")
+                .accessibilityIdentifier("device.display")
+            LabeledContent("Density", value: "\(plan.display.density) dpi")
+            LabeledContent("Refresh", value: "\(plan.display.vsync) Hz")
+            LabeledContent("Boot animation", value: plan.bootAnimation ? "on" : "off")
+                .accessibilityIdentifier("device.bootAnimation")
+        }
+        Section("Board devices") {
+            LabeledContent("Present") {
+                Text(plan.devices.present.joined(separator: " ")).font(.caption.monospaced())
+            }
+            if !plan.devices.absent.isEmpty {
+                LabeledContent("Absent") {
+                    Text(plan.devices.absent.joined(separator: " ")).font(.caption.monospaced())
+                }
+            }
+            LabeledContent("Touchscreens", value: "\(plan.devices.touchscreens)")
+            if plan.devices.console {
+                DisclosureGroup("\(plan.devices.consolePorts.count) console ports") {
+                    ForEach(plan.devices.consolePorts) { port in
+                        LabeledContent("Port \(port.id)", value: Self.describe(port))
+                            .font(.caption.monospaced())
+                    }
+                }
+            }
         }
         Section("Kernel command line") {
             Text(plan.kernelCmdline)
@@ -160,16 +230,39 @@ struct BootPlanSections: View {
             Section("Initrd") {
                 LabeledContent("Total", value: ByteFormat.string(initrd.size))
                 LabeledContent("Stock ramdisk", value: ByteFormat.string(initrd.ramdiskSize))
-                LabeledContent("Modules overlay", value: initrd.overlaySize > 0 ? "\(initrd.overlaySize) bytes" : "none")
+                LabeledContent("Overlay", value: initrd.overlaySize > 0 ? "\(initrd.overlaySize) bytes" : "none")
                 LabeledContent("Bootconfig", value: initrd.bootconfigSize > 0 ? "\(initrd.bootconfigSize) bytes" : "none")
             }
         }
         Section("Transport") {
-            LabeledContent("Pipe", value: "\(plan.transport.pipe) (\(plan.transport.pipeDevice))")
-            LabeledContent("adb", value: plan.transport.adb)
+            LabeledContent("Graphics", value: "\(plan.transport.graphics) (/dev/\(plan.transport.pipeDevice))")
+                .accessibilityIdentifier("device.transport.graphics")
+            LabeledContent("Graphics services") {
+                Text(plan.transport.graphicsServices.joined(separator: " ")).font(.caption.monospaced())
+            }
+            LabeledContent("Other services", value: Self.servicesDescription(plan.transport))
+                .accessibilityIdentifier("device.transport.services")
+            LabeledContent("Fallback", value: plan.transport.servicesFallback)
+            LabeledContent("adb", value: plan.transport.adb == "vsock"
+                           ? "vsock port \(plan.transport.adbPort)" : plan.transport.adb)
+            if plan.transport.services == "vsock" || plan.transport.adb == "vsock" {
+                LabeledContent("vsock CIDs", value: "guest \(plan.transport.vsockGuestCID), host \(plan.transport.vsockHostCID)")
+                LabeledContent("Refused port", value: "\(plan.transport.vsockRefusedPort)")
+            }
             LabeledContent("Binder", value: plan.transport.binder)
-            if plan.transport.pipe == "vsock" {
-                LabeledContent("vsock pipe port", value: "\(plan.transport.vsockPipePort)")
+        }
+        Section("Debug ramdisk") {
+            LabeledContent("Timeout multiplier",
+                           value: plan.hwTimeoutMultiplier > 0 ? "\(plan.hwTimeoutMultiplier)" : "not set")
+                .accessibilityIdentifier("device.hwTimeoutMultiplier")
+            if plan.debugProps.isEmpty {
+                Text("None: the image's own properties apply.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup("\(plan.debugProps.count) adb_debug.prop lines") {
+                    ForEach(plan.sortedDebugProps, id: \.key) { p in
+                        Text("\(p.key)=\(p.value)").font(.caption2.monospaced())
+                    }
+                }
             }
         }
         Section("Boot properties") {
@@ -188,5 +281,17 @@ struct BootPlanSections: View {
                 Text(bootJSON.path).font(.caption2.monospaced()).textSelection(.enabled)
             }
         }
+    }
+
+    static func describe(_ port: BootPlan.ConsolePort) -> String {
+        switch (port.console, port.name.isEmpty) {
+        case (true, true): return "console"
+        case (true, false): return "console \(port.name)"
+        case (false, _): return port.name.isEmpty ? "port" : port.name
+        }
+    }
+
+    static func servicesDescription(_ t: BootPlan.Transport) -> String {
+        t.services == "vsock" ? "vsock port \(t.vsockPipePort)" : "\(t.services) (/dev/\(t.pipeDevice))"
     }
 }

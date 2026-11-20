@@ -63,6 +63,27 @@ const std::string &read_string(const json::Value &o, std::string_view key)
     return o.at(key).as_string();
 }
 
+bool read_bool(const json::Value &o, std::string_view key)
+{
+    return o.at(key).as_bool();
+}
+
+json::Value string_array(const std::vector<std::string> &v)
+{
+    json::Value a = json::Value::array();
+    for (const auto &x : v)
+        a.push(x);
+    return a;
+}
+
+std::vector<std::string> read_strings(const json::Value &a)
+{
+    std::vector<std::string> out;
+    for (const auto &x : a.items())
+        out.push_back(x.as_string());
+    return out;
+}
+
 } // namespace
 
 std::string BootInputs::to_json() const
@@ -82,6 +103,35 @@ std::string BootInputs::to_json() const
     root.set("image", std::move(image));
     root.set("serial", serial);
     root.set("ram_mib", ram_mib);
+    json::Value disp = json::Value::object();
+    disp.set("width", display.width);
+    disp.set("height", display.height);
+    disp.set("density", display.density);
+    disp.set("vsync", display.vsync);
+    root.set("display", std::move(disp));
+    json::Value dev = json::Value::object();
+    dev.set("rng", devices.rng);
+    dev.set("net", devices.net);
+    dev.set("battery", devices.battery);
+    dev.set("sync", devices.sync);
+    dev.set("rtc", devices.rtc);
+    dev.set("pipe", devices.pipe);
+    dev.set("address_space", devices.address_space);
+    dev.set("vsock", devices.vsock);
+    dev.set("console", devices.console);
+    json::Value ports = json::Value::array();
+    for (const auto &cp : devices.console_ports) {
+        json::Value o = json::Value::object();
+        o.set("id", cp.id);
+        o.set("name", cp.name);
+        o.set("console", cp.console);
+        ports.push(std::move(o));
+    }
+    dev.set("console_ports", std::move(ports));
+    dev.set("touchscreens", devices.touchscreens);
+    dev.set("keyboard", devices.keyboard);
+    dev.set("goldfish_events", devices.goldfish_events);
+    root.set("devices", std::move(dev));
     root.set("kernel_cmdline", kernel_cmdline);
     if (initrd) {
         json::Value in = json::Value::object();
@@ -115,8 +165,11 @@ std::string BootInputs::to_json() const
     dt.set("fstab", pairs_object(dt_fstab));
     root.set("device_tree", std::move(dt));
     json::Value t = json::Value::object();
-    t.set("pipe", transport.pipe);
     t.set("pipe_device", transport.pipe_device);
+    t.set("graphics", transport.graphics);
+    t.set("graphics_services", string_array(transport.graphics_services));
+    t.set("services", transport.services);
+    t.set("services_fallback", transport.services_fallback);
     t.set("adb", transport.adb);
     t.set("binder", transport.binder);
     t.set("vsock_guest_cid", transport.vsock_guest_cid);
@@ -125,11 +178,11 @@ std::string BootInputs::to_json() const
     t.set("vsock_refused_port", transport.vsock_refused_port);
     t.set("adb_port", transport.adb_port);
     root.set("transport", std::move(t));
-    json::Value f = json::Value::array();
-    for (const auto &x : kernel_features)
-        f.push(x);
-    root.set("kernel_features", std::move(f));
+    root.set("kernel_features", string_array(kernel_features));
     root.set("selinux", selinux);
+    root.set("boot_animation", boot_animation);
+    root.set("hw_timeout_multiplier", hw_timeout_multiplier);
+    root.set("debug_props", pairs_object(debug_props));
     return root.dump(2);
 }
 
@@ -156,6 +209,31 @@ BootInputs BootInputs::from_json(std::string_view text)
         b.license = read_string(image, "license");
         b.serial = read_string(root, "serial");
         b.ram_mib = read_u32(root, "ram_mib");
+        const json::Value &disp = root.at("display");
+        b.display.width = read_u32(disp, "width");
+        b.display.height = read_u32(disp, "height");
+        b.display.density = read_u32(disp, "density");
+        b.display.vsync = read_u32(disp, "vsync");
+        const json::Value &dev = root.at("devices");
+        b.devices.rng = read_bool(dev, "rng");
+        b.devices.net = read_bool(dev, "net");
+        b.devices.battery = read_bool(dev, "battery");
+        b.devices.sync = read_bool(dev, "sync");
+        b.devices.rtc = read_bool(dev, "rtc");
+        b.devices.pipe = read_bool(dev, "pipe");
+        b.devices.address_space = read_bool(dev, "address_space");
+        b.devices.vsock = read_bool(dev, "vsock");
+        b.devices.console = read_bool(dev, "console");
+        for (const auto &o : dev.at("console_ports").items()) {
+            ConsolePortSpec cp;
+            cp.id = read_u32(o, "id");
+            cp.name = read_string(o, "name");
+            cp.console = read_bool(o, "console");
+            b.devices.console_ports.push_back(std::move(cp));
+        }
+        b.devices.touchscreens = read_u32(dev, "touchscreens");
+        b.devices.keyboard = read_bool(dev, "keyboard");
+        b.devices.goldfish_events = read_bool(dev, "goldfish_events");
         b.kernel_cmdline = read_string(root, "kernel_cmdline");
         const json::Value &in = root.at("initrd");
         if (!in.is_null()) {
@@ -187,8 +265,11 @@ BootInputs BootInputs::from_json(std::string_view text)
         b.dt_hardware = read_string(dt, "hardware");
         b.dt_fstab = read_pairs(dt.at("fstab"), "device_tree.fstab");
         const json::Value &t = root.at("transport");
-        b.transport.pipe = read_string(t, "pipe");
         b.transport.pipe_device = read_string(t, "pipe_device");
+        b.transport.graphics = read_string(t, "graphics");
+        b.transport.graphics_services = read_strings(t.at("graphics_services"));
+        b.transport.services = read_string(t, "services");
+        b.transport.services_fallback = read_string(t, "services_fallback");
         b.transport.adb = read_string(t, "adb");
         b.transport.binder = read_string(t, "binder");
         b.transport.vsock_guest_cid = read_u32(t, "vsock_guest_cid");
@@ -196,9 +277,13 @@ BootInputs BootInputs::from_json(std::string_view text)
         b.transport.vsock_pipe_port = read_u32(t, "vsock_pipe_port");
         b.transport.vsock_refused_port = read_u32(t, "vsock_refused_port");
         b.transport.adb_port = read_u32(t, "adb_port");
-        for (const auto &x : root.at("kernel_features").items())
-            b.kernel_features.push_back(x.as_string());
+        b.kernel_features = read_strings(root.at("kernel_features"));
         b.selinux = read_string(root, "selinux");
+        if (b.selinux != "enforcing" && b.selinux != "permissive")
+            throw Error("boot.json: selinux '" + b.selinux + "' is unknown");
+        b.boot_animation = read_bool(root, "boot_animation");
+        b.hw_timeout_multiplier = read_u32(root, "hw_timeout_multiplier");
+        b.debug_props = read_pairs(root.at("debug_props"), "debug_props");
         return b;
     });
 }

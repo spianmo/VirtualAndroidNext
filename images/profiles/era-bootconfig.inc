@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# API 31-37: androidboot.* in bootconfig appended to the initrd, pipe services
-# over virtio-vsock (CID 77, host port 5000), adbd on vsock and tcp 5555,
-# virtio-serial consoles (hvc0, hvc1 logcat) and named ports.
+# API 31-37: androidboot.* in bootconfig appended to the initrd, the
+# non-graphics pipe services over virtio-vsock (CID 77, host port 5000), adbd
+# on vsock 5555, virtio-serial consoles (hvc0, hvc1 logcat) and named ports.
 include = common.inc
 
 [boot]
@@ -12,14 +12,24 @@ props = bootconfig
 modules_overlay = lib/modules/modules.load
 
 [kernel]
-cmdline = 8250.nr_uarts=1 printk.devkmsg=on loop.max_part=7
-features = ashmem selinux ext4 dm_linear dm_verity dm_default_key loop fuse fscrypt fsverity unicode quota binderfs bootconfig module_sink vsock virtio_console virtio_input dma_heap userfaultfd cgroup1_cpuset cgroup2_freezer goldfish_battery goldfish_sync goldfish_address_space
+# cgroup_disable=pressure: the stock kernels' built-in command line.
+cmdline = cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on
+features = ashmem selinux ext4 dm_linear dm_verity dm_default_key loop fuse fscrypt fsverity unicode quota binderfs bootconfig module_sink vsock virtio_console virtio_input dma_heap userfaultfd cgroup1_cpuset cgroup2_freezer goldfish_battery goldfish_sync goldfish_address_space goldfish_pipe
+
+[devices]
+vsock = 1
+console = 1
+# hvc0 kernel console, hvc1 logcat, the "bluetooth" port (bt_vhci_forwarder)
+console_ports = hvc hvc port:bluetooth
 
 [transport]
-pipe = vsock
+services = vsock
 adb = vsock
 binder = binderfs
 
+# The B1 set (research R1): the stock emulator's keys without Wi-Fi, host
+# codecs, CPU Vulkan, the AVD name and the camera HAL tuning, which the host
+# does not provide.
 [props]
 boot_devices = ${mmio.vda}.virtio_mmio
 dalvik.vm.heapsize = ${dalvik_heap}
@@ -27,29 +37,27 @@ debug.hwui.renderer = skiagl
 hardware = ranchu
 hardware.gltransport = pipe
 hardware.vulkan = ${vulkan?}
-logcat = *:V
+logcat = ${logcat}
 opengles.version = ${opengles_version}
 qemu = 1
 qemu.adb.pubkey = ${adb_pubkey?}
-qemu.avd_name = ${avd_name}
-qemu.camera_hq_edge_processing = 0
 qemu.camera_protocol_ver = 1
-qemu.cpuvulkan.version = ${cpuvulkan_version}
 qemu.gltransport.drawFlushInterval = 800
 qemu.gltransport.name = pipe
-qemu.hwcodec.avcdec = 2
-qemu.hwcodec.hevcdec = 2
-qemu.hwcodec.vpxdec = 2
 qemu.settings.system.screen_off_timeout = 2147483647
 qemu.skin = ${skin}
-qemu.virtiowifi = ${virtiowifi}
-qemu.vsync = 60
+qemu.vsync = ${vsync}
 serialno = ${serial}
 vbmeta.digest = ${vbmeta.digest}
 vbmeta.hash_alg = ${vbmeta.hash_alg}
 vbmeta.size = ${vbmeta.size}
 veritymode = enforcing
 first_stage_console = ${first_stage_console?}
+
+# Effects of the launch options (PrepareSettings).
+[options]
+# init.ranchu.rc: debug.sf.nobootanimation from ro.boot.debug.sf.nobootanimation
+no_boot_animation = props:debug.sf.nobootanimation=1
 
 [archive]
 system = gpt-super

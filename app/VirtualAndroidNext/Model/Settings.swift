@@ -104,12 +104,39 @@ struct RepositorySetting: Codable, Equatable, Sendable {
     }
 }
 
+/// A display size the guest is told about (skin and density), as the host
+/// renderer will report it.
+struct DisplayChoice: Equatable, Sendable, Identifiable {
+    /// "WxH", the prepare option `skin`.
+    var skin: String
+    /// dpi, the prepare option `lcd_density`.
+    var density: UInt32
+    var note: String
+
+    var id: String { skin }
+
+    var title: String {
+        let size = skin.replacingOccurrences(of: "x", with: " × ")
+        return note.isEmpty ? "\(size) · \(density) dpi" : "\(size) · \(density) dpi (\(note))"
+    }
+}
+
 struct AppSettings: Codable, Equatable, Sendable {
     var repository = RepositorySetting()
     /// Guest RAM; 0: the profile's default.
     var ramMiB: UInt32 = 0
     /// userdata size; 0: the profile's default.
     var userdataMiB: UInt64 = 0
+    /// Launch option: the display size, one of displayChoices.
+    var skin = AppSettings.defaultSkin
+    /// Launch option: false sets `no_boot_animation`.
+    var bootAnimation = true
+    /// Bring-up option: SELinux permissive; false keeps the profile's mode
+    /// (enforcing, except the API 28 and 29 profiles).
+    var selinuxPermissive = false
+    /// Bring-up option: ro.hw_timeout_multiplier through the debug ramdisk
+    /// (API 32 and later); 0: off.
+    var hwTimeoutMultiplier: UInt32 = 0
     /// The catalog image selected in the library (package path).
     var selectedPath: String?
     /// The installed image the VM screen shows (directory name in the store).
@@ -118,17 +145,54 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
+    /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
+    /// is the stock emulator's.
+    static let displayChoices: [DisplayChoice] = [
+        DisplayChoice(skin: "720x1280", density: 320, note: "interpreter default"),
+        DisplayChoice(skin: "1080x1920", density: 420, note: ""),
+        DisplayChoice(skin: "1080x2340", density: 440, note: "stock emulator"),
+    ]
+    static let defaultSkin = "720x1280"
+    static let hwTimeoutMultiplierChoices: [UInt32] = [0, 2, 5, 10, 20, 50]
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         repository = try c.decodeIfPresent(RepositorySetting.self, forKey: .repository) ?? RepositorySetting()
-        ramMiB = try c.decodeIfPresent(UInt32.self, forKey: .ramMiB) ?? 0
-        userdataMiB = try c.decodeIfPresent(UInt64.self, forKey: .userdataMiB) ?? 0
+        // A launch option of the wrong type, or outside the choices (an
+        // edited file), falls back to its default alone; the other settings
+        // are kept.
+        ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
+        userdataMiB = (try? c.decodeIfPresent(UInt64.self, forKey: .userdataMiB)) ?? 0
+        let skin = (try? c.decodeIfPresent(String.self, forKey: .skin)) ?? Self.defaultSkin
+        self.skin = Self.displayChoices.contains { $0.skin == skin } ? skin : Self.defaultSkin
+        bootAnimation = (try? c.decodeIfPresent(Bool.self, forKey: .bootAnimation)) ?? true
+        selinuxPermissive = (try? c.decodeIfPresent(Bool.self, forKey: .selinuxPermissive)) ?? false
+        let multiplier = (try? c.decodeIfPresent(UInt32.self, forKey: .hwTimeoutMultiplier)) ?? 0
+        hwTimeoutMultiplier = Self.hwTimeoutMultiplierChoices.contains(multiplier) ? multiplier : 0
         selectedPath = try c.decodeIfPresent(String.self, forKey: .selectedPath)
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
+    }
+
+    /// The display choice of `skin`.
+    var display: DisplayChoice {
+        Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
+    }
+
+    /// The options of the next `prepare` (images/README.md, "Launch options").
+    func prepareSettings(resetData: Bool = false) -> Images.PrepareSettings {
+        var p = Images.PrepareSettings()
+        p.ramMiB = ramMiB
+        p.userdataMiB = userdataMiB
+        p.skin = display.skin
+        p.lcdDensity = display.density
+        p.noBootAnimation = !bootAnimation
+        p.selinux = selinuxPermissive ? "permissive" : nil
+        p.hwTimeoutMultiplier = hwTimeoutMultiplier
+        p.resetData = resetData
+        return p
     }
 
     /// Defaults when the file is missing or unreadable.
@@ -144,6 +208,42 @@ struct AppSettings: Codable, Equatable, Sendable {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(self).write(to: url, options: .atomic)
+    }
+}
+
+/// What the Device screen adds to the launch options for one image: an
+/// option the image does not honour, or one prepare refuses.
+enum LaunchOptionNotes {
+    /// Primary tags of the user builds among the supported images (the Play
+    /// Store images): their init enforces SELinux whatever
+    /// androidboot.selinux says; only userdebug images honour `permissive`.
+    static let userBuildTags: Set<String> = ["google_apis_playstore"]
+    /// The first API level whose profile has a debug ramdisk (images/README.md,
+    /// "Per API level"); prepare refuses `hw_timeout_multiplier` below it.
+    static let debugRamdiskAPI = 32
+
+    /// A note to boot.json's `selinux` (the mode as delivered) when the
+    /// image runs in another mode; nil when it runs in the delivered one.
+    static func selinux(delivered: String, imageTag: String) -> String? {
+        guard delivered == "permissive", userBuildTags.contains(imageTag) else { return nil }
+        return "Delivered, not honoured: a Play Store image is a user build, whose init ignores "
+            + "androidboot.selinux and enforces."
+    }
+
+    /// Why prepare refuses these settings for an image of API `apiMajor`,
+    /// naming the setting to change; nil when nothing the app knows of
+    /// stands in the way.
+    static func conflict(_ settings: AppSettings, apiMajor: Int) -> String? {
+        guard settings.hwTimeoutMultiplier > 0, apiMajor < debugRamdiskAPI else { return nil }
+        return "The timeout multiplier needs API \(debugRamdiskAPI) or later: turn off Timeout multiplier "
+            + "in Settings (Bring-up options) to prepare this image."
+    }
+
+    /// The text of a failed prepare: the library's message, then the
+    /// setting to change when the settings conflict with the image.
+    static func failure(_ message: String, settings: AppSettings, apiMajor: Int) -> String {
+        guard let hint = conflict(settings, apiMajor: apiMajor) else { return message }
+        return message + "\n" + hint
     }
 }
 

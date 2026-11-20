@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # API 36, Android 16 (also used for 36.1). netbpfload rejects BPF programs
-# that report no JIT length. RAM and Vulkan defaults as 35 (the stock
-# emulator's values for 36 were not measured).
+# that report no JIT length. RAM as 35 (the stock emulator's value for 36 was
+# not measured). Pipe transport as 37.0: no fallback either way.
 include = era-bootconfig.inc
 
 [profile]
@@ -12,15 +12,19 @@ android = 16
 tier = 1
 
 [kernel]
-features += goldfish_pipe erofs_lz4 bpf_jit_sysctl bpf_jited_len cgroup1_memory
+features += erofs_lz4 bpf_jit_sysctl bpf_jited_len cgroup1_memory
+
+[devices]
+# hvc2 "uwb" (UWB HAL) from 36 on
+console_ports = hvc hvc hvc:uwb port:bluetooth
 
 [transport]
 pipe_device = goldfish_pipe_dprctd
+services_fallback = none
 
 [defaults]
 ram_mib = 2560
 dalvik_heap = 576m
-cpuvulkan_version = 4206592
 
 [archive]
 userdata = empty_data_disk

@@ -79,5 +79,32 @@ private:
 const std::vector<std::string_view> &known_kernel_features();
 // Known ${placeholders} in profile values.
 const std::vector<std::string_view> &known_placeholders();
+// The 0/1 switches of the [devices] section (besides touchscreens and
+// console_ports).
+const std::vector<std::string_view> &known_device_switches();
+
+// One virtio-serial port of devices.console_ports. Tokens: "hvc" (an unnamed
+// console port), "hvc:<name>" (a named console port), "port:<name>" (a
+// generic port); the port id is the token's position.
+struct ConsolePortSpec {
+    std::uint32_t id = 0;
+    std::string name;     // empty: no PORT_NAME
+    bool console = false; // an hvc console
+    bool operator==(const ConsolePortSpec &) const = default;
+};
+// Throws Error on a malformed token.
+std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens);
+
+// A launch option's effect ([options] in a profile): "props:<key>=<value>",
+// "qemud_props:<key>=<value>" or "cmdline_props:<key>=<value>" tokens.
+struct OptionEffect {
+    std::string target;   // props, qemud_props, cmdline_props
+    std::string key;
+    std::string value;
+};
+// Throws Error on a malformed token.
+std::vector<OptionEffect> parse_option_effects(std::string_view tokens);
+// Known keys of the [options] section.
+const std::vector<std::string_view> &known_options();
 
 } // namespace van::images

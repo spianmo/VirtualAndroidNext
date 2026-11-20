@@ -18,6 +18,12 @@ enum BootPlanState: Equatable {
     case preparing(Double)
     case ready(BootPlan, bootJSON: URL)
     case failed(String)
+
+    /// The message of a failed prepare; nil in the other states.
+    var failureMessage: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
 }
 
 @MainActor
@@ -301,8 +307,8 @@ final class AppModel: ObservableObject {
         defer { preparing.remove(id) }
         bootPlan = .preparing(0)
         let instance = paths.instance(for: image)
-        let settings = Images.PrepareSettings(ramMiB: self.settings.ramMiB, userdataMiB: self.settings.userdataMiB,
-                                              resetData: resetData)
+        let current = self.settings
+        let settings = current.prepareSettings(resetData: resetData)
         let result: Result<(BootPlan, URL), Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let json = try Images.prepare(installed: image.dir, instance: instance, profiles: profiles,
@@ -324,7 +330,8 @@ final class AppModel: ObservableObject {
         case .success(let (plan, json)):
             bootPlan = .ready(plan, bootJSON: json)
         case .failure(let error):
-            bootPlan = .failed(error.localizedDescription)
+            bootPlan = .failed(LaunchOptionNotes.failure(error.localizedDescription, settings: current,
+                                                         apiMajor: image.apiMajor))
         }
         refreshStorage()
     }

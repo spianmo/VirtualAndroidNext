@@ -7,6 +7,7 @@
 #include "fileio.hpp"
 #include "testutil.hpp"
 #include "van/images.h"
+#include "van/images/prepare.hpp"
 
 namespace fs = std::filesystem;
 
@@ -206,6 +207,29 @@ TEST(capi, install_prepare_mkext4)
     std::string json = van::images::io::read_file(boot);
     CHECK(json.find("\"androidboot.qemu.vsync\": \"30\"") != std::string::npos);
     CHECK(json.find("\"androidboot.serialno\": \"CAPI1\"") != std::string::npos);
+    CHECK(json.find("\"androidboot.verifiedbootstate\"") == std::string::npos);
+    // Launch options.
+    pa.selinux = "permissive";
+    pa.no_boot_animation = true;
+    pa.hw_timeout_multiplier = 20;
+    const char *dkeys[] = {"persist.capi"};
+    const char *dvalues[] = {"1"};
+    pa.debug_prop_keys = dkeys;
+    pa.debug_prop_values = dvalues;
+    pa.debug_prop_count = 1;
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_OK);
+    van::images::BootInputs bi = van::images::BootInputs::load(boot);
+    CHECK_EQ(bi.selinux, std::string("permissive"));
+    CHECK(!bi.boot_animation);
+    CHECK_EQ(bi.hw_timeout_multiplier, 20u);
+    CHECK_EQ(bi.debug_props.size(), std::size_t(2));
+    pa.debug_prop_keys = nullptr;
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_ARGUMENT);
+    pa.debug_prop_count = 0;
+    pa.selinux = "bogus";
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_FAILED);
+    CHECK(std::string(err.message).find("SELinux") != std::string::npos);
+    pa.selinux = nullptr;
     pa.profiles = nullptr;
     CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_ARGUMENT);
 

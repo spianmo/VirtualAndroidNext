@@ -33,7 +33,7 @@ std::string gpt_image(const std::vector<std::pair<std::string, std::uint32_t>> &
                       int ext4_partition = -1);
 std::string bare_ext4_image(std::size_t size);
 
-enum class Layout { Api37, Api33, Api30, Api28, Api24, Api37Ps16k };
+enum class Layout { Api37, Api33, Api30, Api29, Api28, Api24, Api37Ps16k };
 
 // Members of a synthetic archive (prefix "arm64-v8a/").
 std::vector<ZipMember> stock_image(Layout layout);

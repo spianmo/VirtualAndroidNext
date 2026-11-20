@@ -14,7 +14,7 @@ A64 engine are not part of the app, and the Device screen says so.
 | `project.yml` | XcodeGen manifest; `VirtualAndroidNext.xcodeproj` is generated from it and not tracked |
 | `CMakeLists.txt` | registers `scripts/test.sh` with CTest (macOS hosts only); the app is not built by CMake |
 | `Config/Signing.xcconfig` | bundle id and team defaults; includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
-| `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`) |
+| `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
@@ -101,7 +101,7 @@ They read the live catalog and transfer a few MB of the default archive
 
 ```text
 Application Support/VirtualAndroidNext/   (excluded from backup)
-  settings.json            repository, RAM, userdata size, selection, filters
+  settings.json            repository, RAM, userdata size, launch options, selection, filters
   images/                  the image store of images/README.md
     licenses.json          accepted licences (id, SHA-1 of the text)
     <store-id>-r<rev>/     installed images
@@ -167,14 +167,40 @@ Caches/VirtualAndroidNext/catalog/   index files of the last successful fetch + 
   instance directory. Staging directories of interrupted installs are
   removed at launch (`van_img_store_clean_partials`).
 
+### Launch options
+
+Settings passes these to every `van_img_prepare` (images/README.md, "Launch
+options"); they are kept in `settings.json`, not in the instance, so each
+prepare delivers exactly the current ones:
+
+| Setting | Default | prepare |
+|---|---|---|
+| RAM, userdata size | profile default | `ram_mib`, `userdata_mib` (0) |
+| Display | 720 × 1280 at 320 dpi (interpreter runs); also 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
+| Boot animation | on | off: `no_boot_animation` |
+| SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
+| Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
+
+A stored launch option of the wrong type, or a display or timeout
+multiplier outside the choices, falls back to its default; the other
+settings are kept. Debug props (`debug_prop_*`) are passed by
+`Images.prepare` but have no setting.
+
 ### Device screen
 
-`van_img_prepare` writes the instance's boot inputs with the RAM and
-userdata settings (0: the profile's default); the screen shows the profile
-and tier, the kernel command line, the initrd parts, the five disks with
-their virtio-mmio slots, the transport and the boot properties from
-boot.json. Start is disabled: no engine. One prepare runs per instance at
-a time; asking again while it runs shows that run's progress.
+`van_img_prepare` writes the instance's boot inputs with the launch options
+above; the screen reads boot.json (format 2 only; another format is
+reported, not read) and shows the profile and tier, the SELinux mode as
+delivered (permissive marked as bring-up, or as ignored with a note on a
+Play Store image), the display (size, density, vsync) and boot animation,
+the board devices (switches, touchscreens, console ports), the kernel
+command line, the five disks with their virtio-mmio slots, the initrd
+parts, the transports (graphics pipe device and services, the other
+services with their fallback, adb, vsock CIDs, binder), the debug ramdisk
+(timeout multiplier, `adb_debug.prop` lines) and the boot properties. With the timeout multiplier on, an image below API 32 gets a
+warning that names the setting, and a failed prepare adds it to the
+library's message. Start is disabled: no engine. One prepare runs per
+instance at a time; asking again while it runs shows that run's progress.
 
 ### Launch arguments (Debug builds only)
 
@@ -200,7 +226,8 @@ Works: live catalog from Google or the Tencent mirror with cache and offline
 fallback; grouping, filters, default selection; detail view; licence sheet
 with warnings; download with progress, pause and resume; SHA-1 verification
 and install; installed list with delete; storage usage; boot plan from
-`prepare`; settings for repository, RAM and userdata size.
+`prepare` (boot.json format 2); settings for repository, RAM, userdata size
+and the launch options.
 
 Not yet: booting (no kernel or engine in the app), display, input and the
 host bridges. Downloads run in a foreground URLSession: leaving the app for

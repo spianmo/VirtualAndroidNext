@@ -592,6 +592,10 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
         set_error(err, VAN_IMG_ERR_ARGUMENT, "prop_keys/prop_values missing");
         return VAN_IMG_ERR_ARGUMENT;
     }
+    if (args->debug_prop_count && (!args->debug_prop_keys || !args->debug_prop_values)) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "debug_prop_keys/debug_prop_values missing");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
     if (boot_json && !boot_json_len) {
         set_error(err, VAN_IMG_ERR_ARGUMENT, "boot_json_len is 0");
         return VAN_IMG_ERR_ARGUMENT;
@@ -622,6 +626,13 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
             s.props[args->prop_keys[i] ? args->prop_keys[i] : ""] =
                 args->prop_values[i] ? args->prop_values[i] : "";
         s.reset_data = args->reset_data;
+        if (args->selinux)
+            s.selinux = args->selinux;
+        s.no_boot_animation = args->no_boot_animation;
+        s.hw_timeout_multiplier = args->hw_timeout_multiplier;
+        for (std::size_t i = 0; i < args->debug_prop_count; i++)
+            s.debug_props[args->debug_prop_keys[i] ? args->debug_prop_keys[i] : ""] =
+                args->debug_prop_values[i] ? args->debug_prop_values[i] : "";
         path = prepare(args->installed_dir, args->out_dir, args->profiles->set, s,
                        wrap(progress, ctx))
                    .boot_json.string();

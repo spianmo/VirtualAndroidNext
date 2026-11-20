@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The download -> verify -> install -> prepare path of the app through the C
-// API, on a synthetic image served from a file:// repository.
+// API, on a synthetic image served from a file:// repository: boot.json
+// format 2 as the app reads it, and the launch options of Settings.
 import Foundation
 import XCTest
 
@@ -24,6 +25,26 @@ final class InstallPipelineTests: XCTestCase {
         let image = try XCTUnwrap(model.selectedImage)
         XCTAssertEqual(image.path, Fixtures.defaultPath)
         return Setup(root: root, model: model, image: image)
+    }
+
+    /// Installs the synthetic archive straight from the file (no download)
+    /// and returns it as the model lists it.
+    private func installDirect(_ s: Setup) throws -> InstalledImage {
+        let catalog = try XCTUnwrap(s.model.loadedCatalog?.catalog)
+        let request = Images.InstallRequest(source: Fixtures.syntheticArchive, store: s.model.paths.store,
+                                            packagePath: s.image.path, revision: s.image.revision, licenseSHA1: nil)
+        _ = try Images.install(request, catalog: catalog, profiles: s.model.profiles)
+        s.model.refreshInstalled()
+        return try XCTUnwrap(s.model.installedImage(for: s.image), "installed image")
+    }
+
+    private func readyPlan(_ model: AppModel, file: StaticString = #filePath,
+                           line: UInt = #line) throws -> (BootPlan, URL) {
+        guard case .ready(let plan, let json) = model.bootPlan else {
+            XCTFail("boot plan: \(model.bootPlan)", file: file, line: line)
+            throw CancellationError()
+        }
+        return (plan, json)
     }
 
     func testDownloadVerifyInstallPrepareAndDelete() async throws {
@@ -68,7 +89,7 @@ final class InstallPipelineTests: XCTestCase {
         }
         XCTAssertEqual(json.lastPathComponent, "boot.json")
         XCTAssertEqual(json.deletingLastPathComponent().lastPathComponent, installed.dir.lastPathComponent)
-        XCTAssertEqual(plan.format, 1)
+        XCTAssertEqual(plan.format, 2)
         XCTAssertEqual(plan.profile, "api37.0")
         XCTAssertEqual(plan.tier, 1)
         XCTAssertEqual(plan.apiLevel, "37.0")
@@ -89,8 +110,40 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertGreaterThan(initrd.bootconfigSize, 0)
         XCTAssertEqual(initrd.bootconfigOffset + initrd.bootconfigSize, initrd.size)
         XCTAssertEqual(plan.deviceTree.hardware, "ranchu")
-        XCTAssertEqual(plan.transport.pipe, "vsock")
+        // API 37.0: graphics on the goldfish pipe device, every other service
+        // on vsock port 5000, no fallback either way.
+        XCTAssertEqual(plan.transport.pipeDevice, "goldfish_pipe_dprctd")
+        XCTAssertEqual(plan.transport.graphics, "goldfish_pipe")
+        XCTAssertEqual(plan.transport.graphicsServices, ["opengles", "GLProcessPipe", "refcount"])
+        XCTAssertEqual(plan.transport.services, "vsock")
+        XCTAssertEqual(plan.transport.servicesFallback, "none")
+        XCTAssertEqual(plan.transport.adb, "vsock")
+        XCTAssertEqual(plan.transport.binder, "binderfs")
+        XCTAssertEqual(plan.transport.vsockGuestCID, 77)
+        XCTAssertEqual(plan.transport.vsockHostCID, 2)
+        XCTAssertEqual(plan.transport.vsockPipePort, 5000)
+        XCTAssertEqual(plan.transport.vsockRefusedPort, 5001)
+        XCTAssertEqual(plan.transport.adbPort, 5555)
+        XCTAssertEqual(plan.display, BootPlan.Display(width: 720, height: 1280, density: 320, vsync: 60))
+        XCTAssertEqual(plan.devices.present, ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space",
+                                              "vsock", "console", "keyboard"])
+        XCTAssertEqual(plan.devices.absent, ["goldfish_events"])
+        XCTAssertEqual(plan.devices.touchscreens, 1)
+        XCTAssertEqual(plan.devices.consolePorts, [
+            BootPlan.ConsolePort(id: 0, name: "", console: true),
+            BootPlan.ConsolePort(id: 1, name: "", console: true),
+            BootPlan.ConsolePort(id: 2, name: "uwb", console: true),
+            BootPlan.ConsolePort(id: 3, name: "bluetooth", console: false),
+        ])
+        // The default settings: the profile's launch options.
+        XCTAssertEqual(plan.selinux, "enforcing")
+        XCTAssertTrue(plan.bootAnimation)
+        XCTAssertEqual(plan.hwTimeoutMultiplier, 0)
+        XCTAssertEqual(plan.debugProps, [:])
         XCTAssertFalse(plan.androidboot.isEmpty)
+        XCTAssertNil(plan.androidboot["androidboot.selinux"])
+        XCTAssertNil(plan.androidboot["androidboot.verifiedbootstate"])
+        XCTAssertEqual(plan.androidboot["androidboot.qemu.skin"], "720x1280")
         let userdata = try XCTUnwrap(plan.disks.first { $0.role == "userdata" })
         let size = try FileManager.default.attributesOfItem(atPath: userdata.path)[.size] as? UInt64
         XCTAssertEqual(size, 64 << 20)
@@ -100,6 +153,243 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertEqual(model.bootPlan, .none)
         XCTAssertFalse(FileManager.default.fileExists(atPath: installed.dir.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: model.paths.instance(for: installed).path))
+    }
+
+    /// The launch options of Settings reach boot.json through prepare, and
+    /// are not stored: the next prepare with the defaults drops them.
+    func testLaunchOptionsReachTheBootPlan() async throws {
+        let s = try await setup()
+        let model = s.model
+        let installed = try installDirect(s)
+        model.settings.userdataMiB = 64
+        model.settings.skin = "1080x2340"
+        model.settings.bootAnimation = false
+        model.settings.selinuxPermissive = true
+        model.settings.hwTimeoutMultiplier = 20
+        await model.prepareBootPlan(for: installed)
+        let (plan, _) = try readyPlan(model)
+        XCTAssertEqual(plan.display, BootPlan.Display(width: 1080, height: 2340, density: 440, vsync: 60))
+        XCTAssertEqual(plan.androidboot["androidboot.qemu.skin"], "1080x2340")
+        XCTAssertEqual(plan.qemudProps["qemu.sf.lcd_density"], "440")
+        XCTAssertFalse(plan.bootAnimation)
+        XCTAssertEqual(plan.androidboot["androidboot.debug.sf.nobootanimation"], "1")
+        XCTAssertEqual(plan.selinux, "permissive")
+        XCTAssertEqual(plan.androidboot["androidboot.selinux"], "permissive")
+        XCTAssertEqual(plan.hwTimeoutMultiplier, 20)
+        XCTAssertEqual(plan.debugProps, ["ro.hw_timeout_multiplier": "20"])
+        XCTAssertEqual(plan.androidboot["androidboot.verifiedbootstate"], "orange")
+        XCTAssertNil(LaunchOptionNotes.conflict(model.settings, apiMajor: installed.apiMajor), "API 37")
+        XCTAssertEqual(installed.tag, "default")
+        XCTAssertNil(LaunchOptionNotes.selinux(delivered: plan.selinux, imageTag: installed.tag),
+                     "a userdebug image honours permissive")
+        let withDebug = try XCTUnwrap(plan.initrd)
+
+        model.settings.skin = AppSettings.defaultSkin
+        model.settings.bootAnimation = true
+        model.settings.selinuxPermissive = false
+        model.settings.hwTimeoutMultiplier = 0
+        await model.prepareBootPlan(for: installed)
+        let (again, _) = try readyPlan(model)
+        XCTAssertEqual(again.display, BootPlan.Display(width: 720, height: 1280, density: 320, vsync: 60))
+        XCTAssertTrue(again.bootAnimation)
+        XCTAssertNil(again.androidboot["androidboot.debug.sf.nobootanimation"])
+        XCTAssertEqual(again.selinux, "enforcing")
+        XCTAssertNil(again.androidboot["androidboot.selinux"])
+        XCTAssertEqual(again.hwTimeoutMultiplier, 0)
+        XCTAssertEqual(again.debugProps, [:])
+        XCTAssertNil(again.androidboot["androidboot.verifiedbootstate"])
+        let initrd = try XCTUnwrap(again.initrd)
+        XCTAssertGreaterThan(initrd.overlaySize, 0, "modules.load")
+        XCTAssertGreaterThan(withDebug.overlaySize, initrd.overlaySize, "the debug ramdisk files")
+        XCTAssertEqual(again.serial, plan.serial, "the instance keeps its serial number")
+    }
+
+    /// debug props (not in Settings) pass through the wrapper; invalid
+    /// options fail in prepare with the library's message.
+    func testPrepareDebugPropsAndInvalidOptions() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        let profiles = try XCTUnwrap(s.model.profiles)
+        let instance = s.model.paths.instance(for: installed)
+        var settings = Images.PrepareSettings()
+        settings.userdataMiB = 64
+        settings.debugProps = ["ro.van.test": "1", "persist.van.b": "two words"]
+        let json = try Images.prepare(installed: installed.dir, instance: instance, profiles: profiles,
+                                      settings: settings)
+        let plan = try BootPlan.load(json)
+        XCTAssertEqual(plan.debugProps, ["ro.van.test": "1", "persist.van.b": "two words"])
+        XCTAssertEqual(plan.sortedDebugProps.map(\.key), ["persist.van.b", "ro.van.test"])
+        XCTAssertEqual(plan.hwTimeoutMultiplier, 0)
+        XCTAssertEqual(plan.androidboot["androidboot.verifiedbootstate"], "orange")
+
+        func refused(_ change: (inout Images.PrepareSettings) -> Void, _ text: String,
+                     line: UInt = #line) {
+            var bad = Images.PrepareSettings()
+            bad.userdataMiB = 64
+            change(&bad)
+            XCTAssertThrowsError(try Images.prepare(installed: installed.dir, instance: instance,
+                                                    profiles: profiles, settings: bad), line: line) { error in
+                let message = (error as? ImagesError)?.message ?? "\(error)"
+                XCTAssertTrue(message.contains(text), message, line: line)
+            }
+        }
+        refused({ $0.hwTimeoutMultiplier = 1001 }, "hw_timeout_multiplier")
+        refused({ $0.skin = "large" }, "skin")
+        refused({ $0.selinux = "disabled" }, "SELinux")
+        refused({ $0.debugProps = ["bad name": "1"] }, "debug property")
+        // After refused prepares the instance prepares again ("Try again"
+        // once the setting is changed).
+        var valid = Images.PrepareSettings()
+        valid.userdataMiB = 64
+        let again = try BootPlan.load(try Images.prepare(installed: installed.dir, instance: instance,
+                                                         profiles: profiles, settings: valid))
+        XCTAssertEqual(again.debugProps, [:])
+        XCTAssertEqual(again.hwTimeoutMultiplier, 0)
+        XCTAssertNil(again.androidboot["androidboot.verifiedbootstate"])
+    }
+
+    /// Only format 2 is read; another format fails with FormatError before
+    /// its keys are looked at, a missing key with a decoding error.
+    func testBootPlanReadsOnlyFormat2() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        s.model.settings.userdataMiB = 64
+        await s.model.prepareBootPlan(for: installed)
+        let (plan, json) = try readyPlan(s.model)
+        let data = try Data(contentsOf: json)
+        XCTAssertEqual(try BootPlan.decode(data), plan)
+
+        func edited(_ change: (inout [String: Any]) -> Void) throws -> Data {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            change(&object)
+            return try JSONSerialization.data(withJSONObject: object)
+        }
+        // Format 1 had transport.pipe and none of the format 2 additions.
+        let format1 = try edited { o in
+            o["format"] = 1
+            for key in ["display", "devices", "boot_animation", "hw_timeout_multiplier", "debug_props"] {
+                o.removeValue(forKey: key)
+            }
+            var t = o["transport"] as? [String: Any] ?? [:]
+            for key in ["graphics", "graphics_services", "services", "services_fallback"] {
+                t.removeValue(forKey: key)
+            }
+            t["pipe"] = "vsock"
+            o["transport"] = t
+        }
+        XCTAssertThrowsError(try BootPlan.decode(format1)) { error in
+            XCTAssertEqual((error as? BootPlan.FormatError)?.format, 1, "\(error)")
+            XCTAssertEqual(error.localizedDescription, "boot.json format 1 is not supported (expected 2)")
+        }
+        XCTAssertThrowsError(try BootPlan.decode(try edited { $0["format"] = 3 })) { error in
+            XCTAssertEqual((error as? BootPlan.FormatError)?.format, 3, "\(error)")
+        }
+        XCTAssertThrowsError(try BootPlan.decode(try edited { $0.removeValue(forKey: "display") })) { error in
+            XCTAssertTrue(error is DecodingError, "\(error)")
+        }
+        XCTAssertThrowsError(try BootPlan.decode(try edited { $0.removeValue(forKey: "format") })) { error in
+            XCTAssertTrue(error is DecodingError, "\(error)")
+        }
+    }
+
+    /// The Settings launch options, their stored form and what they hand to
+    /// prepare.
+    func testLaunchOptionSettings() throws {
+        let defaults = AppSettings()
+        XCTAssertEqual(defaults.skin, "720x1280")
+        XCTAssertEqual(defaults.display.density, 320)
+        XCTAssertEqual(AppSettings.displayChoices.first?.skin, AppSettings.defaultSkin)
+        XCTAssertEqual(defaults.display.title, "720 × 1280 · 320 dpi (interpreter default)")
+        XCTAssertTrue(defaults.bootAnimation)
+        XCTAssertFalse(defaults.selinuxPermissive, "enforcing by default")
+        XCTAssertEqual(defaults.hwTimeoutMultiplier, 0)
+        var expected = Images.PrepareSettings()
+        expected.skin = "720x1280"
+        expected.lcdDensity = 320
+        XCTAssertEqual(defaults.prepareSettings(), expected)
+
+        var s = AppSettings()
+        s.ramMiB = 4096
+        s.userdataMiB = 2048
+        s.skin = "1080x2340"
+        s.bootAnimation = false
+        s.selinuxPermissive = true
+        s.hwTimeoutMultiplier = 20
+        var options = Images.PrepareSettings()
+        options.ramMiB = 4096
+        options.userdataMiB = 2048
+        options.skin = "1080x2340"
+        options.lcdDensity = 440
+        options.noBootAnimation = true
+        options.selinux = "permissive"
+        options.hwTimeoutMultiplier = 20
+        options.resetData = true
+        XCTAssertEqual(s.prepareSettings(resetData: true), options)
+
+        let data = try JSONEncoder().encode(s)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: data), s)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)), AppSettings())
+        // Values outside the choices (an edited file) fall back to the defaults.
+        let edited = Data(#"{"skin": "100x100", "hwTimeoutMultiplier": 7, "bootAnimation": false}"#.utf8)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: edited)
+        XCTAssertEqual(decoded.skin, AppSettings.defaultSkin)
+        XCTAssertEqual(decoded.hwTimeoutMultiplier, 0)
+        XCTAssertFalse(decoded.bootAnimation)
+        // A launch option of the wrong type resets that option alone; the
+        // repository, the selection and the filters are kept.
+        var kept = AppSettings()
+        kept.repository = RepositorySetting(choice: .custom, customURL: "https://mirror.example.org/sdk/")
+        kept.selectedPath = Fixtures.defaultPath
+        kept.vmImage = "android-37.0_default_arm64-v8a-r6"
+        kept.filters.tags = ["default"]
+        kept.selinuxPermissive = true
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+        object["hwTimeoutMultiplier"] = -1
+        object["skin"] = 1080
+        object["bootAnimation"] = "no"
+        object["ramMiB"] = 1.5
+        object["userdataMiB"] = "large"
+        let file = try Fixtures.scratch(self).appendingPathComponent("settings.json")
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+        XCTAssertEqual(AppSettings.load(from: file), kept)
+        for (key, value) in [("hwTimeoutMultiplier", -1), ("selinuxPermissive", 2)] as [(String, Any)] {
+            var one = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+            one[key] = value
+            let loaded = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: one))
+            XCTAssertEqual(loaded.repository, kept.repository, key)
+            XCTAssertEqual(loaded.selectedPath, kept.selectedPath, key)
+        }
+        for choice in AppSettings.displayChoices {
+            XCTAssertNotNil(choice.skin.range(of: #"^[0-9]+x[0-9]+$"#, options: .regularExpression), choice.skin)
+        }
+        XCTAssertTrue(AppSettings.hwTimeoutMultiplierChoices.allSatisfy { $0 <= 1000 })
+    }
+
+    /// The Device screen's notes: permissive SELinux delivered to a user
+    /// build, and a timeout multiplier that prepare refuses below API 32.
+    func testLaunchOptionNotes() {
+        XCTAssertNotNil(LaunchOptionNotes.selinux(delivered: "permissive", imageTag: "google_apis_playstore"))
+        XCTAssertNil(LaunchOptionNotes.selinux(delivered: "enforcing", imageTag: "google_apis_playstore"))
+        for tag in ["default", "google_apis", "aosp_atd", "google_atd"] {
+            XCTAssertNil(LaunchOptionNotes.selinux(delivered: "permissive", imageTag: tag), tag)
+        }
+
+        var s = AppSettings()
+        XCTAssertNil(LaunchOptionNotes.conflict(s, apiMajor: 28), "off")
+        s.hwTimeoutMultiplier = 20
+        for api in 28...31 {
+            let hint = LaunchOptionNotes.conflict(s, apiMajor: api)
+            XCTAssertTrue(hint?.contains("Timeout multiplier") == true, "API \(api): \(hint ?? "nil")")
+        }
+        for api in [32, 33, 36, 37] {
+            XCTAssertNil(LaunchOptionNotes.conflict(s, apiMajor: api), "API \(api)")
+        }
+        let message = "profile api31 has no debug ramdisk (hw_timeout_multiplier, debug props)"
+        let failure = LaunchOptionNotes.failure(message, settings: s, apiMajor: 31)
+        XCTAssertTrue(failure.hasPrefix(message + "\n"), failure)
+        XCTAssertTrue(failure.contains("turn off Timeout multiplier in Settings"), failure)
+        XCTAssertEqual(LaunchOptionNotes.failure(message, settings: s, apiMajor: 37), message)
+        XCTAssertEqual(LaunchOptionNotes.failure(message, settings: AppSettings(), apiMajor: 31), message)
     }
 
     func testChecksumMismatchDeletesTheDownload() async throws {

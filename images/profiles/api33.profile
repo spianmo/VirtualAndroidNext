@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# API 33, Android 13. As 31/32: bootconfig, vsock first, /dev/goldfish_pipe
-# fallback.
+# API 33, Android 13. As 31/32: bootconfig; the graphics pipes on
+# /dev/goldfish_pipe, the other services on vsock with /dev/goldfish_pipe as
+# their fallback.
 include = era-bootconfig.inc
 
 [profile]
@@ -11,15 +12,15 @@ android = 13
 tier = 1
 
 [kernel]
-features += goldfish_pipe cgroup1_memory
+features += cgroup1_memory
 
 [transport]
 pipe_device = goldfish_pipe
+services_fallback = goldfish_pipe
 
 [defaults]
 ram_mib = 2048
 dalvik_heap = 512m
-cpuvulkan_version = 4202496
 
 [archive]
 userdata = seed

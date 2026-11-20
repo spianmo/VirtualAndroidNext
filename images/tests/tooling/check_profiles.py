@@ -15,6 +15,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pylib"))
 import vanprofile  # noqa: E402
 
 EXPECTED_APIS = ["28", "29", "30", "31", "32", "33", "34", "35", "36", "37.0"]
+# libqemupipe of each image: the graphics services open only the goldfish pipe
+# device; 31-33 try vsock and fall back to /dev/goldfish_pipe, 34+ use vsock
+# only; 28-30 have no vsock client.
+GRAPHICS_SERVICES = ["opengles", "GLProcessPipe", "refcount"]
+DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
+                   "keyboard", "goldfish_events"]
+# The B1 bootconfig (research R1): every bootconfig-era profile delivers
+# exactly these keys (plus the optional adb key and first-stage console).
+B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
+            "hardware.vulkan", "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
+            "qemu.gltransport.drawFlushInterval", "qemu.gltransport.name",
+            "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.vsync", "serialno", "vbmeta.digest",
+            "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
+OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console"}
 DISKS = {"vda": "system", "vdb": "cache", "vdc": "userdata", "vdd": "metadata", "vde": "vendor"}
 # docs/architecture.md, "Virtual hardware": disks a003600..a003e00.
 DISK_MMIO = [0xa003600, 0xa003800, 0xa003a00, 0xa003c00, 0xa003e00]
@@ -88,21 +102,61 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
             expect(problems, pid, "module_sink" in features, "module_sink feature")
             expect(problems, pid, "dm_default_key" in features, "dm_default_key feature")
             expect(problems, pid, get("archive.metadata") == "gpt-metadata", "metadata GPT")
+        expect(problems, pid, get("transport.graphics") == "goldfish_pipe", "graphics on the goldfish pipe")
+        expect(problems, pid, get("transport.graphics_services", "").split() == GRAPHICS_SERVICES,
+               "graphics services")
+        expect(problems, pid, "pipe" not in vanprofile.section(p, "transport"), "no transport.pipe key")
+        devices = vanprofile.section(p, "devices")
+        for sw in DEVICE_SWITCHES:
+            expect(problems, pid, devices.get(sw) in ("0", "1"), f"devices.{sw} is 0 or 1")
+        expect(problems, pid, devices.get("pipe") == "1", "goldfish pipe device on every API level")
+        want_events = major == 28
+        expect(problems, pid, (devices.get("goldfish_events") == "1") == want_events, "goldfish_events on 28 only")
+        expect(problems, pid, (devices.get("address_space") == "1") == (major >= 29), "address space from 29")
+        want_input = "1" if major >= 29 else "0"
+        expect(problems, pid, devices.get("touchscreens") == want_input and devices.get("keyboard") == want_input,
+               "virtio-input from 29")
+        want_ports = ["hvc", "hvc", "hvc:uwb", "port:bluetooth"] if major >= 36 else \
+            ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
+        expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
+        misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
+        expect(problems, pid, misc == (major <= 29), "binder.misc_devices=1 on 28/29 only")
+        # 29-31 first-stage init also needs /userdebug_plat_sepolicy.cil.
+        expect(problems, pid, get("boot.debug_ramdisk") == ("none" if major <= 31 else "force_debuggable"),
+               "debug ramdisk from 32")
         if major <= 30:
             expect(problems, pid, get("boot.props") == "cmdline", "28-30 props on the command line")
-            expect(problems, pid, get("transport.pipe") == "goldfish_pipe", "goldfish pipe")
+            expect(problems, pid, get("transport.services") == "goldfish_pipe", "services on the goldfish pipe")
+            expect(problems, pid, get("transport.services_fallback") == "none", "no fallback")
             expect(problems, pid, get("transport.adb") == "qemud", "adb over qemud")
+            expect(problems, pid, devices.get("vsock") == "0" and devices.get("console") == "0", "no vsock/console")
             cp = vanprofile.section(p, "cmdline_props")
             expect(problems, pid, cp.get("qemu") == "1", "qemu=1")
             expect(problems, pid, cp.get("qemu.gltransport") == "pipe", "qemu.gltransport")
+            expect(problems, pid, get("options.no_boot_animation") == "qemud_props:qemu.android.bootanim=0",
+                   "no boot animation through qemu-props")
         else:
             expect(problems, pid, get("boot.props") == "bootconfig", "31+ bootconfig")
-            expect(problems, pid, get("transport.pipe") == "vsock", "vsock pipe")
+            expect(problems, pid, get("transport.services") == "vsock", "services on vsock")
+            want_fb = "goldfish_pipe" if major <= 33 else "none"
+            expect(problems, pid, get("transport.services_fallback") == want_fb, f"fallback {want_fb}")
+            expect(problems, pid, get("transport.adb") == "vsock", "adb on vsock")
             expect(problems, pid, get("transport.vsock_pipe_port") == "5000", "pipe port 5000")
             expect(problems, pid, get("transport.vsock_guest_cid") == "77", "guest CID 77")
-            for k, v in {"qemu": "1", "hardware.gltransport": "pipe",
+            expect(problems, pid, get("transport.vsock_host_cid") == "2", "host CID 2")
+            expect(problems, pid, get("transport.adb_port") == "5555", "adb port 5555")
+            expect(problems, pid, devices.get("vsock") == "1" and devices.get("console") == "1", "vsock/console")
+            for k, v in {"qemu": "1", "hardware.gltransport": "pipe", "qemu.gltransport.name": "pipe",
+                         "qemu.gltransport.drawFlushInterval": "800", "debug.hwui.renderer": "skiagl",
                          "opengles.version": "${opengles_version}", "veritymode": "enforcing"}.items():
                 expect(problems, pid, props.get(k) == v, f"androidboot.{k}={v}")
+            keys = {k for k, v in props.items() if v}
+            expect(problems, pid, B1_PROPS <= keys and keys <= B1_PROPS | OPTIONAL_PROPS,
+                   f"bootconfig keys differ from the B1 set: {sorted(keys ^ B1_PROPS - OPTIONAL_PROPS)}")
+            expect(problems, pid, get("options.no_boot_animation") == "props:debug.sf.nobootanimation=1",
+                   "no boot animation through bootconfig")
+            expect(problems, pid, "cgroup_disable=pressure" in get("kernel.cmdline", "").split(),
+                   "cgroup_disable=pressure (stock built-in command line)")
         want_pipe = "goldfish_pipe_dprctd" if major >= 34 else "goldfish_pipe"
         expect(problems, pid, get("transport.pipe_device") == want_pipe, f"pipe device {want_pipe}")
         want_userdata = "empty_data_disk" if major >= 35 else "seed"

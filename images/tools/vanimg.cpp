@@ -65,8 +65,14 @@ commands:
                               delete an installed image
   clean --store DIR           delete staging directories of unfinished installs
   prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB]
-                              [--serial S] [--skin WxH] [--adb-pubkey FILE]
+                              [--serial S] [--skin WxH] [--density DPI]
+                              [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
+                              [--selinux enforcing|permissive] [--no-boot-anim]
+                              [--hw-timeout-multiplier N] [--debug-prop key=value]...
                               [--prop key=value]... [--reset-data]
+                              boot inputs of an instance; --hw-timeout-multiplier
+                              and --debug-prop add the debug ramdisk (adb_debug.prop,
+                              androidboot.verifiedbootstate=orange)
   mkext4 <file> <size> [--label L]
                               empty ext4 (size with K, M or G suffix)
   profiles [--check]          list (and validate) the profiles
@@ -99,7 +105,8 @@ struct Args {
 const std::vector<std::string> kValueOptions = {
     "--cache", "--mirror", "--profiles", "--api", "--tag", "--store", "--downloads",
     "--package", "--revision", "--sha1", "--out", "--ram", "--userdata-size", "--serial",
-    "--skin", "--adb-pubkey", "--prop", "--label", "--max-time"};
+    "--skin", "--density", "--adb-pubkey", "--avd-name", "--timezone", "--selinux",
+    "--hw-timeout-multiplier", "--debug-prop", "--prop", "--label", "--max-time"};
 
 Args parse_args(int argc, char **argv)
 {
@@ -759,20 +766,42 @@ int cmd_prepare(const Args &a)
         s.userdata_mib = std::uint64_t(parse_number("--userdata-size", a.get("--userdata-size")) * 1024.0);
     s.serial = a.get("--serial");
     s.skin = a.get("--skin");
+    if (a.flag("--density"))
+        s.lcd_density = std::uint32_t(parse_number("--density", a.get("--density")));
     if (a.flag("--adb-pubkey"))
         s.adb_pubkey = io::read_file(a.get("--adb-pubkey"), 64 << 10);
-    for (const auto &kv : a.all("--prop")) {
-        auto eq = kv.find('=');
-        if (eq == std::string::npos)
-            throw std::invalid_argument("--prop needs key=value");
-        s.props[kv.substr(0, eq)] = kv.substr(eq + 1);
-    }
+    s.avd_name = a.get("--avd-name");
+    s.timezone = a.get("--timezone");
+    s.selinux = a.get("--selinux");
+    s.no_boot_animation = a.flag("--no-boot-anim");
+    if (a.flag("--hw-timeout-multiplier"))
+        s.hw_timeout_multiplier =
+            std::uint32_t(parse_number("--hw-timeout-multiplier", a.get("--hw-timeout-multiplier")));
+    auto pairs = [&](const char *opt, std::map<std::string, std::string> &out) {
+        for (const auto &kv : a.all(opt)) {
+            auto eq = kv.find('=');
+            if (eq == std::string::npos)
+                throw std::invalid_argument(std::string(opt) + " needs key=value");
+            out[kv.substr(0, eq)] = kv.substr(eq + 1);
+        }
+    };
+    pairs("--debug-prop", s.debug_props);
+    pairs("--prop", s.props);
     s.reset_data = a.flag("--reset-data");
     PrepareResult r = prepare(a.positional[0], a.get("--out"), profiles, s, make_progress(a));
     const BootInputs &b = r.boot;
     std::printf("prepared %s (profile %s, tier %d, %u MiB RAM, serial %s)\n", r.out_dir.string().c_str(),
                 b.profile.c_str(), b.tier, b.ram_mib, b.serial.c_str());
     std::printf("  cmdline: %s\n", b.kernel_cmdline.c_str());
+    std::printf("  display: %ux%u, %u dpi, %u Hz; SELinux %s; boot animation %s; hw_timeout_multiplier %s\n",
+                b.display.width, b.display.height, b.display.density, b.display.vsync, b.selinux.c_str(),
+                b.boot_animation ? "on" : "off",
+                b.hw_timeout_multiplier ? std::to_string(b.hw_timeout_multiplier).c_str() : "-");
+    std::printf("  pipes: graphics on %s (/dev/%s), services on %s%s%s, adb on %s\n",
+                b.transport.graphics.c_str(), b.transport.pipe_device.c_str(), b.transport.services.c_str(),
+                b.transport.services_fallback == "none" ? "" : " then ",
+                b.transport.services_fallback == "none" ? "" : b.transport.services_fallback.c_str(),
+                b.transport.adb.c_str());
     if (b.initrd)
         std::printf("  initrd: %s (ramdisk %llu, overlay %llu@%llu, bootconfig %llu@%llu)\n",
                     b.initrd->path.string().c_str(), static_cast<unsigned long long>(b.initrd->ramdisk_size),

@@ -178,9 +178,22 @@ enum Images {
         return URL(fileURLWithPath: cString(out), isDirectory: true)
     }
 
-    struct PrepareSettings: Equatable {
-        var ramMiB: UInt32 = 0          // 0: profile default
-        var userdataMiB: UInt64 = 0     // 0: profile default
+    /// The settings and launch options of one prepare (images/README.md,
+    /// "Launch options"); nil and 0 leave the profile's default.
+    struct PrepareSettings: Equatable, Sendable {
+        var ramMiB: UInt32 = 0
+        var userdataMiB: UInt64 = 0
+        /// "WxH"
+        var skin: String?
+        /// dpi
+        var lcdDensity: UInt32 = 0
+        /// "enforcing" or "permissive"
+        var selinux: String?
+        var noBootAnimation = false
+        /// > 0: the debug ramdisk with ro.hw_timeout_multiplier
+        var hwTimeoutMultiplier: UInt32 = 0
+        /// More adb_debug.prop lines (debug ramdisk).
+        var debugProps: [String: String] = [:]
         var resetData = false
     }
 
@@ -195,11 +208,26 @@ enum Images {
         args.profiles = profiles.handle
         args.ram_mib = settings.ramMiB
         args.userdata_mib = settings.userdataMiB
+        args.skin = pool.make(optional: settings.skin)
+        args.lcd_density = settings.lcdDensity
+        args.selinux = pool.make(optional: settings.selinux)
+        args.no_boot_animation = settings.noBootAnimation
+        args.hw_timeout_multiplier = settings.hwTimeoutMultiplier
         args.reset_data = settings.resetData
+        let debugProps = settings.debugProps.sorted { $0.key < $1.key }
+        let keys: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.key) }
+        let values: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.value) }
         var out = [CChar](repeating: 0, count: 4096)
         var err = van_img_error()
-        let rc = withProgress(progress) { fn, ctx in
-            van_img_prepare(&args, fn, ctx, &out, out.count, &err)
+        let rc = keys.withUnsafeBufferPointer { k in
+            values.withUnsafeBufferPointer { v in
+                args.debug_prop_keys = k.baseAddress
+                args.debug_prop_values = v.baseAddress
+                args.debug_prop_count = debugProps.count
+                return withProgress(progress) { fn, ctx in
+                    van_img_prepare(&args, fn, ctx, &out, out.count, &err)
+                }
+            }
         }
         try withExtendedLifetime(pool) { try check(rc, err) }
         return URL(fileURLWithPath: cString(out))

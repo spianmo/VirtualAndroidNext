@@ -77,9 +77,32 @@ std::optional<std::uint64_t> to_hex(const std::string &v)
     return x;
 }
 
-const char *const kTransportStrings[] = {"pipe", "pipe_device", "adb", "binder"};
+const char *const kTransportStrings[] = {"pipe_device", "graphics",          "graphics_services",
+                                         "services",    "services_fallback", "adb",
+                                         "binder"};
 const char *const kTransportNumbers[] = {"vsock_guest_cid", "vsock_host_cid", "vsock_pipe_port",
                                          "vsock_refused_port", "adb_port"};
+
+// A port or pipe service name: letters, digits, '_', '-', '.'.
+bool valid_name(std::string_view s)
+{
+    if (s.empty())
+        return false;
+    for (char c : s)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'))
+            return false;
+    return true;
+}
+
+bool has_word(const std::string &words, std::string_view word)
+{
+    std::istringstream in(words);
+    std::string w;
+    while (in >> w)
+        if (w == word)
+            return true;
+    return false;
+}
 
 // ${name} and ${name?} references in a value.
 std::vector<std::string> placeholders_in(std::string_view v)
@@ -154,6 +177,78 @@ const std::vector<std::string_view> &known_placeholders()
         "mmio.vda", "mmio.vdb", "mmio.vdc", "mmio.vdd", "mmio.vde",
     };
     return p;
+}
+
+const std::vector<std::string_view> &known_device_switches()
+{
+    static const std::vector<std::string_view> s = {
+        "rng",             // virtio-rng a003200
+        "net",             // virtio-net a003400
+        "battery",         // goldfish_battery a040000
+        "sync",            // goldfish_sync a070000
+        "rtc",             // pl031 9010000
+        "pipe",            // goldfish_pipe a060000
+        "address_space",   // goldfish_address_space a080000
+        "vsock",           // virtio-vsock (virtio7+)
+        "console",         // virtio-serial with devices.console_ports
+        "keyboard",        // virtio-input keyboard
+        "goldfish_events", // goldfish_events a050000 (28)
+    };
+    return s;
+}
+
+const std::vector<std::string_view> &known_options()
+{
+    static const std::vector<std::string_view> o = {
+        "no_boot_animation",   // PrepareSettings::no_boot_animation
+    };
+    return o;
+}
+
+std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens)
+{
+    std::vector<ConsolePortSpec> out;
+    std::istringstream in{std::string(tokens)};
+    std::string tok;
+    while (in >> tok) {
+        ConsolePortSpec p;
+        p.id = std::uint32_t(out.size());
+        if (tok == "hvc") {
+            p.console = true;
+        } else if (tok.rfind("hvc:", 0) == 0 && valid_name(tok.substr(4))) {
+            p.console = true;
+            p.name = tok.substr(4);
+        } else if (tok.rfind("port:", 0) == 0 && valid_name(tok.substr(5))) {
+            p.name = tok.substr(5);
+        } else {
+            throw Error("console port '" + tok + "' is not hvc, hvc:<name> or port:<name>");
+        }
+        for (const auto &q : out)
+            if (!p.name.empty() && q.name == p.name)
+                throw Error("console port name '" + p.name + "' appears twice");
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+std::vector<OptionEffect> parse_option_effects(std::string_view tokens)
+{
+    std::vector<OptionEffect> out;
+    std::istringstream in{std::string(tokens)};
+    std::string tok;
+    while (in >> tok) {
+        auto colon = tok.find(':');
+        auto eq = tok.find('=', colon == std::string::npos ? 0 : colon);
+        if (colon == std::string::npos || eq == std::string::npos)
+            throw Error("option effect '" + tok + "' is not <target>:<key>=<value>");
+        OptionEffect e{tok.substr(0, colon), tok.substr(colon + 1, eq - colon - 1), tok.substr(eq + 1)};
+        if (!one_of(e.target, {"props", "qemud_props", "cmdline_props"}))
+            throw Error("option effect '" + tok + "': target must be props, qemud_props or cmdline_props");
+        if (!valid_key(e.key) || e.value.empty())
+            throw Error("option effect '" + tok + "' has no key or value");
+        out.push_back(std::move(e));
+    }
+    return out;
 }
 
 Profile Profile::load(const fs::path &file)
@@ -330,6 +425,9 @@ std::vector<std::string> Profile::validate() const
         bad.push_back("boot.initrd = none needs boot.root");
     check_enum("boot.dt_fstab", {"none", "vendor"});
     check_enum("boot.selinux", {"enforcing", "permissive"});
+    check_enum("boot.debug_ramdisk", {"force_debuggable", "none"});
+    if (get("boot.debug_ramdisk") == "force_debuggable" && get("boot.initrd") != "ramdisk")
+        bad.push_back("boot.debug_ramdisk = force_debuggable needs an initrd");
     for (const auto &path : get_list("boot.modules_overlay"))
         if (path.empty() || path[0] == '/' || path.find("..") != std::string::npos)
             bad.push_back("boot.modules_overlay path '" + path + "' must be relative");
@@ -345,12 +443,36 @@ std::vector<std::string> Profile::validate() const
         if (!known.count(f))
             bad.push_back("unknown kernel feature '" + f + "'");
 
-    check_enum("transport.pipe", {"vsock", "goldfish_pipe"});
-    check_enum("transport.pipe_device", {"goldfish_pipe", "goldfish_pipe_dprctd", "none"});
+    check_enum("transport.pipe_device", {"goldfish_pipe", "goldfish_pipe_dprctd"});
+    check_enum("transport.graphics", {"goldfish_pipe"});
+    if (has("transport.graphics_services")) {
+        auto names = get_list("transport.graphics_services");
+        if (names.empty())
+            bad.push_back("transport.graphics_services is empty");
+        for (const auto &n : names)
+            if (!valid_name(n))
+                bad.push_back("transport.graphics_services: bad service name '" + n + "'");
+    } else {
+        bad.push_back("missing transport.graphics_services");
+    }
+    check_enum("transport.services", {"vsock", "goldfish_pipe"});
+    check_enum("transport.services_fallback", {"goldfish_pipe", "none"});
     check_enum("transport.adb", {"vsock", "qemud"});
     check_enum("transport.binder", {"binderfs", "devices"});
     for (const char *k : kTransportNumbers)
         check_uint(std::string("transport.") + k, 0);
+    if (get("transport.services") == "goldfish_pipe" && get("transport.services_fallback") != "none")
+        bad.push_back("transport.services_fallback must be none when the services use the goldfish pipe");
+    // adbd reaches the host as the qemud:adb pipe service, or listens on vsock.
+    if (get("transport.adb") == "qemud" && get("transport.services") != "goldfish_pipe")
+        bad.push_back("transport.adb = qemud needs transport.services = goldfish_pipe");
+    // init mounts binderfs on 30+; 28/29 open the misc devices the kernel
+    // registers beside binderfs with binder.misc_devices=1.
+    bool misc = has_word(get("kernel.cmdline"), "binder.misc_devices=1");
+    if (get("transport.binder") == "devices" && !misc)
+        bad.push_back("transport.binder = devices needs binder.misc_devices=1 in kernel.cmdline");
+    if (get("transport.binder") == "binderfs" && misc)
+        bad.push_back("binder.misc_devices=1 with transport.binder = binderfs");
     for (const auto &[k, v] : section("transport")) {
         bool known = false;
         for (const char *t : kTransportStrings)
@@ -360,6 +482,77 @@ std::vector<std::string> Profile::validate() const
         if (!known)
             bad.push_back("unknown key transport." + k);
     }
+
+    // [devices]: switches, touchscreens and console ports; each device
+    // matches its kernel feature.
+    std::set<std::string_view> switches(known_device_switches().begin(),
+                                        known_device_switches().end());
+    for (const auto &[k, v] : section("devices"))
+        if (!switches.count(k) && k != "touchscreens" && k != "console_ports")
+            bad.push_back("unknown key devices." + k);
+    auto on = [&](std::string_view sw) {
+        std::string key = "devices." + std::string(sw);
+        std::string v = need(key.c_str());
+        if (has(key) && v != "0" && v != "1")
+            bad.push_back(key + " must be 0 or 1");
+        return v == "1";
+    };
+    std::map<std::string_view, bool> dev;
+    for (auto sw : known_device_switches())
+        dev[sw] = on(sw);
+    long touch = 0;
+    {
+        std::string v = need("devices.touchscreens");
+        auto x = to_uint(v);
+        if (has("devices.touchscreens") && (!x || *x > 11))
+            bad.push_back("devices.touchscreens must be 0..11");
+        touch = x ? long(*x) : 0;
+    }
+    if (!has("devices.console_ports"))
+        bad.push_back("missing devices.console_ports");
+    try {
+        auto ports = parse_console_ports(get("devices.console_ports"));
+        if (dev["console"] != !ports.empty())
+            bad.push_back("devices.console_ports must be set exactly when devices.console = 1");
+    } catch (const Error &e) {
+        bad.push_back(std::string("devices.console_ports: ") + e.what());
+    }
+    auto features = get_list("kernel.features");
+    auto feature = [&](std::string_view f) {
+        return std::find(features.begin(), features.end(), f) != features.end();
+    };
+    const std::pair<std::string_view, std::string_view> device_features[] = {
+        {"battery", "goldfish_battery"}, {"sync", "goldfish_sync"},
+        {"pipe", "goldfish_pipe"},       {"address_space", "goldfish_address_space"},
+        {"vsock", "vsock"},              {"console", "virtio_console"},
+        {"goldfish_events", "goldfish_events"}};
+    for (const auto &[sw, f] : device_features)
+        if (dev[sw] != feature(f))
+            bad.push_back("devices." + std::string(sw) + " and kernel feature " + std::string(f) +
+                          " disagree");
+    if ((touch > 0 || dev["keyboard"]) != feature("virtio_input"))
+        bad.push_back("devices.touchscreens/keyboard and kernel feature virtio_input disagree");
+    if (get("transport.graphics") == "goldfish_pipe" && !dev["pipe"])
+        bad.push_back("the graphics pipes need devices.pipe = 1");
+    if ((get("transport.services") == "vsock" || get("transport.adb") == "vsock") && !dev["vsock"])
+        bad.push_back("transport over vsock needs devices.vsock = 1");
+
+    // [options]: effects of the launch options.
+    std::set<std::string_view> options(known_options().begin(), known_options().end());
+    for (const auto &[k, v] : section("options")) {
+        if (!options.count(k))
+            bad.push_back("unknown key options." + k);
+        try {
+            for (const auto &e : parse_option_effects(v))
+                if (e.target == "cmdline_props" && get("boot.props") != "cmdline")
+                    bad.push_back("options." + k + ": cmdline_props need boot.props = cmdline");
+        } catch (const Error &e) {
+            bad.push_back("options." + k + ": " + e.what());
+        }
+    }
+    for (auto k : known_options())
+        if (!has("options." + std::string(k)))
+            bad.push_back("missing options." + std::string(k));
 
     need("board.hardware");
     for (const char *k : {"board.disk_mmio_base", "board.disk_mmio_stride"}) {
@@ -388,11 +581,15 @@ std::vector<std::string> Profile::validate() const
     check_uint("defaults.userdata_mib", 512);
     check_uint("defaults.cache_mib", 16);
     check_uint("defaults.lcd_density", 120);
+    check_uint("defaults.vsync", 1);
+    if (need("defaults.logcat").empty() && has("defaults.logcat"))
+        bad.push_back("defaults.logcat is empty");
     need("defaults.dalvik_heap");
     std::string skin = need("defaults.skin");
     if (!skin.empty()) {
         auto x = skin.find('x');
-        if (x == std::string::npos || !is_uint(skin.substr(0, x)) || !is_uint(skin.substr(x + 1)))
+        if (x == std::string::npos || !to_uint(skin.substr(0, x)).value_or(0) ||
+            !to_uint(skin.substr(x + 1)).value_or(0))
             bad.push_back("defaults.skin must be WxH");
     }
 

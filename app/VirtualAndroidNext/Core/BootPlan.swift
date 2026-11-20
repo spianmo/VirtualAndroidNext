@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// boot.json, the boot inputs `prepare` writes for the runtime (format 1; keys
+// boot.json, the boot inputs `prepare` writes for the runtime (format 2; keys
 // and types in images/README.md, "boot.json"). The app only displays it.
 import Foundation
 
@@ -16,6 +16,59 @@ struct BootPlan: Decodable, Equatable, Sendable {
             case dir, package, revision, license
             case storeID = "store_id"
         }
+    }
+
+    /// What the host renderer reports as the framebuffer.
+    struct Display: Decodable, Equatable, Sendable {
+        var width: Int
+        var height: Int
+        /// dpi
+        var density: Int
+        /// Hz
+        var vsync: Int
+    }
+
+    /// One virtio-serial port of the console device; the id is its position.
+    struct ConsolePort: Decodable, Equatable, Sendable, Identifiable {
+        var id: Int
+        /// Empty: no port name.
+        var name: String
+        /// An hvc console rather than a generic port.
+        var console: Bool
+    }
+
+    /// The ranchu board's device switches; the five disks are always present.
+    struct Devices: Decodable, Equatable, Sendable {
+        var rng: Bool
+        var net: Bool
+        var battery: Bool
+        var sync: Bool
+        var rtc: Bool
+        var pipe: Bool
+        var addressSpace: Bool
+        var vsock: Bool
+        var console: Bool
+        var keyboard: Bool
+        var goldfishEvents: Bool
+        var touchscreens: Int
+        var consolePorts: [ConsolePort]
+
+        enum CodingKeys: String, CodingKey {
+            case rng, net, battery, sync, rtc, pipe, vsock, console, keyboard, touchscreens
+            case addressSpace = "address_space"
+            case goldfishEvents = "goldfish_events"
+            case consolePorts = "console_ports"
+        }
+
+        /// (boot.json key, present) of every switch, in the contract's order.
+        var switches: [(name: String, present: Bool)] {
+            [("rng", rng), ("net", net), ("battery", battery), ("sync", sync), ("rtc", rtc), ("pipe", pipe),
+             ("address_space", addressSpace), ("vsock", vsock), ("console", console), ("keyboard", keyboard),
+             ("goldfish_events", goldfishEvents)]
+        }
+
+        var present: [String] { switches.filter(\.present).map(\.name) }
+        var absent: [String] { switches.filter { !$0.present }.map(\.name) }
     }
 
     struct Initrd: Decodable, Equatable, Sendable {
@@ -56,9 +109,18 @@ struct BootPlan: Decodable, Equatable, Sendable {
         var fstab: [String: String]
     }
 
+    /// Pipe services by class: the graphics services reach the host only
+    /// through the goldfish pipe device, every other service through
+    /// `services` and, when that fails, `servicesFallback`.
     struct Transport: Decodable, Equatable, Sendable {
-        var pipe: String
+        /// The guest's misc device: goldfish_pipe or goldfish_pipe_dprctd.
         var pipeDevice: String
+        var graphics: String
+        var graphicsServices: [String]
+        /// vsock or goldfish_pipe
+        var services: String
+        /// goldfish_pipe or none
+        var servicesFallback: String
         var adb: String
         var binder: String
         var vsockGuestCID: Int
@@ -68,8 +130,10 @@ struct BootPlan: Decodable, Equatable, Sendable {
         var adbPort: Int
 
         enum CodingKeys: String, CodingKey {
-            case pipe, adb, binder
+            case graphics, services, adb, binder
             case pipeDevice = "pipe_device"
+            case graphicsServices = "graphics_services"
+            case servicesFallback = "services_fallback"
             case vsockGuestCID = "vsock_guest_cid"
             case vsockHostCID = "vsock_host_cid"
             case vsockPipePort = "vsock_pipe_port"
@@ -78,7 +142,7 @@ struct BootPlan: Decodable, Equatable, Sendable {
         }
     }
 
-    static let supportedFormat = 1
+    static let supportedFormat = 2
 
     var format: Int
     var profile: String
@@ -88,6 +152,8 @@ struct BootPlan: Decodable, Equatable, Sendable {
     var image: Image
     var serial: String
     var ramMiB: Int
+    var display: Display
+    var devices: Devices
     var kernelCmdline: String
     var initrd: Initrd?
     var propsDelivery: String
@@ -97,10 +163,17 @@ struct BootPlan: Decodable, Equatable, Sendable {
     var deviceTree: DeviceTree
     var transport: Transport
     var kernelFeatures: [String]
+    /// enforcing or permissive, as delivered to the guest.
     var selinux: String
+    var bootAnimation: Bool
+    /// ro.hw_timeout_multiplier of the debug ramdisk; 0: not set.
+    var hwTimeoutMultiplier: Int
+    /// adb_debug.prop of the debug ramdisk; empty: no debug ramdisk.
+    var debugProps: [String: String]
 
     enum CodingKeys: String, CodingKey {
-        case format, profile, tier, android, image, serial, initrd, androidboot, disks, transport, selinux
+        case format, profile, tier, android, image, serial, display, devices, initrd, androidboot, disks
+        case transport, selinux
         case apiLevel = "api_level"
         case ramMiB = "ram_mib"
         case kernelCmdline = "kernel_cmdline"
@@ -108,6 +181,9 @@ struct BootPlan: Decodable, Equatable, Sendable {
         case qemudProps = "qemud_props"
         case deviceTree = "device_tree"
         case kernelFeatures = "kernel_features"
+        case bootAnimation = "boot_animation"
+        case hwTimeoutMultiplier = "hw_timeout_multiplier"
+        case debugProps = "debug_props"
     }
 
     struct FormatError: LocalizedError {
@@ -117,14 +193,30 @@ struct BootPlan: Decodable, Equatable, Sendable {
         }
     }
 
+    private struct Header: Decodable {
+        var format: Int
+    }
+
+    /// Reads boot.json of the supported format; another format fails with
+    /// FormatError before its keys are looked at.
+    static func decode(_ data: Data) throws -> BootPlan {
+        let decoder = JSONDecoder()
+        let format = try decoder.decode(Header.self, from: data).format
+        guard format == supportedFormat else { throw FormatError(format: format) }
+        return try decoder.decode(BootPlan.self, from: data)
+    }
+
     static func load(_ url: URL) throws -> BootPlan {
-        let plan = try JSONDecoder().decode(BootPlan.self, from: Data(contentsOf: url))
-        guard plan.format == supportedFormat else { throw FormatError(format: plan.format) }
-        return plan
+        try decode(Data(contentsOf: url))
     }
 
     /// androidboot.* properties in key order.
     var sortedAndroidboot: [(key: String, value: String)] {
         androidboot.sorted { $0.key < $1.key }
+    }
+
+    /// adb_debug.prop lines in key order.
+    var sortedDebugProps: [(key: String, value: String)] {
+        debugProps.sorted { $0.key < $1.key }
     }
 }

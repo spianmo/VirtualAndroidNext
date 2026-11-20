@@ -13,6 +13,10 @@ tier = 2
 
 [boot]
 modules_overlay = lib/modules/modules.load
+# No debug ramdisk: first-stage init sets INIT_FORCE_DEBUGGABLE only when it
+# also copies /userdebug_plat_sepolicy.cil, which second-stage init then
+# compiles instead of the image's platform policy; prepare provides none.
+debug_ramdisk = none
 
 [kernel]
 cmdline = 8250.nr_uarts=1 printk.devkmsg=on loop.max_part=7

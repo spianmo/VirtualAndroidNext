@@ -140,6 +140,41 @@ std::string instance_serial(const fs::path &out_dir)
     return serial;
 }
 
+// "WxH" with both sides in 1..16384.
+std::optional<std::pair<std::uint32_t, std::uint32_t>> parse_skin(const std::string &s)
+{
+    auto x = s.find('x');
+    if (x == std::string::npos || x == 0 || x + 1 >= s.size())
+        return std::nullopt;
+    std::string w = s.substr(0, x), h = s.substr(x + 1);
+    if (w.size() > 5 || h.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos ||
+        h.find_first_not_of("0123456789") != std::string::npos)
+        return std::nullopt;
+    std::uint32_t wi = std::uint32_t(std::stoul(w)), hi = std::uint32_t(std::stoul(h));
+    if (wi == 0 || hi == 0 || wi > 16384 || hi > 16384)
+        return std::nullopt;
+    return std::make_pair(wi, hi);
+}
+
+std::uint32_t small_uint(const std::string &s, const std::string &what)
+{
+    if (s.empty() || s.size() > 9 || s.find_first_not_of("0123456789") != std::string::npos)
+        throw Error(what + " '" + s + "' is not a number");
+    return std::uint32_t(std::stoul(s));
+}
+
+// A property name for adb_debug.prop: the characters init accepts.
+bool valid_prop_name(const std::string &s)
+{
+    if (s.empty() || s.front() == '.' || s.back() == '.')
+        return false;
+    for (char c : s)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-' ||
+              c == ':' || c == '@'))
+            return false;
+    return true;
+}
+
 std::uint32_t transport_uint(const Profile &pr, const std::string &key)
 {
     long v = pr.get_int("transport." + key, 0);
@@ -211,10 +246,16 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
         throw Error("serial number must be alphanumeric");
     vars["serial"] = b.serial;
     vars["avd_name"] = settings.avd_name.empty() ? out_dir.filename().string() : settings.avd_name;
-    if (!settings.skin.empty())
+    if (!settings.skin.empty()) {
+        if (!parse_skin(settings.skin))
+            throw Error("skin '" + settings.skin + "' is not WxH");
         vars["skin"] = settings.skin;
-    if (settings.lcd_density)
+    }
+    if (settings.lcd_density) {
+        if (settings.lcd_density < 72 || settings.lcd_density > 1280)
+            throw Error("LCD density must be 72..1280 dpi");
         vars["lcd_density"] = std::to_string(settings.lcd_density);
+    }
     b.ram_mib = settings.ram_mib ? settings.ram_mib : std::uint32_t(pr->get_int("defaults.ram_mib", 0));
     if (b.ram_mib < 1024)
         throw Error("RAM must be at least 1024 MiB");
@@ -229,13 +270,74 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
         vars[std::string("mmio.") + kSlots[i]] = hex;
     }
 
-    // androidboot.* properties.
+    // androidboot.*, command-line and qemud properties: the profile's, then
+    // the launch options', then the caller's androidboot.* overrides.
     std::map<std::string, std::string> props;
     for (const auto &[k, v] : pr->section("props"))
         if (auto e = expand(v, vars, pr->id() + " props." + k); e && !e->empty())
             props[k] = *e;
-    if (pr->get("boot.selinux") == "permissive" && !props.count("selinux"))
+    StringPairs cmdline_props;
+    for (const auto &[k, v] : pr->section("cmdline_props"))
+        if (auto e = expand(v, vars, pr->id() + " cmdline_props." + k); e && !e->empty())
+            cmdline_props.emplace_back(k, *e);
+    std::map<std::string, std::string> qemud;
+    for (const auto &[k, v] : pr->section("qemud_props"))
+        if (auto e = expand(v, vars, pr->id() + " qemud_props." + k); e && !e->empty())
+            qemud[k] = *e;
+
+    std::string selinux = settings.selinux.empty() ? pr->get("boot.selinux") : settings.selinux;
+    if (selinux != "enforcing" && selinux != "permissive")
+        throw Error("SELinux mode '" + selinux + "' is not enforcing or permissive");
+    if (selinux == "permissive")
         props["selinux"] = "permissive";
+    else
+        props.erase("selinux");
+
+    auto apply_option = [&](const std::string &option) {
+        for (const auto &e : parse_option_effects(pr->get("options." + option))) {
+            if (e.target == "props") {
+                props[e.key] = e.value;
+            } else if (e.target == "qemud_props") {
+                qemud[e.key] = e.value;
+            } else {
+                auto it = std::find_if(cmdline_props.begin(), cmdline_props.end(),
+                                       [&](const auto &kv) { return kv.first == e.key; });
+                if (it != cmdline_props.end())
+                    it->second = e.value;
+                else
+                    cmdline_props.emplace_back(e.key, e.value);
+            }
+        }
+    };
+    b.boot_animation = !settings.no_boot_animation;
+    if (settings.no_boot_animation)
+        apply_option("no_boot_animation");
+
+    // Debug ramdisk fragment: first-stage init copies /adb_debug.prop to
+    // /debug_ramdisk when /force_debuggable exists; second-stage init loads
+    // it last, on an unlocked device only.
+    std::map<std::string, std::string> debug_props;
+    for (const auto &[k, v] : settings.debug_props) {
+        if (!valid_prop_name(k) || v.find_first_of("\n\r") != std::string::npos ||
+            v.find('\0') != std::string::npos)
+            throw Error("debug property '" + k + "' is not a valid name=value line");
+        debug_props[k] = v;
+    }
+    if (settings.hw_timeout_multiplier) {
+        if (settings.hw_timeout_multiplier > 1000)
+            throw Error("hw_timeout_multiplier must be 1..1000");
+        debug_props["ro.hw_timeout_multiplier"] = std::to_string(settings.hw_timeout_multiplier);
+    }
+    if (!debug_props.empty()) {
+        if (pr->get("boot.debug_ramdisk") != "force_debuggable")
+            throw Error("profile " + pr->id() + " has no debug ramdisk (hw_timeout_multiplier, debug props)");
+        props["verifiedbootstate"] = "orange";
+    }
+    if (auto it = debug_props.find("ro.hw_timeout_multiplier"); it != debug_props.end())
+        b.hw_timeout_multiplier = small_uint(it->second, "ro.hw_timeout_multiplier");
+    for (const auto &[k, v] : debug_props)
+        b.debug_props.emplace_back(k, v);
+
     for (const auto &[k, v] : settings.props) {
         std::string key = k.rfind("androidboot.", 0) == 0 ? k.substr(12) : k;
         if (v.empty())
@@ -245,6 +347,7 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     }
     for (const auto &[k, v] : props)
         b.androidboot.emplace_back("androidboot." + k, v);
+    b.selinux = props.count("selinux") && props.at("selinux") == "permissive" ? "permissive" : "enforcing";
 
     // Kernel command line.
     b.props_delivery = pr->get("boot.props");
@@ -268,9 +371,8 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     }
     if (!has_initrd)
         append_words(cmdline, "root=" + pr->get("boot.root") + " rootwait ro init=/init");
-    for (const auto &[k, v] : pr->section("cmdline_props"))
-        if (auto e = expand(v, vars, pr->id() + " cmdline_props." + k); e && !e->empty())
-            append_words(cmdline, cmdline_arg(k, *e));
+    for (const auto &[k, v] : cmdline_props)
+        append_words(cmdline, cmdline_arg(k, v));
     StringPairs bootconfig;
     if (b.props_delivery == "cmdline") {
         for (const auto &[k, v] : b.androidboot)
@@ -285,9 +387,49 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     b.kernel_cmdline = cmdline;
 
     // qemud "boot-properties" service.
-    for (const auto &[k, v] : pr->section("qemud_props"))
-        if (auto e = expand(v, vars, pr->id() + " qemud_props." + k); e && !e->empty())
-            b.qemud_props.emplace_back(k, *e);
+    for (const auto &[k, v] : qemud)
+        b.qemud_props.emplace_back(k, v);
+
+    // Display: the skin and density the host renderer reports, and the
+    // vsync rate; an androidboot override of qemu.skin or qemu.vsync wins.
+    {
+        std::string skin = vars.at("skin");
+        std::string vsync = vars.count("vsync") ? vars.at("vsync") : "60";
+        if (b.props_delivery == "bootconfig") {
+            if (props.count("qemu.skin"))
+                skin = props.at("qemu.skin");
+            if (props.count("qemu.vsync"))
+                vsync = props.at("qemu.vsync");
+        }
+        auto wh = parse_skin(skin);
+        if (!wh)
+            throw Error("skin '" + skin + "' is not WxH");
+        b.display.width = wh->first;
+        b.display.height = wh->second;
+        b.display.density = small_uint(vars.at("lcd_density"), "LCD density");
+        b.display.vsync = small_uint(vsync, "vsync");
+        if (b.display.vsync == 0 || b.display.vsync > 240)
+            throw Error("vsync must be 1..240 Hz");
+    }
+
+    // Board devices.
+    {
+        auto sw = [&](const char *k) { return pr->get(std::string("devices.") + k) == "1"; };
+        BootDevices &d = b.devices;
+        d.rng = sw("rng");
+        d.net = sw("net");
+        d.battery = sw("battery");
+        d.sync = sw("sync");
+        d.rtc = sw("rtc");
+        d.pipe = sw("pipe");
+        d.address_space = sw("address_space");
+        d.vsock = sw("vsock");
+        d.console = sw("console");
+        d.keyboard = sw("keyboard");
+        d.goldfish_events = sw("goldfish_events");
+        d.touchscreens = small_uint(pr->get("devices.touchscreens", "0"), "devices.touchscreens");
+        d.console_ports = parse_console_ports(pr->get("devices.console_ports"));
+    }
 
     // initrd = stock ramdisk [+ zero padding + modules.load overlay] [+ bootconfig].
     if (has_initrd) {
@@ -307,7 +449,7 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
             report(progress, "initrd", 1, 3);
 
             std::vector<std::string> overlay = pr->get_list("boot.modules_overlay");
-            if (!overlay.empty()) {
+            if (!overlay.empty() || !b.debug_props.empty()) {
                 // At least 4 zero bytes end an LZ4-legacy stream (the kernel's
                 // unlz4 stops at a zero chunk size); the cpio must start on a
                 // 4-byte boundary.
@@ -324,6 +466,13 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
                     entries.push_back({d, 040755, {}, 0, 0});
                 for (const auto &path : overlay)
                     entries.push_back({path, 0100644, {}, 0, 0});
+                if (!b.debug_props.empty()) {
+                    std::string prop;
+                    for (const auto &[k, v] : b.debug_props)
+                        prop += k + "=" + v + "\n";
+                    entries.push_back({"force_debuggable", 0100644, {}, 0, 0});
+                    entries.push_back({"adb_debug.prop", 0100644, prop, 0, 0});
+                }
                 std::string archive = cpio::write_newc(entries);
                 in.overlay_offset = pos;
                 in.overlay_size = archive.size();
@@ -421,8 +570,11 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
         for (const auto &[k, v] : pr->section("dt_fstab"))
             if (auto e = expand(v, vars, pr->id() + " dt_fstab." + k); e && !e->empty())
                 b.dt_fstab.emplace_back(k, *e);
-    b.transport.pipe = pr->get("transport.pipe");
     b.transport.pipe_device = pr->get("transport.pipe_device");
+    b.transport.graphics = pr->get("transport.graphics");
+    b.transport.graphics_services = pr->get_list("transport.graphics_services");
+    b.transport.services = pr->get("transport.services");
+    b.transport.services_fallback = pr->get("transport.services_fallback");
     b.transport.adb = pr->get("transport.adb");
     b.transport.binder = pr->get("transport.binder");
     b.transport.vsock_guest_cid = transport_uint(*pr, "vsock_guest_cid");
@@ -431,7 +583,6 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     b.transport.vsock_refused_port = transport_uint(*pr, "vsock_refused_port");
     b.transport.adb_port = transport_uint(*pr, "adb_port");
     b.kernel_features = pr->get_list("kernel.features");
-    b.selinux = pr->get("boot.selinux");
 
     // Human-readable copies and boot.json.
     io::write_file_atomic(out_dir / "cmdline.txt", cmdline + "\n");

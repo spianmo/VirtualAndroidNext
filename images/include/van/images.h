@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define VAN_IMG_API_VERSION 2
+#define VAN_IMG_API_VERSION 3
 
 enum {
     VAN_IMG_OK = 0,
@@ -263,10 +263,17 @@ typedef struct van_img_prepare_args {
     const char *adb_pubkey;            /* NULL: none */
     const char *avd_name;              /* NULL: instance directory name */
     const char *timezone;              /* NULL: none */
-    const char *const *prop_keys;      /* androidboot.* overrides */
+    const char *const *prop_keys;      /* androidboot.* overrides, applied last */
     const char *const *prop_values;    /* "" removes a property */
     size_t prop_count;
     bool reset_data;                   /* recreate userdata, cache, metadata */
+    /* Launch options (zero: the profile's defaults). */
+    const char *selinux;               /* "enforcing" or "permissive"; NULL: profile */
+    bool no_boot_animation;
+    uint32_t hw_timeout_multiplier;    /* > 0: debug ramdisk with ro.hw_timeout_multiplier */
+    const char *const *debug_prop_keys;   /* more adb_debug.prop lines (debug ramdisk) */
+    const char *const *debug_prop_values;
+    size_t debug_prop_count;
 } van_img_prepare_args;
 
 /* On success writes the path of boot.json (the runtime's input; may be

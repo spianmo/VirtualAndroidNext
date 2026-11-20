@@ -40,7 +40,11 @@ the ext4 writer with `e2fsck -fn`,
 `debugfs`, `mke2fs` and `tune2fs` (registered when e2fsprogs is installed), and
 `images-real-install-prepare` installs and prepares every real image found in
 `-DVAN_IMAGES_SAMPLES="<dir>;<dir>"` (SDK zips, or unpacked `arm64-v8a/`
-directories); a zip the index lists must install verified. With
+directories); a zip the index lists must install verified. Each image is
+prepared with the profile defaults and again with the B1 launch options; the
+initrd is unpacked as the kernel's initramfs code does (gzip and LZ4-legacy
+streams, aligned cpio), and the API 37.0 result must equal the B1 boot inputs
+below, differing from the stock emulator's exactly as listed. With
 `-DVAN_BOOTCONFIG_TOOL=<path>` the bootconfig trailer is also read by the
 kernel's own `tools/bootconfig`.
 
@@ -175,14 +179,16 @@ inherited entry is removed by setting it empty.
 | Section | Keys |
 |---|---|
 | `profile` | `id` (`api<level>`), `api`, `android`, `tier` (0-3), `abi`, `page_size`, `tags` (supported tag ids), `note` |
-| `boot` | `props` (`bootconfig` or `cmdline`), `initrd` (`ramdisk` or `none`), `root` (with `initrd = none`), `modules_overlay` (files the overlay creates empty), `dt_fstab` (`none` or `vendor`), `selinux` (`enforcing` or `permissive`) |
+| `boot` | `props` (`bootconfig` or `cmdline`), `initrd` (`ramdisk` or `none`), `root` (with `initrd = none`), `modules_overlay` (files the overlay creates empty), `dt_fstab` (`none` or `vendor`), `selinux` (`enforcing` or `permissive`), `debug_ramdisk` (`force_debuggable`: first-stage init honours `/force_debuggable`, needs an initrd; or `none`) |
 | `kernel` | `cmdline` (words before the generated ones), `features` (tokens below) |
 | `props` | `androidboot.<key>` values |
 | `cmdline_props` | plain `key=value` command-line words (API 28-30 `qemu.*`) |
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
-| `transport` | `pipe` (`vsock` or `goldfish_pipe`), `pipe_device` (`goldfish_pipe`, `goldfish_pipe_dprctd`, `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
+| `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
+| `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
+| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens; port id = position; set exactly when `console = 1`) |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
-| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `cpuvulkan_version`, `vulkan`, `virtiowifi`, `wifi`, `first_stage_console` |
+| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan`, `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
 | `board` | `hardware` (`/firmware/android/hardware`), `disk_mmio_base` and `disk_mmio_stride` (`0x...`: slot n of vda..vde is at base + n * stride; `common.inc` has `0xa003600` and `0x200`, the table in docs/architecture.md) |
 | `dt_fstab` | `<partition>.<property>` nodes under `/firmware/android/fstab` (API 28) |
@@ -196,8 +202,40 @@ unicode userfaultfd virtio_console virtio_input vsock` (meanings in
 `src/profile.cpp`).
 
 `Profile::validate()` (and `vanimg profiles --check`) checks required keys,
-enumerations, the disk order and addresses, the transport keys, known
+enumerations, the disk order and addresses, the transport keys and their
+combinations (a goldfish-pipe service transport has no fallback, `adb = qemud`
+needs it, vsock transports need `devices.vsock`, the graphics pipes need
+`devices.pipe`), that every device switch agrees with its kernel feature
+(`pipe`/`goldfish_pipe`, `sync`, `battery`, `address_space`, `vsock`,
+`console`/`virtio_console`, `goldfish_events`, touchscreens or keyboard /
+`virtio_input`), that `binder = devices` comes with `binder.misc_devices=1` on
+the command line and `binderfs` without it, the `[options]` tokens, known
 features and placeholders.
+
+### Per API level
+
+Pipe transport as each image's `libqemupipe` (`qemu_pipe_open_ns`) opens it:
+the graphics services `opengles`, `GLProcessPipe` and `refcount` open only the
+goldfish pipe device on every level; the other services:
+
+| API | `pipe_device` | `services` | `services_fallback` | `adb` | binder | console ports |
+|---|---|---|---|---|---|---|
+| 28-30 | `goldfish_pipe` | `goldfish_pipe` (no vsock client) | `none` | `qemud` (`qemud:adb`) | 28, 29: `devices` + `binder.misc_devices=1`; 30: `binderfs` | none |
+| 31-33 | `goldfish_pipe` | `vsock` CID 2 port 5000 | `goldfish_pipe` when the connect fails | `vsock` 5555 | `binderfs` | `hvc hvc port:bluetooth` |
+| 34, 35 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | as 31 |
+| 36, 37.0 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | `hvc hvc hvc:uwb port:bluetooth` |
+
+Devices: rng, net, battery, sync, rtc and the goldfish pipe on every level;
+goldfish_address_space, one touchscreen and the keyboard from 29;
+goldfish_events instead on 28; vsock and the console from 31. The debug
+ramdisk exists from 32: first-stage init of 29-31 sets
+`INIT_FORCE_DEBUGGABLE` only when it can also copy
+`/userdebug_plat_sepolicy.cil`, which second-stage init would then compile
+instead of the image's platform policy, and prepare provides none (28 has no
+initrd). The bootconfig levels
+add `cgroup_disable=pressure` (31/32 also `cgroup.memory=nokmem`), the stock
+kernels' built-in words. Defaults for interpreter runs: skin 720x1280 at
+320 dpi, logcat `*:I`.
 
 ## Boot inputs (`prepare`)
 
@@ -208,7 +246,7 @@ the instance directory:
 
 | File | Contents |
 |---|---|
-| `initrd.img` | stock `ramdisk.img`, then (with `boot.modules_overlay`) at least 4 zero bytes up to a 4-byte boundary and an uncompressed newc cpio that creates `lib/modules/modules.load` empty, then (with `boot.props = bootconfig`) the bootconfig: `key="value"` lines, NUL padding to a 4-byte total, le32 size, le32 byte-sum checksum, `#BOOTCONFIG\n` |
+| `initrd.img` | stock `ramdisk.img`, then (with `boot.modules_overlay` or the debug ramdisk) at least 4 zero bytes up to a 4-byte boundary and an uncompressed newc cpio that creates `lib/modules/modules.load` empty and/or `force_debuggable` (empty) and `adb_debug.prop`, then (with `boot.props = bootconfig`) the bootconfig: `key="value"` lines, NUL padding to a 4-byte total, le32 size, le32 byte-sum checksum, `#BOOTCONFIG\n` |
 | `cmdline.txt` | the kernel command line: `kernel.cmdline`, the archive's `kernel_cmdline.txt`, `root=` for `initrd = none`, `cmdline_props`, then `androidboot.*` (cmdline delivery) or the word `bootconfig` |
 | `bootconfig.txt` | the bootconfig text (bootconfig delivery) |
 | `userdata.img` | empty ext4 (our writer), `userdata_mib` sparse; vold encrypts it in place |
@@ -225,20 +263,38 @@ directory keeps its `androidboot.serialno`, and `settings.serial` overrides it
 for one run. The runtime adds its own console and memory arguments to the
 command line, which must stay below 4096 bytes.
 
+Launch options (`PrepareSettings`, `van_img_prepare_args`, `vanimg prepare`),
+applied in this order; they are not stored, so each prepare delivers only the
+ones it is given:
+
+| Option | Effect |
+|---|---|
+| `ram_mib`, `userdata_mib` | guest RAM, size of a new userdata |
+| `skin` (`WxH`), `lcd_density` | `qemu.skin`, `qemu.sf.lcd_density` and `display` |
+| `serial`, `avd_name`, `adb_pubkey`, `timezone` | as named |
+| `selinux` | `permissive` adds `androidboot.selinux=permissive` (userdebug images honour it); `enforcing` drops it; empty: `boot.selinux` |
+| `no_boot_animation` | the profile's `options.no_boot_animation` (bootconfig `debug.sf.nobootanimation=1`; on 28-30 the qemud property `qemu.android.bootanim=0`) |
+| `hw_timeout_multiplier`, `debug_props` | the debug ramdisk: `adb_debug.prop` with `ro.hw_timeout_multiplier=<n>` (1-1000) and the given lines, `/force_debuggable`, and `androidboot.verifiedbootstate=orange`. First-stage init copies the file to `/debug_ramdisk` when `/force_debuggable` exists; second-stage init loads it last only on an unlocked device (`verifiedbootstate` not `green`), so `ro.*` values there override the image's. Refused where `boot.debug_ramdisk = none` (28-31) |
+| `props` | `androidboot.*` overrides, applied last (`""` removes one) |
+
 ### boot.json
 
-Read it with `BootInputs::load()` (`prepare.hpp`), which checks the format.
-Paths are absolute, so the app runs `prepare` before every launch (instance
-data is kept). Format 1:
+Read it with `BootInputs::load()` (`prepare.hpp`), which accepts only the
+current format. Paths are absolute, so the app runs `prepare` before every
+launch (instance data is kept). Format 2 (format 1 had `transport.pipe` and
+none of `display`, `devices`, `boot_animation`, `hw_timeout_multiplier`,
+`debug_props`):
 
 | Key | Type | Contents |
 |---|---|---|
-| `format` | int | 1 |
+| `format` | int | 2 |
 | `profile`, `tier` | string, int | profile id (`api37.0`), support tier 1..3 |
 | `api_level`, `android` | string | as published (`37.0`), release name (`17`) |
 | `image` | object | `dir` (string, the installed image), `package`, `revision` (int), `store_id`, `license` |
 | `serial` | string | `androidboot.serialno` |
 | `ram_mib` | int | guest RAM |
+| `display` | object | `width`, `height` (the skin), `density` (dpi), `vsync` (Hz): what the host renderer reports as the framebuffer (HWC asks the host) |
+| `devices` | object | the board's switches as booleans (`rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events`), `touchscreens` (int), `console_ports` (array of `id` int, `name` string, `console` bool); the five disks are always present |
 | `kernel_cmdline` | string | the command line above |
 | `initrd` | object or null | `path`, `size`, `ramdisk_size`, `overlay_offset`, `overlay_size`, `bootconfig_offset`, `bootconfig_size` (ints; size 0: absent); null when the kernel mounts `root=` itself |
 | `props_delivery` | string | `bootconfig` or `cmdline` |
@@ -246,9 +302,12 @@ data is kept). Format 1:
 | `qemud_props` | object of strings | properties served on the qemud `boot-properties` service |
 | `disks` | array of objects | in slot order vda..vde: `slot`, `role` (`system cache userdata metadata vendor`), `path`, `read_only` (bool), `mmio` (int, the slot's virtio-mmio base from `board.disk_mmio_*`) |
 | `device_tree` | object | `hardware` (string), `fstab` (object of strings `<partition>.<property>`, empty without a DT fstab) |
-| `transport` | object | `pipe`, `pipe_device`, `adb`, `binder` (strings, values as in the profile), `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port` (ints) |
+| `transport` | object | `pipe_device`, `graphics`, `services`, `services_fallback`, `adb`, `binder` (strings, values as in the profile), `graphics_services` (array of strings), `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port` (ints) |
 | `kernel_features` | array of strings | the profile's feature tokens |
-| `selinux` | string | `enforcing` or `permissive` |
+| `selinux` | string | `enforcing` or `permissive`, as delivered |
+| `boot_animation` | bool | false with `no_boot_animation` |
+| `hw_timeout_multiplier` | int | `ro.hw_timeout_multiplier` of the debug ramdisk; 0: not set |
+| `debug_props` | object of strings | `adb_debug.prop`; empty: no debug ramdisk |
 
 The ext4 writer makes 4 KiB blocks, 256-byte inodes, one inode per 16 KiB,
 flex groups of 16, sparse_super backups without reserved GDT blocks, an empty
@@ -256,6 +315,50 @@ jbd2 journal of mke2fs's default size, the root directory and lost+found, with
 `has_journal ext_attr dir_index filetype extent 64bit flex_bg sparse_super
 large_file huge_file dir_nlink extra_isize metadata_csum`; Android's fs_mgr
 adds quota, project, encrypt and verity with tune2fs at mount.
+
+### API 37.0 B1 boot inputs
+
+`vanimg prepare <image> --out <vm> --no-boot-anim --selinux permissive
+--hw-timeout-multiplier 20` on `system-images;android-37.0;default;arm64-v8a`
+r6 gives the command line `cgroup_disable=pressure 8250.nr_uarts=1
+loop.max_part=7 printk.devkmsg=on bootconfig` (plus the runtime's console and
+memory words) and this bootconfig (`androidboot.` omitted):
+
+```text
+boot_devices=a003600.virtio_mmio              dalvik.vm.heapsize=576m
+debug.hwui.renderer=skiagl                    debug.sf.nobootanimation=1
+hardware=ranchu                               hardware.gltransport=pipe
+hardware.vulkan=ranchu                        logcat=*:I
+opengles.version=196608                       qemu=1
+qemu.camera_protocol_ver=1                    qemu.gltransport.drawFlushInterval=800
+qemu.gltransport.name=pipe                    qemu.settings.system.screen_off_timeout=2147483647
+qemu.skin=720x1280                            qemu.vsync=60
+selinux=permissive                            serialno=<instance>
+vbmeta.digest=3f7c1a0d...d4ca84 (archive)     vbmeta.hash_alg=sha256
+vbmeta.size=6784                              verifiedbootstate=orange
+veritymode=enforcing
+```
+
+Differences from the stock emulator 37.2.13 on the same image
+(`/proc/bootconfig`, `/proc/cmdline`):
+
+| Stock | Ours | Reason |
+|---|---|---|
+| `opengles.version=196609` | `196608` | gfxstream over ANGLE reports GLES 3.0 |
+| `qemu.skin=1080x2340` | `720x1280` (320 dpi) | smaller frames for the interpreter; a launch option |
+| `logcat=*:V` | `*:I` | the log stream costs guest CPU |
+| `qemu.virtiowifi=1` | absent | no Wi-Fi device |
+| `qemu.hwcodec.{avcdec,hevcdec,vpxdec}=2` | absent | no host codec service; software codecs |
+| `qemu.cpuvulkan.version=4210688` | absent | host Vulkan is off |
+| `qemu.camera_hq_edge_processing=0` | absent | camera HAL tuning; the camera is a stub |
+| `qemu.avd_name` | absent | no consumer in the image |
+| `qemu.adb.pubkey` | absent | not needed with `ro.adb.secure=0`; the `adb_pubkey` launch option adds it |
+| none | `debug.sf.nobootanimation=1`, `selinux=permissive` | B1 launch options |
+| none | `verifiedbootstate=orange` | the debug ramdisk (`ro.hw_timeout_multiplier=20`) |
+| `console=ttynull`, `console=ttyAMA0,38400`, `keep_bootcon`, `earlyprintk=ttyAMA0` | absent | no PL011; the runtime chooses the console |
+| `stack_depot_disable=on`, `kasan.stacktrace=off`, `kvm-arm.mode=protected` | absent | GKI debug and KVM options our kernel does not have |
+| `no_timer_check`, `ndns=2`, `mac80211_hwsim.radios=0` | absent | not an arm64 option; no consumer of `ndns` in the image; no Wi-Fi |
+| `cgroup_disable=pressure` (built in) | on the command line | our kernel has no built-in command line |
 
 ## vanimg
 
@@ -268,7 +371,10 @@ vanimg install <zip|dir> --store DIR (--package PATH [--revision N] | --sha1 HEX
 vanimg installed --store DIR [--json]
 vanimg remove <installed-dir> --store DIR
 vanimg clean --store DIR
-vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--prop k=v]...
+vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--serial S]
+               [--skin WxH] [--density DPI] [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
+               [--selinux enforcing|permissive] [--no-boot-anim] [--hw-timeout-multiplier N]
+               [--debug-prop k=v]... [--prop k=v]... [--reset-data]
 vanimg mkext4 <file> <size>
 vanimg profiles [--check]
 ```
