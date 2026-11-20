@@ -48,9 +48,11 @@ extern "C" {
 
 /*
  * Guest register file. The first 0x110 bytes have the layout of Linux arm64
- * struct user_pt_regs (x0..x30, sp, pc, pstate). pstate holds NZCV in bits
- * 31:28; the other bits are zero for EL0t. The register file is per guest
- * task; the engine keeps nothing about the task elsewhere.
+ * struct user_pt_regs (x0..x30, sp, pc, pstate) and the 0x210 bytes at 0x200
+ * that of struct user_fpsimd_state (V0..V31, fpsr, fpcr, two reserved words),
+ * so a kernel can keep its task registers in this layout. pstate holds NZCV
+ * in bits 31:28; the other bits are zero for EL0t. The register file is per
+ * guest task; the engine keeps nothing about the task elsewhere.
  */
 typedef struct van_cpu_state {
     uint64_t x[31];         /* 0x000 */
@@ -61,11 +63,12 @@ typedef struct van_cpu_state {
     uint64_t sink_slot;     /* 0x118 engine: XZR as a destination */
     uint64_t tpidr_el0;     /* 0x120 */
     uint64_t tpidrro_el0;   /* 0x128 */
-    uint32_t fpcr;          /* 0x130 */
-    uint32_t fpsr;          /* 0x134 */
-    uint64_t engine_reserved[25]; /* 0x138 engine: exclusive monitor (open after every exit) */
-    uint64_t v[32][2];      /* 0x200 V0..V31 (user_fpsimd_state order) */
-} van_cpu_state;
+    uint64_t engine_reserved[26]; /* 0x130 engine: exclusive monitor (open after every exit) */
+    uint64_t v[32][2];      /* 0x200 V0..V31 */
+    uint32_t fpsr;          /* 0x400 */
+    uint32_t fpcr;          /* 0x404 */
+    uint32_t fp_reserved[2];/* 0x408 user_fpsimd_state.__reserved; ignored */
+} van_cpu_state;            /* 0x410 bytes */
 
 /* Exit kinds returned by van_run(). */
 enum {
@@ -77,7 +80,9 @@ enum {
     VAN_EXIT_PC_ALIGNMENT = 6,/* branch to a PC that is not 4-byte aligned; pc is that PC */
     VAN_EXIT_IRQ = 7,         /* VAN_PENDING_IRQ or VAN_PENDING_KICK at a block transition */
     VAN_EXIT_STOP = 8,        /* VAN_PENDING_STOP at a block transition */
-    VAN_EXIT_BUDGET = 9       /* instruction budget used up at a block transition */
+    VAN_EXIT_BUDGET = 9,      /* instruction budget used up at a block transition */
+    VAN_EXIT_SP_ALIGNMENT = 10 /* load/store with SP as its base while SP is not 16-byte
+                                  aligned; pc is the instruction, fault_addr the SP */
 };
 
 /* van_exit.flags */

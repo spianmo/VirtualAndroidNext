@@ -50,11 +50,13 @@ import a64_fpsimd  # noqa: E402
 ST = {  # van_cpu_state (x20)
     "ST_X0": 0x000, "ST_SP": 0x0F8, "ST_PC": 0x100, "ST_PSTATE": 0x108,
     "ST_ZERO": 0x110, "ST_SINK": 0x118, "ST_TPIDR": 0x120,
-    "ST_TPIDRRO": 0x128, "ST_FPCR": 0x130, "ST_FPSR": 0x134,
+    "ST_TPIDRRO": 0x128,
     # exclusive monitor: untagged VA, host address, size in bytes (0: open),
     # the value(s) LDXR/LDXP observed
-    "ST_MON_VA": 0x138, "ST_MON_HOST": 0x140, "ST_MON_SIZE": 0x148,
-    "ST_MON_VAL": 0x150, "ST_V": 0x200,
+    "ST_MON_VA": 0x130, "ST_MON_HOST": 0x138, "ST_MON_SIZE": 0x140,
+    "ST_MON_VAL": 0x148, "ST_V": 0x200,
+    # struct user_fpsimd_state order after the V registers
+    "ST_FPSR": 0x400, "ST_FPCR": 0x404, "ST_SIZE": 0x410,
 }
 SLOT = {"SLOT_SP": 31, "SLOT_PC": 32, "SLOT_PSTATE": 33, "SLOT_ZERO": 34,
         "SLOT_SINK": 35}
@@ -86,6 +88,7 @@ CODE = {  # values returned in w0 to van_enter's caller
     "VC_EXIT_BUDGET": 21,  # budget exhausted at a transition
     "VC_EXIT_PCALIGN": 22, # state->pc is a misaligned branch target
     "VC_EXIT_HELPER": 23,  # a helper filled vcpu's exit record
+    "VC_EXIT_SPALIGN": 24, # state->pc is a load/store whose SP base is misaligned
 }
 DESC = {  # slow-path access descriptors (van_h_mem)
     "D_SIZE_MASK": 0x7, "D_SIGNED": 0x8, "D_DEST64": 0x10, "D_STORE": 0x20,
@@ -211,6 +214,16 @@ def gen_core(b: Bank) -> None:
         f"str x22, [x20, #{ST['ST_PC']}]",
         f"str x9, [x25, #{VC['VC_EXIT_RAW']}]",
         f"mov w0, #{CODE['VC_EXIT_INSN']}",
+        "b S(van_leave)"])
+    # SP alignment check before a load or store with SP as its base, as
+    # SCTLR_EL1.SA0 makes the hardware do: op = pc of the access.
+    b.add("sp_check", [
+        f"ldr x9, [x20, #{ST['ST_SP']}]",
+        "and x9, x9, #15",
+        "cbnz x9, 1f"] + NEXT + [
+        "1:",
+        f"str x22, [x20, #{ST['ST_PC']}]",
+        f"mov w0, #{CODE['VC_EXIT_SPALIGN']}",
         "b S(van_leave)"])
     # Direct branch / block-end goto: op = Link*.
     b.add("b", ["b S(van_follow)"])

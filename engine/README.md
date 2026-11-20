@@ -31,18 +31,24 @@ the generators, never their output.
 - `van_run(cpu, state, budget, exit)` runs `state` in the vCPU's selected
   address space until an exit and returns its kind (`VAN_EXIT_*`).
   `van_cpu_state` begins with the layout of Linux `struct user_pt_regs`
-  (`x0..x30, sp, pc, pstate`, NZCV in `pstate[31:28]`), followed by
-  `tpidr_el0`, `tpidrro_el0`, `fpcr`, `fpsr` and the V registers at 0x200.
+  (`x0..x30, sp, pc, pstate`, NZCV in `pstate[31:28]`), followed by two
+  zero-register slots, `tpidr_el0`, `tpidrro_el0` and the exclusive
+  monitor; at 0x200 it has the layout of `struct user_fpsimd_state` (V
+  registers, `fpsr`, `fpcr`, two ignored words; 0x410 bytes in all). The
+  kernel keeps its task registers in this layout (`kernel/README.md`).
 - Exits and the PC they leave in `state->pc` (also `exit->pc`):
   `SYSCALL` the instruction after the SVC; `PAGE_FAULT` the faulting
   instruction (`fault_addr` keeps the tag byte; `access` read, write or exec;
   `fault` translation or permission); `UNDEFINED` the instruction (`insn`;
   `imm` for UDF/HLT; `VAN_EXIT_F_UNIMPLEMENTED` when the form is valid in the
   profile but not implemented yet); `BREAKPOINT` the BRK (`imm`);
-  `ALIGNMENT` the instruction; `PC_ALIGNMENT` the misaligned target; `IRQ`
-  and `STOP` the next instruction to run, `pending` the bits seen; `BUDGET`
-  the next instruction. `exit->esr` is an ESR_EL1-format syndrome
-  (EC 0x15/0x3c/0x00/0x20/0x22/0x24, ISS with WnR and the fault status code).
+  `ALIGNMENT` the instruction; `PC_ALIGNMENT` the misaligned target;
+  `SP_ALIGNMENT` the load or store whose base is SP while SP is not 16-byte
+  aligned (`fault_addr` the SP); `IRQ` and `STOP` the next instruction to
+  run, `pending` the bits seen; `BUDGET` the next instruction.
+  `exit->esr` is an ESR_EL1-format syndrome (EC
+  0x15/0x3c/0x00/0x20/0x22/0x24/0x26, ISS with WnR and the fault status
+  code).
 - Faults are precise and restartable: the faulting instruction has no effect,
   an access that crosses a page translates both pages before moving a byte,
   and `van_run` may be called again at any PC.
@@ -99,7 +105,12 @@ the generators, never their output.
 - Plain loads and stores (general and FP/SIMD) may be unaligned. LDAR, STLR,
   LDAPR, LDAPUR, STLUR, exclusives and LSE atomics fault with `ALIGNMENT` on
   any address not aligned to the access size (16 bytes for 2 x 64-bit pairs;
-  the profile does not advertise USCAT). SP alignment is not checked.
+  the profile does not advertise USCAT). A load, store, exclusive or atomic
+  with SP as its base (prefetches excepted) exits `SP_ALIGNMENT` before any
+  effect when SP is not 16-byte aligned, as Linux's SCTLR_EL1.SA0 makes the
+  hardware do: a block checks SP before its first such access and again
+  after any instruction that may leave SP misaligned (a write to SP other
+  than SP plus or minus a multiple of 16).
 - Read-modify-write atomics and store-exclusives fault as writes (WnR set),
   load-exclusives as reads. An access that crosses a page translates both
   pages before any byte moves; a structure load or store that crosses one
@@ -152,6 +163,10 @@ the generators, never their output.
   return ring if anything was retired. Only the owner writes a vCPU's ring.
   A vCPU that runs chained blocks without returning to the dispatcher
   delays freeing, not correctness.
+- Known issue: `engine-code-stress` has failed once on an M2 Max (a runner
+  saw an older version of the rewritten function after a newer one) and not
+  in over a hundred runs since. Cross-vCPU code invalidation is therefore not
+  yet proven; the uniprocessor kernel runs one vCPU at a time.
 
 ### Exclusives and atomics
 
@@ -280,8 +295,8 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `engine-unit` | unit | decoder and table, exits, translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C |
-| `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align, sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
+| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C |
+| `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align (also with SP misaligned; the class must raise SP alignment faults), sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
 | `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting and publishing with DC CVAU/DSB/IC IVAU/ISB, while another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, the function's value never decreases and the last version is seen at the end (run it under ASan on the build server) |
 | `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results |

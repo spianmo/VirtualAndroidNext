@@ -740,6 +740,12 @@ void setup_bases(Gen& g, Mem& m, bool edges) {
     if (edges && g.r.chance(30)) g.c.init.sp = (g.win + kWin - 16 * uint64_t(g.r.range(0, 4))) & ~15ull;
 }
 
+// The align class: sometimes an SP that is not 16-byte aligned, so accesses
+// with SP as their base raise SP alignment faults.
+void misalign_sp(Gen& g) {
+    if (g.r.chance(30)) g.c.init.sp = ((g.win + 128 * 1024) & ~15ull) + uint64_t(g.r.range(1, 15));
+}
+
 void gen_ldst_one(Gen& g, Mem& m, const std::vector<const FormDesc*>& forms, bool align_faults) {
     using namespace a64;
     const FormDesc* f = forms[g.r.below(forms.size())];
@@ -842,6 +848,7 @@ void gen_ldst(Gen& g, int n, bool edges, bool align_faults) {
     static const auto forms = forms_where(is_ldst);
     Mem m;
     setup_bases(g, m, edges);
+    if (align_faults) misalign_sp(g);
     for (int i = 0; i < n; ++i) {
         if (!align_faults && g.r.chance(15)) {
             static const auto alu = forms_where(is_alu);
@@ -1373,7 +1380,7 @@ void gen_svc(Gen& g, int n) {
 
 struct Stats {
     uint64_t cases = 0, insns = 0, mismatches = 0, native_faults = 0, native_sigill = 0,
-             host_only = 0, fused_cas = 0;
+             host_only = 0, fused_cas = 0, sp_align = 0;
     std::vector<uint64_t> reached = std::vector<uint64_t>(van::F_COUNT, 0);  // per form
 };
 
@@ -1498,7 +1505,17 @@ bool compare_case(const Case& c, const char* cls, van_cpu* cpu, van_aspace* as, 
         (void)in_guard;
 #endif
         const uint32_t want = either ? VAN_EXIT_ALIGNMENT : native_align ? VAN_EXIT_ALIGNMENT : VAN_EXIT_PAGE_FAULT;
-        if (kind != want || ex.pc != nr.pc) {
+        // An SP alignment fault: SIGBUS (on Linux BUS_ADRALN with the SP
+        // as the address) at the access.
+#if defined(__APPLE__)
+        const bool sp_align = kind == VAN_EXIT_SP_ALIGNMENT && nr.sig == SIGBUS && ex.pc == nr.pc;
+#else
+        const bool sp_align = kind == VAN_EXIT_SP_ALIGNMENT && nr.sig == SIGBUS && nr.code == BUS_ADRALN &&
+                              nr.addr == ex.fault_addr && ex.fault_addr == st.sp && ex.pc == nr.pc;
+#endif
+        if (sp_align) {
+            s.sp_align++;
+        } else if (kind != want || ex.pc != nr.pc) {
             std::snprintf(buf, sizeof buf, "native sig %d code %d addr %" PRIx64 " at +0x%" PRIx64 "; engine exit %u addr %" PRIx64 " at +0x%" PRIx64,
                           nr.sig, nr.code, nr.addr, nr.pc - seq_pc, kind, ex.fault_addr, ex.pc - seq_pc);
             why = buf;
@@ -1768,6 +1785,12 @@ int main(int argc, char** argv) {
             failed = 1;
         } else if (!std::strcmp(k.name, "excl")) {
             std::printf("excl       fused CAS-loop heads translated: %" PRIu64 "\n", s.fused_cas);
+        }
+        if (!std::strcmp(k.name, "align") && s.cases >= 100 && s.sp_align == 0) {
+            std::fprintf(stderr, "align: no case raised an SP alignment fault\n");
+            failed = 1;
+        } else if (!std::strcmp(k.name, "align")) {
+            std::printf("align      SP alignment faults: %" PRIu64 "\n", s.sp_align);
         }
         ran.push_back({k.name, s.reached});
     }

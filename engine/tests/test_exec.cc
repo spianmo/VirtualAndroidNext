@@ -258,6 +258,64 @@ TEST(pc_alignment_and_tagged_branch) {
     CHECK_EQ(g.st.pc, kCode + 0x108);
 }
 
+// A load or store with SP as its base checks SP's alignment first
+// (SCTLR_EL1.SA0); prefetches and other bases do not.
+TEST(sp_alignment_exit) {
+    Guest g;
+    g.map(kData);
+    g.wr64(kData + 0x800, 0x1122334455667788ull);
+    const uint32_t prfm_sp = 0xF9800000u | (SP << 5);  // prfm pldl1keep, [sp]
+    g.load(kCode, {prfm_sp, ldr_u(3, 1, SP, 0), svc(0)});
+    g.st.sp = kData + 0x808;
+    g.st.x[1] = 7;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 4);
+    CHECK_EQ(g.st.pc, kCode + 4);
+    CHECK_EQ(g.ex.fault_addr, kData + 0x808);
+    CHECK_EQ(g.ex.esr, (0x26ull << 26) | (1ull << 25));
+    CHECK_EQ(g.st.x[1], 7);
+    g.st.sp = kData + 0x800;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[1], 0x1122334455667788ull);
+    // A misaligned general base is fine; a pre-index store through SP
+    // faults before its writeback; so do an exclusive and an atomic.
+    g.load(kCode + 0x100, {ldr_u(3, 2, 3, 0), stp_x(1, 2, SP, -16) | (3u << 23), svc(0)});
+    g.st.x[3] = kData + 0x801;
+    g.st.sp = kData + 0x804;
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 0x104);
+    CHECK_EQ(g.st.sp, kData + 0x804);
+    g.load(kCode + 0x200, {ldxr(3, 4, SP), svc(0)});
+    CHECK_EQ(g.run(kCode + 0x200), VAN_EXIT_SP_ALIGNMENT);
+    g.load(kCode + 0x300, {lse(0, 3, 1, 4, SP), svc(0)});
+    CHECK_EQ(g.run(kCode + 0x300), VAN_EXIT_SP_ALIGNMENT);
+    g.st.sp = kData + 0x810;
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.sp, kData + 0x800);
+    // Single-stepped blocks check it too.
+    g.st.sp = kData + 0x808;
+    g.st.pc = kCode + 4;
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_SP_ALIGNMENT);
+    // Once per block while SP moves by multiples of 16; again after any
+    // other write to SP.
+    g.load(kCode + 0x400, {ldr_u(3, 1, SP, 0), ldr_u(3, 2, SP, 8), stp_x(1, 2, SP, -16) | (3u << 23),
+                           subi(SP, SP, 32), ldr_u(3, 3, SP, 0), addi(SP, SP, 8), ldr_u(3, 4, SP, 0),
+                           svc(0)});
+    int checks = 0;
+    for (const std::string& n : block_gadgets(g, kCode + 0x400)) checks += n == "sp_check";
+    CHECK_EQ(checks, 2);
+    g.st.sp = kData + 0x800;
+    CHECK_EQ(g.run(kCode + 0x400), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 0x418);
+    CHECK_EQ(g.st.sp, kData + 0x800 - 16 - 32 + 8);
+    g.load(kCode + 0x500, {ldr_u(3, 1, SP, 0), addi(SP, 5, 0), ldr_u(3, 2, SP, 0), svc(0)});
+    g.st.x[5] = kData + 0x804;
+    g.st.sp = kData + 0x800;
+    CHECK_EQ(g.run(kCode + 0x500), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.ex.pc, kCode + 0x508);
+    CHECK_EQ(g.ex.fault_addr, kData + 0x804);
+}
+
 TEST(instruction_fetch_faults) {
     Guest g;
     CHECK_EQ(g.run(0x123000), VAN_EXIT_PAGE_FAULT);

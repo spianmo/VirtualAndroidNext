@@ -123,6 +123,9 @@ int Process::run() {
         case VAN_EXIT_PC_ALIGNMENT:
             force_signal(SIGBUS, BUS_ADRALN, ex.pc, ex.esr);
             break;
+        case VAN_EXIT_SP_ALIGNMENT:
+            force_signal(SIGBUS, BUS_ADRALN, ex.fault_addr, ex.esr);
+            break;
         case VAN_EXIT_IRQ:
         case VAN_EXIT_STOP:
         case VAN_EXIT_BUDGET:

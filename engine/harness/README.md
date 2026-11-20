@@ -111,7 +111,8 @@ host's system call numbers and structure layouts are the guest's.
   signal with a guest handler is recorded and posts `VAN_PENDING_IRQ`, and the
   frame is built at the next exit. Engine exits become forced signals:
   page fault `SIGSEGV` (`SEGV_MAPERR`/`SEGV_ACCERR`, the faulting address),
-  undefined `SIGILL`, `BRK` `SIGTRAP`, alignment `SIGBUS` (`BUS_ADRALN`).
+  undefined `SIGILL`, `BRK` `SIGTRAP`, alignment, SP and PC alignment
+  `SIGBUS` (`BUS_ADRALN`).
 - Frames have the arm64 `rt_sigframe` layout (siginfo, ucontext, sigcontext
   with `fpsimd_context` and, for faults, `esr_context`) plus a frame record;
   `SA_ONSTACK` with `sigaltstack`, `SA_NODEFER`, `SA_RESETHAND`, `SA_RESTART`

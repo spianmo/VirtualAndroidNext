@@ -31,6 +31,7 @@ static_assert(offsetof(van_cpu_state, engine_reserved) + offsetof(Monitor, size)
 static_assert(offsetof(van_cpu_state, engine_reserved) + offsetof(Monitor, val) == VAN_ST_MON_VAL);
 static_assert(sizeof(Monitor) <= sizeof(van_cpu_state::engine_reserved));
 static_assert(VAN_ST_V == offsetof(van_cpu_state, v));
+static_assert(sizeof(van_cpu_state) == VAN_ST_SIZE);
 
 namespace {
 
@@ -1005,6 +1006,14 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             break;
         case VAN_VC_EXIT_HELPER:
             ex = c->hexit;
+            done = true;
+            break;
+        case VAN_VC_EXIT_SPALIGN:
+            ex = {};
+            ex.kind = VAN_EXIT_SP_ALIGNMENT;
+            ex.pc = st->pc;
+            ex.fault_addr = st->sp;
+            ex.esr = esr_ec(kEcSpAlign);
             done = true;
             break;
         default:

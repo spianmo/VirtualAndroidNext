@@ -304,7 +304,7 @@ inline size_t code_bucket(uintptr_t host_page) {
 constexpr uint64_t kEsrIl = 1ull << 25;
 inline uint64_t esr_ec(uint32_t ec) { return (uint64_t(ec) << 26) | kEsrIl; }
 constexpr uint32_t kEcUnknown = 0x00, kEcSvc = 0x15, kEcIabt = 0x20, kEcPcAlign = 0x22,
-                   kEcDabt = 0x24, kEcBrk = 0x3c;
+                   kEcDabt = 0x24, kEcSpAlign = 0x26, kEcBrk = 0x3c;
 constexpr uint32_t kFscTranslationL3 = 0x07, kFscPermissionL3 = 0x0f, kFscAlignment = 0x21;
 
 // Exclusive monitor in the register file (van_cpu_state.engine_reserved).

@@ -1014,6 +1014,62 @@ bool emit_vstruct(Tx& t, uint32_t insn) {  // LD1-LD4/ST1-ST4, LD1R-LD4R
 
 // ---- block construction --------------------------------------------------------------
 
+namespace {
+
+// A load, store, exclusive or atomic with SP as its base checks SP's
+// alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
+bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
+    if (std::strcmp(f->cls, "ldst") != 0 && std::strcmp(f->cls, "atomic") != 0 &&
+        std::strcmp(f->cls, "fpldst") != 0)
+        return false;
+    if (std::strncmp(f->name, "PRF", 3) == 0) return false;
+    bool found = false;
+    return form_field(f, insn, "rn", &found) == 31 && found;
+}
+
+int64_t sext_field(const FormDesc* f, uint32_t insn, const char* name, unsigned width) {
+    const uint64_t v = form_field(f, insn, name, nullptr);
+    const uint64_t m = 1ull << (width - 1);
+    return int64_t((v ^ m) - m);
+}
+
+// Whether insn may leave SP misaligned when it was 16-byte aligned: a write
+// to SP other than SP plus or minus a multiple of 16 (an alignment check
+// once per block then covers the accesses that follow).
+bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
+    if (!f) return true;
+    bool found = false;
+    const bool ldst = !std::strcmp(f->cls, "ldst") || !std::strcmp(f->cls, "fpldst");
+    if (ldst) {
+        // writeback to SP by an immediate: pre- and post-index forms
+        const size_t n = std::strlen(f->name);
+        const bool wb = (n > 4 && !std::strcmp(f->name + n - 4, "_pre")) ||
+                        (n > 5 && !std::strcmp(f->name + n - 5, "_post"));
+        if (!wb || form_field(f, insn, "rn", &found) != 31 || !found) return false;
+        form_field(f, insn, "imm9", &found);
+        if (found) return (sext_field(f, insn, "imm9", 9) & 15) != 0;
+        form_field(f, insn, "imm7", &found);
+        if (found) {
+            const uint32_t opc = insn >> 30;
+            const int64_t scale = !std::strcmp(f->cls, "fpldst") ? (4 << opc) : (opc == 2 ? 8 : 4);
+            return ((sext_field(f, insn, "imm7", 7) * scale) & 15) != 0;
+        }
+        return true;  // structure post-index
+    }
+    if (form_field(f, insn, "rd", &found) != 31 || !found) return false;
+    // Forms whose register 31 destination is SP; the others write XZR.
+    if (!std::strcmp(f->name, "ADD_imm") || !std::strcmp(f->name, "SUB_imm")) {
+        const uint64_t imm = uint64_t(form_field(f, insn, "imm12", nullptr))
+                             << (form_field(f, insn, "sh", nullptr) * 12);
+        return !((insn >> 31) && form_field(f, insn, "rn", nullptr) == 31 && (imm & 15) == 0);
+    }
+    return !std::strcmp(f->name, "AND_imm") || !std::strcmp(f->name, "ORR_imm") ||
+           !std::strcmp(f->name, "EOR_imm") || !std::strcmp(f->name, "ADD_ext") ||
+           !std::strcmp(f->name, "SUB_ext");
+}
+
+}  // namespace
+
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
                        uint32_t max_insns) {
     *exit = {};
@@ -1053,6 +1109,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     t.max_insns = max_insns ? max_insns : e->cfg.max_block_insns;
     t.pc = pc;
     t.w.reserve(64);
+    bool sp_checked = false;  // SP checked in this block and kept aligned since
     while (!t.ended && t.idx < t.max_insns) {
         if (t.idx > 0 && (t.pc & ~kPageMask) == 0) break;  // next page
         uint32_t insn;
@@ -1064,6 +1121,10 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         const uint32_t idx0 = t.idx;
         const size_t s0 = t.slot_start.size();
         t.form = f;
+        if (f && f->status == FormStatus::Impl && !sp_checked && checks_sp_alignment(f, insn)) {
+            t.emit(G_sp_check, t.pc);
+            sp_checked = true;
+        }
         if (!f || !f->emit(t, insn)) {
             t.w.resize(w0);
             t.recs.resize(r0);
@@ -1073,6 +1134,12 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
             t.slot_start.resize(s0);
             t.ended = false;
             t.exit_insn(VAN_EXIT_UNDEFINED, 0, insn);
+        }
+        // every instruction the emitter consumed (fusions take several)
+        for (uint64_t p = pc0; sp_checked && p <= t.pc; p += 4) {
+            uint32_t w;
+            std::memcpy(&w, t.page + (p & ~kPageMask), 4);
+            if (may_misalign_sp(decode(w), w)) sp_checked = false;
         }
         t.pc += 4;
         t.idx += 1;
