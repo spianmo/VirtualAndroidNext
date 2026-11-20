@@ -25,7 +25,9 @@ app (SwiftUI, Metal display, host bridges)
 ```
 
 Dependency direction is strictly downward; `engine`, `devices` and `images`
-do not depend on one another or on `runtime`.
+do not depend on one another or on `runtime`. The kernel reaches the engine
+only through the runtime's host bridge; until the freestanding kernel exists,
+the Linux-host kernel build links the engine directly (see Kernel).
 
 ## Kernel
 
@@ -42,18 +44,64 @@ do not depend on one another or on `runtime`.
 - BPF: `HAVE_EBPF_JIT` with `BPF_JIT=y`, `BPF_JIT_ALWAYS_ON=n`, and a non-zero
   reported `jited_prog_len` for interpreted programs. API 34+ `bpfloader`
   writes the JIT sysctls and API 36+ rejects programs that report no JIT
-  length; either failure reboots the guest forever.
+  length; either failure reboots the guest forever. Callbacks run on the
+  interpreter through compiled-in trampolines: on a kernel newer than
+  6.6.117 the API 37 netbpfload loads `dscpPolicy@funcs.o`, whose mandatory
+  program calls `bpf_for_each_map_elem`, and stops the boot if it fails.
 - Module sink: `init_module`/`finit_module` answer `-EEXIST`, so first-stage
   init, `dlkm_loader` and `modprobe` accept the stock `.ko` lists unchanged.
 - SMP comes later (S1); until then CPUSETS and UCLAMP cannot be enabled
   (they need SMP), so Android's cpuset profiles must tolerate their absence.
+  UML 6.18 is uniprocessor and the engine mode is built on that: one engine
+  context per kernel (vCPU, selected address space, stack, the
+  pending-signal deferral, the TLB-sync ranges) and a TLB sync at user
+  entry. Before S1: the base gains SMP (the upstream UML SMP series, by
+  backport or a newer base), the engine context becomes per vCPU and the
+  signal deferral per thread, the page provider walks page tables under
+  the rules of GUP-fast (interrupts off, shootdown semantics; it already
+  updates the access and dirty bits with a compare-and-exchange), and a
+  TLB shootdown posts `VAN_PENDING_STOP` to every vCPU that has the mm
+  selected, waits (bounded) until none is inside `van_run()`, flushes and
+  resumes them.
 - The arm64 tagged-address ABI (`PR_SET/GET_TAGGED_ADDR_CTRL`, untagging in
-  uaccess, untagged `si_addr`) is required before Android userspace runs.
+  uaccess, untagged `si_addr`) is implemented. Fault addresses are
+  `untagged_addr(FAR)` in every mode (the top byte is cleared only when bit 55
+  is clear), as on native arm64.
+- Userspace modes: `umlmode=engine` (default when `CONFIG_UML_ENGINE` is
+  built in) runs EL0 on the A64 engine inside the kernel's host thread;
+  `ptrace` and `seccomp` run it natively on a Linux aarch64 host and are the
+  references. User page tables carry an execute-never bit.
+- Engine and host bridge: on the Linux build host the kernel links the
+  engine itself (`arch/arm64/um/os-Linux/engine-host.c` with
+  `libvan_engine.a` and `libstdc++.a` in one object, the kernel's codegen
+  flags, the C library's allocator). The freestanding kernel image links no
+  C++ runtime: `arch/um/include/shared/um_engine.h` becomes a table of
+  functions that the runtime fills (init, address space create and destroy,
+  TLB flush, code invalidation, run with budget and single step, kick), and
+  the kernel passes its page provider (`translate`) and pending-signal test
+  to `init` as callbacks instead of the host resolving kernel symbols. The
+  stack switch, the allocator and the C++ runtime move to `runtime/`, where
+  `libvan_engine` links with the platform's own C++ runtime. The Linux
+  build maps physical memory executable and checks that the temporary
+  directory allows it (`check_tmpexec()`) in every mode; the freestanding
+  kernel does both only for the ptrace and seccomp modes, which map it into
+  host processes (iOS forbids executable file mappings).
+- Device memory and the engine: the page provider maps only RAM frames
+  (physmem); a user mapping of a device's memory (a PFN mapping outside
+  physmem, such as the goldfish_address_space area at `0x8_0000_0000`)
+  faults with `SIGBUS`. Before B1 either the provider returns a host
+  address for that area (the host-memory sub-device's backing, with its
+  own `VAN_PROT_*` and invalidation when the device unmaps a block), or the
+  tier-1 profile is shown never to map it (pipe transport only, checked in
+  the boot log).
+- Files imported from Linux or ACK keep their upstream SPDX identifier
+  (`kernel/scripts/series_common.py`); new files are GPL-2.0-only.
 - Bring-up order: (1) arm64 UML subarch in ptrace mode on a Linux aarch64
   host (in that mode `AT_HWCAP` is the profile limited to the host's
-  features), (2) freestanding kernel image with a host bridge table, (3) engine
-  backend replacing the ptrace stub, (4) Darwin host, (5) iOS packaging (kernel
-  ELF in a signed `__TEXT` section, text aliased, data copied).
+  features), (2) engine backend replacing the ptrace stub, linked into the
+  kernel on that host (done), (3) freestanding kernel image with the host
+  bridge table, (4) Darwin host, (5) iOS packaging (kernel ELF in a signed
+  `__TEXT` section, text aliased, data copied).
 
 ## Guest images
 
@@ -86,9 +134,10 @@ paths:
 | Device | Address | Notes |
 |---|---|---|
 | virtio-mmio slots | `0xa000000 + n*0x200`, SPI 32+n | rng a003200 (virtio0), net a003400 (virtio1), disks a003600..a003e00 (virtio2..6); extra devices only after a003e00 |
+| extra virtio devices | a004000.. (virtio7+) | vsock (CID 77; port 5000 pipe services, others RST), console (hvc0, hvc1, "uwb" on 36+, "bluetooth"), `virtio_input_multi_touch_1`, `qwerty2` (`devices/README.md`) |
 | disks | vda system, vdb cache, vdc userdata, vdd metadata, vde vendor | `/dev/block/vdc` and `platform/a003c00.virtio_mmio/by-name/metadata` are in the fstab |
 | goldfish_battery | `0xa040000` | upstream driver |
-| goldfish_pipe | `0xa060000` | tier 2/3, and fallback; tier 1 uses vsock |
+| goldfish_pipe | `0xa060000` | every tier; on tier 1 it carries only the graphics pipes (opengles, GLProcessPipe, refcount) as `/dev/goldfish_pipe_dprctd` |
 | goldfish_sync | `0xa070000` | `/dev/goldfish_sync`; the guest driver is patched so it cannot overrun its 32-entry `to_do[]` (`devices/README.md`) |
 | goldfish_address_space | `0xa080000`, area at `0x8_0000_0000` (8 GiB) | platform device `van,goldfish-address-space`, `/dev/goldfish_address_space`, host-memory sub-device |
 | RTC | `pl031@9010000` | AMBA `rtc-pl031`; the kernel makes its resource claim nest under the `logic_iomem` regions (`amba_device_add()` with `insert_resource()`) |
@@ -105,8 +154,11 @@ image at 0, RAM after it) may span the device-window addresses
 the goldfish_address_space area; the device tree has no `/memory` node. userdata is created by the host as an
 empty, formatted ext4; vold encrypts it in place on first boot.
 
-Pipe services (qemud, opengles, clipboard, ...) are served over vsock port
-5000 on tier 1, the way the stock emulator does; every other port is refused.
+On tier 1 the graphics pipes (opengles, GLProcessPipe, refcount) use the
+goldfish pipe device and every other pipe service (qemud, QemuMiscPipe,
+clipboard, multidisplay, ...) uses vsock port 5000, as in the stock emulator;
+neither falls back to the other, and every other vsock port is refused. A host
+renderer is mandatory: the image has no guest-only GL or Vulkan driver.
 Graphics is the gfxstream host renderer over that pipe, drawn with ANGLE on
 Metal into IOSurfaces.
 
@@ -139,7 +191,9 @@ Metal into IOSurfaces.
   vCPU has passed a quiescent point. The kernel's frame-free hook calls
   `van_engine_invalidate_code()`. `van_aspace_flush_tlb()` drops TLB entries
   and keeps translations, which are revalidated before reuse.
-- Misaligned acquire/release accesses fault (USCAT is not advertised).
+- Misaligned acquire/release accesses fault (USCAT is not advertised), and
+  loads and stores with an SP base fault when SP is not 16-byte aligned
+  (SCTLR_EL1.SA0). `van_cpu_state` holds `user_fpsimd_state` at 0x200.
 - CPU profile (`engine/include/van/cpu_profile.h`) is fixed, not copied from the
   host: `AT_HWCAP = 0x32BFFF` (fp asimd evtstrm aes pmull sha1 sha2 crc32
   atomics fphp asimdhp cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512),
