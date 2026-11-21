@@ -12,13 +12,15 @@
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
-#                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#                        [--host-page N] [--selinux enforcing|permissive] [--timeout S]
+#                        [--scratch <dir>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
-# (runtime/README.md, Running Android with van-run), engine mode, the
-# host's page size; nothing is built, and it runs on macOS (the renderer on
-# ANGLE Metal) as on an aarch64 Linux host.
+# (runtime/README.md, Running Android with van-run), engine mode, host
+# pages of --host-page (default 16384, the Apple hosts' page, which a Linux
+# host then enforces as well); nothing is built, and it runs on macOS (the
+# renderer on ANGLE Metal) as on an aarch64 Linux host.
 #
 # --freestanding boots the freestanding kernel instead (common, android,
 # board and freestanding fragments, --android-extension; built in
@@ -53,12 +55,17 @@
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
 # bug report is requested or running, before each capture, and takes a
 # capture that failed or differed while one began again. The freestanding
-# kernel's host must have refused no window call ("van-kernel: refused").
+# kernel's host must have refused no window call ("van-kernel: refused")
+# and reported no stall ("van-kernel: stall", its watchdog: interrupts not
+# taken; the kernel locations of the report are resolved with addr2line
+# when it can read the image). A guest that does not answer adb twice in
+# a row (adb.py failing: a timeout, a refused or closed connection) fails
+# the test at once as unresponsive.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run>) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher=
 while [ $# -gt 0 ]; do
@@ -109,8 +116,14 @@ mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd)
 
 launch=()
+# kimage: the kernel ELF the stall report's locations are in (none for the
+# Linux-host kernel, which has no watchdog)
+kimage=
 if [ "$prebuilt" -eq 1 ]; then
-	runner_cmd="$launcher --kernel-process"
+	# van-run's kernel process: its own executable (on Linux /proc/self/exe)
+	# with this first argument
+	runner_cmd=--kernel-process
+	kimage=$kernel
 else
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -133,14 +146,15 @@ if [ "$freestanding" -eq 1 ]; then
 		--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/freestanding.fragment" \
 		--android-extension
 	launch=(--launcher "$kout/van-kernel" --host-page "$host_page")
-	runner_cmd=$kout/van-kernel
+	runner_cmd="^$kout/van-kernel"
+	kimage=$kout/linux
 else
 	kout=$work/kernel-build/android-run
 	"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
 		--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
 		--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/renderer.fragment" \
 		--android-extension
-	runner_cmd=$kout/linux
+	runner_cmd="^$kout/linux"
 fi
 fi
 
@@ -155,14 +169,14 @@ exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=
 start=$(date +%s)
 if [ "$(uname -s)" = Darwin ]; then
 	# the renderer on ANGLE Metal, beside it in the gfxstream prefix
-	"$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" "${exts[@]}" \
-		</dev/null >"$scratch/run-android.out" 2>&1 &
+	"$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host-page "$host_page" \
+		"${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
 else
 	mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 	[ -f "$mesa" ] || { echo "android-boot-test: no Mesa EGL vendor file ($mesa)" >&2; exit 2; }
 	if [ "$prebuilt" -eq 1 ]; then
 		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" \
-			--timeout "$timeout_s" "${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
+			--timeout "$timeout_s" --host-page "$host_page" "${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
 	else
 		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
 			--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" "${exts[@]}" \
@@ -172,19 +186,56 @@ fi
 runner=$!
 stop_kernel() {
 	kill -TERM "$runner" 2>/dev/null || true
-	pkill -TERM -f "^$runner_cmd .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
+	pkill -TERM -f -- "$runner_cmd .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
 	wait "$runner" 2>/dev/null || true
 }
 trap stop_kernel EXIT
 
+# A shell command in the guest: its output. adb.py failing twice in a row
+# (5 s apart) prints nothing and records the guest as unresponsive (the
+# callers run in subshells: a file), which responsive and fail report.
+unresponsive=$scratch/unresponsive
+rm -f "$unresponsive"
 adb() {
-	timeout 60 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
-		--timeout 30 shell "$1" </dev/null 2>/dev/null || true
+	local try out
+	for try in 1 2; do
+		if out=$(timeout 60 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+			--timeout 30 shell "$1" </dev/null 2>"$scratch/adb.err"); then
+			printf '%s' "$out"
+			return 0
+		fi
+		[ "$try" -eq 2 ] || sleep 5
+	done
+	echo "adb shell '$1': $(tr '\n' ' ' <"$scratch/adb.err")" >"$unresponsive"
+}
+# The watchdog's stall reports of the freestanding kernel's host, with
+# their kernel locations resolved when addr2line reads the image (an ELF)
+show_stalls() {
+	local lines a
+	lines=$(grep -h '^van-kernel: stall' "$logs"/*.log "$scratch/run-android.out" 2>/dev/null || true)
+	[ -n "$lines" ] || return 0
+	printf '%s\n' "$lines" >&2
+	if [ -n "$kimage" ] && command -v addr2line >/dev/null 2>&1 &&
+		[ "$(head -c 4 "$kimage" | od -An -c | tr -d ' ')" = '177ELF' ]; then
+		echo "android-boot-test: kernel locations of the stall report:" >&2
+		for a in $(printf '%s\n' "$lines" | grep -o 'kernel+0x[0-9a-f]*' | sort -u | sed 's/^kernel+//'); do
+			echo "  kernel+$a $(addr2line -f -i -e "$kimage" "$a" </dev/null | paste -sd ' ' -)" >&2
+		done
+	fi
 }
 fail() {
-	echo "android-boot-test: FAIL: $*" >&2
+	if [ -s "$unresponsive" ]; then
+		echo "android-boot-test: FAIL: the guest is unresponsive: $(cat "$unresponsive") (at: $*)" >&2
+	else
+		echo "android-boot-test: FAIL: $*" >&2
+	fi
+	show_stalls
 	tail -n 20 "$logs/console.log" >&2 || true
 	exit 1
+}
+# Fails at once when adb found the guest unresponsive
+responsive() {
+	[ ! -s "$unresponsive" ] || fail "waiting for the guest"
 }
 deadline=$((start + timeout_s))
 until grep -q '^van-rt: adb: listening on ' "$logs/runtime.log" 2>/dev/null; do
@@ -198,13 +249,14 @@ timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-lo
 uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
 kind=$mode
 [ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page"
-[ "$prebuilt" -eq 0 ] || kind="$mode, freestanding, $(uname -s) host page $(getconf PAGESIZE), van-run"
+[ "$prebuilt" -eq 0 ] || kind="$mode, freestanding, host page $host_page ($(uname -s) page $(getconf PAGESIZE)), van-run"
 echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($kind, $selinux)"
 
 # The launcher, a frame, the boot-completed report
 until adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.launcher3/' &&
       grep -q '^van-rt: android: guest boot completed' "$logs/runtime.log" &&
       grep -q '^van-rt: android: screenshot ' "$logs/runtime.log"; do
+	responsive
 	[ "$(date +%s)" -lt "$deadline" ] || fail "no launcher, boot-completed report or screenshot"
 	sleep 10
 done
@@ -252,6 +304,7 @@ wait_bugreports() {
 	while :; do
 		read -r r s e <<<"$(bugreports)"
 		state=$(adb 'getprop init.svc.bugreportd' | tr -d '\r\n')
+		responsive
 		if [ "$state" = running ] || [ "$state" = restarting ] || [ "$s" -gt "$e" ]; then
 			since=
 		elif [ "$r" -gt "$s" ]; then
@@ -301,5 +354,8 @@ if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"
+fi
+if [ "$freestanding" -eq 1 ] && grep -qh '^van-kernel: stall' "$logs"/*.log "$scratch/run-android.out"; then
+	fail "the freestanding kernel's host reported a stall"
 fi
 echo "android-boot-test: PASS ($kind, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"

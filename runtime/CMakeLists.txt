@@ -268,6 +268,12 @@ endif()
 van_add_python_test(NAME runtime-scripts SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_run_android.py")
 
+# The Android boot test's script (tests/android-boot-test.sh, --kernel
+# --launcher) with a stand-in launcher, vanimg and adbd: an unresponsive
+# guest, the host page passed on, a kernel process left behind stopped.
+van_add_python_test(NAME runtime-boot-test-script SUITE tooling TIMEOUT 300 SKIP_RETURN_CODE 77
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_android_boot_script.py")
+
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
 # on the engine and in the ptrace and seccomp modes. Linux aarch64 with a

@@ -477,7 +477,12 @@ calling thread does not, and its DMA hook answers only ranges inside one
 shared slot (not into the adjacent slot, the free space or past the area).
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
-signal to the script stops the kernel and removes the scratch files. The board
+signal to the script stops the kernel and removes the scratch files.
+`runtime-boot-test-script` (tooling) runs `tests/android-boot-test.sh
+--kernel --launcher` with a stand-in launcher, vanimg and adbd: a guest
+that stops answering adb fails it at once as unresponsive, with the host's
+stall lines shown; `--host-page` reaches the launcher; a kernel process the
+launcher left behind is stopped. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
@@ -499,11 +504,16 @@ timing out on this board), and `dumpstate` then redraws the status bar
 and holds SurfaceFlinger for minutes: the screencap stage waits until no
 bug report is requested or running before each capture and takes a
 capture again that failed or differed while one began. With
-`--freestanding` the host must have refused no window call.
+`--freestanding` the host must have refused no window call and reported
+no stall (the stall report's kernel locations are resolved with
+`addr2line` when the image is an ELF). adb.py failing twice in a row (a
+timeout, a refused or closed connection) fails the test at once: the
+guest is unresponsive.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
 built on the build server) as `libvan_kernel.dylib`, nothing built, booted
 by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
-(`-DVAN_GFXSTREAM_PREFIX` with ANGLE, `-DVAN_ANDROID_IMAGE`); the same
-mode runs on Linux with the ELF and Mesa.
+(`-DVAN_GFXSTREAM_PREFIX` with ANGLE, `-DVAN_ANDROID_IMAGE`) with host
+pages of `--host-page` (default 16384); the same mode runs on Linux with
+the ELF and Mesa, where the host then enforces 16 KiB pages too.
