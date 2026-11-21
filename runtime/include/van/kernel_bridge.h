@@ -124,13 +124,20 @@ struct van_bridge_exit {
 typedef int64_t (*van_bridge_translate_fn)(void *mm, uint64_t va, uint64_t access,
 					   void **host, uint64_t *prot);
 
-/* A synchronous fault of kernel code, as the host's fault handler saw it */
+/*
+ * A synchronous fault of kernel code, as the host's fault handler saw it:
+ * the interrupted registers, which the hook may change (the host resumes
+ * with them)
+ */
 struct van_bridge_fault {
 	uint64_t pc;
 	uint64_t addr;		/* the faulting data address (FAR) */
 	uint64_t esr;		/* ESR_EL1 format, 0 when the host has none */
 	uint64_t sp;
 	uint64_t x[31];		/* x18 is the host's: its slot is not restored */
+	uint64_t v[32][2];	/* V0-V31, little-endian halves */
+	uint64_t fpsr;
+	uint64_t fpcr;
 };
 
 /*

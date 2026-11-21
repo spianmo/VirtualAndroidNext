@@ -511,26 +511,26 @@ void vcpu_kick(uint64_t cpu)
 
 void set_fault_hook(van_bridge_fault_fn hook) { g_host.fault_hook.store(hook, std::memory_order_release); }
 
-// ESR from the signal frame's esr_context record (Linux arm64)
-uint64_t frame_esr(const ucontext_t* uc)
+// A record of the signal frame's __reserved area (Linux arm64:
+// fpsimd_context, esr_context, ...), or null
+uint8_t* frame_record(ucontext_t* uc, uint32_t want, uint32_t min_size)
 {
-    constexpr uint32_t kEsrMagic = 0x45535201;
-    const auto* p = reinterpret_cast<const uint8_t*>(uc->uc_mcontext.__reserved);
+    auto* p = reinterpret_cast<uint8_t*>(uc->uc_mcontext.__reserved);
     const size_t total = sizeof(uc->uc_mcontext.__reserved);
     for (size_t off = 0; off + 8 <= total;) {
         uint32_t magic = 0, size = 0;
         std::memcpy(&magic, p + off, 4);
         std::memcpy(&size, p + off + 4, 4);
         if (magic == 0 || size < 8 || off + size > total) break;
-        if (magic == kEsrMagic && size >= 16) {
-            uint64_t esr = 0;
-            std::memcpy(&esr, p + off + 8, 8);
-            return esr;
-        }
+        if (magic == want && size >= min_size) return p + off;
         off += size;
     }
-    return 0;
+    return nullptr;
 }
+
+constexpr uint32_t kEsrMagic = 0x45535201, kFpsimdMagic = 0x46508001;
+// fpsimd_context: head (8), fpsr (4), fpcr (4), vregs[32] (16 each)
+constexpr uint32_t kFpsimdSize = 8 + 4 + 4 + 32 * 16;
 
 void on_fault(int sig, siginfo_t* si, void* ctx)
 {
@@ -543,15 +543,25 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
         van_bridge_fault f{};
         f.pc = mc.pc;
         f.addr = reinterpret_cast<uint64_t>(si->si_addr);
-        f.esr = frame_esr(uc);
         f.sp = mc.sp;
         std::memcpy(f.x, mc.regs, sizeof(f.x));
+        if (const uint8_t* esr = frame_record(uc, kEsrMagic, 16)) std::memcpy(&f.esr, esr + 8, 8);
+        uint8_t* fp = frame_record(uc, kFpsimdMagic, kFpsimdSize);
+        if (fp) {
+            uint32_t fpsr = 0, fpcr = 0;
+            std::memcpy(&fpsr, fp + 8, 4);
+            std::memcpy(&fpcr, fp + 12, 4);
+            f.fpsr = fpsr;
+            f.fpcr = fpcr;
+            std::memcpy(f.v, fp + 16, sizeof(f.v));
+        }
         if (hook(&f) == 0) {
             mc.pc = f.pc;
             mc.sp = f.sp;
             // every register but the platform register, which is the host's
             for (int i = 0; i < 31; i++)
                 if (i != 18) mc.regs[i] = f.x[i];
+            if (fp) std::memcpy(fp + 16, f.v, sizeof(f.v));
             return;
         }
     }
