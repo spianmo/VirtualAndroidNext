@@ -12,6 +12,19 @@
 //          input touch <x> <y>       touch down and up on touchscreen 1
 //          aspace <gpa> <len> <seed> check the guest's pattern in device
 //                                    memory, then write the host's
+//          aspace-watch <gpa> <token> on a thread: wait (10 s) for the
+//                                    64-bit token in the first word of
+//                                    device memory at gpa, then store its
+//                                    complement in the second (poll with
+//                                    "aspace-watch result")
+//          aspace-watch result       none, pending, ok, timeout
+//          aspace-stats              "slots <n> shared <n>" of the model
+//          aspace-renderer map <gpa> <len> <seed>
+//                                    host memory of the extension's own
+//                                    (as a renderer's), filled, shown at gpa
+//          aspace-renderer check <gpa> <len> <seed>
+//                                    check the guest's pattern in it
+//          aspace-renderer unmap <gpa>  take it back, then free it
 //          sync stats                TRIGGER_HOST_WAIT calls seen
 //          sync timeline             host-created timeline (async, on the
 //                                    extension's own thread; poll with
@@ -23,6 +36,8 @@
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
+#include <map>
+#include <sys/mman.h>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -54,6 +69,34 @@ struct SyncStats {
     std::thread worker;
 };
 SyncStats* g_sync = nullptr;
+
+// ---- device memory seen from the host ----
+
+struct Watch {
+    std::mutex mu;
+    std::string state = "none";  // none, pending, ok, timeout
+    std::thread thread;
+};
+Watch* g_watch = nullptr;
+
+void watch_word(uint64_t* word, uint64_t token)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const char* result = "timeout";
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (__atomic_load_n(&word[0], __ATOMIC_ACQUIRE) == token) {
+            __atomic_store_n(&word[1], ~token, __ATOMIC_RELEASE);
+            result = "ok";
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    std::lock_guard lock(g_watch->mu);
+    g_watch->state = result;
+}
+
+// The extension's stand-in for renderer memory: gpa -> its host buffer.
+std::map<uint64_t, std::pair<uint8_t*, uint64_t>>* g_renderer = nullptr;
 
 void sync_worker()
 {
@@ -149,6 +192,66 @@ std::string run_command(const std::string& line)
         if (auto* as = board.address_space()) {
             if (as->host_address(a) != info.host) return "model mismatch";
         }
+        return "ok";
+    }
+    if (std::sscanf(line.c_str(), "aspace-watch %llx %llx", &a, &b) == 2) {
+        // The one host page behind every view: the model's (the renderer's
+        // DMA), the device memory the engine and the stubs map.
+        van::runtime::DeviceMemory::Info info;
+        if (!rt.device_memory().lookup(a, info) || !info.prot || info.size < 16 || a % 8) return "unmapped";
+        auto* as = board.address_space();
+        if (!as || as->host_address(a) != info.host) return "model mismatch";
+        std::lock_guard lock(g_watch->mu);
+        if (g_watch->state == "pending") return "busy";
+        if (g_watch->thread.joinable()) g_watch->thread.join();
+        g_watch->state = "pending";
+        auto* word = static_cast<uint64_t*>(info.host);
+        const uint64_t token = b;
+        g_watch->thread = van::runtime::start_host_thread([word, token] { watch_word(word, token); });
+        return "ok";
+    }
+    if (line == "aspace-watch result") {
+        std::lock_guard lock(g_watch->mu);
+        return g_watch->state;
+    }
+    if (line == "aspace-stats") {
+        auto* as = board.address_space();
+        if (!as) return "no device";
+        return "slots " + std::to_string(as->slot_count()) + " shared " + std::to_string(as->shared_block_count());
+    }
+    if (std::sscanf(line.c_str(), "aspace-renderer map %llx %llu %llu", &a, &b, &c) == 3) {
+        auto* as = board.address_space();
+        const uint64_t align = rt.device_memory().alignment();
+        const uint64_t size = (b + align - 1) / align * align;
+        if (!as || !b || g_renderer->count(a)) return "bad";
+        void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) return "no memory";
+        auto* host = static_cast<uint8_t*>(p);
+        for (uint64_t i = 0; i < size; i++) host[i] = static_cast<uint8_t>(c + i);
+        if (!as->map_user_memory(a, host, size)) {
+            ::munmap(p, size);
+            return "refused";
+        }
+        (*g_renderer)[a] = {host, size};
+        return "ok";
+    }
+    if (std::sscanf(line.c_str(), "aspace-renderer check %llx %llu %llu", &a, &b, &c) == 3) {
+        auto it = g_renderer->find(a);
+        if (it == g_renderer->end() || b > it->second.second) return "unknown";
+        van::runtime::DeviceMemory::Info info;
+        if (!rt.device_memory().lookup(a, info) || info.host != it->second.first) return "not the buffer";
+        for (uint64_t i = 0; i < b; i++) {
+            if (it->second.first[i] != static_cast<uint8_t>(c + i * 5)) return "bad " + std::to_string(i);
+        }
+        return "ok";
+    }
+    if (std::sscanf(line.c_str(), "aspace-renderer unmap %llx", &a) == 1) {
+        auto it = g_renderer->find(a);
+        auto* as = board.address_space();
+        if (it == g_renderer->end() || !as || !as->unmap_user_memory(a)) return "unknown";
+        // The removal waited for any engine run that could still reach it.
+        ::munmap(it->second.first, it->second.second);
+        g_renderer->erase(it);
         return "ok";
     }
     if (line == "sync stats") {
@@ -270,6 +373,8 @@ bool test_init(Runtime& rt, std::string* error)
     (void)error;
     g_rt = &rt;
     g_sync = new SyncStats;
+    g_watch = new Watch;
+    g_renderer = new std::map<uint64_t, std::pair<uint8_t*, uint64_t>>;
     android_pipe_add_type("echo", nullptr, &kPipeFuncs);
     android_pipe_add_type("k4ctl", &g_ctl_tag, &kPipeFuncs);
     if (auto* sync = rt.board().sync()) {
@@ -309,6 +414,14 @@ void test_stop(Runtime& rt)
         }
         // A create_timeline() in flight ends within its reply timeout.
         g_sync->worker.join();
+    }
+    if (g_watch) {
+        std::thread t;
+        {
+            std::lock_guard lock(g_watch->mu);
+            t = std::move(g_watch->thread);
+        }
+        if (t.joinable()) t.join();  // within its 10 s
     }
 }
 

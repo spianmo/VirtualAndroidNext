@@ -10,7 +10,7 @@
 # that the kernel log has no warning. k4battery= and k4adb= on the kernel
 # command line (run-boot-test.sh), which reach init's environment, give the
 # battery capacity the option file sets and the guest vsock port the host
-# forwards a TCP port to.
+# forwards a TCP port to; k1mode= names the userspace mode.
 
 # Root on vda, the console on hvc0, the devices of the stock layout
 k4_board_ok() {
@@ -43,6 +43,10 @@ check k4-pipe /bin/k4test pipe
 check k4-sync /bin/k4test sync
 # A page of device memory the host took back faults (SIGBUS) in every mode
 check k4-aspace /bin/k4test aspace --unbacked sigbus
+# Shared slots (gralloc with the renderer's shared-slots allocator) and the
+# renderer's own memory, without copies
+check k4-aspace-shared /bin/k4test aspace-shared
+check k4-aspace-renderer /bin/k4test aspace-renderer "${k1mode:-engine}"
 check k4-vsock /bin/k4test vsock
 check k4-input /bin/k4test input
 check k4-battery /bin/k4test battery "${k4battery:-100}"

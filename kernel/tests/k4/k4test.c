@@ -6,7 +6,8 @@
  * pipe services "echo" (returns what it gets) and "k4ctl" (one command
  * line in, one reply line out: host-side actions and observations).
  *
- *   k4test pipe | sync | aspace [--unbacked sigbus] | vsock | input |
+ *   k4test pipe | sync | aspace [--unbacked sigbus] | aspace-shared |
+ *          aspace-renderer engine|ptrace|seccomp | vsock | input |
  *          battery <capacity> | rtc | adb-listen <port> <seconds>
  *
  * Each check prints "K4TEST <check> ok" or "K4TEST <check> FAIL: <why>"
@@ -292,12 +293,21 @@ struct as_ping {
 	uint32_t wait_flags;
 	uint32_t direction;
 };
+struct as_claim_shared {
+	uint64_t offset;
+	uint64_t size;
+};
 #define AS_IOCTL_ALLOCATE_BLOCK _IOWR('G', 10, struct as_allocate_block)
 #define AS_IOCTL_DEALLOCATE_BLOCK _IOWR('G', 11, uint64_t)
 #define AS_IOCTL_PING _IOWR('G', 12, struct as_ping)
+#define AS_IOCTL_CLAIM_SHARED _IOWR('G', 13, struct as_claim_shared)
+#define AS_IOCTL_UNCLAIM_SHARED _IOWR('G', 14, uint64_t)
 #define AS_HOST_MEMORY_ALLOCATOR 5
+#define AS_SHARED_SLOTS 6
 #define AS_HMA_ALLOCATE 1
 #define AS_HMA_UNALLOCATE 2
+#define AS_SHARED_SLOTS_SUPPORTED 3
+#define AS_AREA 0x800000000ull
 
 static sigjmp_buf bus_jmp;
 
@@ -403,6 +413,199 @@ static int check_aspace(const char *unbacked)
 		fail("munmap of the second block");
 	if (ioctl(fd, AS_IOCTL_DEALLOCATE_BLOCK, &block.offset))
 		fail("second DEALLOCATE_BLOCK");
+	close(fd);
+	return ok();
+}
+
+/*
+ * Shared memory without a copy: the host watches the first word of the
+ * page at gpa on a thread of its own and answers its complement in the
+ * second, while the guest only stores and loads (no system call, no device
+ * access in between). Only a mapping of the very host memory the host
+ * watches lets the guest see the answer.
+ */
+static void watch_word(volatile uint64_t *m, uint64_t gpa, uint64_t token)
+{
+	char cmd[96], reply[128];
+	uint64_t deadline;
+	unsigned long spins = 0;
+
+	__atomic_store_n(&m[1], 0, __ATOMIC_RELAXED);
+	snprintf(cmd, sizeof(cmd), "aspace-watch %llx %llx", (unsigned long long)gpa,
+		 (unsigned long long)token);
+	ctl_expect(cmd, "ok");
+	__atomic_store_n(&m[0], token, __ATOMIC_RELEASE);
+	deadline = now_ms() + 10000;
+	while (__atomic_load_n(&m[1], __ATOMIC_ACQUIRE) != ~token) {
+		if (++spins % 4096 == 0 && now_ms() > deadline)
+			fail("the host's answer never appeared (word 0x%llx)",
+			     (unsigned long long)m[1]);
+	}
+	ctl("aspace-watch result", reply, sizeof(reply));
+	if (strcmp(reply, "ok"))
+		fail("host watch: '%s'", reply);
+}
+
+/*
+ * The shared-slots host-memory allocator (sub-device 6), as gralloc uses it
+ * when the renderer offers it: a slot of a host-owned shared block,
+ * claimed and mapped by its area offset. Every mode.
+ */
+static int check_aspace_shared(void)
+{
+	const unsigned seed = 0x47;
+	struct as_ping p = { 0 };
+	struct as_claim_shared claim;
+	volatile unsigned char *m, *m2, *m3;
+	uint64_t off, size, off2, size2;
+	char cmd[96], reply[128];
+	int fd = open("/dev/goldfish_address_space", O_RDWR);
+
+	if (fd < 0)
+		fail("open /dev/goldfish_address_space");
+	as_ping(fd, 0, 0, AS_SHARED_SLOTS, "shared slots");
+	as_ping(fd, 0, 0, AS_SHARED_SLOTS_SUPPORTED, "shared slots supported");
+	/* hostMalloc(): the host answers the offset to claim and its size */
+	p.size = 3 * 4096 + 100;
+	p.metadata = AS_HMA_ALLOCATE;
+	if (ioctl(fd, AS_IOCTL_PING, &p) || p.metadata)
+		fail("allocate a slot (%llu)", (unsigned long long)p.metadata);
+	off = p.offset;
+	size = p.size;
+	if (size != 4 * 4096 || off % 4096 || off >= 0x200000000ull)
+		fail("slot 0x%llx+0x%llx", (unsigned long long)off, (unsigned long long)size);
+	claim.offset = off;
+	claim.size = size;
+	if (ioctl(fd, AS_IOCTL_CLAIM_SHARED, &claim))
+		fail("CLAIM_SHARED");
+	m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)off);
+	if (m == MAP_FAILED)
+		fail("mmap of the slot");
+	for (size_t i = 0; i < size; i++) {
+		if (m[i])
+			fail("a new slot reads 0x%02x at %zu", m[i], i);
+	}
+
+	/* guest -> host -> guest, the host checking its model's view as well */
+	for (size_t i = 0; i < size; i++)
+		m[i] = (unsigned char)(seed + i);
+	snprintf(cmd, sizeof(cmd), "aspace %llx %llu %u", (unsigned long long)(AS_AREA + off),
+		 (unsigned long long)size, seed);
+	ctl_expect(cmd, "ok");
+	for (size_t i = 0; i < size; i++) {
+		if (m[i] != (unsigned char)((seed ^ 0x5a) + i * 3))
+			fail("host data differs at %zu: 0x%02x", i, m[i]);
+	}
+	/* no copy: the host's answer appears while the guest only loads */
+	watch_word((volatile uint64_t *)(m + 4096), AS_AREA + off + 4096, 0x5157a7ed00d3ull);
+
+	/* a second mapping of the slot is the same memory */
+	m2 = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)off);
+	if (m2 == MAP_FAILED)
+		fail("second mmap of the slot");
+	m[100] = 0x99;
+	m2[101] = 0x66;
+	if (m2[100] != 0x99 || m[101] != 0x66)
+		fail("two mappings of a slot differ");
+
+	/* another slot of the same shared block, zero, apart from the first */
+	memset(&p, 0, sizeof(p));
+	p.size = 4096;
+	p.metadata = AS_HMA_ALLOCATE;
+	if (ioctl(fd, AS_IOCTL_PING, &p) || p.metadata)
+		fail("allocate a second slot");
+	off2 = p.offset;
+	size2 = p.size;
+	if (size2 != 4096 || (off2 < off + size && off < off2 + size2))
+		fail("second slot 0x%llx+0x%llx overlaps", (unsigned long long)off2, (unsigned long long)size2);
+	claim.offset = off2;
+	claim.size = size2;
+	if (ioctl(fd, AS_IOCTL_CLAIM_SHARED, &claim))
+		fail("CLAIM_SHARED of the second slot");
+	m3 = mmap(NULL, size2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)off2);
+	if (m3 == MAP_FAILED)
+		fail("mmap of the second slot");
+	for (size_t i = 0; i < size2; i++) {
+		if (m3[i])
+			fail("the second slot reads 0x%02x at %zu", m3[i], i);
+	}
+	m3[0] = 1;
+
+	/* hostFree(): the slot goes back; freeing it again fails */
+	as_ping(fd, off, 0, AS_HMA_UNALLOCATE, "free the slot");
+	memset(&p, 0, sizeof(p));
+	p.offset = off;
+	p.metadata = AS_HMA_UNALLOCATE;
+	if (ioctl(fd, AS_IOCTL_PING, &p) || !p.metadata)
+		fail("a freed slot was freed again");
+	if (ioctl(fd, AS_IOCTL_UNCLAIM_SHARED, &off))
+		fail("UNCLAIM_SHARED");
+	if (munmap((void *)m, size) || munmap((void *)m2, size) || munmap((void *)m3, size2))
+		fail("munmap");
+	/* the handle's last slot goes with the file */
+	close(fd);
+	ctl("aspace-stats", reply, sizeof(reply));
+	if (strncmp(reply, "slots 0 ", 8))
+		fail("after close: '%s'", reply);
+	return ok();
+}
+
+/*
+ * The renderer's own memory (gfxstream's map_user_memory) in a range the
+ * guest reserved: the host shows it, the guest maps it. In engine mode the
+ * guest reads and writes it in place; the ptrace and seccomp modes cannot
+ * map host memory without a file, so there every access is SIGBUS. Once
+ * the host takes it back, every access is SIGBUS in every mode.
+ */
+static int check_aspace_renderer(const char *mode)
+{
+	const size_t size = 64 * 1024;
+	const unsigned seed = 0x21, seed2 = 0x83;
+	const int engine = !strcmp(mode, "engine");
+	struct as_allocate_block block = { .size = size };
+	struct sigaction sa = { .sa_handler = on_sigbus };
+	volatile unsigned char *m;
+	char cmd[128];
+	int fd = open("/dev/goldfish_address_space", O_RDWR);
+
+	if (fd < 0)
+		fail("open /dev/goldfish_address_space");
+	if (ioctl(fd, AS_IOCTL_ALLOCATE_BLOCK, &block) || block.size < size)
+		fail("ALLOCATE_BLOCK");
+	m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)block.offset);
+	if (m == MAP_FAILED)
+		fail("mmap of the block");
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGBUS, &sa, NULL);
+	snprintf(cmd, sizeof(cmd), "aspace-renderer map %llx %zu %u",
+		 (unsigned long long)block.phys_addr, size, seed);
+	ctl_expect(cmd, "ok");
+	if (engine) {
+		for (size_t i = 0; i < size; i++) {
+			if (m[i] != (unsigned char)(seed + i))
+				fail("renderer data differs at %zu: 0x%02x", i, m[i]);
+		}
+		for (size_t i = 0; i < size; i++)
+			m[i] = (unsigned char)(seed2 + i * 5);
+		/* the host checks its own buffer, not a copy of it */
+		snprintf(cmd, sizeof(cmd), "aspace-renderer check %llx %zu %u",
+			 (unsigned long long)block.phys_addr, size, seed2);
+		ctl_expect(cmd, "ok");
+		watch_word((volatile uint64_t *)(m + 8192), block.phys_addr + 8192, 0x7e7de7e7ull);
+	} else if (!bus_faults(m, 0) || !bus_faults(m + size - 1, 1)) {
+		fail("renderer memory without a file did not fault in %s mode", mode);
+	}
+	snprintf(cmd, sizeof(cmd), "aspace-renderer unmap %llx", (unsigned long long)block.phys_addr);
+	ctl_expect(cmd, "ok");
+	for (size_t at = 0; at < size; at += size - 1) {
+		if (!bus_faults(m + at, 0) || !bus_faults(m + at, 1))
+			fail("renderer memory the host took back did not fault at %zu", at);
+	}
+	signal(SIGBUS, SIG_DFL);
+	if (munmap((void *)m, size))
+		fail("munmap");
+	if (ioctl(fd, AS_IOCTL_DEALLOCATE_BLOCK, &block.offset))
+		fail("DEALLOCATE_BLOCK");
 	close(fd);
 	return ok();
 }
@@ -675,6 +878,10 @@ int main(int argc, char **argv)
 		return check_sync();
 	if (!strcmp(argv[1], "aspace"))
 		return check_aspace(argc > 3 && !strcmp(argv[2], "--unbacked") ? argv[3] : "any");
+	if (!strcmp(argv[1], "aspace-shared"))
+		return check_aspace_shared();
+	if (!strcmp(argv[1], "aspace-renderer") && argc > 2)
+		return check_aspace_renderer(argv[2]);
 	if (!strcmp(argv[1], "vsock"))
 		return check_vsock();
 	if (!strcmp(argv[1], "input"))

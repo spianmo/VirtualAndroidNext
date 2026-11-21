@@ -243,7 +243,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
   android-bionic`, in the board suite `board k4-pipe k4-sync k4-aspace
-  k4-vsock k4-input k4-battery k4-rtc k4-adb k4-dmesg`, then `all-passed
+  k4-aspace-shared k4-aspace-renderer k4-vsock k4-input k4-battery k4-rtc
+  k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
   is shut down, so instead of `reboot: Power down` it requires the
   runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
@@ -354,7 +355,19 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   creates, which the guest's work item answers); `aspace` (a 64 KiB block
   of the host-memory allocator mapped by the guest: data both ways; once
   the host takes it back, reads and writes of the mapping are `SIGBUS` in
-  every mode; the next block reads as zero); `vsock` (the pipe services
+  every mode; the next block reads as zero); `aspace-shared` (the
+  shared-slots allocator as gralloc uses it: a slot claimed and mapped by
+  the area offset the host answers, zero when new, data both ways, the
+  host's model and device memory one host page, a second mapping the same
+  memory, a second slot apart from the first, the slot freed once, the
+  handle's slots gone with the file); `aspace-renderer` (host memory of
+  the test extension's own, as a renderer's, shown in a range the guest
+  reserved: in engine mode the guest reads and writes it in place, in the
+  ptrace and seccomp modes every access is `SIGBUS`; once the host takes
+  it back every access is `SIGBUS` in every mode). Both check that the
+  memory is shared without a copy: a host thread waits for a word the
+  guest stores and answers its complement, which the guest sees while it
+  only loads; `vsock` (the pipe services
   on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
   a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
   (the option file's capacity, then a host update); `rtc` (PL031 within
