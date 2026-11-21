@@ -1,0 +1,134 @@
+# services
+
+The AndroidPipe services of the stock emulator other than graphics, ported
+from the previous VirtualAndroid project's QEMU-free services to the pipe ABI
+of `devices` (`van/devices/android_pipe.h`, `goldfish/pipe_core.h`). They are
+what the image's `libqemupipe` clients talk to: `qemu-props`, the sensors,
+camera, GNSS and fingerprint HALs, `MultiDisplayProvider` and the framework's
+clipboard monitor. Graphics (`opengles`, `GLProcessPipe`, `refcount`) belong
+to `gfx`.
+
+## Owns
+
+| Path | What |
+|---|---|
+| `include/van/services/host.h` | the host interface (C): `VanServicesHost` callbacks and the `van_services_*` pushes |
+| `include/van/services/services.h` | `Services` (registry, configuration, pushes), `Config`, service lists |
+| `include/van/services/protocol.h` | wire formats as pure functions (qemud framing, le32 messages, multidisplay, sensor reports, NMEA, camera replies) |
+| `src/` | the services; `internal.h` is the shared plumbing |
+| `tests/` | unit tests per protocol and the end-to-end test over virtio-vsock |
+
+Target: `van::services` (static library, `-fno-exceptions`, RTTI on), on
+`van::devices`.
+
+## Transport and registry
+
+On tier 1 (API 33-37) the guest opens every non-graphics pipe on vsock CID 2
+port 5000 and never on the goldfish pipe; on tiers 2 and 3 everything goes
+through `/dev/goldfish_pipe` (`docs/architecture.md`). One `Services` object
+serves one `PipeCore`; `install(transports)` registers the services offered on
+those transports:
+
+| Pipe name | Transports | Guest client (API 37) |
+|---|---|---|
+| `qemud` | vsock, goldfish pipe | `qemud_channel_open("<service>")` = `pipe:qemud:<service>[:<param>]` |
+| `QemuMiscPipe` | vsock, goldfish pipe | `qemu-props` |
+| `clipboard` | vsock, goldfish pipe | `EmulatorClipboardMonitor` (system_server): vsock on API 31+, `/dev/qemu_pipe` on 29-30 |
+| `multidisplay` | vsock, goldfish pipe | `MultiDisplayProvider` (`libemulator_multidisplay_jni`) |
+
+The runtime constructs `Services` with the board's `pipe_core`, its host
+callbacks, a `Config` from the image profile and a `Scheduler` (the board's
+`EventLoop`), calls `install()` before the vCPUs start, and destroys it
+after the board: a live guest pipe at destruction aborts the process, and the
+registered names are left as stubs that refuse connections (`PipeCore` has no
+removal).
+
+## Services and messages
+
+Framed qemud services use `%04x` + payload both ways (the guest sends a
+binary length with bit 31 set for 64 KiB and more); the le32 services use a
+32-bit little-endian length + payload. Messages below are payloads.
+
+| Service | Guest -> host | Host -> guest |
+|---|---|---|
+| `qemud:boot-properties` (framed) | `list` | one `name=value` per property, then a frame of one NUL; `VAN_GUEST_EVENT_BOOT_PROPERTIES` |
+| `qemud:sensors` (framed) | `list-sensors`; `time:<ns>`; `set-delay:<ms>`; `set:<name>:<0\|1>`; `wake` | the decimal mask; `<event>:<values>:<id>` per enabled sensor, `guest-sync:<ns>`, `sync:<us>` at once after `set:`/`set-delay:` and every period; `wake` |
+| `qemud:gps` (raw) | ignored | `$GPGGA...` and `$GPRMC...` per host fix, repeated every second |
+| `qemud:camera` (raw, NUL-terminated queries) | factory: `list`; `name=webcamN`: `connect`, `start [dim= pix=]`, `frame ...`, `stop`, `disconnect` | `%08x` + `ok`/`ko` + NUL, or `ok:`/`ko:` + data; `list` gives one line per host camera or `\n` |
+| `qemud:fingerprintlisten` (framed) | `listen` | `on:<id>` / `off` with their NUL |
+| `qemud:hw-control` (framed) | `power:light:brightness:<light>:<v>`, `power:light:get-brightness:<light>` | `%03u` with its NUL |
+| `QemuMiscPipe` (le32) | `heartbeat`, `bootcomplete`, `get_random=<n>` (strings with their NUL) | `OK\0`, `KO\0` or n random bytes; `VAN_GUEST_EVENT_HEARTBEAT`, `..._BOOT_COMPLETED` |
+| `clipboard` (le32, UTF-8 without NUL) | the guest clip changed | the host clip changed; the current host text on connect; no echoes |
+| `multidisplay` (le32) | `QUERY` (3); `BIND` (4) id, color buffer | `ADD` (1) id w h dpi flags for display 0 and every secondary display on `QUERY`; `ADD`/`DEL` (2) when the host changes one |
+
+Behaviour that the stock image depends on:
+
+- Boot properties: defaults `qemu.sf.fake_camera=back` (`none` when the host
+  lists cameras), `qemu.hw.mainkeys=0`, `qemu.sf.lcd_density=440`,
+  `net.wifi_mac_prefix=5554`, then `qemu.timezone` (`Config::timezone`, else
+  the host's `/etc/localtime` link), then the host's `boot_properties()`
+  provider. `qemu-props` prefixes `vendor.` except to lcd_density and
+  mainkeys, ignores `dalvik.vm.heapsize`/`ro.opengles.version`/
+  `qemu.adb.secure`, and stops at a frame longer than 125 bytes, so
+  `valid_boot_property()` rejects longer pairs.
+- Sensors: without the service the sensors multihal aborts in a loop and boot
+  never completes. The mask is `Config::sensors_mask`, else the host's, else
+  `kDefaultSensorsMask` (`133119`, the stock answer: ids 0-10 and 17).
+  Reports go in sensor id order, the values are the host's latest
+  (`van_services_sensor_event()`; a calibrated sensor also sets its
+  uncalibrated twin), defaults at rest otherwise. Periods are clamped to
+  `Config::sensors_min_period_ms` (10 ms); a client with more than 8 KiB
+  unread skips reports. The host hears the union of the clients' sensors
+  and the fastest period through `sensor_set_enabled()`.
+- Camera: `Config::camera_protocol` is the profile's
+  `androidboot.qemu.camera_protocol_ver`. Protocol 1 (API 37's
+  `GasQemuCamera`) writes frames into goldfish_address_space through the
+  host's `address_space_write()`; without that callback protocol 1 lists no
+  camera. Protocol 0 returns frames through the pipe.
+- multidisplay: without the service `MultiDisplayProvider` crashes and
+  restarts forever (boot itself completes). `Config::primary_display` is
+  display 0 as announced on `QUERY` (the guest ignores id 0).
+
+## Threading
+
+All state of one `Services` is guarded by its core's pipe lock (re-entrant).
+Pipe callbacks run with it held on the transport's thread; the sensors and
+GPS timers take it on the scheduler thread; host pushes take it on the
+caller's thread. Host callbacks run with it held: they must not block or wait
+for a thread that calls into the services. Service wakes only call
+`android_pipe_host_signal_wake()`, which for vsock sets a flag and posts to
+the device's executor (lock order: transport lock, then pipe lock). No
+snapshot support: a restored guest pipe is closed and the guest reopens it.
+
+## What the iOS app provides (host.h)
+
+| Callback / push | App side |
+|---|---|
+| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | Core Motion (accelerometer, gyro, magnetometer, attitude), barometer (CMAltimeter), proximity monitoring; values in Android units and axes |
+| `location_set_enabled`, `van_services_location_update` | Core Location, with the location permission |
+| `clipboard_from_guest`, `van_services_clipboard_from_host` | UIPasteboard (change notifications; paste permission prompts) |
+| `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 |
+| `address_space_write` | the runtime: copy into the goldfish_address_space host memory at the area offset |
+| `multidisplay_bind`, `van_services_display_set` | the renderer (secondary displays, external screens) |
+| `van_services_fingerprint_touch` | a Touch ID / Face ID button |
+| `boot_properties`, `van_services_boot_property_set` | screen density, time zone (TimeZone.current), locale-dependent values |
+| `guest_event` | boot progress in the UI |
+| `random_bytes` | optional (SecRandomCopyBytes); default `std::random_device` |
+| `lights_set_brightness` | older images only |
+
+## Build and test
+
+```sh
+cmake --preset host -B .build/services -DVAN_ENABLE="devices;services;tests"
+cmake --build .build/services
+ctest --test-dir .build/services -R '^services-' --output-on-failure
+```
+
+Unit tests drive each service through the devices' `PipeConnection` with a
+fake transport (`tests/support/fake_pipe.h`) and a test-driven scheduler;
+the sensors and boot-properties sequences and replies are those of the stock
+emulator in a boot of the API 37 image. `services-vsock_e2e` runs the boot
+sequence of the image through `VirtioVsock` and `vsock_pipe_acceptor()` with
+the vsock guest of `devices/tests/support`, an `EventLoop` and host pushes
+from other threads; run it under `host-asan` and ThreadSanitizer on the
+build server too.
