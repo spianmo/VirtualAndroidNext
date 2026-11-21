@@ -286,6 +286,12 @@ van_add_python_test(NAME runtime-scripts SUITE tooling
 van_add_python_test(NAME runtime-boot-test-script SUITE tooling TIMEOUT 300 SKIP_RETURN_CODE 77
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_android_boot_script.py")
 
+# The boot test's log checks after --suspend (tests/suspension-check.py) on
+# synthetic logs: only the lines since the stop count, an ANR fails only
+# when it is the system process's.
+van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_suspension_check.py")
+
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
 # on the engine and in the ptrace and seccomp modes. Linux aarch64 with a
@@ -329,8 +335,8 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
             --selinux enforcing --timeout 2400
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # The same boot, then the kernel process stopped for 10 minutes (an
-    # application in the background): no watchdog reset, no ANR, the
-    # guest's clocks as after a suspend to RAM
+    # application in the background): no watchdog reset, no ANR of the
+    # system process, the guest's clocks as after a suspend to RAM
     van_add_test(NAME runtime-android-suspend-darwin SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"

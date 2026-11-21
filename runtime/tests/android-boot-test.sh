@@ -70,12 +70,14 @@
 # stops the kernel process (SIGSTOP) for S seconds once the checks above
 # passed, continues it and requires: the guest answers adb within 60 s,
 # system_server is the same process, sys.boot_completed is still 1 a
-# minute later, the log since the stop has no watchdog kill, ANR or fatal
-# exception of the system process, the host reported the suspension, the
-# kernel's monotonic clock (its log's timestamps) moved by less than 30 s
-# over it, the kernel added S to S + 30 s to its boot and real-time
-# clocks, the guest's boot time grew by at least that, and its real time
-# is within 10 s of the host's.
+# minute later; in what the logs gained since the stop
+# (suspension-check.py), no watchdog kill, ANR or fatal exception of the
+# system process (other processes' ANRs are listed), the host's report of
+# the suspension, the kernel's first line that it added S to S + 30 s to
+# its boot and real-time clocks, at a monotonic time (its log's
+# timestamps) less than 30 s after the last one before the stop; the
+# guest's boot time grew by at least S, and its real time is within 10 s
+# of the host's.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -400,7 +402,9 @@ if [ "$suspend_s" -gt 0 ]; then
 	up_before=$(adb 'cut -d " " -f 1 /proc/uptime' | tr -d '\r\n')
 	responsive
 	[ -n "$ss_before" ] && [ -n "$up_before" ] || fail "no system_server or uptime before the suspension"
+	# what the logs hold before the stop: the checks read what follows
 	log_at=$(wc -c <"$logs/logcat.log")
+	klog_at=$(wc -c <"$logs/kernel.log")
 	t0=$(date +%s)
 	kill -STOP "$kpid"
 	# the kernel log's last timestamp before the stop (monotonic)
@@ -425,22 +429,17 @@ if [ "$suspend_s" -gt 0 ]; then
 	responsive
 	[ "$ss_after" = "$ss_before" ] || fail "system_server is another process after the suspension ($ss_before, now $ss_after)"
 	[ "$(adb 'getprop sys.boot_completed' | tr -d '\r\n')" = 1 ] || fail "sys.boot_completed is not 1 after the suspension"
-	if tail -c +"$((log_at + 1))" "$logs/logcat.log" |
-		grep -aE 'WATCHDOG KILLING SYSTEM PROCESS|Watchdog: .*(Blocked in|Kill)|ANR in |FATAL EXCEPTION IN SYSTEM PROCESS' >&2; then
-		fail "a watchdog kill, an ANR or a fatal exception of the system process after the suspension"
-	fi
 	ran=$(($(date +%s) - t0 - suspend_s))
-	grep -q '^van-kernel: the host was suspended for ' "$logs/kernel.log" ||
-		fail "the host did not report the suspension"
-	# the kernel's line: its timestamp (monotonic) and the time it added
-	line=$(grep -aE 'host suspended for [0-9.]+ s: the boot and real-time clocks gained it' "$logs/kernel.log" | head -n 1 || true)
-	[ -n "$line" ] || fail "the kernel did not add the suspension to its clocks"
-	mono_at=$(printf '%s\n' "$line" | sed -n 's/^\[ *\([0-9]*\)\.[0-9]*\].*/\1/p')
-	gained=$(printf '%s\n' "$line" | sed -n 's/.*host suspended for \([0-9]*\)\.[0-9]* s.*/\1/p')
-	[ -n "$mono_at" ] && [ -n "$mono_before" ] && [ $((mono_at - mono_before)) -lt 30 ] ||
-		fail "the monotonic clock moved from $mono_before to $mono_at s over the suspension"
-	[ -n "$gained" ] && [ "$gained" -ge $((suspend_s - 2)) ] && [ "$gained" -le $((suspend_s + 30)) ] ||
-		fail "the kernel added ${gained:-?} s for a suspension of $suspend_s s"
+	# the logs since the stop: no watchdog kill, fatal exception or ANR of
+	# the system process; the host's report, the kernel's line that it
+	# added the suspension (its timestamp, monotonic, and the time added)
+	[ -n "$mono_before" ] || fail "no kernel log timestamp before the suspension"
+	if ! checked=$(python3 -I -B "$here/suspension-check.py" --logcat "$logs/logcat.log" --logcat-from "$log_at" \
+		--kernel-log "$logs/kernel.log" --kernel-log-from "$klog_at" --system-server "$ss_before" \
+		--suspend "$suspend_s" --mono-before "$mono_before" </dev/null); then
+		fail "${checked:-the log checks of the suspension failed}"
+	fi
+	read -r mono_at gained <<<"$checked"
 	grew=$(awk -v a="$up_before" -v b="$up_after" 'BEGIN { printf "%d", b - a }')
 	[ "$grew" -ge $((suspend_s - 2)) ] && [ "$grew" -lt $((suspend_s + ran + 60)) ] ||
 		fail "the guest's boot time grew by $grew s over a suspension of $suspend_s s and $ran s running"

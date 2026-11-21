@@ -614,13 +614,16 @@ off` boots without them); `--working-set <file>` gives van-run a working
 set (default none); `--suspend S` then stops the kernel process
 (`SIGSTOP`) for S seconds after the other checks, continues it and
 requires the guest to answer adb within 60 s, the same system_server and
-`sys.boot_completed` still 1 a minute later, no watchdog kill, ANR or
-fatal exception of the system process in the log since the stop, the
-host's report of the suspension, the kernel's monotonic clock (its log's
-timestamps) moved by less than 30 s over it, the kernel's line that it
-added the suspension (S to S + 30 s) to its boot and real-time clocks,
-the guest's boot time (`/proc/uptime`) grown by at least that, and its
-real time within 10 s of the host's.
+`sys.boot_completed` still 1 a minute later; in what the logs gained
+since the stop (`tests/suspension-check.py`) no watchdog kill, ANR or
+fatal exception of the system process (system_server's pid or the name
+`system`; other processes' ANRs are listed, as boots without a
+suspension have them), the host's report of the suspension, and the
+kernel's first line that it added a suspension to its boot and real-time
+clocks, S to S + 30 s, with its timestamp (monotonic) less than 30 s
+after the kernel log's last one before the stop; the guest's boot time
+(`/proc/uptime`) grown by at least S, and its real time within 10 s of
+the host's.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
