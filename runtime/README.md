@@ -16,7 +16,7 @@ calls kernel code.
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`) and the test extension |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
 
@@ -163,10 +163,12 @@ shared slots) and the renderer's own memory in the area
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
 
-The renderer is created on a thread with every signal blocked, so all of
-its threads block the kernel's host signals, and every callback into it
-from the kernel's thread (pipe callbacks, goldfish_sync's host-wait
-trigger) runs with every signal blocked. Before loading it the extension
+The renderer is created and torn down on threads with every signal blocked
+(`start_host_thread()`), so all of its threads block the kernel's host
+signals, and every callback into it from the kernel's thread (pipe
+callbacks, goldfish_sync's host-wait trigger) runs with every signal
+blocked. The services' writes into the area (`address_space_write`,
+camera frames) go through `host_range()` too. Before loading it the extension
 puts the C library's `libm.so.6` into the global scope (llvmpipe's JIT
 resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
 renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
@@ -243,7 +245,12 @@ memory waiting for an engine run in progress), shared slots and renderer
 memory through the board's bus (one host page for the model, device memory
 and a host process's mapping), the board on fake RAM, the kick
 against device threads that raise lines while the kernel's side drains, the
-adb forward's port line, and the C ABI as the kernel calls it. The board
+adb forward's port line, and the C ABI as the kernel calls it.
+`runtime-android` runs the Android extension in a runtime on fake RAM with
+a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
+threads, at start and at teardown, block SIGALRM and SIGIO although the
+calling thread does not, and its DMA hook answers only ranges inside one
+shared slot (not into the adjacent slot, the free space or past the area). The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`

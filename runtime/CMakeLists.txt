@@ -11,6 +11,8 @@
 #   van_runtime_test_extension  test pipe services for the kernel's board
 #                               boot test (a test target: only test kernels
 #                               link it)
+#   van_runtime_test_fake_gfx   a stand-in renderer for the Android
+#                               extension's unit test (a test target)
 
 add_library(van_runtime STATIC
     src/config.cpp
@@ -65,6 +67,31 @@ add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
 van_target_defaults(van-runtime-test-runtime)
 van_add_test(NAME runtime-board SUITE unit COMMAND van-runtime-test-runtime)
+
+# The Android extension without a kernel, with a stand-in renderer
+# (tests/android/fake_gfx.cpp, loaded with dlopen()): renderer threads and
+# the DMA hook's bounds. The extension is linked whole, as in the kernel's
+# bundle (its van_runtime_extensions() replaces the runtime's weak one).
+if(TARGET van_runtime_android)
+    find_package(Threads REQUIRED)
+    add_library(van_runtime_test_fake_gfx MODULE tests/android/fake_gfx.cpp)
+    target_include_directories(van_runtime_test_fake_gfx PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_link_libraries(van_runtime_test_fake_gfx PRIVATE Threads::Threads)
+    set_target_properties(van_runtime_test_fake_gfx PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    van_target_defaults(van_runtime_test_fake_gfx)
+
+    add_executable(van-runtime-test-android tests/test_android.cpp)
+    target_link_libraries(van-runtime-test-android PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_compile_definitions(van-runtime-test-android PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android)
+    van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
+endif()
 
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace

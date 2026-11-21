@@ -21,9 +21,10 @@
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
 // thread the renderer starts inherits the mask of the thread that starts
-// it, so the renderer is created on a thread with every signal blocked, and
-// each of its pipe callbacks and goldfish_sync's trigger handler, which run
-// on the kernel's thread, runs with every signal blocked as well.
+// it, so the renderer is created and torn down on a thread with every
+// signal blocked, and each of its pipe callbacks and goldfish_sync's
+// trigger handler, which run on the kernel's thread, runs with every signal
+// blocked as well.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -31,6 +32,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -203,16 +205,17 @@ void guest_event(void* opaque, VanGuestEvent event)
     }
 }
 
+// Into one allocation of the area (services/README.md): the area's blocks
+// are adjacent host memory, so both ends being backed proves nothing.
 bool address_space_write(void* opaque, uint64_t offset, const void* data, size_t len)
 {
     auto* rt = static_cast<Runtime*>(opaque);
     gf::GoldfishAddressSpace* as = rt->board().address_space();
-    if (!as || len == 0) return false;
     const uint64_t base = van::devices::ranchu::kAddressSpaceAreaBase;
-    auto* first = static_cast<uint8_t*>(as->host_address(base + offset));
-    auto* last = static_cast<uint8_t*>(as->host_address(base + offset + len - 1));
-    if (!first || !last || last - first != static_cast<ptrdiff_t>(len - 1)) return false;
-    std::memcpy(first, data, len);
+    if (!as || len == 0 || offset > UINT64_MAX - base) return false;
+    void* host = as->host_range(base + offset, len);
+    if (!host) return false;
+    std::memcpy(host, data, len);
     return true;
 }
 
@@ -534,7 +537,11 @@ void android_stop(Runtime& rt)
         g->screenshot_thread.join();
     }
     if (g->gfx.up) {
-        if (g->gfx.teardown(5000) != 0) rt.log("android: the renderer did not stop within 5 s");
+        // On a thread with every signal blocked: the renderer may start
+        // threads to stop itself (gfx/README.md), which inherit that mask.
+        int rc = 0;
+        van::runtime::start_host_thread([&] { rc = g->gfx.teardown(5000); }).join();
+        if (rc != 0) rt.log("android: the renderer did not stop within 5 s");
         g->gfx.up = false;
     }
     // The services stay: the board, destroyed after the extensions stop,
