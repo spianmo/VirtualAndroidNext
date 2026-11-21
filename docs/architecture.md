@@ -35,8 +35,9 @@ the Linux-host kernel build links the engine directly (see Kernel).
   (`kernel/source.env`). Changes are a generated patch series
   (`kernel/patches/`), never an edited tree in the repository.
 - Android pieces come from the Android Common Kernel `android17-6.18`
-  (dm-default-key, dm-bow, dm-user, the SELinux `memfd_class` capability) and
-  the goldfish drivers from `virtual-device` `android17-6.18`. ashmem is the C
+  (dm-default-key, dm-bow, dm-user) and the goldfish drivers from
+  `virtual-device` `android17-6.18`; the SELinux `memfd_class` capability is
+  backported from Linux 6.19 (094e94d13b60). ashmem is the C
   driver from `android15-6.6` (later ACK lines are Rust-only).
 - 4 KiB guest pages on every host (the Apple host page is 16 KiB), 39-bit
   user address space, no AArch32: every default arm64 image from API 21 to 37
@@ -50,8 +51,12 @@ the Linux-host kernel build links the engine directly (see Kernel).
   program calls `bpf_for_each_map_elem`, and stops the boot if it fails.
 - Module sink: `init_module`/`finit_module` answer `-EEXIST`, so first-stage
   init, `dlkm_loader` and `modprobe` accept the stock `.ko` lists unchanged.
-- SMP comes later (S1); until then CPUSETS and UCLAMP cannot be enabled
-  (they need SMP), so Android's cpuset profiles must tolerate their absence.
+- SMP comes later (S1). The uniprocessor kernel has cpusets (the series
+  drops their SMP dependency; every cpuset holds CPU 0), which Android's init
+  mounts; UCLAMP needs cpufreq's schedutil and is absent, so those
+  `task_profiles.json` actions fail without effect.
+- Tracepoint BPF programs load (perf events without a PMU, `BPF_EVENTS` on
+  UML); raised irq_work runs before the return to userspace.
   UML 6.18 is uniprocessor and the engine mode is built on that: one engine
   context per kernel (vCPU, selected address space, stack, the
   pending-signal deferral, the TLB-sync ranges) and a TLB sync at user
@@ -95,7 +100,19 @@ the Linux-host kernel build links the engine directly (see Kernel).
   runtime's device-memory generation changes on every map and unmap; before
   userspace runs again the kernel drops the engine's TLB, or in the other
   modes maps the mm's device-memory entries again. A block reads as zero
-  when it is mapped. Sharing a renderer's memory without copies is D3.
+  when it is mapped. Every view of a block (the engine's, a stub's file
+  mapping, the renderer's DMA through the goldfish_address_space model) is the
+  same host memory; nothing is copied. The renderer's DMA and the services'
+  writes reach only the allocation behind an access
+  (`GoldfishAddressSpace::host_range()`). Host memory without a file (the
+  renderer's own, gfxstream's `map_user_memory`) is mapped by the engine only
+  (the ptrace and seccomp modes map the fault backing there: `SIGBUS`); the
+  engine reports each run's start and end (`van_um_host_devmem_enter`/`leave`),
+  so such memory is freed only after the runs that could reach it through the
+  TLB.
+- With the Android extension the Linux kernel is linked dynamically
+  (`kernel/config/renderer.fragment`) so the runtime can `dlopen()` the
+  renderer.
 - `CONFIG_BOOT_CONFIG` is required: API 31 and later read every
   `androidboot.*` property from the bootconfig appended to the initrd.
 - Files imported from Linux or ACK keep their upstream SPDX identifier
@@ -143,7 +160,7 @@ paths:
 | goldfish_battery | `0xa040000` | upstream driver |
 | goldfish_pipe | `0xa060000` | every tier: API 34+ only the graphics pipes (opengles, GLProcessPipe, refcount) as `/dev/goldfish_pipe_dprctd`; API 31-33 also the fallback of the other services; API 28-30 every service and adb |
 | goldfish_sync | `0xa070000` | `/dev/goldfish_sync`; the guest driver is patched so it cannot overrun its 32-entry `to_do[]` (`devices/README.md`) |
-| goldfish_address_space | `0xa080000`, area at `0x8_0000_0000` (8 GiB) | platform device `van,goldfish-address-space`, `/dev/goldfish_address_space`, host-memory sub-device |
+| goldfish_address_space | `0xa080000`, area at `0x8_0000_0000` (8 GiB) | platform device `van,goldfish-address-space`, `/dev/goldfish_address_space`, host-memory allocator and shared-slots sub-devices (types 5 and 6) |
 | RTC | `pl031@9010000` | AMBA `rtc-pl031`; the kernel makes its resource claim nest under the `logic_iomem` regions (`amba_device_add()` with `insert_resource()`) |
 | interrupt controller | DT node `intc` | `van,uml-intc`, GIC SPI specifier format (`devices/README.md`) |
 | `/firmware/android` | DT node | `hardware = "ranchu"` |
@@ -165,8 +182,14 @@ QemuMiscPipe, clipboard, multidisplay, ...) uses vsock port 5000 (guest CID
 `/dev/goldfish_pipe`, API 34 and later do not; API 28-30 have no vsock client
 and use the goldfish pipe for everything. Every other vsock port is refused.
 A host renderer is mandatory: the image has no guest-only GL or Vulkan driver.
-Graphics is the gfxstream host renderer over that pipe, drawn with ANGLE on
-Metal into IOSurfaces.
+Graphics is the gfxstream host renderer over that pipe, built from the pinned
+commit with our patches (`gfx/patches/`: every guest DMA access is bounded by
+the guest memory behind it); on the build server it runs on Mesa llvmpipe
+with host composition off (the standalone gfxstream does not post composed
+frames), on Apple hosts it will draw with ANGLE on Metal into IOSurfaces. The
+renderer reads and writes gralloc's CPU copies in goldfish_address_space
+memory in place (read color buffer DMA over the shared-slots allocator), so
+CPU reads of GPU buffers (`screencap`) work.
 
 ## Engine
 
