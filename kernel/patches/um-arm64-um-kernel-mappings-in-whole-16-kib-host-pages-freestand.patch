@@ -1,0 +1,653 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 09:37:40 +0000
+Subject: [PATCH] um, arm64/um: kernel mappings in whole 16 KiB host pages
+ (freestanding kernel)
+
+
+An Apple host maps memory only in 16 KiB pages. The freestanding kernel
+(CONFIG_UML_FREESTANDING selects CONFIG_UML_HOST_PAGE_16K) keeps 4 KiB
+pages and makes the host mappings of its virtual area whole host pages:
+
+- ARCH_VMALLOC_MIN_ORDER_2: vmalloc() allocates physically contiguous
+  blocks of four pages (split as usual, so vfree() and
+  vmalloc_to_page() see single pages), vmalloc sizes are rounded to
+  four pages, and every vmalloc and vmap area starts on a four-page
+  boundary, so no two areas share a host page.
+- The kernel's page table sync (um_tlb_sync() of init_mm) works in host
+  pages: a host page of the virtual area is mapped when its present
+  entries name one host page of RAM at matching offsets with one
+  protection (a present kernel entry is readable), unmapped when none is
+  present, and otherwise left unmapped and reported (rate limited,
+  counted).
+- A kernel access to such a host page (vmap() of scattered pages, such as
+  the double mapping of a BPF ring buffer) faults into the fault hook,
+  which emulates the load or store on the linear map of the frames the
+  entries name and resumes after it (arch/arm64/um/host_page_emul.c):
+  the register and pair forms with their addressing modes, general and
+  SIMD&FP registers, the exclusive and acquire/release forms. The kernel
+  is uniprocessor and no host thread touches such memory, so an exclusive
+  load is a load and an exclusive store a store that succeeds. The
+  emulated accesses are counted (logged at each power of two).
+
+Kernel stacks come from the linear map (no vmap stacks) and per-CPU
+memory from the page allocator (percpu-km), so neither needs a mapping.
+---
+ arch/arm64/um/Makefile             |   2 +
+ arch/arm64/um/freestanding.c       |   6 +
+ arch/arm64/um/host_page_emul.c     | 320 +++++++++++++++++++++++++++++
+ arch/um/Kconfig                    |   9 +
+ arch/um/include/shared/um_bridge.h |   8 +
+ arch/um/kernel/tlb.c               |  96 +++++++++
+ mm/Kconfig                         |   9 +
+ mm/vmalloc.c                       |  25 ++-
+ 8 files changed, 474 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm64/um/host_page_emul.c
+
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index f8a0220f0769bfc556ce1daae024d6b55c3daa74..f210ec0fe49b5f044b661ad0c8ad00dab7162a91 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -17,6 +17,8 @@ obj-y := bugs.o cpuinfo.o delay.o fault.o ptrace.o ptrace_user.o \
+ 	 sysrq.o tls.o os-Linux/
+ endif
+ obj-$(CONFIG_UML_ENGINE) += engine.o
++obj-$(CONFIG_UML_HOST_PAGE_16K) += host_page_emul.o
++CFLAGS_host_page_emul.o += -I$(UML_RUNTIME_INCLUDE)
+ obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
+ 
+ USER_OBJS := bugs.o fault.o ptrace_user.o
+diff --git a/arch/arm64/um/freestanding.c b/arch/arm64/um/freestanding.c
+index 464670598d2ecbad0b740de7b4c1c39de958e357..43cca33d523f4ddefbde7c37b547e2367a77aa6c 100644
+--- a/arch/arm64/um/freestanding.c
++++ b/arch/arm64/um/freestanding.c
+@@ -15,6 +15,7 @@
+ #include <linux/build_bug.h>
+ #include <linux/extable.h>
+ #include <linux/init.h>
++#include <linux/mm.h>
+ #include <linux/printk.h>
+ #include <linux/stddef.h>
+ #include <linux/string.h>
+@@ -192,6 +193,11 @@ int64_t um_kernel_fault(struct van_bridge_fault *f)
+ 		return 1;
+ 	}
+ 	regs.faultinfo = fi;
++#ifdef CONFIG_UML_HOST_PAGE_16K
++	/* a page of the virtual area the host cannot map: emulate the access */
++	if (!init_mm.context.sync_tlb_range_to && !um_emulate_kernel_access(f))
++		return 0;
++#endif
+ 	segv(fi, f->pc, 0, &regs, &mc);
+ 	if (!mc.pc_set)
+ 		f->pc = UPT_IP(&regs);
+diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7b1eac915afe10b262fe1c2fa7f603e068a7f6c
+--- /dev/null
++++ b/arch/arm64/um/host_page_emul.c
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Kernel accesses to pages of the kernel's virtual area that the host
++ * cannot map (CONFIG_UML_HOST_PAGE_16K): a host page whose present PTEs do
++ * not name one host page of RAM stays unmapped (vmap() of scattered pages,
++ * the double mapping of a small BPF ring buffer), and an access there
++ * reaches the fault hook. This emulates the faulting load or store on the
++ * linear map of the frames the PTEs name and resumes after it: every A64
++ * load and store the kernel's code generation uses (register and pair
++ * forms with their addressing modes, general and SIMD&FP registers, the
++ * exclusive and acquire/release forms). The kernel is uniprocessor and no
++ * host thread touches such memory (it is never a DMA target), so an
++ * exclusive load is a load and an exclusive store a store that succeeds,
++ * and both are atomic with respect to every other access.
++ */
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/pgtable.h>
++#include <linux/printk.h>
++#include <linux/string.h>
++#include <asm/pgtable.h>
++#include <as-layout.h>
++#include <mem.h>
++#include <mem_user.h>
++#include <um_bridge.h>
++#include <van/kernel_bridge.h>
++
++static unsigned long emulated;
++
++/* The linear-map address of kernel virtual address va, or 0 */
++static void *kern_linear(unsigned long va, int write)
++{
++	pgd_t *pgd = pgd_offset_k(va);
++	p4d_t *p4d;
++	pud_t *pud;
++	pmd_t *pmd;
++	pte_t *pte;
++	unsigned long phys;
++
++	if (va < VMALLOC_START || va >= VMALLOC_END || !pgd_present(*pgd))
++		return NULL;
++	p4d = p4d_offset(pgd, va);
++	if (!p4d_present(*p4d))
++		return NULL;
++	pud = pud_offset(p4d, va);
++	if (!pud_present(*pud))
++		return NULL;
++	pmd = pmd_offset(pud, va);
++	if (!pmd_present(*pmd))
++		return NULL;
++	pte = pte_offset_kernel(pmd, va);
++	/* a present kernel entry is readable (pte_read() is about user pages) */
++	if (!pte_present(*pte) || (write && !pte_write(*pte)))
++		return NULL;
++	phys = pte_val(*pte) & PAGE_MASK;
++	if (phys < um_mem_start || phys >= physmem_size)
++		return NULL;
++	return uml_to_virt(phys) + (va & ~PAGE_MASK);
++}
++
++/* Copies len bytes between buf and kernel virtual va, page by page */
++static int kern_copy(unsigned long va, void *buf, unsigned long len, int write)
++{
++	while (len) {
++		unsigned long n = min(len, PAGE_SIZE - (va & ~PAGE_MASK));
++		void *p = kern_linear(va, write);
++
++		if (!p)
++			return -1;
++		if (write)
++			memcpy(p, buf, n);
++		else
++			memcpy(buf, p, n);
++		va += n;
++		buf += n;
++		len -= n;
++	}
++	return 0;
++}
++
++static u64 sign_extend(u64 v, unsigned int bits)
++{
++	return bits >= 64 ? v : (u64)((s64)(v << (64 - bits)) >> (64 - bits));
++}
++
++static u64 *xreg(struct van_bridge_fault *f, unsigned int r)
++{
++	return r == 31 ? &f->sp : &f->x[r];
++}
++
++/* Register value as a source operand: register 31 is XZR here */
++static u64 xval(struct van_bridge_fault *f, unsigned int r)
++{
++	return r == 31 ? 0 : f->x[r];
++}
++
++static void set_x(struct van_bridge_fault *f, unsigned int r, u64 v)
++{
++	if (r != 31)
++		f->x[r] = v;
++}
++
++/*
++ * One register transfer: general register rt (sign-extended from size
++ * bytes to ext bits when ext is not 0) or SIMD&FP register rt (a store
++ * of its low size bytes, a load that zeroes the rest).
++ */
++static int transfer(struct van_bridge_fault *f, unsigned long va, unsigned int rt,
++		    unsigned int size, int load, int simd, unsigned int ext)
++{
++	u8 buf[16];
++
++	if (load) {
++		if (kern_copy(va, buf, size, 0))
++			return -1;
++		if (simd) {
++			memset(f->v[rt], 0, sizeof(f->v[rt]));
++			memcpy(f->v[rt], buf, size);
++		} else {
++			u64 v = 0;
++
++			memcpy(&v, buf, size);
++			if (ext)
++				v = sign_extend(v, size * 8) & (ext == 32 ? 0xffffffffULL : ~0ULL);
++			set_x(f, rt, v);
++		}
++		return 0;
++	}
++	if (simd) {
++		memcpy(buf, f->v[rt], size);
++	} else {
++		u64 v = xval(f, rt);
++
++		memcpy(buf, &v, size);
++	}
++	return kern_copy(va, buf, size, 1);
++}
++
++static u64 extend_reg(u64 v, unsigned int option, unsigned int shift)
++{
++	switch (option) {
++	case 2:		/* UXTW */
++		v = (u32)v;
++		break;
++	case 6:		/* SXTW */
++		v = (u64)(s64)(s32)v;
++		break;
++	case 3:		/* LSL / UXTX */
++	case 7:		/* SXTX */
++		break;
++	default:
++		return ~0ULL;
++	}
++	return v << shift;
++}
++
++/* Emulates insn of the fault; 0 when it did (and pc moved on) */
++static int emulate(struct van_bridge_fault *f, u32 insn)
++{
++	unsigned int rt = insn & 0x1f, rn = (insn >> 5) & 0x1f;
++	u64 base = *xreg(f, rn);
++
++	/* Load/store register: unsigned offset, unscaled, pre/post-index, register offset */
++	if ((insn & 0x3b000000) == 0x39000000 || (insn & 0x3b200000) == 0x38000000 ||
++	    (insn & 0x3b200c00) == 0x38200800) {
++		unsigned int size_f = insn >> 30, opc = (insn >> 22) & 3;
++		int simd = (insn >> 26) & 1, load, wb = 0;
++		unsigned int size, ext = 0;
++		u64 va, post = base;
++
++		if (simd) {
++			size = (opc & 2) ? 16 : 1U << size_f;
++			if ((opc & 2) && size_f)
++				return -1;
++			load = opc & 1;
++		} else {
++			size = 1U << size_f;
++			load = opc != 0;
++			if (opc == 2 && size_f == 3) {
++				/* PRFM, a prefetch: no access */
++				f->pc += 4;
++				return 0;
++			}
++			if (opc == 3 && size_f >= 2)
++				return -1;
++			if (opc == 2)
++				ext = 64;	/* LDRSB, LDRSH, LDRSW to 64 bits */
++			else if (opc == 3)
++				ext = 32;	/* LDRSB, LDRSH to 32 bits */
++		}
++		if ((insn & 0x3b000000) == 0x39000000) {
++			va = base + (((insn >> 10) & 0xfff) * size);
++		} else if ((insn & 0x3b200c00) == 0x38200800) {
++			unsigned int option = (insn >> 13) & 7, s = (insn >> 12) & 1;
++			u64 off = extend_reg(xval(f, (insn >> 16) & 0x1f), option, s ? ilog2(size) : 0);
++
++			if (off == ~0ULL && option != 3 && option != 7)
++				return -1;
++			va = base + off;
++		} else {
++			s64 imm9 = (s64)sign_extend((insn >> 12) & 0x1ff, 9);
++
++			switch ((insn >> 10) & 3) {
++			case 0:		/* unscaled */
++			case 2:		/* unprivileged: as unscaled for kernel memory */
++				va = base + imm9;
++				break;
++			case 1:		/* post-index */
++				va = base;
++				post = base + imm9;
++				wb = 1;
++				break;
++			default:	/* pre-index */
++				va = base + imm9;
++				post = va;
++				wb = 1;
++				break;
++			}
++		}
++		if (transfer(f, va, rt, size, load, simd, ext))
++			return -1;
++		if (wb)
++			*xreg(f, rn) = post;
++		f->pc += 4;
++		return 0;
++	}
++
++	/* Load/store pair: no-allocate, post-index, signed offset, pre-index */
++	if ((insn & 0x3a000000) == 0x28000000) {
++		unsigned int opc = insn >> 30, mode = (insn >> 23) & 3;
++		unsigned int rt2 = (insn >> 10) & 0x1f;
++		int simd = (insn >> 26) & 1, load = (insn >> 22) & 1;
++		unsigned int size, ext = 0;
++		s64 imm7 = (s64)sign_extend((insn >> 15) & 0x7f, 7);
++		u64 va, post = base;
++
++		if (simd) {
++			if (opc == 3)
++				return -1;
++			size = 4U << opc;
++		} else if (opc == 0) {
++			size = 4;
++		} else if (opc == 2) {
++			size = 8;
++		} else if (opc == 1 && load) {
++			size = 4;	/* LDPSW */
++			ext = 64;
++		} else {
++			return -1;
++		}
++		switch (mode) {
++		case 1:		/* post-index */
++			va = base;
++			post = base + imm7 * size;
++			break;
++		case 3:		/* pre-index */
++			va = base + imm7 * size;
++			post = va;
++			break;
++		default:	/* signed offset, no-allocate */
++			va = base + imm7 * size;
++			break;
++		}
++		if (load) {
++			/* both values first: rt or rt2 may be the base */
++			struct van_bridge_fault tmp = *f;
++
++			if (transfer(&tmp, va, rt, size, 1, simd, ext) ||
++			    transfer(&tmp, va + size, rt2, size, 1, simd, ext))
++				return -1;
++			*f = tmp;
++		} else if (transfer(f, va, rt, size, 0, simd, 0) ||
++			   transfer(f, va + size, rt2, size, 0, simd, 0)) {
++			return -1;
++		}
++		if (mode == 1 || mode == 3)
++			*xreg(f, rn) = post;
++		f->pc += 4;
++		return 0;
++	}
++
++	/* Exclusive and ordered single-register forms (no pairs) */
++	if ((insn & 0x3f000000) == 0x08000000) {
++		unsigned int size = 1U << (insn >> 30), o2 = (insn >> 23) & 1;
++		unsigned int load = (insn >> 22) & 1, o1 = (insn >> 21) & 1;
++		unsigned int rs = (insn >> 16) & 0x1f;
++
++		if (o1)
++			return -1;
++		if (transfer(f, base, rt, size, load, 0, 0))
++			return -1;
++		/* a store-exclusive succeeds: nothing else touches the memory */
++		if (!o2 && !load)
++			set_x(f, rs, 0);
++		/* the barriers of acquire and release */
++		smp_mb();
++		f->pc += 4;
++		return 0;
++	}
++	return -1;
++}
++
++int um_emulate_kernel_access(struct van_bridge_fault *f)
++{
++	u32 insn;
++
++	if (f->addr < VMALLOC_START || f->addr >= VMALLOC_END)
++		return -1;
++	/* the faulting address must be a page the kernel mapped */
++	if (!kern_linear(f->addr, 0))
++		return -1;
++	insn = *(u32 *)f->pc;
++	if (emulate(f, insn))
++		return -1;
++	emulated++;
++	if (is_power_of_2(emulated))
++		pr_info("host pages: %lu kernel accesses emulated (the last: insn 0x%08x at 0x%llx, address 0x%llx)\n",
++			emulated, insn, f->pc - 4, f->addr);
++	return 0;
++}
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 85bbbf829e69368bc286b4b538f3d09af462285f..d6f4e89279ac5f84cb92968c915c80a44afb71e8 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -139,6 +139,7 @@ config UML_VAN_HOST
+ config UML_FREESTANDING
+ 	bool "Freestanding kernel image for an in-process host (bridge table)"
+ 	depends on UML_ENGINE && UML_VAN_HOST && 64BIT && !SMP
++	select UML_HOST_PAGE_16K
+ 	help
+ 	  Build the kernel as a position-independent image without the C
+ 	  library and without host system calls: its only entry point,
+@@ -151,6 +152,14 @@ config UML_FREESTANDING
+ 	  kernel polls. Userspace runs on the engine only. The build needs
+ 	  the runtime's headers: make UML_RUNTIME_INCLUDE=<include dir>.
+ 
++# The host maps the kernel's virtual area in pages of up to 16 KiB (Apple
++# hosts): vmalloc allocates 16 KiB-aligned blocks of four physically
++# contiguous frames, every vmalloc and vmap area starts on a 16 KiB
++# boundary, and the kernel's page table syncs map whole host pages only.
++config UML_HOST_PAGE_16K
++	bool
++	select ARCH_VMALLOC_MIN_ORDER_2
++
+ # Pages of the stub data area: one for the syscall queue, the rest is the
+ # stub's signal stack, which must hold a host signal frame. A power of two;
+ # a subarchitecture with larger frames sets a default first.
+diff --git a/arch/um/include/shared/um_bridge.h b/arch/um/include/shared/um_bridge.h
+index 4d2408a300dfdc3d4f34061300dc1424702ef0f4..39f53a64aac6e6064d6e2c07dd7e836e42b025ce 100644
+--- a/arch/um/include/shared/um_bridge.h
++++ b/arch/um/include/shared/um_bridge.h
+@@ -58,6 +58,14 @@ extern void os_bridge_poll(void);
+ struct van_bridge_fault;
+ extern long long um_kernel_fault(struct van_bridge_fault *f);
+ 
++#ifdef CONFIG_UML_HOST_PAGE_16K
++/*
++ * Emulates the load or store of a fault on a page of the kernel's virtual
++ * area that the host cannot map: 0 when it did (the fault's pc is past it)
++ */
++extern int um_emulate_kernel_access(struct van_bridge_fault *f);
++#endif
++
+ #endif /* CONFIG_UML_FREESTANDING */
+ 
+ #endif /* __UM_BRIDGE_H */
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeefc3061300 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -15,6 +15,7 @@
+ #include <skas.h>
+ #include <kern_util.h>
+ #include <um_engine.h>
++#include <um_bridge.h>
+ 
+ #ifdef CONFIG_UML_ENGINE
+ /*
+@@ -101,6 +102,96 @@ static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
+ }
+ #endif
+ 
++#ifdef CONFIG_UML_HOST_PAGE_16K
++/*
++ * The kernel's mappings outside the linear map (vmalloc, vmap) on a host
++ * whose pages are larger than the kernel's (16 KiB on Apple hosts): the
++ * host maps only whole host pages, so a host page of the kernel's virtual
++ * area is mapped when its present PTEs name the frames of one host page
++ * of RAM at the same offsets with one protection (vmalloc allocates such
++ * blocks), and stays unmapped otherwise: an access there faults. Such
++ * unmappable host pages are counted and reported.
++ */
++static unsigned long kern_unmappable;
++
++static pte_t *kern_pte(unsigned long addr)
++{
++	pgd_t *pgd = pgd_offset_k(addr);
++	p4d_t *p4d;
++	pud_t *pud;
++	pmd_t *pmd;
++
++	if (!pgd_present(*pgd))
++		return NULL;
++	p4d = p4d_offset(pgd, addr);
++	if (!p4d_present(*p4d))
++		return NULL;
++	pud = pud_offset(p4d, addr);
++	if (!pud_present(*pud))
++		return NULL;
++	pmd = pmd_offset(pud, addr);
++	if (!pmd_present(*pmd))
++		return NULL;
++	return pte_offset_kernel(pmd, addr);
++}
++
++static int kern_sync_host_page(unsigned long hpage)
++{
++	unsigned long size = um_host_page_size, addr, block = 0;
++	int present = 0, prot = 0, mappable = 1;
++
++	for (addr = hpage; addr < hpage + size; addr += PAGE_SIZE) {
++		pte_t *pte = kern_pte(addr);
++		unsigned long phys, start;
++		int p;
++
++		if (!pte)
++			continue;
++		if (pte_present(*pte)) {
++			phys = pte_val(*pte) & PAGE_MASK;
++			start = phys - (addr - hpage);
++			/* kernel entries: present is readable (no _PAGE_USER) */
++			p = UM_PROT_READ | (pte_write(*pte) ? UM_PROT_WRITE : 0);
++			if (!present) {
++				block = start;
++				prot = p;
++			} else if (start != block || p != prot) {
++				mappable = 0;
++			}
++			present++;
++		}
++		*pte = pte_mkuptodate(*pte);
++	}
++	if (!present)
++		return os_unmap_memory((void *)hpage, size);
++	if (mappable && !(block & (size - 1)) && block >= um_mem_start &&
++	    block + size <= physmem_size && prot)
++		return os_map_memory((void *)hpage, 0, block, size,
++				     prot & UM_PROT_READ, prot & UM_PROT_WRITE, 0);
++	kern_unmappable++;
++	pr_warn_ratelimited("host page 0x%lx: its pages are not one host page of RAM; not mapped (%lu so far)\n",
++			    hpage, kern_unmappable);
++	return os_unmap_memory((void *)hpage, size);
++}
++
++static int kern_sync_host_pages(struct mm_struct *mm)
++{
++	unsigned long size = um_host_page_size;
++	unsigned long addr = mm->context.sync_tlb_range_from & ~(size - 1);
++	unsigned long end = ALIGN(mm->context.sync_tlb_range_to, size);
++	int ret = 0;
++
++	/* the kernel's virtual area only: the linear map is the host's RAM */
++	addr = max(addr, ALIGN_DOWN(VMALLOC_START, size));
++	end = min(end, VMALLOC_END);
++	for (; addr < end && !ret; addr += size)
++		ret = kern_sync_host_page(addr);
++	mm->context.sync_tlb_range_from = 0;
++	mm->context.sync_tlb_range_to = 0;
++	return ret;
++}
++#endif
++
+ void report_enomem(void)
+ {
+ 	printk(KERN_ERR "UML ran out of memory on the host side! "
+@@ -228,6 +319,11 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	if (mm->context.sync_tlb_range_to == 0)
+ 		return 0;
+ 
++#ifdef CONFIG_UML_HOST_PAGE_16K
++	if (mm == &init_mm)
++		return kern_sync_host_pages(mm);
++#endif
++
+ 	ops.mm_idp = &mm->context.id;
+ 	if (mm == &init_mm) {
+ 		ops.mmap = kern_map;
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 76001e9ba04f1c116c92b3b76f43d45464a00f36..c2f8ac4e41048c322cd7dc8501ee5338df908273 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -1106,6 +1106,15 @@ config ARCH_HAS_CPU_CACHE_ALIASING
+ config ARCH_HAS_CACHE_LINE_SIZE
+ 	bool
+ 
++#
++# The architecture maps the kernel's virtual area in host pages of four
++# pages (User-Mode Linux on a 16 KiB host page): vmalloc() allocates
++# physically contiguous, aligned blocks of four pages and every vmalloc
++# and vmap area starts on a boundary of four pages.
++#
++config ARCH_VMALLOC_MIN_ORDER_2
++	bool
++
+ config ARCH_HAS_CURRENT_STACK_POINTER
+ 	bool
+ 	help
+diff --git a/mm/vmalloc.c b/mm/vmalloc.c
+index 60025b682bc06a6c9917d43ca44bce0f9b5280c7..223025e82be4116bc8d7b9482cdc2d368fe957a9 100644
+--- a/mm/vmalloc.c
++++ b/mm/vmalloc.c
+@@ -77,6 +77,18 @@ early_param("nohugevmalloc", set_nohugevmalloc);
+ static const bool vmap_allow_huge = false;
+ #endif	/* CONFIG_HAVE_ARCH_HUGE_VMALLOC */
+ 
++/*
++ * Order of the smallest physically contiguous block vmalloc() allocates,
++ * and the alignment of every vmalloc and vmap area (in pages): above 0 when
++ * the architecture maps its virtual area in larger pages than PAGE_SIZE.
++ */
++#ifdef CONFIG_ARCH_VMALLOC_MIN_ORDER_2
++#define VMALLOC_MIN_ORDER	2
++#else
++#define VMALLOC_MIN_ORDER	0
++#endif
++#define VMALLOC_MIN_SIZE	(PAGE_SIZE << VMALLOC_MIN_ORDER)
++
+ bool is_vmalloc_addr(const void *x)
+ {
+ 	unsigned long addr = (unsigned long)kasan_reset_tag(x);
+@@ -3208,6 +3220,9 @@ struct vm_struct *__get_vm_area_node(unsigned long size,
+ 	if (flags & VM_IOREMAP)
+ 		align = 1ul << clamp_t(int, get_count_order_long(size),
+ 				       PAGE_SHIFT, IOREMAP_MAX_ORDER);
++	/* no two areas share a page of the architecture's mapping */
++	if (VMALLOC_MIN_ORDER)
++		align = max(align, VMALLOC_MIN_SIZE);
+ 
+ 	area = kzalloc_node(sizeof(*area), gfp_mask & GFP_RECLAIM_MASK, node);
+ 	if (unlikely(!area))
+@@ -3753,7 +3768,8 @@ static void *__vmalloc_area_node(struct vm_struct *area, gfp_t gfp_mask,
+ 	 */
+ 	area->nr_pages = vm_area_alloc_pages((page_order ?
+ 		gfp_mask & ~__GFP_NOFAIL : gfp_mask) | __GFP_NOWARN,
+-		node, page_order, nr_small_pages, area->pages);
++		node, max_t(unsigned int, page_order, VMALLOC_MIN_ORDER),
++		nr_small_pages, area->pages);
+ 
+ 	atomic_long_add(area->nr_pages, &nr_vmalloc_pages);
+ 	/* All pages of vm should be charged to same memcg, so use first one. */
+@@ -3867,6 +3883,13 @@ void *__vmalloc_node_range_noprof(unsigned long size, unsigned long align,
+ 		return NULL;
+ 	}
+ 
++	/* whole blocks of the smallest physically contiguous order */
++	if (VMALLOC_MIN_ORDER) {
++		size = ALIGN(size, VMALLOC_MIN_SIZE);
++		align = max(align, VMALLOC_MIN_SIZE);
++		original_align = align;
++	}
++
+ 	if (vmap_allow_huge && (vm_flags & VM_ALLOW_HUGE_VMAP)) {
+ 		/*
+ 		 * Try huge pages. Only try for PAGE_KERNEL allocations,

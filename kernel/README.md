@@ -18,7 +18,10 @@ features that need no device bus: binder (binderfs, and the misc devices of
 tagged-address ABI, dm-default-key, dm-bow and dm-user. With
 `board.fragment` it links the device runtime (`runtime/`),
 boots from the device tree of the runtime's ranchu board (`vanrt=`) and
-drives its devices through stock drivers.
+drives its devices through stock drivers. With `freestanding.fragment` it
+is the freestanding image that the runtime's launcher loads and runs in its
+own process, without the C library and with userspace on the engine (see
+The freestanding image); the Linux-host builds stay as references.
 
 ## Layout
 
@@ -30,12 +33,14 @@ drives its devices through stock drivers.
 | `config/android.fragment` | the Android-capable option set, with `# pending:` options |
 | `config/board.fragment` | the host runtime's board: `CONFIG_UML_VAN_HOST` and the drivers of its devices |
 | `config/renderer.fragment` | a dynamically linked kernel, for the runtime's Android extension, which loads the host renderer with `dlopen()` |
+| `config/freestanding.fragment` | the freestanding image (`CONFIG_UML_FREESTANDING`), merged after common, android and board; turns off the host-file devices |
 | `scripts/prepare-source.sh` | fetch, verify and import the tarball; apply the series |
 | `scripts/export-series.py` | turn the topic commits of a work repository into `patches/` |
 | `scripts/verify-series.py` | check `patches/` offline, or replay it and compare trees |
 | `scripts/series_common.py` | the series rules both of them apply |
 | `scripts/build.sh` | configure (defconfig + fragments + check), build the engine library, build `linux` |
-| `scripts/check-config.py` | compare a `.config` with fragments |
+| `scripts/check-config.py` | compare a `.config` with fragments (a later fragment's value of an option wins) |
+| `scripts/check-freestanding.py` | check a freestanding image against the loader's format (`--tools`: also with `nm` and `readelf`) |
 | `scripts/check-cpu-profile.py` | compare the kernel's copies of the CPU profile with the engine's |
 | `scripts/make-test-rootfs.sh` | ext4 rootfs with static busybox, `k1test`, `k2test`, the applet cases and the test `/init`; optionally the Android programs; for the android suite also the `tests/k3/` programs and the BPF objects, for the board suite `k4test` and `k4.sh` |
 | `scripts/android-subset.py` | copy programs of an Android root with their linker and libraries |
@@ -119,6 +124,16 @@ The result is `<out>/linux`, a static host executable, and
 library digests).
 `--no-build` stops after the configuration check.
 
+With `CONFIG_UML_FREESTANDING` (`freestanding.fragment`) nothing is linked
+into the kernel: make gets only `UML_RUNTIME_INCLUDE` (the bridge table's
+header), and `build.sh` builds the image's host instead, the runtime's
+launcher (CMake, Release, `<out>/van-host`: `van-kernel-test` with
+`--test-extension`, `van-kernel` otherwise, with the Android extension and
+`services/` with `--android-extension`), installed as `<out>/van-kernel`;
+then `check-freestanding.py --tools` checks `<out>/linux`, and the stamp
+records the launcher's digest. `renderer.fragment` does not apply (the
+launcher is a dynamically linked host program).
+
 `common.fragment` sets `CONFIG_UML_ENGINE`, so the kernel links the
 userspace engine: `build.sh` builds `libvan_engine.a` from `engine/` of the
 same checkout (CMake, Release, `<out>/van-engine`, with the kernel's code
@@ -162,6 +177,93 @@ facade keeps the interpreter), PREEMPT (the kernels run PREEMPT_NONE) and OF
 `CONFIG_SYSVIPC` to `arm64_defconfig` (off and on); `android.fragment` turns
 modules on for the module sink and SYSVIPC off.
 
+## The freestanding image (`freestanding.fragment`)
+
+`CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`, not SMP)
+builds the kernel as an image for a host that runs it in its own process:
+the runtime's loader (`runtime/README.md`, The freestanding kernel) on
+Linux now, the Darwin host (P1) and iOS (P2) later. It links no C library
+and makes no system call; the host reaches it only through its entry point
+and the host through the bridge table (`runtime/include/van/
+kernel_bridge.h`).
+
+- Entry: `int64_t van_kernel_entry(const struct van_bridge *)` (ELF
+  `e_entry`) runs on the host's vCPU thread and returns when the guest
+  halts (its status, 0..255) or asks for a reboot (256); negative when it
+  refuses the table (another `VAN_BRIDGE_ABI_VERSION`, a smaller table, a
+  window that is not host-page aligned or that lies below 2^39, the end of
+  the user address space). The command line is the table's.
+- Layout: `arch/arm64/um` and `arch/um/os-bridge/` replace `os-Linux/` and
+  the host objects (`USER_OBJS` refuse to build). The host's window is
+  physical memory: guest-physical 0 is the image's first byte
+  (`uml_physmem`), RAM is one host memory object from the first writable
+  page to the end the host made (`mem=` sizes it; the kernel takes the
+  table's), the kernel's virtual area (vmalloc) is the rest of the window
+  (`VMALLOC_END`). The image is memblock-reserved up to `_end`.
+- The image (`arch/um/kernel/freestanding.lds.S`, linked with `$(LD) -pie
+  --no-dynamic-linker -z text -z norelro -z max-page-size=0x4000
+  --no-undefined`): an aarch64 PIE at 0 with one read-only and executable
+  segment, from the ELF headers and the bridge's ABI note (`PT_NOTE`, name
+  `VirtualAndroidNext`, type 1) to the end of the text on a 16 KiB
+  boundary, which the host maps in place and never writes; and one
+  writable segment, everything else from the next 16 KiB page on (read-only
+  data included, which `mark_rodata_ro()` protects later in 16 KiB pages,
+  and the BSS), which the host copies into RAM. Its dynamic relocations are
+  `R_AARCH64_RELATIVE` (and `R_AARCH64_NONE`), all in the writable
+  segment: no `DT_TEXTREL`, `DT_RELR`, `DT_JMPREL`, `DT_NEEDED` or
+  `PT_INTERP`, no undefined symbol and no SVC instruction
+  (`check-freestanding.py`). Empty writable input sections
+  (`os-bridge/sections.S`) make the address tables of read-only data
+  (`__ksymtab`, `__ksymtab_gpl`, `__param`, `__modver`) writable output
+  sections, so `-z text` holds. Nothing patches the text at run time
+  (no jump labels, dynamic ftrace, kprobes, static calls or alternatives).
+- Interrupts without host signals: the host sets bits in the table's
+  pending word (timer, timer during guest code, device kick) and wakes the
+  vCPU. `unblock_signals()` takes them (the device interrupt first, then
+  the tick, as the Linux-host build replays signals), and so do
+  `cpu_relax()`, the end of each engine run (the engine's run ends at the
+  next block boundary when a bit is set) and the end of the idle wait. The
+  device runtime's interrupt kick is the device bit; van-intc's handler
+  drains and scans the lines as before. The delay loop is calibrated on the
+  host's clock (`calibrate_delay_is_known()`): the generic calibration
+  spins until a tick moves `jiffies`, which polling never delivers.
+- Timer: the clock event device arms the host's timer (`timer_set`), the
+  clock source is the host's monotonic clock, the persistent clock its
+  real-time clock; idle is `idle_wait`.
+- Logging: the "hostlog" console writes to the host's log (standard error
+  on Linux) from `console_initcall` on, whatever `console=` says; `os_info`
+  and `os_warn` format in the kernel (nothing variadic crosses the bridge).
+- Engine: the host owns the engine, its vCPU, its stack and its allocator;
+  `os_engine_*` are bridge calls, and the kernel passes its page provider
+  to `engine_init`. Devices: `os_van_host_*` are bridge calls (physical
+  memory is the window, the kick is not a descriptor, device memory has no
+  file). The fault hook (`arch/arm64/um/freestanding.c`) takes a
+  synchronous fault of kernel code from the host's handler and runs
+  `segv()` on it, as the Linux-host build's SIGSEGV handler does (kernel
+  TLB sync, `__get_kernel_nofault()` recovery, exception-table fixup or a
+  panic); a panic ends in the table's `fatal`.
+- Not available: ubd, the line consoles (stdio, ssl, null, pty, tty, port,
+  xterm), the stderr console, hostfs, mconsole, mmapper, the UML random and
+  watchdog drivers, time travel, `--help`/`--version`/`--showconfig`,
+  `iomem=`, `dtb=` (no host files; the host reads `initrd=` and passes it),
+  vmap stacks, static linking, the ptrace and seccomp modes (`umlmode=` and
+  `seccomp=` other than the engine stop the boot).
+- 16 KiB host pages (`CONFIG_UML_HOST_PAGE_16K`, selected): the kernel keeps
+  4 KiB pages, and the host maps its virtual area in whole 16 KiB pages.
+  vmalloc allocates physically contiguous, aligned blocks of four pages
+  (`ARCH_VMALLOC_MIN_ORDER_2`; split as usual, so `vfree()` and
+  `vmalloc_to_page()` see single pages), rounds sizes to four pages and
+  starts every vmalloc and vmap area on a 16 KiB boundary. The page table
+  sync of `init_mm` works per host page: mapped when its present entries
+  name one 16 KiB page of RAM at matching offsets with one protection,
+  unmapped when none is present; any other host page stays unmapped and is
+  reported (`host page ...: its pages are not one host page of RAM`,
+  counted, rate limited), so an access there faults (and panics) instead
+  of reaching other memory. Kernel stacks come from the linear map and
+  per-CPU memory from the page allocator (percpu-km on the uniprocessor
+  kernel). No kernel user discards RAM (no balloon or page reporting); the
+  bridge refuses a discard that is not in whole host pages.
+
 ## Test
 
 ```sh
@@ -173,7 +275,10 @@ tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refr
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --mode ptrace --append binder.misc_devices=1'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --mode ptrace'
-kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--scratch <dir>]
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --freestanding'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --freestanding'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding'
+kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--host-page N] [--scratch <dir>]
 python3 -I -B kernel/tests/test_kernel_scripts.py      # any host with git
 python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 ```
@@ -186,6 +291,17 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `board.fragment` with the runtime's test extension
   (`build.sh --test-extension`) from the runtime's device tree, runs the
   same steps and then the board's checks (`tests/k4/`).
+- `--freestanding` runs a suite on the freestanding image: one kernel of
+  `common.fragment`, `android.fragment`, `board.fragment` and
+  `freestanding.fragment` for all three suites
+  (`kernel-build/freestanding/linux`, with `van-kernel` beside it, the
+  launcher with the test extension), engine mode only, loaded with
+  `--host-page` (default 16384, the bridge refusing every mapping that is
+  not in whole 16 KiB pages). With no host-file disks or consoles every
+  suite boots as the board suite does (an option file per run, the rootfs
+  on `vda`, `console=hvc0`); the test extension's services and the adb
+  forward are configured in the board suite only. A run passes on the same
+  markers as the suite's, with the runtime's `van-rt: stopped`.
 - `--work` takes a directory of its own (the server's work root holds
   development trees). Every run makes the inputs there from the tracked
   files: `kernel-src` from the tarball and the series when it is missing,
@@ -663,15 +779,20 @@ them is `arch/um/include/shared/um_engine.h`.
   while userspace runs stays mapped until that userspace next enters the
   kernel. The board suite does not show that goldfish_sync's held-interrupt
   path ran (the runtime's model paces commands to the driver's array).
-- Engine mode is a Linux-host build: `engine-host.c`, `van-host.c`,
-  `cxx-host.c` and the bundle
-  (`van-bundle.o`) use the C library, `libstdc++.a`, ELF-only assembly
-  directives and the kernel's `malloc` wrapping, and the host side calls
-  `um_engine_translate()` and `os_signals_pending()` by name. For the
-  freestanding kernel `um_engine.h` becomes a function table that the
-  runtime fills, with the page provider and the pending-signal test passed
-  as callbacks, and the stack switch, allocator and C++ runtime move to
-  the runtime.
+- The Linux-host engine mode: `engine-host.c`, `van-host.c`, `cxx-host.c`
+  and the bundle (`van-bundle.o`) use the C library, `libstdc++.a`,
+  ELF-only assembly directives and the kernel's `malloc` wrapping, and the
+  host side calls `um_engine_translate()` and `os_signals_pending()` by
+  name. The freestanding image has none of them (the engine, its stack, its
+  allocator and the device runtime are its host's, behind the bridge
+  table).
+- The freestanding image: interrupts are polled, so kernel code that waits
+  for one in a loop without `cpu_relax()` or enabling interrupts waits
+  forever (none is known after the delay-loop calibration);
+  a kernel mapping of pages that do not form whole 16 KiB host pages
+  (`vmap()` or `vm_map_ram()` of scattered pages) is not mapped and its
+  access panics (no boot test reports one; there is no fault-hook
+  emulation); the bridge is Linux-only so far (P1 adds Darwin).
 - Engine mode is uniprocessor: one engine context (vCPU, selected address
   space, stack, pending-signal deferral, TLB-sync ranges) and a TLB sync
   at user entry. SMP needs a per-vCPU engine context, per-thread signal

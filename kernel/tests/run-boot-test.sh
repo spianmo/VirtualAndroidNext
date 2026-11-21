@@ -7,13 +7,13 @@
 # a clean power-off with exit status 0, within a time limit. Runs on an
 # aarch64 Linux host.
 #
-#   run-boot-test.sh --work <dir> [--refresh] [--rebuild]
+#   run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--freestanding]
 #                    [--suite common|android|board] [--android-sysroot <dir>] [options]
 #   run-boot-test.sh --kernel <linux> --rootfs <image> [--android]
-#                    [--suite common|android|board] [options]
+#                    [--launcher <van-kernel>] [--suite common|android|board] [options]
 #   options: [--runs N] [--timeout S] [--mem SIZE]
 #            [--mode ptrace|seccomp|engine] [--append "<kernel arguments>"]
-#            [--scratch <dir>]
+#            [--host-page N] [--scratch <dir>]
 #
 # Suites: common (the default) is the K1 boot test on the kernel of
 # common.fragment. android runs it on the kernel of common.fragment and
@@ -44,6 +44,18 @@
 # the rootfs has /android, so its markers are required too; --suite android
 # with --kernel/--rootfs implies it.
 #
+# --freestanding boots the freestanding kernel (kernel/config/
+# freestanding.fragment, userspace on the engine only): one image of
+# common.fragment, android.fragment, board.fragment and
+# freestanding.fragment, <work>/kernel-build/freestanding/linux, for every
+# suite, run by the runtime's launcher that build.sh --test-extension makes
+# beside it (van-kernel; --launcher names one with --kernel). It has no
+# host-file disks or consoles, so every suite boots as the board suite does
+# (the rootfs on vda, the console on hvc0, vanrt= an option file per run;
+# the runtime's test extension and adb forward in the board suite only).
+# --host-page (default 16384) is the launcher's: the bridge refuses
+# mappings that are not in whole pages of that size, as an Apple host does.
+#
 # Each run boots a fresh copy of the rootfs with umlmode=<mode> and the
 # --append arguments; all scratch files (disk copy, umid directory, TMPDIR)
 # stay below <scratch> (default <work>/kernel-build/boot-test or
@@ -57,12 +69,12 @@ kroot=$(cd "$here/.." && pwd)
 # shellcheck source=../source.env
 . "$kroot/source.env"
 
-usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--android-sysroot <dir>]
-       | --kernel <linux> --rootfs <image> [--android]
+usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--freestanding] [--android-sysroot <dir>]
+       | --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>]
        [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE]
-       [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--scratch <dir>]"
+       [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--host-page N] [--scratch <dir>]"
 work= kernel= rootfs= scratch= runs=1 timeout_s= mem= rebuild=0 refresh=0 mode=engine
-android_sysroot= android=0 suite=common append=
+android_sysroot= android=0 suite=common append= freestanding=0 launcher= host_page=16384
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -79,6 +91,9 @@ while [ $# -gt 0 ]; do
 	--android) android=1; shift ;;
 	--suite) suite=$2; shift 2 ;;
 	--append) append=$2; shift 2 ;;
+	--freestanding) freestanding=1; shift ;;
+	--launcher) launcher=$2; freestanding=1; shift 2 ;;
+	--host-page) host_page=$2; shift 2 ;;
 	-h|--help) echo "$usage"; exit 0 ;;
 	*) echo "run-boot-test: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
@@ -109,6 +124,18 @@ fi
 if [ -n "$work" ] && [ "$suite" = android ] && [ -z "$android_sysroot" ]; then
 	echo "run-boot-test: --suite android needs --android-sysroot <dir>" >&2
 	exit 2
+fi
+fs_label=
+if [ "$freestanding" -eq 1 ]; then
+	[ "$mode" = engine ] ||
+		{ echo "run-boot-test: the freestanding kernel runs userspace on the engine only" >&2; exit 2; }
+	positive "$host_page" ||
+		{ echo "run-boot-test: --host-page takes a number of bytes" >&2; exit 2; }
+	if [ -z "$work" ] && [ -z "$launcher" ]; then
+		echo "run-boot-test: --freestanding with --kernel needs --launcher <van-kernel>" >&2
+		exit 2
+	fi
+	fs_label=", freestanding, host page $host_page"
 fi
 
 # The markers init.sh prints, in order.
@@ -145,12 +172,22 @@ if [ -n "$work" ]; then
 	elif [ ! -d "$ksrc/.git" ]; then
 		"$kroot/scripts/prepare-source.sh" --work "$work"
 	fi
-	kernel=$work/kernel-build/$suite/linux
-	[ "$rebuild" -eq 0 ] || rm -rf "$work/kernel-build/$suite"
-	fragments=(--fragment "$kroot/config/common.fragment")
-	[ "$suite" = common ] || fragments+=(--fragment "$kroot/config/android.fragment")
-	[ "$suite" != board ] || fragments+=(--fragment "$kroot/config/board.fragment" --test-extension)
-	"$kroot/scripts/build.sh" --src "$ksrc" --out "$work/kernel-build/$suite" "${fragments[@]}"
+	if [ "$freestanding" -eq 1 ]; then
+		# one image (and its launcher) for every suite
+		kbuild=$work/kernel-build/freestanding
+		fragments=(--fragment "$kroot/config/common.fragment" --fragment "$kroot/config/android.fragment"
+			   --fragment "$kroot/config/board.fragment" --fragment "$kroot/config/freestanding.fragment"
+			   --test-extension)
+		launcher=$kbuild/van-kernel
+	else
+		kbuild=$work/kernel-build/$suite
+		fragments=(--fragment "$kroot/config/common.fragment")
+		[ "$suite" = common ] || fragments+=(--fragment "$kroot/config/android.fragment")
+		[ "$suite" != board ] || fragments+=(--fragment "$kroot/config/board.fragment" --test-extension)
+	fi
+	kernel=$kbuild/linux
+	[ "$rebuild" -eq 0 ] || rm -rf "$kbuild"
+	"$kroot/scripts/build.sh" --src "$ksrc" --out "$kbuild" "${fragments[@]}"
 	if [ "$suite" = board ]; then
 		rootfs=$work/kernel-build/board-rootfs.img
 		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
@@ -170,14 +207,23 @@ if [ -n "$work" ]; then
 		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
 			--work "$work/kernel-build/k1-rootfs.work"
 	fi
-	if [ "$suite" = common ]; then
+	if [ "$freestanding" -eq 1 ]; then
+		scratch=${scratch:-$work/kernel-build/boot-test-freestanding-$suite}
+	elif [ "$suite" = common ]; then
 		scratch=${scratch:-$work/kernel-build/boot-test}
 	else
 		scratch=${scratch:-$work/kernel-build/boot-test-$suite}
 	fi
 fi
 [ -n "$kernel" ] && [ -n "$rootfs" ] || { echo "$usage" >&2; exit 2; }
-[ -x "$kernel" ] || { echo "run-boot-test: no kernel at $kernel" >&2; exit 2; }
+if [ "$freestanding" -eq 1 ]; then
+	# the image is not executable itself: its launcher is
+	[ -f "$kernel" ] || { echo "run-boot-test: no kernel at $kernel" >&2; exit 2; }
+	[ -x "$launcher" ] || { echo "run-boot-test: no launcher at $launcher" >&2; exit 2; }
+	launcher=$(cd "$(dirname "$launcher")" && pwd)/$(basename "$launcher")
+else
+	[ -x "$kernel" ] || { echo "run-boot-test: no kernel at $kernel" >&2; exit 2; }
+fi
 [ -f "$rootfs" ] || { echo "run-boot-test: no rootfs at $rootfs" >&2; exit 2; }
 kernel=$(cd "$(dirname "$kernel")" && pwd)/$(basename "$kernel")
 scratch=${scratch:-$(cd "$(dirname "$rootfs")" && pwd)/boot-test}
@@ -209,7 +255,7 @@ check_log() {
 	done
 	# The board's console (virtio) is shut down before the kernel's last
 	# message; the runtime reports its clean stop instead.
-	if [ "$suite" = board ]; then
+	if [ "$suite" = board ] || [ "$freestanding" -eq 1 ]; then
 		grep -q '^van-rt: stopped$' "$log" ||
 			{ echo "run-boot-test: the runtime did not stop cleanly" >&2; return 1; }
 	else
@@ -290,10 +336,30 @@ battery.capacity = 77
 adb.forward = 127.0.0.1:0
 extensions = test
 EOF
+		if [ "$freestanding" -eq 1 ]; then
+			# shellcheck disable=SC2206
+			cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
+			     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
+			     "k1mode=$mode" k4battery=77 k4adb=5555 $append)
+		else
+			# shellcheck disable=SC2206
+			cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
+			     init=/init "uml_dir=$dir/uml" con0=null con=null stderr=1 console=stderr
+			     console=hvc0 "k1mode=$mode" k4battery=77 k4adb=5555 $append)
+		fi
+	elif [ "$freestanding" -eq 1 ]; then
+		# The board without the test services: the disk on vda, the
+		# console on hvc0
+		cat >"$dir/vanrt.conf" <<EOF
+format = 1
+api_level = 37
+disk.vda = $dir/disk.img
+console.hvc0 = stdout
+log = stderr
+EOF
 		# shellcheck disable=SC2206
-		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
-		     init=/init "uml_dir=$dir/uml" con0=null con=null stderr=1 console=stderr
-		     console=hvc0 "k1mode=$mode" k4battery=77 k4adb=5555 $append)
+		cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
+		     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0 "k1mode=$mode" $append)
 	else
 		# shellcheck disable=SC2206
 		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
@@ -319,7 +385,7 @@ EOF
 		checks=
 		[ "$suite" != android ] || checks=", $(grep -c '^K3TEST .* ok$' "$log") android checks ok"
 		[ "$suite" != board ] || checks=", $(grep -c '^K4TEST .* ok$' "$log") board checks ok"
-		echo "run-boot-test: run $run ($suite suite, $mode${append:+, $append}): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers$checks"
+		echo "run-boot-test: run $run ($suite suite, $mode$fs_label${append:+, $append}): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers$checks"
 		rm -f "$dir/disk.img"
 	else
 		echo "run-boot-test: run $run: FAIL (exit $rc) after ${elapsed_ms} ms; log $log" >&2
@@ -334,4 +400,4 @@ if [ "$failures" -ne 0 ]; then
 	echo "run-boot-test: $failures of $runs runs failed" >&2
 	exit 1
 fi
-echo "run-boot-test: all $runs runs passed ($suite suite, $mode mode${append:+, $append})"
+echo "run-boot-test: all $runs runs passed ($suite suite, $mode mode$fs_label${append:+, $append})"

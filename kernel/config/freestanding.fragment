@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The freestanding kernel image (CONFIG_UML_FREESTANDING): no C library and
+# no host system calls; the image calls its host through the bridge table
+# (runtime/include/van/kernel_bridge.h) and is loaded by the runtime's
+# loader (van-kernel). Merged after common.fragment, board.fragment (its
+# devices are the runtime's) and, for Android, android.fragment; it
+# overrides their host-file devices. Userspace runs on the engine only.
+CONFIG_UML_FREESTANDING=y
+
+# The Linux-host build's devices on host files, sockets and terminals: the
+# board's virtio disks and consoles replace them (and the hostlog console
+# the stderr console).
+# CONFIG_STDERR_CONSOLE is not set
+# CONFIG_SSL is not set
+# CONFIG_NULL_CHAN is not set
+# CONFIG_PTY_CHAN is not set
+# CONFIG_TTY_CHAN is not set
+# CONFIG_BLK_DEV_UBD is not set

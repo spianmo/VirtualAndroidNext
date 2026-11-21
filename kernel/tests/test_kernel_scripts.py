@@ -6,7 +6,8 @@ export-series.py and verify-series.py run against a small synthetic work
 repository (with its own source.env), check-config.py against fixture
 Kconfig files, fragments and .config files, check-cpu-profile.py against
 the repository and a copy with one value changed, and android-subset.py
-against a synthetic Android root of minimal ELF files, and the argument
+against a synthetic Android root of minimal ELF files, check-freestanding.py
+against synthetic freestanding images, and the argument
 checks of run-boot-test.sh and make-test-rootfs.sh that come before any
 build step. Each case expects a status and, for failures, a message. Needs git and python3; works in
 $VAN_TEST_SCRATCH (or a temporary directory).
@@ -338,6 +339,63 @@ def android_subset_cases(tmp: Path) -> None:
                   "system/bin/broken"), 1, "needs libmissing.so")
 
 
+def freestanding_elf(*, textrel: bool = False, abs64: bool = False, svc: bool = False,
+                     note_abi: int = 1, wx: bool = False, needed: bool = False) -> bytes:
+    """A freestanding image: text (R-X) at 0 with the headers, the bridge
+    note and one .text section; data (RW-) at 0x4000 with the dynamic
+    section and one relocation into data."""
+    f = bytearray(0x8000)
+    dyn_off, rela_off, note_off, text_off = 0x4000, 0x4100, 0x200, 0x1000
+    name = b"VirtualAndroidNext\0"
+    struct.pack_into("<III", f, note_off, len(name), 4, 1)
+    f[note_off + 12:note_off + 12 + len(name)] = name
+    struct.pack_into("<I", f, note_off + 12 + (len(name) + 3) // 4 * 4, note_abi)
+    struct.pack_into("<I", f, text_off, 0xd4000001 if svc else 0xd65f03c0)
+    rtype = 257 if abs64 else 1027
+    struct.pack_into("<QQq", f, rela_off, 0x5000, rtype, 0x1000)
+    dyn = [(7, rela_off), (8, 24), (9, 24)]
+    if textrel:
+        dyn.append((22, 0))
+    if needed:
+        dyn.append((1, 0))
+    dyn.append((0, 0))
+    for i, (tag, val) in enumerate(dyn):
+        struct.pack_into("<qQ", f, dyn_off + 16 * i, tag, val)
+    phdrs = [(1, 5, 0, 0, 0x2000, 0x2000), (1, 7 if wx else 6, 0x4000, 0x4000, 0x4000, 0x8000),
+             (2, 6, dyn_off, dyn_off, 16 * len(dyn), 16 * len(dyn)), (4, 4, note_off, note_off, 0x30, 0x30)]
+    for i, (t, fl, off, va, fs, ms) in enumerate(phdrs):
+        struct.pack_into("<IIQQQQQQ", f, 64 + 56 * i, t, fl, off, va, va, fs, ms, 0x4000)
+    # section headers: null, .text, .shstrtab
+    shstr = b"\0.text\0.shstrtab\0"
+    shstr_off, shoff = 0x7000, 0x7100
+    f[shstr_off:shstr_off + len(shstr)] = shstr
+    shdrs = [(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), (1, 1, 6, text_off, text_off, 0x100, 0, 0, 4, 0),
+             (7, 3, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0)]
+    for i, sh in enumerate(shdrs):
+        struct.pack_into("<IIQQQQIIQQ", f, shoff + 64 * i, *sh)
+    f[0:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
+    struct.pack_into("<HHIQQQIHHHHHH", f, 16, 3, 183, 1, text_off, 64, shoff, 0, 64, 56,
+                     len(phdrs), 64, len(shdrs), 2)
+    return bytes(f)
+
+
+def freestanding_cases(tmp: Path) -> None:
+    def run(case: str, status: int, message: str, **kw) -> None:
+        path = tmp / f"image-{len(list(tmp.iterdir()))}"
+        path.write_bytes(freestanding_elf(**kw))
+        expect(case, script("check-freestanding.py", "--bridge-header",
+                            str(ROOT / "runtime/include/van/kernel_bridge.h"), str(path)),
+               status, message)
+
+    run("check-freestanding: a good image", 0, "1 RELATIVE and 0 NONE relocations; bridge ABI 1")
+    run("check-freestanding: DT_TEXTREL", 1, "DT_TEXTREL", textrel=True)
+    run("check-freestanding: an absolute relocation", 1, "relocation type 257", abs64=True)
+    run("check-freestanding: a system call", 1, "an SVC instruction at 0x1000", svc=True)
+    run("check-freestanding: another bridge ABI", 1, "bridge ABI note 7", note_abi=7)
+    run("check-freestanding: writable code", 1, "is writable and executable", wx=True)
+    run("check-freestanding: a needed library", 1, "DT_NEEDED", needed=True)
+
+
 def shell(path: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["bash", str(path), *args], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, env=env_for_git(), timeout=60)
@@ -391,7 +449,7 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="kernel-scripts-", dir=base or None))
     try:
         for cases in (series_cases, config_cases, cpu_profile_cases, android_subset_cases,
-                      boot_test_argument_cases):
+                      freestanding_cases, boot_test_argument_cases):
             sub = tmp / cases.__name__
             sub.mkdir()
             cases(sub)

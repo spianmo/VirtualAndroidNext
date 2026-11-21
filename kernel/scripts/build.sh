@@ -33,6 +33,15 @@
 # --android-extension the Android extension (runtime/android/: the pipe
 # services of services/ and the loader of the host renderer, which needs
 # a dynamically linked kernel: kernel/config/renderer.fragment).
+#
+# With CONFIG_UML_FREESTANDING (kernel/config/freestanding.fragment) the
+# kernel is a freestanding image that links no library: make gets only the
+# runtime's headers (UML_RUNTIME_INCLUDE, for the bridge table), and the
+# host that runs it, the runtime's launcher, is built instead (CMake,
+# Release, <out>/van-host): van-kernel-test with --test-extension,
+# van-kernel otherwise (with the Android extension with
+# --android-extension), installed as <out>/van-kernel. The image is checked
+# with check-freestanding.py.
 set -euo pipefail
 export LC_ALL=C
 
@@ -116,9 +125,44 @@ timeout 600 python3 -I -B "$here/check-config.py" --src "$src" --config "$out/.c
 
 [ "$build" -eq 1 ] || exit 0
 rm -f "$out/build-stamp"
-want_engine=0 want_runtime=0
+want_engine=0 want_runtime=0 freestanding=0
 grep -q '^CONFIG_UML_ENGINE=y$' "$out/.config" && want_engine=1
 grep -q '^CONFIG_UML_VAN_HOST=y$' "$out/.config" && want_runtime=1
+grep -q '^CONFIG_UML_FREESTANDING=y$' "$out/.config" && freestanding=1
+
+if [ "$freestanding" -eq 1 ]; then
+	[ -z "$engine_lib" ] || { echo "build.sh: --engine-lib does not apply to the freestanding kernel" >&2; exit 2; }
+	host=$out/van-host
+	if [ -f "$host/CMakeCache.txt" ] &&
+	   ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$host/CMakeCache.txt"; then
+		rm -rf "$host"
+	fi
+	components="engine;devices;runtime" launcher=van-kernel
+	[ "$test_extension" -eq 0 ] || launcher=van-kernel-test
+	[ "$android_extension" -eq 0 ] || components="$components;services"
+	echo "build.sh: building the host $launcher in $host"
+	timeout 900 cmake -S "$root" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+		-DVAN_ENABLE="$components" </dev/null >"$out/van-host.log" 2>&1 ||
+		{ tail -n 30 "$out/van-host.log" >&2; exit 1; }
+	nice -n 10 timeout 3600 cmake --build "$host" --target "$launcher" -j "$jobs" \
+		</dev/null >>"$out/van-host.log" 2>&1 ||
+		{ tail -n 30 "$out/van-host.log" >&2; exit 1; }
+	cp "$host/runtime/$launcher" "$out/van-kernel.tmp"
+	mv -f "$out/van-kernel.tmp" "$out/van-kernel"
+	kmake -j"$jobs" UML_RUNTIME_INCLUDE="$root/runtime/include" linux
+	timeout 900 python3 -I -B "$here/check-freestanding.py" --tools \
+		--bridge-header "$root/runtime/include/van/kernel_bridge.h" "$out/linux" </dev/null
+	{
+		echo "tree $tree"
+		[ -z "$dirty" ] || echo "uncommitted changes"
+		for f in "${abs_fragments[@]}"; do
+			echo "fragment $(sha256sum "$f" | cut -d' ' -f1) $(basename "$f")"
+		done
+		echo "host $(sha256sum "$out/van-kernel" | cut -d' ' -f1) $launcher"
+	} >"$out/build-stamp"
+	echo "build.sh: $out/linux (run it with $out/van-kernel)"
+	exit 0
+fi
 host_args=()
 host_libs=()
 if [ "$want_engine" -eq 1 ] && [ -z "$engine_lib" ] || [ "$want_runtime" -eq 1 ]; then
