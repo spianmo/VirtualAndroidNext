@@ -105,7 +105,10 @@ bool platform_register_kept()
     dup2(err_fd, 2);
     std::thread([] {
         usleep(1000000);
-        *reinterpret_cast<volatile int*>(uintptr_t{8}) = 1;
+        // An unmapped address the optimizer cannot see (a constant one is
+        // diagnosed by GCC's -Warray-bounds in optimized builds).
+        static volatile uintptr_t unmapped = 8;
+        *reinterpret_cast<volatile int*>(unmapped) = 1;
     }).detach();
     char error[512] = {};
     van_kernel_host_run(&o, error, sizeof(error));
