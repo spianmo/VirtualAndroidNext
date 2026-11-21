@@ -642,7 +642,7 @@ them is `arch/um/include/shared/um_engine.h`.
   values, not the profile's. The engine mode has neither limitation.
 - Device memory of the host runtime: host memory without a file (a
   renderer's, `add_external()`) cannot be mapped in the ptrace and seccomp
-  modes. A block the runtime unmaps from a thread other than the kernel's
+  modes (it maps the fault backing there: `SIGBUS`). A block the runtime unmaps from a thread other than the kernel's
   while userspace runs stays mapped until that userspace next enters the
   kernel. The board suite does not show that goldfish_sync's held-interrupt
   path ran (the runtime's model paces commands to the driver's array).

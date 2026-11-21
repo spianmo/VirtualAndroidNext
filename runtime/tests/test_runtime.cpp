@@ -145,12 +145,31 @@ TEST(device_memory_blocks)
     CHECK(m.generation() > gen1);
     REQUIRE(m.lookup(ranchu::kAddressSpaceAreaBase + 100 * a, info));
     CHECK(info.host == ext);
-    CHECK_EQ(info.fd, -1);
+    CHECK_EQ(info.fd, m.fault_fd());  // no file: host processes get SIGBUS
     CHECK(info.prot == DeviceMemory::kProtRead);
     const uint64_t gen2 = m.generation();
     CHECK(m.remove_external(ranchu::kAddressSpaceAreaBase + 100 * a));
     CHECK(m.generation() > gen2);
     ::munmap(ext, a);
+
+    // discard(): part of a block reads as zero again, through every view.
+    auto* blk = static_cast<uint8_t*>(m.map(200 * a, 4 * a));
+    REQUIRE(blk);
+    std::memset(blk, 0x33, 4 * a);
+    m.discard(200 * a + 4096, 4096 + 100, blk + 4096);
+    CHECK_EQ(blk[4095], uint8_t{0x33});
+    CHECK_EQ(blk[4096], uint8_t{0});
+    CHECK_EQ(blk[2 * 4096 + 99], uint8_t{0});
+    CHECK_EQ(blk[2 * 4096 + 100], uint8_t{0x33});
+#if defined(__linux__)
+    auto* view = static_cast<uint8_t*>(::mmap(nullptr, 4 * a, PROT_READ, MAP_SHARED, m.arena_fd(),
+                                              static_cast<off_t>(200 * a)));
+    REQUIRE(view != MAP_FAILED);
+    CHECK_EQ(view[4096], uint8_t{0});
+    CHECK_EQ(view[4095], uint8_t{0x33});
+    ::munmap(view, 4 * a);
+#endif
+    m.unmap(200 * a, 4 * a, blk);
 }
 
 #if defined(__linux__)
@@ -446,6 +465,138 @@ TEST(address_space_block_through_the_bus)
     CHECK_EQ(info.prot, 0u);
 }
 
+// The shared-slots sub-device and renderer memory on the runtime's device
+// memory: one host page behind the guest's view (lookup, the engine's and
+// the stubs' source), the renderer's (host_address) and a host process's
+// mapping of the arena file.
+TEST(shared_slots_and_renderer_memory_through_the_bus)
+{
+    namespace gf = van::devices::goldfish;
+    FakeRam ram;
+    std::string err;
+    auto rt = Runtime::create(test_config(), RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    auto& bus = rt->board().bus();
+    auto* as = rt->board().address_space();
+    REQUIRE(as);
+    auto h = bus.map(ranchu::kAddressSpaceBase, gf::kAddressSpaceWindowSize);
+    REQUIRE(h);
+    const uint64_t base = ranchu::kAddressSpaceAreaBase;
+    bus.write(*h, gf::as_reg::kGuestPageSize, 4, 4096);
+    bus.write(*h, gf::as_reg::kPhysStartLow, 4, base & 0xffffffff);
+    bus.write(*h, gf::as_reg::kPhysStartHigh, 4, base >> 32);
+    const uint64_t ping_page = 0x100000;
+    auto put = [&](uint64_t off, uint64_t v) { std::memcpy(ram.p + ping_page + off, &v, 8); };
+    auto get = [&](uint64_t off) {
+        uint64_t v;
+        std::memcpy(&v, ram.p + ping_page + off, 8);
+        return v;
+    };
+    bus.write(*h, gf::as_reg::kCommand, 4, gf::as_cmd::kGenHandle);
+    const uint64_t handle = bus.read(*h, gf::as_reg::kHandle, 4);
+    bus.write(*h, gf::as_reg::kPingInfoAddrLow, 4, ping_page);
+    bus.write(*h, gf::as_reg::kPingInfoAddrHigh, 4, 0);
+    bus.write(*h, gf::as_reg::kCommand, 4, gf::as_cmd::kTellPingInfoAddr);
+    auto ping = [&](uint64_t offset, uint64_t size, uint64_t metadata) {
+        put(0, base + offset);  // the driver adds the area base
+        put(8, size);
+        put(16, metadata);
+        bus.write(*h, gf::as_reg::kPing, 4, handle);
+        return get(16);
+    };
+    REQUIRE(ping(0, 0, static_cast<uint64_t>(gf::as_type::kSharedSlotsHostMemoryAllocator)) == 0);
+    REQUIRE(ping(0, 3 * 4096 + 1, gf::hma_cmd::kAllocate) == 0);
+    const uint64_t slot = get(0), slot_size = get(8);
+    CHECK_EQ(slot_size, uint64_t{4 * 4096});
+    CHECK_EQ(as->shared_block_count(), size_t{1});
+    DeviceMemory::Info info;
+    REQUIRE(rt->device_memory().lookup(base + slot + 4096, info));
+    CHECK(info.host == rt->device_memory().arena() + slot + 4096);
+    CHECK(info.prot == (DeviceMemory::kProtRead | DeviceMemory::kProtWrite));
+    CHECK(as->host_address(base + slot + 4096 + 12) == static_cast<uint8_t*>(info.host) + 12);
+    CHECK(info.size >= gf::kSharedBlockSize - slot - 4096);  // the whole shared block
+#if defined(__linux__)
+    REQUIRE(info.fd == rt->device_memory().arena_fd());
+    auto* stub = static_cast<volatile uint8_t*>(::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                                        info.fd, static_cast<off_t>(info.fd_offset)));
+    REQUIRE(stub != MAP_FAILED);
+    stub[7] = 0xa5;  // a host process (ptrace-mode stub) writes the slot
+    CHECK_EQ(static_cast<uint8_t*>(as->host_address(base + slot + 4096))[7], uint8_t{0xa5});
+    static_cast<uint8_t*>(as->host_address(base + slot + 4096))[8] = 0x5a;  // the renderer writes
+    CHECK_EQ(stub[8], uint8_t{0x5a});
+    // Freed: the slot reads zero in every view.
+    REQUIRE(ping(slot, 0, gf::hma_cmd::kUnallocate) == 0);
+    CHECK_EQ(stub[7], uint8_t{0});
+    ::munmap(const_cast<uint8_t*>(stub), 4096);
+#else
+    REQUIRE(ping(slot, 0, gf::hma_cmd::kUnallocate) == 0);
+#endif
+    CHECK_EQ(as->slot_count(), size_t{0});
+    CHECK_EQ(as->shared_block_count(), size_t{1});  // one empty block is kept
+
+    // Renderer memory in a range the guest reserved.
+    bus.write(*h, gf::as_reg::kBlockSizeLow, 4, 0x10000);
+    bus.write(*h, gf::as_reg::kBlockSizeHigh, 4, 0);
+    bus.write(*h, gf::as_reg::kCommand, 4, gf::as_cmd::kAllocateBlock);
+    REQUIRE(bus.read(*h, gf::as_reg::kStatus, 4) == 0);
+    const uint64_t range = bus.read(*h, gf::as_reg::kBlockOffsetLow, 4) |
+                           bus.read(*h, gf::as_reg::kBlockOffsetHigh, 4) << 32;
+    const uint64_t a = rt->device_memory().alignment();
+    void* mem = ::mmap(nullptr, a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(mem != MAP_FAILED);
+    const uint64_t gen = rt->device_memory().generation();
+    REQUIRE(as->map_user_memory(base + range, mem, a));
+    CHECK(rt->device_memory().generation() > gen);
+    REQUIRE(rt->device_memory().lookup(base + range, info));
+    CHECK(info.host == mem);
+    CHECK(info.prot == (DeviceMemory::kProtRead | DeviceMemory::kProtWrite));
+    CHECK_EQ(info.fd, rt->device_memory().fault_fd());
+    CHECK(as->host_address(base + range + 5) == static_cast<uint8_t*>(mem) + 5);
+    // The guest frees the range: the renderer's memory is no longer shown.
+    bus.write(*h, gf::as_reg::kBlockOffsetLow, 4, range & 0xffffffff);
+    bus.write(*h, gf::as_reg::kBlockOffsetHigh, 4, range >> 32);
+    bus.write(*h, gf::as_reg::kCommand, 4, gf::as_cmd::kDeallocateBlock);
+    REQUIRE(bus.read(*h, gf::as_reg::kStatus, 4) == 0);
+    REQUIRE(rt->device_memory().lookup(base + range, info));
+    CHECK_EQ(info.prot, 0u);
+    CHECK(!as->unmap_user_memory(base + range));
+    ::munmap(mem, a);
+}
+
+// External memory may be freed once remove_external() returns: it waits for
+// an engine run in progress (which may hold the memory in its TLB) to end,
+// and the next run sees the new generation.
+TEST(external_removal_waits_for_a_run)
+{
+    DeviceMemory m(ranchu::kAddressSpaceAreaBase, dev::goldfish::kAddressSpaceAreaSize);
+    std::string err;
+    REQUIRE(m.init(&err));
+    const uint64_t a = m.alignment(), gpa = ranchu::kAddressSpaceAreaBase + 8 * a;
+    void* ext = ::mmap(nullptr, a, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ext != MAP_FAILED);
+    REQUIRE(m.add_external(gpa, ext, a, DeviceMemory::kProtRead | DeviceMemory::kProtWrite));
+    const uint64_t seen = m.enter_run();
+    CHECK_EQ(seen, m.generation());
+    std::atomic<bool> removed{false};
+    std::thread remover([&] {
+        CHECK(m.remove_external(gpa));
+        removed.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!removed.load());  // the run may still use it
+    m.leave_run();
+    remover.join();
+    CHECK(removed.load());
+    CHECK(m.enter_run() > seen);  // the next run drops its TLB
+    m.leave_run();
+    // Without a run in progress the removal does not wait.
+    REQUIRE(m.add_external(gpa, ext, a, DeviceMemory::kProtRead));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(m.remove_external(gpa));
+    CHECK(std::chrono::steady_clock::now() - t0 < DeviceMemory::kRunWait / 2);
+    ::munmap(ext, a);
+}
+
 // Last: the C ABI owns one runtime per process.
 TEST(z_c_abi_as_the_kernel_calls_it)
 {
@@ -520,6 +671,8 @@ TEST(z_c_abi_as_the_kernel_calls_it)
     CHECK(van_um_host_devmem_lookup(ranchu::kAddressSpaceAreaBase - 4096, &dm) != 0);
     CHECK(van_um_host_irq_retrigger(4096) != 0);
     CHECK_EQ(van_um_host_devmem_generation(), uint64_t{0});
+    CHECK_EQ(van_um_host_devmem_enter(), uint64_t{0});  // an engine run sees generation 0
+    van_um_host_devmem_leave();
 #if defined(__linux__)
     int32_t fds[4] = {-1, -1, -1, -1};
     CHECK_EQ(van_um_host_devmem_fds(fds, 4), 2u);  // the arena and the fault backing

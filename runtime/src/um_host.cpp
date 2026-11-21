@@ -204,6 +204,13 @@ int van_um_host_devmem_lookup(uint64_t phys, struct van_um_host_devmem* out)
 
 uint64_t van_um_host_devmem_generation(void) { return g_runtime ? g_runtime->device_memory().generation() : 0; }
 
+uint64_t van_um_host_devmem_enter(void) { return g_runtime ? g_runtime->device_memory().enter_run() : 0; }
+
+void van_um_host_devmem_leave(void)
+{
+    if (g_runtime) g_runtime->device_memory().leave_run();
+}
+
 uint32_t van_um_host_devmem_fds(int32_t* fds, uint32_t max)
 {
     if (!g_runtime) return 0;

@@ -89,11 +89,17 @@ Unmasking a line that is still pending kicks again.
 The goldfish_address_space area (`0x8_0000_0000`, 8 GiB) is mirrored by an
 arena: area offset N is arena offset N. On Linux the arena is a memfd, so
 UML's ptrace and seccomp modes map blocks into the userspace processes from
-the file; the engine reads them at the arena's address.
+the file; the engine reads them at the arena's address. The model's blocks
+(allocator blocks and the shared-slots sub-device's shared blocks) are
+arena memory, and the renderer reads and writes them at the same host
+address through the model (`host_address()`, its DMA hook): one host page
+behind every view, nothing copied.
 
 - A block reads as zero when it is mapped: its pages are returned to the
   system (`FALLOC_FL_PUNCH_HOLE`, elsewhere a fresh anonymous mapping) when
-  it is mapped and again when it is unmapped.
+  it is mapped and again when it is unmapped. `discard()` does the same for
+  part of a block (a shared slot when it is allocated and when it is
+  freed; elsewhere it writes zeros).
 - `van_um_host_devmem_lookup()` of a page that no block backs: prot 0, no
   host address, and on Linux the fault backing as its file: an empty memfd
   sealed against growing, so every access through a mapping of it is
@@ -107,8 +113,16 @@ the file; the engine reads them at the arena's address.
   the fault backing).
 - `van_um_host_devmem_fds()` lists the arena and the fault backing; the
   ptrace-mode stubs inherit them.
-- Host memory that is not the arena's (`add_external()`, a renderer's) has
-  no file; the ptrace and seccomp modes cannot map it.
+- Host memory that is not the arena's (`add_external()`: the model's
+  renderer memory, `map_user_memory()`) has no file: its lookup gives the
+  fault backing as its file, so the ptrace and seccomp modes see `SIGBUS`
+  there and only the engine maps it. Engine mode reports each run of
+  userspace (`van_um_host_devmem_enter()` before it, which returns the
+  generation the run sees, `van_um_host_devmem_leave()` after it);
+  `remove_external()` returns only once no run that started before the
+  removal is in progress (bounded: 2 s, then it logs), so the owner may free
+  the memory after it. The arena needs no wait: a stale view of a block
+  reads zero.
 
 ## Extensions
 
@@ -211,7 +225,10 @@ ctest --test-dir .build/runtime -L unit --output-on-failure
 
 `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
-host took back, and the fault backing), the board on fake RAM, the kick
+host took back, and the fault backing; `discard()`; a removal of external
+memory waiting for an engine run in progress), shared slots and renderer
+memory through the board's bus (one host page for the model, device memory
+and a host process's mapping), the board on fake RAM, the kick
 against device threads that raise lines while the kernel's side drains, the
 adb forward's port line, and the C ABI as the kernel calls it. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;

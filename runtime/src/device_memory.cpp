@@ -2,6 +2,7 @@
 #include "van/runtime/device_memory.h"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <fcntl.h>
@@ -117,6 +118,35 @@ void DeviceMemory::release(uint64_t offset, uint64_t size)
 #endif
 }
 
+void DeviceMemory::discard(uint64_t offset, uint64_t size, void* host)
+{
+    if (!arena_ || size == 0 || offset > area_size_ || size > area_size_ - offset ||
+        static_cast<uint8_t*>(host) != arena_ + offset) {
+        if (host && size) std::memset(host, 0, size);
+        return;
+    }
+#if defined(__linux__)
+    // Any range: whole pages go back to the system, partial ones read zero.
+    if (::fallocate(fd_, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(offset),
+                    static_cast<off_t>(size)) == 0) {
+        return;
+    }
+#endif
+    std::memset(arena_ + offset, 0, size);
+}
+
+bool DeviceMemory::map_external(uint64_t offset, void* host, uint64_t size)
+{
+    return offset <= area_size_ && add_external(area_base_ + offset, host, size, kProtRead | kProtWrite);
+}
+
+void DeviceMemory::unmap_external(uint64_t offset, uint64_t size, void* host)
+{
+    (void)size;
+    (void)host;
+    remove_external(area_base_ + offset);
+}
+
 void DeviceMemory::unmap(uint64_t offset, uint64_t size, void* host)
 {
     (void)host;
@@ -144,6 +174,9 @@ bool DeviceMemory::add_external(uint64_t gpa, void* host, uint64_t size, uint32_
     Block b;
     b.size = size;
     b.host = static_cast<uint8_t*>(host);
+    // No file: a host process that maps it gets the fault backing (SIGBUS).
+    b.fd = fault_fd_;
+    b.fd_offset = gpa - area_base_;
     b.prot = prot & (kProtRead | kProtWrite | kProtExec);
     b.external = true;
     blocks_.emplace(gpa, b);
@@ -153,12 +186,48 @@ bool DeviceMemory::add_external(uint64_t gpa, void* host, uint64_t size, uint32_
 
 bool DeviceMemory::remove_external(uint64_t gpa)
 {
-    std::lock_guard lock(mutex_);
-    auto it = blocks_.find(gpa);
-    if (it == blocks_.end() || !it->second.external) return false;
-    blocks_.erase(it);
-    generation_.fetch_add(1, std::memory_order_acq_rel);
+    uint64_t gen;
+    {
+        std::lock_guard lock(mutex_);
+        auto it = blocks_.find(gpa);
+        if (it == blocks_.end() || !it->second.external) return false;
+        blocks_.erase(it);
+        gen = generation_.fetch_add(1, std::memory_order_seq_cst) + 1;
+    }
+    // A run that started before the removal may hold the memory in its TLB
+    // until it ends; the next one sees `gen` and drops the TLB. (A run that
+    // has not stored its generation yet is waited for too.)
+    run_waiters_.fetch_add(1, std::memory_order_seq_cst);
+    {
+        std::unique_lock lock(run_mu_);
+        const bool done = run_cv_.wait_for(lock, kRunWait, [&] {
+            return !in_run_.load(std::memory_order_seq_cst) ||
+                   run_generation_.load(std::memory_order_seq_cst) >= gen;
+        });
+        if (!done) {
+            std::fprintf(stderr, "van-rt: device memory: an engine run outlived %lld ms after a removal\n",
+                         static_cast<long long>(kRunWait.count()));
+        }
+    }
+    run_waiters_.fetch_sub(1, std::memory_order_seq_cst);
     return true;
+}
+
+uint64_t DeviceMemory::enter_run()
+{
+    in_run_.store(true, std::memory_order_seq_cst);
+    const uint64_t gen = generation_.load(std::memory_order_seq_cst);
+    run_generation_.store(gen, std::memory_order_seq_cst);
+    return gen;
+}
+
+void DeviceMemory::leave_run()
+{
+    in_run_.store(false, std::memory_order_seq_cst);
+    if (run_waiters_.load(std::memory_order_seq_cst)) {
+        std::lock_guard lock(run_mu_);
+        run_cv_.notify_all();
+    }
 }
 
 bool DeviceMemory::lookup(uint64_t phys, Info& out) const

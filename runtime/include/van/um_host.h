@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define VAN_UM_HOST_ABI_VERSION 1u
+#define VAN_UM_HOST_ABI_VERSION 2u
 
 /* ---- lifecycle ---- */
 
@@ -152,9 +152,10 @@ struct van_um_host_devmem {
  * when phys lies outside every device-memory area. Inside an area a page
  * that no block backs has prot 0 and host NULL; fd (when not -1) and
  * fd_offset then name a file mapping whose every access is SIGBUS, so a
- * host process that maps the page faults on it as the engine does. A
- * block's host memory reads as zero when it is mapped and again once it
- * is unmapped.
+ * host process that maps the page faults on it as the engine does. Host
+ * memory without a file (a renderer's) has its host address and prot and
+ * that same SIGBUS file: host processes cannot share it. A block's host
+ * memory reads as zero when it is mapped and again once it is unmapped.
  */
 int van_um_host_devmem_lookup(uint64_t phys, struct van_um_host_devmem *out);
 
@@ -172,6 +173,18 @@ uint64_t van_um_host_devmem_generation(void);
  * to max descriptors; returns how many there are.
  */
 uint32_t van_um_host_devmem_fds(int32_t *fds, uint32_t max);
+
+/*
+ * Engine mode, around every run of userspace on the engine: enter() just
+ * before it (page tables synced, the kernel's signals disabled) returns the
+ * generation the run sees, and the kernel drops the engine's TLB when that
+ * differs from the previous run's; leave() just after it. Host memory that
+ * is not the runtime's (a renderer's) may be freed once it is removed: the
+ * runtime's removal waits until no run that may still reach it through
+ * the TLB is in progress. Kernel's thread only.
+ */
+uint64_t van_um_host_devmem_enter(void);
+void van_um_host_devmem_leave(void);
 
 #ifdef __cplusplus
 }
