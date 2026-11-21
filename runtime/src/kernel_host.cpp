@@ -512,6 +512,55 @@ bool on_vcpu()
            pthread_equal(pthread_self(), g_host.vcpu_self.load(std::memory_order_relaxed));
 }
 
+// Async-signal-safe text: a string, a number in hex
+struct FaultLine {
+    char buf[256];
+    size_t len = 0;
+    void put(const char* s)
+    {
+        while (*s && len < sizeof(buf)) buf[len++] = *s++;
+    }
+    void hex(uint64_t v)
+    {
+        char d[19] = "0x";
+        int n = 0;
+        char rev[16];
+        do {
+            rev[n++] = "0123456789abcdef"[v & 15];
+            v >>= 4;
+        } while (v && n < 16);
+        for (int i = 0; i < n; i++) d[2 + i] = rev[n - 1 - i];
+        d[2 + n] = 0;
+        put(d);
+    }
+};
+
+// A fault that kills the process: its signal, pc, fault address, the
+// thread (the vCPU or another), the kernel's text, and the process's
+// mappings (Linux), to kernel.log; once
+void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
+{
+    static std::atomic<bool> reported{false};
+    if (reported.exchange(true)) return;
+    FaultLine l;
+    l.put(sig == SIGBUS ? "van-kernel: fatal SIGBUS" : "van-kernel: fatal SIGSEGV");
+    l.put(" at pc ");
+    l.hex(pc);
+    l.put(", address ");
+    l.hex(reinterpret_cast<uint64_t>(si->si_addr));
+    l.put(", code ");
+    l.hex(static_cast<uint64_t>(si->si_code));
+    l.put(on_vcpu() ? ", on the vCPU" : ", on a host thread");
+    l.put(g_host.in_guest.load(std::memory_order_relaxed) ? " (in an engine run)" : "");
+    l.put("; kernel text ");
+    l.hex(reinterpret_cast<uint64_t>(g_host.base));
+    l.put("+");
+    l.hex(g_host.text_end);
+    l.put("; mappings follow\n");
+    write_all(2, l.buf, l.len);
+    plat::write_maps(2);
+}
+
 void on_fault(int sig, siginfo_t* si, void* ctx)
 {
     const uint64_t pc = plat::fault_pc(ctx);
@@ -525,7 +574,9 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
             return;
         }
     }
-    // not a fault the kernel handles: the default action, at once
+    // not a fault the kernel handles: reported, then the default action
+    // (the fault again, at once, on return)
+    report_fatal_fault(sig, si, pc);
     signal(sig, SIG_DFL);
 }
 

@@ -316,6 +316,25 @@ bool read_memory(uint64_t addr, void* out, size_t len)
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(len);
 }
 
+void write_maps(int fd)
+{
+    const int maps = ::open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (maps < 0) return;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(maps, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        for (ssize_t done = 0; done < n;) {
+            const ssize_t w = ::write(fd, buf + done, static_cast<size_t>(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            done += w;
+        }
+    }
+    ::close(maps);
+}
+
 std::string self_executable() { return "/proc/self/exe"; }
 
 }  // namespace van::runtime::kernel::platform

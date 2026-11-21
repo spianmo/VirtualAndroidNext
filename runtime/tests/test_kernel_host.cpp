@@ -11,7 +11,10 @@
 //
 // runtime-kernel-host-stall ("stall"): the image spins 1.5 s without
 // taking the timer's pending bit; the watchdog reports one stall whose
-// first sample's innermost kernel frame is in the image's spin().
+// first sample's innermost kernel frame is in the image's spin(). Before
+// that, in a child process, a host thread faults while the image spins: the
+// process dies of SIGSEGV, and the host's report of the fault (its pc,
+// address and thread) is on standard error first.
 //
 // On Linux it also checks that the platform's fault_write() leaves the
 // frame's platform register as it was (a synthetic frame).
@@ -24,12 +27,16 @@
 //   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall]
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <thread>
 
 #include "van/kernel_host.h"
 
@@ -90,9 +97,57 @@ bool platform_register_kept()
 }
 #endif
 
+// A host thread that faults while the kernel spins (this file's
+// pthread_create() returns 300 ms after the thread started, the vCPU's
+// 300 ms later; the spin lasts 1.5 s)
+[[noreturn]] void foreign_fault_child(van_kernel_host_options o, int err_fd)
+{
+    dup2(err_fd, 2);
+    std::thread([] {
+        usleep(1000000);
+        *reinterpret_cast<volatile int*>(uintptr_t{8}) = 1;
+    }).detach();
+    char error[512] = {};
+    van_kernel_host_run(&o, error, sizeof(error));
+    _exit(0);  // the fault did not end the process
+}
+
+bool foreign_fault_test(const van_kernel_host_options& o)
+{
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        foreign_fault_child(o, fds[1]);
+    }
+    close(fds[1]);
+    std::string err;
+    char buf[4096];
+    for (ssize_t n; (n = read(fds[0], buf, sizeof(buf))) > 0;) err.append(buf, static_cast<size_t>(n));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    const size_t at = err.find("van-kernel: fatal SIGSEGV at pc ");
+    const bool reported = at != std::string::npos && err.find(", address 0x8", at) != std::string::npos &&
+                          err.find(", on a host thread", at) != std::string::npos;
+    std::fprintf(stderr, "foreign fault: child %s %d; report %s\n", WIFSIGNALED(status) ? "signal" : "status",
+                 WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status), reported ? "found" : "missing");
+    if (at != std::string::npos) {
+        const size_t end = err.find('\n', at);
+        std::fprintf(stderr, "  %s\n", err.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str());
+    }
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && reported;
+}
+
 int stall_test(van_kernel_host_options& o)
 {
     o.cmdline = "mem=4M stall";
+    // first, before this process runs a kernel (once per process)
+    if (!foreign_fault_test(o)) {
+        std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died\n");
+        return 1;
+    }
     char error[512] = {};
     const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
     if (got < 0) {
@@ -117,6 +172,7 @@ int stall_test(van_kernel_host_options& o)
         std::fprintf(stderr, "FAIL: expected one stall reported in spin()\n");
         return 1;
     }
+
     std::fprintf(stderr, "ok\n");
     return 0;
 }

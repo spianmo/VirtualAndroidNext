@@ -107,6 +107,10 @@ void fault_write(void* ucontext, const van_bridge_fault& f);
 // the vCPU's frame chain)
 bool read_memory(uint64_t addr, void* out, size_t len);
 
+// Writes what a fatal fault's report needs to map its addresses to code
+// to fd (async-signal-safe): Linux, /proc/self/maps; Darwin, nothing
+void write_maps(int fd);
+
 // The running executable's path (the launcher executes itself again on a
 // guest reboot)
 std::string self_executable();

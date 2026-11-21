@@ -415,6 +415,8 @@ bool read_memory(uint64_t addr, void* out, size_t len)
            got == len;
 }
 
+void write_maps(int) {}
+
 std::string self_executable()
 {
     uint32_t size = 0;

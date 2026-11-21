@@ -393,7 +393,10 @@ The bridge's errors are Linux errno values on both.
   V0-V31, FPSR and FPCR; Darwin: the frame's exception, thread and NEON
   states) and resumes at the pc, sp, general registers and V registers it
   returns, the platform register left as the host's; any other fault takes
-  the default action.
+  the default action, after the host wrote one report of it to standard
+  error (`van-kernel: fatal SIGSEGV at pc ..., address ..., code ..., on
+  the vCPU|on a host thread`, the kernel text's range, then on Linux
+  `/proc/self/maps` to map the pc to its module).
 - The rest of the table: the log (standard error), entropy (`getrandom`;
   Darwin: `arc4random_buf`), the engine (`engine/`), the device runtime
   (this directory's C ABI, in engine mode, with physical memory the
@@ -444,7 +447,9 @@ vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
 the same) and a stall threshold of 1 s that nothing reaches;
 `runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
 that never takes the timer's pending bit), which the watchdog reports
-once, its first sample in that loop. `runtime-kernel-host-darwin` (unit, macOS)
+once, its first sample in that loop; before that a child process whose
+host thread faults while the image spins must die of SIGSEGV with the
+host's report of the fault. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
