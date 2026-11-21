@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "van/runtime/runtime.h"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+
+#include "host_io.h"
+#include "van/devices/goldfish/battery.h"
+#include "van/devices/log.h"
+#include "van/devices/virtio/blk.h"
+
+// No extensions unless the build links a list (a strong definition).
+extern "C" __attribute__((weak)) const van::runtime::Extension* const* van_runtime_extensions(void)
+{
+    return nullptr;
+}
+
+namespace van::runtime {
+
+namespace dev = van::devices;
+namespace ranchu = van::devices::ranchu;
+
+namespace {
+
+Runtime* g_log_runtime = nullptr;
+
+void device_log_sink(dev::LogLevel level, const char* device, const char* message)
+{
+    Runtime* rt = g_log_runtime;
+    const char* what = level == dev::LogLevel::Error        ? "error"
+                       : level == dev::LogLevel::Warning    ? "warning"
+                       : level == dev::LogLevel::GuestError ? "guest error"
+                       : level == dev::LogLevel::Info       ? "info"
+                                                            : "debug";
+    if (!rt) {
+        std::fprintf(stderr, "van-rt: %s: %s: %s\n", device, what, message);
+        return;
+    }
+    if (level == dev::LogLevel::Debug || level == dev::LogLevel::Info) {
+        rt->debug("%s: %s: %s", device, what, message);
+    } else {
+        rt->log("%s: %s: %s", device, what, message);
+    }
+}
+
+bool fail(std::string* error, std::string what)
+{
+    if (error) *error = std::move(what);
+    return false;
+}
+
+}  // namespace
+
+std::thread start_host_thread(std::function<void()> fn)
+{
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    std::thread t(std::move(fn));
+    pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    return t;
+}
+
+Runtime::Runtime(Config config, RamInfo ram, UserMode mode)
+    : config_(std::move(config)),
+      ram_(ram),
+      mode_(mode),
+      irqs_(dev::IrqController::kDefaultLines),
+      device_memory_(ranchu::kAddressSpaceAreaBase, dev::goldfish::kAddressSpaceAreaSize)
+{
+}
+
+Runtime::~Runtime()
+{
+    stop();
+    if (g_log_runtime == this) {
+        dev::set_log_sink(nullptr);
+        g_log_runtime = nullptr;
+    }
+    if (kick_read_ >= 0) ::close(kick_read_);
+    if (kick_write_ >= 0) ::close(kick_write_);
+    if (log_owned_) ::close(log_fd_);
+}
+
+void Runtime::vlog(bool is_debug, const char* format, va_list args)
+{
+    if (is_debug && !config_.log_debug) return;
+    if (log_fd_ < 0) return;
+    char line[1024];
+    int n = std::snprintf(line, sizeof(line), "van-rt: ");
+    const int m = std::vsnprintf(line + n, sizeof(line) - static_cast<size_t>(n) - 1, format, args);
+    if (m < 0) return;
+    n += m;
+    if (n > static_cast<int>(sizeof(line)) - 2) n = static_cast<int>(sizeof(line)) - 2;
+    line[n++] = '\n';
+    size_t off = 0;
+    while (off < static_cast<size_t>(n)) {
+        const ssize_t w = ::write(log_fd_, line + off, static_cast<size_t>(n) - off);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return;
+        off += static_cast<size_t>(w);
+    }
+}
+
+void Runtime::log(const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vlog(false, format, args);
+    va_end(args);
+}
+
+void Runtime::debug(const char* format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vlog(true, format, args);
+    va_end(args);
+}
+
+void Runtime::kick(void* opaque, unsigned line)
+{
+    (void)line;
+    static_cast<Runtime*>(opaque)->kick_now();
+}
+
+void Runtime::kick_now()
+{
+    // One byte per batch. The kernel empties the pipe, then clears the flag
+    // (irq_drain()), then scans the lines: a kick that finds the flag set
+    // came before the clear, so the scan sees its line; one that finds it
+    // clear writes a byte that no drain of this batch can take.
+    if (kicked_.exchange(true, std::memory_order_acq_rel)) return;
+    const char b = 1;
+    while (::write(kick_write_, &b, 1) < 0 && errno == EINTR) {
+    }
+}
+
+void Runtime::irq_drain()
+{
+    // Drain first, clear second: clearing first would let a kick between
+    // the two write a byte the drain swallows, leaving the flag set with an
+    // empty pipe, and every later kick would be lost.
+    char buf[64];
+    for (;;) {
+        const ssize_t n = ::read(kick_read_, buf, sizeof(buf));
+        if (n > 0) continue;
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    kicked_.store(false, std::memory_order_seq_cst);
+}
+
+void Runtime::irq_unmask(unsigned line)
+{
+    irqs_.unmask(line);
+    if (irqs_.pending(line)) kick_now();
+}
+
+bool Runtime::open_disks(std::string* error)
+{
+    for (unsigned i = 0; i < kDiskSlots; i++) {
+        const DiskConfig& d = config_.disks[i];
+        if (d.path.empty()) {
+            backends_.push_back(nullptr);
+            continue;
+        }
+        std::string why;
+        auto backend = dev::virtio::FileBlockBackend::open(d.path, d.read_only, &why);
+        if (!backend) {
+            return fail(error, std::string("disk vd") + static_cast<char>('a' + i) + ": " + d.path + ": " + why);
+        }
+        debug("disk vd%c: %s (%s, %llu bytes)", 'a' + i, d.path.c_str(), d.read_only ? "read-only" : "read-write",
+              static_cast<unsigned long long>(backend->size_bytes()));
+        backends_.push_back(std::move(backend));
+    }
+    return true;
+}
+
+ranchu::BoardOptions Runtime::board_options()
+{
+    ranchu::BoardOptions o;
+    o.rng = config_.rng;
+    o.net = config_.net;
+    o.battery = config_.battery;
+    o.sync = config_.sync;
+    o.pipe = config_.pipe;
+    o.address_space = config_.address_space;
+    o.rtc = config_.rtc;
+    o.vsock = config_.vsock;
+    o.vsock_guest_cid = config_.vsock_guest_cid;
+    o.vsock_pipe = true;
+    o.console = config_.console;
+    for (const auto& p : config_.console_ports) {
+        dev::virtio::ConsolePortConfig c;
+        c.id = p.id;
+        c.name = p.name;
+        c.console = p.console;
+        o.console_ports.push_back(std::move(c));
+    }
+    o.touchscreens = config_.touchscreens;
+    o.keyboard = config_.keyboard;
+    for (unsigned i = 0; i < kDiskSlots; i++) {
+        o.disks[i].backend = backends_[i].get();
+        o.disks[i].config.read_only = config_.disks[i].read_only;
+    }
+    // /firmware/android/fstab/<partition> nodes, properties in order.
+    for (const auto& [key, value] : config_.dt_fstab) {
+        const size_t dot = key.find('.');
+        const std::string part = key.substr(0, dot);
+        const std::string prop = dot == std::string::npos ? std::string() : key.substr(dot + 1);
+        ranchu::DtFstabEntry* entry = nullptr;
+        for (auto& e : o.dt_fstab) {
+            if (e.name == part) entry = &e;
+        }
+        if (!entry) {
+            o.dt_fstab.push_back(ranchu::DtFstabEntry{part, {}});
+            entry = &o.dt_fstab.back();
+        }
+        entry->properties.emplace_back(prop, value);
+    }
+    o.clock = &clock_;
+    o.scheduler = device_loop_.get();
+    o.executor = device_loop_.get();
+    o.virtio_executor = virtio_loop_.get();
+    o.address_space_memory = &device_memory_;
+    return o;
+}
+
+bool Runtime::build(std::string* error)
+{
+    // Logging first, so everything after can report.
+    if (config_.log.kind == Sink::Kind::Null) {
+        log_fd_ = -1;
+    } else if (config_.log.kind == Sink::Kind::Stdout) {
+        log_fd_ = 1;
+    } else if (config_.log.kind == Sink::Kind::File) {
+        log_fd_ = ::open(config_.log.path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (log_fd_ < 0) return fail(error, "cannot open the log " + config_.log.path);
+        log_owned_ = true;
+    }
+    g_log_runtime = this;
+    dev::set_log_sink(device_log_sink);
+
+    if (!ram_.host || ram_.size == 0) return fail(error, "no RAM");
+    if (ram_.size > ranchu::kAddressSpaceAreaBase) return fail(error, "RAM reaches the device-memory area");
+    if (!memory_.add_region(0, ram_.size, ram_.host, dev::GuestMemory::Access::ReadWrite, "ram")) {
+        return fail(error, "cannot register RAM with the device models");
+    }
+
+    int p[2];
+    if (::pipe(p) != 0) return fail(error, std::string("pipe: ") + std::strerror(errno));
+    kick_read_ = p[0];
+    kick_write_ = p[1];
+    for (int fd : p) {
+        ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
+        ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    irqs_.set_kick(&Runtime::kick, this);
+
+    if (config_.address_space && !device_memory_.init(error)) return false;
+    if (!open_disks(error)) return false;
+
+    virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
+    device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
+
+    std::string why;
+    board_ = ranchu::RanchuBoard::create(memory_, irqs_, board_options(), &why);
+    if (!board_) return fail(error, "board: " + why);
+    dtb_ = board_->dtb();
+
+    if (board_->console()) {
+        consoles_ = std::make_unique<ConsoleSinks>(*this);
+        if (!consoles_->attach(*board_->console(), error)) return false;
+        if (config_.console_input) {
+            for (const auto& spec : config_.console_ports) {
+                if (!spec.console) continue;
+                if (auto* port = board_->console()->port(spec.id)) {
+                    stdin_pump_ = std::make_unique<StdinPump>(*this, *port);
+                }
+                break;
+            }
+        }
+    }
+    if (!config_.adb_forward.empty()) {
+        if (!board_->vsock()) return fail(error, "adb.forward needs vsock");
+        adb_ = std::make_unique<AdbForward>(*this, *board_->vsock(), config_.adb_port);
+        if (!adb_->listen(config_.adb_forward, error)) return false;
+        // One line in this form (the board boot test reads the port).
+        log("adb: listening on %s -> guest vsock port %u", adb_->bound().c_str(), config_.adb_port);
+    }
+
+    // Extensions the option file enables, from the build's list.
+    const Extension* const* list = van_runtime_extensions();
+    for (const auto& name : config_.extensions) {
+        const Extension* found = nullptr;
+        for (size_t i = 0; list && list[i]; i++) {
+            if (name == list[i]->name) found = list[i];
+        }
+        if (!found) return fail(error, "extension " + name + " is not in this build");
+        if (found->init && !found->init(*this, error)) return false;
+        extensions_.push_back(found);
+        log("extension %s", name.c_str());
+    }
+    log("board: API %d%s%s, %zu-byte device tree, %u MMIO windows", config_.api_level,
+        config_.profile.empty() ? "" : ", profile ", config_.profile.c_str(), dtb_.size(),
+        static_cast<unsigned>(board_->bus().regions().size()));
+    return true;
+}
+
+std::unique_ptr<Runtime> Runtime::create(Config config, RamInfo ram, UserMode mode, std::string* error)
+{
+    std::unique_ptr<Runtime> rt(new Runtime(std::move(config), ram, mode));
+    if (!rt->build(error)) return nullptr;
+    return rt;
+}
+
+bool Runtime::start(std::string* error)
+{
+    if (started_) return true;
+    if (stopped_) return fail(error, "the runtime has stopped");
+    {
+        // The loops' threads inherit a mask with every signal blocked.
+        sigset_t all, old;
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &old);
+        virtio_loop_->start();
+        device_loop_->start();
+        pthread_sigmask(SIG_SETMASK, &old, nullptr);
+    }
+    if (auto* battery = board_->battery()) {
+        dev::goldfish::BatteryState s = battery->state();
+        s.capacity_percent = static_cast<uint32_t>(config_.battery_capacity);
+        s.ac_online = config_.battery_ac;
+        battery->update(s);
+    }
+    if (adb_ && !adb_->start(error)) return false;
+    if (stdin_pump_) stdin_pump_->start();
+    for (const Extension* ext : extensions_) {
+        if (ext->start && !ext->start(*this, error)) return false;
+    }
+    started_ = true;
+    debug("started");
+    return true;
+}
+
+void Runtime::stop()
+{
+    if (stopped_) return;
+    stopped_ = true;
+    for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
+        if ((*it)->stop) (*it)->stop(*this);
+    }
+    if (stdin_pump_) stdin_pump_->stop();
+    if (adb_) adb_->stop();
+    // Host threads have stopped calling the models; now the workers, then
+    // the board (its transports wait for host calls in flight), then the
+    // backends.
+    if (virtio_loop_) virtio_loop_->stop();
+    if (device_loop_) device_loop_->stop();
+    adb_.reset();
+    board_.reset();
+    for (auto& b : backends_) {
+        if (b) b->flush();
+    }
+    backends_.clear();
+    if (consoles_) consoles_->close_all();
+    if (started_) log("stopped");
+}
+
+}  // namespace van::runtime

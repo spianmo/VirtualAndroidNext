@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The ranchu board of the host runtime (vanrt=, runtime/README.md), merged
+# after common.fragment (and android.fragment for Android): the device tree,
+# the MMIO-call bus, the van,uml-intc interrupt controller, DMA, and the
+# drivers of the board's devices, all built in (the module sink drops the
+# stock .ko files). Every line must hold in the final .config.
+
+# The host runtime: OF, IRQ_DOMAIN, logic_iomem (UML_IOMEM_EMULATION),
+# dma-direct (UML_DMA_EMULATION) and ARM_AMBA come with it
+CONFIG_UML_VAN_HOST=y
+CONFIG_OF=y
+CONFIG_OF_IRQ=y
+CONFIG_IRQ_DOMAIN=y
+CONFIG_ARM_AMBA=y
+CONFIG_COMMON_CLK=y
+
+# virtio over MMIO: disks vda..vde (the root of the board boot test is
+# /dev/vda), rng, net, the console (hvc0 is the kernel console; no other
+# hvc backend is built, so the console ports keep their stock numbers),
+# vsock to the host, touchscreen and keyboard
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_MMIO=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_HW_RANDOM=y
+CONFIG_HW_RANDOM_VIRTIO=y
+CONFIG_NETDEVICES=y
+CONFIG_VIRTIO_NET=y
+CONFIG_TTY=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_HVC_DRIVER=y
+CONFIG_VSOCKETS=y
+CONFIG_VIRTIO_VSOCKETS=y
+CONFIG_INPUT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_VIRTIO_INPUT=y
+
+# The goldfish devices: the pipe of the virtual-device modules
+# (/dev/goldfish_pipe_dprctd), sync, address space, battery; the PL031 RTC
+CONFIG_GOLDFISH=y
+# CONFIG_GOLDFISH_PIPE is not set
+CONFIG_GOLDFISH_PIPE_DPRCTD=y
+CONFIG_GOLDFISH_SYNC=y
+CONFIG_SYNC_FILE=y
+CONFIG_GOLDFISH_ADDRESS_SPACE=y
+CONFIG_POWER_SUPPLY=y
+CONFIG_BATTERY_GOLDFISH=y
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_DRV_PL031=y

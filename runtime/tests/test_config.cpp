@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The option file, boot.json (both formats, and as van_images writes it)
+// and the JSON reader under them.
+#include <string>
+
+#include "../src/json.h"
+#include "check.h"
+#include "van/runtime/config.h"
+
+#if VAN_RUNTIME_TEST_IMAGES
+#include "van/images/prepare.hpp"
+#endif
+
+using namespace van::runtime;
+
+namespace {
+
+const char* kBootV1 = R"({
+  "format": 1,
+  "profile": "api37.0",
+  "tier": 1,
+  "api_level": "37.0",
+  "android": "17",
+  "image": {"dir": "/img", "package": "p", "revision": 6, "store_id": "s", "license": "l"},
+  "serial": "VAN000000000001",
+  "ram_mib": 4096,
+  "kernel_cmdline": "8250.nr_uarts=1 bootconfig",
+  "initrd": null,
+  "props_delivery": "bootconfig",
+  "androidboot": {"androidboot.hardware": "ranchu"},
+  "qemud_props": {},
+  "disks": [
+    {"slot": "vda", "role": "system", "path": "/img/system.img", "read_only": true, "mmio": 167786496},
+    {"slot": "vdb", "role": "cache", "path": "/inst/cache.img", "read_only": false, "mmio": 167787008},
+    {"slot": "vdc", "role": "userdata", "path": "/inst/userdata.img", "read_only": false, "mmio": 167787520},
+    {"slot": "vdd", "role": "metadata", "path": "/inst/metadata.img", "read_only": false, "mmio": 167788032},
+    {"slot": "vde", "role": "vendor", "path": "/img/vendor.img", "read_only": true, "mmio": 167788544}
+  ],
+  "device_tree": {"hardware": "ranchu", "fstab": {"vendor.compatible": "android,vendor", "vendor.dev": "/dev/block/vde"}},
+  "transport": {"pipe": "vsock", "pipe_device": "goldfish_pipe_dprctd", "adb": "vsock", "binder": "binderfs",
+                "vsock_guest_cid": 77, "vsock_host_cid": 2, "vsock_pipe_port": 5000, "vsock_refused_port": 5001,
+                "adb_port": 5555},
+  "kernel_features": ["binderfs", "goldfish_sync", "goldfish_address_space", "goldfish_battery",
+                      "virtio_console", "virtio_input", "vsock"],
+  "selinux": "enforcing"
+})";
+
+std::string boot_v2()
+{
+    std::string s = kBootV1;
+    s.replace(s.find("\"format\": 1"), 11, "\"format\": 2");
+    const std::string devices = R"("devices": {"rng": true, "net": false, "battery": true, "sync": true, "rtc": true,
+      "pipe": true, "address_space": false, "vsock": true, "console": true,
+      "console_ports": [{"id": 0, "name": "", "console": true}, {"id": 1, "name": "", "console": true},
+                        {"id": 2, "name": "uwb", "console": true}, {"id": 3, "name": "bluetooth", "console": false}],
+      "touchscreens": 2, "keyboard": false, "goldfish_events": false},
+  )";
+    s.insert(s.find("\"kernel_cmdline\""), devices);
+    return s;
+}
+
+}  // namespace
+
+TEST(json_values_and_errors)
+{
+    json::Value v;
+    std::string err;
+    REQUIRE(json::parse(R"( {"a": [1, -2, 9223372036854775807, -9223372036854775808], "b": "x\u00e9\n",
+                             "c": {"d": null, "e": true}} )",
+                        v, &err));
+    REQUIRE(v.is_object());
+    CHECK_EQ(v.find("a")->items().size(), size_t{4});
+    CHECK_EQ(v.find("a")->items()[1].as_int(), int64_t{-2});
+    CHECK_EQ(v.find("a")->items()[3].as_int(), INT64_MIN);
+    CHECK_EQ(v.find("b")->as_string(), std::string("x\xc3\xa9\n"));
+    CHECK(v.find("c")->find("d")->is_null());
+    CHECK(v.find("c")->find("e")->as_bool());
+    for (const char* bad : {"{", "[1,]", "{\"a\":1,\"a\":2}", "1.5", "1e3", "9223372036854775808", "01",
+                            "\"\\ud800\"", "nul", "{} x", "\"a\nb\""}) {
+        json::Value out;
+        CHECK(!json::parse(bad, out, &err));
+    }
+    std::string deep(65, '[');
+    deep += std::string(65, ']');
+    CHECK(!json::parse(deep, v, &err));
+}
+
+TEST(options_without_boot_json)
+{
+    Config c;
+    std::string err;
+    const char* text =
+        "# a test board\n"
+        "format = 1\n"
+        "api_level = 37\n"
+        "disk.vda = /work/rootfs.img\n"
+        "disk.vdb.read_only = true\n"
+        "console.hvc0 = stderr\n"
+        "console.hvc1 = file:/work/logcat.txt\n"
+        "adb.forward = 127.0.0.1:5037\n"
+        "log.level = debug\n"
+        "extensions = test\n"
+        "ext.test.x = 1\n"
+        "battery.capacity = 77\n";
+    REQUIRE(parse_config(text, nullptr, c, &err));
+    CHECK_EQ(c.api_level, 37);
+    CHECK_EQ(c.disks[0].path, std::string("/work/rootfs.img"));
+    CHECK(!c.disks[0].read_only);
+    CHECK(c.disks[1].path.empty());
+    CHECK(c.disks[1].read_only);
+    CHECK(c.console_sinks.at("hvc0").kind == Sink::Kind::Stderr);
+    CHECK_EQ(c.console_sinks.at("hvc1").path, std::string("/work/logcat.txt"));
+    CHECK_EQ(c.adb_forward, std::string("127.0.0.1:5037"));
+    CHECK(c.log_debug);
+    CHECK_EQ(c.extensions.size(), size_t{1});
+    CHECK_EQ(c.extension_options.at("test.x"), std::string("1"));
+    CHECK_EQ(c.battery_capacity, 77);
+    // API 37: hvc0, hvc1, uwb, bluetooth
+    REQUIRE(c.console_ports.size() == 4);
+    CHECK(c.console_ports[2].console && c.console_ports[2].name == "uwb");
+    CHECK(!c.console_ports[3].console && c.console_ports[3].name == "bluetooth");
+    CHECK(c.pipe && c.vsock && c.sync && c.address_space && c.battery && c.rtc && c.console);
+}
+
+TEST(options_errors)
+{
+    Config c;
+    std::string err;
+    CHECK(!parse_config("api_level = 37\n", nullptr, c, &err));  // no format
+    CHECK(!parse_config("format = 2\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nnope = 1\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\ndisk.vdf = x\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nconsole.hvc0 = tty\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nadb.forward = 5555\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nadb.forward = 127.0.0.1:65536\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nadb.forward = :5555\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nadb.forward = 127.0.0.1:\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\napi_level = 1\napi_level = 2\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\njust words\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\ndevices = rng gpu\n", nullptr, c, &err));
+}
+
+TEST(options_adb_forward)
+{
+    Config c;
+    std::string err;
+    // Port 0: a free port, picked when the runtime listens.
+    REQUIRE(parse_config("format = 1\nadb.forward = 127.0.0.1:0\n", nullptr, c, &err));
+    CHECK_EQ(c.adb_forward, std::string("127.0.0.1:0"));
+    REQUIRE(parse_config("format = 1\nadb.forward = localhost:65535\n", nullptr, c, &err));
+    CHECK_EQ(c.adb_forward, std::string("localhost:65535"));
+    REQUIRE(parse_config("format = 1\nadb.forward = none\n", nullptr, c, &err));
+    CHECK(c.adb_forward.empty());
+}
+
+TEST(options_device_list)
+{
+    Config c;
+    std::string err;
+    REQUIRE(parse_config("format = 1\ndevices = rng console vsock keyboard\n", nullptr, c, &err));
+    CHECK(c.rng && c.console && c.vsock && c.keyboard);
+    CHECK(!c.net && !c.battery && !c.sync && !c.pipe && !c.address_space && !c.rtc);
+    CHECK_EQ(c.touchscreens, 0u);
+    REQUIRE(parse_config("format = 1\ndevices = none\n", nullptr, c, &err));
+    CHECK(!c.console && c.console_ports.empty());
+}
+
+TEST(boot_json_format_1)
+{
+    Config c;
+    std::string err;
+    const std::string boot = kBootV1;
+    REQUIRE(parse_config("format = 1\nboot_json = /inst/boot.json\ndisk.vdc = /other.img\n", &boot, c, &err));
+    CHECK_EQ(c.boot_json_format, 1);
+    CHECK_EQ(c.api_level, 37);
+    CHECK_EQ(c.profile, std::string("api37.0"));
+    CHECK_EQ(c.disks[0].path, std::string("/img/system.img"));
+    CHECK(c.disks[0].read_only);
+    CHECK_EQ(c.disks[2].path, std::string("/other.img"));  // the option file wins
+    CHECK_EQ(c.disks[4].path, std::string("/img/vendor.img"));
+    REQUIRE(c.dt_fstab.size() == 2);
+    CHECK_EQ(c.dt_fstab[0].first, std::string("vendor.compatible"));
+    CHECK(c.pipe && c.vsock && c.sync && c.address_space && c.battery && c.console && c.keyboard);
+    CHECK_EQ(c.touchscreens, 1u);
+    CHECK_EQ(c.vsock_guest_cid, uint64_t{77});
+    CHECK_EQ(c.vsock_pipe_port, 5000u);
+    CHECK_EQ(c.adb_port, 5555u);
+    CHECK_EQ(c.console_ports.size(), size_t{4});
+}
+
+TEST(boot_json_format_2)
+{
+    Config c;
+    std::string err;
+    const std::string boot = boot_v2();
+    REQUIRE(parse_config("format = 1\nboot_json = /inst/boot.json\n", &boot, c, &err));
+    CHECK_EQ(c.boot_json_format, 2);
+    CHECK(c.rng && !c.net && c.pipe && !c.address_space && c.vsock && c.console && !c.keyboard);
+    CHECK_EQ(c.touchscreens, 2u);
+    REQUIRE(c.console_ports.size() == 4);
+    CHECK_EQ(c.console_ports[3].name, std::string("bluetooth"));
+}
+
+TEST(boot_json_errors)
+{
+    Config c;
+    std::string err;
+    for (const std::string& bad : {std::string("[]"), std::string("{\"format\": 3}"),
+                                   std::string(kBootV1).replace(std::string(kBootV1).find("\"vda\""), 5, "\"vdz\"")}) {
+        CHECK(!parse_config("format = 1\nboot_json = /x\n", &bad, c, &err));
+    }
+    CHECK(!load_config("/nonexistent/vanrt.conf", c, &err));
+}
+
+#if VAN_RUNTIME_TEST_IMAGES
+// boot.json as the images component writes it.
+TEST(boot_json_from_van_images)
+{
+    van::images::BootInputs b;
+    b.profile = "api37.0";
+    b.tier = 1;
+    b.api_level = "37.0";
+    b.android = "17";
+    b.serial = "VAN000000000002";
+    b.ram_mib = 2048;
+    b.props_delivery = "bootconfig";
+    b.selinux = "permissive";
+    b.dt_hardware = "ranchu";
+    const char* slots[] = {"vda", "vdb", "vdc", "vdd", "vde"};
+    const char* roles[] = {"system", "cache", "userdata", "metadata", "vendor"};
+    for (int i = 0; i < 5; i++) {
+        van::images::BootDisk d;
+        d.slot = slots[i];
+        d.role = roles[i];
+        d.path = std::string("/inst/") + roles[i] + ".img";
+        d.read_only = i == 0 || i == 4;
+        d.mmio = 0xa003600 + 0x200 * static_cast<uint64_t>(i);
+        b.disks.push_back(d);
+    }
+    b.transport.pipe_device = "goldfish_pipe_dprctd";
+    b.transport.adb = "vsock";
+    b.transport.binder = "binderfs";
+    b.transport.vsock_guest_cid = 77;
+    b.transport.vsock_host_cid = 2;
+    b.transport.vsock_pipe_port = 5000;
+    b.transport.vsock_refused_port = 5001;
+    b.transport.adb_port = 5555;
+    const std::string text = b.to_json();
+    Config c;
+    std::string err;
+    if (!parse_config("format = 1\nboot_json = /inst/boot.json\n", &text, c, &err)) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        REQUIRE(false);
+    }
+    CHECK_EQ(c.boot_json_format, van::images::kBootJsonFormat);
+    CHECK_EQ(c.api_level, 37);
+    CHECK_EQ(c.disks[3].path, std::string("/inst/metadata.img"));
+    CHECK(c.disks[4].read_only);
+    CHECK_EQ(c.vsock_guest_cid, uint64_t{77});
+}
+#endif

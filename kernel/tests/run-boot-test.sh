@@ -8,9 +8,9 @@
 # aarch64 Linux host.
 #
 #   run-boot-test.sh --work <dir> [--refresh] [--rebuild]
-#                    [--suite common|android] [--android-sysroot <dir>] [options]
+#                    [--suite common|android|board] [--android-sysroot <dir>] [options]
 #   run-boot-test.sh --kernel <linux> --rootfs <image> [--android]
-#                    [--suite common|android] [options]
+#                    [--suite common|android|board] [options]
 #   options: [--runs N] [--timeout S] [--mem SIZE]
 #            [--mode ptrace|seccomp|engine] [--append "<kernel arguments>"]
 #            [--scratch <dir>]
@@ -20,6 +20,14 @@
 # android.fragment and adds the Android kernel features (kernel/tests/k3/:
 # binder, ashmem, BPF, the module sink, tagged addresses, dm targets and
 # more) and the image's bionic programs on them; it needs an Android root.
+# board runs it on the kernel of common.fragment, android.fragment and
+# board.fragment with the device runtime and its test extension linked in
+# (build.sh --test-extension): the kernel boots from the runtime's device
+# tree (vanrt=, an option file per run) with its root on virtio-blk vda and
+# its console on virtio-console hvc0, and kernel/tests/k4/ checks the
+# board's devices through their stock drivers, the adb forward (a host TCP
+# port to the guest's vsock port 5555, connected from here) and the kernel
+# log.
 #
 # With --work, the inputs are made there from the tracked files on every
 # run: <work>/kernel-src (prepare-source.sh, when missing), the kernel
@@ -28,7 +36,8 @@
 # (make-test-rootfs.sh), <work>/kernel-build/k1-rootfs-android.img with
 # --android-sysroot (the Android programs of that root under /android), or
 # <work>/kernel-build/android-rootfs.img for the android suite (which needs
-# --android-sysroot). build.sh refuses a kernel-src that is not the series;
+# --android-sysroot), <work>/kernel-build/board-rootfs.img for the board
+# suite. build.sh refuses a kernel-src that is not the series;
 # --refresh recreates it instead (deleting it), --rebuild builds the kernel
 # from scratch. Use a work directory of its own, not one holding a
 # kernel-src with work in progress. --android (with --kernel/--rootfs) says
@@ -50,7 +59,7 @@ kroot=$(cd "$here/.." && pwd)
 
 usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--android-sysroot <dir>]
        | --kernel <linux> --rootfs <image> [--android]
-       [--suite common|android] [--runs N] [--timeout S] [--mem SIZE]
+       [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE]
        [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--scratch <dir>]"
 work= kernel= rootfs= scratch= runs=1 timeout_s= mem= rebuild=0 refresh=0 mode=engine
 android_sysroot= android=0 suite=common append=
@@ -77,7 +86,8 @@ done
 case $suite in
 common) timeout_s=${timeout_s:-180} mem=${mem:-256M} ;;
 android) timeout_s=${timeout_s:-600} mem=${mem:-512M} android=1 ;;
-*) echo "run-boot-test: --suite is common or android" >&2; exit 2 ;;
+board) timeout_s=${timeout_s:-300} mem=${mem:-256M} ;;
+*) echo "run-boot-test: --suite is common, android or board" >&2; exit 2 ;;
 esac
 positive() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ]; }
 positive "$runs" || { echo "run-boot-test: --runs takes a number of at least 1" >&2; exit 2; }
@@ -113,7 +123,11 @@ android-mksh"
 # ... in the android suite (tests/k3/k3.sh)
 SUITE_MARKERS="mount-cgroup2 mount-binderfs config binder ashmem bpf bpf-android module
 tagged dm misc android-bionic"
-[ "$suite" = common ] || MARKERS="$MARKERS $SUITE_MARKERS"
+[ "$suite" != android ] || MARKERS="$MARKERS $SUITE_MARKERS"
+# ... in the board suite (tests/k4/k4.sh)
+BOARD_MARKERS="board k4-pipe k4-sync k4-aspace k4-vsock k4-input k4-battery k4-rtc k4-adb
+k4-dmesg"
+[ "$suite" != board ] || MARKERS="$MARKERS $BOARD_MARKERS"
 MARKERS="$MARKERS all-passed poweroff"
 
 if [ -n "$work" ]; then
@@ -135,8 +149,13 @@ if [ -n "$work" ]; then
 	[ "$rebuild" -eq 0 ] || rm -rf "$work/kernel-build/$suite"
 	fragments=(--fragment "$kroot/config/common.fragment")
 	[ "$suite" = common ] || fragments+=(--fragment "$kroot/config/android.fragment")
+	[ "$suite" != board ] || fragments+=(--fragment "$kroot/config/board.fragment" --test-extension)
 	"$kroot/scripts/build.sh" --src "$ksrc" --out "$work/kernel-build/$suite" "${fragments[@]}"
-	if [ "$suite" = android ]; then
+	if [ "$suite" = board ]; then
+		rootfs=$work/kernel-build/board-rootfs.img
+		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
+			--work "$work/kernel-build/board-rootfs.work" --suite board
+	elif [ "$suite" = android ]; then
 		rootfs=$work/kernel-build/android-rootfs.img
 		"$kroot/scripts/make-test-rootfs.sh" --out "$rootfs" \
 			--work "$work/kernel-build/android-rootfs.work" \
@@ -188,8 +207,15 @@ check_log() {
 		fi
 		pos=$line
 	done
-	grep -q 'reboot: Power down$' "$log" ||
-		{ echo "run-boot-test: no clean power-off" >&2; return 1; }
+	# The board's console (virtio) is shut down before the kernel's last
+	# message; the runtime reports its clean stop instead.
+	if [ "$suite" = board ]; then
+		grep -q '^van-rt: stopped$' "$log" ||
+			{ echo "run-boot-test: the runtime did not stop cleanly" >&2; return 1; }
+	else
+		grep -q 'reboot: Power down$' "$log" ||
+			{ echo "run-boot-test: no clean power-off" >&2; return 1; }
+	fi
 	grep -qF "$mode_banner" "$log" ||
 		{ echo "run-boot-test: the kernel did not use $mode mode" >&2; return 1; }
 	grep -qF "$banner" "$log" ||
@@ -202,6 +228,45 @@ check_log() {
 	return 0
 }
 
+# The board suite's adb forward from the host side: once the guest listens
+# on vsock port 5555 and the runtime has logged the port it forwards from
+# ("van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555"),
+# send "ping" through it and expect "pong" (all bounded). It gives up when
+# the stop file appears (the kernel has exited).
+adb_client() {
+	local console=$1 out=$2 limit=$3 stop=$4 port= i reply
+	: >"$out"
+	for i in $(seq 1 $((limit * 10))); do
+		[ -n "$port" ] ||
+			port=$(sed -n 's/^van-rt: adb: listening on 127\.0\.0\.1:\([0-9][0-9]*\) -> guest vsock port .*/\1/p' \
+				"$console" 2>/dev/null | head -n 1)
+		if [ -n "$port" ] && grep -q '^K4TEST adb-listening' "$console" 2>/dev/null; then
+			if reply=$(timeout 20 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port; printf 'ping\\n' >&3; head -c 5 <&3" 2>&1); then
+				echo "adb: reply '$reply'" >"$out"
+			else
+				echo "adb: no reply: $reply" >"$out"
+			fi
+			return 0
+		fi
+		if [ -e "$stop" ]; then
+			if [ -n "$port" ]; then
+				echo "adb: the kernel exited before the guest listened" >"$out"
+			else
+				echo "adb: the kernel exited before the runtime named its port" >"$out"
+			fi
+			return 0
+		fi
+		sleep 0.1
+	done
+	echo "adb: the guest never listened" >"$out"
+}
+adb_ok() {
+	[ "$suite" = board ] || return 0
+	grep -qx "adb: reply 'pong'" "$1" && return 0
+	echo "run-boot-test: adb forward: $(cat "$1")" >&2
+	return 1
+}
+
 failures=0
 for run in $(seq 1 "$runs"); do
 	dir=$scratch/run$run
@@ -209,24 +274,51 @@ for run in $(seq 1 "$runs"); do
 	mkdir -p "$dir/uml" "$dir/tmp"
 	cp --sparse=always "$rootfs" "$dir/disk.img"
 	log=$dir/console.log
-	# k1mode= reaches /init's environment
-	# shellcheck disable=SC2206
-	cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
-	     init=/init "uml_dir=$dir/uml" con0=null,fd:1 con=null "k1mode=$mode" $append)
+	# k1mode= (and the board suite's k4*=) reach /init's environment
+	if [ "$suite" = board ]; then
+		# The runtime's option file: the disk on vda, hvc0 to stdout,
+		# hvc1 (logcat) to a file, the test extension's services, the
+		# adb forward on a free port
+		cat >"$dir/vanrt.conf" <<EOF
+format = 1
+api_level = 37
+disk.vda = $dir/disk.img
+console.hvc0 = stdout
+console.hvc1 = file:$dir/hvc1.txt
+log = stderr
+battery.capacity = 77
+adb.forward = 127.0.0.1:0
+extensions = test
+EOF
+		# shellcheck disable=SC2206
+		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
+		     init=/init "uml_dir=$dir/uml" con0=null con=null stderr=1 console=stderr
+		     console=hvc0 "k1mode=$mode" k4battery=77 k4adb=5555 $append)
+	else
+		# shellcheck disable=SC2206
+		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
+		     init=/init "uml_dir=$dir/uml" con0=null,fd:1 con=null "k1mode=$mode" $append)
+	fi
 	echo "run-boot-test: run $run/$runs: timeout ${timeout_s}s: ${cmd[*]}"
 	start=$(date +%s%N)
 	set +e
+	rm -f "$dir/kernel-exited"
+	[ "$suite" != board ] || adb_client "$dir/console.raw" "$dir/adb.txt" "$timeout_s" "$dir/kernel-exited" &
 	(ulimit -c 0; TMPDIR=$dir/tmp exec timeout -k 10 "$timeout_s" "${cmd[@]}" \
 		</dev/null >"$dir/console.raw" 2>&1)
 	rc=$?
+	# the adb client stops within 0.1 s (or its 20 s connection timeout)
+	touch "$dir/kernel-exited"
+	wait
 	set -e
 	elapsed_ms=$((($(date +%s%N) - start) / 1000000))
 	# The console turns "\n" into "\r\n".
 	tr -d '\r' <"$dir/console.raw" >"$log"
 	rm -f "$dir/console.raw"
-	if [ "$rc" -eq 0 ] && check_log "$log"; then
+	if [ "$rc" -eq 0 ] && check_log "$log" && adb_ok "$dir/adb.txt"; then
 		checks=
-		[ "$suite" = common ] || checks=", $(grep -c '^K3TEST .* ok$' "$log") android checks ok"
+		[ "$suite" != android ] || checks=", $(grep -c '^K3TEST .* ok$' "$log") android checks ok"
+		[ "$suite" != board ] || checks=", $(grep -c '^K4TEST .* ok$' "$log") board checks ok"
 		echo "run-boot-test: run $run ($suite suite, $mode${append:+, $append}): PASS in ${elapsed_ms} ms, $(grep -c '^K1-MARKER: ' "$log") markers$checks"
 		rm -f "$dir/disk.img"
 	else
@@ -236,7 +328,7 @@ for run in $(seq 1 "$runs"); do
 	fi
 done
 
-grep '^K1-MARKER: \|^K1TEST \|^K2TEST \|^K1-TIME: \|^K3TEST .* all ok$\|^K3BPF .*: .*chosen programs\|^K3BPF android' \
+grep '^K1-MARKER: \|^K1TEST \|^K2TEST \|^K1-TIME: \|^K3TEST .* all ok$\|^K3BPF .*: .*chosen programs\|^K3BPF android\|^K4TEST ' \
 	"$scratch/run$runs/console.log" || true
 if [ "$failures" -ne 0 ]; then
 	echo "run-boot-test: $failures of $runs runs failed" >&2

@@ -1,0 +1,673 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 04:35:53 +0000
+Subject: [PATCH] um: devices of a host runtime (vanrt=)
+
+
+CONFIG_UML_VAN_HOST links a device runtime into the kernel through the
+subarchitecture's host shim (os_van_host_*, um_van_host.h), as
+CONFIG_UML_ENGINE links the userspace engine. With vanrt=<option file>
+the runtime builds a board of host device models; stock drivers reach
+them as they reach hardware:
+
+- Device tree: setup_arch() starts the runtime right after physmem is
+  set up, with physical memory as the devices' DMA memory (physical
+  address 0 is uml_physmem), and uml_dtb_init() boots from the board's
+  device tree, copied into memblock memory, unless dtb= names a file.
+- Register windows: the board's windows become one logic_iomem region
+  (UML_IOMEM_EMULATION), so ioremap(), readl() and writel() are calls
+  into the device models. Every call runs with the kernel's signals
+  disabled, so an interrupt handler cannot reach a model that a host
+  signal interrupted. Fixed clocks of the device tree register with
+  of_clk_init() first.
+- DMA: UML_DMA_EMULATION, dma-direct; a DMA address is the physical
+  address.
+- Device memory (a PFN mapping outside physmem, such as the area of
+  goldfish_address_space): phys_mapping() maps the file the runtime
+  backs it with, so the ptrace and seccomp modes map it into the
+  userspace process; the ptrace-mode stub keeps those files open. A
+  page no block backs maps the runtime's fault backing, which is SIGBUS
+  on every access. The runtime maps blocks and takes them back while
+  page table entries map their pages, so once its device-memory
+  generation changed, every present device-memory entry of an mm is
+  mapped again before that mm's userspace runs (current_mm_sync()).
+- Lifecycle: the runtime's threads start at core_initcall, and an
+  exitcall stops them and flushes the disks at halt and reboot.
+
+The build takes the runtime's static libraries and headers from the
+command line (UML_RUNTIME_LIBS, UML_RUNTIME_INCLUDE); the C++ runtime
+library the engine and the runtime need is UML_HOST_CXXLIB.
+---
+ arch/um/Kconfig                      |  24 +++
+ arch/um/drivers/Makefile             |   1 +
+ arch/um/drivers/van_host.c           | 275 +++++++++++++++++++++++++++
+ arch/um/include/asm/mmu.h            |   7 +
+ arch/um/include/shared/um_van_host.h |  93 +++++++++
+ arch/um/kernel/dtb.c                 |  12 +-
+ arch/um/kernel/physmem.c             |  24 +++
+ arch/um/kernel/skas/process.c        |   5 +
+ arch/um/kernel/um_arch.c             |   5 +
+ arch/um/os-Linux/skas/process.c      |  23 +++
+ 10 files changed, 468 insertions(+), 1 deletion(-)
+ create mode 100644 arch/um/drivers/van_host.c
+ create mode 100644 arch/um/include/shared/um_van_host.h
+
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 87060a95778d4654e29ffb03a3578561dbc0e74a..c61791d3b0bf453602bc6dfc12c95a2cca3d0c56 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -111,6 +111,30 @@ config UML_ENGINE
+ 	  processes. The build needs the engine's static library and headers:
+ 	  make UML_ENGINE_LIB=<library> UML_ENGINE_INCLUDE=<include dir>.
+ 
++# The subarchitecture's host shim can reach a device runtime
++# (os_van_host_*, arch/um/include/shared/um_van_host.h).
++config UML_HAVE_VAN_HOST
++	bool
++
++config UML_VAN_HOST
++	bool "Devices of a host runtime (vanrt=)"
++	depends on UML_HAVE_VAN_HOST
++	select OF
++	select IRQ_DOMAIN
++	select UML_IOMEM_EMULATION
++	select UML_DMA_EMULATION
++	select ARM_AMBA
++	help
++	  Link the VirtualAndroidNext device runtime (runtime/ of the
++	  project) into the kernel. With vanrt=<option file> the runtime
++	  builds a board of host device models and its device tree; the
++	  kernel boots from that device tree and its stock drivers reach the
++	  devices through the logic_iomem MMIO-call bus, the interrupt
++	  controller "van,uml-intc", DMA to physical memory and the
++	  runtime's device memory. The build needs the runtime's static
++	  libraries and headers: make UML_RUNTIME_LIBS=<libraries>
++	  UML_RUNTIME_INCLUDE=<include dir>.
++
+ # Pages of the stub data area: one for the syscall queue, the rest is the
+ # stub's signal stack, which must hold a host signal frame. A power of two;
+ # a subarchitecture with larger frames sets a default first.
+diff --git a/arch/um/drivers/Makefile b/arch/um/drivers/Makefile
+index 6bf8cbf71d3cab0cc5e485b7644dd2b884be9e40..974a4ee26b4c05525e77c8912e4f07e34376de3f 100644
+--- a/arch/um/drivers/Makefile
++++ b/arch/um/drivers/Makefile
+@@ -46,6 +46,7 @@ obj-$(CONFIG_UML_RTC) += rtc.o
+ obj-$(CONFIG_UML_PCI) += virt-pci.o
+ obj-$(CONFIG_UML_PCI_OVER_VIRTIO) += virtio_pcidev.o
+ obj-$(CONFIG_UML_PCI_OVER_VFIO) += vfio_uml.o
++obj-$(CONFIG_UML_VAN_HOST) += van_host.o
+ 
+ # pcap_user.o must be added explicitly.
+ USER_OBJS := fd.o null.o pty.o tty.o xterm.o vector_user.o
+diff --git a/arch/um/drivers/van_host.c b/arch/um/drivers/van_host.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b75b7ed2f3ba7f16a9cb26fcee5d9a1fda717e0
+--- /dev/null
++++ b/arch/um/drivers/van_host.c
+@@ -0,0 +1,275 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Devices of a host runtime (CONFIG_UML_VAN_HOST), kernel side.
++ *
++ * vanrt=<option file> names the runtime's configuration. In setup_arch(),
++ * before the device tree is read, the runtime builds its board from it,
++ * with physical memory as the devices' DMA memory (physical address 0 is
++ * uml_physmem); the kernel then boots from the board's device tree
++ * (uml_dtb_init()) unless dtb= names another one. At core_initcall the
++ * runtime's threads start, fixed clocks of the device tree register, and
++ * the board's register windows become one logic_iomem region, so that
++ * ioremap() and readl()/writel() of the stock drivers are calls into the
++ * device models. The interrupt controller is in van_intc.c, device memory
++ * in the subarchitecture's page provider (engine mode) and phys_mapping()
++ * (ptrace and seccomp modes, with uml_van_host_devmem_sync() here).
++ */
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/irqflags.h>
++#include <linux/kernel.h>
++#include <linux/ioport.h>
++#include <linux/logic_iomem.h>
++#include <linux/memblock.h>
++#include <linux/mm.h>
++#include <linux/mmap_lock.h>
++#include <linux/of_clk.h>
++#include <linux/pgtable.h>
++#include <linux/printk.h>
++#include <linux/string.h>
++#include <asm/page.h>
++#include <as-layout.h>
++#include <init.h>
++#include <skas.h>
++#include <um_engine.h>
++#include <um_van_host.h>
++
++static char *vanrt __initdata;
++int uml_van_host_active;
++
++static int __init uml_vanrt_setup(char *line, int *add)
++{
++	*add = 0;
++	vanrt = line;
++	return 0;
++}
++__uml_setup("vanrt=", uml_vanrt_setup,
++"vanrt=<file>\n"
++"    Run with the devices of the host runtime that <file> configures: the\n"
++"    runtime's board, its device tree and its device models.\n\n"
++);
++
++void __init uml_van_host_init(void)
++{
++	char error[256];
++	int mode;
++
++	if (!vanrt)
++		return;
++	mode = using_engine ? UM_VAN_HOST_MODE_ENGINE :
++	       using_seccomp ? UM_VAN_HOST_MODE_SECCOMP : UM_VAN_HOST_MODE_PTRACE;
++	error[0] = 0;
++	if (os_van_host_init(vanrt, (void *)uml_physmem, physmem_size, PAGE_SIZE,
++			     mode, error, sizeof(error)))
++		panic("vanrt=%s: %s\n", vanrt, error);
++	uml_van_host_active = 1;
++}
++
++void * __init uml_van_host_dtb(unsigned long long *size)
++{
++	unsigned long len;
++	const void *blob;
++	void *area;
++
++	*size = 0;
++	if (!uml_van_host_active)
++		return NULL;
++	blob = os_van_host_dtb(&len);
++	if (!blob || !len)
++		return NULL;
++	area = memblock_alloc(len, SMP_CACHE_BYTES);
++	if (!area)
++		panic("vanrt: no memory for the device tree (%lu bytes)\n", len);
++	memcpy(area, blob, len);
++	*size = len;
++	return area;
++}
++
++/*
++ * Device memory in the ptrace and seccomp modes: an mm's host process maps
++ * it from the runtime's files (phys_mapping()) when its page table entries
++ * are synced. The runtime maps and takes back blocks while those entries
++ * stay as they are: an entry synced before its block was mapped (gralloc
++ * maps a block before the host backs it) maps the fault backing, and one
++ * synced before its block was taken back keeps the block's file pages, and
++ * with them whatever the runtime puts at that offset next. So once the
++ * runtime's device-memory generation changed, every present device-memory
++ * entry of the mm is mapped again before its userspace runs: a block's
++ * page maps its file, a page no block backs the runtime's fault backing
++ * (SIGBUS on access, as in engine mode).
++ */
++static void van_host_devmem_mark(struct mm_struct *mm, pmd_t *pmd,
++				 unsigned long addr, unsigned long end)
++{
++	spinlock_t *ptl;
++	pte_t *start, *pte;
++
++	start = pte = pte_offset_map_lock(mm, pmd, addr, &ptl);
++	if (!pte)
++		return;
++	for (; addr < end; pte++, addr += PAGE_SIZE) {
++		if (pte_present(*pte) &&
++		    (pte_val(*pte) & PAGE_MASK) >= physmem_size)
++			*pte = pte_mkneedsync(*pte);
++	}
++	pte_unmap_unlock(start, ptl);
++}
++
++void uml_van_host_devmem_sync(struct mm_struct *mm)
++{
++	struct vm_area_struct *vma;
++	unsigned long long gen;
++	VMA_ITERATOR(vmi, mm, 0);
++
++	if (!uml_van_host_active || using_engine)
++		return;
++	gen = os_van_host_devmem_generation();
++	if (gen == mm->context.devmem_generation)
++		return;
++	mmap_read_lock(mm);
++	for_each_vma(vmi, vma) {
++		unsigned long addr, next;
++
++		/* device memory is mapped by PFN (remap_pfn_range()) */
++		if (!(vma->vm_flags & VM_PFNMAP))
++			continue;
++		for (addr = vma->vm_start; addr < vma->vm_end; addr = next) {
++			pgd_t *pgd = pgd_offset(mm, addr);
++			p4d_t *p4d;
++			pud_t *pud;
++			pmd_t *pmd;
++
++			next = pmd_addr_end(addr, vma->vm_end);
++			if (!pgd_present(*pgd))
++				continue;
++			p4d = p4d_offset(pgd, addr);
++			if (!p4d_present(*p4d))
++				continue;
++			pud = pud_offset(p4d, addr);
++			if (!pud_present(*pud))
++				continue;
++			pmd = pmd_offset(pud, addr);
++			if (!pmd_present(*pmd))
++				continue;
++			van_host_devmem_mark(mm, pmd, addr, next);
++		}
++		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
++	}
++	mmap_read_unlock(mm);
++	/* a change during the walk is seen next time */
++	mm->context.devmem_generation = gen;
++}
++
++/*
++ * The MMIO-call bus: one logic_iomem region over every register window of
++ * the board. A mapping is a handle of the runtime; reads and writes are
++ * calls into the device model that owns the window.
++ */
++static struct resource van_mmio_resource = {
++	.name = "van-mmio",
++	.flags = IORESOURCE_MEM,
++};
++
++/*
++ * Every call into the device models runs with the kernel's signals
++ * disabled: an interrupt handler that ran on top of a model's critical
++ * section (a host signal arriving inside it) could reach the same model.
++ */
++static unsigned long van_mmio_read(void *priv, unsigned int offset, int size)
++{
++	unsigned long flags, val;
++
++	local_irq_save(flags);
++	val = os_van_host_read((unsigned long)priv, offset, size);
++	local_irq_restore(flags);
++	return val;
++}
++
++static void van_mmio_write(void *priv, unsigned int offset, int size,
++			   unsigned long val)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	os_van_host_write((unsigned long)priv, offset, size, val);
++	local_irq_restore(flags);
++}
++
++static const struct logic_iomem_ops van_mmio_ops = {
++	.read = van_mmio_read,
++	.write = van_mmio_write,
++};
++
++static long van_mmio_map(unsigned long offset, size_t size,
++			 const struct logic_iomem_ops **ops, void **priv)
++{
++	unsigned long handle, flags;
++	int err;
++
++	local_irq_save(flags);
++	err = os_van_host_map(van_mmio_resource.start + offset, size, &handle);
++	local_irq_restore(flags);
++	if (err)
++		return -EINVAL;
++	*ops = &van_mmio_ops;
++	*priv = (void *)handle;
++	return 0;
++}
++
++static const struct logic_iomem_region_ops van_mmio_region_ops = {
++	.map = van_mmio_map,
++};
++
++static int __init van_host_mmio_init(void)
++{
++	unsigned long base, size, start = -1UL, end = 0;
++	unsigned int i, n = os_van_host_region_count();
++	const char *name;
++
++	for (i = 0; i < n; i++) {
++		if (os_van_host_region(i, &base, &size, &name))
++			return -EINVAL;
++		start = min(start, base);
++		end = max(end, base + size);
++	}
++	if (start >= end)
++		return 0;
++	van_mmio_resource.start = start;
++	van_mmio_resource.end = end - 1;
++	return logic_iomem_add_region(&van_mmio_resource, &van_mmio_region_ops);
++}
++
++static int __init van_host_start(void)
++{
++	char error[256];
++	unsigned long flags;
++	int err;
++
++	if (!uml_van_host_active)
++		return 0;
++	error[0] = 0;
++	local_irq_save(flags);
++	err = os_van_host_start(error, sizeof(error));
++	local_irq_restore(flags);
++	if (err)
++		panic("vanrt: %s\n", error);
++	/* The device tree's fixed clocks (apb-pclk of the PL031) */
++	of_clk_init(NULL);
++	err = van_host_mmio_init();
++	if (err)
++		panic("vanrt: cannot register the device windows: %d\n", err);
++	pr_info("vanrt: %u device windows at 0x%llx-0x%llx\n",
++		os_van_host_region_count(),
++		(unsigned long long)van_mmio_resource.start,
++		(unsigned long long)van_mmio_resource.end);
++	return 0;
++}
++core_initcall(van_host_start);
++
++/* Halt and reboot: the device models stop, disks are flushed */
++static void van_host_exit(void)
++{
++	if (uml_van_host_active)
++		os_van_host_stop();
++}
++__uml_exitcall(van_host_exit);
+diff --git a/arch/um/include/asm/mmu.h b/arch/um/include/asm/mmu.h
+index 033e271b408369b5ff28a5be2f20c5f72f08546c..cc92d5bab0d38e63f091a8679ddc82b81988fbec 100644
+--- a/arch/um/include/asm/mmu.h
++++ b/arch/um/include/asm/mmu.h
+@@ -22,6 +22,13 @@ typedef struct mm_context {
+ 	/* The userspace engine's address space (umlmode=engine) */
+ 	void *engine;
+ #endif
++#ifdef CONFIG_UML_VAN_HOST
++	/*
++	 * The host runtime's device-memory generation that the host mappings
++	 * of this mm's device memory are of (ptrace and seccomp modes)
++	 */
++	unsigned long long devmem_generation;
++#endif
+ } mm_context_t;
+ 
+ #endif
+diff --git a/arch/um/include/shared/um_van_host.h b/arch/um/include/shared/um_van_host.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f32784350ff44218d2ddbf8816bf423b225df421
+--- /dev/null
++++ b/arch/um/include/shared/um_van_host.h
+@@ -0,0 +1,93 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Devices of a host runtime (CONFIG_UML_VAN_HOST, vanrt=): the interface
++ * between the kernel and the subarchitecture's host shim, which calls the
++ * VirtualAndroidNext runtime through its C ABI (runtime/include/van/
++ * um_host.h of the project). Shared by kernel and host objects, so it uses
++ * no kernel or libc types.
++ *
++ * The runtime owns a board of device models and its device tree. The
++ * kernel boots from that device tree; its drivers reach the device
++ * registers through the logic_iomem MMIO-call bus (handles from
++ * os_van_host_map()), take interrupts from the "van,uml-intc" controller
++ * (a kick file descriptor and pending lines), let devices DMA to physical
++ * memory (physical address 0 is uml_physmem), and map the runtime's device
++ * memory (goldfish_address_space blocks) into user address spaces.
++ *
++ * Every os_van_host_* function runs on the kernel's host thread; none of
++ * them runs kernel code or waits for the guest.
++ */
++#ifndef __UM_VAN_HOST_H
++#define __UM_VAN_HOST_H
++
++/* The userspace mode, for the runtime (VAN_UM_MODE_*) */
++#define UM_VAN_HOST_MODE_ENGINE		0
++#define UM_VAN_HOST_MODE_PTRACE		1
++#define UM_VAN_HOST_MODE_SECCOMP	2
++
++/* Interrupt trigger types (VAN_UM_IRQ_*) */
++#define UM_VAN_HOST_IRQ_LEVEL		0
++#define UM_VAN_HOST_IRQ_EDGE		1
++
++/* Device-memory permissions (VAN_UM_PROT_*) */
++#define UM_VAN_HOST_PROT_READ		0x1
++#define UM_VAN_HOST_PROT_WRITE		0x2
++#define UM_VAN_HOST_PROT_EXEC		0x4
++
++/* Host side (the shim) */
++extern int os_van_host_init(const char *options, void *ram,
++			    unsigned long long ram_size, unsigned int page_size,
++			    int mode, char *error, int error_size);
++extern const void *os_van_host_dtb(unsigned long *size);
++extern int os_van_host_start(char *error, int error_size);
++extern void os_van_host_stop(void);
++
++extern unsigned int os_van_host_region_count(void);
++extern int os_van_host_region(unsigned int index, unsigned long *base,
++			      unsigned long *size, const char **name);
++extern int os_van_host_map(unsigned long phys, unsigned long size,
++			   unsigned long *handle);
++extern unsigned long os_van_host_read(unsigned long handle,
++				      unsigned long offset, int size);
++extern void os_van_host_write(unsigned long handle, unsigned long offset,
++			      int size, unsigned long value);
++
++extern unsigned int os_van_host_irq_count(void);
++extern int os_van_host_irq_fd(void);
++extern void os_van_host_irq_drain(void);
++extern int os_van_host_irq_next(unsigned int from);
++extern void os_van_host_irq_mask(unsigned int line);
++extern void os_van_host_irq_unmask(unsigned int line);
++extern void os_van_host_irq_ack(unsigned int line);
++extern int os_van_host_irq_retrigger(unsigned int line);
++extern int os_van_host_irq_set_trigger(unsigned int line, unsigned int trigger);
++
++/*
++ * The host memory behind the device-memory page that holds phys: its host
++ * address, the permissions the device allows (0: no block there, and no
++ * host address; fd, when there is one, is then a fault backing: every
++ * access through a mapping of it is SIGBUS) and the file and offset that
++ * back it (fd -1: none). -1 outside every device-memory area.
++ */
++extern int os_van_host_devmem(unsigned long phys, void **host,
++			      unsigned int *prot, int *fd,
++			      unsigned long long *offset);
++/* Increases whenever device memory goes away */
++extern unsigned long long os_van_host_devmem_generation(void);
++/* The files that back device memory (the stubs of the ptrace mode map them) */
++extern int os_van_host_devmem_fds(int *fds, int max);
++
++/* Kernel side */
++struct mm_struct;
++/* Set once the runtime of vanrt= is up (setup_arch) */
++extern int uml_van_host_active;
++extern void uml_van_host_init(void);
++/* The runtime's device tree in memblock memory, or NULL */
++extern void *uml_van_host_dtb(unsigned long long *size);
++/*
++ * The ptrace and seccomp modes, before an mm's userspace runs: once the
++ * runtime's device memory changed, its device-memory mappings need a sync
++ */
++extern void uml_van_host_devmem_sync(struct mm_struct *mm);
++
++#endif
+diff --git a/arch/um/kernel/dtb.c b/arch/um/kernel/dtb.c
+index 47cd3d869fb28fa9a5383430814357fdf9b2a1c4..9f2daf81e5cafb1a012a3568180eabc9e29ff95a 100644
+--- a/arch/um/kernel/dtb.c
++++ b/arch/um/kernel/dtb.c
+@@ -5,6 +5,7 @@
+ #include <linux/printk.h>
+ #include <linux/memblock.h>
+ #include <init.h>
++#include <um_van_host.h>
+ 
+ #include "um_arch.h"
+ 
+@@ -16,9 +17,18 @@ void uml_dtb_init(void)
+ 	void *area;
+ 
+ 	area = uml_load_file(dtb, &size);
++#ifdef CONFIG_UML_VAN_HOST
++	/* Without dtb=, the board of the host runtime (vanrt=) */
++	if (!dtb) {
++		unsigned long long blob_size;
++
++		area = uml_van_host_dtb(&blob_size);
++		size = blob_size;
++	}
++#endif
+ 	if (area) {
+ 		if (!early_init_dt_scan(area, __pa(area))) {
+-			pr_err("invalid DTB %s\n", dtb);
++			pr_err("invalid DTB %s\n", dtb ?: "of vanrt=");
+ 			memblock_free(area, size);
+ 			return;
+ 		}
+diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
+index af02b5f9911d343b3089f40aea3d6d595b47f7f4..c6d5aed1427482f5cb3a8fb563ad62c9769206be 100644
+--- a/arch/um/kernel/physmem.c
++++ b/arch/um/kernel/physmem.c
+@@ -15,6 +15,7 @@
+ #include <kern_util.h>
+ #include <mem_user.h>
+ #include <os.h>
++#include <um_van_host.h>
+ 
+ static int physmem_fd = -1;
+ 
+@@ -118,6 +119,29 @@ int phys_mapping(unsigned long phys, unsigned long long *offset_out)
+ 			region = region->next;
+ 		}
+ 	}
++#ifdef CONFIG_UML_VAN_HOST
++	/*
++	 * Device memory of the host runtime (a goldfish_address_space
++	 * block): the file behind it. A page no block backs maps the
++	 * runtime's fault backing, which is SIGBUS on every access, as in
++	 * engine mode.
++	 */
++	else if (uml_van_host_active) {
++		unsigned long long offset;
++		unsigned int prot;
++		unsigned long flags;
++		void *host;
++		int dfd, err;
++
++		local_irq_save(flags);
++		err = os_van_host_devmem(phys, &host, &prot, &dfd, &offset);
++		local_irq_restore(flags);
++		if (!err && dfd >= 0) {
++			fd = dfd;
++			*offset_out = offset;
++		}
++	}
++#endif
+ 
+ 	return fd;
+ }
+diff --git a/arch/um/kernel/skas/process.c b/arch/um/kernel/skas/process.c
+index 5881b17eb9874256cef33ca69643aa0f737e4cab..d0ea5a914700073e2e1703be0d21ff064aeb46b2 100644
+--- a/arch/um/kernel/skas/process.c
++++ b/arch/um/kernel/skas/process.c
+@@ -15,6 +15,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <kern_util.h>
++#include <um_van_host.h>
+ 
+ extern void start_kernel(void);
+ 
+@@ -62,5 +63,9 @@ void current_mm_sync(void)
+ 	if (current->mm == NULL)
+ 		return;
+ 
++#ifdef CONFIG_UML_VAN_HOST
++	/* device memory the host runtime mapped or took back since */
++	uml_van_host_devmem_sync(current->mm);
++#endif
+ 	um_tlb_sync(current->mm);
+ }
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index b9e3124e1e03a2114e78686f85537b2fdfabf8bc..a225e9ae7c2dee1c420e531db868df3ba15ca708 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -34,6 +34,7 @@
+ #include <kern_util.h>
+ #include <mem_user.h>
+ #include <os.h>
++#include <um_van_host.h>
+ 
+ #include "um_arch.h"
+ 
+@@ -429,6 +430,10 @@ void __init setup_arch(char **cmdline_p)
+ 
+ 	stack_protections((unsigned long) init_task.stack);
+ 	setup_physmem(uml_physmem, uml_reserved, physmem_size);
++#ifdef CONFIG_UML_VAN_HOST
++	/* the host runtime's board, with physical memory for its devices */
++	uml_van_host_init();
++#endif
+ 	uml_dtb_init();
+ 	read_initrd();
+ 
+diff --git a/arch/um/os-Linux/skas/process.c b/arch/um/os-Linux/skas/process.c
+index 900065e6f398dfd311421bf74615236f2add05ad..b6ad9fba139e85b2a8a23c1f31341ff555b21c4e 100644
+--- a/arch/um/os-Linux/skas/process.c
++++ b/arch/um/os-Linux/skas/process.c
+@@ -32,6 +32,7 @@
+ #include <linux/threads.h>
+ #include <timetravel.h>
+ #include <um_engine.h>
++#include <um_van_host.h>
+ #include <asm-generic/rwonce.h>
+ #include "../internal.h"
+ 
+@@ -295,6 +296,11 @@ struct tramp_data {
+ 	struct stub_data *stub_data;
+ 	/* 0 is inherited, 1 is the kernel side */
+ 	int sockpair[2];
++#ifdef CONFIG_UML_VAN_HOST
++	/* files behind the host runtime's device memory (ptrace mode) */
++	int devmem_fds[4];
++	int devmem_nfds;
++#endif
+ };
+ 
+ #ifndef CLOSE_RANGE_CLOEXEC
+@@ -348,6 +354,10 @@ static int userspace_tramp(void *data)
+ 	if (!using_seccomp) {
+ 		for (iomem = iomem_regions; iomem; iomem = iomem->next)
+ 			fcntl(iomem->fd, F_SETFD, 0);
++#ifdef CONFIG_UML_VAN_HOST
++		for (int i = 0; i < tramp_data->devmem_nfds; i++)
++			fcntl(tramp_data->devmem_fds[i], F_SETFD, 0);
++#endif
+ 	}
+ 
+ 	/* dup2 signaling FD/socket to STDIN */
+@@ -493,6 +503,19 @@ int start_userspace(struct mm_id *mm_id)
+ 	if (using_seccomp)
+ 		proc_data->futex = FUTEX_IN_CHILD;
+ 
++#ifdef CONFIG_UML_VAN_HOST
++	tramp_data.devmem_nfds = 0;
++	if (uml_van_host_active) {
++		const int max = sizeof(tramp_data.devmem_fds) /
++				sizeof(tramp_data.devmem_fds[0]);
++
++		tramp_data.devmem_nfds =
++			os_van_host_devmem_fds(tramp_data.devmem_fds, max);
++		if (tramp_data.devmem_nfds > max)
++			tramp_data.devmem_nfds = max;
++	}
++#endif
++
+ 	mm_id->pid = clone(userspace_tramp, (void *) sp,
+ 		    CLONE_VFORK | CLONE_VM | SIGCHLD,
+ 		    (void *)&tramp_data);

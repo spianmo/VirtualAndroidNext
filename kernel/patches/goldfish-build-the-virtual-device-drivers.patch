@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 04:35:54 +0000
+Subject: [PATCH] goldfish: build the virtual-device drivers
+
+
+CONFIG_GOLDFISH_PIPE_DPRCTD (instead of GOLDFISH_PIPE, which binds the
+same device), CONFIG_GOLDFISH_SYNC and CONFIG_GOLDFISH_ADDRESS_SPACE
+build the drivers taken from the virtual-device modules, with these
+changes:
+
+- The GKI defconfig checks (defconfig_test.h, which requires PCI among
+  others) and ACK's page_size_compat.h (__PAGE_SIZE, __PAGE_ALIGN are
+  PAGE_SIZE, PAGE_ALIGN here) are not part of this tree.
+- goldfish_address_space also binds the platform device
+  "van,goldfish-address-space" of the User-Mode Linux host runtime's
+  board: reg[0] is the register window (BAR0 of the PCI device), reg[1]
+  the address area (BAR1), which is claimed but not mapped (the host
+  backs blocks of it and userspace maps them as PFN mappings). The PCI
+  driver is built with CONFIG_PCI.
+- goldfish_sync never overruns its 32-entry to_do[] array: the IRQ
+  handler appended every command it read until command 0, and only the
+  work item empties the array. When the array is full the handler now
+  stops reading SYNC_REG_BATCH_COMMAND, leaving the rest of the
+  commands in the device, which keeps its line asserted, and disables
+  the interrupt (disable_irq_nosync()); the work item enables it again
+  once it has taken the commands.
+---
+ drivers/platform/goldfish/Kconfig             |  27 +++++
+ drivers/platform/goldfish/Makefile            |   1 +
+ .../platform/goldfish/virtual-device/Makefile |  11 ++
+ .../virtual-device/goldfish_address_space.c   | 112 ++++++++++++++++--
+ .../goldfish/virtual-device/goldfish_pipe.c   |   2 -
+ .../goldfish/virtual-device/goldfish_sync.c   |  30 ++++-
+ 6 files changed, 170 insertions(+), 13 deletions(-)
+ create mode 100644 drivers/platform/goldfish/virtual-device/Makefile
+
+diff --git a/drivers/platform/goldfish/Kconfig b/drivers/platform/goldfish/Kconfig
+index 03ca5bf19f985024f2928aa00d8b54eb98de0b19..2926f8a5f9888ec21b6c15039656487a5ae10780 100644
+--- a/drivers/platform/goldfish/Kconfig
++++ b/drivers/platform/goldfish/Kconfig
+@@ -17,4 +17,31 @@ config GOLDFISH_PIPE
+ 	  This is a virtual device to drive the QEMU pipe interface used by
+ 	  the Goldfish Android Virtual Device.
+ 
++config GOLDFISH_PIPE_DPRCTD
++	tristate "Goldfish pipe of the Android virtual-device modules"
++	depends on GOLDFISH_PIPE=n
++	help
++	  The goldfish pipe driver of the Android common kernel's
++	  virtual-device modules: the same device as GOLDFISH_PIPE
++	  ("google,android-pipe"), as the misc device goldfish_pipe_dprctd,
++	  which recent Android emulator images open for their
++	  graphics pipes.
++
++config GOLDFISH_SYNC
++	tristate "Goldfish sync timelines and fences"
++	select SYNC_FILE
++	help
++	  The goldfish_sync device of the Android emulator
++	  ("google,goldfish-sync", /dev/goldfish_sync): sync timelines and
++	  fences the host renderer signals.
++
++config GOLDFISH_ADDRESS_SPACE
++	tristate "Goldfish address space"
++	help
++	  The goldfish_address_space device of the Android emulator
++	  (/dev/goldfish_address_space): blocks of a guest physical area
++	  that the host backs with its own memory, for gralloc buffers. It
++	  binds the PCI device 607d:f153 and the platform device
++	  "van,goldfish-address-space".
++
+ endif # GOLDFISH
+diff --git a/drivers/platform/goldfish/Makefile b/drivers/platform/goldfish/Makefile
+index 76ba1d571896c42c5b4f069440a2ca597cac12a6..1995d5a4e65634af41345b2baf2c5d8f43aeb330 100644
+--- a/drivers/platform/goldfish/Makefile
++++ b/drivers/platform/goldfish/Makefile
+@@ -3,3 +3,4 @@
+ # Makefile for Goldfish platform specific drivers
+ #
+ obj-$(CONFIG_GOLDFISH_PIPE)	+= goldfish_pipe.o
++obj-y				+= virtual-device/
+diff --git a/drivers/platform/goldfish/virtual-device/Makefile b/drivers/platform/goldfish/virtual-device/Makefile
+new file mode 100644
+index 0000000000000000000000000000000000000000..1dc067f096534570a1dc2bb799dfd1e6aa54d8fe
+--- /dev/null
++++ b/drivers/platform/goldfish/virtual-device/Makefile
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# The goldfish drivers of the Android common kernel's virtual-device modules
++# (common-modules/virtual-device, goldfish_drivers/ and uapi/goldfish/).
++
++ccflags-y += -I$(src)/uapi
++
++obj-$(CONFIG_GOLDFISH_PIPE_DPRCTD)	+= goldfish_pipe_dprctd.o
++goldfish_pipe_dprctd-y			:= goldfish_pipe.o
++obj-$(CONFIG_GOLDFISH_SYNC)		+= goldfish_sync.o
++obj-$(CONFIG_GOLDFISH_ADDRESS_SPACE)	+= goldfish_address_space.o
+diff --git a/drivers/platform/goldfish/virtual-device/goldfish_address_space.c b/drivers/platform/goldfish/virtual-device/goldfish_address_space.c
+index ffabebf4bf0dc541f9ef2f173563d160fdff0501..4665c21d7ff6ff18ee18af527d33cb2fdc5bb5b0 100644
+--- a/drivers/platform/goldfish/virtual-device/goldfish_address_space.c
++++ b/drivers/platform/goldfish/virtual-device/goldfish_address_space.c
+@@ -1,7 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
+-#include "defconfig_test.h"
+-
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
+@@ -15,7 +13,7 @@
+ #include <linux/pci_regs.h>
+ #include <linux/pci_ids.h>
+ #include <linux/pci.h>
+-#include <linux/page_size_compat.h>
++#include <linux/platform_device.h>
+ 
+ #include <goldfish/goldfish_address_space.h>
+ 
+@@ -527,7 +525,7 @@ static int as_mmap(struct file *filp, struct vm_area_struct *vma)
+ 		&file_state->allocated_blocks;
+ 	struct as_allocated_blocks *shared_allocated_blocks =
+ 		&file_state->shared_allocated_blocks;
+-	size_t size = __PAGE_ALIGN(vma->vm_end - vma->vm_start);
++	size_t size = PAGE_ALIGN(vma->vm_end - vma->vm_start);
+ 	int r;
+ 
+ 	WARN_ON(!allocated_blocks);
+@@ -707,7 +705,7 @@ as_ioctl_ping_with_data_impl(struct as_ping_info_internal *ping_info,
+ 	if (copy_from_user(&user_copy, ptr, sizeof(user_copy)))
+ 		return -EFAULT;
+ 
+-	if (user_copy.data_size > __PAGE_SIZE - offsetof(struct goldfish_address_space_ping_with_data, data_ptr))
++	if (user_copy.data_size > PAGE_SIZE - offsetof(struct goldfish_address_space_ping_with_data, data_ptr))
+ 		return -EFAULT;
+ 
+ 	ping_info->offset = user_copy.offset;
+@@ -821,6 +819,7 @@ static const struct file_operations userspace_file_operations = {
+ 	.compat_ioctl = as_ioctl,
+ };
+ 
++#ifdef CONFIG_PCI
+ static void __iomem __must_check *ioremap_pci_bar(struct pci_dev *dev,
+ 						  int bar_id)
+ {
+@@ -853,7 +852,7 @@ static void __must_check *memremap_pci_bar(struct pci_dev *dev,
+ 
+ 	return mem;
+ }
+-
++#endif /* CONFIG_PCI */
+ 
+ static void fill_miscdevice(struct miscdevice *miscdev)
+ {
+@@ -864,6 +863,7 @@ static void fill_miscdevice(struct miscdevice *miscdev)
+ 	miscdev->fops = &userspace_file_operations;
+ }
+ 
++#ifdef CONFIG_PCI
+ static int __must_check
+ create_as_device(struct pci_dev *dev, const struct pci_device_id *id)
+ {
+@@ -921,7 +921,7 @@ create_as_device(struct pci_dev *dev, const struct pci_device_id *id)
+ 
+ 	as_write_register(state->io_registers,
+ 			  AS_REGISTER_GUEST_PAGE_SIZE,
+-			  __PAGE_SIZE);
++			  PAGE_SIZE);
+ 	as_write_register(state->io_registers,
+ 			  AS_REGISTER_PHYS_START_LOW,
+ 			  lower_32_bits(state->address_area_phys_address));
+@@ -1011,5 +1011,101 @@ static struct pci_driver goldfish_address_space_driver = {
+ 	.probe		= as_pci_probe,
+ 	.remove		= as_pci_remove,
+ };
++#endif /* CONFIG_PCI */
++
++/*
++ * The device as a platform device "van,goldfish-address-space", as the
++ * board of the User-Mode Linux host runtime has it: reg[0] is the register
++ * window (BAR0 of the PCI device), reg[1] the address area (BAR1). The area
++ * is claimed, not mapped: the host backs blocks of it, and userspace maps
++ * them with as_mmap() (PFN mappings).
++ */
++static int as_platform_probe(struct platform_device *pdev)
++{
++	struct as_device_state *state;
++	struct resource *regs, *area;
++	int res;
++
++	regs = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	area = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++	if (!regs || !area)
++		return -EINVAL;
+ 
+-module_pci_driver(goldfish_address_space_driver);
++	state = devm_kzalloc(&pdev->dev, sizeof(*state), GFP_KERNEL);
++	if (!state)
++		return -ENOMEM;
++
++	state->io_registers = devm_ioremap_resource(&pdev->dev, regs);
++	if (IS_ERR(state->io_registers))
++		return PTR_ERR(state->io_registers);
++
++	if (!devm_request_mem_region(&pdev->dev, area->start,
++				     resource_size(area), "Address space area"))
++		return -EBUSY;
++	state->address_area_phys_address = area->start;
++	mutex_init(&state->registers_lock);
++
++	as_write_register(state->io_registers,
++			  AS_REGISTER_GUEST_PAGE_SIZE,
++			  PAGE_SIZE);
++	as_write_register(state->io_registers,
++			  AS_REGISTER_PHYS_START_LOW,
++			  lower_32_bits(state->address_area_phys_address));
++	as_write_register(state->io_registers,
++			  AS_REGISTER_PHYS_START_HIGH,
++			  upper_32_bits(state->address_area_phys_address));
++
++	fill_miscdevice(&state->miscdevice);
++	res = misc_register(&state->miscdevice);
++	if (res)
++		return res;
++
++	platform_set_drvdata(pdev, state);
++	return 0;
++}
++
++static void as_platform_remove(struct platform_device *pdev)
++{
++	struct as_device_state *state = platform_get_drvdata(pdev);
++
++	misc_deregister(&state->miscdevice);
++}
++
++static const struct of_device_id as_of_match[] = {
++	{ .compatible = "van,goldfish-address-space", },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, as_of_match);
++
++static struct platform_driver as_platform_driver = {
++	.probe		= as_platform_probe,
++	.remove		= as_platform_remove,
++	.driver = {
++		.name		= GOLDFISH_ADDRESS_SPACE_DEVICE_NAME,
++		.of_match_table	= as_of_match,
++	},
++};
++
++static int __init as_init(void)
++{
++	int res = platform_driver_register(&as_platform_driver);
++
++#ifdef CONFIG_PCI
++	if (!res) {
++		res = pci_register_driver(&goldfish_address_space_driver);
++		if (res)
++			platform_driver_unregister(&as_platform_driver);
++	}
++#endif
++	return res;
++}
++module_init(as_init);
++
++static void __exit as_exit(void)
++{
++#ifdef CONFIG_PCI
++	pci_unregister_driver(&goldfish_address_space_driver);
++#endif
++	platform_driver_unregister(&as_platform_driver);
++}
++module_exit(as_exit);
+diff --git a/drivers/platform/goldfish/virtual-device/goldfish_pipe.c b/drivers/platform/goldfish/virtual-device/goldfish_pipe.c
+index f85328eb7a033964aa0e00efd2413e0fb4e55091..12359220fb8e8e1f436d0f88ff8cfc9264b5ecb7 100644
+--- a/drivers/platform/goldfish/virtual-device/goldfish_pipe.c
++++ b/drivers/platform/goldfish/virtual-device/goldfish_pipe.c
+@@ -48,8 +48,6 @@
+  * exchange is properly mapped during a transfer.
+  */
+ 
+-#include "defconfig_test.h"
+-
+ #include <linux/acpi.h>
+ #include <linux/bitops.h>
+ #include <linux/bug.h>
+diff --git a/drivers/platform/goldfish/virtual-device/goldfish_sync.c b/drivers/platform/goldfish/virtual-device/goldfish_sync.c
+index 437349989008f1ac1bd5a4d1ea086098937a8292..0c62b1c0e49e60636593b5c8264d3ee7bb0461c8 100644
+--- a/drivers/platform/goldfish/virtual-device/goldfish_sync.c
++++ b/drivers/platform/goldfish/virtual-device/goldfish_sync.c
+@@ -11,8 +11,6 @@
+  * Each time the interrupt trips, the driver may perform a sync operation.
+  */
+ 
+-#include "defconfig_test.h"
+-
+ #include <linux/acpi.h>
+ #include <linux/dma-fence.h>
+ #include <linux/fdtable.h>
+@@ -154,7 +152,12 @@ struct goldfish_sync_state {
+ 	/* Buffer holding commands issued from host. */
+ 	struct goldfish_sync_hostcmd to_do[GOLDFISH_SYNC_MAX_CMDS];
+ 	u32 to_do_end;
+-	/* Protects to_do and to_do_end */
++	/*
++	 * to_do[] filled up: the IRQ is disabled until the work item has
++	 * emptied it (the device keeps the rest of its commands).
++	 */
++	bool irq_held;
++	/* Protects to_do, to_do_end and irq_held */
+ 	spinlock_t to_do_lock;
+ 
+ 	/* Buffers for the reading or writing
+@@ -469,6 +472,20 @@ goldfish_sync_interrupt_impl(struct goldfish_sync_state *sync_state)
+ 		u32 time_r;
+ 		u64 hostcmd_handle_rw;
+ 
++		/*
++		 * Room for one more command, or leave the rest in the device
++		 * (a read of SYNC_REG_BATCH_COMMAND takes one from it) and
++		 * take no interrupt until the work item has emptied to_do[]:
++		 * the device keeps its line asserted.
++		 */
++		if (sync_state->to_do_end == GOLDFISH_SYNC_MAX_CMDS) {
++			if (!sync_state->irq_held) {
++				sync_state->irq_held = true;
++				disable_irq_nosync(sync_state->irq);
++			}
++			break;
++		}
++
+ 		readl(sync_state->reg_base + SYNC_REG_BATCH_COMMAND);
+ 		nextcmd = batch_hostcmd->cmd;
+ 
+@@ -529,6 +546,7 @@ goldfish_sync_grab_commands(struct goldfish_sync_state *sync_state,
+ 	u32 to_do_end;
+ 	u32 i;
+ 	unsigned long irq_flags;
++	bool reenable;
+ 
+ 	spin_lock_irqsave(&sync_state->to_do_lock, irq_flags);
+ 
+@@ -536,9 +554,15 @@ goldfish_sync_grab_commands(struct goldfish_sync_state *sync_state,
+ 	for (i = 0; i < to_do_end; i++)
+ 		dst[i] = sync_state->to_do[i];
+ 	sync_state->to_do_end = 0;
++	reenable = sync_state->irq_held;
++	sync_state->irq_held = false;
+ 
+ 	spin_unlock_irqrestore(&sync_state->to_do_lock, irq_flags);
+ 
++	/* The commands the device kept come in again */
++	if (reenable)
++		enable_irq(sync_state->irq);
++
+ 	return to_do_end;
+ }
+ 

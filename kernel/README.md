@@ -15,7 +15,10 @@ references. It boots a static busybox `/init` and runs the Android 37
 image's toybox and mksh. With `android.fragment` it has the Android kernel
 features that need no device bus: binder (binderfs, and the misc devices of
 `binder.misc_devices=1`), ashmem, the BPF JIT facade, the module sink, the
-tagged-address ABI, dm-default-key, dm-bow and dm-user.
+tagged-address ABI, dm-default-key, dm-bow and dm-user. With
+`board.fragment` it links the device runtime (`runtime/`),
+boots from the device tree of the runtime's ranchu board (`vanrt=`) and
+drives its devices through stock drivers.
 
 ## Layout
 
@@ -25,6 +28,7 @@ tagged-address ABI, dm-default-key, dm-bow and dm-user.
 | `patches/` | the series: one `git format-patch` file per topic and `series.tsv` (generated; never edit) |
 | `config/common.fragment` | UML/arm64 basics; the configuration that boots |
 | `config/android.fragment` | the Android-capable option set, with `# pending:` options |
+| `config/board.fragment` | the host runtime's board: `CONFIG_UML_VAN_HOST` and the drivers of its devices |
 | `scripts/prepare-source.sh` | fetch, verify and import the tarball; apply the series |
 | `scripts/export-series.py` | turn the topic commits of a work repository into `patches/` |
 | `scripts/verify-series.py` | check `patches/` offline, or replay it and compare trees |
@@ -32,13 +36,14 @@ tagged-address ABI, dm-default-key, dm-bow and dm-user.
 | `scripts/build.sh` | configure (defconfig + fragments + check), build the engine library, build `linux` |
 | `scripts/check-config.py` | compare a `.config` with fragments |
 | `scripts/check-cpu-profile.py` | compare the kernel's copies of the CPU profile with the engine's |
-| `scripts/make-test-rootfs.sh` | ext4 rootfs with static busybox, `k1test`, `k2test`, the applet cases and the test `/init`; optionally the Android programs; for the android suite also the `tests/k3/` programs and the BPF objects |
+| `scripts/make-test-rootfs.sh` | ext4 rootfs with static busybox, `k1test`, `k2test`, the applet cases and the test `/init`; optionally the Android programs; for the android suite also the `tests/k3/` programs and the BPF objects, for the board suite `k4test` and `k4.sh` |
 | `scripts/android-subset.py` | copy programs of an Android root with their linker and libraries |
 | `tests/rootfs.env` | the pinned busybox package (version, sha256) |
 | `tests/init.sh`, `tests/k1test.c` | the boot test's `/init` and its user-ABI checks |
 | `tests/k2test.c` | execute permission, code invalidation, preemption, user time, single steps, ID registers |
 | `tests/applets.sh` | busybox applet cases, compared with their output on the build host |
 | `tests/k3/` | the android suite: `k3.sh` (its part of `/init`) and the checks of the Android kernel features (`k3binder.c`, `k3ashmem.c`, `k3bpf.c` with `k3bpf_android.c`, `k3module.c`, `k3tagged.c`, `k3dm.c`, `k3misc.c`, `k3common.h`) |
+| `tests/k4/` | the board suite: `k4.sh` (its part of `/init`) and `k4test.c`, the checks of the board's devices against the runtime's test extension |
 | `tests/run-boot-test.sh` | the boot test (entry point) |
 | `tests/test_kernel_scripts.py` | tooling test of the scripts that need no kernel tree |
 
@@ -109,7 +114,8 @@ banner reads `Linux version 6.18.64 (kernel@virtualandroidnext) (...) #1
 <date>`. `common.fragment` sets `CONFIG_WERROR` (which also makes the
 host objects' warnings errors) and `CONFIG_FRAME_POINTER`.
 The result is `<out>/linux`, a static host executable, and
-`<out>/build-stamp` (source tree, fragment digests, engine library digest).
+`<out>/build-stamp` (source tree, fragment digests, engine and runtime
+library digests).
 `--no-build` stops after the configuration check.
 
 `common.fragment` sets `CONFIG_UML_ENGINE`, so the kernel links the
@@ -117,11 +123,16 @@ userspace engine: `build.sh` builds `libvan_engine.a` from `engine/` of the
 same checkout (CMake, Release, `<out>/van-engine`, with the kernel's code
 generation: `-mno-outline-atomics -fno-stack-protector -U_FORTIFY_SOURCE`)
 unless `--engine-lib <libvan_engine.a>` names one, and passes it with
-`engine/include` to make (`UML_ENGINE_LIB`, `UML_ENGINE_INCLUDE`). The
-build links the engine, `arch/arm64/um/os-Linux/engine-host.c` and the
-parts of the compiler's `libstdc++.a` the engine needs into one
-relocatable object (`van-engine.o`). This bundle is specific to a Linux
-host (see Limitations).
+`engine/include` to make (`UML_ENGINE_LIB`, `UML_ENGINE_INCLUDE`). With
+`CONFIG_UML_VAN_HOST` (`board.fragment`) it also builds `libvan_runtime.a`
+and `libvan_devices.a` in the same CMake tree and passes them with
+`runtime/include` (`UML_RUNTIME_LIBS`, `UML_RUNTIME_INCLUDE`);
+`--test-extension` adds `libvan_runtime_test_extension.a`, for the board
+suite only. The build links the libraries, their shims
+(`arch/arm64/um/os-Linux/engine-host.c`, `van-host.c`), the C++ runtime
+support both need (`cxx-host.c`) and the parts of the compiler's
+`libstdc++.a` they use into one relocatable object (`van-bundle.o`). This
+bundle is specific to a Linux host (see Limitations).
 
 `# pending: CONFIG_X=v <reason>` lines name options Android needs that this
 tree cannot enable yet. `check-config.py` reports each as "absent upstream"
@@ -152,15 +163,21 @@ tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refr
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --android-sysroot ../harness-sysroot-37'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --mode ptrace --append binder.misc_devices=1'
-kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--suite common|android] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--scratch <dir>]
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board'
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --mode ptrace'
+kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--scratch <dir>]
 python3 -I -B kernel/tests/test_kernel_scripts.py      # any host with git
 python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 ```
 
-- Two suites: `common` (the default) boots the kernel of
+- Three suites: `common` (the default) boots the kernel of
   `common.fragment`; `android` boots the kernel of `common.fragment` and
   `android.fragment`, runs the same steps and then the checks of the
-  Android kernel features (`tests/k3/`), and needs an Android root.
+  Android kernel features (`tests/k3/`), and needs an Android root;
+  `board` boots the kernel of `common.fragment`, `android.fragment` and
+  `board.fragment` with the runtime's test extension
+  (`build.sh --test-extension`) from the runtime's device tree, runs the
+  same steps and then the board's checks (`tests/k4/`).
 - `--work` takes a directory of its own (the server's work root holds
   development trees). Every run makes the inputs there from the tracked
   files: `kernel-src` from the tarball and the series when it is missing,
@@ -171,7 +188,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   root made by `engine/harness/tools/make_android_sysroot.py`) makes
   `kernel-build/k1-rootfs-android.img` instead, with the Android programs;
   the android suite makes `kernel-build/android-rootfs.img`
-  (`make-test-rootfs.sh --suite android`).
+  (`make-test-rootfs.sh --suite android`), the board suite
+  `kernel-build/board-rootfs.img` (`make-test-rootfs.sh --suite board`).
 - `make-test-rootfs.sh` takes busybox from the `busybox-static` package
   that `tests/rootfs.env` pins by version and sha256 (`apt-get download`,
   `dpkg -x`, no root) unless `--busybox` names one, builds `tests/k1test.c`
@@ -195,7 +213,16 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   uml_dir=<scratch> con0=null,fd:1 con=null k1mode=<mode> <--append>`
   under `timeout` (common suite: 256M and 180 s, android suite: 512M and
   600 s), with `TMPDIR` and the umid directory in the scratch directory;
-  `k1mode` reaches `/init`'s environment.
+  `k1mode` reaches `/init`'s environment. The board suite (256M, 300 s)
+  writes the runtime's option file per run (`vda` the disk copy, hvc0 to
+  the console, hvc1 to a file, `battery.capacity = 77`,
+  `adb.forward = 127.0.0.1:0`, `extensions = test`) and boots `linux
+  umlmode=<mode> mem=<mem> vanrt=<file> root=/dev/vda rw init=/init
+  console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 <--append>`; a host
+  client reads the forwarded port from the runtime's log line
+  (`van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555`)
+  and exchanges `ping`/`pong` with the guest's listener, giving up when
+  the kernel exits.
 - A run passes when the kernel exits 0 after `reboot: Power down`, reports
   the requested userspace mode and the fixed banner, prints no panic, oops,
   `BUG:`, `WARNING:` and no `FAIL`, and prints these markers in order:
@@ -207,7 +234,11 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, then `all-passed poweroff`. The exit status is non-zero
+  android-bionic`, in the board suite `board k4-pipe k4-sync k4-aspace
+  k4-vsock k4-input k4-battery k4-rtc k4-adb k4-dmesg`, then `all-passed
+  poweroff`. The board suite's kernel log ends after the board's console
+  is shut down, so instead of `reboot: Power down` it requires the
+  runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
   unless every run passes. `/init` prints `K1-TIME: <step> <seconds>` for
   the fork/exec loop, k1test, k2test, the busy loop, the android suite and
   boot to `all-passed`; the script repeats them for the last run, with the
@@ -300,6 +331,67 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   stderr output allowed. `k3tagged` passes unchanged on a native arm64
   Linux host; `k3dm`'s oracle is dm-crypt; `k3bpf` checks
   `jited_prog_len` against `xlated_prog_len` under the facade.
+
+- The board suite (`tests/k4/k4.sh`, after the common steps): the root
+  is `vda` on `virtio2` at `a003600`, `vdd` is `virtio5` at `a003c00`, the
+  console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
+  `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
+  sync, address space and PL031 devices have drivers and interrupts come
+  from `van-intc`. `k4test` then checks: `pipe` (256 KiB through the
+  `echo` service of the goldfish pipe, an unknown service refused, two
+  connections at once); `sync` (64 host waits, each on a timeline of its
+  own, so 64 timeline increments arrive at once, more than the driver's
+  32-entry `to_do[]`; every fence signals; then a timeline the host
+  creates, which the guest's work item answers); `aspace` (a 64 KiB block
+  of the host-memory allocator mapped by the guest: data both ways; once
+  the host takes it back, reads and writes of the mapping are `SIGBUS` in
+  every mode; the next block reads as zero); `vsock` (the pipe services
+  on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
+  a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
+  (the option file's capacity, then a host update); `rtc` (PL031 within
+  5 s of the system clock); `adb-listen` (the guest's vsock listener for
+  the host's adb forward); then the kernel log has no warning.
+
+## Devices of the host runtime (`vanrt=`, `board.fragment`)
+
+`CONFIG_UML_VAN_HOST` links the device runtime (`runtime/README.md`, the
+C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
+(`arch/arm64/um/os-Linux/van-host.c`, the only object that includes it;
+`arch/um/include/shared/um_van_host.h` is the kernel's side).
+
+- `setup_arch()` initialises the runtime right after physmem (physical
+  address 0 is `uml_physmem`, the devices' DMA memory); without `dtb=` the
+  kernel boots from the board's device tree, copied into memblock memory.
+  The runtime's threads start at core_initcall; an exitcall stops them and
+  flushes the disks.
+- Register windows: one logic_iomem region (`UML_IOMEM_EMULATION`) over
+  every window of the board; `ioremap()`, `readl()` and `writel()` are calls
+  into the models, each with the kernel's signals disabled. DMA is
+  dma-direct (`UML_DMA_EMULATION`).
+- Interrupts: the irqchip `van,uml-intc` (`arch/um/drivers/van_intc.c`,
+  GIC-format specifiers `<type number flags>`); its SIGIO source is the
+  runtime's kick pipe, whose handler drains it, then runs every pending
+  line through the irq domain (level and edge lines, retrigger).
+- AMBA devices (the PL031) nest under an enclosing region such as the
+  MMIO-call bus window; an equal, partly overlapping or enclosing range
+  still fails.
+- Device memory (a PFN mapping outside physmem: the goldfish_address_space
+  area): in engine mode the page provider maps a block's host memory with
+  the permissions both the entry and the device allow, and a page no block
+  backs is `SIGBUS`; a change of the runtime's device-memory generation
+  drops the engine's TLB before the next run. In the ptrace and seccomp
+  modes `phys_mapping()` maps the runtime's file for the page (a block's
+  arena, or the fault backing, which is `SIGBUS` on every access); the
+  stubs inherit those files, and when the generation changed
+  `current_mm_sync()` marks every present device-memory entry of the mm for
+  a new host mapping before its userspace runs.
+- Drivers: the goldfish pipe, sync and address-space drivers of the
+  Android common kernel's virtual-device modules
+  (`drivers/platform/goldfish/virtual-device/`, `GOLDFISH_PIPE_DPRCTD`,
+  `GOLDFISH_SYNC`, `GOLDFISH_ADDRESS_SPACE`); goldfish_address_space also
+  binds the platform device `van,goldfish-address-space`, and
+  goldfish_sync holds its interrupt instead of overrunning its 32-entry
+  `to_do[]`.
 
 ## Contracts of the arm64 subarchitecture
 
@@ -419,8 +511,10 @@ them is `arch/um/include/shared/um_engine.h`.
   tried again), as a hardware walker with access-flag and dirty-state
   management (UML's ptrace modes emulate both with host protections
   instead). A present PTE whose frame is not RAM (a PFN mapping
-  of device memory) is refused and its fault becomes `SIGBUS`
-  `BUS_ADRERR`.
+  of device memory) maps the runtime's device memory with
+  `CONFIG_UML_VAN_HOST` (see Devices of the host runtime); without a
+  block there, or without the runtime, it is refused and its fault becomes
+  `SIGBUS` `BUS_ADRERR`.
 - TLB: `um_tlb_sync()` of a user mm collects the ranges whose PTEs changed
   (at most 8 runs, merged beyond) and calls `van_aspace_flush_tlb()` for
   them before the next run: TLB entries go, translations stay and are
@@ -446,7 +540,7 @@ them is `arch/um/include/shared/um_engine.h`.
   not on the task's 16 KiB kernel stack. Its allocations (operator new,
   `aligned_alloc`, `free`) use the C library's allocator, never the
   kernel's `malloc` wrappers; the throw helpers and static-initialisation
-  guards it needs are defined in `engine-host.c` (aborts and an atomic
+  guards it needs are defined in `cxx-host.c` (aborts and an atomic
   guard), which keeps the C++ exception and locale runtime out of the link.
 - FP/SIMD and TLS: the guest's V registers, FPCR, FPSR and `tpidr_el0` live
   in the task's register set; the engine installs the guest FPCR/FPSR only
@@ -512,13 +606,15 @@ them is `arch/um/include/shared/um_engine.h`.
   instructions the profile does not advertise (SVE, for example) still
   execute, and `MRS` of ID registers and `MIDR_EL1` returns the host's
   values, not the profile's. The engine mode has neither limitation.
-- Engine mode: a PFN mapping of non-RAM memory (device memory such as
-  the goldfish_address_space area) cannot be backed yet and faults with
-  `SIGBUS`. Before B1 the page provider has to return a host address for
-  such an area (with its own permissions and invalidation), or the tier-1
-  images have to be shown never to map it.
-- Engine mode is a Linux-host build: `engine-host.c` and the bundle
-  (`van-engine.o`) use the C library, `libstdc++.a`, ELF-only assembly
+- Device memory of the host runtime: host memory without a file (a
+  renderer's, `add_external()`) cannot be mapped in the ptrace and seccomp
+  modes. A block the runtime unmaps from a thread other than the kernel's
+  while userspace runs stays mapped until that userspace next enters the
+  kernel. The board suite does not show that goldfish_sync's held-interrupt
+  path ran (the runtime's model paces commands to the driver's array).
+- Engine mode is a Linux-host build: `engine-host.c`, `van-host.c`,
+  `cxx-host.c` and the bundle
+  (`van-bundle.o`) use the C library, `libstdc++.a`, ELF-only assembly
   directives and the kernel's `malloc` wrapping, and the host side calls
   `um_engine_translate()` and `os_signals_pending()` by name. For the
   freestanding kernel `um_engine.h` becomes a function table that the

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The runtime's configuration: the option file the kernel command line names
+// (vanrt=<path>, format below and in runtime/README.md) and the boot.json
+// that `vanimg prepare` wrote for an instance (images/README.md), which the
+// option file may name. boot.json gives the board (devices, disks, DT fstab,
+// transport); the option file gives the host side (where the consoles go,
+// forwards, logging, extensions) and may override any board setting.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace van::runtime {
+
+inline constexpr int kOptionFormat = 1;
+inline constexpr unsigned kDiskSlots = 5;  // vda..vde
+
+// Where a console port's output goes.
+struct Sink {
+    enum class Kind { Null, Stdout, Stderr, File };
+    Kind kind = Kind::Null;
+    std::string path;  // Kind::File
+
+    static bool parse(std::string_view text, Sink& out);  // null|stdout|stderr|file:<path>
+};
+
+struct DiskConfig {
+    std::string path;  // empty: a placeholder keeps the slot
+    bool read_only = false;
+};
+
+struct ConsolePortSpec {
+    uint32_t id = 0;
+    std::string name;
+    bool console = false;
+};
+
+struct Config {
+    std::string options_path;  // the vanrt= file
+    std::string boot_json;     // empty: no image (a test board)
+    int boot_json_format = 0;  // 0 without boot.json
+
+    // ---- board ----
+    int api_level = 37;  // major level; stock device set and console ports
+    std::string profile;  // boot.json profile id, informational
+    bool rng = true;
+    bool net = true;
+    bool battery = true;
+    bool sync = true;
+    bool pipe = true;  // goldfish_pipe at a060000
+    bool address_space = true;
+    bool rtc = true;
+    bool vsock = true;
+    bool console = true;
+    unsigned touchscreens = 1;
+    bool keyboard = true;
+    std::vector<ConsolePortSpec> console_ports;  // empty: the stock ports of api_level
+    std::array<DiskConfig, kDiskSlots> disks{};
+    // /firmware/android/fstab properties "<partition>.<property>" in order.
+    std::vector<std::pair<std::string, std::string>> dt_fstab;
+    uint64_t vsock_guest_cid = 77;
+    uint32_t vsock_pipe_port = 5000;
+    uint32_t adb_port = 5555;  // guest vsock port of adbd
+
+    // ---- host side ----
+    // Console port name ("hvc0", "hvc1", "uwb", ...) -> sink. Console ports
+    // without an entry: hvc0 to stdout, others dropped.
+    std::map<std::string, Sink> console_sinks;
+    bool console_input = false;  // stdin -> hvc0
+    // adb: host TCP address "host:port" forwarded to guest vsock adb_port
+    // (port 0: a free port, which the log names); empty: none.
+    std::string adb_forward;
+    Sink log{Sink::Kind::Stderr, {}};
+    bool log_debug = false;
+    int battery_capacity = 100;
+    bool battery_ac = true;
+    // Extensions to enable, by name, and their options ("ext.<name>.<key>").
+    std::vector<std::string> extensions;
+    std::map<std::string, std::string> extension_options;
+};
+
+// Disk slot index of "vda".."vde", or -1.
+int disk_slot(std::string_view name);
+
+// The option file: "key = value" lines, '#' starts a comment line.
+// Applies defaults, then boot.json (when the file names one), then the
+// file's own keys. Returns false with a reason.
+bool load_config(const std::string& options_path, Config& out, std::string* error);
+
+// The same from text; boot_json_text replaces reading the boot_json file
+// when not null (tests).
+bool parse_config(std::string_view options_text, const std::string* boot_json_text, Config& out,
+                  std::string* error);
+
+// Applies a boot.json document (format 1 or 2) to the board settings.
+bool apply_boot_json(std::string_view text, Config& cfg, std::string* error);
+
+// The stock emulator's virtio-console ports of an API level (the devices'
+// VirtioConsole::stock_ports()).
+std::vector<ConsolePortSpec> stock_console_ports(int api_level);
+
+}  // namespace van::runtime

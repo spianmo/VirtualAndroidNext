@@ -5,7 +5,8 @@
 # "K1-MARKER: <name>" line per passed step, "K1-MARKER: FAIL <name>" for a
 # failed one, and "K1-TIME: <name> <seconds>" for timed steps, then powers
 # off. kernel/tests/run-boot-test.sh checks the markers. The Android suite's
-# rootfs adds /etc/k3.sh (kernel/tests/k3/k3.sh), sourced at the end.
+# rootfs adds /etc/k3.sh (kernel/tests/k3/k3.sh), the board suite's
+# /etc/k4.sh (kernel/tests/k4/k4.sh), sourced at the end.
 export PATH=/bin
 
 failed=0
@@ -154,6 +155,14 @@ if [ -f /etc/k3.sh ]; then
 	t0=$(uptime_s)
 	. /etc/k3.sh
 	echo "K1-TIME: android-suite $(seconds "$t0" "$(uptime_s)")"
+fi
+
+# The board suite (make-test-rootfs.sh --suite board): the devices of the
+# host runtime's board through their stock drivers
+if [ -f /etc/k4.sh ]; then
+	t0=$(uptime_s)
+	. /etc/k4.sh
+	echo "K1-TIME: board-suite $(seconds "$t0" "$(uptime_s)")"
 fi
 
 echo "K1-TIME: boot-to-all-passed $(uptime_s)"

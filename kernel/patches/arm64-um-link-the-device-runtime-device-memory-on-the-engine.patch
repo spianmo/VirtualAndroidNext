@@ -1,0 +1,729 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 04:35:54 +0000
+Subject: [PATCH] arm64/um: link the device runtime; device memory on the
+ engine
+
+
+The host bundle now holds the shims of both the userspace engine and
+the device runtime: van-bundle.o is engine-host.o (CONFIG_UML_ENGINE),
+van-host.o (CONFIG_UML_VAN_HOST), cxx-host.o, their static libraries
+and the parts of libstdc++.a they use, linked as one relocatable
+object whose malloc, calloc and free are the C library's.
+
+- van-host.o is the only object that sees the runtime's C ABI
+  (van/um_host.h); it checks that the kernel's constants are the
+  runtime's.
+- cxx-host.o, split out of engine-host.c, holds the C++ runtime
+  support both need: operator new and delete (plain, array, sized,
+  nothrow) on the C library's allocator, std::nothrow, the throw
+  helpers of the C++ library, std::terminate and the pure-virtual
+  handler (all abort), and the static-initialisation guards, which
+  the runtime's threads may now race on.
+- Engine mode: the page provider backs a present entry outside physmem
+  with the runtime's device memory (a goldfish_address_space block),
+  with the permissions both the entry and the device allow; a page no
+  block backs, or an access only the entry allows, is SIGBUS as
+  before. The device may unmap a block while page table entries still
+  map it, so a run starts with a TLB flush of its address space when
+  the runtime's device-memory generation changed; translations stay
+  (device memory is never executable).
+---
+ arch/arm64/um/Kconfig                |   3 +
+ arch/arm64/um/engine.c               | 112 ++++++++++++++---
+ arch/arm64/um/os-Linux/Makefile      |  39 +++---
+ arch/arm64/um/os-Linux/cxx-host.c    | 127 +++++++++++++++++++
+ arch/arm64/um/os-Linux/engine-host.c |  96 --------------
+ arch/arm64/um/os-Linux/van-host.c    | 181 +++++++++++++++++++++++++++
+ arch/um/Makefile                     |  18 ++-
+ 7 files changed, 443 insertions(+), 133 deletions(-)
+ create mode 100644 arch/arm64/um/os-Linux/cxx-host.c
+ create mode 100644 arch/arm64/um/os-Linux/van-host.c
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index 77c1b7cd8a0a2bc5d161805d95de08aee15750f4..080dc12b9d70fc0bffcf5b8ac946d77360cfc7ba 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -20,6 +20,9 @@ config UML_ARM64
+ 	# the A64 userspace engine (engine/ of VirtualAndroidNext): UML_ENGINE
+ 	# links libvan_engine.a and engine/include
+ 	select UML_HAVE_ENGINE
++	# the device runtime (runtime/ of VirtualAndroidNext): UML_VAN_HOST
++	# links its libraries and runtime/include
++	select UML_HAVE_VAN_HOST
+ 
+ config 64BIT
+ 	def_bool y
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+index f77ce92a78fce3774093fe748f1bf18ee9988132..8241fa192e29d5eba383a49babb0f79fe4f68a0a 100644
+--- a/arch/arm64/um/engine.c
++++ b/arch/arm64/um/engine.c
+@@ -31,6 +31,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <um_engine.h>
++#include <um_van_host.h>
+ 
+ /* Guest instructions per van_run() call; interrupts end a run earlier */
+ #define ENGINE_BUDGET		(1UL << 20)
+@@ -45,12 +46,20 @@ static unsigned long *code_frames;
+ static unsigned long code_frames_nr;
+ 
+ /*
+- * The page walk of the current run refused a present page that is not
+- * RAM (a PFN mapping of device memory, not supported yet): its fault
+- * becomes SIGBUS instead of a page fault the kernel would resolve again.
++ * The page walk of the current run refused a present page that is not RAM
++ * and that no device backs (or not for the access): its fault becomes
++ * SIGBUS instead of a page fault the kernel would resolve again.
+  */
+ static unsigned long unbacked_page = -1UL;
+ 
++#ifdef CONFIG_UML_VAN_HOST
++/*
++ * The runtime's device-memory generation at the last run: when it has
++ * changed, TLB entries of device memory may be stale
++ */
++static unsigned long long devmem_generation;
++#endif
++
+ static int __init engine_frames_init(void)
+ {
+ 	if (!using_engine)
+@@ -117,6 +126,65 @@ void flush_icache_user_page(struct vm_area_struct *vma, struct page *page,
+  * sync. A present page without the requested permission is returned with
+  * the permissions it has (the engine reports a permission fault).
+  */
++/*
++ * Access flag and dirty state, as a hardware walker sets them: one atomic
++ * update of the entry; if the entry changed meanwhile, the access faults
++ * and is tried again.
++ */
++static int engine_update_pte(pte_t *ptep, pte_t *pte, unsigned int access)
++{
++	pte_t old = *pte;
++
++	if (pte_young(old) &&
++	    !((access & UM_ENGINE_ACCESS_WRITE) && pte_write(old) && !pte_dirty(old)))
++		return 0;
++	*pte = pte_mkyoung(old);
++	if ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(old))
++		*pte = pte_mkdirty(*pte);
++	if (cmpxchg(&ptep->pte, pte_val(old), pte_val(*pte)) != pte_val(old))
++		return -1;
++	return 0;
++}
++
++#ifdef CONFIG_UML_VAN_HOST
++/*
++ * A page outside physmem: device memory of the host runtime (a PFN
++ * mapping of a goldfish_address_space block), with the permissions both
++ * the entry and the device allow. A page no block backs, or an access the
++ * entry allows but the device does not, is SIGBUS.
++ */
++static int engine_translate_devmem(pte_t *ptep, pte_t pte, unsigned long va,
++				   unsigned long phys, unsigned int access,
++				   void **host, unsigned int *prot)
++{
++	unsigned int dprot, p = UM_ENGINE_PROT_READ;
++	void *dhost;
++
++	if (!uml_van_host_active ||
++	    os_van_host_devmem(phys, &dhost, &dprot, NULL, NULL) ||
++	    !(dprot & UM_VAN_HOST_PROT_READ))
++		goto bus;
++	if ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(pte) &&
++	    !(dprot & UM_VAN_HOST_PROT_WRITE))
++		goto bus;
++	if ((access & UM_ENGINE_ACCESS_EXEC) && pte_exec(pte) &&
++	    !(dprot & UM_VAN_HOST_PROT_EXEC))
++		goto bus;
++	if (engine_update_pte(ptep, &pte, access))
++		return -1;
++	if (pte_write(pte) && pte_dirty(pte) && (dprot & UM_VAN_HOST_PROT_WRITE))
++		p |= UM_ENGINE_PROT_WRITE;
++	if (pte_exec(pte) && (dprot & UM_VAN_HOST_PROT_EXEC))
++		p |= UM_ENGINE_PROT_EXEC;
++	*host = dhost;
++	*prot = p;
++	return 0;
++bus:
++	unbacked_page = va;
++	return -1;
++}
++#endif
++
+ int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
+ 			void **host, unsigned int *prot)
+ {
+@@ -135,26 +203,17 @@ int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
+ 		return -1;
+ 	phys = pte_val(pte) & PAGE_MASK;
+ 	if (phys >= physmem_size) {
++#ifdef CONFIG_UML_VAN_HOST
++		return engine_translate_devmem(ptep, pte, va, phys, access, host, prot);
++#else
+ 		unbacked_page = va;
+ 		return -1;
++#endif
+ 	}
+ 	pfn = phys >> PAGE_SHIFT;
+ 
+-	/*
+-	 * Access flag and dirty state, as a hardware walker sets them: one
+-	 * atomic update of the entry; if the entry changed meanwhile, the
+-	 * access faults and is tried again.
+-	 */
+-	if (!pte_young(pte) ||
+-	    ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(pte) && !pte_dirty(pte))) {
+-		pte_t old = pte;
+-
+-		pte = pte_mkyoung(pte);
+-		if ((access & UM_ENGINE_ACCESS_WRITE) && pte_write(pte))
+-			pte = pte_mkdirty(pte);
+-		if (cmpxchg(&ptep->pte, pte_val(old), pte_val(pte)) != pte_val(old))
+-			return -1;
+-	}
++	if (engine_update_pte(ptep, &pte, access))
++		return -1;
+ 	if (pte_write(pte) && pte_dirty(pte))
+ 		p |= UM_ENGINE_PROT_WRITE;
+ 	if (pte_exec(pte)) {
+@@ -275,6 +334,23 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 		 */
+ 		local_irq_disable();
+ 		current_mm_sync();
++#ifdef CONFIG_UML_VAN_HOST
++		/*
++		 * Device memory the runtime unmapped may still be in the
++		 * TLB (its page table entries need not have changed): drop
++		 * the TLB, translations stay. The vCPU's TLB holds only the
++		 * selected address space; another one is flushed when it is
++		 * selected.
++		 */
++		if (uml_van_host_active) {
++			unsigned long long gen = os_van_host_devmem_generation();
++
++			if (gen != devmem_generation) {
++				devmem_generation = gen;
++				os_engine_flush_tlb(mm->context.engine, 0, ~0UL);
++			}
++		}
++#endif
+ 		unbacked_page = -1UL;
+ 		kind = os_engine_run(mm->context.engine, regs, ENGINE_BUDGET,
+ 				     step, &ex);
+diff --git a/arch/arm64/um/os-Linux/Makefile b/arch/arm64/um/os-Linux/Makefile
+index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1a3f4290c 100644
+--- a/arch/arm64/um/os-Linux/Makefile
++++ b/arch/arm64/um/os-Linux/Makefile
+@@ -9,25 +9,34 @@ obj-y = mcontext.o registers.o
+ 
+ USER_OBJS := $(obj-y)
+ 
+-# umlmode=engine: the host shim, the engine's static library and the parts
+-# of the C++ runtime the library uses, as one relocatable object, so the
+-# kernel's own link needs no extra libraries.
+-obj-$(CONFIG_UML_ENGINE) += van-engine.o
+-USER_OBJS += engine-host.o
+-targets += engine-host.o
++# The host bundle: the shims of the userspace engine (umlmode=engine) and of
++# the device runtime (vanrt=), the C++ runtime support they share, their
++# static libraries and the parts of the C++ runtime those use, as one
++# relocatable object, so the kernel's own link needs no extra libraries.
++van-host-$(CONFIG_UML_ENGINE) += engine-host.o
++van-host-$(CONFIG_UML_VAN_HOST) += van-host.o
++van-host-libs-$(CONFIG_UML_ENGINE) += $(UML_ENGINE_LIB)
++van-host-libs-$(CONFIG_UML_VAN_HOST) += $(UML_RUNTIME_LIBS)
++ifneq ($(van-host-y),)
++van-host-y += cxx-host.o
++obj-y += van-bundle.o
++endif
++USER_OBJS += engine-host.o van-host.o cxx-host.o
++targets += engine-host.o van-host.o cxx-host.o
+ CFLAGS_engine-host.o += -I$(UML_ENGINE_INCLUDE)
++CFLAGS_van-host.o += -I$(UML_RUNTIME_INCLUDE)
+ 
+ # The bundle allocates from the C library, not through the kernel's malloc
+-# wrappers (see engine-host.c).
+-ENGINE_REAL_ALLOC := $(foreach f,malloc calloc free,--redefine-sym $(f)=__real_$(f))
++# wrappers (see cxx-host.c).
++BUNDLE_REAL_ALLOC := $(foreach f,malloc calloc free,--redefine-sym $(f)=__real_$(f))
+ 
+-quiet_cmd_engine_bundle = LD      $@
+-      cmd_engine_bundle = $(LD) -r -o $@ $(obj)/engine-host.o \
+-			  --whole-archive $(UML_ENGINE_LIB) --no-whole-archive \
+-			  $(UML_ENGINE_CXXLIB) && \
+-			  $(OBJCOPY) $(ENGINE_REAL_ALLOC) $@
++quiet_cmd_van_bundle = LD      $@
++      cmd_van_bundle = $(LD) -r -o $@ $(addprefix $(obj)/,$(van-host-y)) \
++			  --whole-archive $(van-host-libs-y) --no-whole-archive \
++			  $(UML_HOST_CXXLIB) && \
++			  $(OBJCOPY) $(BUNDLE_REAL_ALLOC) $@
+ 
+-$(obj)/van-engine.o: $(obj)/engine-host.o $(UML_ENGINE_LIB) FORCE
+-	$(call if_changed,engine_bundle)
++$(obj)/van-bundle.o: $(addprefix $(obj)/,$(van-host-y)) $(van-host-libs-y) FORCE
++	$(call if_changed,van_bundle)
+ 
+ include $(srctree)/arch/um/scripts/Makefile.rules
+diff --git a/arch/arm64/um/os-Linux/cxx-host.c b/arch/arm64/um/os-Linux/cxx-host.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2e3204aee77c469564f0da3b102235894223388
+--- /dev/null
++++ b/arch/arm64/um/os-Linux/cxx-host.c
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * C++ runtime support of the host bundle (van-bundle.o): the userspace
++ * engine and the device runtime are C++ built without exceptions, linked
++ * with the parts of the compiler's libstdc++.a they use. The definitions
++ * here keep the rest of the C++ runtime out of the link: the allocation
++ * functions, the throw helpers (which would only terminate), the guards of
++ * function-local statics and the handlers of programming errors.
++ *
++ * The kernel's link wraps malloc, calloc and free (kmalloc and kfree once
++ * the kernel is up, which may sleep and must not see C library memory, and
++ * must not run on the runtime's own threads), so every allocation of the
++ * bundle goes to the C library's allocator: operator new and delete call
++ * it directly, and the build renames the bundle's malloc, calloc and free
++ * references to the __real_ ones (realloc, aligned_alloc and posix_memalign
++ * are not wrapped).
++ */
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++extern void *__real_malloc(size_t size);
++extern void __real_free(void *ptr);
++
++#define DEFINE(ret, name, ...) ret name(__VA_ARGS__); ret name(__VA_ARGS__)
++
++static void *must_alloc(size_t size)
++{
++	void *p = __real_malloc(size ? size : 1);
++
++	if (!p)
++		abort();
++	return p;
++}
++
++/* operator new and new[], plain and nothrow */
++DEFINE(void *, _Znwm, size_t size) { return must_alloc(size); }
++DEFINE(void *, _Znam, size_t size) { return must_alloc(size); }
++DEFINE(void *, _ZnwmRKSt9nothrow_t, size_t size, const void *tag)
++{
++	(void)tag;
++	return __real_malloc(size ? size : 1);
++}
++DEFINE(void *, _ZnamRKSt9nothrow_t, size_t size, const void *tag)
++{
++	(void)tag;
++	return __real_malloc(size ? size : 1);
++}
++
++/* operator delete and delete[], plain, sized and nothrow */
++DEFINE(void, _ZdlPv, void *ptr) { __real_free(ptr); }
++DEFINE(void, _ZdaPv, void *ptr) { __real_free(ptr); }
++DEFINE(void, _ZdlPvm, void *ptr, size_t size) { (void)size; __real_free(ptr); }
++DEFINE(void, _ZdaPvm, void *ptr, size_t size) { (void)size; __real_free(ptr); }
++DEFINE(void, _ZdlPvRKSt9nothrow_t, void *ptr, const void *tag) { (void)tag; __real_free(ptr); }
++DEFINE(void, _ZdaPvRKSt9nothrow_t, void *ptr, const void *tag) { (void)tag; __real_free(ptr); }
++
++/* std::nothrow (an empty struct) */
++const char _ZSt7nothrow[1];
++
++/*
++ * Throw helpers of the C++ library (bits/functexcept.h) and the
++ * pure-virtual handlers: in code built without exceptions they would only
++ * terminate. Defining them keeps the library's exception classes and their
++ * locale and string machinery out of the link.
++ */
++#define NORETURN_ABORT(name, ...)					\
++	void name(__VA_ARGS__) __attribute__((noreturn));		\
++	void name(__VA_ARGS__) { abort(); }
++NORETURN_ABORT(__cxa_pure_virtual, void)
++NORETURN_ABORT(__cxa_deleted_virtual, void)
++NORETURN_ABORT(_ZSt17__throw_bad_allocv, void)
++NORETURN_ABORT(_ZSt28__throw_bad_array_new_lengthv, void)
++NORETURN_ABORT(_ZSt21__throw_bad_exceptionv, void)
++NORETURN_ABORT(_ZSt16__throw_bad_castv, void)
++NORETURN_ABORT(_ZSt18__throw_bad_typeidv, void)
++NORETURN_ABORT(_ZSt25__throw_bad_function_callv, void)
++NORETURN_ABORT(_ZSt19__throw_logic_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt20__throw_domain_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt24__throw_invalid_argumentPKc, const char *what)
++NORETURN_ABORT(_ZSt20__throw_length_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt20__throw_out_of_rangePKc, const char *what)
++NORETURN_ABORT(_ZSt24__throw_out_of_range_fmtPKcz, const char *fmt, ...)
++NORETURN_ABORT(_ZSt21__throw_runtime_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt19__throw_range_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt22__throw_overflow_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt23__throw_underflow_errorPKc, const char *what)
++NORETURN_ABORT(_ZSt20__throw_system_errori, int err)
++
++/*
++ * Guards of function-local statics (Itanium C++ ABI): byte 0 of the guard
++ * says "initialized", byte 1 "being initialized"; other threads spin until
++ * it is done. No recursion detection, which needs the exception runtime;
++ * nothing in the bundle initializes recursively.
++ */
++int __cxa_guard_acquire(uint64_t *guard);
++void __cxa_guard_release(uint64_t *guard);
++void __cxa_guard_abort(uint64_t *guard);
++
++int __cxa_guard_acquire(uint64_t *guard)
++{
++	uint8_t *g = (uint8_t *)guard;
++
++	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE))
++		return 0;
++	while (__atomic_exchange_n(&g[1], 1, __ATOMIC_ACQUIRE))
++		;
++	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE)) {
++		__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
++		return 0;
++	}
++	return 1;
++}
++
++void __cxa_guard_release(uint64_t *guard)
++{
++	uint8_t *g = (uint8_t *)guard;
++
++	__atomic_store_n(&g[0], 1, __ATOMIC_RELEASE);
++	__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
++}
++
++void __cxa_guard_abort(uint64_t *guard)
++{
++	__atomic_store_n(&((uint8_t *)guard)[1], 0, __ATOMIC_RELEASE);
++}
+diff --git a/arch/arm64/um/os-Linux/engine-host.c b/arch/arm64/um/os-Linux/engine-host.c
+index a60774ec8bf520268c04ecf8c2fff9702f425dfc..13cf5352e8da8576309b5e3022c9b57c3da49d1e 100644
+--- a/arch/arm64/um/os-Linux/engine-host.c
++++ b/arch/arm64/um/os-Linux/engine-host.c
+@@ -102,102 +102,6 @@ asm(".text\n"
+ 
+ volatile int os_engine_running;
+ 
+-/*
+- * The engine allocates with operator new and delete, aligned_alloc and
+- * free. The kernel's link wraps malloc, calloc and free (kmalloc and kfree
+- * once the kernel is up, which may sleep and must not see C library
+- * memory), so the engine's allocations go to the C library's allocator
+- * directly: these definitions keep the C++ runtime's operator new out of
+- * the link, and the build renames the bundle's malloc, calloc and free
+- * references to the __real_ ones (realloc is not wrapped).
+- */
+-extern void *__real_malloc(size_t size);
+-extern void __real_free(void *ptr);
+-
+-void *_Znwm(size_t size);
+-void *_ZnwmRKSt9nothrow_t(size_t size, const void *tag);
+-void _ZdlPv(void *ptr);
+-void _ZdlPvm(void *ptr, size_t size);
+-
+-void *_Znwm(size_t size)
+-{
+-	void *p = __real_malloc(size ? size : 1);
+-
+-	if (!p)
+-		abort();
+-	return p;
+-}
+-
+-void *_ZnwmRKSt9nothrow_t(size_t size, const void *tag)
+-{
+-	(void)tag;
+-	return __real_malloc(size ? size : 1);
+-}
+-
+-void _ZdlPv(void *ptr)
+-{
+-	__real_free(ptr);
+-}
+-
+-void _ZdlPvm(void *ptr, size_t size)
+-{
+-	(void)size;
+-	__real_free(ptr);
+-}
+-
+-/*
+- * The engine is built without exceptions: the C++ runtime's throw helpers
+- * would only terminate. Defining them keeps its exception and locale
+- * machinery out of the link.
+- */
+-#define NORETURN_ABORT(name, ...)					\
+-	void name(__VA_ARGS__) __attribute__((noreturn));		\
+-	void name(__VA_ARGS__) { abort(); }
+-NORETURN_ABORT(_ZSt17__throw_bad_allocv, void)
+-NORETURN_ABORT(_ZSt28__throw_bad_array_new_lengthv, void)
+-NORETURN_ABORT(_ZSt20__throw_length_errorPKc, const char *what)
+-NORETURN_ABORT(_ZSt20__throw_system_errori, int err)
+-NORETURN_ABORT(_ZSt24__throw_out_of_range_fmtPKcz, const char *fmt, ...)
+-NORETURN_ABORT(_ZSt20__throw_out_of_rangePKc, const char *what)
+-
+-/*
+- * Guards of function-local statics (Itanium C++ ABI): byte 0 of the guard
+- * says "initialized", byte 1 "being initialized". No recursion detection,
+- * which needs the exception runtime; the engine has no recursive
+- * initialization.
+- */
+-int __cxa_guard_acquire(uint64_t *guard);
+-void __cxa_guard_release(uint64_t *guard);
+-void __cxa_guard_abort(uint64_t *guard);
+-
+-int __cxa_guard_acquire(uint64_t *guard)
+-{
+-	uint8_t *g = (uint8_t *)guard;
+-
+-	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE))
+-		return 0;
+-	while (__atomic_exchange_n(&g[1], 1, __ATOMIC_ACQUIRE))
+-		;
+-	if (__atomic_load_n(&g[0], __ATOMIC_ACQUIRE)) {
+-		__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
+-		return 0;
+-	}
+-	return 1;
+-}
+-
+-void __cxa_guard_release(uint64_t *guard)
+-{
+-	uint8_t *g = (uint8_t *)guard;
+-
+-	__atomic_store_n(&g[0], 1, __ATOMIC_RELEASE);
+-	__atomic_store_n(&g[1], 0, __ATOMIC_RELEASE);
+-}
+-
+-void __cxa_guard_abort(uint64_t *guard)
+-{
+-	__atomic_store_n(&((uint8_t *)guard)[1], 0, __ATOMIC_RELEASE);
+-}
+-
+ static int translate(void *ctx, uint64_t va, uint32_t access, van_page *page)
+ {
+ 	void *host;
+diff --git a/arch/arm64/um/os-Linux/van-host.c b/arch/arm64/um/os-Linux/van-host.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c2894f70e5e2
+--- /dev/null
++++ b/arch/arm64/um/os-Linux/van-host.c
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Host side of the device runtime (CONFIG_UML_VAN_HOST): the only object
++ * that sees the runtime's C ABI (van/um_host.h). It is linked with the
++ * runtime's static libraries into the host bundle (van-bundle.o) and turns
++ * the kernel's os_van_host_* calls (um_van_host.h) into runtime calls.
++ */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <van/um_host.h>
++#include <um_van_host.h>
++
++#define LAYOUT(cond) _Static_assert(cond, #cond)
++
++LAYOUT(UM_VAN_HOST_MODE_ENGINE == VAN_UM_MODE_ENGINE);
++LAYOUT(UM_VAN_HOST_MODE_PTRACE == VAN_UM_MODE_PTRACE);
++LAYOUT(UM_VAN_HOST_MODE_SECCOMP == VAN_UM_MODE_SECCOMP);
++LAYOUT(UM_VAN_HOST_IRQ_LEVEL == VAN_UM_IRQ_LEVEL);
++LAYOUT(UM_VAN_HOST_IRQ_EDGE == VAN_UM_IRQ_EDGE);
++LAYOUT(UM_VAN_HOST_PROT_READ == VAN_UM_PROT_READ);
++LAYOUT(UM_VAN_HOST_PROT_WRITE == VAN_UM_PROT_WRITE);
++LAYOUT(UM_VAN_HOST_PROT_EXEC == VAN_UM_PROT_EXEC);
++LAYOUT(sizeof(unsigned long) == sizeof(uint64_t));
++
++int os_van_host_init(const char *options, void *ram, unsigned long long ram_size,
++		     unsigned int page_size, int mode, char *error, int error_size)
++{
++	struct van_um_host_init_args args = {
++		.abi_version = VAN_UM_HOST_ABI_VERSION,
++		.size = sizeof(args),
++		.options = options,
++		.ram_host = ram,
++		.ram_size = ram_size,
++		.page_size = page_size,
++		.mode = (uint32_t)mode,
++	};
++
++	if (van_um_host_abi_version() != VAN_UM_HOST_ABI_VERSION) {
++		snprintf(error, error_size, "the runtime's ABI is version %u, the kernel's %u",
++			 van_um_host_abi_version(), VAN_UM_HOST_ABI_VERSION);
++		return -1;
++	}
++	return van_um_host_init(&args, error, error_size);
++}
++
++const void *os_van_host_dtb(unsigned long *size)
++{
++	size_t len = 0;
++	const void *blob = van_um_host_dtb(&len);
++
++	*size = len;
++	return blob;
++}
++
++int os_van_host_start(char *error, int error_size)
++{
++	return van_um_host_start(error, error_size);
++}
++
++void os_van_host_stop(void)
++{
++	van_um_host_stop();
++}
++
++unsigned int os_van_host_region_count(void)
++{
++	return van_um_host_mmio_region_count();
++}
++
++int os_van_host_region(unsigned int index, unsigned long *base,
++		       unsigned long *size, const char **name)
++{
++	struct van_um_host_region r;
++
++	if (van_um_host_mmio_region(index, &r))
++		return -1;
++	*base = r.base;
++	*size = r.size;
++	*name = r.name;
++	return 0;
++}
++
++int os_van_host_map(unsigned long phys, unsigned long size, unsigned long *handle)
++{
++	uint64_t h;
++
++	if (van_um_host_mmio_map(phys, size, &h))
++		return -1;
++	*handle = h;
++	return 0;
++}
++
++unsigned long os_van_host_read(unsigned long handle, unsigned long offset, int size)
++{
++	return van_um_host_mmio_read(handle, offset, (uint32_t)size);
++}
++
++void os_van_host_write(unsigned long handle, unsigned long offset, int size,
++		       unsigned long value)
++{
++	van_um_host_mmio_write(handle, offset, (uint32_t)size, value);
++}
++
++unsigned int os_van_host_irq_count(void)
++{
++	return van_um_host_irq_count();
++}
++
++int os_van_host_irq_fd(void)
++{
++	return van_um_host_irq_fd();
++}
++
++void os_van_host_irq_drain(void)
++{
++	van_um_host_irq_drain();
++}
++
++int os_van_host_irq_next(unsigned int from)
++{
++	return van_um_host_irq_next(from);
++}
++
++void os_van_host_irq_mask(unsigned int line)
++{
++	van_um_host_irq_mask(line);
++}
++
++void os_van_host_irq_unmask(unsigned int line)
++{
++	van_um_host_irq_unmask(line);
++}
++
++void os_van_host_irq_ack(unsigned int line)
++{
++	van_um_host_irq_ack(line);
++}
++
++int os_van_host_irq_retrigger(unsigned int line)
++{
++	return van_um_host_irq_retrigger(line);
++}
++
++int os_van_host_irq_set_trigger(unsigned int line, unsigned int trigger)
++{
++	return van_um_host_irq_set_trigger(line, trigger);
++}
++
++int os_van_host_devmem(unsigned long phys, void **host, unsigned int *prot,
++		       int *fd, unsigned long long *offset)
++{
++	struct van_um_host_devmem m;
++
++	if (van_um_host_devmem_lookup(phys, &m))
++		return -1;
++	if (host)
++		*host = m.host;
++	if (prot)
++		*prot = m.prot;
++	if (fd)
++		*fd = m.fd;
++	if (offset)
++		*offset = m.fd_offset;
++	return 0;
++}
++
++unsigned long long os_van_host_devmem_generation(void)
++{
++	return van_um_host_devmem_generation();
++}
++
++int os_van_host_devmem_fds(int *fds, int max)
++{
++	int32_t got[8];
++	uint32_t i, n = van_um_host_devmem_fds(got, 8);
++
++	for (i = 0; i < n && i < 8 && (int)i < max; i++)
++		fds[i] = got[i];
++	return (int)n;
++}
+diff --git a/arch/um/Makefile b/arch/um/Makefile
+index 733c9b534c7826cee11d45077fcb8a6211e42dc6..348689f01c2c365bdf179ebcb07b5c2d58844eb7 100644
+--- a/arch/um/Makefile
++++ b/arch/um/Makefile
+@@ -149,14 +149,24 @@ LD_FLAGS_CMDLINE = $(foreach opt,$(KBUILD_LDFLAGS) $(LDFLAGS_EXECSTACK),-Wl,$(op
+ # Used by link-vmlinux.sh which has special support for um link
+ export CFLAGS_vmlinux := $(LINK-y) $(LINK_WRAPS) $(LD_FLAGS_CMDLINE) $(CC_FLAGS_LTO)
+ 
+-# The userspace engine (CONFIG_UML_ENGINE): its static library and public
+-# headers, given on the command line, and the C++ runtime it needs.
++# The userspace engine (CONFIG_UML_ENGINE) and the device runtime
++# (CONFIG_UML_VAN_HOST): their static libraries and public headers, given on
++# the command line, and the C++ runtime they need.
+ ifdef CONFIG_UML_ENGINE
+ ifeq ($(and $(UML_ENGINE_LIB),$(UML_ENGINE_INCLUDE)),)
+ $(error CONFIG_UML_ENGINE needs UML_ENGINE_LIB=<libvan_engine.a> UML_ENGINE_INCLUDE=<engine/include>)
+ endif
+-UML_ENGINE_CXXLIB := $(shell $(CC) -print-file-name=libstdc++.a)
+-export UML_ENGINE_LIB UML_ENGINE_INCLUDE UML_ENGINE_CXXLIB
++export UML_ENGINE_LIB UML_ENGINE_INCLUDE
++endif
++ifdef CONFIG_UML_VAN_HOST
++ifeq ($(and $(UML_RUNTIME_LIBS),$(UML_RUNTIME_INCLUDE)),)
++$(error CONFIG_UML_VAN_HOST needs UML_RUNTIME_LIBS=<libraries> UML_RUNTIME_INCLUDE=<runtime/include>)
++endif
++export UML_RUNTIME_LIBS UML_RUNTIME_INCLUDE
++endif
++ifneq ($(CONFIG_UML_ENGINE)$(CONFIG_UML_VAN_HOST),)
++UML_HOST_CXXLIB := $(shell $(CC) -print-file-name=libstdc++.a)
++export UML_HOST_CXXLIB
+ endif
+ 
+ # When cleaning we don't include .config, so we don't include

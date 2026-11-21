@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The Linux-host runtime: everything on the host side of the UML kernel's
+// bridge (van/um_host.h). It owns the ranchu board (devices/), its backends
+// (disk files, console sinks, the vsock services and forwards), the device
+// memory area, the interrupt kick and the device worker threads.
+//
+// Lifecycle (runtime/README.md): create() early in the kernel's boot, before
+// its allocator is up (no threads yet); start() once it is, before drivers
+// probe; stop() from the kernel's exit path. The runtime never calls kernel
+// code; the kernel calls it through the C ABI on its host thread.
+#pragma once
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "van/devices/clock.h"
+#include "van/devices/event_loop.h"
+#include "van/devices/guest_memory.h"
+#include "van/devices/irq.h"
+#include "van/devices/ranchu_board.h"
+#include "van/runtime/config.h"
+#include "van/runtime/device_memory.h"
+
+namespace van::runtime {
+
+class Runtime;
+class ConsoleSinks;
+class AdbForward;
+class StdinPump;
+
+// An extension adds host services to the runtime (test services; later the
+// graphics and pipe-service components). The build links a list of them
+// (van_runtime_extensions()); the option file's `extensions` key enables
+// them by name. init() runs in Runtime::create() (no threads yet), start()
+// in Runtime::start(), stop() first in Runtime::stop().
+struct Extension {
+    const char* name;
+    bool (*init)(Runtime& runtime, std::string* error);
+    bool (*start)(Runtime& runtime, std::string* error);
+    void (*stop)(Runtime& runtime);
+};
+
+struct RamInfo {
+    void* host = nullptr;  // host address of guest-physical 0
+    uint64_t size = 0;
+};
+
+enum class UserMode { Engine, Ptrace, Seccomp };
+
+class Runtime {
+public:
+    static std::unique_ptr<Runtime> create(Config config, RamInfo ram, UserMode mode, std::string* error);
+    ~Runtime();
+    Runtime(const Runtime&) = delete;
+    Runtime& operator=(const Runtime&) = delete;
+
+    bool start(std::string* error);
+    // Idempotent. Stops extensions, forwards and worker threads, then
+    // destroys the board and closes the backends.
+    void stop();
+    bool started() const { return started_; }
+
+    const Config& config() const { return config_; }
+    UserMode mode() const { return mode_; }
+    devices::GuestMemory& memory() { return memory_; }
+    devices::IrqController& irqs() { return irqs_; }
+    devices::ranchu::RanchuBoard& board() { return *board_; }
+    DeviceMemory& device_memory() { return device_memory_; }
+    const devices::Clock& clock() const { return clock_; }
+    // The models' background executor and scheduler; extensions may post
+    // short work here (not before start()). Never a call that waits for the
+    // guest (GoldfishSync::create_timeline(), create_fence()): the models'
+    // timers that the guest's reply may need run on this thread; use a
+    // thread of the extension's own (start_host_thread()).
+    devices::EventLoop& loop() { return *device_loop_; }
+    const std::vector<uint8_t>& dtb() const { return dtb_; }
+
+    // The interrupt kick (van_um_host_irq_*).
+    int irq_fd() const { return kick_read_; }
+    void irq_drain();
+    void irq_unmask(unsigned line);
+
+    // Runtime log (the option file's `log`). Any thread.
+    void log(const char* format, ...) __attribute__((format(printf, 2, 3)));
+    void debug(const char* format, ...) __attribute__((format(printf, 2, 3)));
+
+private:
+    Runtime(Config config, RamInfo ram, UserMode mode);
+    bool build(std::string* error);
+    bool open_disks(std::string* error);
+    devices::ranchu::BoardOptions board_options();
+    static void kick(void* opaque, unsigned line);
+    void kick_now();
+    void vlog(bool debug, const char* format, va_list args);
+
+    Config config_;
+    RamInfo ram_;
+    UserMode mode_;
+    devices::HostClock clock_;
+    devices::GuestMemory memory_;
+    devices::IrqController irqs_;
+    DeviceMemory device_memory_;
+    int log_fd_ = 2;
+    bool log_owned_ = false;
+    int kick_read_ = -1;
+    int kick_write_ = -1;
+    std::atomic<bool> kicked_{false};
+    std::unique_ptr<devices::EventLoop> virtio_loop_;
+    std::unique_ptr<devices::EventLoop> device_loop_;
+    std::vector<std::unique_ptr<devices::virtio::BlockBackend>> backends_;
+    std::unique_ptr<ConsoleSinks> consoles_;
+    std::unique_ptr<AdbForward> adb_;
+    std::unique_ptr<StdinPump> stdin_pump_;
+    std::vector<const Extension*> extensions_;
+    std::unique_ptr<devices::ranchu::RanchuBoard> board_;
+    std::vector<uint8_t> dtb_;
+    bool started_ = false;
+    bool stopped_ = false;
+};
+
+// Runs fn on a new thread with every signal blocked (the UML kernel's host
+// signals must only reach its own thread). Returns a joinable thread.
+std::thread start_host_thread(std::function<void()> fn);
+
+// The process's runtime (set by the C ABI's van_um_host_init), or null.
+Runtime* current();
+
+}  // namespace van::runtime
+
+// The extensions linked into this build, a null-terminated list. The
+// runtime's own definition is weak and lists none; a library that defines it
+// (linked whole into the kernel's host bundle) provides the list.
+extern "C" const van::runtime::Extension* const* van_runtime_extensions(void);

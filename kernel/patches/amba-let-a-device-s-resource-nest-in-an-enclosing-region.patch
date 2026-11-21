@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 04:35:54 +0000
+Subject: [PATCH] amba: let a device's resource nest in an enclosing region
+
+
+amba_device_add() claims the device's range with request_resource(),
+which fails with -EBUSY when a region already covers it. A bus window
+registered as one resource (the logic_iomem region of User-Mode Linux's
+host runtime, which covers the board's PL031) therefore keeps every
+AMBA device inside it from probing, while the platform devices next to
+it nest under it (platform_device_add() uses insert_resource()).
+
+Claim the range under the region that encloses it, as deep as such
+regions go: a range strictly inside a region nests under it. A range
+that equals a region, only partly overlaps one or would enclose one
+still fails with -EBUSY, and an unclaimed range is claimed, as before.
+Unlike insert_resource(), the device never takes existing regions as
+its children, so an overlap in the device tree is not accepted.
+---
+ drivers/amba/bus.c | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/amba/bus.c b/drivers/amba/bus.c
+index d58f9550f8775d6f57b0d95baf6fde487143f493..6cd1d2ab052089bfaad9c51978557a43e391aba2 100644
+--- a/drivers/amba/bus.c
++++ b/drivers/amba/bus.c
+@@ -536,9 +536,26 @@ int amba_device_add(struct amba_device *dev, struct resource *parent)
+ 
+ 	fwnode_handle_get(dev_fwnode(&dev->dev));
+ 
+-	ret = request_resource(parent, &dev->res);
+-	if (ret)
+-		return ret;
++	/*
++	 * Claim the range under the region that encloses it (a bus window
++	 * such as the MMIO-call bus of User-Mode Linux), as deep as such
++	 * regions go. A range that equals a region, only partly overlaps
++	 * one or would enclose one still fails; the device never adopts
++	 * existing regions as its children.
++	 */
++	for (;;) {
++		struct resource *conflict;
++
++		conflict = request_resource_conflict(parent, &dev->res);
++		if (!conflict)
++			break;
++		if (conflict->start > dev->res.start ||
++		    conflict->end < dev->res.end ||
++		    (conflict->start == dev->res.start &&
++		     conflict->end == dev->res.end))
++			return -EBUSY;
++		parent = conflict;
++	}
+ 
+ 	/* If primecell ID isn't hard-coded, figure it out */
+ 	if (!dev->periphid) {

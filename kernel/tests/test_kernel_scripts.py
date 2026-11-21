@@ -338,7 +338,11 @@ def boot_test_argument_cases(tmp: Path) -> None:
     rootfs = SCRIPTS / "make-test-rootfs.sh"
     work = str(tmp / "work")
     expect("run-boot-test: an unknown suite", shell(boot, "--suite", "k9"), 2,
-           "--suite is common or android")
+           "--suite is common, android or board")
+    expect("run-boot-test: the board suite needs no Android root",
+           shell(boot, "--suite", "board", "--kernel", str(tmp / "no-linux"),
+                 "--rootfs", str(tmp / "no-rootfs.img")), 2,
+           f"no kernel at {tmp / 'no-linux'}")
     expect("run-boot-test: the android suite without an Android root",
            shell(boot, "--work", work, "--suite", "android"), 2,
            "--suite android needs --android-sysroot")
@@ -349,7 +353,7 @@ def boot_test_argument_cases(tmp: Path) -> None:
            "--suite android needs --android-sysroot")
     expect("make-test-rootfs: an unknown suite",
            shell(rootfs, "--out", str(tmp / "x.img"), "--suite", "k9"), 2,
-           "--suite is common or android")
+           "--suite is common, android or board")
     global failures
     ok = not os.path.exists(work)
     print(f"{'ok' if ok else 'FAIL'}: run-boot-test: refused arguments make no work directory")

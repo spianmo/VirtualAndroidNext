@@ -6,7 +6,7 @@
 #
 #   build.sh --src <kernel work repo> --out <build dir>
 #            [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree]
-#            [--engine-lib <libvan_engine.a>]
+#            [--engine-lib <libvan_engine.a>] [--test-extension]
 #
 # The source must be the series: a clean work tree whose HEAD tree is the
 # final tree of kernel/patches/series.tsv. --dev-tree accepts any tree (work
@@ -26,16 +26,19 @@
 # checkout (CMake, Release, with the kernel's code generation: no outline
 # atomics, stack protector or fortified string functions; in
 # <out>/van-engine); its headers are always engine/include of this
-# checkout.
+# checkout. With CONFIG_UML_VAN_HOST it also links the device runtime
+# (runtime/ and devices/, built in the same CMake tree; headers from
+# runtime/include); --test-extension adds the runtime's test extension
+# (runtime/tests/extension/), for the board boot test only.
 set -euo pipefail
 export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 kroot=$(cd "$here/.." && pwd)
 
-src= out= jobs=16 build=1 dev_tree=0 engine_lib=
+src= out= jobs=16 build=1 dev_tree=0 engine_lib= test_extension=0
 fragments=()
-usage="usage: build.sh --src <dir> --out <dir> [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree] [--engine-lib <file>]"
+usage="usage: build.sh --src <dir> --out <dir> [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree] [--engine-lib <file>] [--test-extension]"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--src) src=$2; shift 2 ;;
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
 	--no-build) build=0; shift ;;
 	--dev-tree) dev_tree=1; shift ;;
 	--engine-lib) engine_lib=$2; shift 2 ;;
+	--test-extension) test_extension=1; shift ;;
 	*) echo "build.sh: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -105,38 +109,61 @@ timeout 600 python3 -I -B "$here/check-config.py" --src "$src" --config "$out/.c
 
 [ "$build" -eq 1 ] || exit 0
 rm -f "$out/build-stamp"
-engine_args=()
-if grep -q '^CONFIG_UML_ENGINE=y$' "$out/.config"; then
-	if [ -z "$engine_lib" ]; then
-		eng=$out/van-engine
-		# a build tree of another checkout cannot be reused
-		if [ -f "$eng/CMakeCache.txt" ] &&
-		   ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$eng/CMakeCache.txt"; then
-			rm -rf "$eng"
-		fi
-		echo "build.sh: building the userspace engine in $eng"
-		# the kernel's code generation: no outline atomics (libgcc
-		# helpers), no stack protector (__stack_chk_*), no fortified
-		# string functions (__*_chk)
-		cflags="-mno-outline-atomics -fno-stack-protector -U_FORTIFY_SOURCE"
-		timeout 900 cmake -S "$root" -B "$eng" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-			-DVAN_ENABLE=engine -DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags" \
-			</dev/null >"$out/van-engine.log" 2>&1 ||
-			{ tail -n 30 "$out/van-engine.log" >&2; exit 1; }
-		nice -n 10 timeout 3600 cmake --build "$eng" --target van_engine -j "$jobs" \
-			</dev/null >>"$out/van-engine.log" 2>&1 ||
-			{ tail -n 30 "$out/van-engine.log" >&2; exit 1; }
-		engine_lib=$eng/engine/libvan_engine.a
+want_engine=0 want_runtime=0
+grep -q '^CONFIG_UML_ENGINE=y$' "$out/.config" && want_engine=1
+grep -q '^CONFIG_UML_VAN_HOST=y$' "$out/.config" && want_runtime=1
+host_args=()
+host_libs=()
+if [ "$want_engine" -eq 1 ] && [ -z "$engine_lib" ] || [ "$want_runtime" -eq 1 ]; then
+	eng=$out/van-engine
+	# a build tree of another checkout cannot be reused
+	if [ -f "$eng/CMakeCache.txt" ] &&
+	   ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$eng/CMakeCache.txt"; then
+		rm -rf "$eng"
 	fi
-	engine_args=(UML_ENGINE_LIB="$engine_lib" UML_ENGINE_INCLUDE="$root/engine/include")
+	components= targets=()
+	if [ "$want_engine" -eq 1 ] && [ -z "$engine_lib" ]; then
+		components=engine
+		targets+=(van_engine)
+	fi
+	if [ "$want_runtime" -eq 1 ]; then
+		components="${components:+$components;}devices;runtime"
+		targets+=(van_devices van_runtime)
+		[ "$test_extension" -eq 0 ] || targets+=(van_runtime_test_extension)
+	fi
+	echo "build.sh: building ${targets[*]} in $eng"
+	# the kernel's code generation: no outline atomics (libgcc
+	# helpers), no stack protector (__stack_chk_*), no fortified
+	# string functions (__*_chk)
+	cflags="-mno-outline-atomics -fno-stack-protector -U_FORTIFY_SOURCE"
+	timeout 900 cmake -S "$root" -B "$eng" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+		-DVAN_ENABLE="$components" -DCMAKE_C_FLAGS="$cflags" -DCMAKE_CXX_FLAGS="$cflags" \
+		</dev/null >"$out/van-engine.log" 2>&1 ||
+		{ tail -n 30 "$out/van-engine.log" >&2; exit 1; }
+	nice -n 10 timeout 3600 cmake --build "$eng" --target "${targets[@]}" -j "$jobs" \
+		</dev/null >>"$out/van-engine.log" 2>&1 ||
+		{ tail -n 30 "$out/van-engine.log" >&2; exit 1; }
+	[ "$want_engine" -eq 0 ] || [ -n "$engine_lib" ] || engine_lib=$eng/engine/libvan_engine.a
+	if [ "$want_runtime" -eq 1 ]; then
+		host_libs=("$eng/runtime/libvan_runtime.a")
+		[ "$test_extension" -eq 0 ] || host_libs+=("$eng/runtime/libvan_runtime_test_extension.a")
+		host_libs+=("$eng/devices/libvan_devices.a")
+	fi
 fi
-kmake -j"$jobs" "${engine_args[@]}" linux
+[ "$want_engine" -eq 0 ] ||
+	host_args+=(UML_ENGINE_LIB="$engine_lib" UML_ENGINE_INCLUDE="$root/engine/include")
+[ "$want_runtime" -eq 0 ] ||
+	host_args+=(UML_RUNTIME_LIBS="${host_libs[*]}" UML_RUNTIME_INCLUDE="$root/runtime/include")
+kmake -j"$jobs" "${host_args[@]}" linux
 {
 	echo "tree $tree"
 	[ -z "$dirty" ] || echo "uncommitted changes"
 	for f in "${abs_fragments[@]}"; do
 		echo "fragment $(sha256sum "$f" | cut -d' ' -f1) $(basename "$f")"
 	done
-	[ ${#engine_args[@]} -eq 0 ] || echo "engine $(sha256sum "$engine_lib" | cut -d' ' -f1)"
+	[ "$want_engine" -eq 0 ] || echo "engine $(sha256sum "$engine_lib" | cut -d' ' -f1)"
+	for lib in "${host_libs[@]}"; do
+		echo "runtime $(sha256sum "$lib" | cut -d' ' -f1) $(basename "$lib")"
+	done
 } >"$out/build-stamp"
 echo "build.sh: $out/linux"

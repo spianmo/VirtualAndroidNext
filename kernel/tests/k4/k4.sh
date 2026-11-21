@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The board suite's part of the boot test's /init (busybox sh): installed as
+# /etc/k4.sh by make-test-rootfs.sh --suite board and sourced by
+# kernel/tests/init.sh after its own steps, with its mark, fail and check
+# functions. The kernel booted from the host runtime's device tree with its
+# root on virtio-blk vda and its console on virtio-console hvc0; this checks
+# that, then the board's devices through their stock drivers
+# (kernel/tests/k4/k4test.c, against the runtime's test extension), and
+# that the kernel log has no warning. k4battery= and k4adb= on the kernel
+# command line (run-boot-test.sh), which reach init's environment, give the
+# battery capacity the option file sets and the guest vsock port the host
+# forwards a TCP port to.
+
+# Root on vda, the console on hvc0, the devices of the stock layout
+k4_board_ok() {
+	r=0
+	vda=$(cat /sys/block/vda/dev)
+	root=$(awk '$5 == "/" { print $3 }' /proc/self/mountinfo | head -n 1)
+	[ "$root" = "$vda" ] || { echo "board: / is $root, vda is $vda"; r=1; }
+	[ -e /sys/devices/platform/a003600.virtio_mmio/virtio2/block/vda ] ||
+		{ echo "board: vda is not virtio2 at a003600"; r=1; }
+	[ -e /sys/devices/platform/a003c00.virtio_mmio/virtio5/block/vdd ] ||
+		{ echo "board: vdd is not virtio5 at a003c00"; r=1; }
+	head -n 1 /proc/consoles | grep -q '^hvc0 ' ||
+		{ echo "board: the console is not hvc0:"; cat /proc/consoles; r=1; }
+	for d in goldfish_pipe_dprctd goldfish_sync goldfish_address_space rtc0 vsock; do
+		[ -c /dev/$d ] || { echo "board: no /dev/$d"; r=1; }
+	done
+	for p in a040000.goldfish_battery a060000.goldfish_pipe a070000.goldfish_sync \
+		 a080000.goldfish_address_space 9010000.pl031; do
+		[ -e /sys/bus/platform/devices/$p/driver ] || [ -e /sys/bus/amba/devices/$p/driver ] ||
+			{ echo "board: $p has no driver"; r=1; }
+	done
+	grep -q 'van-intc' /proc/interrupts || { echo "board: no van-intc interrupts"; r=1; }
+	return $r
+}
+check board k4_board_ok
+cat /proc/interrupts
+head -n 40 /proc/iomem
+
+check k4-pipe /bin/k4test pipe
+check k4-sync /bin/k4test sync
+# A page of device memory the host took back faults (SIGBUS) in every mode
+check k4-aspace /bin/k4test aspace --unbacked sigbus
+check k4-vsock /bin/k4test vsock
+check k4-input /bin/k4test input
+check k4-battery /bin/k4test battery "${k4battery:-100}"
+check k4-rtc /bin/k4test rtc
+if [ -n "${k4adb:-}" ]; then
+	check k4-adb /bin/k4test adb-listen "$k4adb" 60
+fi
+
+# The kernel log: no warning, bug, oops or panic
+dmesg >/tmp/dmesg.txt
+k4_dmesg_ok() {
+	! grep -q 'WARNING:\|BUG:\|Oops\|Kernel panic\|Call trace' /tmp/dmesg.txt
+}
+if k4_dmesg_ok; then
+	mark k4-dmesg
+else
+	fail k4-dmesg
+	grep -B 2 -A 20 'WARNING:\|BUG:\|Oops\|Kernel panic\|Call trace' /tmp/dmesg.txt | head -n 80
+fi

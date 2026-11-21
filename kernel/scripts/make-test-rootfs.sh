@@ -9,7 +9,7 @@
 #
 #   make-test-rootfs.sh --out <image> [--work <dir>] [--busybox <file>]
 #                       [--size-mb N] [--android-sysroot <dir>]
-#                       [--suite common|android]
+#                       [--suite common|android|board]
 #
 # Without --busybox, the busybox-static package that kernel/tests/rootfs.env
 # pins (version and sha256) is fetched with "apt-get download" into
@@ -26,6 +26,10 @@
 # tests (kernel/tests/k3/*.c, static) into /bin, installs
 # kernel/tests/k3/k3.sh as /etc/k3.sh (init.sh sources it) and copies the
 # tethering APEX's BPF objects to /android/bpf (default size 384 MB).
+#
+# --suite board builds the board suite's device checks
+# (kernel/tests/k4/k4test.c, static) into /bin and installs
+# kernel/tests/k4/k4.sh as /etc/k4.sh (init.sh sources it).
 set -euo pipefail
 export LC_ALL=C
 
@@ -46,14 +50,14 @@ while [ $# -gt 0 ]; do
 	*) echo "make-test-rootfs: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
-[ -n "$out" ] || { echo "usage: make-test-rootfs.sh --out <image> [--work <dir>] [--busybox <file>] [--size-mb N] [--android-sysroot <dir>] [--suite common|android]" >&2; exit 2; }
+[ -n "$out" ] || { echo "usage: make-test-rootfs.sh --out <image> [--work <dir>] [--busybox <file>] [--size-mb N] [--android-sysroot <dir>] [--suite common|android|board]" >&2; exit 2; }
 case $suite in
-common) ;;
+common|board) ;;
 android)
 	[ -n "$android_sysroot" ] ||
 		{ echo "make-test-rootfs: --suite android needs --android-sysroot" >&2; exit 2; }
 	size_mb=${size_mb:-384} ;;
-*) echo "make-test-rootfs: --suite is common or android" >&2; exit 2 ;;
+*) echo "make-test-rootfs: --suite is common, android or board" >&2; exit 2 ;;
 esac
 if [ -n "$android_sysroot" ]; then
 	[ -d "$android_sysroot/system/bin" ] ||
@@ -157,6 +161,12 @@ if [ "$suite" = android ]; then
 		[ -f "$bpf/$o" ] || { echo "make-test-rootfs: no $bpf/$o" >&2; exit 1; }
 		install -m 0644 "$bpf/$o" "$root/android/bpf/$o"
 	done
+fi
+
+if [ "$suite" = board ]; then
+	timeout 300 ${CC:-gcc} -static -O2 -Wall -Wextra -Werror \
+		-o "$root/bin/k4test" "$kroot/tests/k4/k4test.c" </dev/null
+	install -m 0644 "$kroot/tests/k4/k4.sh" "$root/etc/k4.sh"
 fi
 
 echo "root:x:0:0:root:/root:/bin/sh" > "$root/etc/passwd"

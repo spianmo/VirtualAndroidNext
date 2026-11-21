@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 20 Nov 2026 04:35:53 +0000
+Subject: [PATCH] um: the interrupt controller of the host runtime
+ (van,uml-intc)
+
+
+The board of the host runtime describes its interrupts with the
+controller "van,uml-intc" and GIC-format specifiers <type number
+flags>: type 0 is SPI number (line 32 + number), type 1 PPI number
+(line 16 + number), flags 1 edge rising, 4 level high. The lines are
+the runtime's.
+
+The runtime writes to a kick pipe when a line becomes pending while
+unmasked. The controller registers the pipe as a SIGIO interrupt
+source (um_request_irq()), so in engine mode the signal deferral and
+the engine kick interrupt userspace as for any host device; its
+handler empties the pipe and runs every pending line through the irq
+domain. Level lines (handle_level_irq) stay pending while the device
+asserts them and kick again when unmasked; edge lines
+(handle_edge_irq) latch until acked, and an edge taken while the line
+was disabled is latched again (irq_retrigger).
+
+init_IRQ() calls irqchip_init() once the epoll loop exists, for the
+interrupt controllers of the device tree.
+---
+ arch/um/drivers/Makefile   |   2 +-
+ arch/um/drivers/van_intc.c | 163 +++++++++++++++++++++++++++++++++++++
+ arch/um/kernel/irq.c       |  10 +++
+ 3 files changed, 174 insertions(+), 1 deletion(-)
+ create mode 100644 arch/um/drivers/van_intc.c
+
+diff --git a/arch/um/drivers/Makefile b/arch/um/drivers/Makefile
+index 974a4ee26b4c05525e77c8912e4f07e34376de3f..643e9ec36af9d8ae0d56ab904bc145abdaaa8ca6 100644
+--- a/arch/um/drivers/Makefile
++++ b/arch/um/drivers/Makefile
+@@ -46,7 +46,7 @@ obj-$(CONFIG_UML_RTC) += rtc.o
+ obj-$(CONFIG_UML_PCI) += virt-pci.o
+ obj-$(CONFIG_UML_PCI_OVER_VIRTIO) += virtio_pcidev.o
+ obj-$(CONFIG_UML_PCI_OVER_VFIO) += vfio_uml.o
+-obj-$(CONFIG_UML_VAN_HOST) += van_host.o
++obj-$(CONFIG_UML_VAN_HOST) += van_host.o van_intc.o
+ 
+ # pcap_user.o must be added explicitly.
+ USER_OBJS := fd.o null.o pty.o tty.o xterm.o vector_user.o
+diff --git a/arch/um/drivers/van_intc.c b/arch/um/drivers/van_intc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b14bb737b7adab962cde4126bed8d838915236b9
+--- /dev/null
++++ b/arch/um/drivers/van_intc.c
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * "van,uml-intc": the interrupt controller of the host runtime's board
++ * (CONFIG_UML_VAN_HOST). Its lines are the runtime's interrupt lines,
++ * numbered as GIC INTIDs; device tree specifiers use the GIC format
++ * <type number flags>: type 0 is SPI number (line 32 + number), type 1 PPI
++ * number (line 16 + number), flags 1 edge rising, 4 level high.
++ *
++ * The runtime raises lines from its device threads and the kernel's own
++ * device accesses. When a line becomes pending while unmasked it writes to
++ * a kick pipe, which is a SIGIO interrupt source (um_request_irq()); its
++ * handler empties the pipe and runs the handler of every pending line.
++ * Level lines stay pending while the device asserts them, so unmasking a
++ * line that is still asserted kicks again; edge lines latch until acked.
++ */
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/irqchip.h>
++#include <linux/irqdomain.h>
++#include <linux/of.h>
++#include <linux/printk.h>
++#include <irq_kern.h>
++#include <irq_user.h>
++#include <um_van_host.h>
++
++#define VAN_INTC_SPI_BASE	32
++#define VAN_INTC_PPI_BASE	16
++
++static struct irq_domain *van_intc_domain;
++
++static void van_intc_mask(struct irq_data *d)
++{
++	os_van_host_irq_mask(irqd_to_hwirq(d));
++}
++
++static void van_intc_unmask(struct irq_data *d)
++{
++	os_van_host_irq_unmask(irqd_to_hwirq(d));
++}
++
++static void van_intc_ack(struct irq_data *d)
++{
++	os_van_host_irq_ack(irqd_to_hwirq(d));
++}
++
++/* An edge taken while the line was disabled is latched again */
++static int van_intc_retrigger(struct irq_data *d)
++{
++	return os_van_host_irq_retrigger(irqd_to_hwirq(d)) == 0;
++}
++
++static int van_intc_set_type(struct irq_data *d, unsigned int type)
++{
++	unsigned int trigger;
++
++	switch (type & IRQ_TYPE_SENSE_MASK) {
++	case IRQ_TYPE_EDGE_RISING:
++		trigger = UM_VAN_HOST_IRQ_EDGE;
++		break;
++	case IRQ_TYPE_LEVEL_HIGH:
++		trigger = UM_VAN_HOST_IRQ_LEVEL;
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (os_van_host_irq_set_trigger(irqd_to_hwirq(d), trigger))
++		return -EINVAL;
++	irq_set_handler_locked(d, trigger == UM_VAN_HOST_IRQ_EDGE ?
++			       handle_edge_irq : handle_level_irq);
++	return IRQ_SET_MASK_OK;
++}
++
++static struct irq_chip van_intc_chip = {
++	.name		= "van-intc",
++	.irq_mask	= van_intc_mask,
++	.irq_unmask	= van_intc_unmask,
++	.irq_ack	= van_intc_ack,
++	.irq_retrigger	= van_intc_retrigger,
++	.irq_set_type	= van_intc_set_type,
++	.flags		= IRQCHIP_SKIP_SET_WAKE,
++};
++
++static int van_intc_map(struct irq_domain *d, unsigned int virq,
++			irq_hw_number_t hwirq)
++{
++	/* Level until the specifier's type says otherwise */
++	irq_set_chip_and_handler(virq, &van_intc_chip, handle_level_irq);
++	return 0;
++}
++
++static int van_intc_xlate(struct irq_domain *d, struct device_node *node,
++			  const u32 *spec, unsigned int size,
++			  irq_hw_number_t *hwirq, unsigned int *type)
++{
++	unsigned long line;
++
++	if (size != 3)
++		return -EINVAL;
++	switch (spec[0]) {
++	case 0:
++		line = VAN_INTC_SPI_BASE + spec[1];
++		break;
++	case 1:
++		line = VAN_INTC_PPI_BASE + spec[1];
++		break;
++	default:
++		return -EINVAL;
++	}
++	if (line >= os_van_host_irq_count())
++		return -EINVAL;
++	*hwirq = line;
++	*type = spec[2] & IRQ_TYPE_SENSE_MASK;
++	return 0;
++}
++
++static const struct irq_domain_ops van_intc_domain_ops = {
++	.map	= van_intc_map,
++	.xlate	= van_intc_xlate,
++};
++
++static irqreturn_t van_intc_kick(int irq, void *dev_id)
++{
++	int line;
++
++	/*
++	 * Empty the pipe first: a line that becomes pending after the scan
++	 * passed it writes to the pipe again.
++	 */
++	os_van_host_irq_drain();
++	for (line = os_van_host_irq_next(0); line >= 0;
++	     line = os_van_host_irq_next(line + 1))
++		generic_handle_domain_irq(van_intc_domain, line);
++	return IRQ_HANDLED;
++}
++
++static int __init van_intc_of_init(struct device_node *node,
++				   struct device_node *parent)
++{
++	unsigned int lines;
++	int fd, irq;
++
++	if (!uml_van_host_active)
++		return -ENODEV;
++	lines = os_van_host_irq_count();
++	van_intc_domain = irq_domain_create_linear(of_fwnode_handle(node), lines,
++						   &van_intc_domain_ops, NULL);
++	if (!van_intc_domain)
++		return -ENOMEM;
++	irq_set_default_domain(van_intc_domain);
++
++	fd = os_van_host_irq_fd();
++	irq = um_request_irq(UM_IRQ_ALLOC, fd, IRQ_READ, van_intc_kick, 0,
++			     "van-intc", NULL);
++	if (irq < 0) {
++		irq_domain_remove(van_intc_domain);
++		van_intc_domain = NULL;
++		return irq;
++	}
++	pr_info("van-intc: %u lines, kick on IRQ %d\n", lines, irq);
++	return 0;
++}
++IRQCHIP_DECLARE(van_uml_intc, "van,uml-intc", van_intc_of_init);
+diff --git a/arch/um/kernel/irq.c b/arch/um/kernel/irq.c
+index d69d137a0334aca25762ecb5219cf87f5e525db4..6ff1b9dc0ebf2ab919beeae0791ff78a88d43d6c 100644
+--- a/arch/um/kernel/irq.c
++++ b/arch/um/kernel/irq.c
+@@ -10,6 +10,9 @@
+ #include <linux/cpumask.h>
+ #include <linux/hardirq.h>
+ #include <linux/interrupt.h>
++#ifdef CONFIG_IRQCHIP
++#include <linux/irqchip.h>
++#endif
+ #include <linux/kernel_stat.h>
+ #include <linux/module.h>
+ #include <linux/sched.h>
+@@ -689,6 +692,13 @@ void __init init_IRQ(void)
+ 		irq_set_chip_and_handler(i, &normal_irq_type, handle_edge_irq);
+ 	/* Initialize EPOLL Loop */
+ 	os_setup_epoll();
++	/*
++	 * Interrupt controllers of the device tree: they may take their own
++	 * interrupts from host file descriptors (um_request_irq()).
++	 */
++#ifdef CONFIG_IRQCHIP
++	irqchip_init();
++#endif
+ }
+ 
+ int __init arch_probe_nr_irqs(void)

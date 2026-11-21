@@ -317,7 +317,7 @@ CONFIG_VSOCKETS=y
 CONFIG_RFKILL=y
 CONFIG_CFG80211=y
 CONFIG_MAC80211=y
-# pending: CONFIG_VIRTIO_VSOCKETS=y needs VIRTIO over the MMIO-call bus (K2/D1)
+# CONFIG_VIRTIO_VSOCKETS (vsock to the host) is in board.fragment
 # pending: CONFIG_MAC80211_HWSIM=y needs the network device set of the board (B1)
 # pending: CONFIG_VIRT_WIFI=y needs the network device set of the board (B1)
 # pending: CONFIG_SDCARD_FS=y API 28/29 kernels only; FUSE replaces it
