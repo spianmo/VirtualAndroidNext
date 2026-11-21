@@ -173,7 +173,9 @@ int van_gfx_read_screen(uint8_t *rgba, size_t size, uint32_t *width, uint32_t *h
  * joined, renderer destroyed. Guest pipes still open keep working as closed
  * channels (reads and writes fail) until the guest closes them. Waits at
  * most timeout_ms (0: 5000); returns 0, or -1 if it timed out (the stuck
- * threads are then left running and leaked). Call without the pipe lock. */
+ * threads are then left running and leaked). It stops the renderer on a
+ * thread it starts, which inherits the caller's signal mask. Call without
+ * the pipe lock. */
 int van_gfx_teardown(uint32_t timeout_ms);
 /* Writes an RGBA8 image (row 0 = top) as a PNG file. 0 on success. */
 int van_gfx_write_png(const char *path, const uint8_t *rgba, uint32_t width, uint32_t height,

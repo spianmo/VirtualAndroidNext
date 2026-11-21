@@ -149,8 +149,10 @@ Rules:
   new connections, stops every channel (the guest's open pipes are closed
   from the host and then fail with `PIPE_ERROR_IO`), joins the render
   threads, destroys the renderer and stops the waker, all within the
-  timeout; on timeout it returns -1 and leaves the stuck threads. The
-  guest's later closes are still served. Idempotent.
+  timeout; on timeout it returns -1 and leaves the stuck threads. It stops
+  the renderer on a thread of its own (the bound), which inherits the
+  caller's signal mask. The guest's later closes are still served.
+  Idempotent.
 - Nothing runs from static destructors; global state is never freed.
 
 ### Frames
