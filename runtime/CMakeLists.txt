@@ -293,6 +293,18 @@ endif()
 # sys.boot_completed with the renderer and SELinux enforcing, in engine and
 # ptrace mode; the kernel is built from the series in VAN_KERNEL_WORK.
 set(VAN_ANDROID_IMAGE "" CACHE PATH "An installed image (vanimg install) for the Android boot test")
+# On macOS: the freestanding image of VAN_KERNEL_IMAGE (common, android,
+# board and freestanding fragments, built on the build server), packaged,
+# booted by van-run with the renderer on ANGLE Metal.
+if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-run AND TARGET vanimg
+   AND TARGET van_gfx AND TARGET van_runtime_android AND VAN_ANDROID_IMAGE)
+    van_add_test(NAME runtime-android-boot-darwin SUITE integration TIMEOUT 3600
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+            --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --selinux enforcing --timeout 2400
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
    AND TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "linux"
    AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")

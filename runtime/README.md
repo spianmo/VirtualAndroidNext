@@ -474,3 +474,10 @@ and holds SurfaceFlinger for minutes: the screencap stage waits until no
 bug report is requested or running before each capture and takes a
 capture again that failed or differed while one began. With
 `--freestanding` the host must have refused no window call.
+`runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
+<image> --launcher <van-run>`: the freestanding image of
+`-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
+built on the build server) as `libvan_kernel.dylib`, nothing built, booted
+by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
+(`-DVAN_GFXSTREAM_PREFIX` with ANGLE, `-DVAN_ANDROID_IMAGE`); the same
+mode runs on Linux with the ELF and Mesa.

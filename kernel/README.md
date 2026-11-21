@@ -182,7 +182,9 @@ modules on for the module sink and SYSVIPC off.
 `CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`, not SMP)
 builds the kernel as an image for a host that runs it in its own process:
 the runtime's loader (`runtime/README.md`, The freestanding kernel) on
-Linux now, the Darwin host (P1) and iOS (P2) later. It links no C library
+Linux and on macOS, where the same ELF runs from a kernel package (a
+signed dylib section, `runtime/README.md`, Kernel packages), and iOS (P2)
+later. It links no C library
 and makes no system call; the host reaches it only through its entry point
 and the host through the bridge table (`runtime/include/van/
 kernel_bridge.h`).

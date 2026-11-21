@@ -94,7 +94,7 @@ Kernel).
   except a synchronous fault of its own code, which the host passes to the
   fault hook. The host (`runtime/`: the loader, the bridge, the engine's
   stack, allocator and C++ runtime, the device runtime, the vCPU thread;
-  `van-kernel`) runs on Linux now; the Linux-host builds, which link the
+  `van-kernel`, `van-run`) runs on Linux and macOS (Darwin host); the Linux-host builds, which link the
   engine (`arch/arm64/um/os-Linux/engine-host.c` with `libvan_engine.a`
   and `libstdc++.a`, the C library's allocator) and the runtime into the
   kernel, stay as references, with ptrace and seccomp. The Linux-host
@@ -132,8 +132,9 @@ Kernel).
   features), (2) engine backend replacing the ptrace stub, linked into the
   kernel on that host (done), (3) freestanding kernel image with the host
   bridge table, loaded by the runtime on Linux with 16 KiB host pages
-  enforced (done), (4) Darwin host, (5) iOS packaging (kernel ELF in a
-  signed `__TEXT` section, text aliased, data copied).
+  enforced (done), (4) Darwin host (done on macOS: Darwin host, below),
+  (5) iOS packaging (the kernel package and the renderer in the signed
+  application).
 - Host pages: the freestanding kernel keeps 4 KiB guest pages; its host maps
   only whole 16 KiB pages (the Apple page). Guest user memory needs no host
   mapping (the engine translates 4 KiB pages); the linear map is the host's
@@ -147,6 +148,72 @@ Kernel).
   the fault hook emulates the kernel's loads and stores there on the linear
   map (counted and logged). The image may hold only loads and stores the
   emulation decodes (`check-freestanding.py`).
+
+## Darwin host
+
+The freestanding kernel image is one ELF for every host (built on the
+Linux build server); the Darwin host (`runtime/src/kernel_host_darwin.cpp`)
+runs it in-process on macOS, and the same code is meant for iOS (P2).
+Measured by `tools/spikes/darwin-m0` (results in its README) on macOS 26;
+the iPhone run is pending.
+
+- Kernel package: the image ELF is the 16 KiB-aligned section
+  `__TEXT,__van_kernel` of a signed Mach-O that holds nothing else but an
+  anchor function (`runtime/include/van/kernel_package.h`; on macOS the
+  dylib `libvan_kernel.dylib`; an own `r-x` segment of the application
+  executable also works, beside code in the executable's `__TEXT` it
+  cannot pass 128 MiB).
+- Loading creates no executable memory and copies no text: the read-only
+  part is mapped into the window with `vm_remap(copy=FALSE)` from the
+  section, which keeps the signed VM object and its validation, with
+  current and maximum protection `r-x` (a dylib's `__TEXT` arrives with
+  maximum `rwx`); the writable segments are copied into RAM and relocated
+  there. This runs under iOS's page-level code-signing enforcement
+  (`CS_ENFORCEMENT | CS_HARD | CS_KILL`, the spike), where anonymous or
+  unsigned file pages made executable kill the process.
+- Window: reserved once per process (`vm_map` of no object, protection none
+  for current and maximum, `VM_INHERIT_NONE`, searched from 1 TiB up),
+  never returned while the process lives; mappings replace parts of it with
+  `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE` and a released part is reserved
+  again, never deallocated. Layout: the image (guest-physical 0), RAM
+  directly after it, the vmalloc area. No fixed link address (macOS 26
+  reserves varying ranges below 1 TiB).
+- RAM is one named memory entry (`mach_make_memory_entry_64`,
+  `MAP_MEM_NAMED_CREATE`) from the image's first writable page: data, BSS
+  and guest RAM; the kernel's views map the same entry. `phys_footprint`
+  charges every mapping that touched a page, so a view maps only what it
+  uses. Discard is `MADV_ZERO` (zero in every view without faulting pages
+  in) and then `MADV_FREE_REUSABLE`, which takes the pages out of the
+  footprint (`MADV_DONTNEED` and `MADV_FREE` lower nothing on entry
+  memory).
+- Host pages are 16 KiB: every map, unmap, protect and discard in the
+  window is in whole 16 KiB pages at 16 KiB-aligned addresses and entry
+  offsets, and the bridge refuses anything else (4 KiB requests fail with
+  `EINVAL` or silently act on the whole host page); the kernel's host-page
+  rules (Kernel) are the ones the Linux host enforces with `--host-page
+  16384`.
+- Faults in kernel code: one `SA_SIGINFO | SA_ONSTACK` handler for
+  `SIGSEGV` and `SIGBUS` (a reserved page raises `SIGBUS`, a hole
+  `SIGSEGV`) passes pc, FAR and ESR from the signal frame's exception
+  state, and the thread and NEON states, to the kernel's fault hook and
+  resumes at the pc it returns (fixup, emulated access, or retry after
+  mapping); about 2 us per fault. No Mach exception port is installed for
+  them. The vCPU thread never blocks the two signals (a blocked synchronous
+  fault hangs).
+- Time: mach absolute time (uptime: it stops in system sleep, as Linux's
+  `CLOCK_MONOTONIC`), a kqueue timer thread with an absolute
+  `EVFILT_TIMER` on it without coalescing, the idle wait
+  `os_sync_wait_on_address` on the pending word (macOS 14.4, iOS 17.4).
+- x18: Darwin sets it to zero on every system call, signal and preemption;
+  the kernel and everything linked into it use `-ffixed-x18`, and the fault
+  frame's x18 is never written back. Bridge calls pass 64-bit scalars and
+  pointers only, never variadic arguments; the bridge's errors are Linux
+  errno values (Darwin's differ).
+- VM calls come from `<mach/vm_map.h>` (`vm_map`, `vm_remap`, `vm_protect`,
+  `mach_make_memory_entry_64`); `<mach/mach_vm.h>` is unavailable on iOS.
+- Renderer: the same gfxstream pin and glue as on Linux (`gfx/`), with
+  ANGLE on Metal (WebKit's ANGLE subset) loaded beside it; the guest gets
+  GLES 3.0.
 
 ## Guest images
 
@@ -210,7 +277,7 @@ Graphics is the gfxstream host renderer over that pipe, built from the pinned
 commit with our patches (`gfx/patches/`: every guest DMA access is bounded by
 the guest memory behind it); on the build server it runs on Mesa llvmpipe
 with host composition off (the standalone gfxstream does not post composed
-frames), on Apple hosts it will draw with ANGLE on Metal into IOSurfaces. The
+frames), on Apple hosts it draws with ANGLE on Metal (frames by readback; an IOSurface present comes with G1). The
 renderer reads and writes gralloc's CPU copies in goldfish_address_space
 memory in place (read color buffer DMA over the shared-slots allocator), so
 CPU reads of GPU buffers (`screencap`) work.
@@ -276,4 +343,5 @@ correctness.
 GPL-2.0-or-later, except where a file's SPDX header says otherwise. Code
 derived from Linux or from GPL-2.0-only originals is GPL-2.0-only. Combining
 the GPL-2.0-only kernel with Apache-2.0 components (gfxstream support code,
-MoltenVK) in one process needs a licensing decision before distribution.
+MoltenVK) and BSD-3-Clause ANGLE in one process needs a licensing decision
+before distribution.

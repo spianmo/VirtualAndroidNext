@@ -10,6 +10,15 @@
 #                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
 #                        [--freestanding [--host-page N]]
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
+#                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
+#                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#
+# --kernel with --launcher boots a freestanding image built elsewhere (a
+# kernel package on macOS, the ELF on Linux) with the runtime's van-run
+# (runtime/README.md, Running Android with van-run), engine mode, the
+# host's page size; nothing is built, and it runs on macOS (the renderer on
+# ANGLE Metal) as on an aarch64 Linux host.
 #
 # --freestanding boots the freestanding kernel instead (common, android,
 # board and freestanding fragments, --android-extension; built in
@@ -49,9 +58,9 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh --work <dir> --image <dir> --vanimg <file> --gfx <file> [--mode engine|ptrace] [--freestanding [--host-page N]] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run>) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
-freestanding=0 host_page=16384
+freestanding=0 host_page=16384 kernel= launcher=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -64,22 +73,47 @@ while [ $# -gt 0 ]; do
 	--scratch) scratch=$2; shift 2 ;;
 	--freestanding) freestanding=1; shift ;;
 	--host-page) host_page=$2; shift 2 ;;
+	--kernel) kernel=$2; shift 2 ;;
+	--launcher) launcher=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
-[ -n "$work" ] && [ -n "$image" ] && [ -n "$vanimg" ] && [ -n "$gfx" ] && [ -n "$scratch" ] ||
+prebuilt=0
+if [ -n "$kernel" ] || [ -n "$launcher" ]; then
+	[ -n "$kernel" ] && [ -n "$launcher" ] && [ -z "$work" ] && [ "$freestanding" -eq 0 ] ||
+		{ echo "$usage" >&2; exit 2; }
+	prebuilt=1 freestanding=1
+	[ -f "$kernel" ] && [ -x "$launcher" ] ||
+		{ echo "android-boot-test: no kernel at $kernel or launcher at $launcher" >&2; exit 2; }
+	kernel=$(cd "$(dirname "$kernel")" && pwd)/$(basename "$kernel")
+	launcher=$(cd "$(dirname "$launcher")" && pwd)/$(basename "$launcher")
+	# macOS has no timeout(1): the repository's (GNU interface)
+	command -v timeout >/dev/null 2>&1 || PATH=$root/tools/dev:$PATH
+else
+	[ -n "$work" ] || { echo "$usage" >&2; exit 2; }
+fi
+[ -n "$image" ] && [ -n "$vanimg" ] && [ -n "$gfx" ] && [ -n "$scratch" ] ||
 	{ echo "$usage" >&2; exit 2; }
 case $mode in engine|ptrace) ;; *) echo "$usage" >&2; exit 2 ;; esac
 [ "$freestanding" -eq 0 ] || [ "$mode" = engine ] || { echo "$usage" >&2; exit 2; }
 case $host_page in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
-[ "$(uname -m)" = aarch64 ] || { echo "android-boot-test: needs an aarch64 Linux host" >&2; exit 2; }
+case $(uname -s)/$(uname -m) in
+Linux/aarch64) ;;
+Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only with --kernel and --launcher" >&2; exit 2; } ;;
+*) echo "android-boot-test: needs an aarch64 Linux host or an arm64 Mac" >&2; exit 2 ;;
+esac
 [ -x "$vanimg" ] && [ -f "$gfx" ] || { echo "android-boot-test: no vanimg at $vanimg or renderer at $gfx" >&2; exit 2; }
-mkdir -p "$work" "$scratch"
-work=$(cd "$work" && pwd)
+mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd)
 
+launch=()
+if [ "$prebuilt" -eq 1 ]; then
+	runner_cmd="$launcher --kernel-process"
+else
+mkdir -p "$work"
+work=$(cd "$work" && pwd)
 # The kernel, from the series
 ksrc=$work/kernel-src
 want_tree=$(sed -n 's/^# Final tree: //p' "$root/kernel/patches/series.tsv")
@@ -92,7 +126,6 @@ if [ -d "$ksrc/.git" ]; then
 else
 	"$root/kernel/scripts/prepare-source.sh" --work "$work"
 fi
-launch=()
 if [ "$freestanding" -eq 1 ]; then
 	kout=$work/kernel-build/android-freestanding
 	"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
@@ -109,6 +142,7 @@ else
 		--android-extension
 	runner_cmd=$kout/linux
 fi
+fi
 
 # The instance, with fresh data
 vm=$scratch/vm logs=$scratch/logs
@@ -116,14 +150,25 @@ rm -rf "$logs"
 timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-anim \
 	--hw-timeout-multiplier 20 --selinux "$selinux" --reset-data </dev/null >"$scratch/prepare.log"
 
-mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
-[ -f "$mesa" ] || { echo "android-boot-test: no Mesa EGL vendor file ($mesa)" >&2; exit 2; }
+exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
+      --ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1)
 start=$(date +%s)
-__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
-	--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" --extensions android \
-	--ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled" \
-	--ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1 \
-	${launch[@]+"${launch[@]}"} >"$scratch/run-android.out" 2>&1 &
+if [ "$(uname -s)" = Darwin ]; then
+	# the renderer on ANGLE Metal, beside it in the gfxstream prefix
+	"$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" "${exts[@]}" \
+		</dev/null >"$scratch/run-android.out" 2>&1 &
+else
+	mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+	[ -f "$mesa" ] || { echo "android-boot-test: no Mesa EGL vendor file ($mesa)" >&2; exit 2; }
+	if [ "$prebuilt" -eq 1 ]; then
+		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" \
+			--timeout "$timeout_s" "${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
+	else
+		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
+			--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" "${exts[@]}" \
+			${launch[@]+"${launch[@]}"} >"$scratch/run-android.out" 2>&1 &
+	fi
+fi
 runner=$!
 stop_kernel() {
 	kill -TERM "$runner" 2>/dev/null || true
@@ -153,6 +198,7 @@ timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-lo
 uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
 kind=$mode
 [ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page"
+[ "$prebuilt" -eq 0 ] || kind="$mode, freestanding, $(uname -s) host page $(getconf PAGESIZE), van-run"
 echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($kind, $selinux)"
 
 # The launcher, a frame, the boot-completed report
