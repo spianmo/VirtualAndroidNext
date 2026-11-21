@@ -58,8 +58,9 @@
 # Before the boots the launcher's van-kernel-table-test (built beside it)
 # must find every unusable bridge table refused; every boot runs the
 # kernel's host-page emulation self-test (host_page_selftest), which must
-# pass, and passes only if the host refused no window call and the kernel
-# made at most WINDOW_CALL_LIMIT of them (maps and unmaps).
+# pass (with a host page of 4 KiB it is skipped), and passes only if the
+# host refused no window call and the kernel made at most
+# WINDOW_CALL_LIMIT of them (maps and unmaps).
 #
 # Each run boots a fresh copy of the rootfs with umlmode=<mode> and the
 # --append arguments; all scratch files (disk copy, umid directory, TMPDIR)
@@ -276,7 +277,11 @@ check_log() {
 	grep -qF "$banner" "$log" ||
 		{ echo "run-boot-test: no banner '$banner...': $(grep -m1 -o 'Linux version .*' "$log")" >&2; return 1; }
 	if [ "$freestanding" -eq 1 ]; then
-		grep -q 'host page emulation self-test: [0-9]* checks ok' "$log" || {
+		local selftest='host page emulation self-test: [0-9]* checks ok'
+		# with 4 KiB host pages every present entry is mapped: nothing to emulate
+		[ "$host_page" -gt 4096 ] ||
+			selftest="host page emulation self-test: skipped, the host's pages are the kernel's"
+		grep -q "$selftest" "$log" || {
 			grep 'host page emulation self-test' "$log" >&2 ||
 				echo "run-boot-test: the host-page emulation self-test did not run" >&2
 			return 1

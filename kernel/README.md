@@ -282,7 +282,8 @@ kernel_bridge.h`).
   command line runs every form at boot on a host page the host cannot map
   against the same instruction on ordinary memory, and checks that a
   partly present host page stays unmapped (`host page emulation
-  self-test: N checks ok`). Users seen: the double mapping of BPF ring
+  self-test: N checks ok`; skipped with 4 KiB host pages, where every
+  present entry is mapped). Users seen: the double mapping of BPF ring
   buffers (bpfloader) and EROFS LZ4 decompression into `vm_map_ram()`
   pages (API 37's first-stage mounts: 2^17 to 2^19 accesses, varying from
   boot to boot, within the first 2 s of uptime). Kernel stacks come from the linear map and
@@ -330,7 +331,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `host_page_selftest`); the test extension's services and the adb
   forward are configured in the board suite only. A run passes on the same
   markers as the suite's, with the runtime's `van-rt: stopped`, the
-  host-page emulation self-test passed, no window call refused and at most
+  host-page emulation self-test passed (skipped at `--host-page 4096`), no
+  window call refused and at most
   10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
   the android suite).
 - `--work` takes a directory of its own (the server's work root holds

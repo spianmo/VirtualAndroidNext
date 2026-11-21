@@ -46,14 +46,14 @@ memory from the page allocator (percpu-km), so neither needs a mapping.
 ---
  arch/arm64/um/Makefile             |   2 +
  arch/arm64/um/freestanding.c       |   6 +
- arch/arm64/um/host_page_emul.c     | 819 +++++++++++++++++++++++++++++
+ arch/arm64/um/host_page_emul.c     | 825 +++++++++++++++++++++++++++++
  arch/um/Kconfig                    |   9 +
  arch/um/include/shared/um_bridge.h |   8 +
  arch/um/kernel/tlb.c               | 223 ++++++++
  arch/um/os-bridge/entry.c          |   5 +
  mm/Kconfig                         |   9 +
  mm/vmalloc.c                       |  25 +-
- 9 files changed, 1105 insertions(+), 1 deletion(-)
+ 9 files changed, 1111 insertions(+), 1 deletion(-)
  create mode 100644 arch/arm64/um/host_page_emul.c
 
 diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
@@ -95,10 +95,10 @@ index 464670598d2ecbad0b740de7b4c1c39de958e357..43cca33d523f4ddefbde7c37b547e236
  		f->pc = UPT_IP(&regs);
 diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..77f8ae49ea6fabaa7e2a7e5d19d1ac364f30e329
+index 0000000000000000000000000000000000000000..041b1f3e806e1f9ddbf213db658c0776400a85b0
 --- /dev/null
 +++ b/arch/arm64/um/host_page_emul.c
-@@ -0,0 +1,819 @@
+@@ -0,0 +1,825 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Kernel accesses to pages of the kernel's virtual area that the host
@@ -125,7 +125,8 @@ index 0000000000000000000000000000000000000000..77f8ae49ea6fabaa7e2a7e5d19d1ac36
 + *
 + * host_page_selftest on the command line runs a self-test at boot
 + * (late_initcall): every class above, on a host page the host cannot map,
-+ * against the same instruction on ordinary memory.
++ * against the same instruction on ordinary memory (skipped when the
++ * host's pages are the kernel's, which leaves no page unmappable).
 + */
 +#include <linux/gfp.h>
 +#include <linux/init.h>
@@ -888,6 +889,11 @@ index 0000000000000000000000000000000000000000..77f8ae49ea6fabaa7e2a7e5d19d1ac36
 +
 +	if (!emul_selftest)
 +		return 0;
++	/* with the kernel's page size every present entry is mapped: nothing to emulate */
++	if (um_host_page_size <= PAGE_SIZE) {
++		pr_info("host page emulation self-test: skipped, the host's pages are the kernel's\n");
++		return 0;
++	}
 +	block = alloc_pages(GFP_KERNEL, 2);
 +	ref = kmalloc(EMUL_AREA, GFP_KERNEL);
 +	if (!block || !ref) {
