@@ -123,6 +123,20 @@ the generators, never their output.
   translation made concurrently from such a page (its code generation, one
   counter per bucket of host pages, changed meanwhile) runs once and is not
   cached.
+- Instruction fetch keeps the architecture's rules for cross-modifying code
+  (Arm ARM B2.2.5; the instruction-fetch model of Simner et al., ESOP 2020)
+  and nothing stronger. A translation reads each instruction word once,
+  single-copy atomically, when it is made. Once an IC IVAU of a page has
+  completed, a vCPU ordered after it (it entered `van_run` after the IC IVAU
+  returned, or it read a value stored after the DSB that follows the IC IVAU
+  and then executed ISB) runs code no older than the stores to that page
+  made before the IC IVAU. Without such ordering, fetches of one location
+  are not coherent with each other (CoFF): a vCPU that ran version k of an
+  instruction may run version k-1 again until an IC IVAU after the store of
+  k completes. That happens when its own translation of k raced with another
+  invalidation of the page and ran once uncached while another vCPU's
+  translation of k-1 was cached; no vCPU runs code older than the last
+  completed IC IVAU allows.
 - DC CVAC, CVAU and CIVAC maintain nothing but translate their address as a
   read and fault like one (ESR CM and WnR set, `access` read), as IC IVAU
   does; DC ZVA writes and faults as a store.
@@ -163,10 +177,11 @@ the generators, never their output.
   return ring if anything was retired. Only the owner writes a vCPU's ring.
   A vCPU that runs chained blocks without returning to the dispatcher
   delays freeing, not correctness.
-- Known issue: `engine-code-stress` has failed once on an M2 Max (a runner
-  saw an older version of the rewritten function after a newer one) and not
-  in over a hundred runs since. Cross-vCPU code invalidation is therefore not
-  yet proven; the uniprocessor kernel runs one vCPU at a time.
+- Interleaving points (`VAN_TEST_POINT` in `src/internal.h`): around a
+  translation's read of the code and its publication, and around IC IVAU's
+  kill. Only `van_engine_hooked`, a test library built from the same sources
+  with `VAN_ENGINE_TEST_HOOKS`, calls a hook there; `engine-code-race` and
+  `engine-code-stress-jitter` link it.
 
 ### Exclusives and atomics
 
@@ -298,11 +313,24 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 | `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C |
 | `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align (also with SP misaligned; the class must raise SP alignment faults), sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
-| `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting and publishing with DC CVAU/DSB/IC IVAU/ISB, while another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, the function's value never decreases and the last version is seen at the end (run it under ASan on the build server) |
+| `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting, completing each version with DC CVAU/DSB/IC IVAU/DSB/ISB and then publishing its number, while synchronized runners read that number, execute ISB behind a control dependency and call the function through the table (BLR) and a direct link (BL), another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, a runner never runs a version older than the newest it ran minus one (calls that ran the previous version are counted, not failed), a synchronized runner never one older than the number it read, and the last version is seen at the end (run it, the jitter variant and `engine-code-race` under ASan and ThreadSanitizer too, see below) |
+| `engine-code-stress-jitter` | unit | `engine-code-stress` on `van_engine_hooked` with random busy-wait delays by role at the interleaving points; a runner runs the previous version after a newer one (allowed, counted) in roughly one run in seven |
+| `engine-code-race` | unit | fixed orderings of translation, a writer's store and IC IVAU, and unrelated invalidations on vCPUs paused at the interleaving points: the CoFF outcome of a raced translation, no code older than a completed IC IVAU after a newer version, raced translations never cached, the new version on `van_run` entry after IC IVAU completed and, inside one `van_run`, after a flag plus ISB through a patched BL link and through the indirect table. Each case keeps three kinds of checks apart: the architecture's rules (`CHECK_EQ`, `ALLOWED` with every permitted outcome), that its ordering was reached (`REACHED`), and, where the architecture allows several outcomes, the one this engine produces (`ENGINE`, e.g. version 1 after 2 in the CoFF case); an engine with stronger fetch changes only the last |
+| `engine-tsan-scope` | unit | ThreadSanitizer builds only: the built-in suppressions hide races on guest memory and nothing else. Two vCPUs race on the same guest bytes through every slow-path copy (GPR and vector accesses across a page, structure accesses through the bounce buffer, DC ZVA): no report may remain; two vCPUs miss the TLB on fresh pages whose provider bumps a plain counter: that race must be reported |
 | `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results |
 | `engine-gadget-bank` | tooling | generator self-checks and invariants on the disassembled bank, including the stub table (one `<insn>; ret` per stub, only x9/x12, NZCV writes only in flag-writing forms) |
 | `engine-inventory` | tooling | the inventory matches the decode table and names existing tests; every implemented form names a differential class (or `nodiff:profile`/`nodiff:clock` with a unit test) |
 | `engine-llvm-profile` | tooling | over the FP/SIMD, load/store, integer data-processing and branch/system spaces, the encodings the engine runs are exactly those LLVM's disassembler decodes with the profile's features, except system forms EL0 cannot execute (listed in the script); needs llvm-objdump |
+
+ThreadSanitizer (build server, clang 18): configure with
+`-DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+-DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread
+-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread` and run
+`ctest -R 'engine-(atomic-stress|code-|tsan-scope)'`. The multi-threaded
+tests carry their suppressions built in (`tests/tsan_suppressions.cc`; no
+`TSAN_OPTIONS` needed): only the slow paths' copies to and from guest memory
+(`van_guest_copy`, `van_guest_zero`), because a racing guest program races
+on the host too.
 
 On Linux the build also has `van-user` and its tests (`harness-unit`, and the
 integration tests `harness-static`, `harness-busybox`,
@@ -312,7 +340,8 @@ integration tests `harness-static`, `harness-busybox`,
 `engine_native_diff --cases N --seed S --class NAME` runs longer campaigns
 (`VAN_DIFF_TRACE=1` prints every case before it runs);
 `engine_atomic_stress --threads T --iters N` and `engine_code_stress
---runners R --iters N` longer stress runs. The differential harness maps the
+--runners R --sync-runners S --iters N` (`engine_code_stress_jitter ...
+--jitter` with the delays) longer stress runs. The differential harness maps the
 code pages at the same guest VA as the native copy and the data window at
 the same guest VA onto a separate host buffer (so data accesses use non-zero
 TLB addends). Each case is bounded by a native watchdog and an engine

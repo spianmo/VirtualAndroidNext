@@ -249,6 +249,11 @@ struct Tx {
 
     std::vector<uint64_t> w;
     std::vector<uint16_t> slot_start;
+    // The words read so far, from start_pc on; a block never leaves its
+    // page. In the Tx, not on the heap: one more allocation per translation
+    // made engine-bench's process-level slow mode common on an M2 Max.
+    uint32_t code[VAN_GUEST_PAGE_SIZE / 4];
+    uint32_t ncode = 0;
     enum RecKind : uint8_t { kLink, kBl, kBlr };
     struct Rec {
         RecKind kind;
@@ -265,8 +270,13 @@ struct Tx {
     };
     std::vector<Fix> fixes;
 
+    // The instruction word at p (in the page, at or after start_pc). Each
+    // word is read from the page once, with one single-copy-atomic load, so
+    // every decision about an instruction sees the same encoding even while
+    // another thread rewrites it.
+    uint32_t fetch(uint64_t p);
     // Instruction k positions after the current one, if it is in the block.
-    bool peek(uint32_t k, uint32_t* insn) const;
+    bool peek(uint32_t k, uint32_t* insn);
     // Move to the next instruction inside a fused group.
     void next_insn();
     void emit(Gid g, uint64_t op);
@@ -290,6 +300,31 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
                        uint32_t max_insns = 0);
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
+
+// Interleaving points for the race tests. Only van_engine_hooked, a test
+// target built from these sources with VAN_ENGINE_TEST_HOOKS, has the hook
+// and calls it; in van_engine VAN_TEST_POINT expands to nothing. The hook
+// runs on the vCPU's thread with no engine lock held and under the guest's
+// FPCR, like a provider call.
+#if defined(VAN_ENGINE_TEST_HOOKS)
+enum class TestPoint : uint32_t {
+    kCodeGenRead,  // translate_block: the page's code generation is read, its code not yet
+    kTranslated,   // acquire: a translation is made and not yet published or discarded
+    kIcIvau,       // IC IVAU: its page is translated, its translations not yet killed
+    kIcIvauDone,   // IC IVAU: its translations are killed, the instruction not yet retired
+};
+using TestHook = void (*)(TestPoint point, van_cpu* c, uint64_t va);
+extern std::atomic<TestHook> test_hook;
+#define VAN_TEST_POINT(point, cpu, va)                                                  \
+    do {                                                                                \
+        if (::van::TestHook h_ = ::van::test_hook.load(std::memory_order_acquire))      \
+            h_(::van::TestPoint::point, (cpu), (va));                                   \
+    } while (0)
+#else
+#define VAN_TEST_POINT(point, cpu, va) \
+    do {                               \
+    } while (0)
+#endif
 
 // Code generations: one counter per bucket of host pages, bumped (engine
 // mutex held) whenever translations read from those pages are invalidated. A

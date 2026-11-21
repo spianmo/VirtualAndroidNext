@@ -7,6 +7,12 @@
 #   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
 #   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
 #                          space run and a writer rewrites their code (unit)
+#   engine-code-stress-jitter  the same with random delays at the engine's interleaving
+#                          points (unit, van_engine_hooked)
+#   engine-code-race       fixed orderings of translation and invalidation forced through
+#                          those points (unit, van_engine_hooked)
+#   engine-tsan-scope      the built-in ThreadSanitizer suppressions hide guest-memory races
+#                          and nothing else (unit; ThreadSanitizer builds only)
 #   engine-bench           ns per guest instruction; checks its own results (unit, perf)
 #   engine-gadget-bank     generator self-checks and disassembly invariants (tooling)
 #   engine-inventory       a64_inventory.tsv covers the decode table; every implemented
@@ -36,17 +42,49 @@ van_add_test(NAME engine-native-diff SUITE unit TIMEOUT 600
     COMMAND engine_native_diff --cases 3000 --seed 1
             --inventory "${CMAKE_CURRENT_SOURCE_DIR}/a64_inventory.tsv")
 
-add_executable(engine_atomic_stress atomic_stress.cc)
+# The multi-threaded tests carry the engine's ThreadSanitizer suppressions
+# (tsan_suppressions.cc; inert without -fsanitize=thread).
+add_executable(engine_atomic_stress atomic_stress.cc tsan_suppressions.cc)
 target_link_libraries(engine_atomic_stress PRIVATE van_engine Threads::Threads)
 van_target_defaults(engine_atomic_stress)
 van_add_test(NAME engine-atomic-stress SUITE unit
     COMMAND engine_atomic_stress --threads 8 --iters 200000 --seconds 90)
 
-add_executable(engine_code_stress code_stress.cc)
+add_executable(engine_code_stress code_stress.cc tsan_suppressions.cc)
 target_link_libraries(engine_code_stress PRIVATE van_engine Threads::Threads)
 van_target_defaults(engine_code_stress)
 van_add_test(NAME engine-code-stress SUITE unit
-    COMMAND engine_code_stress --runners 4 --iters 200000 --seconds 90)
+    COMMAND engine_code_stress --runners 4 --sync-runners 2 --iters 200000 --seconds 90)
+
+# The engine with its interleaving points live (VAN_ENGINE_TEST_HOOKS, see
+# src/internal.h), for the race tests only; nothing else links it.
+add_library(van_engine_hooked STATIC ${VAN_ENGINE_SOURCES} $<TARGET_OBJECTS:van_engine_gadgets>)
+add_dependencies(van_engine_hooked van_engine_generated)
+target_compile_definitions(van_engine_hooked PUBLIC VAN_ENGINE_TEST_HOOKS=1)
+target_include_directories(van_engine_hooked
+    PUBLIC "${PROJECT_SOURCE_DIR}/engine/include" "${PROJECT_SOURCE_DIR}/engine/src" "${VAN_ENGINE_GEN}")
+van_target_defaults(van_engine_hooked NO_EXCEPTIONS)
+
+add_executable(engine_code_stress_jitter code_stress.cc tsan_suppressions.cc)
+target_link_libraries(engine_code_stress_jitter PRIVATE van_engine_hooked Threads::Threads)
+van_target_defaults(engine_code_stress_jitter)
+van_add_test(NAME engine-code-stress-jitter SUITE unit
+    COMMAND engine_code_stress_jitter --runners 4 --sync-runners 2 --iters 100000 --seconds 90
+            --jitter)
+
+add_executable(engine_code_race code_race.cc tsan_suppressions.cc)
+target_link_libraries(engine_code_race PRIVATE van_engine_hooked Threads::Threads)
+van_target_defaults(engine_code_race)
+van_add_test(NAME engine-code-race SUITE unit COMMAND engine_code_race)
+
+# ThreadSanitizer builds (-fsanitize=thread in CMAKE_CXX_FLAGS) check the
+# suppressions' scope.
+if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=([a-z,]*,)?thread")
+    add_executable(engine_tsan_scope tsan_scope.cc tsan_suppressions.cc)
+    target_link_libraries(engine_tsan_scope PRIVATE van_engine_internal Threads::Threads)
+    van_target_defaults(engine_tsan_scope)
+    van_add_test(NAME engine-tsan-scope SUITE unit COMMAND engine_tsan_scope)
+endif()
 
 add_executable(engine_bench bench.cc)
 target_link_libraries(engine_bench PRIVATE van_engine)

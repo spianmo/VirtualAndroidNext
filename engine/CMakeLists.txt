@@ -39,12 +39,15 @@ add_custom_target(van_engine_generated DEPENDS
 add_library(van_engine_gadgets OBJECT "${VAN_ENGINE_GEN}/gadgets.S")
 add_dependencies(van_engine_gadgets van_engine_generated)
 
-add_library(van_engine STATIC
-    src/decode.cc
-    src/exec.cc
-    src/profile.cc
-    src/translate.cc
-    $<TARGET_OBJECTS:van_engine_gadgets>)
+# Also compiled, with its test-only interleaving points, into the
+# van_engine_hooked test library (tests/).
+set(VAN_ENGINE_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/decode.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/exec.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/profile.cc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/translate.cc")
+
+add_library(van_engine STATIC ${VAN_ENGINE_SOURCES} $<TARGET_OBJECTS:van_engine_gadgets>)
 add_dependencies(van_engine van_engine_generated)
 target_include_directories(van_engine
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"

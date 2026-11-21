@@ -12,6 +12,10 @@
 
 using namespace van;
 
+#if defined(VAN_ENGINE_TEST_HOOKS)
+std::atomic<TestHook> van::test_hook{nullptr};
+#endif
+
 static_assert(offsetof(van_cpu_state, x) == VAN_ST_X0);
 static_assert(offsetof(van_cpu_state, sp) == VAN_ST_SP);
 static_assert(offsetof(van_cpu_state, pc) == VAN_ST_PC);
@@ -393,6 +397,7 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
         const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
         lk.unlock();
         Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0);
+        if (nb) VAN_TEST_POINT(kTranslated, c, pc);
         lk.lock();
         if (!nb) return nullptr;
         nb->key = key;
@@ -447,6 +452,25 @@ namespace {
 inline uint64_t& slot(van_cpu_state* st, uint32_t s) {
     return reinterpret_cast<uint64_t*>(st)[s];
 }
+
+// The slow paths' plain (non-atomic) copies to and from guest memory, and
+// nothing else. Under ThreadSanitizer they are out-of-line leaves, so that
+// the tests' suppressions (tests/tsan_suppressions.cc) can name exactly
+// them: a guest program whose threads race races on the host too.
+#if defined(__SANITIZE_THREAD__)
+#define VAN_GUEST_ACCESS [[gnu::noinline]]
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define VAN_GUEST_ACCESS [[gnu::noinline]]
+#endif
+#endif
+#if !defined(VAN_GUEST_ACCESS)
+#define VAN_GUEST_ACCESS inline
+#endif
+VAN_GUEST_ACCESS void van_guest_copy(void* dst, const void* src, size_t n) {
+    std::memcpy(dst, src, n);
+}
+VAN_GUEST_ACCESS void van_guest_zero(void* dst, size_t n) { std::memset(dst, 0, n); }
 
 // cm: a cache maintenance instruction (ESR CM and WnR set; checked as a read).
 uint32_t fault_exit(van_cpu* c, const uint64_t* cursor, const uint64_t* block, uint64_t addr,
@@ -508,11 +532,11 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
         if (store) {
             std::memcpy(buf, st->v[rt], esize);
             if (pair) std::memcpy(buf + esize, st->v[rt2], esize);
-            std::memcpy(host, buf, in0);
-            if (in0 < bytes) std::memcpy(h1, buf + in0, bytes - in0);
+            van_guest_copy(host, buf, in0);
+            if (in0 < bytes) van_guest_copy(h1, buf + in0, bytes - in0);
         } else {
-            std::memcpy(buf, host, in0);
-            if (in0 < bytes) std::memcpy(buf + in0, h1, bytes - in0);
+            van_guest_copy(buf, host, in0);
+            if (in0 < bytes) van_guest_copy(buf + in0, h1, bytes - in0);
             uint64_t r1[2] = {0, 0}, r2[2] = {0, 0};
             std::memcpy(r1, buf, esize);
             if (pair) std::memcpy(r2, buf + esize, esize);
@@ -538,8 +562,8 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
             default: __atomic_store_n(reinterpret_cast<uint64_t*>(host), v1, __ATOMIC_RELEASE); break;
             }
         } else {
-            std::memcpy(host, buf, in0);
-            if (in0 < bytes) std::memcpy(h1, buf + in0, bytes - in0);
+            van_guest_copy(host, buf, in0);
+            if (in0 < bytes) van_guest_copy(h1, buf + in0, bytes - in0);
         }
     } else {
         uint8_t buf[16] = {};
@@ -553,8 +577,8 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
             }
             std::memcpy(buf, &v, 8);
         } else {
-            std::memcpy(buf, host, in0);
-            if (in0 < bytes) std::memcpy(buf + in0, h1, bytes - in0);
+            van_guest_copy(buf, host, in0);
+            if (in0 < bytes) van_guest_copy(buf + in0, h1, bytes - in0);
         }
         auto value = [&](uint32_t k) {
             uint64_t v = 0;
@@ -608,8 +632,8 @@ extern "C" uint64_t van::van_h_addr(VcpuAsm* a, uint64_t va, uint64_t, uint32_t 
         c->bounce_len[1] = bytes - n0;
         c->bounce_pending = true;
     } else {
-        std::memcpy(c->bounce, h0 + (ua - p0), n0);
-        std::memcpy(c->bounce + n0, h1, bytes - n0);
+        van_guest_copy(c->bounce, h0 + (ua - p0), n0);
+        van_guest_copy(c->bounce + n0, h1, bytes - n0);
     }
     return reinterpret_cast<uint64_t>(c->bounce);
 }
@@ -617,8 +641,8 @@ extern "C" uint64_t van::van_h_addr(VcpuAsm* a, uint64_t va, uint64_t, uint32_t 
 extern "C" void van::van_h_commit(VcpuAsm* a) {
     van_cpu* c = cpu_of(a);
     if (!c->bounce_pending) return;
-    std::memcpy(c->bounce_dst[0], c->bounce, c->bounce_len[0]);
-    std::memcpy(c->bounce_dst[1], c->bounce + c->bounce_len[0], c->bounce_len[1]);
+    van_guest_copy(c->bounce_dst[0], c->bounce, c->bounce_len[0]);
+    van_guest_copy(c->bounce_dst[1], c->bounce + c->bounce_len[0], c->bounce_len[1]);
     c->bounce_pending = false;
 }
 
@@ -629,7 +653,7 @@ extern "C" uint32_t van::van_h_dc_zva(VcpuAsm* a, uint64_t va, uint64_t, uint32_
     uint32_t fault = 0;
     uint8_t* h = tlb_page(c, ua & kPageMask, VAN_ACCESS_WRITE, &fault);
     if (!h) return fault_exit(c, cursor, block, va, VAN_ACCESS_WRITE, fault, false);
-    std::memset(h + (ua & ~kPageMask), 0, VAN_PROFILE_DCZVA_BYTES);
+    van_guest_zero(h + (ua & ~kPageMask), VAN_PROFILE_DCZVA_BYTES);
     return 0;
 }
 
@@ -650,10 +674,12 @@ extern "C" uint32_t van::van_h_ic_ivau(VcpuAsm* a, uint64_t va, uint64_t, uint32
     uint32_t fault = 0;
     uint8_t* h = tlb_page(c, ua & kPageMask, VAN_ACCESS_READ, &fault);
     if (!h) return fault_exit(c, cursor, block, va, VAN_ACCESS_READ, fault, false, true);
+    VAN_TEST_POINT(kIcIvau, c, va);
     {
         std::lock_guard<std::mutex> lock(e->mu);
         kill_code_host(e, reinterpret_cast<uintptr_t>(h), VAN_GUEST_PAGE_SIZE);
     }
+    VAN_TEST_POINT(kIcIvauDone, c, va);
     if (e->cfg.code_invalidated) e->cfg.code_invalidated(e->cfg.hook_ctx, ua & kPageMask, h);
     a->state->pc = pc_of(block, cursor) + 4;
     return VAN_VC_EXIT_DISPATCH;
@@ -958,10 +984,11 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             break;
         }
         case VAN_VC_EXIT_RESOLVE: {
-            // The link may belong to a block killed meanwhile; it is not
-            // freed before this vCPU's next quiescent point.
+            // The gadget set st->pc to the link's target. The link may
+            // belong to a block killed meanwhile; it is not freed before
+            // this vCPU's next quiescent point, and select_block reads it
+            // only under the mutex (its block was published under it).
             Link* l = a.exit_link;
-            st->pc = l->target_pc;
             if (step) break;
             van_exit fx{};
             Block* t = select_block(c, st->pc, mode, &fx, l, false);

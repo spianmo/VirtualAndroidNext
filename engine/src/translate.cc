@@ -44,11 +44,22 @@ constexpr uint32_t kRecBlrSize = sizeof(BlrRec);
 
 // ---- Tx -------------------------------------------------------------------------
 
-bool Tx::peek(uint32_t k, uint32_t* insn) const {
+uint32_t Tx::fetch(uint64_t p) {
+    if (p < start_pc || (p & kPageMask) != (start_pc & kPageMask)) std::abort();  // not in the block
+    const uint32_t i = uint32_t((p - start_pc) >> 2);
+    while (ncode <= i) {
+        const uint64_t q = start_pc + 4ull * ncode;
+        code[ncode++] = __atomic_load_n(reinterpret_cast<const uint32_t*>(page + (q & ~kPageMask)),
+                                        __ATOMIC_RELAXED);
+    }
+    return code[i];
+}
+
+bool Tx::peek(uint32_t k, uint32_t* insn) {
     const uint64_t p = pc + 4ull * k;
     if (idx + k >= max_insns) return false;
     if ((p & kPageMask) != (start_pc & kPageMask)) return false;
-    std::memcpy(insn, page + (p & (VAN_GUEST_PAGE_SIZE - 1)), 4);
+    *insn = fetch(p);
     return true;
 }
 
@@ -1101,6 +1112,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     // Read before the code: a later invalidation of the page changes it.
     const uint64_t code_gen =
         e->code_gen[code_bucket(reinterpret_cast<uintptr_t>(pg.host))].load(std::memory_order_acquire);
+    VAN_TEST_POINT(kCodeGenRead, c, pc);
     Tx t;
     t.e = e;
     t.as = as;
@@ -1112,8 +1124,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     bool sp_checked = false;  // SP checked in this block and kept aligned since
     while (!t.ended && t.idx < t.max_insns) {
         if (t.idx > 0 && (t.pc & ~kPageMask) == 0) break;  // next page
-        uint32_t insn;
-        std::memcpy(&insn, t.page + (t.pc & ~kPageMask), 4);
+        const uint32_t insn = t.fetch(t.pc);
         t.slot_start.push_back(uint16_t(t.w.size()));
         const FormDesc* f = decode(insn);
         const size_t w0 = t.w.size(), r0 = t.recs.size(), x0 = t.fixes.size();
@@ -1137,8 +1148,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
         // every instruction the emitter consumed (fusions take several)
         for (uint64_t p = pc0; sp_checked && p <= t.pc; p += 4) {
-            uint32_t w;
-            std::memcpy(&w, t.page + (p & ~kPageMask), 4);
+            const uint32_t w = t.fetch(p);
             if (may_misalign_sp(decode(w), w)) sp_checked = false;
         }
         t.pc += 4;
