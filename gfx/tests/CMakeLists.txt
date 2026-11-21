@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# gfx tests (gfx/README.md, Tests).
+
+# The services without a renderer: GLProcessPipe, refcount, waker, PNG.
+add_executable(van-gfx-test-services test_services.cpp)
+target_include_directories(van-gfx-test-services PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(van-gfx-test-services PRIVATE van_gfx_services)
+van_target_defaults(van-gfx-test-services)
+van_add_test(NAME gfx-services SUITE unit COMMAND van-gfx-test-services)
+
+# The gfxstream pin in gfx/source.env is well formed.
+van_add_test(NAME gfx-source-pin SUITE tooling
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh" --check-pin)
+
+if(NOT TARGET van_gfx)
+    return()
+endif()
+
+# End to end, no guest: libvan_gfx loaded with dlopen(), devices' pipe core,
+# hand-encoded renderControl/GLESv2 (test_protocol.cpp). One case per
+# process. Headless EGL: Mesa (llvmpipe, surfaceless) unless VAN_GFX_EGL_VENDOR
+# names another glvnd vendor file.
+add_executable(van-gfx-test-protocol test_protocol.cpp)
+target_include_directories(van-gfx-test-protocol PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+target_link_libraries(van-gfx-test-protocol PRIVATE van::devices ${CMAKE_DL_LIBS})
+van_target_defaults(van-gfx-test-protocol)
+add_dependencies(van-gfx-test-protocol van_gfx)
+
+set(gfx_egl_vendor "${VAN_GFX_EGL_VENDOR}")
+if(NOT gfx_egl_vendor AND EXISTS "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+    set(gfx_egl_vendor "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+endif()
+set(gfx_env "EGL_PLATFORM=surfaceless")
+if(gfx_egl_vendor)
+    list(APPEND gfx_env "__EGL_VENDOR_LIBRARY_FILENAMES=${gfx_egl_vendor}")
+endif()
+if(gfx_egl_vendor MATCHES "mesa")
+    list(APPEND gfx_env "LIBGL_ALWAYS_SOFTWARE=1" "GALLIUM_DRIVER=llvmpipe")
+endif()
+if(VAN_SANITIZE)
+    # gfxstream and Mesa are not instrumented; their process-lifetime
+    # allocations are not ours to report.
+    list(APPEND gfx_env
+        "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0"
+        "ASAN_OPTIONS=detect_odr_violation=0")
+endif()
+
+foreach(case protocol processes teardown_open)
+    string(REPLACE "_" "-" name "${case}")
+    van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300
+        COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>
+            --expect-renderer "${VAN_GFX_EXPECT_RENDERER}" ${case}
+        ENVIRONMENT ${gfx_env}
+        REQUIRES "${VAN_GFXSTREAM_PREFIX}/lib/libgfxstream_backend.so")
+endforeach()

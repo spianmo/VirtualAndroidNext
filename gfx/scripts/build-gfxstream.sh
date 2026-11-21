@@ -1,0 +1,188 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Fetches the pinned gfxstream (gfx/source.env), builds its host renderer
+# library and installs what libvan_gfx needs into a private prefix:
+#
+#   <prefix>/lib/libgfxstream_backend.so
+#   <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/
+#                                      the RenderLib API headers
+#   <prefix>/share/gfxstream/          LICENSE, third_party/<name>/LICENSE*,
+#                                      source.env, build.env
+#
+# usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
+#            [--archive <file>] [--cc <cc>] [--cxx <c++>]
+#            [--build-type Release|RelWithDebInfo|Debug]
+#        build-gfxstream.sh --check-pin
+#
+# Layout of <work>: dl/ (the archive), src-<commit>/ (extracted once),
+# build-<build type>/ (CMake, incremental); the prefix defaults to
+# <work>/prefix. Linux aarch64 only for now (B1); the Apple builds come with
+# G1. The download and the build are bounded by VAN_GFX_FETCH_TIMEOUT
+# (default 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+gfx=$(cd "$here/.." && pwd)
+# shellcheck source=../source.env
+. "$gfx/source.env"
+
+die() {
+	echo "build-gfxstream: $*" >&2
+	exit 1
+}
+
+check_pin() {
+	echo "$GFXSTREAM_COMMIT" | grep -Eq '^[0-9a-f]{40}$' ||
+		die "GFXSTREAM_COMMIT is not a full commit id"
+	echo "$GFXSTREAM_ARCHIVE_SHA256" | grep -Eq '^[0-9a-f]{64}$' ||
+		die "GFXSTREAM_ARCHIVE_SHA256 is not a SHA-256 digest"
+	case "$GFXSTREAM_ARCHIVE_URL" in
+	https://*"$GFXSTREAM_COMMIT"*) ;;
+	*) die "GFXSTREAM_ARCHIVE_URL must be https and name the commit" ;;
+	esac
+	echo "$GFXSTREAM_COMMIT_DATE" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' ||
+		die "GFXSTREAM_COMMIT_DATE is not YYYY-MM-DD"
+}
+
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d' ' -f1
+	else
+		shasum -a 256 "$1" | cut -d' ' -f1
+	fi
+}
+
+work= prefix= jobs= archive= cc= cxx= build_type=Release
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--check-pin)
+		check_pin
+		echo "pin ok: gfxstream $GFXSTREAM_COMMIT ($GFXSTREAM_COMMIT_DATE)"
+		exit 0
+		;;
+	--work) work=$2; shift 2 ;;
+	--prefix) prefix=$2; shift 2 ;;
+	--jobs) jobs=$2; shift 2 ;;
+	--archive) archive=$2; shift 2 ;;
+	--cc) cc=$2; shift 2 ;;
+	--cxx) cxx=$2; shift 2 ;;
+	--build-type) build_type=$2; shift 2 ;;
+	-h | --help) sed -n '3,23p' "$0"; exit 0 ;;
+	*) die "unknown argument $1 (see --help)" ;;
+	esac
+done
+[ -n "$work" ] || die "--work <dir> is required"
+check_pin
+[ "$(uname -s)" = Linux ] || die "only Linux hosts are supported for now (G1 adds Apple)"
+case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
+for tool in cmake ninja curl tar gzip timeout; do
+	command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
+done
+if [ -z "$cc" ]; then
+	if command -v clang >/dev/null 2>&1; then cc=clang; else cc=cc; fi
+fi
+if [ -z "$cxx" ]; then
+	if command -v clang++ >/dev/null 2>&1; then cxx=clang++; else cxx=c++; fi
+fi
+if [ -z "$jobs" ]; then
+	jobs=$(nproc 2>/dev/null || echo 4)
+	[ "$jobs" -le 16 ] || jobs=16
+fi
+fetch_timeout=${VAN_GFX_FETCH_TIMEOUT:-600}
+build_timeout=${VAN_GFX_BUILD_TIMEOUT:-3600}
+
+mkdir -p "$work"
+work=$(cd "$work" && pwd)
+[ -n "$prefix" ] || prefix="$work/prefix"
+case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac
+short=$(echo "$GFXSTREAM_COMMIT" | cut -c1-12)
+t0=$(date +%s)
+
+# ---- fetch and verify --------------------------------------------------------
+if [ -z "$archive" ]; then
+	mkdir -p "$work/dl"
+	archive="$work/dl/gfxstream-$short.tar.gz"
+	if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$GFXSTREAM_ARCHIVE_SHA256" ]; then
+		echo "fetching gfxstream $GFXSTREAM_COMMIT"
+		rm -f "$archive.part"
+		timeout "$fetch_timeout" curl -fsSL --retry 3 --connect-timeout 30 \
+			-o "$archive.part" "$GFXSTREAM_ARCHIVE_URL" ||
+			die "download failed: $GFXSTREAM_ARCHIVE_URL"
+		mv "$archive.part" "$archive"
+	fi
+fi
+[ -f "$archive" ] || die "archive $archive not found"
+digest=$(sha256_of "$archive")
+[ "$digest" = "$GFXSTREAM_ARCHIVE_SHA256" ] ||
+	die "archive digest $digest, expected $GFXSTREAM_ARCHIVE_SHA256"
+if command -v git >/dev/null 2>&1; then
+	recorded=$(gzip -dc "$archive" | git get-tar-commit-id 2>/dev/null || true)
+	[ -z "$recorded" ] || [ "$recorded" = "$GFXSTREAM_COMMIT" ] ||
+		die "archive records commit $recorded, expected $GFXSTREAM_COMMIT"
+fi
+t1=$(date +%s)
+
+# ---- extract (once, into a fresh directory) ------------------------------------
+src="$work/src-$short"
+if [ ! -f "$src/.van-extracted" ]; then
+	rm -rf "$src" "$src.tmp"
+	mkdir -p "$src.tmp"
+	tar -xzf "$archive" -C "$src.tmp" --strip-components=1
+	[ -f "$src.tmp/host/include/render-utils/RenderLib.h" ] ||
+		die "archive has no host/include/render-utils/RenderLib.h"
+	echo "$GFXSTREAM_COMMIT" >"$src.tmp/.van-extracted"
+	mv "$src.tmp" "$src"
+fi
+
+# ---- configure and build ---------------------------------------------------------
+build="$work/build-$build_type"
+# The standalone build uses the X11/xcb headers gfxstream bundles; no system
+# X11 development packages are needed. The Vulkan decoder is always built at
+# this revision; van_gfx keeps it off at run time.
+cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
+	-DCMAKE_BUILD_TYPE="$build_type" \
+	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
+	"-DCMAKE_C_FLAGS=-I$src/third_party/x11/include" \
+	"-DCMAKE_CXX_FLAGS=-I$src/third_party/xcb/include -I$src/third_party/x11/include" \
+	>"$work/configure-$build_type.log" 2>&1 ||
+	{ tail -20 "$work/configure-$build_type.log" >&2; die "configure failed ($work/configure-$build_type.log)"; }
+t2=$(date +%s)
+timeout "$build_timeout" ninja -C "$build" -j "$jobs" gfxstream_backend \
+	>"$work/build-$build_type.log" 2>&1 ||
+	{ tail -30 "$work/build-$build_type.log" >&2; die "build failed ($work/build-$build_type.log)"; }
+t3=$(date +%s)
+lib="$build/libgfxstream_backend.so"
+[ -f "$lib" ] || die "$lib was not built"
+
+# ---- install into the prefix -------------------------------------------------------
+stage="$prefix.tmp"
+rm -rf "$stage"
+mkdir -p "$stage/lib" "$stage/include" "$stage/share/gfxstream/third_party"
+cp "$lib" "$stage/lib/"
+cp -R "$src/host/include/." "$stage/include/"
+cp -R "$src/host/features/include/." "$stage/include/"
+cp "$src/LICENSE" "$stage/share/gfxstream/LICENSE"
+for dir in "$src"/third_party/*/; do
+	name=$(basename "$dir")
+	for f in "$dir"LICENSE* "$dir"COPYING*; do
+		[ -f "$f" ] || continue
+		mkdir -p "$stage/share/gfxstream/third_party/$name"
+		cp "$f" "$stage/share/gfxstream/third_party/$name/"
+	done
+done
+cp "$gfx/source.env" "$stage/share/gfxstream/source.env"
+{
+	echo "GFXSTREAM_COMMIT=$GFXSTREAM_COMMIT"
+	echo "GFXSTREAM_ARCHIVE_SHA256=$digest"
+	echo "BUILD_TYPE=$build_type"
+	echo "CC=\"$($cc --version | head -1)\""
+	echo "CXX=\"$($cxx --version | head -1)\""
+	echo "BUILT_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} >"$stage/share/gfxstream/build.env"
+rm -rf "$prefix"
+mv "$stage" "$prefix"
+t4=$(date +%s)
+
+echo "gfxstream $short ($build_type, $cc): $prefix"
+echo "  fetch+verify $((t1 - t0)) s, configure $((t2 - t1)) s, build $((t3 - t2)) s, install $((t4 - t3)) s"

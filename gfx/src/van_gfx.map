@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* libvan_gfx exports only its C API (van/gfx/van_gfx.h). */
+{
+    global:
+        van_gfx_*;
+    local:
+        *;
+};

@@ -1,0 +1,220 @@
+# gfx
+
+The host renderer behind the graphics pipes. The stock guest's emulation
+EGL/GLES (`libEGL_emulation`), gralloc and HWC3 open three goldfish pipe
+services on `/dev/goldfish_pipe_dprctd`; `libvan_gfx` serves them with the
+gfxstream host renderer:
+
+| Service | Guest protocol | Host side |
+|---|---|---|
+| `opengles` | `QemuPipeStream`: 4-byte client flags, then renderControl / GLESv1 / GLESv2 packets | one gfxstream `RenderChannel` (and render thread) per connection |
+| `GLProcessPipe` | writes the confirm code 100 (4 bytes), reads its 8-byte process id (puid), passes it to `rcSetPuid` | `onGuestGraphicsProcessCreate(puid)`; close = `cleanupProcGLObjects(puid)` |
+| `refcount` | one pipe per gralloc buffer, writes the 4-byte color buffer handle, never reads | close = the buffer's last guest reference (`RefCountPipe` feature) |
+
+Every other pipe service is on vsock port 5000 and is not this component's
+(`docs/architecture.md`, Virtual hardware).
+
+## Owns
+
+| Path | What |
+|---|---|
+| `include/van/gfx/van_gfx.h` | the C API the runtime loads with `dlopen()` |
+| `src/api.cpp` | API entry points, global state |
+| `src/renderer.{h,cpp}` | gfxstream `RenderLib`/`Renderer` setup, features, goldfish_sync and DMA hooks, frames, bounded stop |
+| `src/opengles_pipe.cpp` | the `opengles` service on a `RenderChannel` |
+| `src/process_pipe.cpp` | `GLProcessPipe` and `refcount` |
+| `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
+| `src/png.cpp` | `van_gfx_write_png()` (stored-deflate PNG, no zlib) |
+| `source.env` | the pinned gfxstream revision and archive digest |
+| `scripts/build-gfxstream.sh` | fetch, verify, build gfxstream into a private prefix |
+| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open` (integration) |
+
+Targets: `van_gfx_services` (object library, every host), `van_gfx`
+(`libvan_gfx.so`, Linux, when `VAN_GFXSTREAM_PREFIX` names a built prefix).
+No third-party code is in the repository; gfxstream is fetched at build time.
+
+## Integration choice
+
+Own glue on gfxstream's public renderer API (`render-utils/RenderLib.h`,
+`Renderer.h`, `RenderChannel.h`), not libva_gfx's aemu shim, because:
+
+- one glue for Linux (B1) and Apple (G1): the API is the same on every host,
+  and only the EGL provider (Mesa/NVIDIA here, ANGLE Metal there) and the
+  present path differ;
+- no aemu: aemu's `AndroidPipe` services, `VmLock` and agents are Apache-2.0
+  code the three services do not need, it is hosted only on
+  android.googlesource.com (not reachable from the build server), and
+  libva_gfx pins it with gfxstream at 2025-03-26 behind patches (gfxstream
+  1,037 lines, aemu 77);
+- the current gfxstream (GitHub, standalone CMake, no patches) builds and runs
+  headless on Linux aarch64 as is, and the glue is about 1,400 lines with
+  comments.
+
+From libva_gfx it keeps the contracts that proved right on the API 37 guest:
+the feature set, the waker (renderer threads never take the pipe lock), the
+leaked-singleton lifetime, the bounded teardown, and the frame orientation.
+
+## Building
+
+```sh
+gfx/scripts/build-gfxstream.sh --work <dir> [--jobs 16]   # -> <dir>/prefix
+cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
+cmake --build <build> --target van_gfx
+```
+
+The script reads `source.env`, downloads GitHub's archive of the pinned
+commit, checks its SHA-256 and the commit id recorded in the archive,
+extracts it once, builds the `gfxstream_backend` target (CMake, Ninja, clang
+when present, `-j` at most 16) with gfxstream's bundled X11/xcb headers, and
+installs into the prefix:
+
+```text
+<prefix>/lib/libgfxstream_backend.so
+<prefix>/include/render-utils/, <prefix>/include/gfxstream/host/features.h
+<prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env}
+```
+
+Downloads and builds are bounded (`VAN_GFX_FETCH_TIMEOUT`,
+`VAN_GFX_BUILD_TIMEOUT`). `--check-pin` validates `source.env` only. Linux
+only until G1. `libvan_gfx.so` exports `van_gfx_*` only (version script),
+links `libgfxstream_backend.so` through its RUNPATH, and is built with
+`van_target_defaults`.
+
+## Runtime interface
+
+```c
+void *h = dlopen("libvan_gfx.so", RTLD_NOW | RTLD_LOCAL);
+VanGfxConfig c = {sizeof c, VAN_GFX_ABI_VERSION, w, h, dpi, hz, api, ...};
+((VanGfxInitFn)dlsym(h, "van_gfx_init"))(&c);                 /* 0 or -1 */
+((VanGfxRegisterPipeServicesFn)dlsym(h, "van_gfx_register_pipe_services"))();
+VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
+/* bootconfig: androidboot.opengles.version = i.opengles_version */
+...
+((VanGfxTeardownFn)dlsym(h, "van_gfx_teardown"))(5000);       /* bounded */
+```
+
+`VanGfxConfig` carries everything the renderer needs from the board:
+
+| Field | From | Notes |
+|---|---|---|
+| `display_width/height/dpi`, `refresh_hz` | image profile, skin | `rcGetFBParam` and the HWC display config (`FB_FPS` is fixed at 60 by gfxstream) |
+| `guest_api_level` | profile | |
+| `pipe` | devices' pipe core | `add_type` = `android_pipe_add_type`, `host_close` / `host_signal_wake` = `android_pipe_host_close` / `_signal_wake`, `lock` / `unlock` = `PipeCore::global().lock()` / `unlock()` |
+| `sync` | `goldfish::GoldfishSync` | `create_timeline`, `create_fence`, `timeline_inc`, `destroy_timeline`, `register_trigger_wait` (an `fn` of NULL unregisters); all NULL: no native sync |
+| `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_address(gpa)` | `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA`; unused until DMA is advertised (below) |
+| `present` | runtime | frames (below); NULL: none |
+| `feature_overrides`, `log`, `min_log_level` | runtime | `VAN_GFX_FEATURES` (environment) is applied after `feature_overrides` |
+
+Rules:
+
+- One renderer per process. `van_gfx_init()` before the guest runs;
+  `van_gfx_register_pipe_services()` after it. After `van_gfx_teardown()` no
+  renderer can be created again in that process.
+- Service callbacks run with the pipe lock held and never block (a full or
+  empty channel answers `PIPE_ERROR_AGAIN`, then `wakeOn()`).
+- Wakes and host closes for the guest come from inside a callback (same
+  thread, lock held) or from the library's waker thread, which takes the pipe
+  lock. Renderer threads never take it. A closed pipe never receives a wake.
+- `sync`, `dma_host_addr`, `present` and `log` run on renderer threads
+  without the pipe lock; they must not block on the guest. `create_timeline`
+  and `create_fence` may wait for the guest's reply (goldfish_sync bounds it),
+  so the guest must keep running while they wait.
+- `van_gfx_teardown(timeout_ms)`: call it without the pipe lock. It refuses
+  new connections, stops every channel (the guest's open pipes are closed
+  from the host and then fail with `PIPE_ERROR_IO`), joins the render
+  threads, destroys the renderer and stops the waker, all within the
+  timeout; on timeout it returns -1 and leaves the stuck threads. The
+  guest's later closes are still served. Idempotent.
+- Nothing runs from static destructors; global state is never freed.
+
+### Frames
+
+Color buffers keep Android's layout: row 0 is the top of the screen (a GL
+draw to the bottom-left quadrant lands in the lower rows). `present` gets
+RGBA8 frames of display size, row 0 = top, after guest posts (`rcFBPost`,
+`rcCompose`): gfxstream's `FrameReady` event wakes the library's frame
+thread, which reads the last posted color buffer synchronously; posts made
+during a read coalesce. `van_gfx_read_screen()` does the same read on demand
+(screenshots). `van_gfx_write_png()` writes a frame as PNG. G1 adds a
+zero-copy IOSurface present beside this readback path.
+
+## Renderer configuration
+
+- gfxstream's "indirect" renderer (`SELECTED_RENDERER_ANGLE_INDIRECT`): EGL
+  on EGL over a GLES driver. The `HOST` selection means desktop GL and makes
+  core-profile contexts, which a GLES driver rejects.
+- Linux: `EGL_PLATFORM=surfaceless` unless already set; the glvnd vendor
+  decides the driver (`__EGL_VENDOR_LIBRARY_FILENAMES`): Mesa llvmpipe (the
+  default for tests: CPU, deterministic) or the NVIDIA EGL device.
+- GLES only; Vulkan off. The guest's GLES version is the dispatch maximum
+  (`van_gfx_get_info().opengles_version`: 3.1 = 196609 on llvmpipe and NVIDIA
+  at the pinned revision).
+- Features (`src/renderer.cpp`): on: `EglOnEgl`, `Surfaceless` (Linux),
+  `GlesDynamicVersion`, `HostComposition`, `HwcMultiConfigs`, `RefCountPipe`,
+  `YuvCache`, `GlAsyncSwap` (with goldfish_sync). Off: `GlDma`, `GlDma2`,
+  `GlDirectMem`, `HasSharedSlotsHostMemoryAllocator` (so no
+  `ANDROID_EMU_read_color_buffer_dma`), `Vulkan`, virtio-gpu features,
+  `Yuv420888ToNv21`, `GlPipeChecksum`, `NoDelayCloseColorBuffer`. The guest
+  sees `ANDROID_EMU_native_sync_v2` only (v3/v4 need `HOST`), host
+  composition v1/v2, YUV cache, HWC multi-configs, color transform, power
+  mode, `gles_max_version_3_1`.
+- Known API 37 gaps (research R1): `mapper.ranchu` aborts on CPU reads of GPU
+  buffers (`screencap`) without `read_color_buffer_dma`, which needs
+  `GlDirectMem` + `HasSharedSlotsHostMemoryAllocator` and the shared-slots
+  host-memory sub-device of goldfish_address_space; boot does not need it.
+
+## Tests
+
+| Test | Suite | What |
+|---|---|---|
+| `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
+| `gfx-source-pin` | tooling | `source.env` is well formed |
+| `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
+| `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
+| `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
+
+The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
+library) and an EGL driver; they run each case in its own process (one
+renderer per process), with Mesa llvmpipe by default
+(`VAN_GFX_EGL_VENDOR` names another glvnd vendor file,
+`VAN_GFX_EXPECT_RENDERER` the expected `GL_RENDERER` part). Under
+`VAN_SANITIZE` they run with LeakSanitizer and `tests/lsan.supp`, which lists
+only gfxstream's and Mesa's process-lifetime allocations. On the build server:
+
+```sh
+gfx/scripts/build-gfxstream.sh --work ../gfx-work --jobs 16
+cmake --preset host -B ../build-gfx -DVAN_ENABLE="devices;gfx;tests" \
+    -DVAN_GFXSTREAM_PREFIX=$(cd ../gfx-work/prefix && pwd)
+cmake --build ../build-gfx -j 16 && ctest --test-dir ../build-gfx -R '^gfx-' --output-on-failure
+```
+
+## Licensing
+
+- `gfx/` is GPL-2.0-or-later.
+- gfxstream at the pinned revision is Apache-2.0: its `LICENSE` and file
+  headers say so, and its build files declare Apache-2.0 (the
+  `MIT OR Apache-2.0` declaration of 2025 builds was changed to Apache-2.0
+  upstream in May 2025; no MIT grant applies to this revision). Bundled
+  pieces it compiles in keep their own terms (glm, Khronos headers,
+  renderdoc, stb, x11/xcb, drm headers: MIT-style; astc-encoder: Apache-2.0);
+  the build installs every `LICENSE` into `<prefix>/share/gfxstream/`.
+- `libvan_gfx` stays a separately loaded library behind the C ABI of
+  `van_gfx.h`; combining the Apache-2.0 renderer with the GPL-2.0-only kernel
+  in one distributed process is the open decision in
+  `docs/architecture.md` (Licensing).
+- aemu is not used.
+
+## G1 (macOS, iOS)
+
+The same `van_gfx.h`, services and renderer glue; what changes:
+
+1. Build gfxstream for macOS/iOS (static, hidden) from the same pin, with
+   ANGLE (Metal) as the EGL/GLES provider; libva_gfx's build recipes and
+   patches (Apple build fixes, ANGLE discovery, the ANGLE share-context
+   locks) are the reference.
+2. Present: an IOSurface frame path (GPU blit of the posted color buffer
+   into an IOSurface-backed ANGLE pbuffer, as libva_gfx does) next to the
+   readback path; the runtime chooses it at init.
+3. Package `van_gfx` as a framework; the runtime resolves the same symbols.
+4. ReadColorBufferDma (shared-slots host memory in goldfish_address_space),
+   then Vulkan (MoltenVK) as separate steps.

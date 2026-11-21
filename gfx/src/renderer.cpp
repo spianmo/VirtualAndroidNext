@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// gfxstream renderer setup and lifetime (renderer.h).
+#include "renderer.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <future>
+#include <string_view>
+#include <thread>
+
+#include "gfxstream/host/features.h"
+#include "render-utils/render_api.h"
+
+namespace van::gfx {
+
+namespace {
+
+constexpr uint32_t kGlRgba = 0x1908;
+constexpr uint32_t kGlUnsignedByte = 0x1401;
+
+// gfxstream takes plain function pointers, so the board's callbacks live in
+// globals (one renderer per process). They are cleared before the renderer
+// stops, so a late call from a renderer thread does nothing.
+VanGfxSyncHost g_sync{};
+void* (*g_dma)(void*, uint64_t) = nullptr;
+void* g_dma_opaque = nullptr;
+std::atomic<bool> g_callbacks{false};
+
+bool sync_device_exists()
+{
+    return g_sync.create_timeline && g_sync.create_fence && g_sync.timeline_inc &&
+           g_sync.destroy_timeline && g_sync.register_trigger_wait;
+}
+
+uint64_t sync_create_timeline()
+{
+    return g_callbacks.load() && sync_device_exists() ? g_sync.create_timeline(g_sync.opaque) : 0;
+}
+
+int sync_create_fence(uint64_t timeline, uint32_t point)
+{
+    return g_callbacks.load() && sync_device_exists()
+               ? g_sync.create_fence(g_sync.opaque, timeline, point)
+               : -1;
+}
+
+void sync_timeline_inc(uint64_t timeline, uint32_t count)
+{
+    if (g_callbacks.load() && sync_device_exists()) g_sync.timeline_inc(g_sync.opaque, timeline, count);
+}
+
+void sync_destroy_timeline(uint64_t timeline)
+{
+    if (g_callbacks.load() && sync_device_exists()) g_sync.destroy_timeline(g_sync.opaque, timeline);
+}
+
+void sync_register_trigger_wait(gfxstream_sync_trigger_wait_t fn)
+{
+    if (g_callbacks.load() && sync_device_exists()) g_sync.register_trigger_wait(g_sync.opaque, fn);
+}
+
+void* dma_host_addr(uint64_t gpa)
+{
+    return g_callbacks.load() && g_dma ? g_dma(g_dma_opaque, gpa) : nullptr;
+}
+
+void dma_unlock(uint64_t) {}
+
+void gfxstream_log(gfxstream_logging_level level, const char* file, int line, const char*,
+                   const char* message)
+{
+    int ours = VAN_GFX_LOG_DEBUG;
+    if (level <= GFXSTREAM_LOGGING_LEVEL_ERROR) {
+        ours = VAN_GFX_LOG_ERROR;
+    } else if (level == GFXSTREAM_LOGGING_LEVEL_WARNING) {
+        ours = VAN_GFX_LOG_WARNING;
+    } else if (level == GFXSTREAM_LOGGING_LEVEL_INFO) {
+        ours = VAN_GFX_LOG_INFO;
+    }
+    const char* base = file ? std::strrchr(file, '/') : nullptr;
+    gfx_log(ours, "gfxstream %s:%d: %s", base ? base + 1 : (file ? file : "?"), line,
+        message ? message : "");
+}
+
+gfxstream_logging_level gfxstream_level(int ours)
+{
+    switch (ours) {
+    case VAN_GFX_LOG_ERROR:
+        return GFXSTREAM_LOGGING_LEVEL_ERROR;
+    case VAN_GFX_LOG_INFO:
+        return GFXSTREAM_LOGGING_LEVEL_INFO;
+    case VAN_GFX_LOG_DEBUG:
+        return GFXSTREAM_LOGGING_LEVEL_VERBOSE;
+    default:
+        return GFXSTREAM_LOGGING_LEVEL_WARNING;
+    }
+}
+
+// The feature set of a goldfish-pipe guest (gltransport=pipe) on a host
+// without goldfish DMA, direct memory or address-space graphics: what the
+// stock emulator negotiates with API 33-37, minus those and minus Vulkan.
+bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
+{
+#define VAN_FEATURE(name, value) GFXSTREAM_SET_BOOL_FEATURE_ON_CONDITION(&f, name, value)
+    VAN_FEATURE(EglOnEgl, true);
+#ifdef __linux__
+    VAN_FEATURE(Surfaceless, true);
+#endif
+    VAN_FEATURE(AsyncComposeSupport, false);
+    VAN_FEATURE(ExternalBlob, false);
+    VAN_FEATURE(GlAsyncSwap, sync_device_exists());
+    VAN_FEATURE(GlDirectMem, false);
+    VAN_FEATURE(GlDma, false);
+    VAN_FEATURE(GlDma2, false);
+    VAN_FEATURE(GlPipeChecksum, false);
+    VAN_FEATURE(GlProgramBinaryLinkStatus, false);
+    VAN_FEATURE(GlesDynamicVersion, true);
+    VAN_FEATURE(GrallocSync, false);
+    VAN_FEATURE(GuestVulkanOnly, false);
+    VAN_FEATURE(HasSharedSlotsHostMemoryAllocator, false);
+    VAN_FEATURE(HostComposition, true);
+    VAN_FEATURE(HwcMultiConfigs, true);
+    VAN_FEATURE(Minigbm, false);
+    VAN_FEATURE(NativeTextureDecompression, false);
+    VAN_FEATURE(NoDelayCloseColorBuffer, false);
+    VAN_FEATURE(RefCountPipe, true);
+    VAN_FEATURE(SystemBlob, false);
+    VAN_FEATURE(VirtioGpuFenceContexts, false);
+    VAN_FEATURE(VirtioGpuNativeSync, false);
+    VAN_FEATURE(VirtioGpuNext, false);
+    VAN_FEATURE(Vulkan, false);
+    VAN_FEATURE(Yuv420888ToNv21, false);
+    VAN_FEATURE(YuvCache, true);
+#undef VAN_FEATURE
+
+    auto apply = [&f](const char* list, const char* reason) {
+        if (!list) return true;
+        std::string_view rest(list);
+        while (!rest.empty()) {
+            const size_t comma = rest.find(',');
+            const std::string_view item = rest.substr(0, comma);
+            if (!item.empty() && !f.processFeatureString(std::string(item), reason)) {
+                gfx_log(VAN_GFX_LOG_ERROR, "bad feature override '%.*s' (%s)",
+                    static_cast<int>(item.size()), item.data(), reason);
+                return false;
+            }
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+        }
+        return true;
+    };
+    return apply(cfg.feature_overrides, "VanGfxConfig.feature_overrides") &&
+           apply(std::getenv("VAN_GFX_FEATURES"), "VAN_GFX_FEATURES");
+}
+
+}  // namespace
+
+Renderer* Renderer::create(const VanGfxConfig& cfg)
+{
+    g_sync = cfg.sync;
+    g_dma = cfg.dma_host_addr;
+    g_dma_opaque = cfg.dma_opaque;
+    g_callbacks.store(true);
+
+    // Headless: no window system. Mesa's EGL needs the surfaceless platform
+    // to find a GLES config without a display server; an explicit choice in
+    // the environment wins.
+    setenv("ANDROID_EMU_HEADLESS", "1", 1);
+#ifdef __linux__
+    setenv("EGL_PLATFORM", "surfaceless", 0);
+#endif
+
+    gfxstream::host::FeatureSet features;
+    if (!build_features(features, cfg)) {
+        g_callbacks.store(false);
+        return nullptr;
+    }
+
+    auto* self = new Renderer;
+    self->config_ = cfg;
+    self->lib_ = gfxstream::initLibrary();
+    gfxstream::RenderLib& lib = *self->lib_;
+    lib.setLogger(gfxstream_log);
+    lib.setLogLevel(gfxstream_level(cfg.min_log_level));
+    // EGL on EGL with a GLES driver underneath (Mesa, NVIDIA EGL; ANGLE in
+    // G1): gfxstream's "indirect" renderer. HOST means desktop GL and turns
+    // on core-profile contexts and desktop-only readback formats.
+    lib.setRenderer(SELECTED_RENDERER_ANGLE_INDIRECT);
+    lib.setGuestAndroidApiLevel(static_cast<int>(cfg.guest_api_level));
+    lib.setGrallocImplementation(GOLDFISH_GRALLOC);
+    lib.setSyncDevice(sync_create_timeline, sync_create_fence, sync_timeline_inc,
+                      sync_destroy_timeline, sync_register_trigger_wait, sync_device_exists);
+    lib.setDmaOps(gfxstream_dma_ops{dma_host_addr, dma_unlock});
+
+    const int w = static_cast<int>(cfg.display_width);
+    const int h = static_cast<int>(cfg.display_height);
+    const int dpi = static_cast<int>(cfg.display_dpi);
+    self->renderer_ = lib.initRenderer(w, h, features, false /* no subwindow */);
+    if (!self->renderer_) {
+        gfx_log(VAN_GFX_LOG_ERROR, "gfxstream could not create the renderer (%dx%d)", w, h);
+        // The half-made RenderLib stays (gfxstream globals); the process
+        // cannot try again.
+        g_callbacks.store(false);
+        return nullptr;
+    }
+    self->on_last_ref_ = lib.getOnLastColorBufferRef();
+    lib.getGlesVersion(&self->gles_major_, &self->gles_minor_);
+    const auto strings = self->renderer_->getHardwareStrings();
+    self->vendor_ = strings.vendor;
+    self->renderer_string_ = strings.renderer;
+    self->version_ = strings.version;
+
+    gfxstream::Renderer& r = *self->renderer_;
+    r.setDisplayConfigs(0, w, h, dpi, dpi);
+    r.setDisplayActiveConfig(0);
+    r.setVsyncHz(static_cast<int>(cfg.refresh_hz));
+    r.setMultiDisplay(0, 0, 0, cfg.display_width, cfg.display_height, cfg.display_dpi, true);
+    if (cfg.present) {
+        self->listener_ = [self](const gfxstream::FrameBufferChangeEvent event) {
+            if (event.change != gfxstream::FrameBufferChange::FrameReady) return;
+            {
+                std::lock_guard lock(self->frame_mu_);
+                self->posted_++;
+            }
+            self->frame_cv_.notify_one();
+        };
+        self->frame_thread_ = std::thread([self] { self->frame_loop(); });
+        r.addListener(&self->listener_);
+    }
+
+    gfx_log(VAN_GFX_LOG_INFO, "renderer %dx%d dpi %d @%u Hz: %s / %s / %s, guest GLES %d.%d, sync %s",
+        w, h, dpi, cfg.refresh_hz, self->vendor_.c_str(), self->renderer_string_.c_str(),
+        self->version_.c_str(), self->gles_major_, self->gles_minor_,
+        sync_device_exists() ? "on" : "off");
+    return self;
+}
+
+std::shared_ptr<gfxstream::RenderChannel> Renderer::create_channel()
+{
+    std::lock_guard lock(mu_);
+    if (!renderer_) return nullptr;
+    return renderer_->createRenderChannel();
+}
+
+void Renderer::process_created(uint64_t puid)
+{
+    std::lock_guard lock(mu_);
+    if (renderer_) renderer_->onGuestGraphicsProcessCreate(puid);
+}
+
+void Renderer::process_destroyed(uint64_t puid)
+{
+    std::lock_guard lock(mu_);
+    if (renderer_) renderer_->cleanupProcGLObjects(puid);
+}
+
+void Renderer::color_buffer_unreferenced(uint32_t handle)
+{
+    std::lock_guard lock(mu_);
+    if (renderer_ && on_last_ref_) on_last_ref_(handle);
+}
+
+void Renderer::fill_info(VanGfxInfo& info) const
+{
+    info.gles_major = gles_major_;
+    info.gles_minor = gles_minor_;
+    info.opengles_version =
+        (static_cast<uint32_t>(gles_major_) << 16) | static_cast<uint32_t>(gles_minor_);
+    std::snprintf(info.vendor, sizeof(info.vendor), "%s", vendor_.c_str());
+    std::snprintf(info.renderer, sizeof(info.renderer), "%s", renderer_string_.c_str());
+    std::snprintf(info.version, sizeof(info.version), "%s", version_.c_str());
+}
+
+bool Renderer::read_last_posted(std::vector<uint8_t>& out)
+{
+    std::lock_guard read_lock(read_mu_);
+    gfxstream::RendererPtr renderer;
+    {
+        std::lock_guard lock(mu_);
+        renderer = renderer_;
+    }
+    if (!renderer) return false;
+    const AndroidVirtioGpuOps* ops = renderer->getVirtioGpuOps();
+    const uint32_t handle = ops->get_last_posted_color_buffer();
+    if (!handle) return false;
+    // Display-sized: HWC posts (and composes into) display-sized buffers.
+    const uint32_t w = config_.display_width;
+    const uint32_t h = config_.display_height;
+    out.assign(size_t{w} * h * 4, 0);
+    ops->read_color_buffer(handle, 0, 0, static_cast<int>(w), static_cast<int>(h), kGlRgba,
+                           kGlUnsignedByte, out.data());
+    return true;
+}
+
+int Renderer::read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
+{
+    if (width) *width = config_.display_width;
+    if (height) *height = config_.display_height;
+    if (!rgba || size < size_t{config_.display_width} * config_.display_height * 4) return -1;
+    std::vector<uint8_t> frame;
+    if (!read_last_posted(frame)) return -1;
+    std::memcpy(rgba, frame.data(), frame.size());
+    return 0;
+}
+
+void Renderer::frame_loop()
+{
+    std::vector<uint8_t> frame;
+    std::unique_lock lock(frame_mu_);
+    for (;;) {
+        frame_cv_.wait(lock, [this] { return frame_quit_ || posted_ != delivered_; });
+        if (frame_quit_) return;
+        const uint64_t number = posted_;
+        lock.unlock();
+        // Color buffers keep Android's layout: row 0 is the top of the screen.
+        if (read_last_posted(frame)) {
+            const VanGfxFrame f{0, config_.display_width, config_.display_height,
+                                config_.display_width * 4, frame.data(), number};
+            config_.present(config_.present_opaque, &f);
+        }
+        lock.lock();
+        delivered_ = number;
+    }
+}
+
+bool Renderer::stop(std::chrono::milliseconds timeout)
+{
+    // Late calls from renderer threads (sync, DMA) do nothing from here on,
+    // and the device stops calling the trigger-wait handler.
+    const bool had_sync = g_callbacks.exchange(false) && sync_device_exists();
+    if (had_sync) g_sync.register_trigger_wait(g_sync.opaque, nullptr);
+
+    gfxstream::RendererPtr renderer;
+    gfxstream::RenderLibPtr lib;
+    {
+        std::lock_guard lock(mu_);
+        renderer = std::move(renderer_);
+        lib = std::move(lib_);
+        on_last_ref_ = nullptr;
+    }
+    if (!renderer) return true;
+    {
+        std::lock_guard lock(frame_mu_);
+        frame_quit_ = true;
+    }
+    frame_cv_.notify_all();
+
+    // On a helper thread, so a wedged render thread cannot hang the caller.
+    // stop(true): stopFromHost() on every channel (their pipes see Stopped
+    // and are closed from the host), join every render thread, wait for the
+    // process cleanups; then the renderer and the FrameBuffer go.
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> finished = done->get_future();
+    std::thread helper([this, renderer = std::move(renderer), lib = std::move(lib), done]() mutable {
+        if (frame_thread_.joinable()) frame_thread_.join();
+        {
+            // No read in flight, and none can start (renderer_ is empty).
+            std::lock_guard read_lock(read_mu_);
+        }
+        if (config_.present) renderer->removeListener(&listener_);
+        renderer->stop(true);
+        renderer.reset();
+        lib.reset();
+        done->set_value();
+    });
+    if (finished.wait_for(timeout) != std::future_status::ready) {
+        gfx_log(VAN_GFX_LOG_ERROR, "renderer did not stop within %lld ms; leaving it running",
+                static_cast<long long>(timeout.count()));
+        helper.detach();
+        return false;
+    }
+    helper.join();
+    return true;
+}
+
+}  // namespace van::gfx

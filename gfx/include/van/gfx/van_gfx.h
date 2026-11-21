@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * van_gfx: the host renderer behind the graphics pipes (gfx/README.md).
+ *
+ * libvan_gfx hosts the gfxstream renderer and serves the three goldfish
+ * pipe services the stock guest's emulation EGL/GLES, gralloc and HWC open
+ * on /dev/goldfish_pipe_dprctd: "opengles" (a RenderChannel per guest
+ * connection), "GLProcessPipe" (per-process id and cleanup) and "refcount"
+ * (color buffer lifetime). The runtime loads it with dlopen(), resolves the
+ * functions below with dlsym() (the *Fn typedefs) and passes everything the
+ * renderer needs from the board in VanGfxConfig; the library links nothing
+ * of the runtime or of devices/.
+ *
+ * One renderer per process: van_gfx_init() succeeds once, and after
+ * van_gfx_teardown() the process cannot create another one.
+ *
+ * Threading:
+ *  - Pipe service callbacks (AndroidPipeFuncs) run with the pipe lock held,
+ *    as devices/include/van/devices/android_pipe.h requires.
+ *  - Wakes and host closes for the guest come either from inside such a
+ *    callback (same thread, lock held) or from the library's waker thread,
+ *    which takes the pipe lock with VanGfxPipeHost.lock() around them.
+ *    Renderer threads never take the pipe lock.
+ *  - Sync, DMA, present and log callbacks run on renderer threads without
+ *    the pipe lock; they must not block on the guest or call back into
+ *    van_gfx.
+ */
+#ifndef VAN_GFX_VAN_GFX_H
+#define VAN_GFX_VAN_GFX_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VAN_GFX_ABI_VERSION 1u
+
+struct AndroidPipeFuncs; /* devices/include/van/devices/android_pipe.h */
+
+/* The pipe transport that carries the graphics pipes (the goldfish pipe). */
+typedef struct VanGfxPipeHost {
+    void *opaque; /* passed to add_type, lock and unlock */
+    /* Registers a service (devices: android_pipe_add_type). */
+    void (*add_type)(void *opaque, const char *name, void *service_opaque,
+                     const struct AndroidPipeFuncs *funcs);
+    void (*host_close)(void *hwpipe);                     /* android_pipe_host_close */
+    void (*host_signal_wake)(void *hwpipe, unsigned flags); /* android_pipe_host_signal_wake */
+    /* The re-entrant pipe lock held around every service callback
+     * (devices: PipeCore::lock/unlock). */
+    void (*lock)(void *opaque);
+    void (*unlock)(void *opaque);
+} VanGfxPipeHost;
+
+/* goldfish_sync's host side (devices: goldfish::GoldfishSync). */
+typedef void (*VanGfxTriggerWaitFn)(uint64_t glsync, uint64_t thread, uint64_t timeline);
+typedef struct VanGfxSyncHost {
+    void *opaque;
+    /* Block for the guest's reply (bounded by the device); renderer threads. */
+    uint64_t (*create_timeline)(void *opaque);
+    int (*create_fence)(void *opaque, uint64_t timeline, uint32_t point);
+    /* Queue only; any thread. */
+    void (*timeline_inc)(void *opaque, uint64_t timeline, uint32_t count);
+    void (*destroy_timeline)(void *opaque, uint64_t timeline);
+    /* The device calls fn (non-blocking) for each guest TRIGGER_HOST_WAIT;
+     * fn == NULL unregisters (teardown). */
+    void (*register_trigger_wait)(void *opaque, VanGfxTriggerWaitFn fn);
+} VanGfxSyncHost;
+
+/* A posted guest frame: RGBA8, row 0 = top of the guest display, display
+ * size. Valid for the duration of the callback only. */
+typedef struct VanGfxFrame {
+    uint32_t display_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride; /* bytes per row */
+    const uint8_t *rgba;
+    uint64_t frame_number; /* guest posts so far (posts during a readback coalesce) */
+} VanGfxFrame;
+
+enum VanGfxLogLevel {
+    VAN_GFX_LOG_ERROR = 1,
+    VAN_GFX_LOG_WARNING = 2,
+    VAN_GFX_LOG_INFO = 3,
+    VAN_GFX_LOG_DEBUG = 4,
+};
+
+typedef struct VanGfxConfig {
+    uint32_t struct_size; /* sizeof(VanGfxConfig) */
+    uint32_t abi_version; /* VAN_GFX_ABI_VERSION */
+    /* Display 0 as the guest's HWC sees it (rcGetFBParam), from the profile. */
+    uint32_t display_width;
+    uint32_t display_height;
+    uint32_t display_dpi;
+    uint32_t refresh_hz;
+    uint32_t guest_api_level; /* e.g. 37 */
+    /* Comma-separated gfxstream feature overrides ("Name:enabled",
+     * "Name:disabled"), applied after the defaults (README); NULL for none.
+     * VAN_GFX_FEATURES in the environment is applied after this. */
+    const char *feature_overrides;
+    VanGfxPipeHost pipe;  /* required */
+    VanGfxSyncHost sync;  /* all NULL: no goldfish_sync (no native sync) */
+    /* Guest-physical address -> host pointer for rcUpdateColorBufferDMA /
+     * rcReadColorBufferDMA; NULL: no DMA (those commands see no memory). */
+    void *(*dma_host_addr)(void *opaque, uint64_t guest_paddr);
+    void *dma_opaque;
+    /* After guest posts on display 0 (rcFBPost, rcCompose), on the
+     * library's frame thread, with the color buffer last posted read back
+     * (a synchronous GPU readback per call; posts made meanwhile coalesce).
+     * It must not block for long. NULL: no per-frame readback. */
+    void (*present)(void *opaque, const VanGfxFrame *frame);
+    void *present_opaque;
+    /* Log sink; NULL: stderr. min_log_level drops less severe messages
+     * (0: VAN_GFX_LOG_WARNING). */
+    void (*log)(void *opaque, int level, const char *message);
+    void *log_opaque;
+    int min_log_level;
+} VanGfxConfig;
+
+typedef struct VanGfxInfo {
+    uint32_t struct_size; /* sizeof(VanGfxInfo) */
+    int gles_major;
+    int gles_minor;
+    /* androidboot.opengles.version: (major << 16) | minor */
+    uint32_t opengles_version;
+    char vendor[128];
+    char renderer[256];
+    char version[128];
+    /* Live service instances (guest pipes not yet closed). */
+    uint32_t opengles_pipes;
+    uint32_t process_pipes;
+    uint32_t refcount_pipes;
+} VanGfxInfo;
+
+/* Creates the renderer (EGL, GL threads). 0 on success, -1 on failure. */
+int van_gfx_init(const VanGfxConfig *config);
+/* Registers "opengles", "GLProcessPipe" and "refcount" through
+ * config->pipe.add_type. Call after van_gfx_init(), before the guest runs. */
+int van_gfx_register_pipe_services(void);
+/* Renderer strings, GLES version and live pipe counts. */
+int van_gfx_get_info(VanGfxInfo *info);
+/* Reads the color buffer last posted on display 0 now: RGBA8, display size,
+ * row 0 = top, tightly packed. size must be at least width * height * 4.
+ * 0 on success, -1 if nothing was posted yet, the buffer is too small or the
+ * renderer is down (*width, *height are set to the display size). Any thread
+ * except the library's callbacks. */
+int van_gfx_read_screen(uint8_t *rgba, size_t size, uint32_t *width, uint32_t *height);
+/* Stops the renderer: no new pipes, no more callbacks, render threads
+ * joined, renderer destroyed. Guest pipes still open keep working as closed
+ * channels (reads and writes fail) until the guest closes them. Waits at
+ * most timeout_ms (0: 5000); returns 0, or -1 if it timed out (the stuck
+ * threads are then left running and leaked). Call without the pipe lock. */
+int van_gfx_teardown(uint32_t timeout_ms);
+/* Writes an RGBA8 image (row 0 = top) as a PNG file. 0 on success. */
+int van_gfx_write_png(const char *path, const uint8_t *rgba, uint32_t width, uint32_t height,
+                      uint32_t stride);
+
+typedef int (*VanGfxInitFn)(const VanGfxConfig *);
+typedef int (*VanGfxRegisterPipeServicesFn)(void);
+typedef int (*VanGfxGetInfoFn)(VanGfxInfo *);
+typedef int (*VanGfxReadScreenFn)(uint8_t *, size_t, uint32_t *, uint32_t *);
+typedef int (*VanGfxTeardownFn)(uint32_t);
+typedef int (*VanGfxWritePngFn)(const char *, const uint8_t *, uint32_t, uint32_t, uint32_t);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VAN_GFX_VAN_GFX_H */

@@ -1,0 +1,899 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// End-to-end protocol test of libvan_gfx without a guest. It loads the
+// library with dlopen() as the runtime does, gives it devices' pipe core
+// (PipeCore::global() through the AndroidPipe C ABI) and fake goldfish_sync,
+// and plays the guest's side of a goldfish pipe: "pipe:<service>\0", then
+// the service streams, every call under the pipe lock, AGAIN answered with
+// wakeOn() and a bounded wait for the wake. The renderControl and GLESv2
+// commands are encoded by hand from gfxstream's protocol definitions
+// (renderControl.in, gles2.in; checksums off): no guest library is involved.
+//
+// usage: van-gfx-test-protocol --lib <libvan_gfx.so> [--expect-renderer <s>]
+//                              [--out <dir>] <case>
+// Each case runs in its own process (one renderer per process).
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "check.h"
+#include "van/devices/android_pipe.h"
+#include "van/devices/goldfish/pipe_core.h"
+#include "van/gfx/van_gfx.h"
+
+using namespace std::chrono_literals;
+using van::devices::goldfish::PipeCloseReason;
+using van::devices::goldfish::PipeConnection;
+using van::devices::goldfish::PipeCore;
+using van::devices::goldfish::PipeHw;
+using van::devices::goldfish::PipeLockGuard;
+
+namespace {
+
+// ---- options and the library ------------------------------------------------------
+
+struct Options {
+    std::string lib;
+    std::string expect_renderer;
+    std::string out_dir = ".";
+} g_opt;
+
+struct Api {
+    VanGfxInitFn init = nullptr;
+    VanGfxRegisterPipeServicesFn register_services = nullptr;
+    VanGfxGetInfoFn get_info = nullptr;
+    VanGfxReadScreenFn read_screen = nullptr;
+    VanGfxTeardownFn teardown = nullptr;
+    VanGfxWritePngFn write_png = nullptr;
+} g_api;
+
+bool load_api()
+{
+    void* h = dlopen(g_opt.lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        std::fprintf(stderr, "dlopen %s: %s\n", g_opt.lib.c_str(), dlerror());
+        return false;
+    }
+    g_api.init = reinterpret_cast<VanGfxInitFn>(dlsym(h, "van_gfx_init"));
+    g_api.register_services =
+        reinterpret_cast<VanGfxRegisterPipeServicesFn>(dlsym(h, "van_gfx_register_pipe_services"));
+    g_api.get_info = reinterpret_cast<VanGfxGetInfoFn>(dlsym(h, "van_gfx_get_info"));
+    g_api.read_screen = reinterpret_cast<VanGfxReadScreenFn>(dlsym(h, "van_gfx_read_screen"));
+    g_api.teardown = reinterpret_cast<VanGfxTeardownFn>(dlsym(h, "van_gfx_teardown"));
+    g_api.write_png = reinterpret_cast<VanGfxWritePngFn>(dlsym(h, "van_gfx_write_png"));
+    if (!g_api.init || !g_api.register_services || !g_api.get_info || !g_api.read_screen ||
+        !g_api.teardown || !g_api.write_png) {
+        return false;
+    }
+    // Nothing but the C API may be exported by libvan_gfx itself (dlsym also
+    // searches its dependencies, where gfxstream's symbols live).
+    Dl_info self{};
+    if (!dladdr(reinterpret_cast<void*>(g_api.init), &self)) return false;
+    for (const char* internal : {"_ZN3van3gfx5WakerD1Ev", "_ZN3van3gfx7gfx_logEiPKcz", "initLibrary",
+                                 "android_pipe_add_type"}) {
+        void* sym = dlsym(h, internal);
+        Dl_info where{};
+        if (sym && dladdr(sym, &where) && where.dli_fbase == self.dli_fbase) {
+            std::fprintf(stderr, "libvan_gfx exports %s\n", internal);
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---- the board side: pipe core, fake goldfish_sync, frames -----------------------
+
+void core_add_type(void*, const char* name, void* opaque, const AndroidPipeFuncs* funcs)
+{
+    android_pipe_add_type(name, opaque, funcs);
+}
+void core_lock(void*) { PipeCore::global().lock(); }
+void core_unlock(void*) { PipeCore::global().unlock(); }
+
+struct FakeSync {
+    std::mutex mu;
+    std::condition_variable cv;
+    uint64_t next_timeline = 100;
+    std::vector<std::pair<uint64_t, uint32_t>> incs;
+    std::atomic<VanGfxTriggerWaitFn> trigger{nullptr};
+} g_sync;
+
+uint64_t sync_create_timeline(void*)
+{
+    std::lock_guard lock(g_sync.mu);
+    return ++g_sync.next_timeline;
+}
+int sync_create_fence(void*, uint64_t, uint32_t) { return -1; }
+void sync_timeline_inc(void*, uint64_t timeline, uint32_t count)
+{
+    {
+        std::lock_guard lock(g_sync.mu);
+        g_sync.incs.emplace_back(timeline, count);
+    }
+    g_sync.cv.notify_all();
+}
+void sync_destroy_timeline(void*, uint64_t) {}
+void sync_register_trigger_wait(void*, VanGfxTriggerWaitFn fn) { g_sync.trigger.store(fn); }
+
+struct Frames {
+    std::mutex mu;
+    std::condition_variable cv;
+    uint64_t count = 0;
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> last;
+    int with_pipe_lock = 0;
+} g_frames;
+
+void on_present(void*, const VanGfxFrame* f)
+{
+    const bool locked = PipeCore::global().held_by_current_thread();
+    {
+        std::lock_guard lock(g_frames.mu);
+        if (locked) g_frames.with_pipe_lock++;
+        g_frames.width = f->width;
+        g_frames.height = f->height;
+        g_frames.last.resize(size_t{f->width} * f->height * 4);
+        for (uint32_t y = 0; y < f->height; y++) {
+            std::memcpy(g_frames.last.data() + size_t{y} * f->width * 4,
+                        f->rgba + size_t{y} * f->stride, size_t{f->width} * 4);
+        }
+        g_frames.count = f->frame_number;
+    }
+    g_frames.cv.notify_all();
+}
+
+void on_log(void*, int level, const char* message)
+{
+    std::fprintf(stderr, "[van_gfx %d] %s\n", level, message);
+}
+
+constexpr uint32_t kW = 320;
+constexpr uint32_t kH = 480;
+constexpr uint32_t kDpi = 240;
+
+int start_renderer()
+{
+    VanGfxConfig cfg{};
+    cfg.struct_size = sizeof(cfg);
+    cfg.abi_version = VAN_GFX_ABI_VERSION;
+    cfg.display_width = kW;
+    cfg.display_height = kH;
+    cfg.display_dpi = kDpi;
+    cfg.refresh_hz = 60;
+    cfg.guest_api_level = 37;
+    cfg.pipe = VanGfxPipeHost{nullptr, core_add_type, android_pipe_host_close,
+                              android_pipe_host_signal_wake, core_lock, core_unlock};
+    cfg.sync = VanGfxSyncHost{nullptr, sync_create_timeline, sync_create_fence, sync_timeline_inc,
+                              sync_destroy_timeline, sync_register_trigger_wait};
+    cfg.present = on_present;
+    cfg.log = on_log;
+    cfg.min_log_level = VAN_GFX_LOG_INFO;
+    if (g_api.init(&cfg) != 0) return -1;
+    return g_api.register_services();
+}
+
+VanGfxInfo info()
+{
+    VanGfxInfo i{};
+    i.struct_size = sizeof(i);
+    g_api.get_info(&i);
+    return i;
+}
+
+// ---- the guest side of a goldfish pipe --------------------------------------------
+
+class GuestPipe final : public PipeHw {
+public:
+    GuestPipe() : PipeHw(PipeCore::global()), conn_(PipeCore::global(), *this) {}
+    ~GuestPipe() { close(); }
+
+    // Transport callbacks; the pipe lock is held.
+    void signal_wake(unsigned flags) override
+    {
+        std::lock_guard lock(mu_);
+        wakes_ |= flags;
+        cv_.notify_all();
+    }
+    void close_from_host() override
+    {
+        std::lock_guard lock(mu_);
+        host_closed_ = true;
+        wakes_ |= PIPE_WAKE_CLOSED;
+        cv_.notify_all();
+    }
+
+    bool connect(const std::string& service)
+    {
+        std::string name = "pipe:" + service;
+        name.push_back('\0');
+        PipeLockGuard guard(core());
+        AndroidPipeBuffer b{reinterpret_cast<uint8_t*>(name.data()), name.size()};
+        return conn_.send(&b, 1) == static_cast<int>(name.size()) && conn_.service() == service;
+    }
+
+    // As the guest driver: page-sized buffers, a short count is retried,
+    // AGAIN waits (bounded) for the wake it asked for.
+    bool write_all(const void* data, size_t len)
+    {
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (len) {
+            AndroidPipeBuffer bufs[64];
+            int n = 0;
+            for (size_t off = 0; off < len && n < 64; off += 4096, n++) {
+                bufs[n] = AndroidPipeBuffer{const_cast<uint8_t*>(p + off), std::min<size_t>(4096, len - off)};
+            }
+            int r;
+            {
+                PipeLockGuard guard(core());
+                r = conn_.send(bufs, n);
+                if (r == PIPE_ERROR_AGAIN) arm(PIPE_WAKE_WRITE);
+            }
+            if (r > 0) {
+                p += r;
+                len -= static_cast<size_t>(r);
+            } else if (r != PIPE_ERROR_AGAIN || !wait(PIPE_WAKE_WRITE)) {
+                std::fprintf(stderr, "write to %s failed (%d)\n", conn_.service().c_str(), r);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool read_all(void* data, size_t len)
+    {
+        auto* p = static_cast<uint8_t*>(data);
+        while (len) {
+            AndroidPipeBuffer bufs[64];
+            int n = 0;
+            for (size_t off = 0; off < len && n < 64; off += 4096, n++) {
+                bufs[n] = AndroidPipeBuffer{p + off, std::min<size_t>(4096, len - off)};
+            }
+            int r;
+            {
+                PipeLockGuard guard(core());
+                r = conn_.recv(bufs, n);
+                if (r == PIPE_ERROR_AGAIN) arm(PIPE_WAKE_READ);
+            }
+            if (r > 0) {
+                p += r;
+                len -= static_cast<size_t>(r);
+            } else if (r != PIPE_ERROR_AGAIN || !wait(PIPE_WAKE_READ)) {
+                std::fprintf(stderr, "read from %s failed (%d)\n", conn_.service().c_str(), r);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    int send_once(const void* data, size_t len)
+    {
+        PipeLockGuard guard(core());
+        AndroidPipeBuffer b{const_cast<uint8_t*>(static_cast<const uint8_t*>(data)), len};
+        return conn_.send(&b, 1);
+    }
+
+    int recv_once(void* data, size_t len)
+    {
+        PipeLockGuard guard(core());
+        AndroidPipeBuffer b{static_cast<uint8_t*>(data), len};
+        return conn_.recv(&b, 1);
+    }
+
+    unsigned poll()
+    {
+        PipeLockGuard guard(core());
+        return conn_.poll();
+    }
+
+    bool wait_host_closed(std::chrono::milliseconds timeout)
+    {
+        std::unique_lock lock(mu_);
+        return cv_.wait_for(lock, timeout, [this] { return host_closed_; });
+    }
+
+    void close()
+    {
+        PipeLockGuard guard(core());
+        conn_.close(PipeCloseReason::Graceful);
+    }
+
+private:
+    // Pipe lock held: clear the flag before asking for it.
+    void arm(unsigned flag)
+    {
+        {
+            std::lock_guard lock(mu_);
+            wakes_ &= ~flag;
+        }
+        conn_.wake_on(static_cast<int>(flag));
+    }
+    bool wait(unsigned flag)
+    {
+        std::unique_lock lock(mu_);
+        const bool ok = cv_.wait_for(lock, 20s, [&] { return (wakes_ & (flag | PIPE_WAKE_CLOSED)) != 0; });
+        if (!ok) std::fprintf(stderr, "%s: no wake 0x%x within 20 s\n", conn_.service().c_str(), flag);
+        return ok && !(wakes_ & PIPE_WAKE_CLOSED);
+    }
+
+    PipeConnection conn_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    unsigned wakes_ = 0;
+    bool host_closed_ = false;
+};
+
+// ---- encoder (renderControl / GLESv2 wire format, checksums off) -----------------
+
+class Packet {
+public:
+    explicit Packet(uint32_t opcode)
+    {
+        u32(opcode);
+        u32(0);  // total size, set by data()
+    }
+    Packet& u32(uint32_t v) { return raw(&v, 4); }
+    Packet& i32(int32_t v) { return raw(&v, 4); }
+    Packet& u64(uint64_t v) { return raw(&v, 8); }
+    Packet& f32(float v) { return raw(&v, 4); }
+    // An input pointer: its size, then the bytes.
+    Packet& in(const void* p, uint32_t n)
+    {
+        u32(n);
+        return raw(p, n);
+    }
+    // An output pointer: only its size; the host writes it back.
+    Packet& out(uint32_t n) { return u32(n); }
+    const std::vector<uint8_t>& data()
+    {
+        const uint32_t size = static_cast<uint32_t>(b_.size());
+        std::memcpy(b_.data() + 4, &size, 4);
+        return b_;
+    }
+
+private:
+    Packet& raw(const void* p, size_t n)
+    {
+        const auto* c = static_cast<const uint8_t*>(p);
+        b_.insert(b_.end(), c, c + n);
+        return *this;
+    }
+    std::vector<uint8_t> b_;
+};
+
+enum : uint32_t {
+    OP_rcGetRendererVersion = 10000,
+    OP_rcGetEGLVersion = 10001,
+    OP_rcGetGLString = 10003,
+    OP_rcChooseConfig = 10006,
+    OP_rcGetFBParam = 10007,
+    OP_rcCreateContext = 10008,
+    OP_rcDestroyContext = 10009,
+    OP_rcCreateWindowSurface = 10010,
+    OP_rcDestroyWindowSurface = 10011,
+    OP_rcCreateColorBuffer = 10012,
+    OP_rcCloseColorBuffer = 10014,
+    OP_rcSetWindowColorBuffer = 10015,
+    OP_rcFlushWindowColorBuffer = 10016,
+    OP_rcMakeCurrent = 10017,
+    OP_rcFBPost = 10018,
+    OP_rcReadColorBuffer = 10023,
+    OP_rcUpdateColorBuffer = 10024,
+    OP_rcCreateSyncKHR = 10029,
+    OP_rcSetPuid = 10033,
+    OP_glClear = 2063,
+    OP_glClearColor = 2064,
+    OP_glDisable = 2086,
+    OP_glEnable = 2090,
+    OP_glScissor = 2144,
+    OP_glViewport = 2189,
+};
+
+constexpr uint32_t GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02,
+                   GL_EXTENSIONS = 0x1F03, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401,
+                   GL_COLOR_BUFFER_BIT = 0x4000, GL_SCISSOR_TEST = 0x0C11;
+constexpr uint32_t FB_WIDTH = 1, FB_HEIGHT = 2, FB_XDPI = 3, FB_FPS = 5;
+constexpr uint32_t GLES_API_2 = 2;
+
+// renderControl and GLESv2 over one opengles connection.
+class Gl {
+public:
+    explicit Gl(GuestPipe& pipe) : pipe_(pipe) {}
+
+    void send(Packet& p) { REQUIRE(pipe_.write_all(p.data().data(), p.data().size())); }
+    uint32_t u32()
+    {
+        uint32_t v = 0;
+        REQUIRE(pipe_.read_all(&v, 4));
+        return v;
+    }
+    uint64_t u64()
+    {
+        uint64_t v = 0;
+        REQUIRE(pipe_.read_all(&v, 8));
+        return v;
+    }
+    std::vector<uint8_t> bytes(size_t n)
+    {
+        std::vector<uint8_t> v(n);
+        REQUIRE(pipe_.read_all(v.data(), n));
+        return v;
+    }
+    // A command with only 32-bit arguments.
+    uint32_t call(uint32_t op, std::initializer_list<uint32_t> args, bool reply)
+    {
+        Packet p(op);
+        for (uint32_t a : args) p.u32(a);
+        send(p);
+        return reply ? u32() : 0;
+    }
+
+    int32_t renderer_version() { return static_cast<int32_t>(call(OP_rcGetRendererVersion, {}, true)); }
+    std::string gl_string(uint32_t name)
+    {
+        constexpr uint32_t kMax = 64 * 1024;
+        Packet p(OP_rcGetGLString);
+        p.u32(name).out(kMax).i32(static_cast<int32_t>(kMax));
+        send(p);
+        const std::vector<uint8_t> buf = bytes(kMax);
+        const int32_t len = static_cast<int32_t>(u32());
+        CHECK(len > 0);
+        return std::string(reinterpret_cast<const char*>(buf.data()),
+                           strnlen(reinterpret_cast<const char*>(buf.data()), kMax));
+    }
+    uint32_t choose_config()
+    {
+        const int32_t attribs[] = {0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8,  // R G B A
+                                   0x3033, 0x5,   // EGL_SURFACE_TYPE: WINDOW | PBUFFER
+                                   0x3040, 0x4,   // EGL_RENDERABLE_TYPE: ES2
+                                   0x3038};       // EGL_NONE
+        Packet p(OP_rcChooseConfig);
+        p.in(attribs, sizeof(attribs)).u32(sizeof(attribs)).out(4).u32(1);
+        send(p);
+        const uint32_t config = u32();
+        const int32_t n = static_cast<int32_t>(u32());
+        return n > 0 ? config : 0xffffffffu;
+    }
+    std::vector<uint8_t> read_color_buffer(uint32_t cb, uint32_t w, uint32_t h)
+    {
+        Packet p(OP_rcReadColorBuffer);
+        p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).out(w * h * 4);
+        send(p);
+        return bytes(size_t{w} * h * 4);
+    }
+    int32_t update_color_buffer(uint32_t cb, uint32_t w, uint32_t h, const std::vector<uint8_t>& px)
+    {
+        Packet p(OP_rcUpdateColorBuffer);
+        p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE);
+        p.in(px.data(), static_cast<uint32_t>(px.size()));
+        send(p);
+        return static_cast<int32_t>(u32());
+    }
+    void clear(float r, float g, float b)
+    {
+        Packet p(OP_glClearColor);
+        p.f32(r).f32(g).f32(b).f32(1.0f);
+        send(p);
+        call(OP_glClear, {GL_COLOR_BUFFER_BIT}, false);
+    }
+
+private:
+    GuestPipe& pipe_;
+};
+
+uint64_t open_process(GuestPipe& proc)
+{
+    REQUIRE(proc.connect("GLProcessPipe"));
+    const int32_t confirm = 100;
+    REQUIRE(proc.write_all(&confirm, 4));
+    uint64_t puid = 0;
+    REQUIRE(proc.read_all(&puid, 8));
+    return puid;
+}
+
+void open_gl(GuestPipe& pipe, Gl& gl, uint64_t puid)
+{
+    REQUIRE(pipe.connect("opengles"));
+    const uint32_t client_flags = 0;
+    REQUIRE(pipe.write_all(&client_flags, 4));
+    Packet p(OP_rcSetPuid);
+    p.u64(puid);
+    gl.send(p);
+}
+
+bool has_token(const std::string& list, const std::string& token)
+{
+    std::istringstream in(list);
+    for (std::string t; in >> t;) {
+        if (t == token) return true;
+    }
+    return false;
+}
+
+const uint8_t* px(const std::vector<uint8_t>& img, uint32_t w, uint32_t x, uint32_t y)
+{
+    return &img[(size_t{y} * w + x) * 4];
+}
+
+bool near(const uint8_t* p, int r, int g, int b)
+{
+    return std::abs(p[0] - r) <= 2 && std::abs(p[1] - g) <= 2 && std::abs(p[2] - b) <= 2 &&
+           p[3] == 255;
+}
+
+std::string rgba(const uint8_t* p)
+{
+    char s[48];
+    std::snprintf(s, sizeof(s), "(%d,%d,%d,%d)", p[0], p[1], p[2], p[3]);
+    return s;
+}
+
+// Posts |cb| and waits for the frame of that post.
+bool post_and_wait(Gl& gl, uint32_t cb, uint64_t after)
+{
+    gl.call(OP_rcFBPost, {cb}, false);
+    (void)gl.renderer_version();  // round trip: the post has been decoded
+    std::unique_lock lock(g_frames.mu);
+    return g_frames.cv.wait_for(lock, 10s, [&] { return g_frames.count > after; });
+}
+
+std::vector<uint8_t> last_frame()
+{
+    std::lock_guard lock(g_frames.mu);
+    return g_frames.last;
+}
+
+void write_png(const std::vector<uint8_t>& img, uint32_t w, uint32_t h, const char* name)
+{
+    const std::string path = g_opt.out_dir + "/" + name;
+    CHECK(g_api.write_png(path.c_str(), img.data(), w, h, w * 4) == 0);
+    std::printf("wrote %s\n", path.c_str());
+}
+
+// The gralloc-style test image: row 0 (the top) is distinct from the rest.
+std::vector<uint8_t> gradient(uint32_t w, uint32_t h)
+{
+    std::vector<uint8_t> img(size_t{w} * h * 4);
+    for (uint32_t y = 0; y < h; y++) {
+        for (uint32_t x = 0; x < w; x++) {
+            uint8_t* p = &img[(size_t{y} * w + x) * 4];
+            p[0] = static_cast<uint8_t>(x * 255 / (w - 1));
+            p[1] = static_cast<uint8_t>(y * 255 / (h - 1));
+            p[2] = y == 0 ? 255 : static_cast<uint8_t>((x ^ y) & 0x7f);
+            p[3] = 255;
+        }
+    }
+    return img;
+}
+
+}  // namespace
+
+// ---- cases ---------------------------------------------------------------------------
+
+TEST(protocol)
+{
+    REQUIRE(start_renderer() == 0);
+    const VanGfxInfo i0 = info();
+    std::printf("renderer: %s | %s | %s, guest GLES %d.%d (opengles.version %u)\n", i0.vendor,
+                i0.renderer, i0.version, i0.gles_major, i0.gles_minor, i0.opengles_version);
+    CHECK(i0.gles_major >= 2);
+    CHECK(i0.opengles_version == ((static_cast<uint32_t>(i0.gles_major) << 16) |
+                                  static_cast<uint32_t>(i0.gles_minor)));
+    CHECK(PipeCore::global().has_service("opengles"));
+    CHECK(PipeCore::global().has_service("GLProcessPipe"));
+    CHECK(PipeCore::global().has_service("refcount"));
+
+    // GLProcessPipe: two processes, two ids.
+    GuestPipe proc, proc2;
+    const uint64_t puid = open_process(proc);
+    const uint64_t puid2 = open_process(proc2);
+    std::printf("GLProcessPipe: puid %llu, %llu\n", static_cast<unsigned long long>(puid),
+                static_cast<unsigned long long>(puid2));
+    CHECK(puid != 0 && puid2 != 0 && puid != puid2);
+
+    // HostConnection: client flags, rcSetPuid, then the queries the guest's
+    // encoder makes first.
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    CHECK(gl.renderer_version() == 1);
+    {
+        Packet p(OP_rcGetEGLVersion);
+        p.out(4).out(4);
+        gl.send(p);
+        const int32_t major = static_cast<int32_t>(gl.u32());
+        const int32_t minor = static_cast<int32_t>(gl.u32());
+        const int32_t ok = static_cast<int32_t>(gl.u32());
+        std::printf("rcGetEGLVersion: %d.%d (%d)\n", major, minor, ok);
+        CHECK(ok == 1 && major == 1 && minor >= 4);
+    }
+    // Before any context: the host feature list the encoder negotiates with
+    // (HostConnection::rcEncoder), as the extension string.
+    const std::string extensions = gl.gl_string(GL_EXTENSIONS);
+    std::printf("ANDROID_EMU:");
+    {
+        std::istringstream in(extensions);
+        for (std::string t; in >> t;) {
+            if (t.rfind("ANDROID_EMU", 0) == 0) std::printf(" %s", t.c_str());
+        }
+        std::printf("\n");
+    }
+    CHECK(has_token(extensions, "ANDROID_EMU_host_composition_v1"));
+    CHECK(has_token(extensions, "ANDROID_EMU_native_sync_v2"));
+    CHECK(has_token(extensions, "ANDROID_EMU_hwc_multi_configs"));
+    CHECK(has_token(extensions, "ANDROID_EMU_YUV_Cache"));
+    CHECK(extensions.find("ANDROID_EMU_gles_max_version_") != std::string::npos);
+    CHECK(!has_token(extensions, "ANDROID_EMU_read_color_buffer_dma"));
+    CHECK(!has_token(extensions, "ANDROID_EMU_direct_mem"));
+    CHECK(!has_token(extensions, "ANDROID_EMU_dma_v1"));
+    CHECK(!has_token(extensions, "ANDROID_EMU_vulkan"));
+
+    CHECK(gl.call(OP_rcGetFBParam, {FB_WIDTH}, true) == kW);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_HEIGHT}, true) == kH);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_XDPI}, true) == kDpi);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_FPS}, true) == 60);
+
+    // A window surface backed by a color buffer, a GLES2 context, and a
+    // clear with two scissored quadrants.
+    const uint32_t config = gl.choose_config();
+    REQUIRE(config != 0xffffffffu);
+    const uint32_t ctx = gl.call(OP_rcCreateContext, {config, 0, GLES_API_2}, true);
+    const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, kW, kH}, true);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    std::printf("config %u context %u surface %u color buffer %u\n", config, ctx, surf, cb);
+    REQUIRE(ctx && surf && cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
+    REQUIRE(gl.call(OP_rcMakeCurrent, {ctx, surf, surf}, true) == 1);
+    // With a context current (the guest's glGetString path): the
+    // translator's strings over the host driver's.
+    const std::string vendor = gl.gl_string(GL_VENDOR);
+    const std::string renderer = gl.gl_string(GL_RENDERER);
+    const std::string version = gl.gl_string(GL_VERSION);
+    std::printf("GL_VENDOR %s\nGL_RENDERER %s\nGL_VERSION %s\n", vendor.c_str(), renderer.c_str(),
+                version.c_str());
+    if (!g_opt.expect_renderer.empty()) CHECK(renderer.find(g_opt.expect_renderer) != std::string::npos);
+    CHECK(version.find("OpenGL ES") != std::string::npos);
+    gl.call(OP_glViewport, {0, 0, kW, kH}, false);
+    gl.clear(0.1f, 0.2f, 0.6f);
+    gl.call(OP_glEnable, {GL_SCISSOR_TEST}, false);
+    gl.call(OP_glScissor, {0, 0, kW / 2, kH / 2}, false);  // GL bottom-left
+    gl.clear(1.0f, 0.0f, 0.0f);
+    gl.call(OP_glScissor, {kW / 2, kH / 2, kW / 2, kH / 2}, false);  // GL top-right
+    gl.clear(0.0f, 1.0f, 0.0f);
+    gl.call(OP_glDisable, {GL_SCISSOR_TEST}, false);
+    CHECK(gl.call(OP_rcFlushWindowColorBuffer, {surf}, true) == 0);
+
+    // Row 0 of a color buffer is the top of the screen: the GL bottom-left
+    // quadrant is in the lower rows.
+    const std::vector<uint8_t> drawn = gl.read_color_buffer(cb, kW, kH);
+    const uint8_t* bl = px(drawn, kW, kW / 4, kH * 3 / 4);
+    const uint8_t* tr = px(drawn, kW, kW * 3 / 4, kH / 4);
+    const uint8_t* tl = px(drawn, kW, kW / 4, kH / 4);
+    const uint8_t* br = px(drawn, kW, kW * 3 / 4, kH * 3 / 4);
+    std::printf("rcReadColorBuffer: rows-top-left %s top-right %s bottom-left %s bottom-right %s\n",
+                rgba(tl).c_str(), rgba(tr).c_str(), rgba(bl).c_str(), rgba(br).c_str());
+    CHECK(near(bl, 255, 0, 0));
+    CHECK(near(tr, 0, 255, 0));
+    CHECK(near(tl, 26, 51, 153));
+    CHECK(near(br, 26, 51, 153));
+
+    // CPU upload (the gralloc path) and readback are lossless.
+    const uint32_t cb2 = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(cb2);
+    GuestPipe ref2;
+    REQUIRE(ref2.connect("refcount"));
+    REQUIRE(ref2.write_all(&cb2, 4));
+    const std::vector<uint8_t> pattern = gradient(kW, kH);
+    CHECK(gl.update_color_buffer(cb2, kW, kH, pattern) == 0);
+    CHECK(gl.read_color_buffer(cb2, kW, kH) == pattern);
+
+    // rcFBPost -> present callback and van_gfx_read_screen(), row 0 = top.
+    uint64_t before;
+    {
+        std::lock_guard lock(g_frames.mu);
+        before = g_frames.count;
+    }
+    REQUIRE(post_and_wait(gl, cb2, before));
+    std::vector<uint8_t> frame = last_frame();
+    CHECK(g_frames.width == kW && g_frames.height == kH);
+    CHECK(frame == pattern);
+    if (frame != pattern && frame.size() == pattern.size()) {
+        std::printf("frame row 0 %s, last row %s (uploaded row 0 %s)\n", rgba(&frame[0]).c_str(),
+                    rgba(&frame[size_t{kH - 1} * kW * 4]).c_str(), rgba(&pattern[0]).c_str());
+    }
+    std::vector<uint8_t> screen(size_t{kW} * kH * 4);
+    uint32_t sw = 0, sh = 0;
+    CHECK(g_api.read_screen(screen.data(), screen.size(), &sw, &sh) == 0);
+    CHECK(sw == kW && sh == kH && screen == frame);
+    write_png(frame, kW, kH, "gfx-protocol-upload.png");
+    {
+        std::lock_guard lock(g_frames.mu);
+        before = g_frames.count;
+    }
+    REQUIRE(post_and_wait(gl, cb, before));
+    frame = last_frame();
+    CHECK(frame == drawn);
+    write_png(frame, kW, kH, "gfx-protocol-gles.png");
+
+    // Native sync: rcCreateSyncKHR, then goldfish_sync's TRIGGER_HOST_WAIT
+    // (the handler gfxstream registered) must signal the timeline once.
+    {
+        const int32_t attribs[] = {0x3145 /* EGL_SYNC_NATIVE_FENCE_FD_ANDROID */,
+                                   -1 /* EGL_NO_NATIVE_FENCE_FD_ANDROID */, 0x3038};
+        Packet p(OP_rcCreateSyncKHR);
+        p.u32(0x3144 /* EGL_SYNC_NATIVE_FENCE_ANDROID */).in(attribs, sizeof(attribs));
+        p.u32(sizeof(attribs)).i32(1 /* destroy when signaled */).out(8).out(8);
+        gl.send(p);
+        const uint64_t glsync = gl.u64();
+        const uint64_t thread = gl.u64();
+        std::printf("rcCreateSyncKHR: glsync 0x%llx thread 0x%llx\n",
+                    static_cast<unsigned long long>(glsync), static_cast<unsigned long long>(thread));
+        CHECK(glsync != 0);
+        const VanGfxTriggerWaitFn trigger = g_sync.trigger.load();
+        REQUIRE(trigger);
+        trigger(glsync, thread, 42);
+        std::unique_lock lock(g_sync.mu);
+        const bool signalled = g_sync.cv.wait_for(lock, 5s, [] {
+            return std::find(g_sync.incs.begin(), g_sync.incs.end(),
+                             std::pair<uint64_t, uint32_t>(42, 1)) != g_sync.incs.end();
+        });
+        CHECK(signalled);
+    }
+
+    // Orderly guest teardown, then the renderer's.
+    CHECK(gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    gl.call(OP_rcDestroyWindowSurface, {surf}, false);
+    gl.call(OP_rcDestroyContext, {ctx}, false);
+    ref.close();
+    ref2.close();
+    (void)gl.renderer_version();
+    pipe.close();
+    proc.close();
+    proc2.close();
+    const VanGfxInfo i1 = info();
+    CHECK(i1.opengles_pipes == 0 && i1.process_pipes == 0 && i1.refcount_pipes == 0);
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(g_api.teardown(10000) == 0);
+    std::printf("teardown %lld ms\n", static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+    CHECK(g_api.read_screen(screen.data(), screen.size(), &sw, &sh) == -1);
+    std::lock_guard lock(g_frames.mu);
+    CHECK(g_frames.with_pipe_lock == 0);
+}
+
+TEST(processes)
+{
+    // Guest processes that die with their objects alive: closing the
+    // GLProcessPipe must release them, and the renderer keeps serving.
+    REQUIRE(start_renderer() == 0);
+    for (int n = 0; n < 8; n++) {
+        GuestPipe proc;
+        const uint64_t puid = open_process(proc);
+        GuestPipe pipe;
+        Gl gl(pipe);
+        open_gl(pipe, gl, puid);
+        const uint32_t config = gl.choose_config();
+        REQUIRE(config != 0xffffffffu);
+        const uint32_t ctx = gl.call(OP_rcCreateContext, {config, 0, GLES_API_2}, true);
+        const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, 64, 64}, true);
+        const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {64, 64, GL_RGBA}, true);
+        REQUIRE(ctx && surf && cb);
+        GuestPipe ref;
+        REQUIRE(ref.connect("refcount"));
+        REQUIRE(ref.write_all(&cb, 4));
+        gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
+        REQUIRE(gl.call(OP_rcMakeCurrent, {ctx, surf, surf}, true) == 1);
+        gl.clear(0.0f, 0.0f, 1.0f);
+        CHECK(gl.call(OP_rcFlushWindowColorBuffer, {surf}, true) == 0);
+        const std::vector<uint8_t> px = gl.read_color_buffer(cb, 64, 64);
+        CHECK(near(&px[0], 0, 0, 255));
+        // Process death: every fd closes, in no particular order.
+        if (n % 2) {
+            proc.close();
+            pipe.close();
+        } else {
+            pipe.close();
+            proc.close();
+        }
+        ref.close();
+    }
+    GuestPipe proc;
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, open_process(proc));
+    CHECK(gl.renderer_version() == 1);
+    pipe.close();
+    proc.close();
+    const VanGfxInfo i = info();
+    CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
+    CHECK(g_api.teardown(10000) == 0);
+}
+
+TEST(teardown_open)
+{
+    // The renderer goes while the guest still has its pipes: they are closed
+    // from the host, then fail; new connections are refused; the guest's
+    // later close still works.
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, open_process(proc));
+    CHECK(gl.renderer_version() == 1);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {64, 64, GL_RGBA}, true);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+
+    CHECK(g_api.teardown(10000) == 0);
+    CHECK(pipe.wait_host_closed(2s));
+    CHECK(pipe.poll() & PIPE_POLL_HUP);
+    const uint32_t op[2] = {OP_rcGetRendererVersion, 8};
+    CHECK(pipe.send_once(op, sizeof(op)) == PIPE_ERROR_IO);
+    uint8_t buf[4];
+    CHECK(pipe.recv_once(buf, sizeof(buf)) == PIPE_ERROR_IO);
+    GuestPipe late;
+    CHECK(!late.connect("opengles"));
+    GuestPipe late_proc;
+    CHECK(!late_proc.connect("GLProcessPipe"));
+    ref.close();
+    pipe.close();
+    proc.close();
+    const VanGfxInfo i = info();
+    CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
+    CHECK(g_api.teardown(1000) == 0);  // idempotent
+}
+
+int main(int argc, char** argv)
+{
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    std::vector<char*> rest = {argv[0]};
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        if (a == "--lib" && i + 1 < argc) {
+            g_opt.lib = argv[++i];
+        } else if (a == "--expect-renderer" && i + 1 < argc) {
+            g_opt.expect_renderer = argv[++i];
+        } else if (a == "--out" && i + 1 < argc) {
+            g_opt.out_dir = argv[++i];
+        } else {
+            rest.push_back(argv[i]);
+        }
+    }
+    if (const char* scratch = std::getenv("VAN_TEST_SCRATCH"); scratch && g_opt.out_dir == ".") {
+        g_opt.out_dir = scratch;
+    }
+    if (g_opt.lib.empty() || rest.size() != 2) {
+        std::fprintf(stderr, "usage: %s --lib <libvan_gfx.so> [--expect-renderer s] [--out dir] <case>\n",
+                     argv[0]);
+        return 2;
+    }
+    if (!load_api()) {
+        std::fprintf(stderr, "libvan_gfx: missing or extra symbols\n");
+        return 1;
+    }
+    const int rc = gfx_test::run_all(static_cast<int>(rest.size()), rest.data());
+    // A failed case may leave the renderer running: stop it (idempotent)
+    // before exit() runs gfxstream's static destructors; if it cannot be
+    // stopped, leave without them.
+    if (g_api.teardown(10000) != 0) {
+        std::fflush(nullptr);
+        std::_Exit(rc ? rc : 1);
+    }
+    return rc;
+}

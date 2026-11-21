@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# LeakSanitizer suppressions of the gfx integration tests: process-lifetime
+# allocations inside gfxstream's GLES translator and the Mesa driver it calls
+# (its host EGL display singleton, the driver's shader and program objects,
+# the translator's pixel-format cache), which outlive the renderer by
+# design. Everything else must be freed by van_gfx_teardown().
+leak:EglOsEglDisplay::EglOsEglDisplay
+leak:translator::gles2::glCompileShader
+leak:translator::gles2::glLinkProgram
+leak:gfxstream::host::gl::PixelReadFormats::isSupported
