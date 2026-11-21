@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * The host of the freestanding kernel (runtime/README.md, "The
+ * freestanding kernel"): loads the image into a window it reserves, fills
+ * the bridge table (van/kernel_bridge.h) with the runtime's implementation
+ * (memory, time, the engine, the device runtime) and runs the kernel on a
+ * vCPU thread of its own. A C ABI, for the launcher (van-kernel) and,
+ * later, the application.
+ */
+#ifndef VAN_KERNEL_HOST_H
+#define VAN_KERNEL_HOST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct van_kernel_host_options {
+	uint64_t size;			/* sizeof(struct van_kernel_host_options) */
+	const char *image;		/* path of the kernel image (ELF) */
+	const char *cmdline;		/* the kernel command line */
+	/*
+	 * The host page size the bridge enforces: 0 for the host's own; a
+	 * larger power of two (16384) makes the bridge refuse every mapping
+	 * that is not in whole pages of that size, as an Apple host does.
+	 */
+	uint64_t host_page_size;
+	uint64_t vmalloc_size;		/* bytes of kernel virtual area; 0: the default (4 GiB) */
+};
+
+/*
+ * Runs the kernel once, in this process: returns the kernel's halt status
+ * (0..255) or VAN_BRIDGE_REBOOT (256) when the guest asked for a reboot,
+ * which needs a fresh process (the launcher executes itself again); -1
+ * with a reason in error when the image cannot run. Called once per
+ * process.
+ */
+int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
+			    char *error, size_t error_size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VAN_KERNEL_HOST_H */

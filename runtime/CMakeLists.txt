@@ -13,6 +13,15 @@
 #                               link it)
 #   van_runtime_test_fake_gfx   a stand-in renderer for the Android
 #                               extension's unit test (a test target)
+#   van_kernel_image            the freestanding kernel's image format:
+#                               parsing, checks, placement (all platforms)
+#   van_kernel_host             the host of the freestanding kernel: the
+#                               window, the bridge table, the vCPU thread
+#                               (include/van/kernel_host.h; Linux for now)
+#   van-kernel                  its launcher, with the Android extension when
+#                               services/ is built
+#   van-kernel-test             the launcher with the test extension, for the
+#                               kernel's boot tests (a test target)
 
 add_library(van_runtime STATIC
     src/config.cpp
@@ -47,6 +56,34 @@ target_link_libraries(van_runtime_test_extension PUBLIC van_runtime)
 van_target_defaults(van_runtime_test_extension NO_EXCEPTIONS)
 target_compile_options(van_runtime_test_extension PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
+# The freestanding kernel (README.md, "The freestanding kernel")
+add_library(van_kernel_image STATIC src/kernel_image.cpp)
+target_include_directories(van_kernel_image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+van_target_defaults(van_kernel_image NO_EXCEPTIONS)
+
+if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
+    find_package(Threads REQUIRED)
+    add_library(van_kernel_host STATIC src/kernel_host.cpp src/call_on_stack.S)
+    target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads)
+    van_target_defaults(van_kernel_host NO_EXCEPTIONS)
+    target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+
+    # The launcher; an extension is linked whole (its van_runtime_extensions()
+    # replaces the runtime's weak one)
+    add_executable(van-kernel src/van_kernel_main.cpp)
+    target_link_libraries(van-kernel PRIVATE van_kernel_host)
+    if(TARGET van_runtime_android)
+        target_link_libraries(van-kernel PRIVATE
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    endif()
+    van_target_defaults(van-kernel)
+
+    add_executable(van-kernel-test src/van_kernel_main.cpp)
+    target_link_libraries(van-kernel-test PRIVATE van_kernel_host
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
+    van_target_defaults(van-kernel-test)
+endif()
+
 if(NOT VAN_HOST_RUNNABLE)
     return()
 endif()
@@ -62,6 +99,12 @@ else()
 endif()
 van_target_defaults(van-runtime-test-config)
 van_add_test(NAME runtime-config SUITE unit COMMAND van-runtime-test-config)
+
+add_executable(van-runtime-test-kernel-image tests/test_kernel_image.cpp)
+target_link_libraries(van-runtime-test-kernel-image PRIVATE van_kernel_image)
+target_include_directories(van-runtime-test-kernel-image PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-kernel-image)
+van_add_test(NAME runtime-kernel-image SUITE unit COMMAND van-runtime-test-kernel-image)
 
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)

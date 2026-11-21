@@ -82,10 +82,15 @@ public:
     devices::EventLoop& loop() { return *device_loop_; }
     const std::vector<uint8_t>& dtb() const { return dtb_; }
 
-    // The interrupt kick (van_um_host_irq_*).
+    // The interrupt kick (van_um_host_irq_*). By default a line that becomes
+    // pending while unmasked writes a byte to a pipe (irq_fd(), the Linux-host
+    // kernel's SIGIO source); with a kick handler (the freestanding kernel's
+    // bridge, which raises a pending bit instead) it calls the handler. Either
+    // way at most once until the next irq_drain(). Set before start().
     int irq_fd() const { return kick_read_; }
     void irq_drain();
     void irq_unmask(unsigned line);
+    void set_kick_handler(void (*fn)(void* opaque), void* opaque);
 
     // Runtime log (the option file's `log`). Any thread.
     void log(const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -112,6 +117,8 @@ private:
     int kick_read_ = -1;
     int kick_write_ = -1;
     std::atomic<bool> kicked_{false};
+    void (*kick_handler_)(void*) = nullptr;
+    void* kick_opaque_ = nullptr;
     std::unique_ptr<devices::EventLoop> virtio_loop_;
     std::unique_ptr<devices::EventLoop> device_loop_;
     std::vector<std::unique_ptr<devices::virtio::BlockBackend>> backends_;

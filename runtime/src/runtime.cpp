@@ -137,6 +137,10 @@ void Runtime::kick_now()
     // came before the clear, so the scan sees its line; one that finds it
     // clear writes a byte that no drain of this batch can take.
     if (kicked_.exchange(true, std::memory_order_acq_rel)) return;
+    if (kick_handler_) {
+        kick_handler_(kick_opaque_);
+        return;
+    }
     const char b = 1;
     while (::write(kick_write_, &b, 1) < 0 && errno == EINTR) {
     }
@@ -155,6 +159,15 @@ void Runtime::irq_drain()
         break;
     }
     kicked_.store(false, std::memory_order_seq_cst);
+}
+
+void Runtime::set_kick_handler(void (*fn)(void* opaque), void* opaque)
+{
+    kick_opaque_ = opaque;
+    kick_handler_ = fn;
+    // a kick that came before the handler: the kernel's next drain and scan
+    // sees its line, and its handler call is made now
+    if (fn && kicked_.load(std::memory_order_acquire)) fn(opaque);
 }
 
 void Runtime::irq_unmask(unsigned line)
