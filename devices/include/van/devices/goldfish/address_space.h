@@ -158,8 +158,17 @@ public:
 
     // Host address of a guest-physical address inside host memory of the
     // area (an allocator block, a shared block, renderer memory), or
-    // nullptr. Any thread (the renderer's DMA path).
+    // nullptr. One byte: an access of more uses host_range(). Any thread.
     void* host_address(uint64_t gpa) const;
+
+    // Host address of [gpa, gpa + size) when one allocation backs all of
+    // it: an allocator block, renderer memory or one slot of a shared
+    // block; nullptr for size 0, a shared block's free space or a range
+    // that leaves its allocation (the blocks of the runtime's area are
+    // adjacent host memory, so a range over two of them must not pass).
+    // Valid until that allocation is freed. Any thread (the renderer's
+    // DMA, the services' writes into the area).
+    void* host_range(uint64_t gpa, uint64_t size) const;
 
     // Renderer memory (gfxstream's map_user_memory): host at guest-physical
     // gpa, which must lie inside one range the guest reserved

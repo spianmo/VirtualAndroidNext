@@ -324,6 +324,29 @@ void* GoldfishAddressSpace::host_address(uint64_t gpa) const
     return static_cast<uint8_t*>(it->second.host) + (off - it->first);
 }
 
+void* GoldfishAddressSpace::host_range(uint64_t gpa, uint64_t size) const
+{
+    if (!size || gpa < options_.area_base) return nullptr;
+    const uint64_t off = gpa - options_.area_base;
+    std::lock_guard lock(mutex_);
+    auto it = blocks_.upper_bound(off);
+    if (it == blocks_.begin()) return nullptr;
+    --it;
+    const Block& b = it->second;
+    // The allocation: the block, or in a shared block the slot.
+    uint64_t start = it->first, len = b.size;
+    if (b.kind == Kind::Shared) {
+        auto s = slots_.upper_bound(off);
+        if (s == slots_.begin()) return nullptr;
+        --s;
+        if (s->second.block != it->first) return nullptr;
+        start = s->first;
+        len = s->second.size;
+    }
+    if (off - start >= len || size > len - (off - start)) return nullptr;
+    return static_cast<uint8_t*>(b.host) + (off - it->first);
+}
+
 // ---- contexts and pings ----
 
 uint64_t GoldfishAddressSpace::hma_locked(uint32_t handle, const PingInfo& info)

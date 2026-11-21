@@ -496,3 +496,84 @@ TEST(renderer_memory)
     CHECK(rig.host.externals.empty());
     CHECK_EQ(rig.host.external_unmaps, 3);
 }
+
+// The runtime's area memory: one host mapping, a block at arena + offset, so
+// adjacent blocks are adjacent host memory (runtime DeviceMemory).
+class ArenaMemory final : public AddressSpaceMemory {
+public:
+    explicit ArenaMemory(uint64_t size) : arena(size) {}
+    void* map(uint64_t offset, uint64_t size) override
+    {
+        std::memset(arena.data() + offset, 0, size);
+        return arena.data() + offset;
+    }
+    void unmap(uint64_t, uint64_t, void*) override {}
+    uint64_t alignment() const override { return 4096; }
+    bool map_external(uint64_t, void*, uint64_t) override { return true; }
+    std::vector<uint8_t> arena;
+};
+
+// host_range() bounds an access by the one allocation that backs it: never
+// across two blocks, even where their host memory is adjacent, never into a
+// shared block's free space or the next slot.
+TEST(host_range_bounds)
+{
+    constexpr uint64_t kArea = 1u << 20;
+    FakeGuest g;
+    ArenaMemory host(kArea);
+    GoldfishAddressSpace dev{g.memory, host, GoldfishAddressSpace::Options{kAreaBase, kArea, 4, kSharedBlock}};
+    AsDriver guest{g, dev};
+    guest.probe();
+    AsDriver::File f;
+    REQUIRE(guest.open(f));
+    REQUIRE(guest.ping(f, 0, 0, as_type::kHostMemoryAllocator) == 0);
+    // Two allocator blocks in two adjacent ranges.
+    uint64_t s1 = 8192, o1 = 0, s2 = 8192, o2 = 0;
+    REQUIRE(guest.allocate(s1, o1) == 0);
+    REQUIRE(guest.allocate(s2, o2) == 0);
+    REQUIRE(o2 == o1 + s1);
+    REQUIRE(guest.ping(f, o1, s1, hma_cmd::kAllocate) == 0);
+    REQUIRE(guest.ping(f, o2, s2, hma_cmd::kAllocate) == 0);
+    uint8_t* arena = host.arena.data();
+    CHECK(dev.host_range(kAreaBase + o1, s1) == arena + o1);
+    CHECK(dev.host_range(kAreaBase + o1 + 100, s1 - 100) == arena + o1 + 100);
+    CHECK(dev.host_range(kAreaBase + o2 + s2 - 1, 1) == arena + o2 + s2 - 1);
+    // Both ends are backed and the host memory is contiguous: still refused.
+    CHECK(dev.host_address(kAreaBase + o1) == arena + o1);
+    CHECK(dev.host_address(kAreaBase + o2 + s2 - 1) == arena + o2 + s2 - 1);
+    CHECK(dev.host_range(kAreaBase + o1, s1 + 1) == nullptr);
+    CHECK(dev.host_range(kAreaBase + o1, s1 + s2) == nullptr);
+    CHECK(dev.host_range(kAreaBase + o1 + s1 - 4, 8) == nullptr);
+    CHECK(dev.host_range(kAreaBase + o1, 0) == nullptr);
+    CHECK(dev.host_range(kAreaBase + o1, ~0ull) == nullptr);
+    CHECK(dev.host_range(kAreaBase + o2 + s2, 1) == nullptr);  // past the last block
+    CHECK(dev.host_range(kAreaBase - 1, 2) == nullptr);
+    CHECK(dev.host_range(0, 1) == nullptr);
+    // A reserved range without host memory.
+    uint64_t s3 = 4096, o3 = 0;
+    REQUIRE(guest.allocate(s3, o3) == 0);
+    CHECK(dev.host_range(kAreaBase + o3, 1) == nullptr);
+    // Renderer memory: bounded by its own size.
+    alignas(4096) static uint8_t mem[4096];
+    REQUIRE(dev.map_user_memory(kAreaBase + o3, mem, sizeof(mem)));
+    CHECK(dev.host_range(kAreaBase + o3 + 16, sizeof(mem) - 16) == mem + 16);
+    CHECK(dev.host_range(kAreaBase + o3 + 16, sizeof(mem) - 15) == nullptr);
+
+    // Shared slots: one slot, never the next one or the free space.
+    AsDriver::File sf;
+    REQUIRE(guest.open(sf));
+    REQUIRE(guest.ping(sf, 0, 0, as_type::kSharedSlotsHostMemoryAllocator) == 0);
+    uint64_t a = 0, an = 0, b = 0, bn = 0;
+    REQUIRE(guest.slot_malloc(sf, 4096, a, an));
+    REQUIRE(guest.slot_malloc(sf, 8192, b, bn));
+    REQUIRE(b == a + an);
+    CHECK(dev.host_range(kAreaBase + a, an) == arena + a);
+    CHECK(dev.host_range(kAreaBase + b, bn) == arena + b);
+    CHECK(dev.host_range(kAreaBase + a, an + 1) == nullptr);
+    CHECK(dev.host_range(kAreaBase + b + bn - 1, 1) == arena + b + bn - 1);
+    CHECK(dev.host_range(kAreaBase + b + bn, 1) == nullptr);  // the block's free space
+    CHECK(dev.host_address(kAreaBase + b + bn) != nullptr);   // which host_address still maps
+    CHECK_EQ(guest.slot_free(sf, a), 0u);
+    CHECK(dev.host_range(kAreaBase + a, 1) == nullptr);
+    CHECK(dev.host_range(kAreaBase + b, bn) == arena + b);
+}

@@ -242,8 +242,12 @@ memory the device does not own); the device calls it with its lock held.
   project's (aemu-compatible) ABI, so its services attach unchanged. Service
   callbacks run under the re-entrant pipe lock.
 - **goldfish_address_space**: blocks, handles, ping pages, and the
-  emulator's host-memory sub-devices; `host_address(gpa)` for the renderer
-  (every kind of host memory in the area).
+  emulator's host-memory sub-devices; `host_range(gpa, size)` for host
+  accesses into the area (the renderer's DMA, the services' writes): the
+  host address only when one allocation (an allocator block, renderer
+  memory, one slot of a shared block) holds the whole range, never across
+  allocations, whose host memory may be adjacent; `host_address(gpa)` maps
+  one byte (every kind of host memory in the area).
   - HostMemoryAllocator (type 5): a block of host memory at an area offset
     inside a range the guest reserved (`ALLOCATE_BLOCK`); freed by its
     unallocate ping, by `DEALLOCATE_BLOCK` of the range or with its handle.
