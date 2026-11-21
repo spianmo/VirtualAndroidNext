@@ -302,12 +302,16 @@ void van_engine_profile_reset(van_engine* e);
  * stay valid until van_engine_destroy().
  *
  * ABI: fn(st, env, ctx) is an AAPCS64 function. It runs on the vCPU's
- * thread inside van_run(), with the guest's FPCR and FPSR installed in the
- * host registers, and must not call van_* functions or name x18. On entry
- * st holds the whole guest state: st->pc is the guest PC of the entry, NZCV
- * is in st->pstate bits 31:28. It executes guest instructions from there,
- * updating st (registers, NZCV in pstate) and guest memory exactly as the
- * architecture does, and returns {pc, reason} at an instruction boundary:
+ * thread inside van_run() and must not call van_* functions or name x18 (a
+ * signal handler that interrupts it may call van_cpu_post()). On entry st
+ * holds the guest state except FPSR: st->pc is the guest PC of the entry,
+ * NZCV is in st->pstate bits 31:28. The guest's FPCR is in st->fpcr and in
+ * the host FPCR (an MSR FPCR updates both); the guest's FPSR is only in the
+ * host FPSR (st->fpsr is stale until van_run() returns, so MRS and MSR FPSR
+ * and FP instructions use the host register). It executes guest
+ * instructions from there, updating st (registers, NZCV in pstate), the
+ * host FPCR and FPSR and guest memory exactly as the architecture does, and
+ * returns {pc, reason} at an instruction boundary:
  *   VAN_PRECOMPILED_NEXT      every instruction before pc ran; the engine
  *                             continues at pc like after an indirect branch
  *                             to it (pending bits and the budget are checked,

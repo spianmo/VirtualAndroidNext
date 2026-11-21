@@ -5,13 +5,16 @@
 // with absolute and relative links, loops, "..", the host's /proc), and the
 // ELF loader with the initial stack and the run loop, on small programs
 // generated here and run in a child process.
+#include <dirent.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -488,9 +491,23 @@ TEST(run_fault_and_signal) {
     CHECK_EQ(WEXITSTATUS(r.status), 5);
 }
 
+// Names in dir ending in suffix.
+int count_suffix(const std::string& dir, const std::string& suffix) {
+    int n = 0;
+    if (DIR* d = ::opendir(dir.c_str())) {
+        while (const dirent* e = ::readdir(d)) {
+            const std::string name = e->d_name;
+            n += name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+        }
+        ::closedir(d);
+    }
+    return n;
+}
+
 TEST(profile_file_identity) {
     using namespace a64;
     const std::string dir = scratch_dir();
+    int written = 0;
     // exit_group(7): one block, at file offset 0x100 of the program.
     const std::vector<uint32_t> code = {movz(0, 7), movz(8, 94), svc(0)};
     for (const bool dyn : {false, true}) {
@@ -535,6 +552,26 @@ TEST(profile_file_identity) {
         // The next image of the same process gets the next number.
         const std::string out2 = p.write_profile();
         CHECK(!out2.empty() && out2 != out);
+        written += 2;
+        // A write that fails partway (the file size limit stands in for a
+        // full disk) leaves nothing: no partial hot set, no temporary file.
+        {
+            rlimit old{};
+            CHECK_EQ(::getrlimit(RLIMIT_FSIZE, &old), 0);
+            rlimit lim = old;
+            lim.rlim_cur = 64;  // less than the header and the file line
+            struct sigaction ign{}, prev{};
+            ign.sa_handler = SIG_IGN;
+            ::sigaction(SIGXFSZ, &ign, &prev);
+            CHECK_EQ(::setrlimit(RLIMIT_FSIZE, &lim), 0);
+            const std::string failed = p.write_profile();
+            CHECK_EQ(::setrlimit(RLIMIT_FSIZE, &old), 0);
+            ::sigaction(SIGXFSZ, &prev, nullptr);
+            CHECK(failed.empty());
+            CHECK_EQ(count_suffix(dir, ".hotset"), written);
+            CHECK_EQ(count_suffix(dir, ".tmp"), 0);
+            CHECK(text.size() > 64);
+        }
         // Unmapping the program removes its identity: the same code in
         // anonymous memory there is another entry.
         const uint64_t page = (p.st.pc - 8) & ~uint64_t(0xfff);

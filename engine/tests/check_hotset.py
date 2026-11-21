@@ -9,6 +9,9 @@
    loop.
 3. merge sums counts and runs; --refs and --min-count round-trip; check
    rejects a wrong hash; malformed files are refused.
+4. merge and show refuse a file cut short at a word boundary (its last block
+   parses but its words do not match the hash); merging a directory skips
+   the writer's temporary files.
 """
 from __future__ import annotations
 
@@ -134,6 +137,29 @@ def main() -> int:
         bad.write_text(f"van-hotset 1\nruns 1\nblock 3 {wrong} {0:016x} - 00000001\n")
         r = tool("check", str(bad))
         expect(r.returncode != 0, "check finds a wrong hash")
+        r = tool("merge", "-o", str(d / "out.hotset"), str(bad))
+        expect(r.returncode != 0 and "do not match the hash" in r.stderr, f"merge refuses a wrong hash: {r.stderr}")
+
+        # A file cut right after the first word of a multi-word block.
+        full = (runs / "a.hotset").read_text()
+        at = next(i for i, l in enumerate(full.splitlines(keepends=True)) if l.startswith("block ") and "," in l)
+        lines = full.splitlines(keepends=True)
+        cut_text = "".join(lines[:at]) + lines[at][:lines[at].index(",")]
+        cut_dir = d / "cut"
+        cut_dir.mkdir()
+        (cut_dir / "1.0.hotset").write_text(cut_text)
+        expect(len(vh.parse(cut_text).blocks) >= 1, "the cut file parses without hash checks")
+        for cmd in (("merge", "-o", str(d / "cut.out")), ("show",)):
+            r = tool(*cmd, str(cut_dir))
+            expect(r.returncode != 0 and "cut-short" in r.stderr, f"{cmd[0]} refuses a cut-short file: {r.stderr}")
+        r = tool("check", str(cut_dir / "1.0.hotset"))
+        expect(r.returncode != 0 and "hash does not match" in r.stderr, f"check lists the cut block: {r.stderr}")
+        # The writer's temporary file next to complete ones is not read.
+        (cut_dir / "1.0.hotset").rename(cut_dir / "1.0.hotset.tmp")
+        (cut_dir / "1.1.hotset").write_text(full)
+        r = tool("merge", "-o", str(d / "cut.out"), str(cut_dir))
+        expect(r.returncode == 0 and vh.parse((d / "cut.out").read_text()).runs == 1,
+               f"merge skips *.hotset.tmp: {r.stderr}")
         for text in ("van-hotset 2\nruns 1\n",
                      "van-hotset 1\n",
                      f"van-hotset 1\nruns 1\nblock 3 {h} {0:016x} 10 00000001\n",

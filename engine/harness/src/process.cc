@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -76,24 +77,39 @@ std::string Process::write_profile() {
     std::vector<van::hotset::File> files;
     for (const auto& [id, name] : mem.file_names()) files.push_back({id, name});
     const std::string text = van::hotset::text(engine, files);
+    // Written as <path>.tmp (which merges skip) and renamed into place once
+    // complete, so a failed or interrupted write leaves no partial hot set.
+    // Only this process writes <pid>.*, one image at a time.
+    int err = EEXIST;
     for (int n = 0; n < 1000; ++n) {
         const std::string path = opt.profile_dir + "/" + std::to_string(::getpid()) + "." + std::to_string(n) + ".hotset";
-        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        const std::string tmp = path + ".tmp";
+        if (::access(path.c_str(), F_OK) == 0) continue;
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         if (fd < 0 && errno == EEXIST) continue;
-        if (fd < 0) break;
+        if (fd < 0) {
+            err = errno;
+            break;
+        }
+        err = 0;
         size_t at = 0;
         while (at < text.size()) {
             const ssize_t w = ::write(fd, text.data() + at, text.size() - at);
             if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) break;
+            if (w <= 0) {
+                err = w < 0 ? errno : EIO;
+                break;
+            }
             at += size_t(w);
         }
-        ::close(fd);
-        if (at == text.size()) return path;
+        if (::close(fd) != 0 && err == 0) err = errno;
+        if (err == 0 && ::rename(tmp.c_str(), path.c_str()) == 0) return path;
+        if (err == 0) err = errno;
+        ::unlink(tmp.c_str());
         break;
     }
     std::fprintf(stderr, "van-user: cannot write a profile into %s: %s\n", opt.profile_dir.c_str(),
-                 std::strerror(errno));
+                 std::strerror(err));
     return {};
 }
 

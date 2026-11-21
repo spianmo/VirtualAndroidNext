@@ -4,8 +4,11 @@
 
   van_hotset.py merge -o OUT [--min-count N] [--refs] IN...
                                     IN: hot-set files, or directories whose
-                                    *.hotset files are read
+                                    *.hotset files are read; a block whose
+                                    words do not match its hash (a damaged
+                                    or cut-short file) is an error
   van_hotset.py show IN [--top N]   totals, coverage and the hottest blocks
+                                    (the same rule)
   van_hotset.py check [--root DIR] IN...
                                     format, word counts and content hashes;
                                     with --root, the words of file-backed
@@ -114,7 +117,8 @@ def _hex(tok: str, what: str, lineno: int, width: int | None = None) -> int:
         raise ValueError(f"line {lineno}: bad {what}: {tok!r}") from None
 
 
-def parse(text: str, origin: str = "<input>") -> HotSet:
+def parse(text: str, origin: str = "<input>", verify: bool = False) -> HotSet:
+    """verify: a block whose words do not match its hash is an error."""
     hs = HotSet()
     lines = text.splitlines()
     first = next((i for i, l in enumerate(lines) if l.strip() and not l.startswith("#")), None)
@@ -153,6 +157,9 @@ def parse(text: str, origin: str = "<input>") -> HotSet:
                 n = len(words)
             if n < 1:
                 raise ValueError(f"{origin}: line {i}: empty block")
+            if verify and words is not None and code_hash(words) != h:
+                raise ValueError(f"{origin}: line {i}: the words do not match the hash "
+                                 "(a damaged or cut-short file)")
             hs.add(Block(count, h, fid, off, n, words))
         else:
             raise ValueError(f"{origin}: line {i}: unknown record {kind!r}")
@@ -177,7 +184,7 @@ def format_hotset(hs: HotSet, refs: bool = False, min_count: int = 0) -> str:
     return "\n".join(out) + "\n"
 
 
-def read_inputs(paths: list[str]) -> HotSet:
+def read_inputs(paths: list[str], verify: bool = True) -> HotSet:
     total = HotSet()
     files: list[Path] = []
     for p in map(Path, paths):
@@ -185,7 +192,7 @@ def read_inputs(paths: list[str]) -> HotSet:
     if not files:
         raise ValueError("no hot-set files")
     for f in files:
-        total.merge(parse(f.read_text(), str(f)))
+        total.merge(parse(f.read_text(), str(f), verify))
     return total
 
 
@@ -291,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "hash":
             print(f"{code_hash([int(w, 16) for w in args.words]):016x}")
             return 0
-        hs = read_inputs(args.inputs)
+        hs = read_inputs(args.inputs, verify=args.cmd != "check")  # check lists them
         if args.cmd == "merge":
             Path(args.output).write_text(format_hotset(hs, args.refs, args.min_count))
         elif args.cmd == "show":

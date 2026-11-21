@@ -68,8 +68,9 @@ host's system call numbers and structure layouts are the guest's.
   process image writes its hot-set file (`engine/README.md`, "Hot-set
   files") as `DIR/<pid>.<n>.hotset` (the first free n) when it exits, dies
   by a signal or execs; the option passes to exec'd images, and a forked
-  child starts with zero counts. `engine/tools/van_hotset.py merge` merges
-  the files of a run.
+  child starts with zero counts. A file is written as `<name>.tmp` and
+  renamed when complete, so a failed write (a full disk) leaves no partial
+  hot set. `engine/tools/van_hotset.py merge` merges the files of a run.
 
 ### Paths
 

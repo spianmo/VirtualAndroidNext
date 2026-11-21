@@ -83,8 +83,9 @@ public:
     // Runs the guest until it exits; returns the exit status for the host.
     int run();
     // Writes this process image's block profile as <profile_dir>/<pid>.<n>.hotset
-    // (n the first free number); returns the path, or empty when there is no
-    // profile or it could not be written (a message goes to stderr).
+    // (n the first free number), complete or not at all; returns the path, or
+    // empty when there is no profile or it could not be written (a message
+    // goes to stderr).
     std::string write_profile();
 
     // ---- system calls (syscalls.cc) ----
