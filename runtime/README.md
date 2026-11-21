@@ -92,8 +92,9 @@ UML's ptrace and seccomp modes map blocks into the userspace processes from
 the file; the engine reads them at the arena's address. The model's blocks
 (allocator blocks and the shared-slots sub-device's shared blocks) are
 arena memory, and the renderer reads and writes them at the same host
-address through the model (`host_address()`, its DMA hook): one host page
-behind every view, nothing copied.
+address through the model (`host_range()`, its DMA hook, bounded by the one
+allocation behind an access): one host page behind every view, nothing
+copied.
 
 - A block reads as zero when it is mapped: its pages are returned to the
   system (`FALLOC_FL_PUNCH_HOLE`, elsewhere a fresh anonymous mapping) when
@@ -147,7 +148,8 @@ services of `services/` (`qemud`, `QemuMiscPipe`, `clipboard`,
 and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
 `dlopen()`, registers its graphics pipes and wires goldfish_sync and
 goldfish_address_space to it: DMA (`dma_host_addr` = the model's
-`host_address()`), the shared-slots allocator (`shared_slots`, so the
+`host_range()`: an access reaches only the allocation it starts in), the
+shared-slots allocator (`shared_slots`, so the
 renderer offers read color buffer DMA, which mapper.ranchu needs for CPU
 reads of GPU buffers such as `screencap`, and gralloc allocates from
 shared slots) and the renderer's own memory in the area

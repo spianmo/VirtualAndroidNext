@@ -1,0 +1,585 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Bound every guest DMA access by the guest memory behind it
+
+The DMA lookup (gfxstream_dma_ops.get_host_addr, IOStream::getDmaForReading)
+gets the size of the access and answers NULL unless guest memory backs all
+of it; the decoders pass the size they touch, refuse a NULL lookup, and
+never touch more:
+
+- renderControl: rcUpdateColorBufferDMA and rcReadColorBufferDMA look up
+  pixels_size bytes (generator and generated decoder). The update reads at
+  most pixels_size bytes (ColorBufferGl::subUpdateBounded: width x height x
+  bpp, or the YUV planes of the converter); the read checks its size in 64
+  bits and no larger than the color buffer.
+- GLESv2: glMapBufferRangeDMA and glUnmapBufferDMA look up length bytes.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env.
+---
+diff --git a/codegen/generic-apigen/api_gen.cpp b/codegen/generic-apigen/api_gen.cpp
+index 48793ae..bf46ece 100644
+--- a/codegen/generic-apigen/api_gen.cpp
++++ b/codegen/generic-apigen/api_gen.cpp
+@@ -1198,11 +1198,17 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+ 
+                 if (v->isPointer() && v->isDMA()) {
+                     if (pass == PASS_VariableDeclarations) {
++                        // The lookup is bounded by the pointer's size, which
++                        // follows the guest-physical address.
+                         fprintf(fp,
+                                 "\t\t\tuint64_t var_%s_guest_paddr = Unpack<uint64_t,uint64_t>(ptr "
+                                 "+ %s);\n"
+-                                "\t\t\t%s var_%s = stream->getDmaForReading(var_%s_guest_paddr);\n",
+-                                var_name, varoffset.c_str(), var_type_name, var_name, var_name);
++                                "\t\t\tuint32_t size_%s __attribute__((unused)) = "
++                                "Unpack<uint32_t,uint32_t>(ptr + %s + 8);\n"
++                                "\t\t\t%s var_%s = stream->getDmaForReading(var_%s_guest_paddr, "
++                                "size_%s);\n",
++                                var_name, varoffset.c_str(), var_name, varoffset.c_str(),
++                                var_type_name, var_name, var_name, var_name);
+                     }
+                     if (pass == PASS_FunctionCall || pass == PASS_DebugPrint) {
+                         fprintf(fp, "var_%s", var_name);
+@@ -1224,7 +1230,7 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+                     continue;
+                 }
+ 
+-                if (pass == PASS_VariableDeclarations) {
++                if (pass == PASS_VariableDeclarations && !v->isDMA()) {  // DMA: above
+                     fprintf(fp,
+                             "\t\t\tuint32_t size_%s __attribute__((unused)) = "
+                             "Unpack<uint32_t,uint32_t>(ptr + %s);\n",
+diff --git a/host/channel_stream.cpp b/host/channel_stream.cpp
+index 3cd5fc6..1dab11f 100644
+--- a/host/channel_stream.cpp
++++ b/host/channel_stream.cpp
+@@ -85,8 +85,8 @@ const unsigned char* ChannelStream::readRaw(void* buf, size_t* inout_len) {
+     return (const unsigned char*)buf;
+ }
+ 
+-void* ChannelStream::getDmaForReading(uint64_t guest_paddr) {
+-    return g_gfxstream_dma_get_host_addr(guest_paddr);
++void* ChannelStream::getDmaForReading(uint64_t guest_paddr, uint64_t size) {
++    return g_gfxstream_dma_get_host_addr(guest_paddr, size);
+ }
+ 
+ void ChannelStream::unlockDma(uint64_t guest_paddr) {
+diff --git a/host/channel_stream.h b/host/channel_stream.h
+index 829b5da..71f68fb 100644
+--- a/host/channel_stream.h
++++ b/host/channel_stream.h
+@@ -36,7 +36,7 @@ protected:
+     virtual int commitBuffer(size_t size) override final;
+     virtual const unsigned char* readRaw(void* buf, size_t* inout_len)
+             override final;
+-    virtual void* getDmaForReading(uint64_t guest_paddr) override final;
++    virtual void* getDmaForReading(uint64_t guest_paddr, uint64_t size) override final;
+     virtual void unlockDma(uint64_t guest_paddr) override final;
+ 
+     void onSave(gfxstream::Stream* stream) override;
+diff --git a/host/color_buffer.cpp b/host/color_buffer.cpp
+index df6ae21..41eb8e1 100644
+--- a/host/color_buffer.cpp
++++ b/host/color_buffer.cpp
+@@ -89,6 +89,8 @@ class ColorBuffer::Impl : public LazySnapshotObj<ColorBuffer::Impl> {
+ 
+     bool updateFromBytes(int x, int y, int width, int height, GfxstreamFormat pixelsFormat,
+                          const void* pixels, void* metadata = nullptr);
++    bool updateFromBytesBounded(int x, int y, int width, int height, GfxstreamFormat pixelsFormat,
++                                const void* pixels, uint64_t pixelsSize);
+     bool updateGlFromBytes(const void* bytes, std::size_t bytesSize);
+ 
+     bool flushFromGl();
+@@ -392,6 +394,27 @@ void ColorBuffer::Impl::readYuvToBytes(int x, int y, int width, int height, void
+     GFXSTREAM_FATAL("%s: No ColorBuffer impl", __func__);
+ }
+ 
++bool ColorBuffer::Impl::updateFromBytesBounded(int x, int y, int width, int height,
++                                               GfxstreamFormat pixelsFormat, const void* pixels,
++                                               uint64_t pixelsSize) {
++    touch();
++
++#if GFXSTREAM_ENABLE_HOST_GLES
++    if (mColorBufferGl) {
++        bool res = mColorBufferGl->subUpdateBounded(x, y, width, height, pixelsFormat, pixels,
++                                                    pixelsSize);
++        if (res) {
++            flushFromGl();
++        }
++        return res;
++    }
++#endif
++
++    // ColorBufferVk::updateFromBytes() has no bound.
++    GFXSTREAM_ERROR("%s: bounded updates need the GL backend", __func__);
++    return false;
++}
++
+ bool ColorBuffer::Impl::updateFromBytes(int x, int y, int width, int height,
+                                         GfxstreamFormat pixelsFormat, const void* pixels,
+                                         void* metadata) {
+@@ -663,6 +686,12 @@ bool ColorBuffer::updateFromBytes(int x, int y, int width, int height, Gfxstream
+     return mImpl->updateFromBytes(x, y, width, height, pixelsFormat, pixels, metadata);
+ }
+ 
++bool ColorBuffer::updateFromBytesBounded(int x, int y, int width, int height,
++                                         GfxstreamFormat pixelsFormat, const void* pixels,
++                                         uint64_t pixelsSize) {
++    return mImpl->updateFromBytesBounded(x, y, width, height, pixelsFormat, pixels, pixelsSize);
++}
++
+ bool ColorBuffer::updateGlFromBytes(const void* bytes, std::size_t bytesSize) {
+     return mImpl->updateGlFromBytes(bytes, bytesSize);
+ }
+diff --git a/host/color_buffer.h b/host/color_buffer.h
+index 1d07e1a..0a90d83 100644
+--- a/host/color_buffer.h
++++ b/host/color_buffer.h
+@@ -90,6 +90,8 @@ class ColorBuffer : public IColorBuffer, public LazySnapshotObj<ColorBuffer> {
+ 
+     bool updateFromBytes(int x, int y, int width, int height, GfxstreamFormat pixelsFormat,
+                          const void* pixels, void* metadata = nullptr) override;
++    bool updateFromBytesBounded(int x, int y, int width, int height, GfxstreamFormat pixelsFormat,
++                                const void* pixels, uint64_t pixelsSize) override;
+     bool updateGlFromBytes(const void* bytes, std::size_t bytesSize);
+ 
+     bool invalidateForBackend(Backend backend) override;
+diff --git a/host/common/dma_device.cpp b/host/common/dma_device.cpp
+index ccab982..d118f66 100644
+--- a/host/common/dma_device.cpp
++++ b/host/common/dma_device.cpp
+@@ -18,7 +18,7 @@ namespace gfxstream {
+ namespace host {
+ namespace {
+ 
+-static void* DefaultGfxstreamGetHostAddr(uint64_t) {
++static void* DefaultGfxstreamGetHostAddr(uint64_t, uint64_t) {
+     return nullptr;
+ }
+ 
+diff --git a/host/common/include/gfxstream/host/color_buffer_interface.h b/host/common/include/gfxstream/host/color_buffer_interface.h
+index 2b13a7b..5988f31 100644
+--- a/host/common/include/gfxstream/host/color_buffer_interface.h
++++ b/host/common/include/gfxstream/host/color_buffer_interface.h
+@@ -66,6 +66,12 @@ class IColorBuffer {
+ 
+     virtual bool updateFromBytes(int x, int y, int width, int height, GfxstreamFormat pixelsFormat,
+                                  const void* pixels, void* metadata = nullptr) = 0;
++    // VirtualAndroidNext: updateFromBytes() from guest memory, reading at
++    // most |pixelsSize| bytes from |pixels|; false (nothing read) when the
++    // update needs more.
++    virtual bool updateFromBytesBounded(int x, int y, int width, int height,
++                                        GfxstreamFormat pixelsFormat, const void* pixels,
++                                        uint64_t pixelsSize) = 0;
+ 
+     virtual std::optional<BlobDescriptorInfo> exportBlob() = 0;
+ };
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+index cb989a6..9b08920 100644
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -446,6 +446,9 @@ class FrameBuffer::Impl : public gfxstream::base::EventNotificationSupport<Frame
+                            GfxstreamFormat pixelsFormat, void* pixels);
+     bool updateColorBufferDeprecated(HandleType colorbuffer, int x, int y, int width, int height,
+                                      GLenum format, GLenum type, void* pixels);
++    bool updateColorBufferDma(HandleType colorbuffer, int x, int y, int width, int height,
++                              GLenum format, GLenum type, const void* pixels,
++                              uint64_t pixelsSize);
+     bool updateColorBufferDeprecated(HandleType colorbuffer, int x, int y, int width, int height,
+                                      GLenum format, FrameworkFormat frameworkFormat, void* pixels);
+ 
+@@ -2723,6 +2726,30 @@ bool FrameBuffer::Impl::updateColorBuffer(HandleType p_colorbuffer, int x, int y
+     return colorBuffer->updateFromBytes(x, y, width, height, pixelsFormat, pixels);
+ }
+ 
++bool FrameBuffer::Impl::updateColorBufferDma(HandleType colorbuffer, int x, int y, int width,
++                                             int height, GLenum pixelsFormat, GLenum pixelsType,
++                                             const void* pixels, uint64_t pixelsSize) {
++    auto formatOpt = GetGfxstreamFormat(m_features, pixelsFormat, pixelsType);
++    if (!formatOpt) {
++        GFXSTREAM_ERROR("Unsupported gl-format:%d gl-type:%d", pixelsFormat, pixelsType);
++        return false;
++    }
++    if (width <= 0 || height <= 0) {
++        return false;
++    }
++
++    AutoLock mutex(m_lock);
++
++    auto colorBuffer = findColorBuffer(colorbuffer);
++    if (!colorBuffer) {
++        // bad colorbuffer handle
++        return false;
++    }
++
++    return colorBuffer->updateFromBytesBounded(x, y, width, height, *formatOpt, pixels,
++                                               pixelsSize);
++}
++
+ bool FrameBuffer::Impl::updateColorBufferDeprecated(HandleType colorbuffer, int x, int y, int width,
+                                                     int height, GLenum pixelsFormat,
+                                                     GLenum pixelsType,
+@@ -4936,6 +4963,13 @@ bool FrameBuffer::updateColorBufferDeprecated(HandleType colorbuffer, int x, int
+                                               pixels);
+ }
+ 
++bool FrameBuffer::updateColorBufferDma(HandleType colorbuffer, int x, int y, int width,
++                                       int height, GLenum format, GLenum type, const void* pixels,
++                                       uint64_t pixelsSize) {
++    return mImpl->updateColorBufferDma(colorbuffer, x, y, width, height, format, type, pixels,
++                                       pixelsSize);
++}
++
+ bool FrameBuffer::updateColorBufferDeprecated(HandleType colorbuffer, int x, int y, int width,
+                                               int height, GLenum internalFormat,
+                                               FrameworkFormat frameworkFormat, void* pixels) {
+diff --git a/host/frame_buffer.h b/host/frame_buffer.h
+index b845f07..e8ba62d 100644
+--- a/host/frame_buffer.h
++++ b/host/frame_buffer.h
+@@ -265,6 +265,11 @@ class FrameBuffer : public gfxstream::base::EventNotificationSupport<FrameBuffer
+                            GfxstreamFormat pixelFormat, void* pixels);
+     bool updateColorBufferDeprecated(HandleType p_colorbuffer, int x, int y, int width, int height,
+                                      GLenum format, GLenum type, void* pixels);
++    // VirtualAndroidNext: rcUpdateColorBufferDMA, |pixelsSize| bytes of
++    // guest memory at |pixels|; false (nothing read) if the update needs more.
++    bool updateColorBufferDma(HandleType p_colorbuffer, int x, int y, int width, int height,
++                              GLenum format, GLenum type, const void* pixels,
++                              uint64_t pixelsSize);
+     bool updateColorBufferDeprecated(HandleType p_colorbuffer, int x, int y, int width, int height,
+                                      GLenum format, FrameworkFormat frameworkFormat, void* pixels);
+ 
+diff --git a/host/gfxstream_unittest.cpp b/host/gfxstream_unittest.cpp
+index 6e2eee6..bed2dda 100644
+--- a/host/gfxstream_unittest.cpp
++++ b/host/gfxstream_unittest.cpp
+@@ -278,7 +278,7 @@ class FakeIOStream : public gfxstream::IOStream {
+     int commitBuffer(size_t size) override { return 0; }
+     int writeFully(const void* buf, size_t len) override { return 0; }
+     const unsigned char* readFully(void* buf, size_t len) override { return nullptr; }
+-    void* getDmaForReading(uint64_t guest_paddr) override { return nullptr; }
++    void* getDmaForReading(uint64_t guest_paddr, uint64_t size) override { return nullptr; }
+     void unlockDma(uint64_t guest_paddr) override {}
+ 
+     size_t lastRequestedMinSize = 0;
+diff --git a/host/gl/color_buffer_gl.cpp b/host/gl/color_buffer_gl.cpp
+index 61f3852..0679b24 100644
+--- a/host/gl/color_buffer_gl.cpp
++++ b/host/gl/color_buffer_gl.cpp
+@@ -16,6 +16,7 @@
+ #include "color_buffer_gl.h"
+ 
+ #include <GLES2/gl2ext.h>
++#include <inttypes.h>
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -550,8 +551,13 @@ bool ColorBufferGl::readPixels(int x, int y, int width, int height, GfxstreamFor
+     }
+     const FormatOpenglParams& formatParams = *formatParamsOpt;
+ 
+-    uint32_t sizeNeeded = width * height * formatParams.bpp;
+-    if (pixelsSize < sizeNeeded) {
++    // VirtualAndroidNext: in 64 bits, so a large width x height cannot wrap,
++    // and no larger than the color buffer (the software conversion's buffer).
++    const uint64_t sizeNeeded = (width > 0 && height > 0 && static_cast<GLuint>(width) <= m_width &&
++                                 static_cast<GLuint>(height) <= m_height)
++                                    ? uint64_t(width) * uint64_t(height) * uint64_t(formatParams.bpp)
++                                    : 0;
++    if (!sizeNeeded || pixelsSize < sizeNeeded) {
+         GFXSTREAM_ERROR("Insufficiently sized buffer for glReadPixels().");
+         return false;
+     }
+@@ -812,6 +818,29 @@ void ColorBufferGl::swapYUVTextures(GfxstreamFormat format, uint32_t* textures)
+     GFXSTREAM_ERROR("Unsupported format %s", formatString.c_str());
+ }
+ 
++bool ColorBufferGl::subUpdateBounded(int x, int y, int width, int height,
++                                     GfxstreamFormat pixelsFormat, const void* pixels,
++                                     uint64_t pixelsSize) {
++    uint64_t sizeNeeded = 0;
++    if (pixels && width > 0 && height > 0) {
++        if (IsYuvFormat(m_format)) {
++            // subUpdate() converts with the color buffer's format.
++            sizeNeeded = m_yuv_converter
++                             ? m_yuv_converter->getUploadSizeBytes(m_format, width, height)
++                             : 0;
++        } else if (auto params = GetFormatOpenglParameters(pixelsFormat); params && params->bpp > 0) {
++            sizeNeeded = uint64_t(width) * uint64_t(height) * uint64_t(params->bpp);
++        }
++    }
++    if (!sizeNeeded || sizeNeeded > pixelsSize) {
++        GFXSTREAM_ERROR("Color buffer %d: a %dx%d update needs %" PRIu64
++                        " bytes of guest memory, %" PRIu64 " given.",
++                        mHndl, width, height, sizeNeeded, pixelsSize);
++        return false;
++    }
++    return subUpdate(x, y, width, height, pixelsFormat, pixels);
++}
++
+ bool ColorBufferGl::subUpdate(int x, int y, int width, int height,
+                               GfxstreamFormat pixelsFormat, const void* pixels,
+                               void* metadata) {
+diff --git a/host/gl/color_buffer_gl.h b/host/gl/color_buffer_gl.h
+index ac20fac..d16b615 100644
+--- a/host/gl/color_buffer_gl.h
++++ b/host/gl/color_buffer_gl.h
+@@ -134,6 +134,12 @@ class ColorBufferGl {
+     bool subUpdate(int x, int y, int width, int height,
+                    GfxstreamFormat pixelsFormat,
+                    const void* pixels, void* metadata = nullptr);
++    // VirtualAndroidNext: subUpdate() of guest memory (rcUpdateColorBufferDMA),
++    // which must read no more than |pixelsSize| bytes from |pixels|: false,
++    // and nothing read, if the update needs more.
++    bool subUpdateBounded(int x, int y, int width, int height,
++                          GfxstreamFormat pixelsFormat, const void* pixels,
++                          uint64_t pixelsSize);
+ 
+     // Completely replaces contents, assuming that |pixels| is a buffer
+     // that is allocated and filled with the same format.
+diff --git a/host/gl/gles2_dec/gles_v2_decoder.cpp b/host/gl/gles2_dec/gles_v2_decoder.cpp
+index 3b05b7f..a807c42 100644
+--- a/host/gl/gles2_dec/gles_v2_decoder.cpp
++++ b/host/gl/gles2_dec/gles_v2_decoder.cpp
+@@ -476,7 +476,15 @@ void GLESv2Decoder::s_glMapBufferRangeDMA(void* self, GLenum target, GLintptr of
+     // Check if this is a read or write request and not an invalidate one.
+     if ((access & (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT)) &&
+         !(access & (GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT))) {
+-        void* guest_buffer = gfxstream::host::g_gfxstream_dma_get_host_addr(paddr);
++        void* guest_buffer = length > 0 ? gfxstream::host::g_gfxstream_dma_get_host_addr(
++                                              paddr, static_cast<uint64_t>(length))
++                                        : nullptr;
++        if (!guest_buffer) {
++            fprintf(stderr, "%s: error: no guest memory for 0x%llx+%ld\n", __func__,
++                    static_cast<unsigned long long>(paddr),
++                    static_cast<long>(length));
++            return;
++        }
+         void* gpu_ptr = ctx->glMapBufferRange(target, offset, length, access);
+ 
+         // map failed, no need to copy or unmap
+@@ -503,7 +511,16 @@ void GLESv2Decoder::s_glUnmapBufferDMA(void* self, GLenum target, GLintptr offse
+             // guest can flush 0 in some cases
+             return;
+         }
+-        void* guest_buffer = gfxstream::host::g_gfxstream_dma_get_host_addr(paddr);
++        void* guest_buffer = length > 0 ? gfxstream::host::g_gfxstream_dma_get_host_addr(
++                                              paddr, static_cast<uint64_t>(length))
++                                        : nullptr;
++        if (!guest_buffer) {
++            fprintf(stderr, "%s: no guest memory for 0x%llx+%ld\n", __FUNCTION__,
++                    static_cast<unsigned long long>(paddr),
++                    static_cast<long>(length));
++            *out_res = GL_FALSE;
++            return;
++        }
+         void* gpu_ptr = ctx->glMapBufferRange(target, offset, length, access);
+         if (!gpu_ptr) {
+             fprintf(stderr, "%s: could not get host gpu pointer!\n", __FUNCTION__);
+diff --git a/host/gl/yuv_converter.cpp b/host/gl/yuv_converter.cpp
+index 30a6e90..fedfa36 100644
+--- a/host/gl/yuv_converter.cpp
++++ b/host/gl/yuv_converter.cpp
+@@ -17,8 +17,10 @@
+ #include "yuv_converter.h"
+ 
+ #include <assert.h>
++#include <stdint.h>
+ #include <stdio.h>
+ 
++#include <algorithm>
+ #include <string>
+ 
+ #include "OpenGLESDispatch/DispatchTables.h"
+@@ -862,6 +864,44 @@ void YUVConverter::drawConvert(int x, int y, int width, int height, const char*
+     drawConvertFromFormat(mFormat, x, y, width, height, pixels);
+ }
+ 
++static uint64_t getPlaneBytesPerPixel(GfxstreamFormat format, YuvPlane plane) {
++    const GLenum pixelFormat = getGlPixelFormat(format, plane);
++    const uint64_t components =
++        (pixelFormat == GL_RG || pixelFormat == GL_RG_INTEGER) ? 2 : 1;
++    return components * (getGlPixelType(format, plane) == GL_UNSIGNED_SHORT ? 2 : 1);
++}
++
++uint64_t YUVConverter::getUploadSizeBytes(GfxstreamFormat format, int width,
++                                          int height) const {
++    // At most 32768 x 32768: every plane offset and size below fits in 32 bits.
++    if (width <= 0 || height <= 0 || width > 32768 || height > 32768) {
++        return 0;
++    }
++    // drawConvertFromFormat() uploads in |format| unless the textures were swapped.
++    const GfxstreamFormat uploadFormat = mTexturesSwapped ? mFormat : format;
++    uint32_t yWidth = 0, yHeight = 0, yOffsetBytes = 0, yStridePixels = 0, yStrideBytes = 0;
++    uint32_t uWidth = 0, uHeight = 0, uOffsetBytes = 0, uStridePixels = 0, uStrideBytes = 0;
++    uint32_t vWidth = 0, vHeight = 0, vOffsetBytes = 0, vStridePixels = 0, vStrideBytes = 0;
++    getYUVOffsets(width, height, uploadFormat,
++                  &yWidth, &yHeight, &yOffsetBytes, &yStridePixels, &yStrideBytes,
++                  &uWidth, &uHeight, &uOffsetBytes, &uStridePixels, &uStrideBytes,
++                  &vWidth, &vHeight, &vOffsetBytes, &vStridePixels, &vStrideBytes);
++    // subUpdateYUVGLTex(): stride x height pixels per plane, unpack alignment 1.
++    auto end = [&](uint32_t offset, uint32_t stride, uint32_t rows, YuvPlane plane) {
++        return uint64_t{offset} +
++               uint64_t{stride} * rows * getPlaneBytesPerPixel(uploadFormat, plane);
++    };
++    uint64_t size = end(yOffsetBytes, yStridePixels, yHeight, YuvPlane::Y);
++    if (IsInterleavedChromaYuvFormat(uploadFormat)) {
++        size = std::max(size, end(std::min(uOffsetBytes, vOffsetBytes), uStridePixels, uHeight,
++                                  YuvPlane::UV));
++    } else {
++        size = std::max(size, end(uOffsetBytes, uStridePixels, uHeight, YuvPlane::U));
++        size = std::max(size, end(vOffsetBytes, vStridePixels, vHeight, YuvPlane::V));
++    }
++    return size > UINT32_MAX ? 0 : size;
++}
++
+ void YUVConverter::drawConvertFromFormat(GfxstreamFormat format, int x, int y, int width,
+                                          int height, const char* pixels, void* metadata) {
+     saveGLState();
+diff --git a/host/gl/yuv_converter.h b/host/gl/yuv_converter.h
+index b1d8d3c..635f275 100644
+--- a/host/gl/yuv_converter.h
++++ b/host/gl/yuv_converter.h
+@@ -62,6 +62,10 @@ class YUVConverter {
+     void drawConvert(int x, int y, int width, int height, const char* pixels);
+     void drawConvertFromFormat(GfxstreamFormat format, int x, int y, int width, int height,
+                                const char* pixels, void* metadata = nullptr);
++    // VirtualAndroidNext: the bytes drawConvertFromFormat(format, x, y,
++    // width, height, pixels) reads from |pixels|; 0 if they do not fit in
++    // 32 bits (the plane offsets are 32-bit).
++    uint64_t getUploadSizeBytes(GfxstreamFormat format, int width, int height) const;
+ 
+     uint32_t getDataSize();
+     // read YUV data into pixels, exactly pixels_size bytes;
+diff --git a/host/include/render-utils/dma_device.h b/host/include/render-utils/dma_device.h
+index e8b6f4f..80e5304 100644
+--- a/host/include/render-utils/dma_device.h
++++ b/host/include/render-utils/dma_device.h
+@@ -16,7 +16,10 @@
+ 
+ #include <cstdint>
+ 
+-typedef void* (*gfxstream_dma_get_host_addr_t)(uint64_t);
++// The host address of the |size| bytes of guest memory at |guest_paddr|, or
++// NULL unless the guest memory there backs all of them (VirtualAndroidNext:
++// every DMA access of the decoders is bounded by the size it touches).
++typedef void* (*gfxstream_dma_get_host_addr_t)(uint64_t guest_paddr, uint64_t size);
+ typedef void (*gfxstream_dma_unlock_t)(uint64_t);
+ 
+ typedef struct {
+diff --git a/host/iostream/include/gfxstream/host/iostream.h b/host/iostream/include/gfxstream/host/iostream.h
+index ca88dea..0cc1c8c 100644
+--- a/host/iostream/include/gfxstream/host/iostream.h
++++ b/host/iostream/include/gfxstream/host/iostream.h
+@@ -106,7 +106,8 @@ public:
+         m_buf = haveBuf ? buf : nullptr;
+     }
+ 
+-    virtual void* getDmaForReading(uint64_t guest_paddr) = 0;
++    // NULL unless guest memory backs all |size| bytes at |guest_paddr|.
++    virtual void* getDmaForReading(uint64_t guest_paddr, uint64_t size) = 0;
+     virtual void unlockDma(uint64_t guest_paddr) = 0;
+ 
+ protected:
+diff --git a/host/renderControl_dec/renderControl_dec.cpp b/host/renderControl_dec/renderControl_dec.cpp
+index 6985c40..af91b90 100644
+--- a/host/renderControl_dec/renderControl_dec.cpp
++++ b/host/renderControl_dec/renderControl_dec.cpp
+@@ -754,8 +754,8 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+ 			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+ 			uint64_t var_pixels_guest_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+-			void* var_pixels = stream->getDmaForReading(var_pixels_guest_paddr);
+ 			uint32_t size_pixels __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8);
++			void* var_pixels = stream->getDmaForReading(var_pixels_guest_paddr, size_pixels);
+ 			uint32_t var_pixels_size = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8);
+ 			if (useChecksum) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 4, checksumSize,
+@@ -1394,8 +1394,8 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			GLenum var_format = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4);
+ 			GLenum var_type = Unpack<GLenum,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4);
+ 			uint64_t var_pixels_guest_paddr = Unpack<uint64_t,uint64_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4);
+-			void* var_pixels = stream->getDmaForReading(var_pixels_guest_paddr);
+ 			uint32_t size_pixels __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8);
++			void* var_pixels = stream->getDmaForReading(var_pixels_guest_paddr, size_pixels);
+ 			uint32_t var_pixels_size = Unpack<uint32_t,uint32_t>(ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8);
+ 			if (useChecksum) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 4, ptr + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 4, checksumSize,
+diff --git a/host/render_control.cpp b/host/render_control.cpp
+index aca4512..8c5765f 100644
+--- a/host/render_control.cpp
++++ b/host/render_control.cpp
+@@ -1038,14 +1038,16 @@ static int rcUpdateColorBufferDMA(uint32_t colorBuffer,
+ {
+     FrameBuffer* fb = FrameBuffer::getFB();
+ 
+-    if (!fb) {
++    // VirtualAndroidNext: |pixels| is NULL unless guest memory backs all
++    // |pixels_size| bytes, and the update reads no more than that.
++    if (!fb || !pixels) {
+         GRSYNC_DPRINT("unlock gralloc cb lock");
+         sGrallocSync()->unlockColorBufferPrepare();
+         return -1;
+     }
+ 
+-    fb->updateColorBufferDeprecated(colorBuffer, x, y, width, height,
+-                                    format, type, pixels);
++    fb->updateColorBufferDma(colorBuffer, x, y, width, height, format, type, pixels,
++                             pixels_size);
+ 
+     GRSYNC_DPRINT("unlock gralloc cb lock");
+     sGrallocSync()->unlockColorBufferPrepare();
+@@ -1624,6 +1626,11 @@ static int rcReadColorBufferDMA(uint32_t colorBuffer,
+         GFXSTREAM_WARNING("%s: framebuffer cannot be found!", __func__);
+         return -1;
+     }
++    // VirtualAndroidNext: NULL unless guest memory backs all |pixels_size|
++    // bytes; the read writes no more than that (ColorBufferGl::readPixels()).
++    if (!pixels) {
++        return -1;
++    }
+ 
+     fb->readColorBufferDeprecated(colorBuffer, x, y, width, height, format,
+                                   type, pixels, pixels_size);
+diff --git a/host/ring_stream.cpp b/host/ring_stream.cpp
+index 034e63a..a608663 100644
+--- a/host/ring_stream.cpp
++++ b/host/ring_stream.cpp
+@@ -421,8 +421,8 @@ void RingStream::type3Read(
+     *count += actuallyRead;
+ }
+ 
+-void* RingStream::getDmaForReading(uint64_t guest_paddr) {
+-    return gfxstream::host::g_gfxstream_dma_get_host_addr(guest_paddr);
++void* RingStream::getDmaForReading(uint64_t guest_paddr, uint64_t size) {
++    return gfxstream::host::g_gfxstream_dma_get_host_addr(guest_paddr, size);
+ }
+ 
+ void RingStream::unlockDma(uint64_t guest_paddr) {
+diff --git a/host/ring_stream.h b/host/ring_stream.h
+index 5a9de9e..f8d9865 100644
+--- a/host/ring_stream.h
++++ b/host/ring_stream.h
+@@ -50,7 +50,7 @@ class RingStream final : public IOStream {
+     virtual void* allocBuffer(size_t minSize) override final;
+     virtual int commitBuffer(size_t size) override final;
+     virtual const unsigned char* readRaw(void* buf, size_t* inout_len) override final;
+-    virtual void* getDmaForReading(uint64_t guest_paddr) override final;
++    virtual void* getDmaForReading(uint64_t guest_paddr, uint64_t size) override final;
+     virtual void unlockDma(uint64_t guest_paddr) override final;
+ 
+     void onSave(gfxstream::Stream* stream) override;
+diff --git a/host/vulkan/trivial_stream.h b/host/vulkan/trivial_stream.h
+index 28fd0cc..eb14aa6 100644
+--- a/host/vulkan/trivial_stream.h
++++ b/host/vulkan/trivial_stream.h
+@@ -46,7 +46,7 @@ class TrivialStream : public IOStream {
+ 
+     const unsigned char* readFully(void* buf, size_t len) override { return NULL; }
+ 
+-    virtual void* getDmaForReading(uint64_t guest_paddr) override { return nullptr; }
++    virtual void* getDmaForReading(uint64_t guest_paddr, uint64_t size) override { return nullptr; }
+     virtual void unlockDma(uint64_t guest_paddr) override {}
+ 
+    protected:

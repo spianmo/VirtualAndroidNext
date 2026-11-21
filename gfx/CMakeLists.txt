@@ -29,8 +29,35 @@ set_target_properties(van_gfx_services PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 van_target_defaults(van_gfx_services)
 
+# The prefix must carry gfx/patches (libvan_gfx relies on them): the id the
+# build script records (GFXSTREAM_PATCHES in build.env) is the first 12 hex
+# digits of the SHA-256 of the patches' SHA-256 lines, in name order.
+file(GLOB van_gfx_patches LIST_DIRECTORIES false CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+list(SORT van_gfx_patches)
+set(van_gfx_patch_id none)
+if(van_gfx_patches)
+    set(ids "")
+    foreach(patch IN LISTS van_gfx_patches)
+        file(SHA256 "${patch}" id)
+        string(APPEND ids "${id}\n")
+    endforeach()
+    string(SHA256 van_gfx_patch_id "${ids}")
+    string(SUBSTRING "${van_gfx_patch_id}" 0 12 van_gfx_patch_id)
+endif()
+set(van_gfx_prefix_patches "")
+if(EXISTS "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env")
+    file(STRINGS "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env" line REGEX "^GFXSTREAM_PATCHES=")
+    string(REGEX REPLACE "^GFXSTREAM_PATCHES=" "" van_gfx_prefix_patches "${line}")
+endif()
+
 set(van_gfx_backend "${VAN_GFXSTREAM_PREFIX}/lib/libgfxstream_backend.so")
 if(VAN_PLATFORM STREQUAL "linux" AND VAN_GFXSTREAM_PREFIX AND EXISTS "${van_gfx_backend}"
+   AND NOT van_gfx_prefix_patches STREQUAL van_gfx_patch_id)
+    message(WARNING "gfx: libvan_gfx skipped: ${VAN_GFXSTREAM_PREFIX} has gfxstream patches "
+                    "'${van_gfx_prefix_patches}', gfx/patches are '${van_gfx_patch_id}'; rebuild "
+                    "it with gfx/scripts/build-gfxstream.sh")
+elseif(VAN_PLATFORM STREQUAL "linux" AND VAN_GFXSTREAM_PREFIX AND EXISTS "${van_gfx_backend}"
    AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/RenderLib.h")
     add_library(van_gfxstream SHARED IMPORTED)
     set_target_properties(van_gfxstream PROPERTIES IMPORTED_LOCATION "${van_gfx_backend}")
@@ -56,7 +83,8 @@ if(VAN_PLATFORM STREQUAL "linux" AND VAN_GFXSTREAM_PREFIX AND EXISTS "${van_gfx_
         target_link_options(van_gfx PRIVATE "LINKER:--no-undefined")
     endif()
     van_target_defaults(van_gfx)
-    message(STATUS "gfx: libvan_gfx with gfxstream from ${VAN_GFXSTREAM_PREFIX}")
+    message(STATUS "gfx: libvan_gfx with gfxstream from ${VAN_GFXSTREAM_PREFIX} "
+                   "(patches ${van_gfx_patch_id})")
 else()
     message(STATUS "gfx: libvan_gfx skipped (needs Linux and VAN_GFXSTREAM_PREFIX from "
                    "gfx/scripts/build-gfxstream.sh)")

@@ -26,12 +26,14 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
 | `src/png.cpp` | `van_gfx_write_png()` (stored-deflate PNG, no zlib) |
 | `source.env` | the pinned gfxstream revision and archive digest |
-| `scripts/build-gfxstream.sh` | fetch, verify, build gfxstream into a private prefix |
-| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open` (integration) |
+| `patches/` | our patches to the pinned gfxstream (below), applied by the build script |
+| `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix |
+| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-dma`, `gfx-dma-bounds` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so`, Linux, when `VAN_GFXSTREAM_PREFIX` names a built prefix).
-No third-party code is in the repository; gfxstream is fetched at build time.
+No third-party code is in the repository; gfxstream is fetched at build time
+and patched with `patches/`.
 
 ## Integration choice
 
@@ -46,9 +48,9 @@ Own glue on gfxstream's public renderer API (`render-utils/RenderLib.h`,
   android.googlesource.com (not reachable from the build server), and
   libva_gfx pins it with gfxstream at 2025-03-26 behind patches (gfxstream
   1,037 lines, aemu 77);
-- the current gfxstream (GitHub, standalone CMake, no patches) builds and runs
-  headless on Linux aarch64 as is, and the glue is about 1,400 lines with
-  comments.
+- the current gfxstream (GitHub, standalone CMake) builds and runs headless
+  on Linux aarch64 as is, and the glue is about 1,400 lines with comments;
+  the one patch we carry bounds the guest's DMA (below).
 
 From libva_gfx it keeps the contracts that proved right on the API 37 guest:
 the feature set, the waker (renderer threads never take the pipe lock), the
@@ -64,15 +66,35 @@ cmake --build <build> --target van_gfx
 
 The script reads `source.env`, downloads GitHub's archive of the pinned
 commit, checks its SHA-256 and the commit id recorded in the archive,
-extracts it once, builds the `gfxstream_backend` target (CMake, Ninja, clang
+extracts it once per patch set and applies `patches/*.patch` in name order
+(`patch -p1`), builds the `gfxstream_backend` target (CMake, Ninja, clang
 when present, `-j` at most 16) with gfxstream's bundled X11/xcb headers, and
 installs into the prefix:
 
 ```text
 <prefix>/lib/libgfxstream_backend.so
 <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/features.h
-<prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env}
+<prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env, patches/}
 ```
+
+`build.env` records the patch set (`GFXSTREAM_PATCHES`: the first 12 hex
+digits of the SHA-256 of the patches' SHA-256 lines, in name order);
+CMake builds `libvan_gfx` only on a prefix with the patch set of the
+checkout and otherwise warns that the prefix needs rebuilding.
+
+### Patches
+
+- `0001-bound-guest-dma.patch` (Apache-2.0, as the files it changes): the
+  DMA lookup (`gfxstream_dma_ops.get_host_addr`,
+  `IOStream::getDmaForReading`) takes the size of the access and answers
+  NULL unless guest memory backs all of it; `rcUpdateColorBufferDMA` and
+  `rcReadColorBufferDMA` look up `pixels_size` bytes (decoder and its
+  generator) and fail on NULL; the update reads at most `pixels_size`
+  bytes (width x height x bytes per pixel, or the YUV planes the converter
+  uploads), the read checks its size in 64 bits and is no larger than the
+  color buffer; `glMapBufferRangeDMA` / `glUnmapBufferDMA` look up their
+  `length`. Without it a guest process that opens `opengles` could make
+  the renderer read and write host memory past its block.
 
 Downloads and builds are bounded (`VAN_GFX_FETCH_TIMEOUT`,
 `VAN_GFX_BUILD_TIMEOUT`). `--check-pin` validates `source.env` only. Linux
@@ -101,7 +123,7 @@ VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
 | `guest_api_level` | profile | |
 | `pipe` | devices' pipe core | `add_type` = `android_pipe_add_type`, `host_close` / `host_signal_wake` = `android_pipe_host_close` / `_signal_wake`, `lock` / `unlock` = `PipeCore::global().lock()` / `unlock()` |
 | `sync` | `goldfish::GoldfishSync` | `create_timeline`, `create_fence`, `timeline_inc`, `destroy_timeline`, `register_trigger_wait` (an `fn` of NULL unregisters); all NULL: no native sync |
-| `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_address(gpa)` | `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA` read and write the guest's goldfish_address_space memory in place (mapper.ranchu's CPU copies of GPU buffers); also gfxstream's `lookup_user_memory` |
+| `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_range(gpa, size)` | `(opaque, gpa, size)`: the host address of `size` bytes, NULL unless one allocation backs them all; `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA` (and `glMapBufferRangeDMA` / `glUnmapBufferDMA`) read and write the guest's goldfish_address_space memory in place (mapper.ranchu's CPU copies of GPU buffers), never more than `size` bytes (`patches/`); gfxstream's `lookup_user_memory` (no size, unused at the pin) answers NULL |
 | `shared_slots` | 1 when the board has goldfish_address_space (its shared-slots sub-device) | with `dma_host_addr`: `GlDirectMem` and `HasSharedSlotsHostMemoryAllocator` on, so the guest gets `ANDROID_EMU_read_color_buffer_dma` and gralloc allocates from shared slots |
 | `map_user_memory`, `unmap_user_memory` | `goldfish::GoldfishAddressSpace::map_user_memory()` / `unmap_user_memory()` | gfxstream's VM operations: the renderer's own memory shown to the guest at a guest-physical address the guest reserved (Vulkan's `vkMapMemoryIntoAddressSpaceGOOGLE`; nothing calls them with Vulkan off) |
 | `present` | runtime | frames (below); NULL: none |
@@ -177,7 +199,8 @@ zero-copy IOSurface present beside this readback path.
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
-| `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results); the `protocol` case checks they are absent without shared slots |
+| `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
+| `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
 library) and an EGL driver; they run each case in its own process (one
@@ -197,6 +220,8 @@ cmake --build ../build-gfx -j 16 && ctest --test-dir ../build-gfx -R '^gfx-' --o
 ## Licensing
 
 - `gfx/` is GPL-2.0-or-later.
+- `patches/` change Apache-2.0 files of gfxstream and are Apache-2.0
+  (their header says so).
 - gfxstream at the pinned revision is Apache-2.0: its `LICENSE` and file
   headers say so, and its build files declare Apache-2.0 (the
   `MIT OR Apache-2.0` declaration of 2025 builds was changed to Apache-2.0

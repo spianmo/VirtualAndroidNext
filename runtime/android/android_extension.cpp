@@ -263,12 +263,13 @@ void sync_register_trigger_wait(void* opaque, VanGfxTriggerWaitFn fn)
 }
 
 // goldfish_address_space memory for the renderer: allocator blocks, shared
-// blocks and its own memory are host memory the guest maps (the engine and
-// the ptrace-mode stubs alike): the renderer reads and writes them in place.
-void* dma_host_addr(void* opaque, uint64_t gpa)
+// slots and its own memory are host memory the guest maps (the engine and
+// the ptrace-mode stubs alike): the renderer reads and writes them in place,
+// never more than the one allocation that holds [gpa, gpa + size).
+void* dma_host_addr(void* opaque, uint64_t gpa, uint64_t size)
 {
     gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space();
-    return as ? as->host_address(gpa) : nullptr;
+    return as ? as->host_range(gpa, size) : nullptr;
 }
 
 int map_user_memory(void* opaque, uint64_t gpa, void* host, uint64_t size)

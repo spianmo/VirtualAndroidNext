@@ -24,7 +24,7 @@ constexpr uint32_t kGlUnsignedByte = 0x1401;
 // globals (one renderer per process). They are cleared before the renderer
 // stops, so a late call from a renderer thread does nothing.
 VanGfxSyncHost g_sync{};
-void* (*g_dma)(void*, uint64_t) = nullptr;
+void* (*g_dma)(void*, uint64_t, uint64_t) = nullptr;
 void* g_dma_opaque = nullptr;
 int (*g_map_user)(void*, uint64_t, void*, uint64_t) = nullptr;
 void (*g_unmap_user)(void*, uint64_t, uint64_t) = nullptr;
@@ -64,9 +64,10 @@ void sync_register_trigger_wait(gfxstream_sync_trigger_wait_t fn)
     if (g_callbacks.load() && sync_device_exists()) g_sync.register_trigger_wait(g_sync.opaque, fn);
 }
 
-void* dma_host_addr(uint64_t gpa)
+// gfx/patches/0001-bound-guest-dma.patch: every DMA access asks for its size.
+void* dma_host_addr(uint64_t gpa, uint64_t size)
 {
-    return g_callbacks.load() && g_dma ? g_dma(g_dma_opaque, gpa) : nullptr;
+    return g_callbacks.load() && g_dma && size ? g_dma(g_dma_opaque, gpa, size) : nullptr;
 }
 
 void dma_unlock(uint64_t) {}
@@ -90,6 +91,8 @@ void vm_unmap_user_memory(uint64_t gpa, uint64_t size)
     if (g_callbacks.load() && g_unmap_user) g_unmap_user(g_memory_opaque, gpa, size);
 }
 
+// Unbounded (no size) and called by nothing at the pinned revision: none.
+void* vm_lookup_user_memory(uint64_t) { return nullptr; }
 void vm_register_vulkan_instance(uint64_t, const char*) {}
 void vm_unregister_vulkan_instance(uint64_t) {}
 void vm_set_skip_snapshot_save(bool) {}
@@ -232,7 +235,7 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     vm.map_user_memory = vm_map_user_memory;
     vm.unmap_user_memory = vm_unmap_user_memory;
     vm.unmap_user_memory_async = vm_unmap_user_memory;
-    vm.lookup_user_memory = dma_host_addr;
+    vm.lookup_user_memory = vm_lookup_user_memory;
     vm.register_vulkan_instance = vm_register_vulkan_instance;
     vm.unregister_vulkan_instance = vm_unregister_vulkan_instance;
     vm.set_skip_snapshot_save = vm_set_skip_snapshot_save;

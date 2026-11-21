@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define VAN_GFX_ABI_VERSION 2u
+#define VAN_GFX_ABI_VERSION 3u
 
 struct AndroidPipeFuncs; /* devices/include/van/devices/android_pipe.h */
 
@@ -101,11 +101,14 @@ typedef struct VanGfxConfig {
     const char *feature_overrides;
     VanGfxPipeHost pipe;  /* required */
     VanGfxSyncHost sync;  /* all NULL: no goldfish_sync (no native sync) */
-    /* Guest-physical address -> host pointer for rcUpdateColorBufferDMA /
-     * rcReadColorBufferDMA (goldfish_address_space memory, which the guest
-     * maps: the renderer reads and writes it in place); NULL: no DMA (those
-     * commands see no memory). */
-    void *(*dma_host_addr)(void *opaque, uint64_t guest_paddr);
+    /* The host pointer to the size bytes of guest memory at guest_paddr
+     * for the guest's DMA commands (rcUpdateColorBufferDMA /
+     * rcReadColorBufferDMA pixels, glMapBufferRangeDMA ranges): NULL unless
+     * one allocation of goldfish_address_space memory, which the guest
+     * maps, backs all of them. The renderer reads and writes it in place
+     * and never touches more than size bytes from it (gfx/patches); a NULL
+     * answer fails the command. NULL hook: no DMA (those commands fail). */
+    void *(*dma_host_addr)(void *opaque, uint64_t guest_paddr, uint64_t size);
     void *dma_opaque;
     /* After guest posts on display 0 (rcFBPost, rcCompose), on the
      * library's frame thread, with the color buffer last posted read back
@@ -127,7 +130,8 @@ typedef struct VanGfxConfig {
     /* Renderer memory shown to the guest without a copy (gfxstream's
      * map_user_memory / unmap_user_memory): host memory the renderer owns
      * at guest-physical gpa, inside a range the guest reserved in
-     * goldfish_address_space; 0 or -1. lookup_user_memory is dma_host_addr.
+     * goldfish_address_space; 0 or -1. gfxstream's lookup_user_memory
+     * (no size; nothing calls it at the pinned revision) answers NULL.
      * NULL: none (gfxstream's map requests are dropped). */
     int (*map_user_memory)(void *opaque, uint64_t gpa, void *host, uint64_t size);
     void (*unmap_user_memory)(void *opaque, uint64_t gpa, uint64_t size);

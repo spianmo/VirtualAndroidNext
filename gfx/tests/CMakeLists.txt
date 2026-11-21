@@ -48,7 +48,7 @@ if(VAN_SANITIZE)
         "ASAN_OPTIONS=detect_odr_violation=0")
 endif()
 
-foreach(case protocol processes teardown_open dma)
+foreach(case protocol processes teardown_open dma dma_bounds)
     string(REPLACE "_" "-" name "${case}")
     van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300
         COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>

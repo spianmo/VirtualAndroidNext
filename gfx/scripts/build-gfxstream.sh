@@ -1,24 +1,27 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Fetches the pinned gfxstream (gfx/source.env), builds its host renderer
-# library and installs what libvan_gfx needs into a private prefix:
+# Fetches the pinned gfxstream (gfx/source.env), applies gfx/patches/*.patch
+# (in name order), builds its host renderer library and installs what
+# libvan_gfx needs into a private prefix:
 #
 #   <prefix>/lib/libgfxstream_backend.so
 #   <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/
 #                                      the RenderLib API headers
 #   <prefix>/share/gfxstream/          LICENSE, third_party/<name>/LICENSE*,
-#                                      source.env, build.env
+#                                      source.env, build.env, patches/
 #
 # usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
 #            [--archive <file>] [--cc <cc>] [--cxx <c++>]
 #            [--build-type Release|RelWithDebInfo|Debug]
 #        build-gfxstream.sh --check-pin
 #
-# Layout of <work>: dl/ (the archive), src-<commit>/ (extracted once),
-# build-<build type>/ (CMake, incremental); the prefix defaults to
-# <work>/prefix. Linux aarch64 only for now (B1); the Apple builds come with
-# G1. The download and the build are bounded by VAN_GFX_FETCH_TIMEOUT
+# Layout of <work>: dl/ (the archive), src-<commit>-p<patches>/ (extracted
+# and patched once per patch set), build-<build type>-p<patches>/ (CMake,
+# incremental); the prefix defaults to <work>/prefix. <patches> is the patch
+# set's id (gfx_patch_id below, also in build.env as GFXSTREAM_PATCHES;
+# gfx/CMakeLists.txt builds libvan_gfx only on a prefix with the same id).
+# Linux aarch64 only for now (B1); the Apple builds come with G1. The download and the build are bounded by VAN_GFX_FETCH_TIMEOUT
 # (default 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
 set -eu
 
@@ -53,6 +56,25 @@ sha256_of() {
 	fi
 }
 
+# The patch set's id: the first 12 hex digits of the SHA-256 of the lines
+# "<SHA-256 of the patch>" of gfx/patches/*.patch in name order ("none"
+# without patches).
+gfx_patches() {
+	for f in "$gfx"/patches/*.patch; do
+		[ -f "$f" ] && echo "$f"
+	done | LC_ALL=C sort
+}
+gfx_patch_id() {
+	if [ -z "$(gfx_patches)" ]; then
+		echo none
+		return
+	fi
+	ids=$(mktemp)
+	gfx_patches | while IFS= read -r f; do sha256_of "$f"; done >"$ids"
+	sha256_of "$ids" | cut -c1-12
+	rm -f "$ids"
+}
+
 work= prefix= jobs= archive= cc= cxx= build_type=Release
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -68,7 +90,7 @@ while [ $# -gt 0 ]; do
 	--cc) cc=$2; shift 2 ;;
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
-	-h | --help) sed -n '3,23p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,27p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -76,7 +98,7 @@ done
 check_pin
 [ "$(uname -s)" = Linux ] || die "only Linux hosts are supported for now (G1 adds Apple)"
 case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
-for tool in cmake ninja curl tar gzip timeout; do
+for tool in cmake ninja curl tar gzip timeout patch; do
 	command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
 done
 if [ -z "$cc" ]; then
@@ -123,20 +145,27 @@ if command -v git >/dev/null 2>&1; then
 fi
 t1=$(date +%s)
 
-# ---- extract (once, into a fresh directory) ------------------------------------
-src="$work/src-$short"
+# ---- extract and patch (once per patch set, into a fresh directory) -------------
+patch_id=$(gfx_patch_id)
+src="$work/src-$short-p$patch_id"
 if [ ! -f "$src/.van-extracted" ]; then
 	rm -rf "$src" "$src.tmp"
 	mkdir -p "$src.tmp"
 	tar -xzf "$archive" -C "$src.tmp" --strip-components=1
 	[ -f "$src.tmp/host/include/render-utils/RenderLib.h" ] ||
 		die "archive has no host/include/render-utils/RenderLib.h"
-	echo "$GFXSTREAM_COMMIT" >"$src.tmp/.van-extracted"
+	gfx_patches >"$src.tmp.list"
+	while IFS= read -r p; do
+		patch -d "$src.tmp" -p1 --forward --batch --silent --no-backup-if-mismatch <"$p" ||
+			die "$(basename "$p") does not apply to gfxstream $short"
+	done <"$src.tmp.list"
+	rm -f "$src.tmp.list"
+	echo "$GFXSTREAM_COMMIT $patch_id" >"$src.tmp/.van-extracted"
 	mv "$src.tmp" "$src"
 fi
 
 # ---- configure and build ---------------------------------------------------------
-build="$work/build-$build_type"
+build="$work/build-$build_type-p$patch_id"
 # The standalone build uses the X11/xcb headers gfxstream bundles; no system
 # X11 development packages are needed. The Vulkan decoder is always built at
 # this revision; van_gfx keeps it off at run time.
@@ -172,9 +201,12 @@ for dir in "$src"/third_party/*/; do
 	done
 done
 cp "$gfx/source.env" "$stage/share/gfxstream/source.env"
+mkdir -p "$stage/share/gfxstream/patches"
+gfx_patches | while IFS= read -r p; do cp "$p" "$stage/share/gfxstream/patches/"; done
 {
 	echo "GFXSTREAM_COMMIT=$GFXSTREAM_COMMIT"
 	echo "GFXSTREAM_ARCHIVE_SHA256=$digest"
+	echo "GFXSTREAM_PATCHES=$patch_id"
 	echo "BUILD_TYPE=$build_type"
 	echo "CC=\"$($cc --version | head -1)\""
 	echo "CXX=\"$($cxx --version | head -1)\""
@@ -184,5 +216,5 @@ rm -rf "$prefix"
 mv "$stage" "$prefix"
 t4=$(date +%s)
 
-echo "gfxstream $short ($build_type, $cc): $prefix"
+echo "gfxstream $short, patches $patch_id ($build_type, $cc): $prefix"
 echo "  fetch+verify $((t1 - t0)) s, configure $((t2 - t1)) s, build $((t3 - t2)) s, install $((t4 - t3)) s"

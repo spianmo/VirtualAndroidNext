@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -166,21 +167,33 @@ constexpr uint32_t kDpi = 240;
 
 // goldfish_address_space memory as the board shows it: one host buffer at
 // a guest-physical range of the area. The DMA hook translates into it; the
-// renderer must read and write it in place.
+// renderer must read and write it in place, never past it: the host memory
+// after it (kCanary bytes, as the next block of the runtime's area would
+// be) is not the guest's to reach.
 struct FakeDeviceMemory {
     static constexpr uint64_t kBase = 0x800000000ull + 0x200000;
     static constexpr size_t kSize = 2 * size_t{kW} * kH * 4 + 0x10000;
-    std::vector<uint8_t> bytes = std::vector<uint8_t>(kSize);
+    static constexpr size_t kCanary = size_t{kW} * kH * 4;
+    static constexpr uint8_t kCanaryByte = 0xa5;
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(kSize + kCanary, kCanaryByte);
     std::mutex mu;
-    std::vector<uint64_t> lookups;
+    std::vector<std::pair<uint64_t, uint64_t>> lookups;  // gpa, size
     int maps = 0;
+
+    bool canary_intact() const
+    {
+        return std::all_of(bytes.begin() + kSize, bytes.end(), [](uint8_t b) { return b == kCanaryByte; });
+    }
 } g_devmem;
 
-void* devmem_host_addr(void*, uint64_t gpa)
+void* devmem_host_addr(void*, uint64_t gpa, uint64_t size)
 {
     std::lock_guard lock(g_devmem.mu);
-    g_devmem.lookups.push_back(gpa);
-    if (gpa < FakeDeviceMemory::kBase || gpa - FakeDeviceMemory::kBase >= FakeDeviceMemory::kSize) return nullptr;
+    g_devmem.lookups.emplace_back(gpa, size);
+    if (gpa < FakeDeviceMemory::kBase || gpa - FakeDeviceMemory::kBase >= FakeDeviceMemory::kSize ||
+        size > FakeDeviceMemory::kSize - (gpa - FakeDeviceMemory::kBase)) {
+        return nullptr;
+    }
     return g_devmem.bytes.data() + (gpa - FakeDeviceMemory::kBase);
 }
 int devmem_map_user(void*, uint64_t, void*, uint64_t)
@@ -517,11 +530,14 @@ public:
         return static_cast<int32_t>(u32());
     }
     // The DMA forms: the pixels are guest memory at a guest-physical
-    // address, never in the stream.
-    int32_t color_buffer_dma(uint32_t op, uint32_t cb, uint32_t w, uint32_t h, uint64_t gpa)
+    // address, never in the stream; pixels_size is the guest's (default:
+    // w * h * 4).
+    int32_t color_buffer_dma(uint32_t op, uint32_t cb, uint32_t w, uint32_t h, uint64_t gpa,
+                             uint32_t pixels_size = 0)
     {
         Packet p(op);
-        p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).u64(gpa).u32(w * h * 4);
+        p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).u64(gpa);
+        p.u32(pixels_size ? pixels_size : w * h * 4);
         send(p);
         return static_cast<int32_t>(u32());
     }
@@ -943,11 +959,80 @@ TEST(dma)
     CHECK(std::memcmp(g_devmem.bytes.data() + (down - FakeDeviceMemory::kBase), pattern.data(), n) == 0);
     CHECK(gl.renderer_version() == 1);  // the stream carried only the 4-byte results
     {
+        // Each access asked for the pixels' size.
         std::lock_guard lock(g_devmem.mu);
-        CHECK(std::find(g_devmem.lookups.begin(), g_devmem.lookups.end(), up) != g_devmem.lookups.end());
-        CHECK(std::find(g_devmem.lookups.begin(), g_devmem.lookups.end(), down) != g_devmem.lookups.end());
+        const auto looked = [](uint64_t gpa, uint64_t size) {
+            return std::find(g_devmem.lookups.begin(), g_devmem.lookups.end(), std::make_pair(gpa, size)) !=
+                   g_devmem.lookups.end();
+        };
+        CHECK(looked(up, n));
+        CHECK(looked(down, n));
         CHECK(g_devmem.maps == 0);  // renderer memory only with Vulkan
     }
+    CHECK(g_devmem.canary_intact());
+    ref.close();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+// The guest's DMA commands reach no more host memory than the device memory
+// behind them: pixels that run past their block are refused (the lookup
+// asks for pixels_size bytes), an update never reads more than pixels_size
+// bytes, and a read never writes more.
+TEST(dma_bounds)
+{
+    REQUIRE(start_renderer(true) == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    const size_t n = size_t{kW} * kH * 4;
+    uint8_t* mem = g_devmem.bytes.data();
+    const std::vector<uint8_t> pattern = gradient(kW, kH);
+    const uint64_t ok = FakeDeviceMemory::kBase + 0x1000;
+    std::memcpy(mem + 0x1000, pattern.data(), n);
+    REQUIRE(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, ok) == 0);
+    REQUIRE(gl.read_color_buffer(cb, kW, kH) == pattern);
+
+    // Pixels that start in the block and run past its end by half: refused
+    // both ways; the host memory after the block is neither read nor written.
+    const uint64_t tail_off = FakeDeviceMemory::kSize - n / 2;
+    const uint64_t tail = FakeDeviceMemory::kBase + tail_off;
+    std::memset(mem + tail_off, 0x11, n / 2);
+    CHECK(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, tail) == -1);
+    CHECK(gl.read_color_buffer(cb, kW, kH) == pattern);  // the canary never reached the color buffer
+    REQUIRE(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, ok) == 0);  // the pattern again
+    CHECK(gl.color_buffer_dma(OP_rcReadColorBufferDMA, cb, kW, kH, tail) == -1);
+    CHECK(g_devmem.canary_intact());
+    CHECK(std::all_of(mem + tail_off, mem + FakeDeviceMemory::kSize, [](uint8_t b) { return b == 0x11; }));
+    // No memory at all there.
+    CHECK(gl.color_buffer_dma(OP_rcReadColorBufferDMA, cb, kW, kH, FakeDeviceMemory::kBase + FakeDeviceMemory::kSize) == -1);
+    CHECK(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, 0x1000) == -1);
+
+    // A pixels_size short of w x h x 4 inside the block: the update reads
+    // nothing (the bytes after pixels_size are not the guest's buffer), the
+    // read writes nothing.
+    const uint64_t mid_off = 0x2000 + n;
+    const uint64_t mid = FakeDeviceMemory::kBase + mid_off;
+    std::memset(mem + mid_off, 0x22, n);
+    gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, mid, static_cast<uint32_t>(n - 4));
+    CHECK(gl.read_color_buffer(cb, kW, kH) == pattern);
+    gl.color_buffer_dma(OP_rcReadColorBufferDMA, cb, kW, kH, mid, static_cast<uint32_t>(n - 4));
+    CHECK(std::all_of(mem + mid_off, mem + mid_off + n, [](uint8_t b) { return b == 0x22; }));
+    // A read larger than the color buffer, whose size wraps in 32 bits
+    // (0x10000 x 0x10000 x 4): nothing written.
+    gl.color_buffer_dma(OP_rcReadColorBufferDMA, cb, 0x10000, 0x10000, ok, static_cast<uint32_t>(n));
+    CHECK(std::equal(pattern.begin(), pattern.end(), mem + 0x1000));
+    CHECK(g_devmem.canary_intact());
+
+    CHECK(gl.renderer_version() == 1);  // the connection still works
     ref.close();
     pipe.close();
     proc.close();
