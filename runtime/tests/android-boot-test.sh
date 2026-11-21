@@ -21,9 +21,17 @@
 # init.svc.surfaceflinger is running, getenforce gives the requested mode,
 # the launcher is the resumed activity and was displayed, the renderer wrote
 # a screenshot after that (<scratch>/logs/screen.png), odrefresh found the image's boot class path
-# and system_server artifacts up to date, and logcat has no tombstone of
-# system_server, surfaceflinger, the composer or the allocator; it prints
-# the boot time (kernel uptime at sys.boot_completed).
+# and system_server artifacts up to date, the renderer offered read color
+# buffer DMA (goldfish_address_space's shared slots) and the guest's
+# `screencap -p` (SurfaceFlinger's screenshot, read by the CPU through
+# mapper.ranchu's rcReadColorBufferDMA into a shared slot;
+# <scratch>/logs/screencap.png) equals, pixel for pixel, the renderer's
+# readback of the same screen (its screenshot 4 s after the capture, of a
+# screen that had not changed for 4 s before it; a capture that differs
+# while the screen changed is taken again, one that differs while it did
+# not fails), and logcat has no tombstone of system_server,
+# surfaceflinger, the composer, the allocator or screencap; it prints the
+# boot time (kernel uptime at sys.boot_completed).
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -84,7 +92,7 @@ start=$(date +%s)
 __EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
 	--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" --extensions android \
 	--ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled" \
-	--ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=10 \
+	--ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1 \
 	>"$scratch/run-android.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -142,8 +150,34 @@ want=Enforcing
 grep -aq 'odrefresh: Boot images on /system OK' "$logs/logcat.log" &&
 	grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
 	fail "odrefresh did not find the image's artifacts up to date"
+
+# screencap: a CPU read of a GPU buffer, the renderer writing the guest's
+# shared slot in place, against the renderer's own readback of the screen
+grep -q '^van-rt: android: renderer .*read color buffer DMA on' "$logs/runtime.log" ||
+	fail "the renderer did not offer read color buffer DMA"
+# The renderer's screenshot is rewritten within a second of a change.
+shots() { grep -c '^van-rt: android: screenshot ' "$logs/runtime.log"; }
+captured=0
+for attempt in 1 2 3 4 5 6 7 8; do
+	[ "$(date +%s)" -lt "$deadline" ] || break
+	n=$(shots)
+	sleep 4
+	[ "$(shots)" -eq "$n" ] || continue
+	timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout 120 shell 'screencap -p' </dev/null >"$logs/screencap.png" 2>"$scratch/screencap.err" ||
+		fail "screencap: $(cat "$scratch/screencap.err")"
+	sleep 4
+	cp "$logs/screen.png" "$logs/screen-at-screencap.png"
+	if python3 -I -B "$here/png-compare.py" "$logs/screencap.png" "$logs/screen-at-screencap.png"; then
+		captured=1
+		break
+	fi
+	[ "$(shots)" -ne "$n" ] || fail "screencap differs from the renderer's readback of a screen that did not change"
+	echo "android-boot-test: the screen changed during screencap $attempt"
+done
+[ "$captured" -eq 1 ] || fail "no screencap matched the renderer's readback (the screen kept changing)"
 if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
-	grep -E 'system_server|surfaceflinger|composer|allocator' >&2; then
-	fail "tombstones of system_server, surfaceflinger, the composer or the allocator"
+	grep -E 'system_server|surfaceflinger|composer|allocator|screencap' >&2; then
+	fail "tombstones of system_server, surfaceflinger, the composer, the allocator or screencap"
 fi
-echo "android-boot-test: PASS ($mode, $selinux): launcher drawn ($logs/screen.png)"
+echo "android-boot-test: PASS ($mode, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"

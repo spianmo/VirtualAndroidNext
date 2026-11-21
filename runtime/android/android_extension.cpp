@@ -5,8 +5,10 @@
 // AndroidPipe services of services/ (qemud, QemuMiscPipe, clipboard,
 // multidisplay) on the board's pipe core, and loads the host renderer
 // (libvan_gfx.so, gfx/) with dlopen(), wiring it to the pipe core,
-// goldfish_sync and goldfish_address_space. Linked whole into the kernel's
-// host bundle by kernel/scripts/build.sh --android-extension.
+// goldfish_sync and goldfish_address_space (DMA into the area's memory, the
+// shared-slots allocator, the renderer's own memory in the area). Linked
+// whole into the kernel's host bundle by kernel/scripts/build.sh
+// --android-extension.
 //
 // Options (ext.android.<key>):
 //   gfx                  path of libvan_gfx.so; absent or "none": no renderer
@@ -260,10 +262,26 @@ void sync_register_trigger_wait(void* opaque, VanGfxTriggerWaitFn fn)
     });
 }
 
+// goldfish_address_space memory for the renderer: allocator blocks, shared
+// blocks and its own memory are host memory the guest maps (the engine and
+// the ptrace-mode stubs alike): the renderer reads and writes them in place.
 void* dma_host_addr(void* opaque, uint64_t gpa)
 {
     gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space();
     return as ? as->host_address(gpa) : nullptr;
+}
+
+int map_user_memory(void* opaque, uint64_t gpa, void* host, uint64_t size)
+{
+    gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space();
+    return as && as->map_user_memory(gpa, host, size) ? 0 : -1;
+}
+
+void unmap_user_memory(void* opaque, uint64_t gpa, uint64_t)
+{
+    if (gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space()) {
+        as->unmap_user_memory(gpa);
+    }
 }
 
 void gfx_log(void* opaque, int level, const char* message)
@@ -344,6 +362,10 @@ bool start_renderer(State& s, std::string* error)
     if (rt.board().address_space()) {
         c.dma_host_addr = dma_host_addr;
         c.dma_opaque = &rt;
+        c.shared_slots = 1;
+        c.map_user_memory = map_user_memory;
+        c.unmap_user_memory = unmap_user_memory;
+        c.memory_opaque = &rt;
     }
     c.log = gfx_log;
     c.log_opaque = &rt;
@@ -359,8 +381,9 @@ bool start_renderer(State& s, std::string* error)
     VanGfxInfo info{};
     info.struct_size = sizeof(info);
     if (x.get_info(&info) == 0) {
-        rt.log("android: renderer %s (%s), GLES %d.%d, display %ux%u at %u dpi", info.renderer, info.vendor,
-               info.gles_major, info.gles_minor, c.display_width, c.display_height, c.display_dpi);
+        rt.log("android: renderer %s (%s), GLES %d.%d, display %ux%u at %u dpi, read color buffer DMA %s",
+               info.renderer, info.vendor, info.gles_major, info.gles_minor, c.display_width, c.display_height,
+               c.display_dpi, info.read_color_buffer_dma ? "on" : "off");
     }
     x.up = true;
     return true;

@@ -146,7 +146,12 @@ services of `services/` (`qemud`, `QemuMiscPipe`, `clipboard`,
 `services` followed by boot.json's `qemud_props` and the display density,
 and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
 `dlopen()`, registers its graphics pipes and wires goldfish_sync and
-goldfish_address_space to it. Options (`ext.android.<key>`):
+goldfish_address_space to it: DMA (`dma_host_addr` = the model's
+`host_address()`), the shared-slots allocator (`shared_slots`, so the
+renderer offers read color buffer DMA, which mapper.ranchu needs for CPU
+reads of GPU buffers such as `screencap`, and gralloc allocates from
+shared slots) and the renderer's own memory in the area
+(`map_user_memory` = the model's). Options (`ext.android.<key>`):
 
 | Key | Value |
 |---|---|
@@ -163,8 +168,11 @@ trigger) runs with every signal blocked. Before loading it the extension
 puts the C library's `libm.so.6` into the global scope (llvmpipe's JIT
 resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
 renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
-The runtime log has `android: renderer <GL_RENDERER> ...` once it runs and
-`android: guest boot completed` when `QemuMiscPipe` reports it. The
+The runtime log has `android: renderer <GL_RENDERER> ..., read color buffer
+DMA on|off` once it runs and `android: guest boot completed` when
+`QemuMiscPipe` reports it. `gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
+turns read color buffer DMA off (gralloc then uses the host-memory
+allocator, and `screencap` aborts in mapper.ranchu). The
 services are not destroyed at stop (the board may still hold guest pipes);
 the process exits after it.
 
@@ -242,4 +250,7 @@ runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
 needs `VAN_KERNEL_WORK`, an installed image (`-DVAN_ANDROID_IMAGE=<store
 directory of the image>`), `vanimg` and `libvan_gfx.so` in the same build,
 and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
-of Running Android.
+of Running Android, then `screencap -p` in the guest against the
+renderer's readback of the same screen, pixel for pixel
+(`tests/png-compare.py`; the screenshot period is 1 s, and a capture
+that differs while the screen changed is taken again).
