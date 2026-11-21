@@ -90,9 +90,12 @@ Kernel).
   the fatal end. Every slot takes and returns 64-bit scalars and pointers
   only and nothing variadic (Darwin's calling convention differs from
   AAPCS64 for both). Interrupts are bits the host sets in the table's
-  pending word and the kernel polls; no host signal reaches the kernel
-  except a synchronous fault of its own code, which the host passes to the
-  fault hook. The host (`runtime/`: the loader, the bridge, the engine's
+  pending word and the kernel polls (when it enables interrupts, in
+  `cpu_relax()`, at every voluntary preemption point, after an engine run
+  and the idle wait); no host signal reaches the kernel except a
+  synchronous fault of its own code, which the host passes to the fault
+  hook, and the host's stall watchdog reports a vCPU that stops taking
+  them. The host (`runtime/`: the loader, the bridge, the engine's
   stack, allocator and C++ runtime, the device runtime, the vCPU thread;
   `van-kernel`, `van-run`) runs on Linux and macOS (Darwin host); the Linux-host builds, which link the
   engine (`arch/arm64/um/os-Linux/engine-host.c` with `libvan_engine.a`
