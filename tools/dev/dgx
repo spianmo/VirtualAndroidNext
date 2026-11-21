@@ -10,12 +10,19 @@
 #   tools/dev/dgx --sync 'cmake --workflow --preset check-unit'
 #
 # The command runs under `timeout` (VAN_DGX_TIMEOUT seconds, default 3600) and
-# `nice`, because the server is shared.
+# `nice`, because the server is shared. VAN_DGX_SRC names the mirror directory
+# below the work directory (default src); a second checkout, such as a git
+# worktree, uses its own so that the two never overwrite each other. A
+# worktree without its own dgx.local.env uses the main checkout's.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 env_file="$here/dgx.local.env"
+if [ ! -f "$env_file" ]; then
+	common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+	[ -n "$common" ] && env_file="$(dirname "$common")/tools/dev/dgx.local.env"
+fi
 if [ ! -f "$env_file" ]; then
 	echo "dgx: $env_file is missing; copy dgx.local.env.example" >&2
 	exit 2
@@ -24,6 +31,10 @@ fi
 . "$env_file"
 : "${VAN_DGX_HOST:?}" "${VAN_DGX_USER:?}" "${VAN_DGX_KEY:?}" "${VAN_DGX_WORKDIR:?}"
 timeout_s=${VAN_DGX_TIMEOUT:-3600}
+src=${VAN_DGX_SRC:-src}
+case "$src" in
+	''|*/*|.|..|*[!A-Za-z0-9._-]*) echo "dgx: VAN_DGX_SRC must be a plain directory name" >&2; exit 2 ;;
+esac
 
 ssh_cmd() {
 	ssh -i "$VAN_DGX_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
@@ -33,14 +44,14 @@ ssh_cmd() {
 
 if [ "${1:-}" = "--sync" ]; then
 	shift
-	ssh_cmd "mkdir -p '$VAN_DGX_WORKDIR/src'"
+	ssh_cmd "mkdir -p '$VAN_DGX_WORKDIR/$src'"
 	rsync -a --delete \
 		--exclude '/.build/' --exclude '/.local/' --exclude '/images/cache/' \
 		--exclude '.DS_Store' --exclude '__pycache__/' --exclude 'xcuserdata/' \
 		-e "ssh -i $VAN_DGX_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15" \
-		"$root/" "$VAN_DGX_USER@$VAN_DGX_HOST:$VAN_DGX_WORKDIR/src/"
+		"$root/" "$VAN_DGX_USER@$VAN_DGX_HOST:$VAN_DGX_WORKDIR/$src/"
 	[ $# -eq 0 ] && exit 0
-	set -- "cd src && $*"
+	set -- "cd '$src' && $*"
 fi
 
 [ $# -gt 0 ] || { echo "usage: dgx [--sync] '<command>'" >&2; exit 2; }

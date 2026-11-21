@@ -71,8 +71,9 @@ cmake --workflow --preset check-tooling
 - The server is shared: write only below the project's work directory, never
   stop processes you did not start, keep `-j` at or below 16.
 - `<workdir>/src` is a mirror that `--sync` overwrites: edit locally, never
-  there. Put large trees (kernel builds, images) in sibling directories of
-  `src`.
+  there. A second checkout (a git worktree) sets `VAN_DGX_SRC=<name>` so it
+  mirrors into its own directory. Put large trees (kernel builds, images) in
+  sibling directories of `src`.
 - Docker Hub is not reachable from the server; fetch packages with
   `apt-get download` into the work directory.
 

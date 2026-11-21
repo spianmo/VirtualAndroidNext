@@ -86,14 +86,18 @@ the Linux-host kernel build links the engine directly (see Kernel).
   directory allows it (`check_tmpexec()`) in every mode; the freestanding
   kernel does both only for the ptrace and seccomp modes, which map it into
   host processes (iOS forbids executable file mappings).
-- Device memory and the engine: the page provider maps only RAM frames
-  (physmem); a user mapping of a device's memory (a PFN mapping outside
-  physmem, such as the goldfish_address_space area at `0x8_0000_0000`)
-  faults with `SIGBUS`. Before B1 either the provider returns a host
-  address for that area (the host-memory sub-device's backing, with its
-  own `VAN_PROT_*` and invalidation when the device unmaps a block), or the
-  tier-1 profile is shown never to map it (pipe transport only, checked in
-  the boot log).
+- Device memory (a PFN mapping outside physmem, such as the
+  goldfish_address_space area at `0x8_0000_0000`): the runtime backs each
+  block with its arena (`runtime/README.md`). In engine mode the page
+  provider maps a block's host memory with the permissions both the entry
+  and the device allow; in the ptrace and seccomp modes `phys_mapping()`
+  maps the arena file. A page no block backs is `SIGBUS` in every mode. The
+  runtime's device-memory generation changes on every map and unmap; before
+  userspace runs again the kernel drops the engine's TLB, or in the other
+  modes maps the mm's device-memory entries again. A block reads as zero
+  when it is mapped. Sharing a renderer's memory without copies is D3.
+- `CONFIG_BOOT_CONFIG` is required: API 31 and later read every
+  `androidboot.*` property from the bootconfig appended to the initrd.
 - Files imported from Linux or ACK keep their upstream SPDX identifier
   (`kernel/scripts/series_common.py`); new files are GPL-2.0-only.
 - Bring-up order: (1) arm64 UML subarch in ptrace mode on a Linux aarch64
@@ -137,7 +141,7 @@ paths:
 | extra virtio devices | a004000.. (virtio7+) | vsock (CID 77; port 5000 pipe services, others RST), console (hvc0, hvc1, "uwb" on 36+, "bluetooth"), `virtio_input_multi_touch_1`, `qwerty2` (`devices/README.md`) |
 | disks | vda system, vdb cache, vdc userdata, vdd metadata, vde vendor | `/dev/block/vdc` and `platform/a003c00.virtio_mmio/by-name/metadata` are in the fstab |
 | goldfish_battery | `0xa040000` | upstream driver |
-| goldfish_pipe | `0xa060000` | every tier; on tier 1 it carries only the graphics pipes (opengles, GLProcessPipe, refcount) as `/dev/goldfish_pipe_dprctd` |
+| goldfish_pipe | `0xa060000` | every tier: API 34+ only the graphics pipes (opengles, GLProcessPipe, refcount) as `/dev/goldfish_pipe_dprctd`; API 31-33 also the fallback of the other services; API 28-30 every service and adb |
 | goldfish_sync | `0xa070000` | `/dev/goldfish_sync`; the guest driver is patched so it cannot overrun its 32-entry `to_do[]` (`devices/README.md`) |
 | goldfish_address_space | `0xa080000`, area at `0x8_0000_0000` (8 GiB) | platform device `van,goldfish-address-space`, `/dev/goldfish_address_space`, host-memory sub-device |
 | RTC | `pl031@9010000` | AMBA `rtc-pl031`; the kernel makes its resource claim nest under the `logic_iomem` regions (`amba_device_add()` with `insert_resource()`) |
@@ -154,11 +158,13 @@ image at 0, RAM after it) may span the device-window addresses
 the goldfish_address_space area; the device tree has no `/memory` node. userdata is created by the host as an
 empty, formatted ext4; vold encrypts it in place on first boot.
 
-On tier 1 the graphics pipes (opengles, GLProcessPipe, refcount) use the
-goldfish pipe device and every other pipe service (qemud, QemuMiscPipe,
-clipboard, multidisplay, ...) uses vsock port 5000, as in the stock emulator;
-neither falls back to the other, and every other vsock port is refused. A host
-renderer is mandatory: the image has no guest-only GL or Vulkan driver.
+The graphics pipes (opengles, GLProcessPipe, refcount) always use the
+goldfish pipe device. On API 31 and later every other pipe service (qemud,
+QemuMiscPipe, clipboard, multidisplay, ...) uses vsock port 5000 (guest CID
+77, host CID 2), as in the stock emulator: API 31-33 fall back to
+`/dev/goldfish_pipe`, API 34 and later do not; API 28-30 have no vsock client
+and use the goldfish pipe for everything. Every other vsock port is refused.
+A host renderer is mandatory: the image has no guest-only GL or Vulkan driver.
 Graphics is the gfxstream host renderer over that pipe, drawn with ANGLE on
 Metal into IOSurfaces.
 
@@ -191,6 +197,10 @@ Metal into IOSurfaces.
   vCPU has passed a quiescent point. The kernel's frame-free hook calls
   `van_engine_invalidate_code()`. `van_aspace_flush_tlb()` drops TLB entries
   and keeps translations, which are revalidated before reuse.
+- Instruction fetch gives the architecture's cross-modifying-code guarantees
+  and no more: a vCPU ordered after a completed IC IVAU (by entering
+  `van_run`, or by a flag and ISB) runs the new code; otherwise fetches of
+  one location are not coherent (CoFF), as Arm ARM B2.2.5 allows.
 - Misaligned acquire/release accesses fault (USCAT is not advertised), and
   loads and stores with an SP base fault when SP is not 16-byte aligned
   (SCTLR_EL1.SA0). `van_cpu_state` holds `user_fpsimd_state` at 0x200.
