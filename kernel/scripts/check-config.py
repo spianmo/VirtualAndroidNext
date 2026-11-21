@@ -3,8 +3,9 @@
 """Check a kernel .config against configuration fragments.
 
 Every "CONFIG_X=v" and "# CONFIG_X is not set" line of a fragment must hold
-in the final .config. A fragment may also declare options it wants but that
-cannot be enabled yet:
+in the final .config; when several fragments name an option, the last one
+wins, as in merge_config.sh (a later fragment overrides an earlier one). A
+fragment may also declare options it wants but that cannot be enabled yet:
 
     # pending: CONFIG_ASHMEM=y  <reason>
 
@@ -69,6 +70,8 @@ def main() -> int:
     pending_report: list[str] = []
     checked = 0
 
+    # The active lines, the last fragment's value of each option
+    wanted: dict[str, tuple[str, str]] = {}
     for frag in args.fragments:
         for n, line in enumerate(frag.read_text(encoding="utf-8").splitlines(), 1):
             where = f"{frag.name}:{n}"
@@ -93,14 +96,18 @@ def main() -> int:
                 if not m:
                     continue
                 sym, want = m.group(1), "n"
-            checked += 1
-            got = final.get(sym, "n")
-            if got != want:
-                if sym not in symbols:
-                    why = "no such Kconfig symbol"
-                else:
-                    why = f"got {got}"
-                failures.append(f"{where}: {sym}={want}: {why}")
+            wanted.pop(sym, None)
+            wanted[sym] = (want, where)
+
+    for sym, (want, where) in wanted.items():
+        checked += 1
+        got = final.get(sym, "n")
+        if got != want:
+            if sym not in symbols:
+                why = "no such Kconfig symbol"
+            else:
+                why = f"got {got}"
+            failures.append(f"{where}: {sym}={want}: {why}")
 
     print(f"check-config: {checked} options checked, {len(failures)} mismatches, "
           f"{len(pending_report)} pending")

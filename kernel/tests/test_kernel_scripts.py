@@ -222,6 +222,16 @@ def config_cases(tmp: Path) -> None:
     run("check-config: an unknown symbol", "CONFIG_NOPE=y\n", 1, "no such Kconfig symbol")
     run("check-config: a pending option that is now enabled",
         "# pending: CONFIG_PEND=y  needs SMP\n", 1, "is now enabled")
+    # A later fragment overrides an earlier one (merge_config.sh's rule)
+    first, second = tmp / "frag-first", tmp / "frag-second"
+    write(first, "CONFIG_BAR=y\nCONFIG_FOO=y\n")
+    write(second, "# CONFIG_BAR is not set\n")
+    expect("check-config: the last fragment's value of an option holds",
+           script("check-config.py", "--src", str(src), "--config", str(config),
+                  str(first), str(second)), 0, "2 options checked, 0 mismatches")
+    expect("check-config: an earlier fragment's value does not hold alone",
+           script("check-config.py", "--src", str(src), "--config", str(config),
+                  str(second), str(first)), 1, "frag-first:1: CONFIG_BAR=y: got n")
 
 
 def cpu_profile_cases(tmp: Path) -> None:
@@ -348,6 +358,16 @@ def boot_test_argument_cases(tmp: Path) -> None:
            "--suite android needs --android-sysroot")
     expect("run-boot-test: an unknown mode", shell(boot, "--work", work, "--mode", "kvm"), 2,
            "--mode is ptrace, seccomp or engine")
+    expect("run-boot-test: the freestanding kernel in another mode",
+           shell(boot, "--work", work, "--freestanding", "--mode", "ptrace"), 2,
+           "the freestanding kernel runs userspace on the engine only")
+    expect("run-boot-test: a freestanding image without its launcher",
+           shell(boot, "--freestanding", "--kernel", str(tmp / "no-linux"),
+                 "--rootfs", str(tmp / "no-rootfs.img")), 2,
+           "--freestanding with --kernel needs --launcher")
+    expect("run-boot-test: a host page that is not a number",
+           shell(boot, "--work", work, "--freestanding", "--host-page", "16k"), 2,
+           "--host-page takes a number")
     expect("make-test-rootfs: the android suite without an Android root",
            shell(rootfs, "--out", str(tmp / "x.img"), "--suite", "android"), 2,
            "--suite android needs --android-sysroot")
