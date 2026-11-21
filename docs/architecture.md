@@ -85,8 +85,8 @@ Kernel).
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
-  idle wait, the log, entropy, the engine (init with the kernel's page provider, address
-  spaces, TLB flush, code invalidation, run with budget and single step,
+  idle wait, the log, entropy, the engine (init with the kernel's page
+  provider, address spaces, TLB flush, code invalidation, run with budget and single step,
   kick), the device runtime (`um_host.h`'s calls), vCPU start (later, for
   S1) and hints of what a vCPU runs, the fault hook and the fatal end. Every slot takes and returns 64-bit scalars and pointers
   only and nothing variadic (Darwin's calling convention differs from
@@ -108,8 +108,9 @@ Kernel).
 - Read-only partitions from host files (K4): the freestanding kernel's
   host maps every read-only disk's file read-only into the files area
   after RAM (`files_end`), which the kernel reserves (struct pages the
-  page allocator never owns), and names it on the disk's virtio-mmio
-  node (`van,host-window`). The disk gets a DAX device, device-mapper's
+  page allocator never owns; they take about size/64 of RAM, written at
+  boot), and names it on the disk's virtio-mmio node
+  (`van,host-window`). The disk gets a DAX device, device-mapper's
   linear target passes it through without `FS_DAX` (which needs
   `ZONE_DEVICE`), and ext4 on a read-only mount maps file data from it
   (`vm_insert_page()`, so `get_user_pages()` pins it) and reads from it,

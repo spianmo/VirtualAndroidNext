@@ -315,7 +315,11 @@ kernel_bridge.h`).
   `vda`, vendor also on `vde`); system_dlkm is EROFS and APEX payloads
   are on loop devices, both through the page cache. A mapping of such a
   file is not `mlock()`ed (`VM_MIXEDMAP` is `VM_SPECIAL`); the host's
-  file pages are clean memory the host may drop and read again.
+  file pages are clean memory the host may drop and read again. The
+  files area's struct pages (64 bytes per 4 KiB page, about size/64)
+  come out of RAM at boot and are written there, so they are guest RAM
+  the page allocator lacks and dirty host memory: 29.8 MiB for Android
+  17's 1.86 GiB of read-only disks.
 - 16 KiB host pages (`CONFIG_UML_HOST_PAGE_16K`, selected): the kernel keeps
   4 KiB pages, and the host maps its virtual area in whole 16 KiB pages.
   vmalloc allocates physically contiguous, aligned blocks of four pages
