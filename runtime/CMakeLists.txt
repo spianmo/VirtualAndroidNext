@@ -127,6 +127,46 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
 
 endif()
 
+# The Darwin platform of the host piece by piece (src/kernel_host_platform.h):
+# a kernel package of two pages of instructions (tests/kernel_host/
+# make_text.py) aliased and run, the window, RAM and its views, the kqueue
+# timer, the idle wait, the fault frame. Not with the sanitizers (raw
+# signal handling and register assembly).
+if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE)
+    set(text_bin "${CMAKE_CURRENT_BINARY_DIR}/kernel_host_text.bin")
+    add_custom_command(OUTPUT "${text_bin}"
+        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/make_text.py"
+            "${text_bin}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/make_text.py"
+        COMMENT "the stand-in text of the Darwin host test")
+    van_kernel_package(van_kernel_test_text_package "${text_bin}")
+
+    add_executable(van-runtime-test-kernel-host-darwin tests/test_kernel_host_darwin.cpp)
+    target_link_libraries(van-runtime-test-kernel-host-darwin PRIVATE van_kernel_host)
+    target_include_directories(van-runtime-test-kernel-host-darwin PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    van_target_defaults(van-runtime-test-kernel-host-darwin)
+    add_dependencies(van-runtime-test-kernel-host-darwin van_kernel_test_text_package)
+    van_add_test(NAME runtime-kernel-host-darwin SUITE unit
+        COMMAND van-runtime-test-kernel-host-darwin "$<TARGET_FILE:van_kernel_test_text_package>")
+
+    # The whole host on the stand-in image of runtime-kernel-host
+    # (tests/kernel_host/), built on Linux (GNU ld) and packaged here:
+    # VAN_KERNEL_TEST_IMAGE names the van_kernel_test_image file of a Linux
+    # build. 16 KiB host pages: the 4 KiB requests are refused.
+    set(VAN_KERNEL_TEST_IMAGE "" CACHE FILEPATH
+        "The stand-in kernel image (van_kernel_test_image of a Linux build) for runtime-kernel-host-darwin-image")
+    if(VAN_KERNEL_TEST_IMAGE AND EXISTS "${VAN_KERNEL_TEST_IMAGE}")
+        van_kernel_package(van_kernel_test_image_package "${VAN_KERNEL_TEST_IMAGE}")
+        add_executable(van-runtime-test-kernel-host tests/test_kernel_host.cpp)
+        target_link_libraries(van-runtime-test-kernel-host PRIVATE van_kernel_host)
+        van_target_defaults(van-runtime-test-kernel-host)
+        add_dependencies(van-runtime-test-kernel-host van_kernel_test_image_package)
+        van_add_test(NAME runtime-kernel-host-darwin-image SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+    endif()
+endif()
+
 if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
     # The kernel refusing bridge tables it cannot use, on the real image (a
     # test target: kernel/scripts/build.sh --test-extension builds it beside

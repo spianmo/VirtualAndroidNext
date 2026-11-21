@@ -413,7 +413,22 @@ run the host on a stand-in image linked like the kernel
 area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
 host page and refused at 16 KiB, the timer ending the idle wait, a fault
 in the virtual area passed to its hook and resumed, and the host's count
-of window calls and refusals. `van-kernel-table-test` (a test target that
+of window calls and refusals. `runtime-kernel-host-darwin` (unit, macOS)
+checks the Darwin platform piece by piece without an image: a kernel
+package of two pages of instructions (`tests/kernel_host/make_text.py`)
+found by its anchor, aliased into the window, run there, `r-x` for current
+and maximum protection and never writable; the window above 2^39 without
+access; RAM's memory entry, a second and a read-only view of it, protection
+and back, unmapping to the reservation, a 4 KiB offset refused by the
+system, a discard reading zero in every view; the clocks, the kqueue timer
+(one shot, re-armed later, periodic, disarmed) and the idle wait (its
+timeout, at once, woken); the fault frame (pc, FAR, an EL0 data-abort ESR,
+x0-x30, V registers in; pc, x0 and V registers out); errno translation,
+entropy, the executable's path and the stacks' guard.
+`runtime-kernel-host-darwin-image` (integration, macOS) runs the whole
+host on the stand-in image of `runtime-kernel-host`, built on Linux and
+named by `-DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image of a Linux
+build>`, packaged here, with the 16 KiB refusals. `van-kernel-table-test` (a test target that
 `kernel/scripts/build.sh --test-extension` installs beside the launcher
 and `kernel/tests/run-boot-test.sh --freestanding` runs on the real image)
 loads the image with a window from 2^41 and one below 2^39 and checks that
