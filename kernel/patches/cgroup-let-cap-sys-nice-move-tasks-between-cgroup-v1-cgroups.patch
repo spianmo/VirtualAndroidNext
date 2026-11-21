@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 04:20:02 +0000
+Subject: [PATCH] cgroup: let CAP_SYS_NICE move tasks between cgroup v1 cgroups
+
+
+Android's system_server (uid system, with CAP_SYS_NICE) moves the
+threads of apps between the cpuset cgroups of its task profiles
+(foreground, background, top-app) by writing their ids to the cgroup v1
+"tasks" files; the Android common kernel accepts a writer with
+CAP_SYS_NICE as well as one with the task's uid. Without it every move
+fails with EACCES and the task profiles are not applied.
+
+Accept a writer whose open file carries CAP_SYS_NICE in the task's user
+namespace, checked on the file's credentials like the uid test.
+---
+ kernel/cgroup/cgroup-v1.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/cgroup/cgroup-v1.c b/kernel/cgroup/cgroup-v1.c
+index a9e029b570c8c8c78a96e776232fac807066c8b4..fbdf1f296d367b7319808e2bba84d6f8a0d73140 100644
+--- a/kernel/cgroup/cgroup-v1.c
++++ b/kernel/cgroup/cgroup-v1.c
+@@ -523,7 +523,8 @@ static ssize_t __cgroup1_procs_write(struct kernfs_open_file *of,
+ 	tcred = get_task_cred(task);
+ 	if (!uid_eq(cred->euid, GLOBAL_ROOT_UID) &&
+ 	    !uid_eq(cred->euid, tcred->uid) &&
+-	    !uid_eq(cred->euid, tcred->suid))
++	    !uid_eq(cred->euid, tcred->suid) &&
++	    !file_ns_capable(of->file, tcred->user_ns, CAP_SYS_NICE))
+ 		ret = -EACCES;
+ 	put_cred(tcred);
+ 	if (ret)

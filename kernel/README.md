@@ -590,7 +590,9 @@ them is `arch/um/include/shared/um_engine.h`.
   hierarchy at `/dev/cpuset` from `cgroups.json` and stops the boot without
   it; UCLAMP stays absent, so the `cpu.uclamp.*` attributes of
   `task_profiles.json` do not exist and the profiles that write them fail
-  without effect.
+  without effect. A writer with `CAP_SYS_NICE` on the open file may move
+  any task between cgroup v1 cgroups, as in the Android common kernel
+  (system_server moves app threads between the cpuset cgroups).
 - Tracepoint programs (`PERF_EVENTS`, `FTRACE`, `BPF_EVENTS`): UML has perf
   events without a PMU (software and tracepoint events) and the series lets
   `BPF_EVENTS` build on UML with tracing alone, so
