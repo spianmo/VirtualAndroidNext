@@ -236,6 +236,48 @@ TEST(optional_memory_node)
     CHECK_STR(*mem->prop("device_type")->string(), "memory");
 }
 
+TEST(disk_host_windows)
+{
+    // a read-only system disk and a read-write userdata disk
+    virtio::MemoryBlockBackend system(64 * 4096, true), userdata(16 * 4096, false);
+    {
+        BoardOptions o = BoardOptions::for_api_level(37);
+        o.disks[0].backend = &system;
+        o.disks[0].config.read_only = true;
+        o.disks[0].host_window = MemoryRange{0x100000000ull, 64 * 4096};
+        o.disks[2].backend = &userdata;
+        Rig rig(o);
+        REQUIRE(rig.board != nullptr);
+        const auto fdt = rig.board->device_tree();
+        const FdtNode* vda = fdt.find("/virtio_mmio@a003600");
+        REQUIRE(vda != nullptr);
+        REQUIRE(vda->prop("van,host-window") != nullptr);
+        CHECK((*vda->prop("van,host-window")->cells()) == std::vector<uint32_t>({1, 0, 0, 64 * 4096}));
+        CHECK(fdt.find("/virtio_mmio@a003a00")->prop("van,host-window") == nullptr);
+    }
+    // refused: a writable disk, a window smaller than the disk, unaligned,
+    // over the device windows or the goldfish_address_space area
+    const struct {
+        unsigned slot;
+        MemoryRange window;
+    } bad[] = {
+        {2, {0x100000000ull, 16 * 4096}},
+        {0, {0x100000000ull, 63 * 4096}},
+        {0, {0x100000800ull, 64 * 4096}},
+        {0, {0x0a000000ull, 64 * 4096}},
+        {0, {0x800000000ull, 64 * 4096}},
+    };
+    for (const auto& b : bad) {
+        BoardOptions o = BoardOptions::for_api_level(37);
+        o.disks[0].backend = &system;
+        o.disks[0].config.read_only = true;
+        o.disks[2].backend = &userdata;
+        o.disks[b.slot].host_window = b.window;
+        Rig rig(o);
+        CHECK(rig.board == nullptr);
+    }
+}
+
 TEST(linux_probe_order_gives_the_genfscon_paths)
 {
     Rig rig;

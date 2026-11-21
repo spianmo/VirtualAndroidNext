@@ -97,6 +97,8 @@ public:
     bool flush() override;
     bool discard(uint64_t offset, uint64_t len) override;
     bool write_zeroes(uint64_t offset, uint64_t len, bool may_unmap) override;
+    // The open file (for a mapping of a read-only disk); the backend keeps it
+    int fd() const { return fd_; }
 
 private:
     FileBlockBackend(int fd, uint64_t size, bool read_only)

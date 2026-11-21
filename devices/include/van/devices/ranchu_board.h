@@ -85,11 +85,23 @@ constexpr unsigned spi_line(unsigned spi) { return IrqController::kSpiBase + spi
 enum class Disk : unsigned { System = 0, Cache = 1, Userdata = 2, Metadata = 3, Vendor = 4 };
 const char* disk_name(Disk disk);
 
+// A guest-physical range.
+struct MemoryRange {
+    uint64_t base = 0;
+    uint64_t size = 0;
+};
+
 struct DiskSpec {
     // Null: a zero-sized read-only placeholder keeps the slot (and with it
     // the virtio numbering of the later disks).
     virtio::BlockBackend* backend = nullptr;
     virtio::VirtioBlkConfig config;
+    // A read-only disk's host window: the embedder maps the disk's
+    // contents read-only at this guest-physical range outside RAM (page
+    // aligned, at least the disk's size); the device tree says so on the
+    // disk's virtio_mmio node ("van,host-window" = <base size>), and the
+    // kernel maps file data from there (kernel/README.md).
+    std::optional<MemoryRange> host_window;
 };
 
 // A top-level DT node with registers, as Linux sees it: of_platform_populate()
@@ -106,12 +118,6 @@ struct PlatformDevice {
     std::string block_name;  // "vda" for a disk
     // "/devices/platform/<name>[/virtioN[/block/vdX | /net]]"
     std::string sysfs_path() const;
-};
-
-// A guest-physical range.
-struct MemoryRange {
-    uint64_t base = 0;
-    uint64_t size = 0;
 };
 
 // One /firmware/android/fstab/<name> node: string properties in order, as

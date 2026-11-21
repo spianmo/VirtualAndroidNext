@@ -86,7 +86,7 @@ paths (fstab, ueventd, SELinux genfscon):
 | `virtio_mmio@a000000` .. `@a003e00` | `0xa000000 + n*0x200`, 0x200 | `<0 32+n 1>` | 32 stock slots, ascending (stock DTB order); empty slots have device ID 0 |
 | `virtio_mmio@a003200` | | `<0 57 1>` | virtio-rng, probes as virtio0 |
 | `virtio_mmio@a003400` | | `<0 58 1>` | virtio-net, virtio1 |
-| `virtio_mmio@a003600` .. `@a003e00` | | `<0 59..63 1>` | disks vda system, vdb cache, vdc userdata, vdd metadata, vde vendor = virtio2..6 |
+| `virtio_mmio@a003600` .. `@a003e00` | | `<0 59..63 1>` | disks vda system, vdb cache, vdc userdata, vdd metadata, vde vendor = virtio2..6; a read-only disk with `DiskSpec::host_window` has `van,host-window = <base size>` (2 + 2 cells): the embedder maps the disk's contents read-only at that guest-physical range |
 | `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, touchscreens 1..N, keyboard, then `BoardOptions::extra_virtio` (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`) |
 | `goldfish_sync@a070000` | 0x2000 | `<0 21 4>` | `google,goldfish-sync` |
 | `goldfish_pipe@a060000` | 0x2000 | `<0 20 4>` | `google,android-pipe`; when `BoardOptions::pipe` is set |
@@ -311,6 +311,10 @@ vCPU) and `executor` (the models' background work: vsock notifications
 from host threads; null: `virtio_executor`) are the embedder's. `vsock`
 with `vsock_pipe` needs one of the two executors (`create()` fails
 otherwise): a service's wake would wait for the guest's next kick.
+`DiskSpec::host_window` (the embedder's) is only for a read-only disk with
+a backend, page aligned, at least the disk's size, above the device
+windows and outside the goldfish_address_space area (`create()` fails
+otherwise); the board only names it in the device tree.
 
 `BoardOptions::for_api_level(api)` is a default for tools and tests, not a
 second profile: the MMIO pipe on 28-32, goldfish_address_space and

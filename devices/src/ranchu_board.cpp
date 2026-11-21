@@ -153,6 +153,22 @@ bool RanchuBoard::build(std::string* error)
             return fail(error, "/memory overlaps the goldfish_address_space area");
         }
     }
+    for (unsigned d = 0; d < kDiskCount; d++) {
+        const DiskSpec& spec = o.disks[d];
+        if (!spec.host_window) continue;
+        const MemoryRange& w = *spec.host_window;
+        const std::string disk = std::string("disk ") + disk_name(static_cast<Disk>(d));
+        if (!spec.backend || !spec.config.read_only) return fail(error, disk + ": a host window needs a read-only disk");
+        if (w.size == 0 || (w.base | w.size) % 4096 || w.base + w.size < w.base ||
+            w.size < spec.backend->size_bytes()) {
+            return fail(error, disk + ": bad host window");
+        }
+        if (w.base < kDeviceWindowEnd ||
+            (o.address_space && w.base < kAddressSpaceAreaBase + goldfish::kAddressSpaceAreaSize &&
+             kAddressSpaceAreaBase < w.base + w.size)) {
+            return fail(error, disk + ": the host window overlaps the device windows or areas");
+        }
+    }
     for (size_t i = 0; i < o.dt_fstab.size(); i++) {
         const DtFstabEntry& e = o.dt_fstab[i];
         if (e.name.empty() || e.name.find_first_of("/@") != std::string::npos) {
@@ -388,6 +404,13 @@ Fdt RanchuBoard::device_tree() const
         set_spi(node, kVirtioSpiBase + n, kDtIrqEdgeRising);
         set_reg(node, virtio_slot_base(n), kVirtioMmioStride);
         node.set_string("compatible", "virtio,mmio");
+        if (n >= kSlotFirstDisk && n < kSlotFirstDisk + kDiskCount) {
+            if (const auto& w = o.disks[n - kSlotFirstDisk].host_window) {
+                node.set_cells("van,host-window",
+                               {static_cast<uint32_t>(w->base >> 32), static_cast<uint32_t>(w->base),
+                                static_cast<uint32_t>(w->size >> 32), static_cast<uint32_t>(w->size)});
+            }
+        }
     }
 
     // goldfish devices in the stock order (descending addresses).
