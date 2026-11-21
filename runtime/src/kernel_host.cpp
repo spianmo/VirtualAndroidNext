@@ -143,6 +143,9 @@ struct Host {
 
     std::atomic<van_bridge_fault_fn> fault_hook{nullptr};
     pthread_t vcpu_thread{};
+
+    // the window calls (mem_*) the kernel made, and how many were refused
+    std::atomic<uint64_t> maps{0}, unmaps{0}, protects{0}, discards{0}, refused{0};
 };
 
 Host g_host;
@@ -209,12 +212,37 @@ bool in_window(uint64_t addr, uint64_t len, uint64_t lo, uint64_t hi)
            addr_of(hi) - addr >= len;
 }
 
+void log_text(const char* text, uint64_t len);
+
+// The first refusals are logged one by one, every one is counted: a kernel
+// that keeps to the bridge's rules makes none.
+constexpr uint64_t kRefusalsLogged = 16;
+
+int64_t refuse(const char* call, uint64_t a, uint64_t b, uint64_t c = 0, uint64_t d = 0)
+{
+    const uint64_t n = g_host.refused.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= kRefusalsLogged) {
+        char line[256];
+        const int len = std::snprintf(
+            line, sizeof(line),
+            "van-kernel: refused %s(0x%llx, 0x%llx, 0x%llx, 0x%llx): not whole %llu-byte host pages in its "
+            "range%s\n",
+            call, static_cast<unsigned long long>(a), static_cast<unsigned long long>(b),
+            static_cast<unsigned long long>(c), static_cast<unsigned long long>(d),
+            static_cast<unsigned long long>(g_host.host_page),
+            n == kRefusalsLogged ? " (further refusals are only counted)" : "");
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    }
+    return -EINVAL;
+}
+
 int64_t mem_map(uint64_t addr, uint64_t phys, uint64_t len, uint64_t prot)
 {
+    g_host.maps.fetch_add(1, std::memory_order_relaxed);
     if ((prot & ~(VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE)) || !aligned(phys) ||
         !in_window(addr, len, g_host.ram_end, g_host.window_size) || phys < g_host.mem_start ||
         phys > g_host.ram_end || g_host.ram_end - phys < len)
-        return -EINVAL;
+        return refuse("mem_map", addr, phys, len, prot);
     void* p = mmap(reinterpret_cast<void*>(addr), len, prot_of(prot), MAP_SHARED | MAP_FIXED, g_host.ram_fd,
                    static_cast<off_t>(phys - g_host.mem_start));
     return p == MAP_FAILED ? -errno : 0;
@@ -222,7 +250,8 @@ int64_t mem_map(uint64_t addr, uint64_t phys, uint64_t len, uint64_t prot)
 
 int64_t mem_unmap(uint64_t addr, uint64_t len)
 {
-    if (!in_window(addr, len, g_host.ram_end, g_host.window_size)) return -EINVAL;
+    g_host.unmaps.fetch_add(1, std::memory_order_relaxed);
+    if (!in_window(addr, len, g_host.ram_end, g_host.window_size)) return refuse("mem_unmap", addr, len);
     void* p = mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     return p == MAP_FAILED ? -errno : 0;
@@ -230,17 +259,19 @@ int64_t mem_unmap(uint64_t addr, uint64_t len)
 
 int64_t mem_protect(uint64_t addr, uint64_t len, uint64_t prot)
 {
+    g_host.protects.fetch_add(1, std::memory_order_relaxed);
     if ((prot & ~(VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE)) ||
         !in_window(addr, len, g_host.mem_start, g_host.window_size))
-        return -EINVAL;
+        return refuse("mem_protect", addr, len, prot);
     return mprotect(reinterpret_cast<void*>(addr), len, prot_of(prot)) == 0 ? 0 : -errno;
 }
 
 int64_t mem_discard(uint64_t phys, uint64_t len)
 {
+    g_host.discards.fetch_add(1, std::memory_order_relaxed);
     if (!aligned(phys) || !aligned(len) || !len || phys < g_host.mem_start || phys > g_host.ram_end ||
         g_host.ram_end - phys < len)
-        return -EINVAL;
+        return refuse("mem_discard", phys, len);
     return fallocate(g_host.ram_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
                      static_cast<off_t>(phys - g_host.mem_start), static_cast<off_t>(len)) == 0
                ? 0
@@ -837,5 +868,25 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     }
     g_host.timer_cv.notify_one();
     g_host.timer_thread.join();
+
+    char line[256];
+    const int len = std::snprintf(
+        line, sizeof(line), "van-kernel: window calls: %llu map, %llu unmap, %llu protect, %llu discard; %llu refused\n",
+        static_cast<unsigned long long>(g_host.maps.load()), static_cast<unsigned long long>(g_host.unmaps.load()),
+        static_cast<unsigned long long>(g_host.protects.load()),
+        static_cast<unsigned long long>(g_host.discards.load()),
+        static_cast<unsigned long long>(g_host.refused.load()));
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     return result;
+}
+
+extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
+{
+    if (!out || out->size < sizeof(*out)) return -1;
+    out->maps = g_host.maps.load();
+    out->unmaps = g_host.unmaps.load();
+    out->protects = g_host.protects.load();
+    out->discards = g_host.discards.load();
+    out->refused = g_host.refused.load();
+    return 0;
 }

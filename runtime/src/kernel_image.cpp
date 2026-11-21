@@ -4,6 +4,7 @@
 #include "kernel_image.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 
@@ -19,6 +20,38 @@ constexpr uint32_t kPfX = 1, kPfW = 2;
 constexpr int64_t kDtNull = 0, kDtNeeded = 1, kDtRela = 7, kDtRelasz = 8, kDtRelaent = 9;
 constexpr int64_t kDtTextrel = 22, kDtJmprel = 23, kDtFlags = 30, kDtRelr = 36;
 constexpr uint64_t kDfTextrel = 4;
+
+// The dynamic tags the loader accepts: the relocations it applies
+// (DT_RELA), and tags that ask nothing of a loader without symbols to
+// bind (hash and symbol tables, DT_DEBUG, flags). Any other tag (DT_REL,
+// Android's packed relocations, initializers, ...) asks for something the
+// loader does not do.
+struct DynTag {
+    int64_t tag;
+    const char* name;
+};
+constexpr DynTag kDtAccepted[] = {
+    {0, "DT_NULL"},         {4, "DT_HASH"},          {5, "DT_STRTAB"},
+    {6, "DT_SYMTAB"},       {7, "DT_RELA"},          {8, "DT_RELASZ"},
+    {9, "DT_RELAENT"},      {10, "DT_STRSZ"},        {11, "DT_SYMENT"},
+    {14, "DT_SONAME"},      {21, "DT_DEBUG"},        {24, "DT_BIND_NOW"},
+    {30, "DT_FLAGS"},       {0x6ffffef5, "DT_GNU_HASH"}, {0x6ffffff0, "DT_VERSYM"},
+    {0x6ffffff9, "DT_RELACOUNT"}, {0x6ffffffb, "DT_FLAGS_1"}, {0x6ffffffc, "DT_VERDEF"},
+    {0x6ffffffd, "DT_VERDEFNUM"},
+};
+// Names of refused tags, for the reason
+constexpr DynTag kDtRefused[] = {
+    {2, "DT_PLTRELSZ"},       {3, "DT_PLTGOT"},          {12, "DT_INIT"},
+    {13, "DT_FINI"},          {17, "DT_REL"},            {18, "DT_RELSZ"},
+    {19, "DT_RELENT"},        {20, "DT_PLTREL"},         {25, "DT_INIT_ARRAY"},
+    {26, "DT_FINI_ARRAY"},    {27, "DT_INIT_ARRAYSZ"},   {28, "DT_FINI_ARRAYSZ"},
+    {32, "DT_PREINIT_ARRAY"}, {33, "DT_PREINIT_ARRAYSZ"}, {35, "DT_RELRSZ"},
+    {37, "DT_RELRENT"},       {0x6000000f, "DT_ANDROID_REL"}, {0x60000010, "DT_ANDROID_RELSZ"},
+    {0x60000011, "DT_ANDROID_RELA"}, {0x60000012, "DT_ANDROID_RELASZ"},
+    {0x6fffe000, "DT_ANDROID_RELR"}, {0x6fffe001, "DT_ANDROID_RELRSZ"},
+    {0x6fffe003, "DT_ANDROID_RELRENT"}, {0x6ffffffa, "DT_RELCOUNT"},
+    {0x6ffffffe, "DT_VERNEED"},     {0x6fffffff, "DT_VERNEEDNUM"},
+};
 constexpr uint32_t kRNone = 0, kRRelative = 1027;
 
 template <typename T>
@@ -122,6 +155,9 @@ bool parse_image(const uint8_t* data, size_t size, uint64_t host_page, Image& ou
             return fail(why, "the entry point lies outside the executable segment");
     }
     if (executable != 1) return fail(why, "the image has " + std::to_string(executable) + " executable segments");
+    // The loader maps the file's [0, text_end) at the window's base in one
+    // piece: a read-only segment's bytes must be at its address in the file,
+    // and no writable segment's bytes may lie in that part of the file.
     uint64_t first_w = UINT64_MAX, ro_end = 0, end = 0;
     for (const Segment& s : out.segments) {
         end = std::max(end, s.vaddr + s.memsz);
@@ -131,15 +167,20 @@ bool parse_image(const uint8_t* data, size_t size, uint64_t host_page, Image& ou
                 return fail(why, "the writable segment at " + hex(s.vaddr) + " is not on a host page");
             continue;
         }
-        if (s.vaddr % host_page != s.offset % host_page)
-            return fail(why, "the read-only segment at " + hex(s.vaddr) +
-                                 ": its file offset and address differ modulo the host page");
+        if (s.vaddr != s.offset)
+            return fail(why, "the read-only segment at " + hex(s.vaddr) + " lies at file offset " + hex(s.offset) +
+                                 ", not at its address");
         if (s.filesz != s.memsz)
             return fail(why, "the read-only segment at " + hex(s.vaddr) + " has a zero-filled tail");
         ro_end = std::max(ro_end, align_up(s.vaddr + s.memsz, host_page));
     }
     if (first_w == UINT64_MAX) return fail(why, "the image has no writable segment");
     if (ro_end > first_w) return fail(why, "a read-only segment reaches the first writable host page");
+    for (const Segment& s : out.segments)
+        if (s.writable && s.filesz && s.offset < first_w)
+            return fail(why, "the writable segment at " + hex(s.vaddr) + " lies at file offset " + hex(s.offset) +
+                                 ", inside the read-only part of the file");
+    if (first_w > size) return fail(why, "the file ends inside the image's read-only part");
     out.text_end = first_w;
     out.mem_start = first_w;
     out.image_end = align_up(end, host_page);
@@ -159,6 +200,14 @@ bool parse_image(const uint8_t* data, size_t size, uint64_t host_page, Image& ou
                 return fail(why, "the image has relocations in read-only sections (DT_TEXTREL)");
             if (tag == kDtRelr) return fail(why, "DT_RELR relocations are not supported");
             if (tag == kDtJmprel) return fail(why, "PLT relocations (DT_JMPREL) are not supported");
+            if (std::none_of(std::begin(kDtAccepted), std::end(kDtAccepted),
+                             [&](const DynTag& t) { return t.tag == tag; })) {
+                const char* name = nullptr;
+                for (const DynTag& t : kDtRefused)
+                    if (t.tag == tag) name = t.name;
+                return fail(why, std::string("the dynamic tag ") + (name ? name : hex(static_cast<uint64_t>(tag))) +
+                                     " asks for something the loader does not do (it applies DT_RELA only)");
+            }
             if (tag == kDtRela) {
                 rela = val;
                 have_rela = true;

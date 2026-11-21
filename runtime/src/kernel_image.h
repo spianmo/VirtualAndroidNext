@@ -47,13 +47,16 @@ struct Image {
 // host_page bytes (a power of two, 4 KiB or more): an aarch64 ELF64 PIE at
 // address 0 without an interpreter or needed libraries; one executable
 // segment at file offset 0 holding the entry point; no writable and
-// executable segment; every read-only segment ends before the first
-// writable host page with the same file offset and address modulo the host
-// page and no zero-filled tail; writable segments host-page aligned; no
-// DT_TEXTREL, DT_RELR or DT_JMPREL; DT_RELA holds R_AARCH64_RELATIVE (and
-// R_AARCH64_NONE) entries only, each on an aligned word inside a writable
-// segment; the bridge ABI note present. On failure returns false with the
-// reason.
+// executable segment; every read-only segment at its own address in the
+// file (file offset == address), without a zero-filled tail, ending before
+// the first writable host page (text_end), which the file reaches;
+// writable segments host-page aligned, their bytes in the file at or after
+// text_end; no dynamic tag but those of DT_RELA, hash and symbol tables,
+// DT_DEBUG and flags without DF_TEXTREL (so no DT_REL, DT_RELR, DT_JMPREL,
+// Android's packed relocations or initializers); DT_RELA holds
+// R_AARCH64_RELATIVE (and R_AARCH64_NONE) entries only, each on an aligned
+// word inside a writable segment; the bridge ABI note present. On failure
+// returns false with the reason.
 bool parse_image(const uint8_t* data, size_t size, uint64_t host_page, Image& out, std::string* why);
 
 // Writes the image into memory at host address base (the window's start):

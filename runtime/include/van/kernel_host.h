@@ -40,6 +40,27 @@ struct van_kernel_host_options {
 int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);
 
+/*
+ * The window calls of the kernel (the bridge's mem_map, mem_unmap,
+ * mem_protect and mem_discard) and how many of them the host refused (an
+ * address, offset or length not in whole host pages, or outside its
+ * range: a kernel bug). The host logs each of the first 16 refusals as it
+ * happens ("van-kernel: refused <call>(...)") and the totals when the
+ * kernel returns ("van-kernel: window calls: N map, N unmap, N protect,
+ * N discard; N refused").
+ */
+struct van_kernel_host_stats {
+	uint64_t size;			/* sizeof(struct van_kernel_host_stats), set by the caller */
+	uint64_t maps;
+	uint64_t unmaps;
+	uint64_t protects;
+	uint64_t discards;
+	uint64_t refused;
+};
+
+/* Fills out with the counts so far (any thread); 0, or -1 for a bad size */
+int van_kernel_host_get_stats(struct van_kernel_host_stats *out);
+
 #ifdef __cplusplus
 }
 #endif

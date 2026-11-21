@@ -230,7 +230,29 @@ TEST(refuses_writable_code_and_bad_layouts)
     CHECK(refuses(tail, "zero-filled tail"));
     Builder mod;
     mod.phdrs.push_back({1, 4, 0x2000, 0x2400, 0x100, 0x100});
-    CHECK(refuses(mod, "differ modulo the host page"));
+    CHECK(refuses(mod, "not at its address"));
+}
+
+// The loader maps the file's [0, text_end) in one piece at the window's
+// base: what lies there in the file is what the image sees there
+TEST(refuses_layouts_the_loader_would_map_wrongly)
+{
+    // a read-only segment whose bytes are elsewhere in the file (same
+    // offset modulo the host page)
+    Builder ro;
+    ro.phdrs.push_back({1, 4, 0x6000, 0x2000, 0x100, 0x100});
+    CHECK(refuses(ro, "lies at file offset 0x6000, not at its address"));
+    // a writable segment whose bytes lie in the read-only part of the file
+    Builder w;
+    w.phdrs[1].vaddr = 0x8000;
+    w.phdrs[1].offset = 0x4000;
+    CHECK(refuses(w, "inside the read-only part of the file"));
+    // a file that ends before the read-only part does
+    Builder bss;
+    bss.phdrs[1].vaddr = 0x10000;
+    bss.phdrs[1].offset = 0x8000;
+    bss.phdrs[1].filesz = 0;
+    CHECK(refuses(bss, "the file ends inside the image's read-only part"));
 }
 
 TEST(refuses_relocations_it_cannot_apply)
@@ -259,6 +281,36 @@ TEST(refuses_relocations_it_cannot_apply)
     Builder needed;
     needed.dyn = {{1, 0}};
     CHECK(refuses(needed, "DT_NEEDED"));
+}
+
+// Relocation tables other than DT_RELA (and initializers) would be ignored:
+// the image would run unrelocated
+TEST(refuses_dynamic_tags_it_does_not_apply)
+{
+    Builder rel;
+    rel.dyn = {{17, 0x5000}, {18, 16}, {19, 16}};
+    CHECK(refuses(rel, "DT_REL asks for something the loader does not do"));
+    Builder android;
+    android.dyn = {{0x60000011, 0x5000}, {0x60000012, 16}};
+    CHECK(refuses(android, "DT_ANDROID_RELA"));
+    Builder relr;
+    relr.dyn = {{0x6fffe000, 0x5000}};
+    CHECK(refuses(relr, "DT_ANDROID_RELR"));
+    Builder init;
+    init.dyn = {{25, 0x5000}, {27, 8}};
+    CHECK(refuses(init, "DT_INIT_ARRAY"));
+    Builder unknown;
+    unknown.dyn = {{0x70000001, 0}};
+    CHECK(refuses(unknown, "the dynamic tag 0x70000001"));
+    // what the kernel's image has: hash and symbol tables, DT_DEBUG, flags
+    Builder kernel;
+    kernel.relas = {{0x5000, 1027, 0x1000}};
+    kernel.dyn = {{4, 0x4400}, {0x6ffffef5, 0x4500}, {5, 0x4600}, {6, 0x4700}, {10, 1}, {11, 24},
+                  {21, 0}, {0x6ffffffb, 0x8000000}, {0x6ffffff9, 1}};
+    Image image;
+    std::string why;
+    CHECK(accepts(kernel, image, &why));
+    CHECK_EQ(image.relocations.size(), 1u);
 }
 
 TEST(needs_the_bridge_note)

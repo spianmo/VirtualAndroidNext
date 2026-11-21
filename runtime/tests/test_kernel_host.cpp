@@ -5,8 +5,8 @@
 // (tests/kernel_host/): loading and relocation, aliasing RAM into the
 // virtual area, the host-page rules (with a host page of 16 KiB every
 // mapping that is not in whole 16 KiB pages is refused, as on an Apple
-// host), the timer and the idle wait, and a fault of the image's code
-// passed to its hook.
+// host), the timer and the idle wait, a fault of the image's code passed
+// to its hook, and the host's count of window calls and refusals.
 //
 //   van-runtime-test-kernel-host <image> <host page size, 0: the system's>
 #include <unistd.h>
@@ -51,6 +51,24 @@ int main(int argc, char** argv)
                  static_cast<unsigned long long>(want));
     if (got != want) {
         std::fprintf(stderr, "FAIL: the checks differ\n");
+        return 1;
+    }
+    // the image maps four times and protects once (twice when that
+    // succeeds); at 16 KiB the three 4 KiB maps and the protection are refused
+    van_kernel_host_stats st{};
+    st.size = sizeof(st);
+    if (van_kernel_host_get_stats(&st) != 0) {
+        std::fprintf(stderr, "FAIL: no window statistics\n");
+        return 1;
+    }
+    const bool fine = page <= 4096;
+    std::fprintf(stderr, "window calls: %llu map, %llu unmap, %llu protect, %llu discard; %llu refused\n",
+                 static_cast<unsigned long long>(st.maps), static_cast<unsigned long long>(st.unmaps),
+                 static_cast<unsigned long long>(st.protects), static_cast<unsigned long long>(st.discards),
+                 static_cast<unsigned long long>(st.refused));
+    if (st.maps != 4 || st.unmaps != 0 || st.protects != (fine ? 2u : 1u) || st.discards != 0 ||
+        st.refused != (fine ? 0u : 4u)) {
+        std::fprintf(stderr, "FAIL: unexpected window statistics\n");
         return 1;
     }
     std::fprintf(stderr, "ok\n");

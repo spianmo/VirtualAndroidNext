@@ -265,10 +265,14 @@ rest as for the Linux-host kernel, without its host-file options).
 
 - Image: `src/kernel_image.*` checks the format (`kernel/README.md`, The
   freestanding image) for the host page size and gives the plan: the
-  read-only part `[0, mem_start)` is mapped in place from the image, the
-  writable segments are copied into RAM at their link addresses and the
-  `R_AARCH64_RELATIVE` relocations applied there; the image's
-  `VAN_BRIDGE_NOTE_ABI` note must name this host's `VAN_BRIDGE_ABI_VERSION`.
+  read-only part `[0, mem_start)` is mapped in place from the image file's
+  same bytes (so every read-only segment lies at its address in the file,
+  and no writable segment's bytes lie there), the writable segments are
+  copied into RAM at their link addresses and the `R_AARCH64_RELATIVE`
+  relocations of `DT_RELA` applied there (an image with any other
+  relocation table, initializers or a dynamic tag the loader does not know
+  is refused); the image's `VAN_BRIDGE_NOTE_ABI` note must name this
+  host's `VAN_BRIDGE_ABI_VERSION`.
 - Window: reserved once (`PROT_NONE`) from 1 TiB up, never below 2^39 (the
   end of the kernel's user address space): `[0, mem_start)` the text,
   mapped read-only and executable from the image file; `[mem_start,
@@ -281,6 +285,12 @@ rest as for the Linux-host kernel, without its host-file options).
   inside its range and is refused with `-EINVAL` otherwise; `--host-page
   16384` makes the Linux host enforce 16 KiB pages as an Apple host does
   (the default is the system's page). Kernel mappings are never executable.
+  The host counts the window calls and the refusals
+  (`van_kernel_host_get_stats()`), logs each of the first 16 refusals
+  (`van-kernel: refused <call>(...)`) and, when the kernel returns, the
+  totals (`van-kernel: window calls: N map, N unmap, N protect, N
+  discard; N refused`); a kernel that keeps the bridge's rules makes no
+  refused call.
 - Threads: the kernel runs on a vCPU thread of its own (8 MiB stack) that
   blocks every signal but the synchronous fault signals; the engine runs on
   a 512 KiB stack and the device models' entry points (init, start, stop,
@@ -297,9 +307,10 @@ rest as for the Linux-host kernel, without its host-file options).
   latest). An engine run with a bit already set ends at once.
 - Faults: a `SIGSEGV` or `SIGBUS` handler on the vCPU thread's signal stack
   passes a fault whose pc lies in the kernel's text to the kernel's fault
-  hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30) and
-  resumes at the pc and registers it returns, the platform register left
-  as the host's; any other fault takes the default action.
+  hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30,
+  V0-V31, FPSR and FPCR) and resumes at the pc, sp, general registers and
+  V registers it returns, the platform register left as the host's; any
+  other fault takes the default action.
 - The rest of the table: monotonic and real-time clocks, the log (standard
   error), entropy (`getrandom`), the engine (`engine/`), the device runtime
   (this directory's C ABI, in engine mode, with physical memory the
@@ -320,8 +331,9 @@ relocations. `runtime-kernel-host` and `runtime-kernel-host-16k` (Linux)
 run the host on a stand-in image linked like the kernel
 (`tests/kernel_host/`): its relocated data, RAM aliased into the virtual
 area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
-host page and refused at 16 KiB, the timer ending the idle wait, and a
-fault in the virtual area passed to its hook and resumed. `runtime-config` checks the option file and boot.json; `runtime-board`
+host page and refused at 16 KiB, the timer ending the idle wait, a fault
+in the virtual area passed to its hook and resumed, and the host's count
+of window calls and refusals. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
