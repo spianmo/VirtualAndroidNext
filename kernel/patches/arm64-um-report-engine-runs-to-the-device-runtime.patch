@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 05:02:06 +0000
+Subject: [PATCH] arm64/um: report engine runs to the device runtime
+
+
+Host memory that the device runtime shows to the guest but does not
+own (a renderer's, through goldfish_address_space) may be freed by its
+owner once the runtime takes it back. A run of userspace on the engine
+that started before that may still reach it through the TLB until the
+run ends; the next run sees the new device-memory generation and drops
+the TLB.
+
+So engine_userspace() now tells the runtime where each run begins and
+ends: os_van_host_devmem_enter() replaces the generation read before
+the run (it returns the generation the run sees), and
+os_van_host_devmem_leave() follows the run, still with signals
+disabled. The runtime's removal of such memory waits until no run that
+may hold it is in progress. The ptrace and seccomp modes never map host
+memory without a file, so they need nothing here.
+---
+ arch/arm64/um/engine.c               | 10 ++++++++--
+ arch/arm64/um/os-Linux/van-host.c    | 10 ++++++++++
+ arch/um/include/shared/um_van_host.h |  8 ++++++++
+ 3 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+index 8241fa192e29d5eba383a49babb0f79fe4f68a0a..998d39ca61acdb3f8e054dd79f6fbaf9b92e2206 100644
+--- a/arch/arm64/um/engine.c
++++ b/arch/arm64/um/engine.c
+@@ -340,10 +340,12 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 		 * TLB (its page table entries need not have changed): drop
+ 		 * the TLB, translations stay. The vCPU's TLB holds only the
+ 		 * selected address space; another one is flushed when it is
+-		 * selected.
++		 * selected. The runtime learns where the run begins and
++		 * ends: host memory it takes back (a renderer's) stays valid
++		 * until a run that may hold it in the TLB has ended.
+ 		 */
+ 		if (uml_van_host_active) {
+-			unsigned long long gen = os_van_host_devmem_generation();
++			unsigned long long gen = os_van_host_devmem_enter();
+ 
+ 			if (gen != devmem_generation) {
+ 				devmem_generation = gen;
+@@ -354,6 +356,10 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 		unbacked_page = -1UL;
+ 		kind = os_engine_run(mm->context.engine, regs, ENGINE_BUDGET,
+ 				     step, &ex);
++#ifdef CONFIG_UML_VAN_HOST
++		if (uml_van_host_active)
++			os_van_host_devmem_leave();
++#endif
+ 		local_irq_enable();
+ 
+ 		regs->is_user = 1;
+diff --git a/arch/arm64/um/os-Linux/van-host.c b/arch/arm64/um/os-Linux/van-host.c
+index b20863204899dccbb2d3590b9d222b8be4ca5f6f..7e905ed309d7c5f04dbf5cf6bcbc0d8bb5fefe8d 100644
+--- a/arch/arm64/um/os-Linux/van-host.c
++++ b/arch/arm64/um/os-Linux/van-host.c
+@@ -287,6 +287,16 @@ unsigned long long os_van_host_devmem_generation(void)
+ 	return van_um_host_devmem_generation();
+ }
+ 
++unsigned long long os_van_host_devmem_enter(void)
++{
++	return van_um_host_devmem_enter();
++}
++
++void os_van_host_devmem_leave(void)
++{
++	van_um_host_devmem_leave();
++}
++
+ int os_van_host_devmem_fds(int *fds, int max)
+ {
+ 	int32_t got[8];
+diff --git a/arch/um/include/shared/um_van_host.h b/arch/um/include/shared/um_van_host.h
+index f32784350ff44218d2ddbf8816bf423b225df421..7eff87229355439f316fdca0eb427eb9e225b1b5 100644
+--- a/arch/um/include/shared/um_van_host.h
++++ b/arch/um/include/shared/um_van_host.h
+@@ -76,6 +76,14 @@ extern int os_van_host_devmem(unsigned long phys, void **host,
+ extern unsigned long long os_van_host_devmem_generation(void);
+ /* The files that back device memory (the stubs of the ptrace mode map them) */
+ extern int os_van_host_devmem_fds(int *fds, int max);
++/*
++ * Engine mode, around each run of userspace: enter returns the generation
++ * the run sees (its TLB is dropped when that changed); leave reports the
++ * run's end, after which host memory the runtime took back meanwhile is no
++ * longer in use and may be freed
++ */
++extern unsigned long long os_van_host_devmem_enter(void);
++extern void os_van_host_devmem_leave(void);
+ 
+ /* Kernel side */
+ struct mm_struct;

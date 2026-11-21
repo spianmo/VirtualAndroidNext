@@ -393,7 +393,11 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   arena, or the fault backing, which is `SIGBUS` on every access); the
   stubs inherit those files, and when the generation changed
   `current_mm_sync()` marks every present device-memory entry of the mm for
-  a new host mapping before its userspace runs.
+  a new host mapping before its userspace runs. Engine mode reports each
+  run's start and end (`os_van_host_devmem_enter()`, which returns the
+  generation the run sees, and `os_van_host_devmem_leave()`), so the
+  runtime frees host memory it took back (a renderer's) only after the
+  runs that could still reach it through the TLB.
 - Drivers: the goldfish pipe, sync and address-space drivers of the
   Android common kernel's virtual-device modules
   (`drivers/platform/goldfish/virtual-device/`, `GOLDFISH_PIPE_DPRCTD`,
