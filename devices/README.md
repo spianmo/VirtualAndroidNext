@@ -265,7 +265,11 @@ base. The runtime maps host blocks into that guest-physical range through
   host call still running after 10 s aborts the process (as
   `EventLoop::stop()` does) rather than letting it run on freed memory.
 - Host APIs that wait for the guest (`GoldfishSync::create_*`) are bounded
-  (5 s default) and must run on host threads, not vCPUs.
+  (5 s default) and must run on host threads of their own: never on a vCPU,
+  and never on the board's scheduler or executor threads, whose timers and
+  tasks the guest's reply may need (goldfish_sync's pacing raises its line
+  again from a scheduler timer). They refuse inside a device handler and on
+  a thread `Scheduler::on_scheduler_thread()` reports (`EventLoop` does).
 
 ## Board options
 

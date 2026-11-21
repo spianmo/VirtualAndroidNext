@@ -195,3 +195,46 @@ TEST(stop_destroys_dropped_tasks)
     }
     CHECK_EQ(alive.load(), 0);
 }
+
+TEST(deferred_start_runs_earlier_work_after_start)
+{
+    HostClock clock;
+    std::atomic<int> ran{0};
+    std::atomic<bool> on_loop{false};
+    EventLoop loop(clock, "deferred", EventLoop::Start::Later);
+    CHECK(!loop.started());
+    loop.post([&] {
+        on_loop = loop.on_loop_thread();
+        ran++;
+    });
+    loop.schedule_at(clock.now_ns(), [&] { ran++; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_EQ(ran.load(), 0);
+    loop.start();
+    loop.start();  // no-op
+    CHECK(loop.started());
+    CHECK(eventually([&] { return ran.load() == 2; }));
+    CHECK(on_loop.load());
+    loop.stop();
+}
+
+TEST(deferred_loop_that_never_starts_destroys_its_work)
+{
+    HostClock clock;
+    std::atomic<int> alive{0};
+    std::atomic<int> ran{0};
+    {
+        EventLoop loop(clock, "never", EventLoop::Start::Later);
+        {
+            Token t(alive);
+            loop.post([t, &ran] { ran++; });
+            loop.schedule_at(clock.now_ns(), [t, &ran] { ran++; });
+        }
+        CHECK_EQ(alive.load(), 2);
+        loop.stop();
+        CHECK_EQ(alive.load(), 0);
+        loop.start();  // stopped: stays stopped
+        CHECK(!loop.started());
+    }
+    CHECK_EQ(ran.load(), 0);
+}

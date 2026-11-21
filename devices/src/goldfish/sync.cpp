@@ -257,6 +257,13 @@ bool GoldfishSync::send_and_wait(uint32_t cmd, uint64_t handle, uint32_t time_ar
             "blocking host command %u on a vCPU thread; refusing to deadlock", cmd);
         return false;
     }
+    // The reraise timer runs there: with the window full, the command
+    // would wait for it.
+    if (options_.scheduler && options_.scheduler->on_scheduler_thread()) {
+        log(LogLevel::Error, "goldfish_sync",
+            "blocking host command %u on the scheduler thread; refusing to deadlock", cmd);
+        return false;
+    }
     Waiter w;
     std::unique_lock lock(mutex_);
     if (!guest_ready_) return false;

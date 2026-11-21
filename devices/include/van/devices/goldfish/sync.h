@@ -90,7 +90,10 @@ public:
     // True once the guest driver probed the device (wrote INIT).
     bool guest_ready() const;
     // Guest timeline handle, or 0. Blocks for the guest's reply, so it must
-    // not run on a vCPU thread (it refuses inside this device's handlers).
+    // not run on a vCPU thread nor on the scheduler's thread, whose timer
+    // may have to raise the line again before the guest can reply (it
+    // refuses inside this device's handlers and on a scheduler thread that
+    // Scheduler::on_scheduler_thread() reports).
     uint64_t create_timeline();
     // Fence fd allocated in the guest's worker, or -1. Blocks like
     // create_timeline().

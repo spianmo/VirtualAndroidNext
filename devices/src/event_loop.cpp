@@ -16,11 +16,23 @@ constexpr uint64_t kMaxSleepNs = 100 * kNsPerMs;
 
 }  // namespace
 
-EventLoop::EventLoop(const Clock& clock, std::string name) : clock_(clock), name_(std::move(name))
+EventLoop::EventLoop(const Clock& clock, std::string name, Start when) : clock_(clock), name_(std::move(name))
+{
+    if (when == Start::Now) start();
+}
+
+void EventLoop::start()
 {
     std::lock_guard lock(mutex_);
+    if (thread_.joinable() || stopping_) return;
     thread_ = std::thread([this] { run(); });
     thread_id_ = thread_.get_id();
+}
+
+bool EventLoop::started() const
+{
+    std::lock_guard lock(mutex_);
+    return thread_.joinable();
 }
 
 EventLoop::~EventLoop() { stop(); }
@@ -113,7 +125,17 @@ void EventLoop::stop(uint64_t timeout_ns)
 {
     {
         std::unique_lock lock(mutex_);
-        if (!thread_.joinable()) return;
+        if (!thread_.joinable()) {
+            // Never started: drop what was posted, outside the lock.
+            stopping_ = true;
+            std::deque<std::function<void()>> dropped_tasks;
+            dropped_tasks.swap(tasks_);
+            std::map<std::pair<uint64_t, uint64_t>, TimerCallback> dropped_timers;
+            dropped_timers.swap(timers_);
+            timer_deadline_.clear();
+            lock.unlock();
+            return;
+        }
         stopping_ = true;
         wake_.notify_all();
         if (on_loop_thread()) {

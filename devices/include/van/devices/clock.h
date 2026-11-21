@@ -45,6 +45,10 @@ public:
     // Removes a callback that has not started; true if it was removed. Never
     // waits for a running callback. Thread-safe.
     virtual bool cancel(uint64_t id) = 0;
+    // True on a thread that runs this scheduler's callbacks: a call that
+    // waits for one of them (a device's timer) must not wait there. A
+    // scheduler that cannot tell says false.
+    virtual bool on_scheduler_thread() const { return false; }
 };
 
 // One re-armable timer of a device, on top of a Scheduler.

@@ -33,8 +33,13 @@ public:
 
 class EventLoop final : public Executor, public Scheduler {
 public:
-    // `clock` must outlive the loop. The thread starts at construction.
-    explicit EventLoop(const Clock& clock, std::string name = "van-devices");
+    enum class Start { Now, Later };
+
+    // `clock` must outlive the loop. The thread starts at construction, or
+    // with Start::Later at start(); tasks and timers posted before then wait
+    // for it (an embedder that builds the board before it may create
+    // threads, as the UML runtime does).
+    explicit EventLoop(const Clock& clock, std::string name = "van-devices", Start when = Start::Now);
     ~EventLoop() override;
     EventLoop(const EventLoop&) = delete;
     EventLoop& operator=(const EventLoop&) = delete;
@@ -44,6 +49,7 @@ public:
     const Clock& clock() const override { return clock_; }
     uint64_t schedule_at(uint64_t deadline_ns, TimerCallback fn) override;
     bool cancel(uint64_t id) override;
+    bool on_scheduler_thread() const override { return on_loop_thread(); }
 
     // Stops the thread after the task that is running; pending tasks and
     // timers are destroyed without running (outside the loop's lock), and
@@ -51,6 +57,11 @@ public:
     // `timeout_ns` and aborts the process if the thread does not stop (a
     // callback hung). Idempotent.
     void stop(uint64_t timeout_ns = 10 * kNsPerSec);
+
+    // Starts the thread of a Start::Later loop (the calling thread's signal
+    // mask is inherited). No-op once started or stopped.
+    void start();
+    bool started() const;
 
     bool on_loop_thread() const { return std::this_thread::get_id() == thread_id_; }
 

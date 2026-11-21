@@ -351,6 +351,49 @@ TEST(blocking_calls_refuse_vcpu_threads)
     CHECK_EQ(rig.dev.pending_commands(), 0u);
 }
 
+TEST(blocking_calls_refuse_the_scheduler_thread)
+{
+    // Its reraise timer runs there: a wait there could only time out.
+    HostClock clock;
+    EventLoop loop(clock);
+    GoldfishSync::Options o;
+    o.scheduler = &loop;
+    Rig rig(o);
+    REQUIRE(rig.guest.probe());
+    std::promise<uint64_t> result;
+    auto got = result.get_future();
+    const auto start = std::chrono::steady_clock::now();
+    loop.post([&] { result.set_value(rig.dev.create_timeline()); });
+    REQUIRE(got.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    CHECK_EQ(got.get(), 0u);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    CHECK_EQ(rig.dev.pending_commands(), 0u);
+    CHECK(!loop.on_scheduler_thread());
+}
+
+TEST(blocking_call_while_paused_completes_on_a_host_thread)
+{
+    // The window is full and the line is down; a host thread's
+    // create_timeline() is delivered once the scheduler's timer raises the
+    // line again.
+    HostClock clock;
+    EventLoop loop(clock);
+    GoldfishSync::Options o;
+    o.scheduler = &loop;
+    o.reraise_delay_ns = 20 * kNsPerMs;
+    Rig rig(o);
+    REQUIRE(rig.guest.probe());
+    for (int i = 0; i < 40; i++) rig.dev.timeline_inc(0x77, 1);
+    CHECK_EQ(rig.guest.interrupt(), 32u);
+    CHECK(!rig.irqs.pending(kLine));  // paused
+    rig.guest.work();
+    auto tl = std::async(std::launch::async, [&] { return rig.dev.create_timeline(); });
+    CHECK(rig.guest.serve([&] { return tl.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+    CHECK_EQ(tl.get(), 0xffff000000000000ull);
+    CHECK(!rig.guest.overflow);
+    CHECK_EQ(rig.dev.pending_commands(), 0u);
+}
+
 TEST(reset_and_timeout_fail_waiters)
 {
     GoldfishSync::Options o;
