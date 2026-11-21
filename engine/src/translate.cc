@@ -1082,7 +1082,7 @@ bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
 }  // namespace
 
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns) {
+                       uint32_t max_insns, bool head) {
     *exit = {};
     if (pc & 3) {
         exit->kind = VAN_EXIT_PC_ALIGNMENT;
@@ -1156,6 +1156,30 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     }
     if (!t.ended) t.goto_pc(t.pc);
 
+    // Head: the block's entry counter, then its precompiled code (whose
+    // fallback is the stream behind it). Inserted in front of the stream.
+    BlockHead bh;
+    if (head) {
+        block_head(e, as, pc, t.code, t.idx, &bh);
+        uint64_t hw[6];
+        uint32_t nh = 0;
+        if (bh.prof) {
+            hw[nh++] = gaddr(G_count);
+            hw[nh++] = reinterpret_cast<uint64_t>(&bh.prof->count);
+        }
+        if (bh.fn) {
+            hw[nh++] = gaddr(G_pre_call);
+            hw[nh++] = reinterpret_cast<uint64_t>(bh.fn);
+            hw[nh++] = reinterpret_cast<uint64_t>(bh.ctx);
+            hw[nh++] = pc;
+        }
+        if (nh) {
+            t.w.insert(t.w.begin(), hw, hw + nh);
+            for (uint16_t& s : t.slot_start) s = uint16_t(s + nh);
+            for (Tx::Fix& f : t.fixes) f.word += nh;
+        }
+    }
+
     // Layout: [pad][Block*][stream][records]
     size_t rec_bytes = 0;
     std::vector<size_t> rec_off(t.recs.size());
@@ -1217,6 +1241,10 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         b->stream[f.word] = (addr << f.shift) | f.low;
     }
     b->slot_start = std::move(t.slot_start);
+    if (bh.fn) {
+        b->pre = bh.pre;
+        b->pre_gen = bh.pre_gen;
+    }
     Link& s = b->self;
     s.gadget = reinterpret_cast<const void*>(b->stream[0]);
     s.op = &b->stream[1];
@@ -1228,6 +1256,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     if (c) {
         c->stats.blocks_translated++;
         c->stats.insns_translated += b->ninsn;
+        if (b->pre) c->stats.blocks_precompiled++;
     }
     return b;
 }

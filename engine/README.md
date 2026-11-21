@@ -18,6 +18,8 @@ from `van_run()` to the caller on the same host thread.
 | `src/translate.cc` | block builder and the per-form emitters, fusions |
 | `src/exec.cc` | run loop, block cache, chaining, TLB fills, slow paths, invalidation, C API |
 | `src/decode.cc`, `src/profile.cc` | table lookup, DecodeBitMasks; EL0 ID-register rules |
+| `src/codeid.cc` | code identity: the content hash, declared file mappings, the block profile, precompiled-code registrations and the block head that ties them to a translation |
+| `tools/` | `van_hotset` (library: the profile as a hot-set file, file ids of paths) and `van_hotset.py` (merges, shows and checks hot-set files) |
 | `tests/` | unit, differential, stress, tooling and perf tests; `a64_inventory.tsv` |
 | `harness/` | `van-user`, the Linux user-mode harness that runs real AArch64 programs (static binaries, busybox, the image's toybox through `linker64`) on the engine; see [`harness/README.md`](harness/README.md) |
 
@@ -183,6 +185,89 @@ the generators, never their output.
   with `VAN_ENGINE_TEST_HOOKS`, calls a hook there; `engine-code-race` and
   `engine-code-stress-jitter` link it.
 
+### Code identity, profile and precompiled code
+
+- Content hash: `van_code_hash(words, n)` of a block's instruction words
+  (32-bit values, from its first instruction), all arithmetic mod 2^64:
+  `h = 0x56414e434f444531 ^ (n * 0x9e3779b97f4a7c15)`; per word `w`:
+  `k = rotl(w * 0x87c37b91114253d5, 31) * 0x4cf5ad432745937f`,
+  `h = rotl(h ^ k, 27) * 5 + 0x52dce729`; then `h ^= n` and murmur3's
+  fmix64 (`h ^= h >> 33; h *= 0xff51afd7ed558ccd; h ^= h >> 33;
+  h *= 0xc4ceb9fe1a85ec53; h ^= h >> 33`). It identifies code across runs,
+  processes and load addresses; matching always compares the words too.
+- File identity: `van_aspace_map_file(as, va, len, file_id, offset)`
+  declares a page-aligned range as a mapping of an opaque nonzero file id at
+  a file offset; later declarations replace overlapping parts,
+  `van_aspace_unmap_file()` removes them. Both drop the translations in the
+  range (so a translation carries the identity declared when it was made)
+  and may run while vCPUs run. The declarations live in the address space;
+  the engine reads them only to label profile entries.
+- Profile (`VAN_ENGINE_F_PROFILE` at engine creation; off by default): one
+  entry per distinct `(hash, words, file id, file offset of the first
+  instruction)`, shared across address spaces and living as long as the
+  engine, counting entries into blocks with that key.
+  `van_engine_profile_size/read/reset` read and zero it; entries are only
+  appended. Counts are plain increments (concurrent entries into one block
+  may lose some). Single-step blocks are not counted. Without the flag no
+  block carries a counter, so the off state runs exactly the code it ran
+  before profiling existed.
+- Block head: a translated block (not a single-step one) starts with
+  `count` (operand: the entry's counter) when the engine profiles, then
+  `pre_call` (operand: the code; data: its context and the block's PC) when
+  a precompiled registration matches the block's words; the block's own
+  stream follows and is the fallback. The per-instruction map counts the
+  head as part of the first instruction.
+- Precompiled code: `van_engine_register_precompiled()` takes data only (the
+  guest words, a per-instruction entry table, a context; the engine copies
+  them and indexes the content hash of every suffix `words[i..n)` that has
+  an entry). A new block whose words equal such a suffix enters `entries[i]`.
+  Blocks cut differently (page end, `max_block_insns`) do not match and run
+  on gadgets. Registration applies to translations made afterwards;
+  unregistration drops the translations that use it (and makes translations
+  in flight transient). Stale code needs nothing special: IC IVAU,
+  `van_engine_invalidate_code()` and mapping changes drop the translation
+  like any other, and the new words no longer match.
+- Precompiled ABI (`engine.h` has the details): `fn(state, env, ctx)` is an
+  AAPCS64 function called from `pre_call` with the guest's FPCR/FPSR
+  installed, `state->pc` = the entry PC and NZCV in `state->pstate`. It
+  runs guest instructions on the register file and guest memory through the
+  vCPU's TLBs in `env` (a hit needs the entry at the first byte's page
+  tagged with the last byte's page, like the gadgets' probe) and returns
+  `{pc, reason}` at an instruction boundary: `NEXT` continues at `pc` like an
+  indirect branch (pending bits, budget, PC alignment checked there);
+  `FALLBACK` means the instruction at `pc` must run on gadgets (TLB miss, a
+  fault, an uncovered instruction, exclusives, system calls) with the state
+  exactly as before it. FALLBACK at the entry PC runs the block's own stream;
+  at another PC the engine continues there through the indirect table (the
+  block there may enter the code again; a second fallback at its entry runs
+  its stream), so faults are the gadget path's, precise and restartable.
+  Budget: the block is charged as a whole on entry. The code returns within
+  a bounded number of instructions.
+
+### Hot-set files
+
+Version 1, text (`tools/van_hotset.py`, `tools/hotset.h`):
+
+```text
+van-hotset 1
+runs <n>
+file <file id> <name>
+block <count> <hash> <file id> <offset> <words>
+```
+
+Lines starting with `#` and empty lines are ignored; fields are separated by
+one space and a file's name is the rest of its line. Ids and hashes are 16
+lowercase hex digits, the offset is hex (`-` when the file id is 0), the
+count decimal, and `<words>` the block's words as comma-separated 8-digit
+hex, or `@<n>` (n words at the offset of the file; file-backed blocks only).
+A block is identified by `(hash, file id, offset, word count)`; merging sums
+counts and runs. Writers list files first and blocks by decreasing count.
+`van_hotset.py merge -o OUT IN...` merges files (IN: files, or directories
+of `*.hotset` files), `show` prints totals, coverage (blocks holding
+50/90/99% of the executed instructions, counted as entries times words) and
+the hottest blocks, `check [--root DIR]` validates hashes and, under a guest
+root, the words of file-backed blocks against the files.
+
 ### Exclusives and atomics
 
 - LSE atomics (LD<op>, ST<op>, SWP, CAS, CASP, every A/L/AL variant and size)
@@ -257,6 +342,11 @@ the generators, never their output.
   baked-register specializations yet.
 - Gadget names exist only in the tests (`tests/gadget_names.h`); the library
   carries the gadget addresses.
+- `pre_call` is the only gadget that calls code outside the engine: it
+  spills NZCV to the register file, calls the precompiled entry through its
+  operand (an AAPCS64 call; x19-x29 survive it, x19 holds the entry PC) and
+  reloads NZCV, so it is declared flag-setting. The vCPU block holds the
+  pointer to the vCPU's `van_precompiled_env` at `VC_PRE_ENV`.
 
 ### CPU profile
 
@@ -310,14 +400,15 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C |
+| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget, chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C; the content hash's fixed values, profile counts (chained entries, sharing by content across addresses and address spaces, file identity with split and removed declarations, reset, single steps uncounted, off by default); precompiled code with a test-only precompiled block (`tests/test_codeid.cc`, implementing a ten-instruction block natively through the TLBs): results equal to the gadget path with cold and warm TLBs, a forced return at every instruction boundary (NEXT and FALLBACK), entry at every PC of the block and at another address, an uncovered instruction, precise page and permission faults in the middle, IC IVAU, host invalidation and unregistration dropping its use, no match for blocks cut differently, profile counting, interrupts and the budget around it |
 | `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align (also with SP misaligned; the class must raise SP alignment faults), sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
 | `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting, completing each version with DC CVAU/DSB/IC IVAU/DSB/ISB and then publishing its number, while synchronized runners read that number, execute ISB behind a control dependency and call the function through the table (BLR) and a direct link (BL), another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, a runner never runs a version older than the newest it ran minus one (calls that ran the previous version are counted, not failed), a synchronized runner never one older than the number it read, and the last version is seen at the end (run it, the jitter variant and `engine-code-race` under ASan and ThreadSanitizer too, see below) |
 | `engine-code-stress-jitter` | unit | `engine-code-stress` on `van_engine_hooked` with random busy-wait delays by role at the interleaving points; a runner runs the previous version after a newer one (allowed, counted) in roughly one run in seven |
 | `engine-code-race` | unit | fixed orderings of translation, a writer's store and IC IVAU, and unrelated invalidations on vCPUs paused at the interleaving points: the CoFF outcome of a raced translation, no code older than a completed IC IVAU after a newer version, raced translations never cached, the new version on `van_run` entry after IC IVAU completed and, inside one `van_run`, after a flag plus ISB through a patched BL link and through the indirect table. Each case keeps three kinds of checks apart: the architecture's rules (`CHECK_EQ`, `ALLOWED` with every permitted outcome), that its ordering was reached (`REACHED`), and, where the architecture allows several outcomes, the one this engine produces (`ENGINE`, e.g. version 1 after 2 in the CoFF case); an engine with stronger fetch changes only the last |
 | `engine-tsan-scope` | unit | ThreadSanitizer builds only: the built-in suppressions hide races on guest memory and nothing else. Two vCPUs race on the same guest bytes through every slow-path copy (GPR and vector accesses across a page, structure accesses through the bounce buffer, DC ZVA): no report may remain; two vCPUs miss the TLB on fresh pages whose provider bumps a plain counter: that race must be reported |
-| `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results |
+| `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results (`--profile`: the same with block counters) |
+| `engine-hotset` | tooling | `tools/van_hotset.py` on files written by the engine and `van_hotset` (`engine_hotset_writer`): the content hash's fixed values, counts, file ids and offsets of a known loop, merging of runs, references and `--min-count`, `check` against a guest root (links followed inside it), malformed files refused |
 | `engine-gadget-bank` | tooling | generator self-checks and invariants on the disassembled bank, including the stub table (one `<insn>; ret` per stub, only x9/x12, NZCV writes only in flag-writing forms) |
 | `engine-inventory` | tooling | the inventory matches the decode table and names existing tests; every implemented form names a differential class (or `nodiff:profile`/`nodiff:clock` with a unit test) |
 | `engine-llvm-profile` | tooling | over the FP/SIMD, load/store, integer data-processing and branch/system spaces, the encodings the engine runs are exactly those LLVM's disassembler decodes with the profile's features, except system forms EL0 cannot execute (listed in the script); needs llvm-objdump |

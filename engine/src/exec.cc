@@ -367,6 +367,27 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
     for (Block* b : victims) kill_block(e, b);
 }
 
+void drop_code_range(van_aspace* as, uint64_t va, uint64_t len) {
+    van_engine* e = as->e;
+    const PageRange r = page_range(va, len);
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->map_gen.fetch_add(1, std::memory_order_release);
+    if (r.all) kill_all(e, as);
+    else
+        for (Block* b : blocks_in(as, r)) kill_block(e, b);
+    free_dead(e);
+}
+
+void drop_precompiled(van_engine* e, const PreReg* r) {
+    std::lock_guard<std::mutex> lock(e->mu);
+    std::vector<Block*> victims;
+    for (van_aspace* as : e->spaces)
+        for (auto& [k, b] : as->blocks)
+            if (b->pre == r) victims.push_back(b);
+    for (Block* b : victims) kill_block(e, b);
+    free_dead(e);
+}
+
 void out_of_memory(const char* what) {
     std::fprintf(stderr, "van engine: out of memory (%s)\n", what);
     std::abort();
@@ -396,7 +417,7 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
         }
         const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
         lk.unlock();
-        Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0);
+        Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode != kModeStep);
         if (nb) VAN_TEST_POINT(kTranslated, c, pc);
         lk.lock();
         if (!nb) return nullptr;
@@ -406,7 +427,8 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
             continue;
         }
         if (as->map_gen.load(std::memory_order_relaxed) != mg ||
-            e->code_gen[code_bucket(nb->host_page)].load(std::memory_order_relaxed) != nb->code_gen) {
+            e->code_gen[code_bucket(nb->host_page)].load(std::memory_order_relaxed) != nb->code_gen ||
+            (nb->pre && e->pre_gen.load(std::memory_order_acquire) != nb->pre_gen)) {
             *transient = true;
             return nb;
         }
@@ -696,6 +718,7 @@ van_engine* van_engine_create(const van_engine_config* cfg) {
     if (e->cfg.max_block_insns == 0) e->cfg.max_block_insns = 256;
     if (e->cfg.max_block_insns > 1024) e->cfg.max_block_insns = 1024;
     if (e->cfg.cache_bytes == 0) e->cfg.cache_bytes = kDefaultCacheBytes;
+    e->profile = (e->cfg.flags & VAN_ENGINE_F_PROFILE) != 0;
     Link& s = e->sentinel;
     s.gadget = kGadgetAddr[G_unresolved];
     s.op = reinterpret_cast<const uint64_t*>(&s.self);
@@ -824,6 +847,13 @@ van_cpu* van_cpu_create(van_engine* e) {
     }
     tlb_init(c->a.rtlb);
     tlb_init(c->a.wtlb);
+    static_assert(sizeof(van_tlb_entry) == sizeof(TlbEntry) && offsetof(van_tlb_entry, tag) == 0 &&
+                  offsetof(van_tlb_entry, addend) == 8);
+    c->pre_env.rtlb = reinterpret_cast<const van_tlb_entry*>(c->a.rtlb);
+    c->pre_env.wtlb = reinterpret_cast<const van_tlb_entry*>(c->a.wtlb);
+    c->pre_env.pending = &c->a.pending;
+    c->pre_env.tlb_mask = VAN_TLB_ENTRIES - 1;
+    c->a.pre_env = &c->pre_env;
     c->tlb_log.reserve(kTlbLogMax);
     ring_clear(e, &c->a);
     std::lock_guard<std::mutex> lock(e->mu);

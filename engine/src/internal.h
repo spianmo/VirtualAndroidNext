@@ -8,6 +8,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -138,7 +141,8 @@ struct VcpuAsm {
     uint64_t exit_raw;
     uint64_t nzcv_spill;
     van_cpu_state* state;
-    uint64_t reserved[5];
+    const van_precompiled_env* pre_env;  // argument of precompiled code
+    uint64_t reserved[4];
     PcLink ring[VAN_RING_ENTRIES];
 };
 static_assert(offsetof(VcpuAsm, pending) == VAN_VC_PENDING);
@@ -153,8 +157,53 @@ static_assert(offsetof(VcpuAsm, exit_link) == VAN_VC_EXIT_LINK);
 static_assert(offsetof(VcpuAsm, exit_raw) == VAN_VC_EXIT_RAW);
 static_assert(offsetof(VcpuAsm, nzcv_spill) == VAN_VC_NZCV_SPILL);
 static_assert(offsetof(VcpuAsm, state) == VAN_VC_STATE);
+static_assert(offsetof(VcpuAsm, pre_env) == VAN_VC_PRE_ENV);
 static_assert(offsetof(VcpuAsm, ring) == VAN_VC_RING);
 static_assert(sizeof(VcpuAsm) == VAN_VC_ASM_SIZE);
+
+// ---- profile and precompiled code ------------------------------------------------
+// One profile entry per distinct block (content hash, words, file identity).
+// Entries live as long as the engine: the count gadget of every block with
+// that key increments `count` through a pointer baked into its stream.
+struct ProfEntry {
+    uint64_t count = 0;  // written by the count gadget (plain add), read relaxed
+    uint64_t hash = 0;
+    uint64_t file_id = 0;
+    uint64_t file_off = 0;
+    uint32_t nwords = 0;
+    std::unique_ptr<uint32_t[]> words;
+};
+
+// A precompiled-code registration (copied from van_precompiled_block).
+struct PreReg {
+    uint64_t handle = 0;
+    std::vector<uint32_t> words;
+    std::vector<van_precompiled_fn> entries;
+    void* ctx = nullptr;
+    bool live = true;  // aux_mu
+};
+
+// A declared file mapping of an address space: [start, end) maps file `id`
+// at `off` (the offset of start).
+struct FileRange {
+    uint64_t end;
+    uint64_t id;
+    uint64_t off;
+};
+
+uint64_t code_hash(const uint32_t* words, size_t n);
+
+// What a new block starts with: its profile counter and its precompiled
+// entry (block_head looks both up for the block's words; takes aux_mu).
+struct BlockHead {
+    ProfEntry* prof = nullptr;
+    const PreReg* pre = nullptr;
+    van_precompiled_fn fn = nullptr;
+    void* ctx = nullptr;
+    uint64_t pre_gen = 0;
+};
+void block_head(van_engine* e, const van_aspace* as, uint64_t pc, const uint32_t* words, uint32_t n,
+                BlockHead* out);
 
 // ---- translated blocks ------------------------------------------------------------
 struct Block {
@@ -175,6 +224,8 @@ struct Block {
     std::vector<Link*> exits;    // links owned by this block
     Link* in_head = nullptr;     // incoming direct links
     std::vector<uint16_t> slot_start;  // per instruction: first stream word
+    const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
+    uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
 };
 
 inline Block* block_of_stream(const uint64_t* stream) {
@@ -295,9 +346,11 @@ struct Tx {
 // Translates the block at pc without engine locks (the caller publishes it).
 // On an instruction-fetch problem returns null and fills *exit
 // (PageFault/PcAlignment). Aborts the process when memory runs out.
-// max_insns 0 selects the engine's max_block_insns.
+// max_insns 0 selects the engine's max_block_insns. A block with a head
+// (every block but single-step ones) starts with the profile counter and the
+// precompiled-code call when the engine has them for its words.
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns = 0);
+                       uint32_t max_insns = 0, bool head = true);
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
@@ -376,6 +429,19 @@ struct van_engine {
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
     std::atomic<uint64_t> code_gen[van::kCodeGenBuckets]{};
+
+    // Profile, precompiled registrations and the address spaces' file maps.
+    // Translation reads them without mu; lock order mu before aux_mu.
+    std::mutex aux_mu;
+    bool profile = false;                              // VAN_ENGINE_F_PROFILE (immutable)
+    std::deque<van::ProfEntry> prof;                   // append-only, stable addresses
+    std::unordered_map<uint64_t, std::vector<uint32_t>> prof_index;  // key hash -> indices
+    std::vector<std::unique_ptr<van::PreReg>> pre_regs;  // freed with the engine
+    // content hash of words[i..n) -> (registration, i) for every entry i
+    std::unordered_map<uint64_t, std::vector<std::pair<van::PreReg*, uint32_t>>> pre_index;
+    uint64_t next_pre_handle = 1;
+    std::atomic<size_t> pre_live{0};  // live registrations: translation skips the lookup at 0
+    std::atomic<uint64_t> pre_gen{0}; // bumped by every unregistration
 };
 
 struct van_aspace {
@@ -388,6 +454,7 @@ struct van_aspace {
     van::PcLink* itab = nullptr;                      // VAN_ITAB_ENTRIES
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
     uint64_t live_blocks = 0;
+    std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
 };
 
 struct van_cpu {
@@ -396,6 +463,7 @@ struct van_cpu {
     van_aspace* as = nullptr;
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER
     van_stats stats{};  // written by the owner only
+    van_precompiled_env pre_env{};  // TLBs and pending word for precompiled code
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
     std::atomic<bool> running{false};  // inside van_run past its first quiescent point
     uint64_t qgen = 0;                 // engine gen at the last quiescent point (mutex)
@@ -424,6 +492,11 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len);
 void free_dead(van_engine* e);
 void ring_clear(van_engine* e, VcpuAsm* a);  // the owner's ring, or one that is not running
 void itab_clear(van_engine* e, PcLink* itab);
+// Drops the translations whose PC is in the untagged [va, va+len) and makes
+// translations in flight transient (takes the mutex; TLBs stay).
+void drop_code_range(van_aspace* as, uint64_t va, uint64_t len);
+// Drops every translation that enters r's code (takes the mutex).
+void drop_precompiled(van_engine* e, const PreReg* r);
 }  // namespace van
 
 inline uint32_t van::form_field(const FormDesc* f, uint32_t insn, const char* name, bool* found) {

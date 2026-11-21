@@ -65,7 +65,7 @@ VC = {  # van_cpu asm block (x25)
     "VC_WTLB": 0x10, "VC_BUDGET": 0x18, "VC_ITAB": 0x20,
     "VC_EXIT_CURSOR": 0x28, "VC_EXIT_BLOCK": 0x30, "VC_EXIT_LINK": 0x38,
     "VC_EXIT_RAW": 0x40, "VC_NZCV_SPILL": 0x48, "VC_STATE": 0x50,
-    "VC_RING": 0x80, "VC_ASM_SIZE": 0x180,
+    "VC_PRE_ENV": 0x58, "VC_RING": 0x80, "VC_ASM_SIZE": 0x180,
 }
 LK = {  # Link record
     "LK_GADGET": 0x00, "LK_OP": 0x08, "LK_PC": 0x10, "LK_SELF": 0x18,
@@ -1470,6 +1470,37 @@ def gen_cache_va(b: Bank) -> None:
           + NEXT + ["1:"] + call_helper("van_h_dc_va", ["mov x1, x9", "mov x2, x22", "mov w3, #0"]))
 
 
+def gen_block_head(b: Bank) -> None:
+    # Block entry counter (profiling engines): op = &counter. A plain
+    # increment; blocks that several vCPUs enter at once may lose counts.
+    b.add("count", ["ldr x9, [x22]", "add x9, x9, #1", "str x9, [x22]"] + NEXT)
+    # Precompiled code: op = fn; data = {ctx, entry pc}. Calls
+    # fn(state, env, ctx) with NZCV in state->pstate and pc = entry pc; it
+    # returns {pc x0, reason x1}. NEXT, or FALLBACK at another pc, continues
+    # at pc like an indirect branch; FALLBACK at the entry runs the block's
+    # own stream, which follows this entry. Flag-setting: the code's NZCV
+    # comes back from state->pstate.
+    b.add("pre_call", [
+        "ldp x2, x19, [x21], #16",
+        "mrs x9, nzcv",
+        f"ldr x10, [x20, #{ST['ST_PSTATE']}]",
+        "and x10, x10, #0xffffffff0fffffff", "orr x10, x10, x9",
+        f"str x10, [x20, #{ST['ST_PSTATE']}]",
+        f"str x19, [x20, #{ST['ST_PC']}]",
+        "mov x0, x20",
+        f"ldr x1, [x25, #{VC['VC_PRE_ENV']}]",
+        "blr x22",
+        f"ldr x9, [x20, #{ST['ST_PSTATE']}]",
+        "and x9, x9, #0xf0000000",
+        "msr nzcv, x9",
+        "cbz x1, 1f",
+        "eor x9, x0, x19",
+        "cbnz x9, 1f"] + NEXT + [
+        "1:",
+        "lsl x9, x0, #8", "asr x9, x9, #8",
+        "b S(van_indirect)"], True)
+
+
 def build() -> tuple[Bank, list[str]]:
     # New families go last: moving existing gadgets changes host branch
     # prediction (docs/optimization-history.md).
@@ -1487,6 +1518,7 @@ def build() -> tuple[Bank, list[str]]:
     gen_exclusives(b)
     gen_ordered_off(b)
     gen_cache_va(b)
+    gen_block_head(b)
     return b, tails()
 
 

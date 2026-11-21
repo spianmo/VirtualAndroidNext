@@ -150,7 +150,13 @@ typedef struct van_engine_config {
     /* Translation cache budget in bytes over all address spaces; 0 selects
        256 MiB. Translating past it first drops every translation. */
     size_t cache_bytes;
+    /* VAN_ENGINE_F_*; 0 for none. */
+    uint32_t flags;
+    uint32_t reserved;
 } van_engine_config;
+
+/* van_engine_config.flags */
+#define VAN_ENGINE_F_PROFILE 0x1u /* count block entries (van_engine_profile_read) */
 
 typedef struct van_engine van_engine;
 typedef struct van_aspace van_aspace;
@@ -168,6 +174,7 @@ typedef struct van_stats {
     uint64_t tlb_flushes;       /* full flushes */
     uint64_t slow_accesses;     /* loads/stores completed by the slow path */
     uint64_t blocks_invalidated;/* in this vCPU's current address space */
+    uint64_t blocks_precompiled;/* translations by this vCPU that enter precompiled code */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
@@ -226,6 +233,146 @@ uint32_t van_run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* exit)
  * set at the call are reported first, before the instruction runs.
  */
 uint32_t van_run_step(van_cpu* c, van_cpu_state* st, van_exit* exit);
+
+/*
+ * Code identity, profiling and precompiled code.
+ *
+ * Content hash: van_code_hash() of a block's guest instruction words (the
+ * words as they are in memory, little-endian, from its first instruction).
+ * The function is fixed (engine/README.md gives it) so tools compute the same
+ * value; it identifies code across runs, processes and load addresses.
+ */
+uint64_t van_code_hash(const uint32_t* words, size_t nwords);
+
+/*
+ * File identity: [va, va+len) (page aligned; len rounded up to pages) maps
+ * file_id (opaque, nonzero; e.g. a hash of the path, or device and inode) at
+ * file_offset (the offset of va). A declaration replaces the overlapping
+ * parts of earlier ones; van_aspace_unmap_file() removes the declarations in
+ * a range (any range, cut at the top like invalidations). Both drop the
+ * translations whose PC is in the range, so every translation carries the
+ * identity declared when it was made, and may run while vCPUs run (like IC
+ * IVAU). Profile entries of blocks in a declared range carry the file and the
+ * file offset of the block's first instruction. Returns 0, or -1 for a
+ * misaligned va, file_id 0 or a range past the 56-bit address space.
+ */
+int van_aspace_map_file(van_aspace* as, uint64_t va, uint64_t len, uint64_t file_id,
+                        uint64_t file_offset);
+void van_aspace_unmap_file(van_aspace* as, uint64_t va, uint64_t len);
+
+/*
+ * Profile (engines created with VAN_ENGINE_F_PROFILE): one entry per distinct
+ * block, keyed by its content hash, file id and file offset (blocks with the
+ * same words in the same place of the same file share an entry across
+ * address spaces), counting entries into the block. Entries are only
+ * appended (indices are stable) and live as long as the engine. Counts are
+ * plain increments: blocks that several vCPUs enter at once may lose counts,
+ * and an increment racing with van_engine_profile_reset() may survive it.
+ * Single-step blocks (van_run_step) are not counted. An engine without the
+ * flag has no entries and its blocks carry no counter.
+ */
+typedef struct van_profile_entry {
+    uint64_t hash;          /* van_code_hash(words, nwords) */
+    uint64_t file_id;       /* 0: the block is not in a declared file mapping */
+    uint64_t file_offset;   /* file offset of the block's first instruction */
+    uint64_t count;         /* block entries */
+    const uint32_t* words;  /* the block's guest words; valid until van_engine_destroy() */
+    uint32_t nwords;        /* instructions in the block */
+    uint32_t reserved;
+} van_profile_entry;
+
+/* Number of profile entries. */
+size_t van_engine_profile_size(van_engine* e);
+/* Copies entries [first, first+max) (as many as exist) to out; returns how many. */
+size_t van_engine_profile_read(van_engine* e, size_t first, van_profile_entry* out, size_t max);
+/* Zeroes every count. */
+void van_engine_profile_reset(van_engine* e);
+
+/*
+ * Precompiled code. The embedder registers native code for guest code it
+ * matches by content: a block (words[0..nwords), whose van_code_hash is
+ * hash) with an entry for some of its instructions. When the engine
+ * translates a block whose words equal words[i..nwords) and entries[i] is
+ * set, entering that block calls entries[i] instead of interpreting it (the
+ * engine's translation stays behind it as the fallback). Matching compares
+ * the words, never only the hash. A registration applies to translations
+ * made after it returns; van_engine_unregister_precompiled() drops the
+ * translations that use it. The engine never generates or modifies code:
+ * the registration is data, and the code and the tables it points to must
+ * stay valid until van_engine_destroy().
+ *
+ * ABI: fn(st, env, ctx) is an AAPCS64 function. It runs on the vCPU's
+ * thread inside van_run(), with the guest's FPCR and FPSR installed in the
+ * host registers, and must not call van_* functions or name x18. On entry
+ * st holds the whole guest state: st->pc is the guest PC of the entry, NZCV
+ * is in st->pstate bits 31:28. It executes guest instructions from there,
+ * updating st (registers, NZCV in pstate) and guest memory exactly as the
+ * architecture does, and returns {pc, reason} at an instruction boundary:
+ *   VAN_PRECOMPILED_NEXT      every instruction before pc ran; the engine
+ *                             continues at pc like after an indirect branch
+ *                             to it (pending bits and the budget are checked,
+ *                             a misaligned pc raises PC_ALIGNMENT there).
+ *   VAN_PRECOMPILED_FALLBACK  every instruction before pc ran and the one at
+ *                             pc must run on the gadget path (a TLB miss, an
+ *                             access that would fault or is misaligned, an
+ *                             instruction the code does not cover, an
+ *                             exclusive, a system call ...). The state must
+ *                             be exactly the state before that instruction.
+ *                             The gadget path runs it, raising its exit if
+ *                             it faults, and continues to the end of its
+ *                             block.
+ * Memory: the code may access guest memory only through the vCPU's TLBs in
+ * env: for an access of size bytes at the untagged address ua (bits 55:0),
+ * entry rtlb[(ua >> 12) & env->tlb_mask] (wtlb for writes) is a hit when its
+ * tag equals (ua + size - 1) & ~0xfff, and the host address is then
+ * ua + addend; anything else is a miss (FALLBACK). Read-modify-write
+ * accesses need both. The code returns within a bounded number of
+ * instructions (the engine polls pending bits only between calls); a loop
+ * returns NEXT at its head when *env->pending is nonzero. The exclusive
+ * monitor (engine_reserved) is the engine's: exclusives fall back. A block is
+ * charged to the budget as a whole when it is entered, whatever the code
+ * runs of it.
+ */
+#define VAN_PRECOMPILED_NEXT 0u
+#define VAN_PRECOMPILED_FALLBACK 1u
+
+typedef struct van_tlb_entry {
+    uint64_t tag;     /* untagged page VA of the access's last byte; 1 = invalid */
+    uint64_t addend;  /* host address = untagged VA + addend */
+} van_tlb_entry;
+
+typedef struct van_precompiled_env {
+    const van_tlb_entry* rtlb;    /* read TLB (readable pages) */
+    const van_tlb_entry* wtlb;    /* write TLB (writable pages) */
+    const uint32_t* pending;      /* the vCPU's pending bits (VAN_PENDING_*) */
+    uint64_t tlb_mask;            /* TLB entries - 1 */
+    uint64_t reserved[4];
+} van_precompiled_env;
+
+typedef struct van_precompiled_ret {
+    uint64_t pc;
+    uint64_t reason;  /* VAN_PRECOMPILED_* */
+} van_precompiled_ret;
+
+typedef van_precompiled_ret (*van_precompiled_fn)(van_cpu_state* st, const van_precompiled_env* env,
+                                                  void* ctx);
+
+typedef struct van_precompiled_block {
+    uint64_t hash;                     /* van_code_hash(words, nwords) */
+    const uint32_t* words;             /* the guest words the code implements */
+    uint32_t nwords;                   /* 1..1024 */
+    uint32_t flags;                    /* 0 */
+    const van_precompiled_fn* entries; /* nwords entries: entries[i] starts at words[i]; NULL: none */
+    void* ctx;                         /* passed to every entry */
+} van_precompiled_block;
+
+/* Returns a nonzero handle, or 0 when blk is malformed (hash mismatch, no
+   entry, bad size or flags). The engine copies words and entries. */
+uint64_t van_engine_register_precompiled(van_engine* e, const van_precompiled_block* blk);
+/* After it returns no translation made later uses the registration; the
+   translations that use it are dropped (running vCPUs leave them at their
+   next block transition). */
+void van_engine_unregister_precompiled(van_engine* e, uint64_t handle);
 
 #ifdef __cplusplus
 } /* extern "C" */

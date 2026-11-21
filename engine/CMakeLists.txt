@@ -3,6 +3,7 @@
 # A64 EL0 execution engine: gadget interpreter and software MMU.
 #
 #   van_engine        static library (public headers in include/van/)
+#   tools/            van_hotset (hot-set files of the block profile) and van_hotset.py
 #   tests/            unit, differential, tooling and perf tests
 #   harness/          van-user, the Linux user-mode harness (Linux only)
 
@@ -42,6 +43,7 @@ add_dependencies(van_engine_gadgets van_engine_generated)
 # Also compiled, with its test-only interleaving points, into the
 # van_engine_hooked test library (tests/).
 set(VAN_ENGINE_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/codeid.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/decode.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/exec.cc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/profile.cc"
@@ -59,6 +61,8 @@ add_library(van_engine_internal INTERFACE)
 target_include_directories(van_engine_internal INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/src" "${VAN_ENGINE_GEN}")
 target_link_libraries(van_engine_internal INTERFACE van_engine)
+
+add_subdirectory(tools)
 
 if(VAN_HOST_RUNNABLE)
     add_subdirectory(tests)

@@ -6,7 +6,9 @@
 // the SVC round trip. Each workload checks its result, so a wrong engine
 // fails the test; the timings are reported, never judged.
 //
-//   engine_bench [--scale N]   (N multiplies the iteration counts, default 1)
+//   engine_bench [--scale N] [--profile]
+//     --scale N    multiplies the iteration counts (default 1)
+//     --profile    engines count block entries (VAN_ENGINE_F_PROFILE)
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -48,13 +50,16 @@ void expect(bool ok, const char* what) {
 
 int main(int argc, char** argv) {
     uint64_t scale = 1;
-    for (int i = 1; i < argc; ++i)
+    van_engine_config cfg{};
+    for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--scale") && i + 1 < argc) scale = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--profile")) cfg.flags |= VAN_ENGINE_F_PROFILE;
+    }
     const int reps = 5;
 
     // 1. Dependent ADD chain: 200 x (add x1, x1, #1) per iteration.
     {
-        Guest g;
+        Guest g(&cfg);
         const uint64_t iters = 20000 * scale;
         std::vector<uint32_t> c;
         li(c, 0, iters);
@@ -77,7 +82,7 @@ int main(int argc, char** argv) {
 
     // 2. Load-add-store: 64 x (ldr; add; str) per iteration, TLB hits.
     {
-        Guest g;
+        Guest g(&cfg);
         g.map(kData);
         const uint64_t iters = 20000 * scale;
         std::vector<uint32_t> c;
@@ -102,7 +107,7 @@ int main(int argc, char** argv) {
 
     // 3. Branchy loop: data-dependent branches, a fused compare, a call.
     {
-        Guest g;
+        Guest g(&cfg);
         const uint64_t iters = 400000 * scale;
         std::vector<uint32_t> c;
         li(c, 0, iters);
@@ -140,7 +145,7 @@ int main(int argc, char** argv) {
 
     // 5. SIMD: 32 x (fmla v{k}.4s, v30.4s, v31.4s) per iteration.
     {
-        Guest g;
+        Guest g(&cfg);
         const uint64_t iters = 20000 * scale;
         std::vector<uint32_t> c;
         li(c, 0, iters);
@@ -165,7 +170,7 @@ int main(int argc, char** argv) {
 
     // 6. NEON copy: 1 KiB with ldp q / stp q per iteration (TLB hits).
     {
-        Guest g;
+        Guest g(&cfg);
         g.map(kData);
         const uint64_t iters = 20000 * scale;
         std::vector<uint32_t> c;
@@ -192,7 +197,7 @@ int main(int argc, char** argv) {
     //    8. the same loop with an extended-register CMP, which the fusion
     //    does not match; 9. the same counter with LDADDAL.
     for (int kind = 0; kind < 3; ++kind) {
-        Guest g;
+        Guest g(&cfg);
         g.map(kData);
         const uint64_t iters = 400000 * scale;
         std::vector<uint32_t> c;
@@ -225,7 +230,7 @@ int main(int argc, char** argv) {
 
     // 4. SVC round trip: each SVC leaves van_run and the caller resumes.
     {
-        Guest g;
+        Guest g(&cfg);
         g.load(kCode, {addi(0, 0, 1), svc(0), b(-2)});
         const uint64_t n = 200000 * scale;
         g.st.pc = kCode;

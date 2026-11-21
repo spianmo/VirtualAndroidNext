@@ -2,7 +2,8 @@
 #
 # Engine tests:
 #   engine-unit            decoder, TLB, translation cache, chaining, exits, FP/SIMD,
-#                          exclusives and atomics (unit)
+#                          exclusives and atomics, code hash, profile, file identity and
+#                          precompiled code with a test-only precompiled block (unit)
 #   engine-native-diff     random and exhaustive sequences against native execution (unit)
 #   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
 #   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
@@ -15,6 +16,7 @@
 #                          and nothing else (unit; ThreadSanitizer builds only)
 #   engine-bench           ns per guest instruction; checks its own results (unit, perf)
 #   engine-gadget-bank     generator self-checks and disassembly invariants (tooling)
+#   engine-hotset          van_hotset.py on hot-set files written by the engine (tooling)
 #   engine-inventory       a64_inventory.tsv covers the decode table; every implemented
 #                          form has a differential test (tooling)
 #   engine-llvm-profile    the engine accepts exactly the encodings LLVM's disassembler
@@ -26,6 +28,7 @@ add_executable(engine_unit_tests
     c_api.c
     test_main.cc
     test_atomic.cc
+    test_codeid.cc
     test_decode.cc
     test_exec.cc
     test_fpsimd.cc
@@ -96,6 +99,15 @@ van_add_python_test(NAME engine-gadget-bank SUITE tooling
     ARGS --generator "${PROJECT_SOURCE_DIR}/engine/gen/gen_gadgets.py"
          --objdump "${CMAKE_OBJDUMP}"
          --object "$<TARGET_OBJECTS:van_engine_gadgets>")
+# engine-hotset: van_hotset.py reads, merges and checks the hot-set files the
+# engine and the van_hotset library write.
+add_executable(engine_hotset_writer hotset_writer.cc)
+target_link_libraries(engine_hotset_writer PRIVATE van_hotset)
+van_target_defaults(engine_hotset_writer)
+van_add_python_test(NAME engine-hotset SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_hotset.py"
+    ARGS --tool "${PROJECT_SOURCE_DIR}/engine/tools/van_hotset.py"
+         --writer "$<TARGET_FILE:engine_hotset_writer>")
 van_add_python_test(NAME engine-inventory SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_inventory.py"
     ARGS --table "${PROJECT_SOURCE_DIR}/engine/src/decode/a64.tbl"
