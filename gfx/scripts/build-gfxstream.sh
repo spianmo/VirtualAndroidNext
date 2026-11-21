@@ -21,8 +21,9 @@
 # incremental); the prefix defaults to <work>/prefix. <patches> is the patch
 # set's id (gfx_patch_id below, also in build.env as GFXSTREAM_PATCHES;
 # gfx/CMakeLists.txt builds libvan_gfx only on a prefix with the same id).
-# Linux aarch64 only for now (B1); the Apple builds come with G1. The download and the build are bounded by VAN_GFX_FETCH_TIMEOUT
-# (default 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
+# Linux aarch64 only for now (B1); the Apple builds come with G1. The
+# download and the build are bounded by VAN_GFX_FETCH_TIMEOUT (default
+# 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -90,7 +91,7 @@ while [ $# -gt 0 ]; do
 	--cc) cc=$2; shift 2 ;;
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
-	-h | --help) sed -n '3,27p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,28p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
