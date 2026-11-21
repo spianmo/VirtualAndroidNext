@@ -63,7 +63,7 @@ van_target_defaults(van_kernel_image NO_EXCEPTIONS)
 
 if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
     find_package(Threads REQUIRED)
-    add_library(van_kernel_host STATIC src/kernel_host.cpp src/call_on_stack.S)
+    add_library(van_kernel_host STATIC src/kernel_host.cpp src/kernel_host_linux.cpp src/call_on_stack.S)
     target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads)
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)

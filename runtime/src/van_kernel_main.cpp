@@ -19,6 +19,7 @@
 #include <cstring>
 #include <string>
 
+#include "kernel_host_platform.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
 
@@ -75,7 +76,8 @@ int main(int argc, char** argv)
     if (rc == VAN_BRIDGE_REBOOT) {
         // a fresh process for the new boot, as UML executes itself again
         std::fflush(nullptr);
-        execv("/proc/self/exe", argv);
+        const std::string self = van::runtime::kernel::platform::self_executable();
+        execv(self.c_str(), argv);
         std::fprintf(stderr, "van-kernel: reboot: %s\n", std::strerror(errno));
         return 1;
     }

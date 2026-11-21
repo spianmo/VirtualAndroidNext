@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The platform half of the freestanding kernel's host (van/kernel_host.h).
+// kernel_host.cpp holds what every host shares: the bridge table, its
+// checks and counts, the engine, the device runtime, the vCPU thread and
+// the fault handler. This interface is what differs, implemented by
+// kernel_host_linux.cpp and kernel_host_darwin.cpp: the image's bytes and
+// the mapping of its read-only part, the window, RAM, the clocks and the
+// timer, the vCPU's wait, entropy, stacks and the signal frame of a
+// synchronous fault.
+//
+// Errors are negative Linux errno values (the bridge's) on every host.
+#pragma once
+
+#include <signal.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "van/kernel_bridge.h"
+
+namespace van::runtime::kernel::platform {
+
+// The Linux errno values the bridge uses
+inline constexpr int64_t kEPERM = 1, kENOENT = 2, kEIO = 5, kENOMEM = 12, kEACCES = 13, kEFAULT = 14,
+                         kEBUSY = 16, kEEXIST = 17, kEINVAL = 22, kENOSPC = 28, kENOSYS = 38, kEPROTO = 71;
+
+// The host's errno as the Linux value the bridge returns (kEIO for one it
+// does not know)
+int64_t linux_errno(int host_errno);
+
+// The system's page size (16 KiB on Apple hosts)
+uint64_t system_page();
+
+// The image: the bytes parse_image() reads and place_writable() copies,
+// and what the read-only part is mapped from (Linux: the image file;
+// Darwin: the signed Mach-O section of a kernel package)
+struct ImageData {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    std::vector<uint8_t> owned;  // the bytes when the platform read them
+    std::string path;
+};
+
+// Opens the image at path; false with the reason
+bool open_image(const char* path, ImageData& out, std::string* why);
+
+// Reserves size bytes without access, host-page aligned, inside [lo, hi);
+// never released while the process lives. nullptr with the reason.
+uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, std::string* why);
+
+// Maps the image's [0, len) at base, read-only and executable, never
+// writable later
+bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why);
+
+// RAM: one memory object of size bytes, mapped read-write at at (its
+// linear mapping), reading as zero
+bool create_ram(uint8_t* at, uint64_t size, std::string* why);
+
+// The window calls, after the common checks (whole host pages, ranges):
+// RAM [offset, offset + len) at addr with prot (VAN_BRIDGE_PROT_READ,
+// _WRITE), replacing what was there
+int64_t map_ram(uint64_t addr, uint64_t offset, uint64_t len, uint64_t prot);
+// [addr, addr + len) back to reserved without access
+int64_t unmap(uint64_t addr, uint64_t len);
+int64_t protect(uint64_t addr, uint64_t len, uint64_t prot);
+// RAM [offset, offset + len), whose linear mapping is at addr, reads as
+// zero afterwards in every view, and the host may drop its pages
+int64_t discard(uint64_t addr, uint64_t offset, uint64_t len);
+
+// Clocks (ns): monotonic (not counting system sleep) and real time
+uint64_t monotonic_ns();
+uint64_t realtime_ns();
+
+// The timer: a thread of its own (every signal blocked) calls expired()
+// at each deadline (monotonic ns); a period re-arms it, deadline 0
+// disarms it. timer_set() may run on any thread.
+bool timer_start(void (*expired)(), std::string* why);
+void timer_set(uint64_t deadline, uint64_t period);
+void timer_stop();
+
+// The vCPU's idle wait: returns once *word is nonzero (at once if it is),
+// after wake_word(), or after ns; spurious returns are allowed
+void wait_word(std::atomic<uint64_t>* word, uint64_t ns);
+void wake_word(std::atomic<uint64_t>* word);
+
+// Fills buf: len, or -errno
+int64_t random_bytes(void* buf, uint64_t len);
+
+// A stack of size bytes with a guard page below it; returns its top
+char* make_stack(size_t size);
+
+// The signal frame of a synchronous fault (the handler's third argument)
+uint64_t fault_pc(const void* ucontext);
+// The interrupted registers, the fault address and the ESR
+void fault_read(const void* ucontext, const siginfo_t* si, van_bridge_fault& f);
+// Resume with f's pc, sp, general registers (the platform register stays
+// the host's) and V registers
+void fault_write(void* ucontext, const van_bridge_fault& f);
+
+// The running executable's path (the launcher executes itself again on a
+// guest reboot)
+std::string self_executable();
+
+}  // namespace van::runtime::kernel::platform
