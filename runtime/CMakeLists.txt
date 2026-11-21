@@ -110,6 +110,16 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
     endif()
     van_target_defaults(van-kernel)
 
+    # van-run: an instance (boot.json) booted in a child process, with its
+    # logs, timeout and reboots (README.md, Running Android with van-run)
+    add_executable(van-run src/van_run_main.cpp)
+    target_link_libraries(van-run PRIVATE van_kernel_host)
+    if(TARGET van_runtime_android)
+        target_link_libraries(van-run PRIVATE
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    endif()
+    van_target_defaults(van-run)
+
     add_executable(van-kernel-test src/van_kernel_main.cpp)
     target_link_libraries(van-kernel-test PRIVATE van_kernel_host
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")

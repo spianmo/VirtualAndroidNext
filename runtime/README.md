@@ -23,7 +23,7 @@ the fault hook).
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -248,6 +248,39 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   debuggable image starts its console shell there, which `--stdin` feeds
   from the script's stdin (a pipe or a file: the kernel runs in a process
   group of its own, so a terminal would stop it).
+
+## Running Android with `van-run` (macOS and Linux)
+
+`van-run` (`src/van_run_main.cpp`) is the launcher of the freestanding
+kernel for an instance, with the Android extension linked in; it does what
+`run-android.sh --launcher` does, without a shell, so it runs on macOS:
+
+```sh
+van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--mem MiB]
+        [--timeout S] [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
+        [--append "<kernel arguments>"] [--max-reboots N] [--stdin] [--host-page N] [--vmalloc-mib N]
+```
+
+- The image is a kernel package on Darwin and the ELF on Linux. boot.json
+  (format 2) gives RAM (`--mem` overrides it), the command line and the
+  initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
+  vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
+- The option file is `--options <file>` as given, or `<logs>/vanrt.conf`
+  written as `run-android.sh` writes it (boot.json, hvc0 to
+  `console.log`, hvc1 to `logcat.log`, `runtime.log`, the adb forward on
+  127.0.0.1, the extensions and `--ext` options). The kernel's own log
+  (the hostlog console, the host's `van-kernel:` lines) is `kernel.log`;
+  `command.txt` has the command and the end. The logs are emptied first
+  and appended to across guest reboots.
+- The kernel runs in a child process of its own process group (the same
+  executable with an internal first argument), which executes itself
+  again on a guest reboot. After `--max-reboots` reboots (default 0;
+  counted by the runtime's `van-rt: board:` lines) `van-run` stops it and
+  exits 3, after `--timeout` seconds (default 3600) it exits 124, and on
+  SIGTERM, SIGINT or SIGHUP 128 + the signal; stopping is SIGTERM, then
+  SIGKILL 30 s later. Otherwise the exit status is the kernel's.
+  `--stdin` gives the kernel van-run's standard input (`console.input =
+  stdin`), otherwise it reads nothing. The kernel process ignores SIGPIPE.
 
 ## The freestanding kernel (`van-kernel`)
 
