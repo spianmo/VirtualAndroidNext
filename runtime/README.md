@@ -23,6 +23,8 @@ calls kernel code.
 `key = value` lines; `#` starts a comment line; every key at most once;
 `format = 1` is required. boot.json (`boot_json = <path>`, written by
 `vanimg prepare`, format 1 or 2) applies first, then the file's own keys.
+Besides the board, `Config` keeps boot.json's `androidboot` and
+`qemud_props` and, from format 2, its `display`, for extensions.
 
 | Key | Value |
 |---|---|
@@ -33,10 +35,10 @@ calls kernel code.
 | `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
 | `dt_fstab.<partition>.<property>` | `/firmware/android/fstab` properties, in order |
 | `vsock.guest_cid` | 3..2^32-1 (default 77) |
-| `console.<port>` | `null`, `stdout`, `stderr` or `file:<path>` for a console port (`hvc0`, `hvc1`, ...); default hvc0 to stdout, others dropped |
+| `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ...); default hvc0 to stdout, others dropped |
 | `console.input` | `stdin` (copied to hvc0) or `none` |
 | `adb.forward` | `<IPv4 or localhost>:<port>` or `none`; port 0 picks a free port |
-| `log` | `null`, `stdout`, `stderr` (default) or `file:<path>` |
+| `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
 | `extensions` | names of extensions linked into the build |

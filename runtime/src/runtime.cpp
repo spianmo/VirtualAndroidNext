@@ -240,7 +240,7 @@ bool Runtime::build(std::string* error)
         log_fd_ = -1;
     } else if (config_.log.kind == Sink::Kind::Stdout) {
         log_fd_ = 1;
-    } else if (config_.log.kind == Sink::Kind::File) {
+    } else if (config_.log.kind == Sink::Kind::File || config_.log.kind == Sink::Kind::Append) {
         log_fd_ = ::open(config_.log.path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (log_fd_ < 0) return fail(error, "cannot open the log " + config_.log.path);
         log_owned_ = true;

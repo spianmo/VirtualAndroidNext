@@ -55,6 +55,7 @@ std::string boot_v2()
       "console_ports": [{"id": 0, "name": "", "console": true}, {"id": 1, "name": "", "console": true},
                         {"id": 2, "name": "uwb", "console": true}, {"id": 3, "name": "bluetooth", "console": false}],
       "touchscreens": 2, "keyboard": false, "goldfish_events": false},
+  "display": {"width": 720, "height": 1280, "density": 320, "vsync": 60},
   )";
     s.insert(s.find("\"kernel_cmdline\""), devices);
     return s;
@@ -98,6 +99,7 @@ TEST(options_without_boot_json)
         "disk.vdb.read_only = true\n"
         "console.hvc0 = stderr\n"
         "console.hvc1 = file:/work/logcat.txt\n"
+        "console.uwb = append:/work/uwb.txt\n"
         "adb.forward = 127.0.0.1:5037\n"
         "log.level = debug\n"
         "extensions = test\n"
@@ -111,6 +113,9 @@ TEST(options_without_boot_json)
     CHECK(c.disks[1].read_only);
     CHECK(c.console_sinks.at("hvc0").kind == Sink::Kind::Stderr);
     CHECK_EQ(c.console_sinks.at("hvc1").path, std::string("/work/logcat.txt"));
+    CHECK(c.console_sinks.at("hvc1").kind == Sink::Kind::File);
+    CHECK(c.console_sinks.at("uwb").kind == Sink::Kind::Append);
+    CHECK_EQ(c.console_sinks.at("uwb").path, std::string("/work/uwb.txt"));
     CHECK_EQ(c.adb_forward, std::string("127.0.0.1:5037"));
     CHECK(c.log_debug);
     CHECK_EQ(c.extensions.size(), size_t{1});
@@ -200,6 +205,16 @@ TEST(boot_json_format_2)
     CHECK_EQ(c.touchscreens, 2u);
     REQUIRE(c.console_ports.size() == 4);
     CHECK_EQ(c.console_ports[3].name, std::string("bluetooth"));
+    CHECK_EQ(c.display.width, 720u);
+    CHECK_EQ(c.display.height, 1280u);
+    CHECK_EQ(c.display.density, 320u);
+    CHECK_EQ(c.display.vsync, 60u);
+    CHECK_EQ(c.androidboot.at("androidboot.hardware"), std::string("ranchu"));
+    CHECK(c.qemud_props.empty());
+    // Format 2 needs the display.
+    std::string no_display = boot;
+    no_display.replace(no_display.find("\"display\""), 9, "\"dsplay\"");
+    CHECK(!parse_config("format = 1\nboot_json = /inst/boot.json\n", &no_display, c, &err));
 }
 
 TEST(boot_json_errors)

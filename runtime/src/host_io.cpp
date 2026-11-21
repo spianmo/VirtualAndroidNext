@@ -63,8 +63,10 @@ int ConsoleSinks::open_sink(const Sink& sink, std::string* error)
         return 1;
     case Sink::Kind::Stderr:
         return 2;
-    case Sink::Kind::File: {
-        const int fd = ::open(sink.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    case Sink::Kind::File:
+    case Sink::Kind::Append: {
+        const int mode = sink.kind == Sink::Kind::File ? O_TRUNC : O_APPEND;
+        const int fd = ::open(sink.path.c_str(), O_WRONLY | O_CREAT | mode | O_CLOEXEC, 0644);
         if (fd < 0) {
             if (error) *error = "cannot open console sink " + sink.path + ": " + std::strerror(errno);
             return -2;
@@ -98,7 +100,7 @@ bool ConsoleSinks::attach(devices::virtio::VirtioConsole& console, std::string* 
         port->set_handler(handler);
         handlers_.push_back(std::move(handler));
         runtime_.debug("console port %u (%s) -> %s", spec.id, key.c_str(),
-                       sink.kind == Sink::Kind::File ? sink.path.c_str()
+                       sink.kind == Sink::Kind::File || sink.kind == Sink::Kind::Append ? sink.path.c_str()
                        : sink.kind == Sink::Kind::Stdout ? "stdout"
                        : sink.kind == Sink::Kind::Stderr ? "stderr"
                                                          : "null");

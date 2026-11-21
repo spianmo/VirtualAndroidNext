@@ -197,6 +197,8 @@ bool Sink::parse(std::string_view text, Sink& out)
         out = Sink{Kind::Stderr, {}};
     } else if (text.substr(0, 5) == "file:" && text.size() > 5) {
         out = Sink{Kind::File, std::string(text.substr(5))};
+    } else if (text.substr(0, 7) == "append:" && text.size() > 7) {
+        out = Sink{Kind::Append, std::string(text.substr(7))};
     } else {
         return false;
     }
@@ -282,8 +284,30 @@ bool apply_boot_json(std::string_view text, Config& cfg, std::string* error)
     cfg.vsock_pipe_port = static_cast<uint32_t>(pipe_port);
     cfg.adb_port = static_cast<uint32_t>(adb_port);
 
-    // Devices.
+    // The guest's properties, for extensions (both formats).
+    for (auto [key, map] : {std::pair{"androidboot", &cfg.androidboot}, std::pair{"qemud_props", &cfg.qemud_props}}) {
+        const json::Value* props = member(root, key, json::Value::Kind::Object, error, "");
+        if (!props) return false;
+        map->clear();
+        for (const auto& [k, v] : props->members()) {
+            if (!v.is_string()) return fail(error, std::string("boot.json: ") + key + "." + k + " is not a string");
+            (*map)[k] = v.as_string();
+        }
+    }
+
+    // Devices and the display.
     if (format == 2) {
+        const json::Value* disp = member(root, "display", json::Value::Kind::Object, error, "");
+        if (!disp) return false;
+        int64_t w = 0, h = 0, dpi = 0, hz = 0;
+        if (!get_int(*disp, "width", 0, 16384, w, error, "display.") ||
+            !get_int(*disp, "height", 0, 16384, h, error, "display.") ||
+            !get_int(*disp, "density", 0, 2000, dpi, error, "display.") ||
+            !get_int(*disp, "vsync", 0, 1000, hz, error, "display.")) {
+            return false;
+        }
+        cfg.display = Config::Display{static_cast<uint32_t>(w), static_cast<uint32_t>(h),
+                                      static_cast<uint32_t>(dpi), static_cast<uint32_t>(hz)};
         const json::Value* dev = member(root, "devices", json::Value::Kind::Object, error, "");
         return dev && apply_devices_v2(*dev, cfg, error);
     }
@@ -430,7 +454,7 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
             else return bad("stdin or none");
         } else if (k.rfind("console.", 0) == 0) {
             Sink s;
-            if (!Sink::parse(v, s)) return bad("null, stdout, stderr or file:<path>");
+            if (!Sink::parse(v, s)) return bad("null, stdout, stderr, file:<path> or append:<path>");
             cfg.console_sinks[k.substr(8)] = s;
         } else if (k == "adb.forward") {
             if (v == "none") {
@@ -446,7 +470,7 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
                 cfg.adb_forward = v;
             }
         } else if (k == "log") {
-            if (!Sink::parse(v, cfg.log)) return bad("null, stdout, stderr or file:<path>");
+            if (!Sink::parse(v, cfg.log)) return bad("null, stdout, stderr, file:<path> or append:<path>");
         } else if (k == "log.level") {
             if (v == "debug") cfg.log_debug = true;
             else if (v == "info") cfg.log_debug = false;

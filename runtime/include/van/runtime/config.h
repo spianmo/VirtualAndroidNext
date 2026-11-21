@@ -21,13 +21,16 @@ namespace van::runtime {
 inline constexpr int kOptionFormat = 1;
 inline constexpr unsigned kDiskSlots = 5;  // vda..vde
 
-// Where a console port's output goes.
+// Where a console port's output goes. A file sink truncates the file when
+// the runtime opens it; an append sink keeps what is there (a guest reboot
+// re-executes the kernel, which opens its sinks again).
 struct Sink {
-    enum class Kind { Null, Stdout, Stderr, File };
+    enum class Kind { Null, Stdout, Stderr, File, Append };
     Kind kind = Kind::Null;
-    std::string path;  // Kind::File
+    std::string path;  // Kind::File, Kind::Append
 
-    static bool parse(std::string_view text, Sink& out);  // null|stdout|stderr|file:<path>
+    // null|stdout|stderr|file:<path>|append:<path>
+    static bool parse(std::string_view text, Sink& out);
 };
 
 struct DiskConfig {
@@ -67,6 +70,17 @@ struct Config {
     uint64_t vsock_guest_cid = 77;
     uint32_t vsock_pipe_port = 5000;
     uint32_t adb_port = 5555;  // guest vsock port of adbd
+
+    // ---- the guest, from boot.json (for extensions) ----
+    struct Display {
+        uint32_t width = 0;  // 0: unknown (format 1)
+        uint32_t height = 0;
+        uint32_t density = 0;
+        uint32_t vsync = 60;
+    };
+    Display display;
+    std::map<std::string, std::string> androidboot;  // "androidboot.<key>" -> value
+    std::map<std::string, std::string> qemud_props;
 
     // ---- host side ----
     // Console port name ("hvc0", "hvc1", "uwb", ...) -> sink. Console ports
