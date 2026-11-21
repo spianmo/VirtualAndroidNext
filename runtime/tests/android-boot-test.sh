@@ -38,7 +38,13 @@
 # while the screen changed is taken again, one that differs while it did
 # not fails), and logcat has no tombstone of system_server,
 # surfaceflinger, the composer, the allocator or screencap; it prints the
-# boot time (kernel uptime at sys.boot_completed).
+# boot time (kernel uptime at sys.boot_completed). A bug report the guest
+# asks for (bugreportd: on this board UwbServiceCore requests one when the
+# UWB HAL keeps timing out, soon after boot) redraws the status bar and
+# holds SurfaceFlinger for minutes, so the screencap stage waits until no
+# bug report is requested or running, before each capture, and takes a
+# capture that failed or differed while one began again. The freestanding
+# kernel's host must have refused no window call ("van-kernel: refused").
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -183,20 +189,61 @@ grep -q '^van-rt: android: renderer .*read color buffer DMA on' "$logs/runtime.l
 	fail "the renderer did not offer read color buffer DMA"
 # The renderer's screenshot is rewritten within a second of a change.
 shots() { grep -c '^van-rt: android: screenshot ' "$logs/runtime.log"; }
+# Bug reports: requested (ActivityManager), started and ended (init's
+# bugreportd service, which runs dumpstate)
+bugreports() {
+	local requested started ended
+	requested=$(grep -ac 'ActivityManager: bugreport[a-z]* requested by' "$logs/logcat.log" || true)
+	started=$(grep -ac "init    : ... started service 'bugreportd'" "$logs/logcat.log" || true)
+	ended=$(grep -ac "init    : Service 'bugreportd' (pid [0-9]*) exited" "$logs/logcat.log" || true)
+	echo "$requested $started $ended"
+}
+# Waits (to the deadline) until no bug report runs and none was requested
+# without starting in the last 60 s
+wait_bugreports() {
+	local t0 since= r s e state
+	t0=$(date +%s)
+	while :; do
+		read -r r s e <<<"$(bugreports)"
+		state=$(adb 'getprop init.svc.bugreportd' | tr -d '\r\n')
+		if [ "$state" = running ] || [ "$state" = restarting ] || [ "$s" -gt "$e" ]; then
+			since=
+		elif [ "$r" -gt "$s" ]; then
+			# requested, not started yet: bugreportd starts within seconds
+			since=${since:-$(date +%s)}
+			[ $(($(date +%s) - since)) -lt 60 ] || break
+		else
+			break
+		fi
+		[ "$(date +%s)" -lt "$deadline" ] || fail "a bug report was still running or pending at the deadline"
+		sleep 10
+	done
+	[ $(($(date +%s) - t0)) -lt 10 ] ||
+		echo "android-boot-test: waited $(($(date +%s) - t0)) s for the guest's bug report (bugreportd) to end"
+}
 captured=0
 for attempt in 1 2 3 4 5 6 7 8; do
 	[ "$(date +%s)" -lt "$deadline" ] || break
+	wait_bugreports
+	before=$(bugreports)
 	n=$(shots)
 	sleep 4
 	[ "$(shots)" -eq "$n" ] || continue
-	timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
-		--timeout 120 shell 'screencap -p' </dev/null >"$logs/screencap.png" 2>"$scratch/screencap.err" ||
-		fail "screencap: $(cat "$scratch/screencap.err")"
+	if ! timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout 120 shell 'screencap -p' </dev/null >"$logs/screencap.png" 2>"$scratch/screencap.err"; then
+		[ "$(bugreports)" != "$before" ] || fail "screencap: $(cat "$scratch/screencap.err")"
+		echo "android-boot-test: a bug report began during screencap $attempt, which failed: $(cat "$scratch/screencap.err")"
+		continue
+	fi
 	sleep 4
 	cp "$logs/screen.png" "$logs/screen-at-screencap.png"
 	if python3 -I -B "$here/png-compare.py" "$logs/screencap.png" "$logs/screen-at-screencap.png"; then
 		captured=1
 		break
+	fi
+	if [ "$(bugreports)" != "$before" ]; then
+		echo "android-boot-test: a bug report began during screencap $attempt"
+		continue
 	fi
 	[ "$(shots)" -ne "$n" ] || fail "screencap differs from the renderer's readback of a screen that did not change"
 	echo "android-boot-test: the screen changed during screencap $attempt"
@@ -205,5 +252,8 @@ done
 if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
 	grep -E 'system_server|surfaceflinger|composer|allocator|screencap' >&2; then
 	fail "tombstones of system_server, surfaceflinger, the composer, the allocator or screencap"
+fi
+if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
+	fail "the host refused window calls of the freestanding kernel"
 fi
 echo "android-boot-test: PASS ($kind, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"

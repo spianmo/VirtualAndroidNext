@@ -372,4 +372,10 @@ and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
 of Running Android, then `screencap -p` in the guest against the
 renderer's readback of the same screen, pixel for pixel
 (`tests/png-compare.py`; the screenshot period is 1 s, and a capture
-that differs while the screen changed is taken again).
+that differs while the screen changed is taken again). The guest asks for
+a bug report soon after boot (`UwbServiceCore`, when the UWB HAL keeps
+timing out on this board), and `dumpstate` then redraws the status bar
+and holds SurfaceFlinger for minutes: the screencap stage waits until no
+bug report is requested or running before each capture and takes a
+capture again that failed or differed while one began. With
+`--freestanding` the host must have refused no window call.
