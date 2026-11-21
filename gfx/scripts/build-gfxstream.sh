@@ -91,7 +91,7 @@ while [ $# -gt 0 ]; do
 	--cc) cc=$2; shift 2 ;;
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
-	-h | --help) sed -n '3,28p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,26p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
