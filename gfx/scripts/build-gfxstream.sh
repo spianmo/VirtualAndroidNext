@@ -5,15 +5,18 @@
 # (in name order), builds its host renderer library and installs what
 # libvan_gfx needs into a private prefix:
 #
-#   <prefix>/lib/libgfxstream_backend.so
+#   <prefix>/lib/libgfxstream_backend.so (Linux), .dylib (macOS)
+#   <prefix>/lib/libGLESv2.dylib       ANGLE (with its EGL) beside it
+#                                      (macOS, --angle)
 #   <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/
 #                                      the RenderLib API headers
 #   <prefix>/share/gfxstream/          LICENSE, third_party/<name>/LICENSE*,
 #                                      source.env, build.env, patches/
+#   <prefix>/share/angle/              ANGLE's LICENSE and build.env (--angle)
 #
 # usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
 #            [--archive <file>] [--cc <cc>] [--cxx <c++>]
-#            [--build-type Release|RelWithDebInfo|Debug]
+#            [--build-type Release|RelWithDebInfo|Debug] [--angle <ANGLE prefix>]
 #        build-gfxstream.sh --check-pin
 #
 # Layout of <work>: dl/ (the archive), src-<commit>-p<patches>/ (extracted
@@ -21,8 +24,11 @@
 # incremental); the prefix defaults to <work>/prefix. <patches> is the patch
 # set's id (gfx_patch_id below, also in build.env as GFXSTREAM_PATCHES;
 # gfx/CMakeLists.txt builds libvan_gfx only on a prefix with the same id).
-# Linux aarch64 only for now (B1); the Apple builds come with G1. Ninja runs
-# with --jobs (default: the CPU count), at most 16 (the shared build server's
+# Linux aarch64 and macOS arm64. On macOS gfx/patches/apple/*.patch follow
+# (in name order, part of the patch set's id there), and --angle names the
+# prefix of gfx/scripts/build-angle.sh, whose libraries are installed beside
+# the renderer (it loads them from its own directory). Ninja runs with
+# --jobs (default: the CPU count), at most 16 (the shared build server's
 # limit). The download, the configure and the build are bounded by
 # VAN_GFX_FETCH_TIMEOUT (default 600 s), VAN_GFX_CONFIGURE_TIMEOUT (default
 # 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
@@ -60,12 +66,22 @@ sha256_of() {
 }
 
 # The patch set's id: the first 12 hex digits of the SHA-256 of the lines
-# "<SHA-256 of the patch>" of gfx/patches/*.patch in name order ("none"
-# without patches).
+# "<SHA-256 of the patch>" of gfx/patches/*.patch in name order, then on
+# macOS of gfx/patches/apple/*.patch in name order ("none" without
+# patches).
 gfx_patches() {
 	for f in "$gfx"/patches/*.patch; do
 		[ -f "$f" ] && echo "$f"
 	done | LC_ALL=C sort
+	if [ "$(uname -s)" = Darwin ]; then
+		for f in "$gfx"/patches/apple/*.patch; do
+			[ -f "$f" ] && echo "$f"
+		done | LC_ALL=C sort
+	fi
+}
+# A bounded command: timeout(1), or the repository's portable one on macOS
+bounded() {
+	if command -v timeout >/dev/null 2>&1; then timeout "$@"; else "$gfx/../tools/dev/timeout" "$@"; fi
 }
 gfx_patch_id() {
 	if [ -z "$(gfx_patches)" ]; then
@@ -78,7 +94,7 @@ gfx_patch_id() {
 	rm -f "$ids"
 }
 
-work= prefix= jobs= archive= cc= cxx= build_type=Release
+work= prefix= jobs= archive= cc= cxx= build_type=Release angle=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--check-pin)
@@ -93,15 +109,26 @@ while [ $# -gt 0 ]; do
 	--cc) cc=$2; shift 2 ;;
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
-	-h | --help) sed -n '3,28p' "$0"; exit 0 ;;
+	--angle) angle=$2; shift 2 ;;
+	-h | --help) sed -n '3,36p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
 [ -n "$work" ] || die "--work <dir> is required"
 check_pin
-[ "$(uname -s)" = Linux ] || die "only Linux hosts are supported for now (G1 adds Apple)"
+case "$(uname -s)" in
+Linux) libname=libgfxstream_backend.so ;;
+Darwin) libname=libgfxstream_backend.dylib ;;
+*) die "only Linux and macOS hosts are supported" ;;
+esac
+if [ -n "$angle" ]; then
+	[ "$(uname -s)" = Darwin ] || die "--angle is for macOS"
+	[ -f "$angle/lib/libGLESv2.dylib" ] ||
+		die "$angle has no lib/libGLESv2.dylib (gfx/scripts/build-angle.sh)"
+	angle=$(cd "$angle" && pwd)
+fi
 case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
-for tool in cmake ninja curl tar gzip timeout patch; do
+for tool in cmake ninja curl tar gzip patch; do
 	command -v "$tool" >/dev/null 2>&1 || die "$tool not found"
 done
 if [ -z "$cc" ]; then
@@ -110,7 +137,7 @@ fi
 if [ -z "$cxx" ]; then
 	if command -v clang++ >/dev/null 2>&1; then cxx=clang++; else cxx=c++; fi
 fi
-[ -n "$jobs" ] || jobs=$(nproc 2>/dev/null || echo 4)
+[ -n "$jobs" ] || jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 case "$jobs" in '' | *[!0-9]* | 0*) die "--jobs must be a positive integer, not '$jobs'" ;; esac
 [ "$jobs" -le 16 ] || jobs=16
 fetch_timeout=${VAN_GFX_FETCH_TIMEOUT:-600}
@@ -131,7 +158,7 @@ if [ -z "$archive" ]; then
 	if [ ! -f "$archive" ] || [ "$(sha256_of "$archive")" != "$GFXSTREAM_ARCHIVE_SHA256" ]; then
 		echo "fetching gfxstream $GFXSTREAM_COMMIT"
 		rm -f "$archive.part"
-		timeout "$fetch_timeout" curl -fsSL --retry 3 --connect-timeout 30 \
+		bounded "$fetch_timeout" curl -fsSL --retry 3 --connect-timeout 30 \
 			-o "$archive.part" "$GFXSTREAM_ARCHIVE_URL" ||
 			die "download failed: $GFXSTREAM_ARCHIVE_URL"
 		mv "$archive.part" "$archive"
@@ -169,22 +196,26 @@ fi
 
 # ---- configure and build ---------------------------------------------------------
 build="$work/build-$build_type-p$patch_id"
-# The standalone build uses the X11/xcb headers gfxstream bundles; no system
-# X11 development packages are needed. The Vulkan decoder is always built at
-# this revision; van_gfx keeps it off at run time.
-timeout "$configure_timeout" cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
+# On Linux the standalone build uses the X11/xcb headers gfxstream bundles;
+# no system X11 development packages are needed. The Vulkan decoder is
+# always built at this revision; van_gfx keeps it off at run time.
+if [ "$(uname -s)" = Linux ]; then
+	set -- "-DCMAKE_C_FLAGS=-I$src/third_party/x11/include" \
+		"-DCMAKE_CXX_FLAGS=-I$src/third_party/xcb/include -I$src/third_party/x11/include"
+else
+	set --
+fi
+bounded "$configure_timeout" cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
 	-DCMAKE_BUILD_TYPE="$build_type" \
-	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
-	"-DCMAKE_C_FLAGS=-I$src/third_party/x11/include" \
-	"-DCMAKE_CXX_FLAGS=-I$src/third_party/xcb/include -I$src/third_party/x11/include" \
+	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "$@" \
 	>"$work/configure-$build_type.log" 2>&1 ||
 	{ tail -20 "$work/configure-$build_type.log" >&2; die "configure failed ($work/configure-$build_type.log)"; }
 t2=$(date +%s)
-timeout "$build_timeout" ninja -C "$build" -j "$jobs" gfxstream_backend \
+bounded "$build_timeout" ninja -C "$build" -j "$jobs" gfxstream_backend \
 	>"$work/build-$build_type.log" 2>&1 ||
 	{ tail -30 "$work/build-$build_type.log" >&2; die "build failed ($work/build-$build_type.log)"; }
 t3=$(date +%s)
-lib="$build/libgfxstream_backend.so"
+lib="$build/$libname"
 [ -f "$lib" ] || die "$lib was not built"
 
 # ---- install into the prefix -------------------------------------------------------
@@ -204,6 +235,11 @@ for dir in "$src"/third_party/*/; do
 	done
 done
 cp "$gfx/source.env" "$stage/share/gfxstream/source.env"
+if [ -n "$angle" ]; then
+	cp "$angle/lib/libGLESv2.dylib" "$stage/lib/"
+	mkdir -p "$stage/share/angle"
+	cp "$angle/share/angle/LICENSE" "$angle/share/angle/build.env" "$stage/share/angle/"
+fi
 mkdir -p "$stage/share/gfxstream/patches"
 gfx_patches | while IFS= read -r p; do cp "$p" "$stage/share/gfxstream/patches/"; done
 {

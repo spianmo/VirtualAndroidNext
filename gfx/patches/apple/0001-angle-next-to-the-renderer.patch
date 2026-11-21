@@ -1,0 +1,142 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Apple: ANGLE on Metal next to the renderer, EGL from libGLESv2, own GL symbols only
+
+- EGL and GLES come from ANGLE's libGLESv2.dylib, looked up first in the
+  directory of the image that holds the renderer (libgfxstream_backend.dylib,
+  or the framework an application bundles), then by name. ANGLE's libEGL
+  loader expects a GLESv2.framework; its libGLESv2 implements EGL and
+  exports eglFoo as EGL_Foo, which the EGL dispatcher tries when eglFoo is
+  absent.
+- The display is ANGLE's Metal backend (EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE;
+  WebKit's ANGLE defaults to its OpenGL backend on macOS, which iOS does not
+  have) unless ANGLE_DEFAULT_PLATFORM names one for the default display.
+- The GL library's findSymbol() takes only symbols of the GLES library
+  itself: dlsym() of its handle also finds the names of the images it
+  depends on, so a GL function ANGLE does not export (glGetTexImage, ...)
+  would bind to the system's desktop OpenGL, which crashes without a CGL
+  context.
+
+VirtualAndroidNext (gfx/README.md, Patches), after the author's earlier
+libva_gfx; applies on Apple hosts only, after gfx/patches/*.patch, to the
+pinned commit in gfx/source.env.
+---
+--- a/host/gl/glestranslator/egl/egl_os_api_egl.cpp
++++ b/host/gl/glestranslator/egl/egl_os_api_egl.cpp
+@@ -94,10 +94,34 @@
+ 
+ #else // __APPLE__
+ 
++#include <dlfcn.h>
++#include <sys/stat.h>
++
++#include <string>
++
+ #include "mac_native.h"
+ 
+-static const char* kEGLLibName = "libEGL.dylib";
+-static const char* kGLES2LibName = "libGLESv2.dylib";
++// VirtualAndroidNext: ANGLE's libGLESv2.dylib, which also implements EGL
++// (as EGL_<name>: see LOAD_EGL_POINTER), is looked up first in the
++// directory of the image that holds this code (the renderer library, as an
++// application bundles it), then by name.
++static std::string appleLibNextToThisImage(const char* name) {
++    Dl_info info;
++    if (dladdr(reinterpret_cast<const void*>(&appleLibNextToThisImage), &info) && info.dli_fname) {
++        std::string path = info.dli_fname;
++        const size_t slash = path.rfind('/');
++        if (slash != std::string::npos) {
++            path = path.substr(0, slash + 1) + name;
++            struct stat st;
++            if (stat(path.c_str(), &st) == 0) return path;
++        }
++    }
++    return name;
++}
++static const std::string kEGLLibPath = appleLibNextToThisImage("libGLESv2.dylib");
++static const std::string kGLES2LibPath = appleLibNextToThisImage("libGLESv2.dylib");
++static const char* kEGLLibName = kEGLLibPath.c_str();
++static const char* kGLES2LibName = kGLES2LibPath.c_str();
+ 
+ #endif // __APPLE__
+ 
+@@ -183,10 +207,22 @@
+ #endif
+         }
+ 
++#ifdef __APPLE__
++// VirtualAndroidNext: ANGLE's libGLESv2 exports EGL's eglFoo as EGL_Foo.
++#define LOAD_EGL_POINTER_ANGLE(return_type, function_name, signature)                    \
++    if (!this->function_name) {                                               \
++        const std::string angleName = std::string("EGL_") + (#function_name + 3); \
++        this->function_name = reinterpret_cast<return_type(GL_APIENTRY*) signature>( \
++                mLib->findSymbol(angleName.c_str()));                         \
++    }
++#else
++#define LOAD_EGL_POINTER_ANGLE(return_type, function_name, signature)
++#endif
+ #define LOAD_EGL_POINTER(return_type, function_name, signature)        \
+     this->function_name =                                              \
+             reinterpret_cast<return_type(GL_APIENTRY*) signature>(     \
+                     mLib->findSymbol(#function_name));                 \
++    LOAD_EGL_POINTER_ANGLE(return_type, function_name, signature)                 \
+     if (!this->function_name) {                                        \
+         this->function_name =                                          \
+                 reinterpret_cast<return_type(GL_APIENTRY*) signature>( \
+@@ -265,12 +301,32 @@
+         if (!mLib) {
+             return NULL;
+         }
+-        return reinterpret_cast<GlFunctionPointer>(mLib->findSymbol(name));
++        void* p = reinterpret_cast<void*>(mLib->findSymbol(name));
++#ifdef __APPLE__
++        // VirtualAndroidNext: dlsym() of the library's handle also finds the
++        // names of the images it depends on, so a GL function the GLES
++        // library does not export (glGetTexImage, ...) would bind to the
++        // system's desktop OpenGL, which crashes without a CGL context. Only
++        // the GLES library's own symbols are taken.
++        if (p) {
++            if (!mImageBase) {
++                Dl_info self;
++                void* anchor = reinterpret_cast<void*>(mLib->findSymbol("glGetString"));
++                if (anchor && dladdr(anchor, &self)) mImageBase = self.dli_fbase;
++            }
++            Dl_info info;
++            if (mImageBase && (!dladdr(p, &info) || info.dli_fbase != mImageBase)) return NULL;
++        }
++#endif
++        return reinterpret_cast<GlFunctionPointer>(p);
+     }
+     ~EglOsGlLibrary() = default;
+ 
+ private:
+     gfxstream::host::SharedLibrary* mLib = nullptr;
++#ifdef __APPLE__
++    void* mImageBase = nullptr;
++#endif
+ };
+ 
+ class EglOsEglPixelFormat : public EglOS::PixelFormat {
+@@ -432,8 +488,22 @@
+         if (mDisplay == EGL_NO_DISPLAY) {
+             GFXSTREAM_ERROR("%s: no display found that supports the requested extensions", __func__);
+         }
++#endif
++    }
++
++#if defined(__APPLE__) && defined(EGL_ANGLE_platform_angle)
++    // VirtualAndroidNext: ANGLE's Metal backend (WebKit's ANGLE defaults to
++    // its OpenGL backend on macOS, which iOS does not have), unless
++    // ANGLE_DEFAULT_PLATFORM chooses another one for the default display.
++#ifndef EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE
++#define EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE 0x3489
+ #endif
++    if (mDisplay == EGL_NO_DISPLAY && !nullEgl && mDispatcher.eglGetPlatformDisplay &&
++        gfxstream::base::getEnvironmentVariable("ANGLE_DEFAULT_PLATFORM").empty()) {
++        const EGLAttrib attr[] = {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE, EGL_NONE};
++        mDisplay = mDispatcher.eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, (void*)EGL_DEFAULT_DISPLAY, attr);
+     }
++#endif
+ 
+     if (mDisplay == EGL_NO_DISPLAY) {
+         mDisplay = mDispatcher.eglGetDisplay(EGL_DEFAULT_DISPLAY);

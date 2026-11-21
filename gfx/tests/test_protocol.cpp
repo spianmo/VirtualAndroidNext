@@ -652,9 +652,12 @@ std::vector<uint8_t> gradient(uint32_t w, uint32_t h)
 TEST(protocol)
 {
     REQUIRE(start_renderer() == 0);
-    // Not set by the test: van_gfx_init() set it (Linux).
+#ifdef __linux__
+    // Not set by the test: van_gfx_init() set it (Linux; Apple hosts write
+    // no environment).
     const char* headless = std::getenv("ANDROID_EMU_HEADLESS");
     CHECK(headless && std::strcmp(headless, "1") == 0);
+#endif
     const VanGfxInfo i0 = info();
     std::printf("renderer: %s | %s | %s, guest GLES %d.%d (opengles.version %u)\n", i0.vendor,
                 i0.renderer, i0.version, i0.gles_major, i0.gles_minor, i0.opengles_version);

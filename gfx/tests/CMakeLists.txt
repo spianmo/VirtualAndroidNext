@@ -25,8 +25,9 @@ endif()
 
 # End to end, no guest: libvan_gfx loaded with dlopen(), devices' pipe core,
 # hand-encoded renderControl/GLESv2 (test_protocol.cpp). One case per
-# process. Headless EGL: Mesa (llvmpipe, surfaceless) unless VAN_GFX_EGL_VENDOR
-# names another glvnd vendor file.
+# process. Headless EGL on Linux: Mesa (llvmpipe, surfaceless) unless
+# VAN_GFX_EGL_VENDOR names another glvnd vendor file; on macOS ANGLE on
+# Metal from the prefix.
 add_executable(van-gfx-test-protocol test_protocol.cpp)
 target_include_directories(van-gfx-test-protocol PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../include")
@@ -38,7 +39,10 @@ set(gfx_egl_vendor "${VAN_GFX_EGL_VENDOR}")
 if(NOT gfx_egl_vendor AND EXISTS "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
     set(gfx_egl_vendor "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
 endif()
-set(gfx_env "EGL_PLATFORM=surfaceless")
+set(gfx_env "")
+if(VAN_PLATFORM STREQUAL "linux")
+    set(gfx_env "EGL_PLATFORM=surfaceless")
+endif()
 if(gfx_egl_vendor)
     list(APPEND gfx_env "__EGL_VENDOR_LIBRARY_FILENAMES=${gfx_egl_vendor}")
 endif()
@@ -65,5 +69,5 @@ foreach(case protocol processes teardown_open teardown_racing_opens environment 
         COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>
             --expect-renderer "${VAN_GFX_EXPECT_RENDERER}" ${case}
         ENVIRONMENT ${gfx_env}
-        REQUIRES "${VAN_GFXSTREAM_PREFIX}/lib/libgfxstream_backend.so")
+        REQUIRES "${van_gfx_backend}")
 endforeach()

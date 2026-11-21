@@ -26,14 +26,18 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
 | `src/png.cpp` | `van_gfx_write_png()` (stored-deflate PNG, no zlib) |
 | `source.env` | the pinned gfxstream revision and archive digest |
-| `patches/` | our patches to the pinned gfxstream (below), applied by the build script |
-| `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix |
+| `angle.env` | the pinned ANGLE (WebKit's ANGLE subset) for Apple hosts |
+| `patches/` | our patches to the pinned gfxstream (below), applied by the build script; `patches/apple/` on Apple hosts only; `patches/angle/` to ANGLE |
+| `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on macOS) |
+| `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS) |
+| `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
 | `tests/` | `gfx-services` (unit), `gfx-source-pin`, `gfx-build-script` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
-(`libvan_gfx.so`, Linux, when `VAN_GFXSTREAM_PREFIX` names a built prefix).
-No third-party code is in the repository; gfxstream is fetched at build time
-and patched with `patches/`.
+(`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS, when
+`VAN_GFXSTREAM_PREFIX` names a built prefix). No third-party code is in the
+repository; gfxstream and ANGLE are fetched at build time and patched with
+`patches/`.
 
 ## Integration choice
 
@@ -64,23 +68,50 @@ cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
 cmake --build <build> --target van_gfx
 ```
 
+On macOS ANGLE comes first, and the gfxstream prefix carries it:
+
+```sh
+gfx/scripts/build-angle.sh --work <angle dir> [--source <WebKit checkout>]   # -> <angle dir>/prefix-macosx
+gfx/scripts/build-gfxstream.sh --work <dir> --angle <angle dir>/prefix-macosx
+cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
+```
+
+`build-angle.sh` reads `angle.env`, fetches WebKit at that revision
+(sparse and shallow: `Source/ThirdParty/ANGLE`, `Configurations`,
+`Tools/ccache`; `--source` takes an existing checkout, whose revision is
+checked when it is a git checkout), applies `patches/angle/*.patch`, and
+builds the `ANGLE` scheme with `xcodebuild archive` in a clean environment
+(Release, arm64, unsigned, with ANGLE's share-group locks
+`ANGLE_ENABLE_SHARE_CONTEXT_LOCK` and `ANGLE_ENABLE_CONTEXT_MUTEX`, which
+WebKit leaves off and gfxstream's many render threads in one share group
+need; deployment targets macOS 13 and iOS 15, below which WebKit's
+configurations add `_LIBCPP_ENABLE_ASSERTIONS`, which Xcode 26 refuses).
+It installs `<prefix>/lib/{libEGL,libGLESv2}.dylib`, the headers and
+`<prefix>/share/angle/{LICENSE, angle.env, build.env, patches/}`; it needs
+Xcode's Metal toolchain. `--sdk iphoneos|iphonesimulator` builds for iOS
+(P2).
+
 The script reads `source.env`, downloads GitHub's archive of the pinned
 commit, checks its SHA-256 and the commit id recorded in the archive,
 extracts it once per patch set and applies `patches/*.patch` in name order
-(`patch -p1`), builds the `gfxstream_backend` target (CMake, Ninja, clang
-when present, `-j` at most 16) with gfxstream's bundled X11/xcb headers, and
-installs into the prefix:
+(`patch -p1`; on macOS then `patches/apple/*.patch`), builds the
+`gfxstream_backend` target (CMake, Ninja, clang when present, `-j` at most
+16; on Linux with gfxstream's bundled X11/xcb headers), and installs into
+the prefix:
 
 ```text
-<prefix>/lib/libgfxstream_backend.so
+<prefix>/lib/libgfxstream_backend.so (Linux), libgfxstream_backend.dylib (macOS)
+<prefix>/lib/libGLESv2.dylib (macOS, --angle: ANGLE, which also implements EGL)
 <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/features.h
 <prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env, patches/}
+<prefix>/share/angle/{LICENSE, build.env} (macOS, --angle)
 ```
 
 `build.env` records the patch set (`GFXSTREAM_PATCHES`: the first 12 hex
-digits of the SHA-256 of the patches' SHA-256 lines, in name order);
-CMake builds `libvan_gfx` only on a prefix with the patch set of the
-checkout and otherwise warns that the prefix needs rebuilding.
+digits of the SHA-256 of the patches' SHA-256 lines, in name order, on
+macOS followed by those of `patches/apple/`); CMake builds `libvan_gfx`
+only on a prefix with the patch set of the checkout (on macOS also with
+ANGLE in it) and otherwise warns that the prefix needs rebuilding.
 
 ### Patches
 
@@ -95,13 +126,32 @@ checkout and otherwise warns that the prefix needs rebuilding.
   color buffer; `glMapBufferRangeDMA` / `glUnmapBufferDMA` look up their
   `length`. Without it a guest process that opens `opengles` could make
   the renderer read and write host memory past its block.
+- `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
+  only, its code is under `__APPLE__`), after the author's earlier
+  libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
+  implements EGL and exports `eglFoo` as `EGL_Foo`; ANGLE's `libEGL` loader
+  looks for a `GLESv2.framework`), found first in the directory of the
+  image that holds the renderer; the display is ANGLE's Metal backend
+  (`EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE`; WebKit's ANGLE defaults to its
+  OpenGL backend on macOS, which iOS lacks) unless `ANGLE_DEFAULT_PLATFORM`
+  names one; the GL library resolves only its own symbols (`dlsym()` of
+  its handle also finds names of the images it depends on, and a GL
+  function ANGLE lacks, such as `glGetTexImage`, would bind to the
+  system's desktop OpenGL and crash).
+- `angle/0001-metal-wait-for-committed-buffers-only.patch` (BSD-3-Clause,
+  as the ANGLE file), from libva_gfx: before a CPU access ANGLE's Metal
+  command queue waits only for committed command buffers up to the
+  resource's serial, not for the first listed ones, which another context
+  may still be recording while it waits for this one under the share-group
+  lock.
 
 The download, the configure and the build are bounded
 (`VAN_GFX_FETCH_TIMEOUT`, `VAN_GFX_CONFIGURE_TIMEOUT`,
 `VAN_GFX_BUILD_TIMEOUT`); `--jobs` defaults to the CPU count and is capped
-at 16. `--check-pin` validates `source.env` only. Linux
-only until G1. `libvan_gfx.so` exports `van_gfx_*` only (version script),
-links `libgfxstream_backend.so` through its RUNPATH, and is built with
+at 16. `--check-pin` validates `source.env` only (`build-angle.sh
+--check-pin`: `angle.env`). Linux and macOS (iOS with P2). `libvan_gfx`
+exports `van_gfx_*` only (version script; on macOS an exported symbols
+list), links `libgfxstream_backend` through its RUNPATH, and is built with
 `van_target_defaults`.
 
 ## Runtime interface
@@ -182,9 +232,12 @@ zero-copy IOSurface present beside this readback path.
   `EGL_PLATFORM=surfaceless` unless already set (Rules); the glvnd vendor
   decides the driver (`__EGL_VENDOR_LIBRARY_FILENAMES`): Mesa llvmpipe (the
   default for tests: CPU, deterministic) or the NVIDIA EGL device.
+- macOS: ANGLE on Metal from the prefix (`patches/apple/`), headless (no
+  window: pbuffers and the readback); `GL_RENDERER` reads `ANGLE (Apple,
+  ANGLE Metal Renderer: <GPU>, ...)`.
 - GLES only; Vulkan off. The guest's GLES version is the dispatch maximum
   (`van_gfx_get_info().opengles_version`: 3.1 = 196609 on llvmpipe and NVIDIA
-  at the pinned revision).
+  at the pinned revision, 3.0 = 196608 on ANGLE Metal).
 - Features (`src/renderer.cpp`): on: `EglOnEgl`, `Surfaceless` (Linux),
   `GlesDynamicVersion`, `HostComposition`, `HwcMultiConfigs`, `RefCountPipe`,
   `YuvCache`, `GlAsyncSwap` (with goldfish_sync), `GlDirectMem` and
@@ -218,9 +271,11 @@ zero-copy IOSurface present beside this readback path.
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
 library) and an EGL driver; they run each case in its own process (one
-renderer per process), with Mesa llvmpipe by default
-(`VAN_GFX_EGL_VENDOR` names another glvnd vendor file,
-`VAN_GFX_EXPECT_RENDERER` the expected `GL_RENDERER` part). Under
+renderer per process), on Linux with Mesa llvmpipe by default
+(`VAN_GFX_EGL_VENDOR` names another glvnd vendor file), on macOS with ANGLE
+on Metal; `VAN_GFX_EXPECT_RENDERER` is the expected `GL_RENDERER` part
+(default `llvmpipe` on Linux, `ANGLE` on macOS; `Metal Renderer` checks
+ANGLE's Metal backend). Under
 `VAN_SANITIZE` they run with LeakSanitizer and `tests/lsan.supp`, which lists
 only gfxstream's and Mesa's process-lifetime allocations. On the build server:
 
@@ -261,15 +316,21 @@ free of a channel whose last reference gfxstream drops.
   in one distributed process is the open decision in
   `docs/architecture.md` (Licensing).
 - aemu is not used.
+- ANGLE (macOS) is BSD-3-Clause (`Source/ThirdParty/ANGLE/LICENSE`, which
+  `build-angle.sh` installs into `<prefix>/share/angle/` and
+  `build-gfxstream.sh --angle` beside the renderer); `patches/angle/` is
+  BSD-3-Clause too. It is loaded by the renderer at run time. MoltenVK is
+  not used (Vulkan is off).
 
 ## G1 (macOS, iOS)
 
-The same `van_gfx.h`, services and renderer glue; what changes:
+The same `van_gfx.h`, services and renderer glue. Done on macOS: gfxstream
+from the same pin as a dylib with ANGLE (Metal) beside it (Building), the
+readback present path; API 37.0 boots to its launcher with it (runtime's
+`runtime-android-boot-darwin`). What remains:
 
-1. Build gfxstream for macOS/iOS (static, hidden) from the same pin, with
-   ANGLE (Metal) as the EGL/GLES provider; libva_gfx's build recipes and
-   patches (Apple build fixes, ANGLE discovery, the ANGLE share-context
-   locks) are the reference.
+1. iOS: gfxstream and ANGLE for `iphoneos`/`iphonesimulator`
+   (`build-angle.sh --sdk`; gfxstream's iOS build is not done).
 2. Present: an IOSurface frame path (GPU blit of the posted color buffer
    into an IOSurface-backed ANGLE pbuffer, as libva_gfx does) next to the
    readback path; the runtime chooses it at init.
