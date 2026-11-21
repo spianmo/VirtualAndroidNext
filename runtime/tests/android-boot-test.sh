@@ -1,0 +1,142 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The Android boot test (runtime-android-boot-<mode>): boot an installed
+# stock image (default API 37.0) with the board kernel, the Android
+# extension and the host renderer to sys.boot_completed on an aarch64 Linux
+# host (runtime/README.md, Running Android).
+#
+#   android-boot-test.sh --work <kernel work dir> --image <installed image dir>
+#                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
+#                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#
+# <work> is the kernel boot test's work directory (kernel/README.md):
+# kernel-src is made from the series when missing or not the series, and
+# the kernel is built in <work>/kernel-build/android-run (common, android,
+# board and renderer fragments, --android-extension). The instance is prepared in <scratch>/vm with fresh
+# data (skin 720x1280, no boot animation, ro.hw_timeout_multiplier 20); the
+# renderer runs on Mesa's llvmpipe with host composition off (HWC posts
+# frames). The test passes when, within the timeout, sys.boot_completed is
+# 1, the runtime logged the guest's QemuMiscPipe boot completion,
+# init.svc.surfaceflinger is running, getenforce gives the requested mode,
+# the launcher is the resumed activity, the renderer wrote a screenshot
+# (<scratch>/logs/screen.png), odrefresh found the image's boot class path
+# and system_server artifacts up to date, and logcat has no tombstone of
+# system_server, surfaceflinger, the composer or the allocator; it prints
+# the boot time (kernel uptime at sys.boot_completed).
+set -euo pipefail
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+usage="usage: android-boot-test.sh --work <dir> --image <dir> --vanimg <file> --gfx <file> [--mode engine|ptrace] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
+while [ $# -gt 0 ]; do
+	case $1 in
+	--work) work=$2; shift 2 ;;
+	--image) image=$2; shift 2 ;;
+	--vanimg) vanimg=$2; shift 2 ;;
+	--gfx) gfx=$2; shift 2 ;;
+	--mode) mode=$2; shift 2 ;;
+	--selinux) selinux=$2; shift 2 ;;
+	--timeout) timeout_s=$2; shift 2 ;;
+	--scratch) scratch=$2; shift 2 ;;
+	*) echo "$usage" >&2; exit 2 ;;
+	esac
+done
+[ -n "$work" ] && [ -n "$image" ] && [ -n "$vanimg" ] && [ -n "$gfx" ] && [ -n "$scratch" ] ||
+	{ echo "$usage" >&2; exit 2; }
+case $mode in engine|ptrace) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+[ "$(uname -m)" = aarch64 ] || { echo "android-boot-test: needs an aarch64 Linux host" >&2; exit 2; }
+[ -x "$vanimg" ] && [ -f "$gfx" ] || { echo "android-boot-test: no vanimg at $vanimg or renderer at $gfx" >&2; exit 2; }
+mkdir -p "$work" "$scratch"
+work=$(cd "$work" && pwd)
+scratch=$(cd "$scratch" && pwd)
+
+# The kernel, from the series
+ksrc=$work/kernel-src
+want_tree=$(sed -n 's/^# Final tree: //p' "$root/kernel/patches/series.tsv")
+if [ -d "$ksrc/.git" ]; then
+	tree=$(timeout 300 git -C "$ksrc" rev-parse 'HEAD^{tree}' </dev/null || true)
+	dirty=$(timeout 300 git -C "$ksrc" status --porcelain </dev/null || echo unknown)
+	if [ "$tree" != "$want_tree" ] || [ -n "$dirty" ]; then
+		"$root/kernel/scripts/prepare-source.sh" --work "$work" --force
+	fi
+else
+	"$root/kernel/scripts/prepare-source.sh" --work "$work"
+fi
+kout=$work/kernel-build/android-run
+"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
+	--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
+	--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/renderer.fragment" \
+	--android-extension
+
+# The instance, with fresh data
+vm=$scratch/vm logs=$scratch/logs
+rm -rf "$logs"
+timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-anim \
+	--hw-timeout-multiplier 20 --selinux "$selinux" --reset-data </dev/null >"$scratch/prepare.log"
+
+mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+[ -f "$mesa" ] || { echo "android-boot-test: no Mesa EGL vendor file ($mesa)" >&2; exit 2; }
+start=$(date +%s)
+__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
+	--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" --extensions android \
+	--ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled" \
+	--ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=10 \
+	>"$scratch/run-android.out" 2>&1 &
+runner=$!
+stop_kernel() {
+	kill -TERM "$runner" 2>/dev/null || true
+	pkill -TERM -f "^$kout/linux .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
+	wait "$runner" 2>/dev/null || true
+}
+trap stop_kernel EXIT
+
+adb() {
+	timeout 60 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout 30 shell "$1" </dev/null 2>/dev/null || true
+}
+fail() {
+	echo "android-boot-test: FAIL: $*" >&2
+	tail -n 20 "$logs/console.log" >&2 || true
+	exit 1
+}
+deadline=$((start + timeout_s))
+until grep -q '^van-rt: adb: listening on ' "$logs/runtime.log" 2>/dev/null; do
+	kill -0 "$runner" 2>/dev/null || fail "the kernel exited: $(cat "$scratch/run-android.out")"
+	[ "$(date +%s)" -lt "$deadline" ] || fail "no adb forward"
+	sleep 1
+done
+left=$((deadline - $(date +%s)))
+timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+	--timeout "$left" wait-boot --interval 10 </dev/null || fail "sys.boot_completed is not 1"
+uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
+echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($mode, $selinux)"
+
+# The launcher, a frame, the boot-completed report
+until adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.launcher3/' &&
+      grep -q '^van-rt: android: guest boot completed' "$logs/runtime.log" &&
+      grep -q '^van-rt: android: screenshot ' "$logs/runtime.log"; do
+	[ "$(date +%s)" -lt "$deadline" ] || fail "no launcher, boot-completed report or screenshot"
+	sleep 10
+done
+# A frame drawn after the launcher resumed
+shots=$(grep -c '^van-rt: android: screenshot ' "$logs/runtime.log")
+until [ "$(grep -c '^van-rt: android: screenshot ' "$logs/runtime.log")" -gt "$shots" ]; do
+	[ "$(date +%s)" -lt "$deadline" ] || fail "no frame after the launcher resumed"
+	sleep 5
+done
+[ "$(adb 'getprop init.svc.surfaceflinger' | tr -d '\r\n')" = running ] || fail "surfaceflinger is not running"
+want=Enforcing
+[ "$selinux" = enforcing ] || want=Permissive
+[ "$(adb getenforce | tr -d '\r\n')" = "$want" ] || fail "getenforce is not $want"
+grep -aq 'odrefresh: Boot images on /system OK' "$logs/logcat.log" &&
+	grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
+	fail "odrefresh did not find the image's artifacts up to date"
+if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
+	grep -E 'system_server|surfaceflinger|composer|allocator' >&2; then
+	fail "tombstones of system_server, surfaceflinger, the composer or the allocator"
+fi
+echo "android-boot-test: PASS ($mode, $selinux): launcher drawn ($logs/screen.png)"

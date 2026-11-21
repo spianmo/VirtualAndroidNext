@@ -6,6 +6,8 @@
 #                               interrupt kick and the C ABI of
 #                               include/van/um_host.h; linked into the Linux
 #                               kernel's host bundle by kernel/scripts/build.sh
+#   van_runtime_android         the Android extension: pipe services and the
+#                               host renderer (with services/)
 #   van_runtime_test_extension  test pipe services for the kernel's board
 #                               boot test (a test target: only test kernels
 #                               link it)
@@ -25,6 +27,18 @@ target_link_libraries(van_runtime PUBLIC van::devices)
 # exception runtime); RTTI as the devices library it extends.
 van_target_defaults(van_runtime NO_EXCEPTIONS)
 target_compile_options(van_runtime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+
+# The Android extension ("android"): the pipe services of services/ and the
+# host renderer of gfx/ (loaded with dlopen(); only its C header is used
+# here). Linked whole into the kernel's host bundle by
+# kernel/scripts/build.sh --android-extension.
+if(TARGET van_services)
+    add_library(van_runtime_android STATIC android/android_extension.cpp)
+    target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include")
+    target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
+    van_target_defaults(van_runtime_android NO_EXCEPTIONS)
+    target_compile_options(van_runtime_android PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+endif()
 
 add_library(van_runtime_test_extension STATIC tests/extension/test_extension.cpp)
 target_link_libraries(van_runtime_test_extension PUBLIC van_runtime)
@@ -64,6 +78,26 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
                 --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --mode ${mode}
                 --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-${mode}"
             REQUIRES "${VAN_KERNEL_WORK}"
+            RESOURCE_LOCK van-kernel-work)
+    endforeach()
+endif()
+
+# The Android boot test (tests/android-boot-test.sh; runtime/README.md,
+# Running Android): an installed stock image (VAN_ANDROID_IMAGE, a vanimg
+# store directory such as <store>/android-37.0_default_arm64-v8a-r6) to
+# sys.boot_completed with the renderer and SELinux enforcing, in engine and
+# ptrace mode; the kernel is built from the series in VAN_KERNEL_WORK.
+set(VAN_ANDROID_IMAGE "" CACHE PATH "An installed image (vanimg install) for the Android boot test")
+if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
+   AND TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "linux"
+   AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    foreach(mode engine ptrace)
+        van_add_test(NAME runtime-android-boot-${mode} SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --work "${VAN_KERNEL_WORK}" --image "${VAN_ANDROID_IMAGE}"
+                --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --mode ${mode} --selinux enforcing --timeout 2400
+            REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
             RESOURCE_LOCK van-kernel-work)
     endforeach()
 endif()

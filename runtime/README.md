@@ -64,7 +64,9 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   (`start_host_thread()`): the kernel's host signals reach only its own
   thread.
 - The ABI's functions run on the kernel's thread with its signals
-  disabled. None waits for the guest. A host API that waits for the guest
+  disabled; `init`, `start`, `stop` and the register reads and writes run
+  on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
+  task's 16 KiB kernel stack. None waits for the guest. A host API that waits for the guest
   (`GoldfishSync::create_timeline()`, `create_fence()`) runs on a thread of
   its own, never on a vCPU and never on `Runtime::loop()`, whose timers the
   guest's reply may need.
@@ -118,6 +120,87 @@ file's `extensions` enables them by name. `van_runtime_test_extension`
 host-wait handler. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).
 
+## Android extension (`extensions = android`)
+
+`van_runtime_android` (`android/android_extension.cpp`) gives a stock image
+the host side the board's models do not: it installs the AndroidPipe
+services of `services/` (`qemud`, `QemuMiscPipe`, `clipboard`,
+`multidisplay`) on the pipe core at `init`, with the boot properties of
+`services` followed by boot.json's `qemud_props` and the display density,
+and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
+`dlopen()`, registers its graphics pipes and wires goldfish_sync and
+goldfish_address_space to it. Options (`ext.android.<key>`):
+
+| Key | Value |
+|---|---|
+| `gfx` | path of `libvan_gfx.so`; absent or `none`: no renderer (the guest's graphics pipes are refused, so SurfaceFlinger cannot start) |
+| `gfx_features` | gfxstream feature overrides (`VanGfxConfig.feature_overrides`) |
+| `gfx_log` | `error`, `warning` (default), `info` or `debug` |
+| `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
+| `sensors_min_period` | fastest sensor report period in ms (default 10) |
+
+The renderer is created on a thread with every signal blocked, so all of
+its threads block the kernel's host signals, and every callback into it
+from the kernel's thread (pipe callbacks, goldfish_sync's host-wait
+trigger) runs with every signal blocked. Before loading it the extension
+puts the C library's `libm.so.6` into the global scope (llvmpipe's JIT
+resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
+renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
+The runtime log has `android: renderer <GL_RENDERER> ...` once it runs and
+`android: guest boot completed` when `QemuMiscPipe` reports it. The
+services are not destroyed at stop (the board may still hold guest pipes);
+the process exits after it.
+
+## Running Android
+
+On the build server (aarch64 Linux): build the kernel with the board, the
+Android extension and the dynamic link, the renderer, and `vanimg`, then
+install and prepare an image:
+
+```sh
+kernel/scripts/build.sh --src <work>/kernel-src --out <work>/kernel-build/android-run \
+    --fragment kernel/config/common.fragment --fragment kernel/config/android.fragment \
+    --fragment kernel/config/board.fragment --fragment kernel/config/renderer.fragment \
+    --android-extension
+cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<gfxstream prefix> \
+    -DVAN_ENABLE="images;devices;services;gfx;runtime" && cmake --build <build>
+<build>/images/vanimg install arm64-v8a-37.0_r06.zip --store <store> --sha1 <index SHA-1>
+<build>/images/vanimg prepare <store>/android-37.0_default_arm64-v8a-r6 --out <vm> \
+    --skin 720x1280 --no-boot-anim --hw-timeout-multiplier 20 [--selinux permissive]
+__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+runtime/scripts/run-android.sh --kernel <work>/kernel-build/android-run/linux --vm <vm> \
+    --logs <logs> --mode ptrace|engine --timeout <s> --extensions android \
+    --ext android.gfx=<build>/gfx/libvan_gfx.so --ext android.gfx_features=HostComposition:disabled \
+    --ext android.screenshot=<logs>/screen.png
+runtime/scripts/adb.py --runtime-log <logs>/runtime.log wait-boot --timeout <s>
+runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_completed'
+```
+
+- `run-android.sh` writes `<logs>/vanrt.conf` from the instance's
+  boot.json (RAM, command line, initrd with its bootconfig) and runs
+  `linux initrd=<vm>/initrd.img umlmode=<mode> mem=<ram>M vanrt=... console=hvc0
+  <boot.json command line>` under `timeout`, with its physical memory and
+  umid directory in `<logs>/scratch` (removed afterwards). Logs, appended
+  across the kernel's re-execution on a guest reboot: `console.log` (hvc0:
+  the kernel log and init's console), `logcat.log` (hvc1, the image's
+  logcat port at `androidboot.logcat`'s filter), `runtime.log`, `kernel.log`
+  (the kernel's stderr console). It stops the kernel after `--max-reboots`
+  guest reboots (default 0) and then exits 3; otherwise it exits with the
+  kernel's status (124: the timeout).
+- Host composition is turned off (`HostComposition:disabled`): the
+  standalone gfxstream build composes HWC's layers without posting the
+  result, so neither the readback (`screenshot`, `van_gfx_read_screen()`)
+  nor `present` would see a frame; without it the composer posts
+  SurfaceFlinger's client target with `rcFBPost`.
+- The renderer's EGL driver is chosen by glvnd: Mesa's llvmpipe with
+  `__EGL_VENDOR_LIBRARY_FILENAMES` as above (CPU, deterministic), otherwise
+  the first vendor (the NVIDIA EGL device on the build server).
+- `adb.py` speaks the adb protocol on the forwarded port itself (the image
+  sets `ro.adb.secure=0`; no Android SDK on the server) and takes the port
+  from the runtime's `adb: listening on` line.
+- The kernel's console (`console=hvc0`) is the image's `/dev/console`; a
+  debuggable image starts its console shell there, which `--stdin` feeds.
+
 ## Build and test
 
 ```sh
@@ -134,4 +217,9 @@ adb forward's port line, and the C ABI as the kernel calls it. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
-(`kernel/README.md`).
+(`kernel/README.md`). The Android boot test
+(`runtime-android-boot-{engine,ptrace}`, `tests/android-boot-test.sh`)
+needs `VAN_KERNEL_WORK`, an installed image (`-DVAN_ANDROID_IMAGE=<store
+directory of the image>`), `vanimg` and `libvan_gfx.so` in the same build,
+and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
+of Running Android.
