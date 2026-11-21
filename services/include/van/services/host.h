@@ -141,8 +141,12 @@ typedef struct VanServicesHost {
      * Camera protocol 1 (androidboot.qemu.camera_protocol_ver=1, API 30+):
      * the guest names an offset into the goldfish_address_space area (from
      * the driver's PHYS_START, the area base) and the frame goes there:
-     * copy len bytes to the host memory backing that range. Without this
-     * callback, protocol 1 lists no camera.
+     * copy len bytes to the host memory backing that range. The offset is
+     * the guest's: the services only check that [offset, offset + len) lies
+     * inside the area (Config::address_space_size) and len is at most
+     * 1280 * 1280 * 4; the callback must check that host memory backs the
+     * whole range (one allocated block) and otherwise return false without
+     * writing. Without this callback, protocol 1 lists no camera.
      */
     bool (*address_space_write)(void *opaque, uint64_t offset, const void *data, size_t len);
 

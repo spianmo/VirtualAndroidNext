@@ -85,7 +85,8 @@ Services::Services(dev::goldfish::PipeCore& core, const VanServicesHost* host, C
     }
 
     auto qemud = std::make_unique<Qemud>(ctx);
-    auto boot_properties = std::make_unique<BootPropertiesService>(ctx);
+    auto camera = std::make_unique<CameraService>(ctx);
+    auto boot_properties = std::make_unique<BootPropertiesService>(ctx, *camera);
     auto sensors = std::make_unique<SensorsService>(ctx);
     auto gps = std::make_unique<GpsService>(ctx);
     auto fingerprint = std::make_unique<FingerprintService>(ctx);
@@ -96,7 +97,7 @@ Services::Services(dev::goldfish::PipeCore& core, const VanServicesHost* host, C
     qemud->add(std::move(boot_properties));
     qemud->add(std::move(sensors));
     qemud->add(std::move(gps));
-    qemud->add(std::make_unique<CameraService>(ctx));
+    qemud->add(std::move(camera));
     qemud->add(std::move(fingerprint));
     qemud->add(std::make_unique<HwControlService>(ctx));
     s.services.push_back(std::move(qemud));

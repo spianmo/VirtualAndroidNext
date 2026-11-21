@@ -79,7 +79,10 @@ elseif(VAN_PLATFORM STREQUAL "linux" AND VAN_GFXSTREAM_PREFIX AND EXISTS "${van_
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/van_gfx.map")
     target_link_options(van_gfx PRIVATE
         "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/van_gfx.map")
-    if(NOT VAN_SANITIZE)
+    # A sanitizer runtime comes with the executable (clang links it only
+    # there), so in sanitized builds (VAN_SANITIZE, or -fsanitize= in the
+    # flags) its symbols stay undefined in the library.
+    if(NOT VAN_SANITIZE AND NOT "${CMAKE_CXX_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-fsanitize=")
         target_link_options(van_gfx PRIVATE "LINKER:--no-undefined")
     endif()
     van_target_defaults(van_gfx)

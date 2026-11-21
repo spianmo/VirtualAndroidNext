@@ -652,6 +652,9 @@ std::vector<uint8_t> gradient(uint32_t w, uint32_t h)
 TEST(protocol)
 {
     REQUIRE(start_renderer() == 0);
+    // Not set by the test: van_gfx_init() set it (Linux).
+    const char* headless = std::getenv("ANDROID_EMU_HEADLESS");
+    CHECK(headless && std::strcmp(headless, "1") == 0);
     const VanGfxInfo i0 = info();
     std::printf("renderer: %s | %s | %s, guest GLES %d.%d (opengles.version %u)\n", i0.vendor,
                 i0.renderer, i0.version, i0.gles_major, i0.gles_minor, i0.opengles_version);
@@ -1128,6 +1131,66 @@ TEST(dma_buffers)
     pipe.close();
     proc.close();
     CHECK(g_api.teardown(5000) == 0);
+}
+
+TEST(environment)
+{
+    // With the variables already as the renderer needs them, van_gfx_init()
+    // writes nothing (setenv() races getenv() on other threads; van_gfx.h):
+    // each still points into the string putenv() installed.
+    static char headless[] = "ANDROID_EMU_HEADLESS=1";
+    static char platform[] = "EGL_PLATFORM=surfaceless";
+    REQUIRE(putenv(headless) == 0);
+    REQUIRE(putenv(platform) == 0);
+    REQUIRE(start_renderer() == 0);
+    CHECK(std::getenv("ANDROID_EMU_HEADLESS") == headless + std::strlen("ANDROID_EMU_HEADLESS="));
+    CHECK(std::getenv("EGL_PLATFORM") == platform + std::strlen("EGL_PLATFORM="));
+    CHECK(info().gles_major >= 2);
+    CHECK(g_api.teardown(10000) == 0);
+}
+
+TEST(teardown_racing_opens)
+{
+    // Guests keep connecting "opengles" while the renderer stops: each
+    // connection is refused, or served and then closed from the host (its
+    // channel's event callback is in place before the renderer can stop
+    // it); the teardown is bounded and every pipe is gone afterwards.
+    REQUIRE(start_renderer() == 0);
+    std::atomic<bool> done{false};
+    std::atomic<int> served{0}, served_after{0}, refused{0}, unclosed{0};
+    std::atomic<bool> down{false};
+    std::vector<std::thread> guests;
+    for (int t = 0; t < 4; t++) {
+        guests.emplace_back([&] {
+            std::unique_ptr<GuestPipe> open;
+            for (int n = 0; n < 2000 && !done.load(); n++) {
+                auto p = std::make_unique<GuestPipe>();
+                const bool was_down = down.load();
+                if (p->connect("opengles")) {
+                    served++;
+                    if (was_down) served_after++;
+                    open = std::move(p);  // closes the previous one
+                } else {
+                    refused++;
+                }
+                std::this_thread::sleep_for(1ms);
+            }
+            if (open && !open->wait_host_closed(5s)) unclosed++;
+        });
+    }
+    std::this_thread::sleep_for(150ms);
+    CHECK(g_api.teardown(10000) == 0);
+    down.store(true);
+    std::this_thread::sleep_for(20ms);
+    done.store(true);
+    for (std::thread& t : guests) t.join();
+    std::printf("served %d, refused %d\n", served.load(), refused.load());
+    CHECK(served.load() > 0);
+    CHECK(refused.load() > 0);
+    CHECK(served_after.load() == 0);
+    CHECK(unclosed.load() == 0);
+    const VanGfxInfo i = info();
+    CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
 }
 
 int main(int argc, char** argv)

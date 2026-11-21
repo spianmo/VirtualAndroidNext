@@ -28,7 +28,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `source.env` | the pinned gfxstream revision and archive digest |
 | `patches/` | our patches to the pinned gfxstream (below), applied by the build script |
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix |
-| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
+| `tests/` | `gfx-services` (unit), `gfx-source-pin`, `gfx-build-script` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so`, Linux, when `VAN_GFXSTREAM_PREFIX` names a built prefix).
@@ -96,8 +96,10 @@ checkout and otherwise warns that the prefix needs rebuilding.
   `length`. Without it a guest process that opens `opengles` could make
   the renderer read and write host memory past its block.
 
-Downloads and builds are bounded (`VAN_GFX_FETCH_TIMEOUT`,
-`VAN_GFX_BUILD_TIMEOUT`). `--check-pin` validates `source.env` only. Linux
+The download, the configure and the build are bounded
+(`VAN_GFX_FETCH_TIMEOUT`, `VAN_GFX_CONFIGURE_TIMEOUT`,
+`VAN_GFX_BUILD_TIMEOUT`); `--jobs` defaults to the CPU count and is capped
+at 16. `--check-pin` validates `source.env` only. Linux
 only until G1. `libvan_gfx.so` exports `van_gfx_*` only (version script),
 links `libgfxstream_backend.so` through its RUNPATH, and is built with
 `van_target_defaults`.
@@ -134,6 +136,11 @@ Rules:
 - One renderer per process. `van_gfx_init()` before the guest runs;
   `van_gfx_register_pipe_services()` after it. After `van_gfx_teardown()` no
   renderer can be created again in that process.
+- Environment: on Linux `van_gfx_init()` sets `ANDROID_EMU_HEADLESS=1`
+  unless it is already 1, and `EGL_PLATFORM=surfaceless` unless
+  `EGL_PLATFORM` is set. `setenv()` races `getenv()` on other threads: call
+  it before other threads run, or set both first and the library writes
+  nothing. On Apple hosts it does not write the environment.
 - Service callbacks run with the pipe lock held and never block (a full or
   empty channel answers `PIPE_ERROR_AGAIN`, then `wakeOn()`).
 - Wakes and host closes for the guest come from inside a callback (same
@@ -171,7 +178,8 @@ zero-copy IOSurface present beside this readback path.
 - gfxstream's "indirect" renderer (`SELECTED_RENDERER_ANGLE_INDIRECT`): EGL
   on EGL over a GLES driver. The `HOST` selection means desktop GL and makes
   core-profile contexts, which a GLES driver rejects.
-- Linux: `EGL_PLATFORM=surfaceless` unless already set; the glvnd vendor
+- Linux: `ANDROID_EMU_HEADLESS=1` (gfxstream opens no X display) and
+  `EGL_PLATFORM=surfaceless` unless already set (Rules); the glvnd vendor
   decides the driver (`__EGL_VENDOR_LIBRARY_FILENAMES`): Mesa llvmpipe (the
   default for tests: CPU, deterministic) or the NVIDIA EGL device.
 - GLES only; Vulkan off. The guest's GLES version is the dispatch maximum
@@ -198,9 +206,12 @@ zero-copy IOSurface present beside this readback path.
 |---|---|---|
 | `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
 | `gfx-source-pin` | tooling | `source.env` is well formed |
+| `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
+| `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
+| `gfx-environment` | integration | with `ANDROID_EMU_HEADLESS` and `EGL_PLATFORM` already set, `van_gfx_init()` leaves the environment untouched |
 | `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
 | `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
 | `gfx-dma-buffers` | integration | a GLES 3.0 context and a GL buffer: `glMapBufferRangeDMA` copies it into the fake device memory and `glUnmapBufferDMA` back, in place; a range past the block or without memory is refused (nothing written there or after it, `GL_FALSE`, the buffer unchanged) |
@@ -220,6 +231,15 @@ cmake --preset host -B ../build-gfx -DVAN_ENABLE="devices;gfx;tests" \
 cmake --build ../build-gfx -j 16 && ctest --test-dir ../build-gfx -R '^gfx-' --output-on-failure
 ```
 
+ThreadSanitizer: the same configure with clang 18 and
+`-fsanitize=thread` in `CMAKE_C_FLAGS`, `CMAKE_CXX_FLAGS`,
+`CMAKE_EXE_LINKER_FLAGS` and `CMAKE_SHARED_LINKER_FLAGS`
+(`services/README.md` has the full line). gfxstream is not instrumented:
+TSan checks van_gfx's code and sees gfxstream's mutexes and frees only
+through its interceptors, not its atomics; the integration tests then run
+with `tests/tsan.supp`, which lists a lock order inside gfxstream and the
+free of a channel whose last reference gfxstream drops.
+
 ## Licensing
 
 - `gfx/` is GPL-2.0-or-later.
@@ -228,10 +248,14 @@ cmake --build ../build-gfx -j 16 && ctest --test-dir ../build-gfx -R '^gfx-' --o
 - gfxstream at the pinned revision is Apache-2.0: its `LICENSE` and file
   headers say so, and its build files declare Apache-2.0 (the
   `MIT OR Apache-2.0` declaration of 2025 builds was changed to Apache-2.0
-  upstream in May 2025; no MIT grant applies to this revision). Bundled
-  pieces it compiles in keep their own terms (glm, Khronos headers,
-  renderdoc, stb, x11/xcb, drm headers: MIT-style; astc-encoder: Apache-2.0);
-  the build installs every `LICENSE` into `<prefix>/share/gfxstream/`.
+  upstream in May 2025; no MIT grant applies to this revision). Of its
+  `third_party/` tree the `gfxstream_backend` build compiles only stb
+  (`stb_image`, `stb_image_write`: MIT or public domain) and includes
+  headers of glm (MIT), Khronos (EGL: Apache-2.0, GLES: MIT, Vulkan:
+  Apache-2.0 OR MIT), renderdoc's app API (MIT), x11/xcb and drm (MIT);
+  ASTC goes through gfxstream's no-op CPU decompressor, so astc-encoder is
+  not built. The build installs every `LICENSE` into
+  `<prefix>/share/gfxstream/`.
 - `libvan_gfx` stays a separately loaded library behind the C ABI of
   `van_gfx.h`; combining the Apache-2.0 renderer with the GPL-2.0-only kernel
   in one distributed process is the open decision in

@@ -156,7 +156,12 @@ typedef struct VanGfxInfo {
     uint32_t read_color_buffer_dma;
 } VanGfxInfo;
 
-/* Creates the renderer (EGL, GL threads). 0 on success, -1 on failure. */
+/* Creates the renderer (EGL, GL threads). 0 on success, -1 on failure.
+ * On Linux it sets ANDROID_EMU_HEADLESS=1 unless it is already 1, and
+ * EGL_PLATFORM=surfaceless unless EGL_PLATFORM is set. setenv() is not safe
+ * against getenv() on other threads: call it before other threads run, or
+ * set both variables first (then it writes nothing). On Apple hosts it
+ * does not write the environment. */
 int van_gfx_init(const VanGfxConfig *config);
 /* Registers "opengles", "GLProcessPipe" and "refcount" through
  * config->pipe.add_type. Call after van_gfx_init(), before the guest runs. */

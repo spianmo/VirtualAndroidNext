@@ -32,8 +32,13 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    // A channel with its own render thread, or nullptr once stopped.
-    std::shared_ptr<gfxstream::RenderChannel> create_channel();
+    // A channel with its own render thread and `on_event` installed, or
+    // nullptr once stopped. The callback is set under mu_ (gfxstream's
+    // setEventCallback() takes no lock): stop() cannot reach the channel
+    // with stopFromHost() before it is set. A new channel wants no events,
+    // so `on_event` does not run under mu_.
+    std::shared_ptr<gfxstream::RenderChannel> create_channel(
+        gfxstream::RenderChannel::EventCallback on_event);
 
     void process_created(uint64_t puid) override;
     void process_destroyed(uint64_t puid) override;

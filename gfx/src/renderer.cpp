@@ -202,12 +202,17 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     g_memory_opaque = cfg.memory_opaque;
     g_callbacks.store(true);
 
-    // Headless: no window system. Mesa's EGL needs the surfaceless platform
-    // to find a GLES config without a display server; an explicit choice in
-    // the environment wins.
-    setenv("ANDROID_EMU_HEADLESS", "1", 1);
 #ifdef __linux__
-    setenv("EGL_PLATFORM", "surfaceless", 0);
+    // Headless: gfxstream opens no X display (it reads ANDROID_EMU_HEADLESS
+    // on Linux only), and Mesa's EGL needs the surfaceless platform to find
+    // a GLES config without a display server; an explicit EGL_PLATFORM wins.
+    // setenv() races getenv() on other threads, so the environment is
+    // written only when it is not already so (van_gfx.h); Apple hosts never
+    // write it.
+    if (const char* v = std::getenv("ANDROID_EMU_HEADLESS"); !v || std::strcmp(v, "1") != 0) {
+        setenv("ANDROID_EMU_HEADLESS", "1", 1);
+    }
+    if (!std::getenv("EGL_PLATFORM")) setenv("EGL_PLATFORM", "surfaceless", 0);
 #endif
 
     gfxstream::host::FeatureSet features;
@@ -291,11 +296,14 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     return self;
 }
 
-std::shared_ptr<gfxstream::RenderChannel> Renderer::create_channel()
+std::shared_ptr<gfxstream::RenderChannel> Renderer::create_channel(
+    gfxstream::RenderChannel::EventCallback on_event)
 {
     std::lock_guard lock(mu_);
     if (!renderer_) return nullptr;
-    return renderer_->createRenderChannel();
+    std::shared_ptr<gfxstream::RenderChannel> channel = renderer_->createRenderChannel();
+    if (channel) channel->setEventCallback(std::move(on_event));
+    return channel;
 }
 
 void Renderer::process_created(uint64_t puid)

@@ -39,8 +39,9 @@ struct OpenglesPipe {
 
 unsigned state_of(const RenderChannel& channel) { return static_cast<unsigned>(channel.state()); }
 
-// From the render thread (channel lock held), or from inside
-// setWantedEvents()/setEventCallback() on the guest's thread.
+// From the render thread (channel lock held), from inside
+// setWantedEvents()/setEventCallback() on the guest's thread, or from the
+// renderer's stop helper (stopFromHost()).
 void on_channel_event(Waker* waker, void* hwpipe, ChannelState events)
 {
     const unsigned e = static_cast<unsigned>(events);
@@ -56,15 +57,14 @@ void* opengles_init(void* hwpipe, void* opaque, const char*)
     CallbackScope scope;
     auto* svc = static_cast<OpenglesService*>(opaque);
     if (!svc->ctx->accepting.load()) return nullptr;
-    std::shared_ptr<RenderChannel> channel = svc->renderer->create_channel();
+    Waker* waker = svc->ctx->waker;
+    std::shared_ptr<RenderChannel> channel = svc->renderer->create_channel(
+        [waker, hwpipe](ChannelState events) { on_channel_event(waker, hwpipe, events); });
     if (!channel) {
         gfx_log(VAN_GFX_LOG_ERROR, "opengles: no render channel");
         return nullptr;
     }
     auto* p = new OpenglesPipe{svc->ctx, hwpipe, std::move(channel), {}, 0};
-    Waker* waker = svc->ctx->waker;
-    p->channel->setEventCallback(
-        [waker, hwpipe](ChannelState events) { on_channel_event(waker, hwpipe, events); });
     svc->ctx->opengles_pipes.fetch_add(1);
     return p;
 }

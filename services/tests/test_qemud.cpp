@@ -123,7 +123,8 @@ TEST(boot_properties_configured_set_and_host_provider)
     {
         std::lock_guard lock(rig.host.mu);
         rig.host.extra_properties = {{"qemu.extra", "host"}, {"qemu.timezone", "Asia/Tokyo"}, {"qemu.test", std::nullopt}};
-        rig.host.cameras.resize(1);  // a host camera: no fake camera
+        rig.host.cameras.resize(1);  // a listed host camera: no fake camera
+        rig.host.cameras[0].sizes[0] = {640, 480};
     }
     auto p = rig.pipe("pipe:qemud:boot-properties");
     REQUIRE(p);
@@ -136,6 +137,64 @@ TEST(boot_properties_configured_set_and_host_provider)
     };
     REQUIRE(frames.size() == expected.size());
     for (size_t i = 0; i < expected.size(); i++) CHECK_STR(frames[i], expected[i]);
+}
+
+TEST(fake_camera_follows_the_camera_list)
+{
+    // qemu.sf.fake_camera is "none" only when qemud:camera lists a host
+    // camera; otherwise the guest would have no camera at all.
+    const auto fake_camera = [](int protocol, VanCameraSize size) {
+        Config c = Rig::test_config();
+        c.camera_protocol = protocol;
+        Rig rig(c);
+        {
+            std::lock_guard lock(rig.host.mu);
+            rig.host.cameras.resize(1);
+            rig.host.cameras[0].sizes[0] = size;
+        }
+        auto p = rig.pipe("pipe:qemud:boot-properties");
+        REQUIRE(p);
+        qemud_send(*p, "list");
+        const auto frames = qemud_frames(p->read_all());
+        return frames.empty() ? std::string() : frames[0];
+    };
+    CHECK_STR(fake_camera(1, {640, 480}), "qemu.sf.fake_camera=none");
+    CHECK_STR(fake_camera(0, {640, 480}), "qemu.sf.fake_camera=none");
+    CHECK_STR(fake_camera(1, {1920, 1080}), "qemu.sf.fake_camera=back");  // no size the guest takes
+    CHECK_STR(fake_camera(1, {0, 0}), "qemu.sf.fake_camera=back");
+
+    // Protocol 1 without address_space_write lists no camera (the services
+    // copy the host callbacks at construction: a rig of its own).
+    for (const int protocol : {1, 0}) {
+        Config c = Rig::test_config();
+        c.camera_protocol = protocol;
+        van::devices::goldfish::PipeCore core;
+        RecordingHost host;
+        host.host.address_space_write = nullptr;
+        {
+            std::lock_guard lock(host.mu);
+            host.cameras.resize(1);
+            host.cameras[0].sizes[0] = {640, 480};
+        }
+        Services services(core, &host.host, c, nullptr);
+        REQUIRE(services.install(kTransportVsock));
+        auto list = std::make_unique<FakePipe>(core);
+        REQUIRE(list->open("pipe:qemud:camera"));
+        list->write(std::string("list", 5));
+        const std::string reply = list->read_all();
+        auto p = std::make_unique<FakePipe>(core);
+        REQUIRE(p->open("pipe:qemud:boot-properties"));
+        qemud_send(*p, "list");
+        const auto frames = qemud_frames(p->read_all());
+        REQUIRE(!frames.empty());
+        if (protocol == 1) {
+            CHECK_STR(reply, "00000004ok:\n");
+            CHECK_STR(frames[0], "qemu.sf.fake_camera=back");
+        } else {
+            CHECK(reply != "00000004ok:\n");
+            CHECK_STR(frames[0], "qemu.sf.fake_camera=none");
+        }
+    }
 }
 
 TEST(boot_property_limits_follow_qemu_props)

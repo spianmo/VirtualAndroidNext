@@ -206,12 +206,21 @@ private:
 
 // ---- qemud services ----
 
+class CameraService;
+
 class BootPropertiesService final : public QemudService {
 public:
-    explicit BootPropertiesService(Context& ctx) : QemudService(ctx, "boot-properties", true) {}
+    // qemu.sf.fake_camera follows what `camera` lists (Config::auto_fake_camera).
+    BootPropertiesService(Context& ctx, CameraService& camera)
+        : QemudService(ctx, "boot-properties", true), camera_(camera)
+    {
+    }
     std::unique_ptr<QemudHandler> connect(QemudClient& client, const char* param) override;
     // The list a "list" request gets now.
     std::vector<BootProperty> current_list();
+
+private:
+    CameraService& camera_;
 };
 
 class SensorsService final : public QemudService {
@@ -269,9 +278,12 @@ class CameraService final : public QemudService {
 public:
     explicit CameraService(Context& ctx);
     std::unique_ptr<QemudHandler> connect(QemudClient& client, const char* param) override;
-    // Cameras the guest may see (0 for protocol 1 without address_space_write).
+    // Cameras the guest may open, webcam0..n-1 (0 for protocol 1 without
+    // address_space_write).
     int visible_cameras();
-    std::string list_reply_data();
+    // The factory's "list" lines: one per visible camera with a size within
+    // 1280x1280; empty when the guest sees no host camera.
+    std::string list_lines();
 
 private:
     bool warned_ = false;

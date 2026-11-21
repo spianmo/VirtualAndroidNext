@@ -63,14 +63,15 @@ binary length with bit 31 set for 64 KiB and more); the le32 services use a
 
 Behaviour that the stock image depends on:
 
-- Boot properties: defaults `qemu.sf.fake_camera=back` (`none` when the host
-  lists cameras), `qemu.hw.mainkeys=0`, `qemu.sf.lcd_density=440`,
-  `net.wifi_mac_prefix=5554`, then `qemu.timezone` (`Config::timezone`, else
-  the host's `/etc/localtime` link), then the host's `boot_properties()`
-  provider. `qemu-props` prefixes `vendor.` except to lcd_density and
-  mainkeys, ignores `dalvik.vm.heapsize`/`ro.opengles.version`/
-  `qemu.adb.secure`, and stops at a frame longer than 125 bytes, so
-  `valid_boot_property()` rejects longer pairs.
+- Boot properties: defaults `qemu.sf.fake_camera=back` (`none` when
+  `qemud:camera` lists a host camera), `qemu.hw.mainkeys=0`,
+  `qemu.sf.lcd_density=440`, `net.wifi_mac_prefix=5554`, then
+  `qemu.timezone` (`Config::timezone`, else the host's `/etc/localtime`
+  link), then the host's `boot_properties()` provider. `qemu-props`
+  prefixes `vendor.` except to lcd_density and mainkeys, ignores
+  `dalvik.vm.heapsize`/`ro.opengles.version`/`qemu.adb.secure`, and stops
+  at a frame longer than 125 bytes, so `valid_boot_property()` rejects
+  longer pairs.
 - Sensors: without the service the sensors multihal aborts in a loop and boot
   never completes. The mask is `Config::sensors_mask`, else the host's, else
   `kDefaultSensorsMask` (`133119`, the stock answer: ids 0-10 and 17).
@@ -84,7 +85,11 @@ Behaviour that the stock image depends on:
   `androidboot.qemu.camera_protocol_ver`. Protocol 1 (API 37's
   `GasQemuCamera`) writes frames into goldfish_address_space through the
   host's `address_space_write()`; without that callback protocol 1 lists no
-  camera. Protocol 0 returns frames through the pipe.
+  camera. The guest names the offset: a frame outside
+  `[0, Config::address_space_size)` is refused before the callback, which
+  must still check that one allocated block backs the whole range. Protocol
+  0 returns frames through the pipe. Sizes are at most 1280x1280 (the list
+  offers no larger one).
 - multidisplay: without the service `MultiDisplayProvider` crashes and
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).
@@ -108,7 +113,7 @@ snapshot support: a restored guest pipe is closed and the guest reopens it.
 | `location_set_enabled`, `van_services_location_update` | Core Location, with the location permission |
 | `clipboard_from_guest`, `van_services_clipboard_from_host` | UIPasteboard (change notifications; paste permission prompts) |
 | `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 |
-| `address_space_write` | the runtime: copy into the goldfish_address_space host memory at the area offset |
+| `address_space_write` | the runtime: check that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copy into its host memory |
 | `multidisplay_bind`, `van_services_display_set` | the renderer (secondary displays, external screens) |
 | `van_services_fingerprint_touch` | a Touch ID / Face ID button |
 | `boot_properties`, `van_services_boot_property_set` | screen density, time zone (TimeZone.current), locale-dependent values |
@@ -131,4 +136,18 @@ emulator in a boot of the API 37 image. `services-vsock_e2e` runs the boot
 sequence of the image through `VirtioVsock` and `vsock_pipe_acceptor()` with
 the vsock guest of `devices/tests/support`, an `EventLoop` and host pushes
 from other threads; run it under `host-asan` and ThreadSanitizer on the
-build server too.
+build server too. ThreadSanitizer there, with clang 18, whose runtime
+re-executes the test without ASLR when the kernel's mmap layout does not
+fit it:
+
+```sh
+cmake --preset host -B ../build-services-tsan -DVAN_ENABLE="devices;services;tests" \
+    -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+    -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread \
+    -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread
+cmake --build ../build-services-tsan -j 16
+ctest --test-dir ../build-services-tsan -R '^services-' --output-on-failure
+```
+
+gcc 13's TSan runtime aborts there at start ("unexpected memory mapping");
+with it, run ctest under `setarch $(uname -m) -R`.

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# ThreadSanitizer suppressions of the gfx integration tests. gfxstream is
+# not instrumented: TSan sees its mutexes and frees through the interceptors
+# but not its atomics. Only these reports, both inside gfxstream, are
+# suppressed; everything in van_gfx must stay report-free.
+# - A render thread takes FrameBuffer's color buffer lock and the display
+#   surface's context-helper mutex in both orders.
+deadlock:DisplaySurfaceGlContextHelper::setupContext
+# - RendererImpl drops the last reference to a stopped channel whose pipe
+#   dropped its own on a guest thread: the shared_ptr count's acquire is in
+#   gfxstream, so TSan sees the free race the pipe's release.
+race:std::vector<std::shared_ptr<gfxstream::host::RenderChannelImpl>

@@ -18,12 +18,17 @@
 //             protocol 1 (the API 37 HAL, GasQemuCamera): the frame, scaled
 //             to dim, written at offset of the goldfish_address_space area
 //             through the host's address_space_write(); reply "ok", or
-//             "ok:" + int64 guest time
+//             "ok:" + int64 guest time. A frame that does not fit in
+//             [0, Config::address_space_size) is refused before the host
+//             sees it.
+//
+// Sizes (start, frame) are at most kMaxDim in both dimensions, as listed.
 //
 // Cameras come from the host's camera_* callbacks (NV21 frames); with none,
 // or with protocol 1 and no address_space_write, the list is empty and the
 // guest shows only its own fake camera.
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,10 +51,25 @@ bool camera_info(Context& ctx, int index, VanCameraInfo& info)
     return ctx.host.camera_info && ctx.host.camera_info(ctx.host.opaque, index, &info);
 }
 
+// "WxH" within the sizes the list offers (1..kMaxDim).
 bool parse_dim(std::string_view s, int& w, int& h)
 {
     const std::string t(s);
-    return std::sscanf(t.c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0 && w <= 8192 && h <= 8192;
+    return std::sscanf(t.c_str(), "%dx%d", &w, &h) == 2 && w > 0 && h > 0 && w <= kMaxDim && h <= kMaxDim;
+}
+
+// A decimal uint64 and nothing else.
+bool parse_u64(std::string_view s, uint64_t& v)
+{
+    if (s.empty() || s.size() > 20) return false;
+    v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        const uint64_t d = static_cast<uint64_t>(c - '0');
+        if (v > (UINT64_MAX - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    return true;
 }
 
 // The supported size with the largest area, and whether w x h is supported.
@@ -113,7 +133,8 @@ private:
         log(LogLevel::Debug, "qemud:camera", "query '%s'", q.c_str());
         if (factory_) {
             if (name == "list") {
-                client_.send_message(protocol::camera_reply(true, service_.list_reply_data()));
+                const std::string lines = service_.list_lines();
+                client_.send_message(protocol::camera_reply(true, lines.empty() ? std::string("\n") : lines));
             } else {
                 reply(false, "Unknown query name");
             }
@@ -224,7 +245,7 @@ private:
         }
         std::string_view v;
         if (protocol::camera_param(params, "offset", v)) {
-            frame_v1(params, std::strtoull(std::string(v).c_str(), nullptr, 10));
+            frame_v1(params, v);
             return;
         }
         size_t video = 0, preview = 0;
@@ -249,28 +270,46 @@ private:
         client_.send_message(protocol::camera_reply(true, out));
     }
 
-    void frame_v1(std::string_view params, uint64_t offset)
+    void frame_v1(std::string_view params, std::string_view offset_text)
     {
+        uint64_t offset = 0;
+        if (!parse_u64(offset_text, offset)) {
+            reply(false, "Invalid 'offset' parameter");
+            return;
+        }
         int w = width_, h = height_;
         uint32_t pix = pix_;
         std::string_view v;
-        if (protocol::camera_param(params, "dim", v) &&
-            (!parse_dim(v, w, h) || (w & 1) || (h & 1) || w > 8192 || h > 8192)) {
+        if (protocol::camera_param(params, "dim", v) && (!parse_dim(v, w, h) || (w & 1) || (h & 1))) {
             reply(false, "Invalid 'dim' parameter");
             return;
         }
         if (protocol::camera_param(params, "pix", v)) {
             pix = static_cast<uint32_t>(std::strtoul(std::string(v).c_str(), nullptr, 10));
         }
-        const VanServicesHost& hc = ctx_.host;
-        if (!camera::format_supported(pix) || !hc.address_space_write) {
+        if (!camera::format_supported(pix)) {
             reply(false, "Pixel format is unknown");
+            return;
+        }
+        const VanServicesHost& hc = ctx_.host;
+        if (!hc.address_space_write) {
+            reply(false, "Cannot write the frame");
+            return;
+        }
+        // The frame must lie inside the area; the host checks the memory
+        // that backs it (host.h).
+        const size_t len = camera::frame_size(pix, w, h);
+        const uint64_t area = ctx_.config.address_space_size;
+        if (offset > area || len > area - offset) {
+            log(LogLevel::GuestError, "qemud:camera", "frame of %zu bytes at offset %llu is outside the %llu-byte area",
+                len, static_cast<unsigned long long>(offset), static_cast<unsigned long long>(area));
+            reply(false, "Invalid 'offset' parameter");
             return;
         }
         grab();
         std::vector<uint8_t> scaled(size_t(w) * size_t(h) * 3 / 2);
         camera::scale_nv21(nv21_.data(), width_, height_, scaled.data(), w, h);
-        std::vector<uint8_t> out(camera::frame_size(pix, w, h));
+        std::vector<uint8_t> out(len);
         camera::convert_nv21(scaled.data(), w, h, pix, out.data());
         if (!hc.address_space_write(hc.opaque, offset, out.data(), out.size())) {
             reply(false, "Cannot write the frame");
@@ -318,7 +357,7 @@ int CameraService::visible_cameras()
     return n;
 }
 
-std::string CameraService::list_reply_data()
+std::string CameraService::list_lines()
 {
     std::string out;
     const int n = visible_cameras();
@@ -341,7 +380,7 @@ std::string CameraService::list_reply_data()
                " dir=" + (info.facing == VAN_CAMERA_FRONT ? "front" : "back") +
                " sensor_orientation=" + std::to_string(orientation) + " framedims=" + dims + "\n";
     }
-    return out.empty() ? std::string("\n") : out;
+    return out;
 }
 
 std::unique_ptr<QemudHandler> CameraService::connect(QemudClient& client, const char* param)

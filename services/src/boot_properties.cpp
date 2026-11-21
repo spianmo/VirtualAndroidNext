@@ -115,11 +115,9 @@ std::vector<BootProperty> BootPropertiesService::current_list()
     if (ctx_.config.auto_fake_camera) {
         bool listed = false;
         for (const BootProperty& p : list) listed |= p.name == kFakeCamera;
-        if (listed) {
-            const VanServicesHost& h = ctx_.host;
-            const int cameras = h.camera_count ? h.camera_count(h.opaque) : 0;
-            upsert(list, kFakeCamera, cameras > 0 ? "none" : "back");
-        }
+        // "none" only when qemud:camera lists a host camera: protocol 1
+        // without address_space_write, or no usable size, lists none.
+        if (listed) upsert(list, kFakeCamera, camera_.list_lines().empty() ? "back" : "none");
     }
     bool has_timezone = false;
     for (const BootProperty& p : list) has_timezone |= p.name == kTimezone;

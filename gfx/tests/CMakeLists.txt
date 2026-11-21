@@ -13,6 +13,11 @@ van_add_test(NAME gfx-services SUITE unit COMMAND van-gfx-test-services)
 # The gfxstream pin in gfx/source.env is well formed.
 van_add_test(NAME gfx-source-pin SUITE tooling
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh" --check-pin)
+# build-gfxstream.sh with stub tools: bounded configure and build, -j <= 16.
+van_add_python_test(NAME gfx-build-script SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_build_script.py"
+    ARGS --script "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh"
+         --source-env "${CMAKE_CURRENT_SOURCE_DIR}/../source.env")
 
 if(NOT TARGET van_gfx)
     return()
@@ -47,8 +52,14 @@ if(VAN_SANITIZE)
         "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp:print_suppressions=0"
         "ASAN_OPTIONS=detect_odr_violation=0")
 endif()
+if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
+    # A ThreadSanitizer build (gfx/README.md, Tests): gfxstream's own lock
+    # orders are not ours to report.
+    list(APPEND gfx_env
+        "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp:print_suppressions=0")
+endif()
 
-foreach(case protocol processes teardown_open dma dma_bounds dma_buffers)
+foreach(case protocol processes teardown_open teardown_racing_opens environment dma dma_bounds dma_buffers)
     string(REPLACE "_" "-" name "${case}")
     van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300
         COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>

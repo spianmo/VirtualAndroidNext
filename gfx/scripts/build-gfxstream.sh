@@ -21,8 +21,10 @@
 # incremental); the prefix defaults to <work>/prefix. <patches> is the patch
 # set's id (gfx_patch_id below, also in build.env as GFXSTREAM_PATCHES;
 # gfx/CMakeLists.txt builds libvan_gfx only on a prefix with the same id).
-# Linux aarch64 only for now (B1); the Apple builds come with G1. The
-# download and the build are bounded by VAN_GFX_FETCH_TIMEOUT (default
+# Linux aarch64 only for now (B1); the Apple builds come with G1. Ninja runs
+# with --jobs (default: the CPU count), at most 16 (the shared build server's
+# limit). The download, the configure and the build are bounded by
+# VAN_GFX_FETCH_TIMEOUT (default 600 s), VAN_GFX_CONFIGURE_TIMEOUT (default
 # 600 s) and VAN_GFX_BUILD_TIMEOUT (default 3600 s).
 set -eu
 
@@ -91,7 +93,7 @@ while [ $# -gt 0 ]; do
 	--cc) cc=$2; shift 2 ;;
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
-	-h | --help) sed -n '3,26p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,28p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -108,11 +110,11 @@ fi
 if [ -z "$cxx" ]; then
 	if command -v clang++ >/dev/null 2>&1; then cxx=clang++; else cxx=c++; fi
 fi
-if [ -z "$jobs" ]; then
-	jobs=$(nproc 2>/dev/null || echo 4)
-	[ "$jobs" -le 16 ] || jobs=16
-fi
+[ -n "$jobs" ] || jobs=$(nproc 2>/dev/null || echo 4)
+case "$jobs" in '' | *[!0-9]* | 0*) die "--jobs must be a positive integer, not '$jobs'" ;; esac
+[ "$jobs" -le 16 ] || jobs=16
 fetch_timeout=${VAN_GFX_FETCH_TIMEOUT:-600}
+configure_timeout=${VAN_GFX_CONFIGURE_TIMEOUT:-600}
 build_timeout=${VAN_GFX_BUILD_TIMEOUT:-3600}
 
 mkdir -p "$work"
@@ -170,7 +172,7 @@ build="$work/build-$build_type-p$patch_id"
 # The standalone build uses the X11/xcb headers gfxstream bundles; no system
 # X11 development packages are needed. The Vulkan decoder is always built at
 # this revision; van_gfx keeps it off at run time.
-cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
+timeout "$configure_timeout" cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
 	-DCMAKE_BUILD_TYPE="$build_type" \
 	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
 	"-DCMAKE_C_FLAGS=-I$src/third_party/x11/include" \

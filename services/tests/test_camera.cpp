@@ -36,8 +36,9 @@ VanCameraInfo back_camera()
 }
 
 struct Rig {
-    explicit Rig(int protocol_version = 1, bool cameras = true, bool address_space = true)
-        : services(core, (prepare(address_space), &host.host), config(protocol_version), nullptr)
+    explicit Rig(int protocol_version = 1, bool cameras = true, bool address_space = true,
+                 uint64_t area_size = Config{}.address_space_size)
+        : services(core, (prepare(address_space), &host.host), config(protocol_version, area_size), nullptr)
     {
         if (cameras) {
             std::lock_guard lock(host.mu);
@@ -54,10 +55,11 @@ struct Rig {
         if (!address_space) host.host.address_space_write = nullptr;
         return true;
     }
-    static Config config(int protocol_version)
+    static Config config(int protocol_version, uint64_t area_size)
     {
         Config c;
         c.camera_protocol = protocol_version;
+        c.address_space_size = area_size;
         return c;
     }
     std::unique_ptr<FakePipe> open(const std::string& name)
@@ -79,6 +81,8 @@ std::string query(FakePipe& p, const std::string& q)
 }
 
 std::string ok() { return protocol::camera_reply(true, ""); }
+
+std::string ko(const std::string& text) { return protocol::camera_reply(false, std::string(text.c_str(), text.size() + 1)); }
 
 }  // namespace
 
@@ -149,6 +153,65 @@ TEST(protocol_one_frames_go_to_the_address_space)
     CHECK_STR(query(*p, "stop"), ok());
     CHECK_STR(query(*p, "disconnect"), ok());
     CHECK(rig.host.get(&RecordingHost::camera_stops) == std::vector<int>{0});
+}
+
+TEST(protocol_one_frames_stay_inside_the_area)
+{
+    // The offset is the guest's: a frame that does not fit in the area never
+    // reaches address_space_write().
+    constexpr uint64_t kArea = 1u << 20;
+    constexpr uint64_t kLen = 320 * 240 * 3 / 2;
+    Rig rig(1, true, true, kArea);
+    auto p = rig.open("pipe:qemud:camera:name=webcam0");
+    REQUIRE(p);
+    CHECK_STR(query(*p, "connect"), ok());
+    CHECK_STR(query(*p, "start"), ok());
+    const std::string yuv = " pix=" + std::to_string(kYuv420);
+    const auto frame = [&](const std::string& dim, const std::string& offset, const std::string& pix) {
+        return query(*p, "frame dim=" + dim + pix + " offset=" + offset);
+    };
+    CHECK_STR(frame("320x240", std::to_string(kArea - kLen), yuv), ok());  // ends at the area's end
+    const std::string bad_offset = ko("Invalid 'offset' parameter");
+    CHECK_STR(frame("320x240", std::to_string(kArea - kLen + 1), yuv), bad_offset);
+    CHECK_STR(frame("320x240", std::to_string(kArea), yuv), bad_offset);
+    CHECK_STR(frame("320x240", "18446744073709551615", yuv), bad_offset);  // offset + len wraps
+    CHECK_STR(frame("320x240", "18446744073709551616", yuv), bad_offset);  // not a uint64
+    CHECK_STR(frame("320x240", "-1", yuv), bad_offset);
+    CHECK_STR(frame("320x240", "4096x", yuv), bad_offset);
+    CHECK_STR(frame("320x240", "", yuv), bad_offset);
+    // 640x480 RGB32 (1.2 MB) does not fit a 1 MiB area at any offset.
+    CHECK_STR(frame("640x480", "0", " pix=" + std::to_string(kRgb32)), bad_offset);
+    // Sizes above what the list offers (1280x1280) are refused, at start too.
+    const std::string bad_dim = ko("Invalid 'dim' parameter");
+    CHECK_STR(frame("8192x8192", "0", " pix=" + std::to_string(kRgb32)), bad_dim);
+    CHECK_STR(frame("1282x720", "0", yuv), bad_dim);
+    CHECK_STR(frame("640x1282", "0", yuv), bad_dim);
+    const auto as = rig.host.get(&RecordingHost::address_space);
+    CHECK_EQ(as.size(), 1u);
+    CHECK(as.count(kArea - kLen) == 1);
+    CHECK_STR(query(*p, "stop"), ok());
+    CHECK_STR(query(*p, "start dim=1920x1080 pix=" + std::to_string(kYuv420)), bad_dim);
+    CHECK(rig.host.get(&RecordingHost::camera_starts) == (std::vector<std::tuple<int, int, int>>{{0, 640, 480}}));
+}
+
+TEST(protocol_one_frames_up_to_the_largest_size)
+{
+    // 1280x1280 RGB32 is the largest frame the services write (host.h).
+    Rig rig;
+    {
+        std::lock_guard lock(rig.host.mu);
+        rig.host.cameras[0].sizes[1] = {1280, 1280};
+    }
+    auto p = rig.open("pipe:qemud:camera:name=webcam0");
+    REQUIRE(p);
+    CHECK_STR(query(*p, "connect"), ok());
+    CHECK_STR(query(*p, "start dim=1280x1280 pix=" + std::to_string(kRgb32)), ok());
+    const uint64_t last = Config{}.address_space_size - 1280u * 1280 * 4;
+    CHECK_STR(query(*p, "frame dim=1280x1280 pix=" + std::to_string(kRgb32) + " offset=" + std::to_string(last)),
+              ok());
+    const auto as = rig.host.get(&RecordingHost::address_space);
+    REQUIRE(as.count(last) == 1);
+    CHECK_EQ(as.at(last).size(), 1280u * 1280 * 4);
 }
 
 TEST(protocol_zero_frames_come_through_the_pipe)

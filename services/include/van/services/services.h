@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "van/devices/clock.h"
+#include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
 #include "van/services/host.h"
 
@@ -66,8 +67,9 @@ struct Config {
     // qemu.timezone ("Region/City"). Empty: the host's /etc/localtime link,
     // if any. The host provider may override it.
     std::string timezone;
-    // qemu.sf.fake_camera: "none" when the host lists cameras, else "back"
-    // (older images show the guest's fake camera only when it is "back").
+    // qemu.sf.fake_camera: "none" when qemud:camera lists a host camera,
+    // else "back" (older images show the guest's fake camera only when it is
+    // "back").
     bool auto_fake_camera = true;
 
     // qemud:sensors "list-sensors". Empty: the host's sensor_available_mask,
@@ -80,6 +82,10 @@ struct Config {
     // androidboot.qemu.camera_protocol_ver of the image profile: 0 sends
     // frames through the pipe, 1 writes them to goldfish_address_space.
     int camera_protocol = 1;
+    // Bytes of the goldfish_address_space area (the board's
+    // GoldfishAddressSpace::Options::area_size). Protocol 1 refuses a frame
+    // outside [0, address_space_size) before address_space_write() sees it.
+    uint64_t address_space_size = devices::goldfish::kAddressSpaceAreaSize;
 
     // multidisplay: display 0 as announced on QUERY (the stock host does).
     DisplayConfig primary_display;
