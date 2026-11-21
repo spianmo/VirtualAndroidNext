@@ -71,6 +71,8 @@ static_assert(VAN_PROT_READ == VAN_BRIDGE_PROT_READ && VAN_PROT_WRITE == VAN_BRI
 static_assert(VAN_UM_PROT_READ == VAN_BRIDGE_PROT_READ && VAN_UM_PROT_WRITE == VAN_BRIDGE_PROT_WRITE &&
               VAN_UM_PROT_EXEC == VAN_BRIDGE_PROT_EXEC);
 static_assert(std::atomic<uint64_t>::is_always_lock_free && sizeof(std::atomic<uint64_t>) == 8);
+// read by the fault handler
+static_assert(std::atomic<pthread_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 
 constexpr uint64_t kDefaultVmalloc = 4ull << 30;
 // The kernel's user address space is [0, 2^39): its own addresses lie
@@ -112,7 +114,12 @@ struct Host {
     bool on_device_stack = false;
 
     std::atomic<van_bridge_fault_fn> fault_hook{nullptr};
-    pthread_t vcpu_thread{};
+    pthread_t vcpu_thread{};  // pthread_create()'s, for the join only
+    // The vCPU thread as it recorded itself before it installed the fault
+    // handler: pthread_create() may store its thread only after the thread
+    // runs (Darwin), so the handler never reads vcpu_thread
+    std::atomic<pthread_t> vcpu_self{};
+    std::atomic<bool> vcpu_known{false};
 
     // the window calls (mem_*) the kernel made, and how many were refused
     std::atomic<uint64_t> maps{0}, unmaps{0}, protects{0}, discards{0}, refused{0};
@@ -467,12 +474,19 @@ void vcpu_kick(uint64_t cpu)
 
 void set_fault_hook(van_bridge_fault_fn hook) { g_host.fault_hook.store(hook, std::memory_order_release); }
 
+// Whether this is the vCPU thread (async-signal-safe)
+bool on_vcpu()
+{
+    return g_host.vcpu_known.load(std::memory_order_acquire) &&
+           pthread_equal(pthread_self(), g_host.vcpu_self.load(std::memory_order_relaxed));
+}
+
 void on_fault(int sig, siginfo_t* si, void* ctx)
 {
     const uint64_t pc = plat::fault_pc(ctx);
     const uint64_t text = reinterpret_cast<uint64_t>(g_host.base);
     const van_bridge_fault_fn hook = g_host.fault_hook.load(std::memory_order_acquire);
-    if (hook && pthread_equal(pthread_self(), g_host.vcpu_thread) && pc >= text && pc - text < g_host.text_end) {
+    if (hook && on_vcpu() && pc >= text && pc - text < g_host.text_end) {
         van_bridge_fault f{};
         plat::fault_read(ctx, si, f);
         if (hook(&f) == 0) {
@@ -659,6 +673,9 @@ struct VcpuArgs {
 void* vcpu_main(void* p)
 {
     auto* a = static_cast<VcpuArgs*>(p);
+    // who the vCPU is, before any fault can reach the handler
+    g_host.vcpu_self.store(pthread_self(), std::memory_order_relaxed);
+    g_host.vcpu_known.store(true, std::memory_order_release);
     // only the synchronous fault signals reach the vCPU
     sigset_t set;
     sigfillset(&set);

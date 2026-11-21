@@ -8,13 +8,42 @@
 // host), the timer and the idle wait, a fault of the image's code passed
 // to its hook, and the host's count of window calls and refusals.
 //
+// pthread_create() is replaced here by one that stores the new thread's
+// identity 300 ms after the thread started (Darwin's libpthread stores it
+// only after the thread may already run): the vCPU's faults, from its
+// first milliseconds on, must reach the image's hook all the same.
+//
 //   van-runtime-test-kernel-host <image> <host page size, 0: the system's>
+#include <dlfcn.h>
+#include <pthread.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 
 #include "van/kernel_host.h"
+
+#ifdef __GLIBC__
+#define VAN_TEST_NOEXCEPT noexcept  // as glibc declares it for C++
+#else
+#define VAN_TEST_NOEXCEPT
+#endif
+
+extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*fn)(void*),
+                              void* arg) VAN_TEST_NOEXCEPT
+{
+    using create_fn = int (*)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+    static const auto real = reinterpret_cast<create_fn>(dlsym(RTLD_NEXT, "pthread_create"));
+    if (!real) return EAGAIN;
+    pthread_t t{};
+    const int rc = real(&t, attr, fn, arg);
+    if (rc == 0) {
+        usleep(300000);
+        *thread = t;
+    }
+    return rc;
+}
 
 namespace {
 
