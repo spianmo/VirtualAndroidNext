@@ -441,7 +441,7 @@ of window calls and refusals (on Linux also `fault_write()` on a synthetic
 frame: every register the hook's but the platform register), with a
 `pthread_create()` that stores the
 vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
-the same) and a stall threshold of 200 ms that nothing reaches;
+the same) and a stall threshold of 1 s that nothing reaches;
 `runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
 that never takes the timer's pending bit), which the watchdog reports
 once, its first sample in that loop. `runtime-kernel-host-darwin` (unit, macOS)

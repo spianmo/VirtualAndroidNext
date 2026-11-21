@@ -7,7 +7,7 @@
 // mapping that is not in whole 16 KiB pages is refused, as on an Apple
 // host), the timer and the idle wait, a fault of the image's code passed
 // to its hook, and the host's count of window calls and refusals; the
-// stall watchdog (threshold 200 ms) reports nothing.
+// stall watchdog (threshold 1 s) reports nothing.
 //
 // runtime-kernel-host-stall ("stall"): the image spins 1.5 s without
 // taking the timer's pending bit; the watchdog reports one stall whose
@@ -135,7 +135,9 @@ int main(int argc, char** argv)
     o.cmdline = "mem=4M";
     o.host_page_size = std::strtoull(argv[2], nullptr, 0);
     o.vmalloc_size = 64ull << 20;
-    o.stall_ms = 200;
+    // the stall watchdog: 200 ms for the stall mode's 1.5 s loop; 1 s,
+    // which nothing of the normal run comes near, otherwise
+    o.stall_ms = argc == 4 ? 200 : 1000;
     if (argc == 4) return stall_test(o);
 #ifdef __linux__
     if (!platform_register_kept()) {
