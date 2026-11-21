@@ -2,7 +2,8 @@
 //
 // runtime-host-lifecycle: the pieces of the host's lifecycle (roadmap H1)
 // that need no kernel: the guest's clock across suspensions of the process
-// (guest_clock.h, on a host clock the test moves), the platform timer
+// and sleeps of the host's system (guest_clock.h, on host clocks the test
+// moves, and on the platform's clocks), the platform timer
 // armed again from its own callback (as the host does when a deadline
 // armed before a suspension comes early), the vCPU hint's scheduling class
 // (vcpu_qos.h) and the working set's file, traces and RAM residency
@@ -32,14 +33,18 @@ constexpr uint64_t kS = 1000 * kMs;
 
 std::atomic<uint64_t> g_host{1000 * kS};
 uint64_t host_now() { return g_host.load(); }
+// the host's continuous clock: the monotonic one and the system's sleep
+std::atomic<uint64_t> g_sleep{0};
+uint64_t host_continuous() { return g_host.load() + g_sleep.load(); }
 
 uint64_t g_suspended_ns = 0, g_suspended_total = 0;
-int g_suspended_calls = 0;
-void on_suspended(uint64_t ns, uint64_t total)
+int g_suspended_calls = 0, g_slept_calls = 0;
+void on_suspended(uint64_t ns, uint64_t total, bool slept)
 {
     g_suspended_ns = ns;
     g_suspended_total = total;
     g_suspended_calls++;
+    if (slept) g_slept_calls++;
 }
 
 }  // namespace
@@ -135,6 +140,96 @@ TEST(clock_never_goes_backwards)
     for (auto& r : readers) r.join();
     CHECK(backwards.load() == 0);
     CHECK(c.suspensions() >= 1);
+}
+
+TEST(clock_counts_the_systems_sleep_as_suspended)
+{
+    // the host's monotonic clock stops while the system sleeps (Darwin's
+    // mach absolute time, Linux's CLOCK_MONOTONIC): no gap, but the
+    // continuous clock is ahead by the sleep
+    g_host = 5000 * kS;
+    g_sleep = 3259 * kS;  // slept before the kernel started: not the guest's
+    g_suspended_calls = g_slept_calls = 0;
+    GuestClock c(host_now, on_suspended, host_continuous);
+    c.start();
+    const uint64_t t0 = c.now();
+    for (int i = 0; i < 20; i++) {
+        g_host += GuestClock::kHeartbeat;
+        c.watch();
+    }
+    CHECK(c.suspended() == 0);
+    CHECK(c.sleeps() == 0);
+    CHECK(g_suspended_calls == 0);
+    // an 8 h sleep of the system (a closed lid, a locked iPhone) while the
+    // process ran: the guest's monotonic clock goes on from where it was,
+    // its boot and real-time clocks gain the sleep
+    g_sleep += 8 * 3600 * kS;
+    g_host += 20 * kMs;
+    c.watch();
+    const uint64_t t1 = c.now();
+    CHECK(t1 == t0 + 2 * kS + 20 * kMs);
+    CHECK(c.suspensions() == 0);
+    CHECK(c.sleeps() == 1);
+    CHECK(c.slept() == 8 * 3600 * kS);
+    CHECK(c.suspended() == 8 * 3600 * kS);
+    CHECK(g_suspended_calls == 1 && g_slept_calls == 1);
+    CHECK(g_suspended_ns == 8 * 3600 * kS);
+    CHECK(g_suspended_total == c.suspended());
+    // deadlines: the host's monotonic clock has no sleep in it to skip
+    CHECK(c.to_host(t1 + 30 * kMs) == g_host.load() + 30 * kMs);
+    // a stop of the process and a sleep during it: both, once each
+    g_host += 600 * kS;
+    g_sleep += 3600 * kS;
+    c.watch();
+    CHECK(c.suspensions() == 1);
+    CHECK(c.sleeps() == 2);
+    CHECK(c.suspended() == 9 * 3600 * kS + 600 * kS - GuestClock::kHeartbeat);
+    CHECK(c.now() == t1 + GuestClock::kHeartbeat);
+    CHECK(g_suspended_calls == 3 && g_slept_calls == 2);
+    CHECK(g_suspended_total == c.suspended());
+    // sleep below kSleep waits until it adds up to that; none is lost
+    const uint64_t before = c.suspended();
+    g_sleep += GuestClock::kSleep / 2;
+    c.watch();
+    CHECK(c.suspended() == before);
+    g_sleep += GuestClock::kSleep / 2 + kMs;
+    c.watch();
+    CHECK(c.suspended() == before + GuestClock::kSleep + kMs);
+    CHECK(c.sleeps() == 3);
+    // now() alone (the vCPU's reads) neither accounts the sleep nor moves
+    g_sleep += kS;
+    const uint64_t t2 = c.now();
+    CHECK(c.suspended() == before + GuestClock::kSleep + kMs);
+    c.watch();
+    CHECK(c.suspended() == before + GuestClock::kSleep + kMs + kS);
+    CHECK(c.now() == t2);
+}
+
+TEST(clock_on_the_platforms_clocks)
+{
+    // the platform's continuous clock is the monotonic one plus the
+    // system's sleep: never behind it, and level with it while awake
+    namespace plat = van::runtime::kernel::platform;
+    const auto sleep_so_far = [] {
+        const uint64_t a = plat::monotonic_ns(), k = plat::continuous_ns(), b = plat::monotonic_ns();
+        CHECK(k >= a);
+        return k > b ? k - b : 0;
+    };
+    const uint64_t s0 = sleep_so_far();
+    g_suspended_calls = 0;
+    GuestClock c(plat::monotonic_ns, on_suspended, plat::continuous_ns);
+    c.start();
+    const uint64_t t0 = c.now();
+    for (int i = 0; i < 20; i++) {
+        usleep(10000);
+        c.watch();
+    }
+    CHECK(c.now() - t0 >= 150 * kMs);
+    CHECK(c.suspended() == 0);
+    CHECK(c.sleeps() == 0);
+    CHECK(g_suspended_calls == 0);
+    const uint64_t s1 = sleep_so_far();
+    CHECK(s1 + 2 * kMs >= s0 && s1 <= s0 + 2 * kMs);
 }
 
 namespace timer_rearm {

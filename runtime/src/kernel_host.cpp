@@ -12,7 +12,8 @@
 // The guest's monotonic clock leaves out the time the host process was
 // suspended (guest_clock.h; a heartbeat thread watches for gaps), the
 // timer's deadlines are on that clock, and the kernel learns what was left
-// out (time_suspended, VAN_BRIDGE_PENDING_RESUMED). The vCPU's hints set
+// out and how long the host's system slept, which the host's monotonic
+// clock leaves out (time_suspended, VAN_BRIDGE_PENDING_RESUMED). The vCPU's hints set
 // its thread's scheduling class (vcpu_qos.h). Read-only files (the disks
 // of the runtime's host windows) are mapped in the files area after RAM,
 // which the kernel reserves (KernelServices); its size is the option
@@ -202,20 +203,22 @@ void log_text(const char* text, uint64_t len);
 
 // ---- the guest's clock ----
 
-void on_suspended(uint64_t ns, uint64_t total)
+void on_suspended(uint64_t ns, uint64_t total, bool slept)
 {
     char line[160];
-    const int len = std::snprintf(line, sizeof(line), "van-kernel: the host was suspended for %llu ms (%llu ms in all)\n",
+    const int len = std::snprintf(line, sizeof(line),
+                                  slept ? "van-kernel: the host's system slept for %llu ms (%llu ms in all)\n"
+                                        : "van-kernel: the host was suspended for %llu ms (%llu ms in all)\n",
                                   static_cast<unsigned long long>(ns / 1000000ull),
                                   static_cast<unsigned long long>(total / 1000000ull));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     raise(VAN_BRIDGE_PENDING_RESUMED);
 }
 
-GuestClock g_clock(plat::monotonic_ns, on_suspended);
+GuestClock g_clock(plat::monotonic_ns, on_suspended, plat::continuous_ns);
 
 // Looks at the clock every GuestClock::kHeartbeat, so that a gap in it is a
-// suspension of the process
+// suspension of the process, and at the system's sleep
 struct Heartbeat {
     std::mutex lock;
     std::condition_variable cv;
@@ -234,7 +237,7 @@ void heartbeat_start()
         std::unique_lock<std::mutex> lock(g_heartbeat.lock);
         while (!g_heartbeat.stop) {
             g_heartbeat.cv.wait_for(lock, std::chrono::nanoseconds(GuestClock::kHeartbeat));
-            g_clock.now();
+            g_clock.watch();
         }
     });
 }
@@ -658,8 +661,11 @@ public:
     {
         const std::string q = qos_summary();
         char line[512];
-        const int len = std::snprintf(line, sizeof(line), "van-kernel: %s: %s; suspended %llu times, %llu ms\n", when,
-                                      q.c_str(), static_cast<unsigned long long>(g_clock.suspensions()),
+        const int len = std::snprintf(line, sizeof(line),
+                                      "van-kernel: %s: %s; suspended %llu times, the system slept %llu times, "
+                                      "%llu ms in all\n",
+                                      when, q.c_str(), static_cast<unsigned long long>(g_clock.suspensions()),
+                                      static_cast<unsigned long long>(g_clock.sleeps()),
                                       static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
         if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     }
@@ -1269,9 +1275,12 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         static_cast<unsigned long long>(g_host.discards.load()),
         static_cast<unsigned long long>(g_host.refused.load()));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
-    if (g_clock.suspensions()) {
-        const int n = std::snprintf(line, sizeof(line), "van-kernel: the host was suspended %llu times, %llu ms in all\n",
+    if (g_clock.suspensions() || g_clock.sleeps()) {
+        const int n = std::snprintf(line, sizeof(line),
+                                    "van-kernel: the host was suspended %llu times and its system slept %llu times, "
+                                    "%llu ms in all\n",
                                     static_cast<unsigned long long>(g_clock.suspensions()),
+                                    static_cast<unsigned long long>(g_clock.sleeps()),
                                     static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
         if (n > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(n), sizeof(line) - 1));
     }
@@ -1290,6 +1299,8 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     out->stall_pc = g_host.stall_pc.load();
     out->suspensions = g_clock.suspensions();
     out->suspended_ns = g_clock.suspended();
+    out->sleeps = g_clock.sleeps();
+    out->slept_ns = g_clock.slept();
     out->vcpu_hint = g_host.hint.load();
     out->qos_changes = g_host.qos_changes.load();
     return 0;

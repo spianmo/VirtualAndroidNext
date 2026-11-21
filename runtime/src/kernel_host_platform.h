@@ -87,8 +87,11 @@ int64_t protect(uint64_t addr, uint64_t len, uint64_t prot);
 // may drop its pages
 int64_t discard(uint64_t addr, uint64_t offset, uint64_t len);
 
-// Clocks (ns): monotonic (not counting system sleep) and real time
+// Clocks (ns): monotonic (not counting system sleep), continuous (the
+// same clock counting system sleep: it is ahead of monotonic by the
+// system's sleep since its boot) and real time
 uint64_t monotonic_ns();
+uint64_t continuous_ns();
 uint64_t realtime_ns();
 
 // The timer: a thread of its own (every signal blocked) calls expired()

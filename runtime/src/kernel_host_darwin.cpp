@@ -22,7 +22,8 @@
 //   linear mapping (the footprint no longer counts them; page by page
 //   where part of it is read-only, which it refuses).
 // - Clocks: mach absolute time (uptime; stops in system sleep, as Linux's
-//   CLOCK_MONOTONIC) in ns; the timer is a kqueue thread with an absolute
+//   CLOCK_MONOTONIC) in ns, and mach continuous time (counts the sleep,
+//   as CLOCK_BOOTTIME); the timer is a kqueue thread with an absolute
 //   EVFILT_TIMER on that clock (NOTE_CRITICAL: no coalescing); the idle
 //   wait is os_sync_wait_on_address on the pending word.
 // - Faults: the signal frame's exception state (FAR, ESR), thread state
@@ -353,6 +354,7 @@ int64_t discard(uint64_t addr, uint64_t offset, uint64_t len)
 }
 
 uint64_t monotonic_ns() { return ticks_to_ns(mach_absolute_time()); }
+uint64_t continuous_ns() { return ticks_to_ns(mach_continuous_time()); }
 uint64_t realtime_ns() { return clock_gettime_nsec_np(CLOCK_REALTIME); }
 
 bool timer_start(void (*expired)(), std::string* why)

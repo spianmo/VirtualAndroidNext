@@ -272,10 +272,10 @@ struct van_bridge {
 	 */
 	void (*idle_wait)(uint64_t deadline);
 	/*
-	 * Host time that time_monotonic() leaves out (ns, any thread): the
-	 * time the host process was suspended (stopped, or not run at all by
-	 * its system, as an iOS application in the background), which the
-	 * kernel adds to its boot and real-time clocks as time asleep. It
+	 * Time that time_monotonic() leaves out (ns, any thread): the host
+	 * process suspended (stopped, or not run by its system, as an iOS
+	 * application in the background) and the host's system asleep; the
+	 * kernel adds it to its boot and real-time clocks as time asleep. It
 	 * only grows; the host raises VAN_BRIDGE_PENDING_RESUMED when it
 	 * does. time_monotonic() and the timer's deadlines never count it.
 	 */

@@ -215,6 +215,7 @@ int64_t discard(uint64_t, uint64_t offset, uint64_t len)
 }
 
 uint64_t monotonic_ns() { return now_ns(CLOCK_MONOTONIC); }
+uint64_t continuous_ns() { return now_ns(CLOCK_BOOTTIME); }
 uint64_t realtime_ns() { return now_ns(CLOCK_REALTIME); }
 
 bool timer_start(void (*expired)(), std::string*)

@@ -252,9 +252,10 @@ kernel_bridge.h`).
 - Timer: the clock event device arms the host's timer (`timer_set`), the
   clock source is the host's monotonic clock, the persistent clock its
   real-time clock; idle is `idle_wait`. The host's monotonic clock leaves
-  out the time the host process was suspended (`time_suspended()` gives
-  the total; the host raises `VAN_BRIDGE_PENDING_RESUMED` when it grows),
-  so the guest's `CLOCK_MONOTONIC` stops as in suspend to RAM; the
+  out the time the host process was suspended and the time the host's
+  system slept (`time_suspended()` gives the total; the host raises
+  `VAN_BRIDGE_PENDING_RESUMED` when it grows), so the guest's
+  `CLOCK_MONOTONIC` stops as in suspend to RAM; the
   interrupt handler then queues a work item that adds the growth to the
   boot and real-time clocks (`timekeeping_inject_sleeptime64()`, needs
   `PM_SLEEP` and `RTC_HCTOSYS_DEVICE`: "host suspended for N s: the boot

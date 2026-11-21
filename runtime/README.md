@@ -412,8 +412,13 @@ The bridge's errors are Linux errno values on both.
   one heartbeat; the clock never goes backwards. A suspension is logged
   (`van-kernel: the host was suspended for N ms (M ms in all)`), added to
   `time_suspended` and raised as `VAN_BRIDGE_PENDING_RESUMED`, and the
-  kernel adds it to its boot and real-time clocks; the time before the
-  heartbeat starts (loading) is not watched. The timer's deadlines and
+  kernel adds it to its boot and real-time clocks. The system's sleep is
+  in no gap: the heartbeat also reads the continuous clock (`CLOCK_BOOTTIME`,
+  mach continuous time), and the growth of the continuous clock less the
+  host clock, in steps of at least 10 ms, is the system's sleep, logged
+  (`van-kernel: the host's system slept for N ms (M ms in all)`), added
+  to `time_suspended` and raised the same way (M is `time_suspended`).
+  The time before the heartbeat starts (loading) is not watched. The timer's deadlines and
   the idle wait are on the guest's clock (a one-shot deadline armed
   before a suspension is armed again on the host time it has after it);
   the timer thread waits on a condition variable (Linux) or a kqueue
@@ -432,7 +437,7 @@ The bridge's errors are Linux errno values on both.
   (nice 0 to 9, kernel threads), default. `vcpu_qos = false` keeps the
   default class. At boot completion the host logs `van-kernel: boot
   completed: vCPU QoS: N changes; s in user-interactive ...; suspended N
-  times, M ms` (`KernelServices::report()`).
+  times, the system slept N times, M ms in all` (`KernelServices::report()`).
 - Interrupts: the table's pending word. The timer thread sets the timer
   bit at the armed deadline (with the guest-code bit while the vCPU is in
   an engine run, so the tick counts as user time), the device runtime's

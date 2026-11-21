@@ -84,8 +84,8 @@ Kernel).
   (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 2, also
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
-  clocks (with the host's suspended time), the timer, the idle wait, the
-  log, entropy, the engine (init with the kernel's page provider, address
+  clocks (with the host's suspended and slept time), the timer, the
+  idle wait, the log, entropy, the engine (init with the kernel's page provider, address
   spaces, TLB flush, code invalidation, run with budget and single step,
   kick), the device runtime (`um_host.h`'s calls), vCPU start (later, for
   S1) and hints of what a vCPU runs, the fault hook and the fatal end. Every slot takes and returns 64-bit scalars and pointers
@@ -230,8 +230,10 @@ the iPhone run is pending.
   every thread's look at the clock, and a heartbeat thread's every
   100 ms, find such a gap, and the kernel adds it to its boot and
   real-time clocks as time asleep, so Android's watchdogs and ANR timers
-  see no stall after a resume (`runtime/README.md`, Clocks and the
-  timer).
+  see no stall after a resume. The system's sleep, which mach absolute
+  time leaves out, is added the same way: the heartbeat follows mach
+  continuous time less mach absolute time (`runtime/README.md`, Clocks
+  and the timer).
 - vCPU scheduling: the kernel's hint of what the vCPU runs (nice value,
   policy, Android cpuset) sets the vCPU thread's QoS class at a context
   switch (`runtime/src/vcpu_qos.h`): the foreground application and

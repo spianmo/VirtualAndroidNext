@@ -75,8 +75,9 @@ struct van_kernel_host_stats {
 	/*
 	 * Suspensions of the host process the guest's clock left out (each a
 	 * gap of more than a second in the host's monotonic clock that no
-	 * thread of the process saw) and their total in ns; the kernel adds
-	 * them to its boot and real-time clocks as time asleep
+	 * thread of the process saw), and the bridge's time_suspended in ns:
+	 * those and the host system's sleep, which the kernel adds to its
+	 * boot and real-time clocks as time asleep
 	 */
 	uint64_t suspensions;
 	uint64_t suspended_ns;
@@ -86,6 +87,13 @@ struct van_kernel_host_stats {
 	 */
 	uint64_t vcpu_hint;
 	uint64_t qos_changes;
+	/*
+	 * The host system's sleep in suspended_ns (its growth in the host's
+	 * continuous clock less the monotonic one, which does not count it):
+	 * how many steps were found and their total in ns
+	 */
+	uint64_t sleeps;
+	uint64_t slept_ns;
 };
 
 /* Fills out with the counts so far (any thread); 0, or -1 for a bad size */

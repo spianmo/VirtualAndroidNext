@@ -3,7 +3,10 @@
 // The guest's monotonic clock (the bridge's time_monotonic): the host's
 // monotonic clock without the time the host process was suspended (a
 // stopped process, App Nap's full stop, an iOS application in the
-// background), as a device's monotonic clock stops in suspend to RAM.
+// background), as a device's monotonic clock stops in suspend to RAM;
+// and the time the bridge's time_suspended reports, which the kernel adds
+// to its boot and real-time clocks: those suspensions and the host
+// system's sleep.
 //
 // A suspension stops every thread of the process, so it shows as a gap in
 // the host clock between two looks at it by any thread: every reader
@@ -13,6 +16,14 @@
 // kGap is suspended time, less kHeartbeat. The clock never goes backwards
 // (a reader whose host time predates an accounted gap gets the highest
 // value returned so far).
+//
+// The host's monotonic clock does not count the system's sleep (Darwin's
+// mach absolute time, Linux's CLOCK_MONOTONIC), so a sleep leaves no gap:
+// the heartbeat's look (watch()) also reads the host's continuous clock,
+// which counts it (mach continuous time, CLOCK_BOOTTIME), and the growth
+// of the continuous clock less the monotonic one since start() is the
+// system's sleep, accounted in steps of at least kSleep. It is suspended
+// time the guest's monotonic clock already leaves out.
 #pragma once
 
 #include <atomic>
@@ -26,22 +37,30 @@ public:
     static constexpr uint64_t kHeartbeat = 100'000'000ull;  // ns
     static constexpr uint64_t kGap = 1'000'000'000ull;
     static constexpr uint64_t kRefresh = 10'000'000ull;
+    // the least growth of the system's sleep accounted, and the most time
+    // between the two monotonic reads around a read of the continuous
+    // clock (a read of the sleep so far is short of it by at most that)
+    static constexpr uint64_t kSleep = 10'000'000ull;
+    static constexpr uint64_t kSleepRead = 1'000'000ull;
 
-    // host() gives the host's monotonic time in ns; suspended(ns, total)
-    // runs after a suspension was accounted, on the thread that found it,
-    // outside the clock's lock
+    // host() gives the host's monotonic time in ns, continuous() its
+    // continuous time (nullptr: the system's sleep is not watched);
+    // suspended(ns, total, slept) runs after a suspension (slept: a sleep
+    // of the system) was accounted, on the thread that found it, outside
+    // the clock's lock; total is suspended()
     using HostClock = uint64_t (*)();
-    using OnSuspended = void (*)(uint64_t ns, uint64_t total);
+    using OnSuspended = void (*)(uint64_t ns, uint64_t total, bool slept);
 
-    explicit GuestClock(HostClock host, OnSuspended on_suspended = nullptr)
-        : host_(host), on_suspended_(on_suspended)
+    explicit GuestClock(HostClock host, OnSuspended on_suspended = nullptr, HostClock continuous = nullptr)
+        : host_(host), continuous_(continuous), on_suspended_(on_suspended)
     {
     }
 
     // From now on a gap is suspended time (until then the clock is the
-    // host's): when the heartbeat starts
+    // host's), and so is the system's sleep: when the heartbeat starts
     void start()
     {
+        if (continuous_) sleep_base_ = sleep_now();
         last_.store(host_(), std::memory_order_release);
         started_.store(true, std::memory_order_release);
     }
@@ -67,13 +86,40 @@ public:
         return f;
     }
 
+    // The heartbeat's look: now()'s, and the system's sleep since start()
+    void watch()
+    {
+        now();
+        if (!continuous_ || !started_.load(std::memory_order_acquire)) return;
+        const uint64_t s = sleep_now();
+        uint64_t ns = 0, total = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const uint64_t slept = slept_.load(std::memory_order_relaxed);
+            if (s > sleep_base_ && s - sleep_base_ >= slept + kSleep) {
+                ns = s - sleep_base_ - slept;
+                slept_.store(slept + ns, std::memory_order_release);
+                sleeps_.fetch_add(1, std::memory_order_relaxed);
+                total = offset_.load(std::memory_order_acquire) + slept + ns;
+            }
+        }
+        if (ns && on_suspended_) on_suspended_(ns, total, true);
+    }
+
     // The host time at which the guest's clock reads guest (a deadline), as
-    // far as suspensions are known now
+    // far as suspensions are known now (the system's sleep is in neither)
     uint64_t to_host(uint64_t guest) const { return guest + offset_.load(std::memory_order_acquire); }
 
-    // Host time left out so far (ns), and how many suspensions
-    uint64_t suspended() const { return offset_.load(std::memory_order_acquire); }
+    // Suspended time so far (ns; the bridge's time_suspended): the gaps
+    // the guest's clock left out and the system's sleep; how many gaps,
+    // and how many steps of the system's sleep and their total
+    uint64_t suspended() const
+    {
+        return offset_.load(std::memory_order_acquire) + slept_.load(std::memory_order_acquire);
+    }
     uint64_t suspensions() const { return suspensions_.load(std::memory_order_relaxed); }
+    uint64_t sleeps() const { return sleeps_.load(std::memory_order_relaxed); }
+    uint64_t slept() const { return slept_.load(std::memory_order_acquire); }
 
 private:
     void account(uint64_t h)
@@ -84,22 +130,41 @@ private:
             const uint64_t last = last_.load(std::memory_order_acquire);
             if (h > last && h - last > kGap) {
                 ns = h - last - kHeartbeat;
-                total = offset_.fetch_add(ns, std::memory_order_acq_rel) + ns;
+                total = offset_.fetch_add(ns, std::memory_order_acq_rel) + ns + slept_.load(std::memory_order_relaxed);
                 suspensions_.fetch_add(1, std::memory_order_relaxed);
             }
             if (h > last) last_.store(h, std::memory_order_release);
         }
-        if (ns && on_suspended_) on_suspended_(ns, total);
+        if (ns && on_suspended_) on_suspended_(ns, total, false);
+    }
+
+    // The system's sleep so far: the continuous clock less the monotonic
+    // one, read between two monotonic reads (short of it by at most the
+    // time between them; a few tries for them to be close)
+    uint64_t sleep_now() const
+    {
+        uint64_t c = 0, h = 0;
+        for (int tries = 0; tries < 4; tries++) {
+            const uint64_t before = host_();
+            c = continuous_();
+            h = host_();
+            if (h - before <= kSleepRead) break;
+        }
+        return c > h ? c - h : 0;
     }
 
     HostClock host_;
+    HostClock continuous_;
     OnSuspended on_suspended_;
     std::mutex mutex_;
     std::atomic<uint64_t> last_{0};    // host time of the last look
-    std::atomic<uint64_t> offset_{0};  // suspended time accounted
+    std::atomic<uint64_t> offset_{0};  // suspended time accounted (gaps)
     std::atomic<uint64_t> floor_{0};   // the highest guest time returned
     std::atomic<uint64_t> suspensions_{0};
     std::atomic<bool> started_{false};
+    uint64_t sleep_base_ = 0;          // the system's sleep at start()
+    std::atomic<uint64_t> slept_{0};   // the system's sleep accounted since
+    std::atomic<uint64_t> sleeps_{0};
 };
 
 }  // namespace van::runtime::kernel
