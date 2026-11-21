@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 03:07:26 +0000
+Subject: [PATCH] cgroup/cpuset: allow the cpuset controller on uniprocessor
+ kernels
+
+
+Android's init mounts the cgroup v1 cpuset hierarchy (libprocessgroup's
+cgroups.json lists it without "Optional") and stops the boot when the
+mount fails, before ueventd and apexd start. User-Mode Linux 6.18 is
+uniprocessor, and CPUSETS depended on SMP.
+
+The scheduler's topology code is built without SMP in this tree and the
+cpuset code keeps its !CONFIG_SMP paths (no sched domains to rebuild,
+relax_domain_level without a level check), so the controller builds and
+works on a uniprocessor kernel: every cpuset holds CPU 0 and node 0.
+Drop the dependency, and give the uniprocessor build the empty
+dl_rebuild_rd_accounting() it had without cpusets (the topology code
+calls it; its cpuset version lives with the sched-domain code).
+---
+ init/Kconfig           | 1 -
+ kernel/cgroup/cpuset.c | 5 +++++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/init/Kconfig b/init/Kconfig
+index 1858e55bfd7cde401a0109369d513997d88be51d..ff1293960b9c2435fabe604af87c2218f9086b18 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1253,7 +1253,6 @@ config CGROUP_HUGETLB
+ 
+ config CPUSETS
+ 	bool "Cpuset controller"
+-	depends on SMP
+ 	select UNION_FIND
+ 	help
+ 	  This option will let you create and manage CPUSETs which
+diff --git a/kernel/cgroup/cpuset.c b/kernel/cgroup/cpuset.c
+index 15b6c9a6402abc2c2cb43229f8e223cf591ff92d..0cc6dc423315987e4aa502882cd7dd04ec9790a0 100644
+--- a/kernel/cgroup/cpuset.c
++++ b/kernel/cgroup/cpuset.c
+@@ -1166,6 +1166,11 @@ void rebuild_sched_domains_locked(void)
+ void rebuild_sched_domains_locked(void)
+ {
+ }
++
++/* As the stub without cpusets: no root domain to account for */
++void dl_rebuild_rd_accounting(void)
++{
++}
+ #endif /* CONFIG_SMP */
+ 
+ static void rebuild_sched_domains_cpuslocked(void)

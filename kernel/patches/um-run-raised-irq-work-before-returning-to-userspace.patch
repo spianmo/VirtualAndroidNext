@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 03:46:37 +0000
+Subject: [PATCH] um: run raised irq_work before returning to userspace
+
+
+User-Mode Linux has no self-interrupt, so the generic code runs raised
+irq_work from the next timer tick. Users that refill from irq_work do
+not get their memory back in time: the BPF memory allocator refills its
+per-CPU caches there, and a process that updates a hash map without
+preallocation in a loop of system calls (Android's system_server fills
+netd's uid permission map at start) drains the cache within one tick and
+gets ENOMEM.
+
+Note a raised irq_work and run it with interrupts disabled, as an
+interrupt would, before the current task returns to userspace; the tick
+still runs whatever is raised in between (kernel threads, the idle loop).
+---
+ arch/um/kernel/process.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/arch/um/kernel/process.c b/arch/um/kernel/process.c
+index 13d461712c997288c8274d3b47a101f7efb20b43..2977c985c2523fe2770490b439984c4fbddff972 100644
+--- a/arch/um/kernel/process.c
++++ b/arch/um/kernel/process.c
+@@ -25,6 +25,7 @@
+ #include <linux/tick.h>
+ #include <linux/threads.h>
+ #include <linux/resume_user_mode.h>
++#include <linux/irq_work.h>
+ #include <asm/current.h>
+ #include <asm/mmu_context.h>
+ #include <asm/switch_to.h>
+@@ -81,11 +82,37 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
+ 	return current->thread.prev_sched;
+ }
+ 
++/*
++ * No self-interrupt: a raised irq_work runs before the task returns to
++ * userspace (interrupt_end()), or at the next tick when no task does.
++ */
++static bool irq_work_raised;
++
++void arch_irq_work_raise(void)
++{
++	WRITE_ONCE(irq_work_raised, true);
++}
++
++static void run_raised_irq_work(void)
++{
++	unsigned long flags;
++
++	if (likely(!READ_ONCE(irq_work_raised)))
++		return;
++	local_irq_save(flags);
++	WRITE_ONCE(irq_work_raised, false);
++	irq_enter();
++	irq_work_run();
++	irq_exit();
++	local_irq_restore(flags);
++}
++
+ void interrupt_end(void)
+ {
+ 	struct pt_regs *regs = &current->thread.regs;
+ 	unsigned long thread_flags;
+ 
++	run_raised_irq_work();
+ 	thread_flags = read_thread_flags();
+ 	while (thread_flags & _TIF_WORK_MASK) {
+ 		if (thread_flags & _TIF_NEED_RESCHED)

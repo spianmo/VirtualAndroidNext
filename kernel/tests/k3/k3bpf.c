@@ -232,6 +232,37 @@ static void check_maps(void)
 	CHECK("array-out-of-range", map_update(fd, &k, &v, BPF_ANY) < 0 && errno == E2BIG,
 	      "index 4 of 4");
 	close(fd);
+
+	/*
+	 * A hash map without preallocation takes its elements from the BPF
+	 * memory allocator, whose per-CPU caches irq_work refills: a burst of
+	 * updates, one system call each, must not run them dry (ENOMEM), as
+	 * system_server's fill of netd's uid permission map does.
+	 */
+	{
+		union bpf_attr a = { 0 };
+		static char value[256];
+		int failed = -1, err = 0;
+		__u32 i;
+
+		a.map_type = BPF_MAP_TYPE_HASH;
+		a.key_size = 4;
+		a.value_size = sizeof(value);
+		a.max_entries = 8192;
+		a.map_flags = BPF_F_NO_PREALLOC;
+		fd = bpf(BPF_MAP_CREATE, &a);
+		for (i = 0; fd >= 0 && i < 8192 && failed < 0; i++) {
+			value[0] = (char)i;
+			if (map_update(fd, &i, value, BPF_NOEXIST)) {
+				failed = (int)i;
+				err = errno;
+			}
+		}
+		CHECK("hash-no-prealloc-burst", fd >= 0 && failed < 0,
+		      "map %d: update %d of 8192 failed: %s", fd, failed, strerror(err));
+		if (fd >= 0)
+			close(fd);
+	}
 }
 
 static __u64 counter(int map)

@@ -6,7 +6,7 @@
 #
 #   build.sh --src <kernel work repo> --out <build dir>
 #            [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree]
-#            [--engine-lib <libvan_engine.a>] [--test-extension]
+#            [--engine-lib <libvan_engine.a>] [--test-extension | --android-extension]
 #
 # The source must be the series: a clean work tree whose HEAD tree is the
 # final tree of kernel/patches/series.tsv. --dev-tree accepts any tree (work
@@ -29,16 +29,19 @@
 # checkout. With CONFIG_UML_VAN_HOST it also links the device runtime
 # (runtime/ and devices/, built in the same CMake tree; headers from
 # runtime/include); --test-extension adds the runtime's test extension
-# (runtime/tests/extension/), for the board boot test only.
+# (runtime/tests/extension/), for the board boot test only, and
+# --android-extension the Android extension (runtime/android/: the pipe
+# services of services/ and the loader of the host renderer, which needs
+# a dynamically linked kernel: kernel/config/renderer.fragment).
 set -euo pipefail
 export LC_ALL=C
 
 here=$(cd "$(dirname "$0")" && pwd)
 kroot=$(cd "$here/.." && pwd)
 
-src= out= jobs=16 build=1 dev_tree=0 engine_lib= test_extension=0
+src= out= jobs=16 build=1 dev_tree=0 engine_lib= test_extension=0 android_extension=0
 fragments=()
-usage="usage: build.sh --src <dir> --out <dir> [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree] [--engine-lib <file>] [--test-extension]"
+usage="usage: build.sh --src <dir> --out <dir> [--fragment <file>]... [--jobs N] [--no-build] [--dev-tree] [--engine-lib <file>] [--test-extension | --android-extension]"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--src) src=$2; shift 2 ;;
@@ -49,11 +52,15 @@ while [ $# -gt 0 ]; do
 	--dev-tree) dev_tree=1; shift ;;
 	--engine-lib) engine_lib=$2; shift 2 ;;
 	--test-extension) test_extension=1; shift ;;
+	--android-extension) android_extension=1; shift ;;
 	*) echo "build.sh: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
 done
 [ -n "$src" ] && [ -n "$out" ] || { echo "$usage" >&2; exit 2; }
 [ ${#fragments[@]} -gt 0 ] || fragments=("$kroot/config/common.fragment")
+# Each extension defines the build's extension list (van_runtime_extensions)
+[ "$test_extension" -eq 0 ] || [ "$android_extension" -eq 0 ] ||
+	{ echo "build.sh: --test-extension and --android-extension exclude each other" >&2; exit 2; }
 case $jobs in ''|*[!0-9]*) echo "build.sh: --jobs takes a number" >&2; exit 2 ;; esac
 [ "$jobs" -ge 1 ] && [ "$jobs" -le 16 ] ||
 	{ echo "build.sh: --jobs is 1 to 16 on the shared server" >&2; exit 2; }
@@ -130,6 +137,10 @@ if [ "$want_engine" -eq 1 ] && [ -z "$engine_lib" ] || [ "$want_runtime" -eq 1 ]
 		components="${components:+$components;}devices;runtime"
 		targets+=(van_devices van_runtime)
 		[ "$test_extension" -eq 0 ] || targets+=(van_runtime_test_extension)
+		if [ "$android_extension" -eq 1 ]; then
+			components="$components;services"
+			targets+=(van_services van_runtime_android)
+		fi
 	fi
 	echo "build.sh: building ${targets[*]} in $eng"
 	# the kernel's code generation: no outline atomics (libgcc
@@ -147,6 +158,8 @@ if [ "$want_engine" -eq 1 ] && [ -z "$engine_lib" ] || [ "$want_runtime" -eq 1 ]
 	if [ "$want_runtime" -eq 1 ]; then
 		host_libs=("$eng/runtime/libvan_runtime.a")
 		[ "$test_extension" -eq 0 ] || host_libs+=("$eng/runtime/libvan_runtime_test_extension.a")
+		[ "$android_extension" -eq 0 ] ||
+			host_libs+=("$eng/runtime/libvan_runtime_android.a" "$eng/services/libvan_services.a")
 		host_libs+=("$eng/devices/libvan_devices.a")
 	fi
 fi

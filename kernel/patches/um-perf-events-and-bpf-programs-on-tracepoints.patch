@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 03:46:37 +0000
+Subject: [PATCH] um: perf events and BPF programs on tracepoints
+
+
+Android 17's bpfloader loads BPF objects whose programs run on
+tracepoints (gpuMem, gpuWork, memevents), and an object whose programs
+do not load leaves its maps unpinned; system_server aborts when it reads
+the gpuMem map (libmeminfo's BpfMapRO checks the map it opens).
+Programs of type BPF_PROG_TYPE_TRACEPOINT exist with BPF_EVENTS, which
+needs perf events and kprobe or uprobe events, none of which UML has.
+
+Let User-Mode Linux have perf events (software and tracepoint events;
+there is no PMU), with an asm/perf_event.h of its own so that the generic
+register helpers are used instead of the subarchitecture host's, and let
+BPF_EVENTS be built on UML with tracing alone: bpf_trace.c keeps its
+kprobe and uprobe parts behind their own options.
+---
+ arch/um/Kconfig                  |  1 +
+ arch/um/include/asm/perf_event.h | 11 +++++++++++
+ kernel/trace/Kconfig             |  2 +-
+ 3 files changed, 13 insertions(+), 1 deletion(-)
+ create mode 100644 arch/um/include/asm/perf_event.h
+
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index c61791d3b0bf453602bc6dfc12c95a2cca3d0c56..b5926e3328322facac43e75cb0b2fb8d0e9e55b1 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -39,6 +39,7 @@ config UML
+ 	select ARCH_HAS_UBSAN
+ 	select HAVE_ARCH_TRACEHOOK
+ 	select HAVE_SYSCALL_TRACEPOINTS
++	select HAVE_PERF_EVENTS
+ 	select THREAD_INFO_IN_TASK
+ 	select SPARSE_IRQ
+ 
+diff --git a/arch/um/include/asm/perf_event.h b/arch/um/include/asm/perf_event.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e0551ae933fabda434a6ac5f97db703b3395b82
+--- /dev/null
++++ b/arch/um/include/asm/perf_event.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __UM_PERF_EVENT_H
++#define __UM_PERF_EVENT_H
++
++/*
++ * No PMU: software and tracepoint events only, with the generic register
++ * helpers of <linux/perf_event.h> (this header keeps the subarchitecture
++ * host's own asm/perf_event.h, which assumes its native pt_regs, out).
++ */
++
++#endif /* __UM_PERF_EVENT_H */
+diff --git a/kernel/trace/Kconfig b/kernel/trace/Kconfig
+index d2c79da81e4f8e36f7b5debaeb0b8db83b0b98d4..40b3139a8222e39dc1fa915513772e28520d3aee 100644
+--- a/kernel/trace/Kconfig
++++ b/kernel/trace/Kconfig
+@@ -809,7 +809,7 @@ config EPROBE_EVENTS
+ 
+ config BPF_EVENTS
+ 	depends on BPF_SYSCALL
+-	depends on (KPROBE_EVENTS || UPROBE_EVENTS) && PERF_EVENTS
++	depends on (KPROBE_EVENTS || UPROBE_EVENTS || (UML && TRACING)) && PERF_EVENTS
+ 	bool
+ 	default y
+ 	help

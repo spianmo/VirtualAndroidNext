@@ -30,13 +30,13 @@ object whose malloc, calloc and free are the C library's.
   (device memory is never executable).
 ---
  arch/arm64/um/Kconfig                |   3 +
- arch/arm64/um/engine.c               | 112 ++++++++++++++---
- arch/arm64/um/os-Linux/Makefile      |  39 +++---
- arch/arm64/um/os-Linux/cxx-host.c    | 127 +++++++++++++++++++
- arch/arm64/um/os-Linux/engine-host.c |  96 --------------
- arch/arm64/um/os-Linux/van-host.c    | 181 +++++++++++++++++++++++++++
- arch/um/Makefile                     |  18 ++-
- 7 files changed, 443 insertions(+), 133 deletions(-)
+ arch/arm64/um/engine.c               | 112 ++++++++--
+ arch/arm64/um/os-Linux/Makefile      |  43 ++--
+ arch/arm64/um/os-Linux/cxx-host.c    | 170 +++++++++++++++
+ arch/arm64/um/os-Linux/engine-host.c |  96 ---------
+ arch/arm64/um/os-Linux/van-host.c    | 298 +++++++++++++++++++++++++++
+ arch/um/Makefile                     |  20 +-
+ 7 files changed, 609 insertions(+), 133 deletions(-)
  create mode 100644 arch/arm64/um/os-Linux/cxx-host.c
  create mode 100644 arch/arm64/um/os-Linux/van-host.c
 
@@ -214,10 +214,10 @@ index f77ce92a78fce3774093fe748f1bf18ee9988132..8241fa192e29d5eba383a49babb0f79f
  		kind = os_engine_run(mm->context.engine, regs, ENGINE_BUDGET,
  				     step, &ex);
 diff --git a/arch/arm64/um/os-Linux/Makefile b/arch/arm64/um/os-Linux/Makefile
-index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1a3f4290c 100644
+index 6ee5bec30ca412c72766239dd27dbf00afe07635..ea6b7ed5103899b48f52c7031b9552171a82e46b 100644
 --- a/arch/arm64/um/os-Linux/Makefile
 +++ b/arch/arm64/um/os-Linux/Makefile
-@@ -9,25 +9,34 @@ obj-y = mcontext.o registers.o
+@@ -9,25 +9,38 @@ obj-y = mcontext.o registers.o
  
  USER_OBJS := $(obj-y)
  
@@ -230,7 +230,8 @@ index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1
 +# The host bundle: the shims of the userspace engine (umlmode=engine) and of
 +# the device runtime (vanrt=), the C++ runtime support they share, their
 +# static libraries and the parts of the C++ runtime those use, as one
-+# relocatable object, so the kernel's own link needs no extra libraries.
++# relocatable object, so the kernel's own link needs no extra libraries
++# (the math functions come from the C library's libm.a).
 +van-host-$(CONFIG_UML_ENGINE) += engine-host.o
 +van-host-$(CONFIG_UML_VAN_HOST) += van-host.o
 +van-host-libs-$(CONFIG_UML_ENGINE) += $(UML_ENGINE_LIB)
@@ -249,6 +250,9 @@ index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1
 -ENGINE_REAL_ALLOC := $(foreach f,malloc calloc free,--redefine-sym $(f)=__real_$(f))
 +# wrappers (see cxx-host.c).
 +BUNDLE_REAL_ALLOC := $(foreach f,malloc calloc free,--redefine-sym $(f)=__real_$(f))
++# The kernel's own printf family would win the link: the bundle calls the
++# C library's (cxx-host.c).
++BUNDLE_HOST_PRINTF := $(foreach f,snprintf vsnprintf sprintf vsprintf,--redefine-sym $(f)=__van_host_$(f))
  
 -quiet_cmd_engine_bundle = LD      $@
 -      cmd_engine_bundle = $(LD) -r -o $@ $(obj)/engine-host.o \
@@ -258,8 +262,8 @@ index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1
 +quiet_cmd_van_bundle = LD      $@
 +      cmd_van_bundle = $(LD) -r -o $@ $(addprefix $(obj)/,$(van-host-y)) \
 +			  --whole-archive $(van-host-libs-y) --no-whole-archive \
-+			  $(UML_HOST_CXXLIB) && \
-+			  $(OBJCOPY) $(BUNDLE_REAL_ALLOC) $@
++			  $(UML_HOST_CXXLIB) $(UML_HOST_MATHLIB) && \
++			  $(OBJCOPY) $(BUNDLE_REAL_ALLOC) $(BUNDLE_HOST_PRINTF) $@
  
 -$(obj)/van-engine.o: $(obj)/engine-host.o $(UML_ENGINE_LIB) FORCE
 -	$(call if_changed,engine_bundle)
@@ -269,10 +273,10 @@ index 6ee5bec30ca412c72766239dd27dbf00afe07635..e817c3f9abb028a408ef3ff0735bb1d1
  include $(srctree)/arch/um/scripts/Makefile.rules
 diff --git a/arch/arm64/um/os-Linux/cxx-host.c b/arch/arm64/um/os-Linux/cxx-host.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2e3204aee77c469564f0da3b102235894223388
+index 0000000000000000000000000000000000000000..fb892a7c6f95e5869175cc46b8d736da82dd82b7
 --- /dev/null
 +++ b/arch/arm64/um/os-Linux/cxx-host.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,170 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * C++ runtime support of the host bundle (van-bundle.o): the userspace
@@ -400,6 +404,49 @@ index 0000000000000000000000000000000000000000..b2e3204aee77c469564f0da3b1022358
 +{
 +	__atomic_store_n(&((uint8_t *)guard)[1], 0, __ATOMIC_RELEASE);
 +}
++
++/*
++ * The kernel defines snprintf(), vsnprintf(), sprintf() and vsprintf() of
++ * its own (no floating point, %p extensions, a WARN on what it does not
++ * know, which prints on whatever thread called it), and the kernel's
++ * definitions win the link. The build renames the bundle's references to
++ * the __van_host_ functions here, which use the C library's through its
++ * fortified entry points (names the kernel does not define).
++ */
++int __vsnprintf_chk(char *s, size_t maxlen, int flag, size_t slen, const char *format, va_list ap);
++int __vsprintf_chk(char *s, int flag, size_t slen, const char *format, va_list ap);
++
++DEFINE(int, __van_host_vsnprintf, char *s, size_t n, const char *format, va_list ap)
++{
++	return __vsnprintf_chk(s, n, 0, n, format, ap);
++}
++
++DEFINE(int, __van_host_snprintf, char *s, size_t n, const char *format, ...)
++{
++	va_list ap;
++	int r;
++
++	va_start(ap, format);
++	r = __vsnprintf_chk(s, n, 0, n, format, ap);
++	va_end(ap);
++	return r;
++}
++
++DEFINE(int, __van_host_vsprintf, char *s, const char *format, va_list ap)
++{
++	return __vsprintf_chk(s, 0, (size_t)-1, format, ap);
++}
++
++DEFINE(int, __van_host_sprintf, char *s, const char *format, ...)
++{
++	va_list ap;
++	int r;
++
++	va_start(ap, format);
++	r = __vsprintf_chk(s, 0, (size_t)-1, format, ap);
++	va_end(ap);
++	return r;
++}
 diff --git a/arch/arm64/um/os-Linux/engine-host.c b/arch/arm64/um/os-Linux/engine-host.c
 index a60774ec8bf520268c04ecf8c2fff9702f425dfc..13cf5352e8da8576309b5e3022c9b57c3da49d1e 100644
 --- a/arch/arm64/um/os-Linux/engine-host.c
@@ -509,22 +556,31 @@ index a60774ec8bf520268c04ecf8c2fff9702f425dfc..13cf5352e8da8576309b5e3022c9b57c
  	void *host;
 diff --git a/arch/arm64/um/os-Linux/van-host.c b/arch/arm64/um/os-Linux/van-host.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c2894f70e5e2
+index 0000000000000000000000000000000000000000..b20863204899dccbb2d3590b9d222b8be4ca5f6f
 --- /dev/null
 +++ b/arch/arm64/um/os-Linux/van-host.c
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,298 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Host side of the device runtime (CONFIG_UML_VAN_HOST): the only object
 + * that sees the runtime's C ABI (van/um_host.h). It is linked with the
 + * runtime's static libraries into the host bundle (van-bundle.o) and turns
 + * the kernel's os_van_host_* calls (um_van_host.h) into runtime calls.
++ *
++ * The calls that run the device models (init, start, stop, register reads
++ * and writes) run on a host stack of the runtime's own, not on the task's
++ * 16 KiB kernel stack: a model's work behind one register write (a pipe
++ * service, the renderer) needs more, and nothing below a kernel stack
++ * guards it. They run with the kernel's signals disabled, so nothing
++ * nests on that stack.
 + */
 +#include <stddef.h>
 +#include <stdint.h>
 +#include <stdio.h>
++#include <sys/mman.h>
 +#include <van/um_host.h>
 +#include <um_van_host.h>
++#include <os.h>
 +
 +#define LAYOUT(cond) _Static_assert(cond, #cond)
 +
@@ -538,6 +594,94 @@ index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c289
 +LAYOUT(UM_VAN_HOST_PROT_EXEC == VAN_UM_PROT_EXEC);
 +LAYOUT(sizeof(unsigned long) == sizeof(uint64_t));
 +
++/* The device models' stack, with a guard below it */
++#define DEVICE_STACK_SIZE	(1024 * 1024)
++#define DEVICE_STACK_GUARD	(64 * 1024)
++static char *device_stack_top;
++static int on_device_stack;
++
++/*
++ * Calls fn(arg) on the stack that ends at top. A frame record on the
++ * caller's stack keeps the x29 chain valid across the switch.
++ */
++void van_host_call_on_stack(void *arg, void (*fn)(void *), void *top);
++asm(".text\n"
++    ".balign 4\n"
++    ".type van_host_call_on_stack, %function\n"
++    "van_host_call_on_stack:\n"
++    "	stp	x29, x30, [sp, #-16]!\n"
++    "	mov	x29, sp\n"
++    "	mov	x3, sp\n"
++    "	and	x2, x2, #~15\n"
++    "	str	x3, [x2, #-16]!\n"
++    "	mov	sp, x2\n"
++    "	blr	x1\n"
++    "	ldr	x3, [sp]\n"
++    "	mov	sp, x3\n"
++    "	ldp	x29, x30, [sp], #16\n"
++    "	ret\n"
++    ".size van_host_call_on_stack, . - van_host_call_on_stack\n");
++
++static void on_stack(void (*fn)(void *), void *arg)
++{
++	int enabled;
++
++	if (on_device_stack || !device_stack_top) {
++		fn(arg);
++		return;
++	}
++	enabled = um_set_signals_trace(0);
++	on_device_stack = 1;
++	van_host_call_on_stack(arg, fn, device_stack_top);
++	on_device_stack = 0;
++	um_set_signals_trace(enabled);
++}
++
++struct call_args {
++	const struct van_um_host_init_args *init;
++	char *error;
++	int error_size;
++	uint64_t handle;
++	uint64_t offset;
++	uint32_t size;
++	uint64_t value;
++	int ret;
++};
++
++static void call_init(void *p)
++{
++	struct call_args *a = p;
++
++	a->ret = van_um_host_init(a->init, a->error, a->error_size);
++}
++
++static void call_start(void *p)
++{
++	struct call_args *a = p;
++
++	a->ret = van_um_host_start(a->error, a->error_size);
++}
++
++static void call_stop(void *p)
++{
++	(void)p;
++	van_um_host_stop();
++}
++
++static void call_read(void *p)
++{
++	struct call_args *a = p;
++
++	a->value = van_um_host_mmio_read(a->handle, a->offset, a->size);
++}
++
++static void call_write(void *p)
++{
++	struct call_args *a = p;
++
++	van_um_host_mmio_write(a->handle, a->offset, a->size, a->value);
++}
++
 +int os_van_host_init(const char *options, void *ram, unsigned long long ram_size,
 +		     unsigned int page_size, int mode, char *error, int error_size)
 +{
@@ -550,13 +694,23 @@ index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c289
 +		.page_size = page_size,
 +		.mode = (uint32_t)mode,
 +	};
++	struct call_args a = { .init = &args, .error = error, .error_size = error_size };
++	void *stack;
 +
 +	if (van_um_host_abi_version() != VAN_UM_HOST_ABI_VERSION) {
 +		snprintf(error, error_size, "the runtime's ABI is version %u, the kernel's %u",
 +			 van_um_host_abi_version(), VAN_UM_HOST_ABI_VERSION);
 +		return -1;
 +	}
-+	return van_um_host_init(&args, error, error_size);
++	stack = mmap(NULL, DEVICE_STACK_SIZE + DEVICE_STACK_GUARD, PROT_READ | PROT_WRITE,
++		     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	if (stack == MAP_FAILED || mprotect(stack, DEVICE_STACK_GUARD, PROT_NONE)) {
++		snprintf(error, error_size, "no stack for the device runtime");
++		return -1;
++	}
++	device_stack_top = (char *)stack + DEVICE_STACK_GUARD + DEVICE_STACK_SIZE;
++	on_stack(call_init, &a);
++	return a.ret;
 +}
 +
 +const void *os_van_host_dtb(unsigned long *size)
@@ -570,12 +724,15 @@ index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c289
 +
 +int os_van_host_start(char *error, int error_size)
 +{
-+	return van_um_host_start(error, error_size);
++	struct call_args a = { .error = error, .error_size = error_size };
++
++	on_stack(call_start, &a);
++	return a.ret;
 +}
 +
 +void os_van_host_stop(void)
 +{
-+	van_um_host_stop();
++	on_stack(call_stop, NULL);
 +}
 +
 +unsigned int os_van_host_region_count(void)
@@ -608,13 +765,20 @@ index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c289
 +
 +unsigned long os_van_host_read(unsigned long handle, unsigned long offset, int size)
 +{
-+	return van_um_host_mmio_read(handle, offset, (uint32_t)size);
++	struct call_args a = { .handle = handle, .offset = offset, .size = (uint32_t)size };
++
++	on_stack(call_read, &a);
++	return a.value;
 +}
 +
 +void os_van_host_write(unsigned long handle, unsigned long offset, int size,
 +		       unsigned long value)
 +{
-+	van_um_host_mmio_write(handle, offset, (uint32_t)size, value);
++	struct call_args a = {
++		.handle = handle, .offset = offset, .size = (uint32_t)size, .value = value,
++	};
++
++	on_stack(call_write, &a);
 +}
 +
 +unsigned int os_van_host_irq_count(void)
@@ -695,10 +859,10 @@ index 0000000000000000000000000000000000000000..60487e293707f61589614f738a46c289
 +	return (int)n;
 +}
 diff --git a/arch/um/Makefile b/arch/um/Makefile
-index 733c9b534c7826cee11d45077fcb8a6211e42dc6..348689f01c2c365bdf179ebcb07b5c2d58844eb7 100644
+index 733c9b534c7826cee11d45077fcb8a6211e42dc6..aafbad93211b87d486f6e59bd94970559b8e06d4 100644
 --- a/arch/um/Makefile
 +++ b/arch/um/Makefile
-@@ -149,14 +149,24 @@ LD_FLAGS_CMDLINE = $(foreach opt,$(KBUILD_LDFLAGS) $(LDFLAGS_EXECSTACK),-Wl,$(op
+@@ -149,14 +149,26 @@ LD_FLAGS_CMDLINE = $(foreach opt,$(KBUILD_LDFLAGS) $(LDFLAGS_EXECSTACK),-Wl,$(op
  # Used by link-vmlinux.sh which has special support for um link
  export CFLAGS_vmlinux := $(LINK-y) $(LINK_WRAPS) $(LD_FLAGS_CMDLINE) $(CC_FLAGS_LTO)
  
@@ -706,7 +870,7 @@ index 733c9b534c7826cee11d45077fcb8a6211e42dc6..348689f01c2c365bdf179ebcb07b5c2d
 -# headers, given on the command line, and the C++ runtime it needs.
 +# The userspace engine (CONFIG_UML_ENGINE) and the device runtime
 +# (CONFIG_UML_VAN_HOST): their static libraries and public headers, given on
-+# the command line, and the C++ runtime they need.
++# the command line, and the C++ runtime and math library they need.
  ifdef CONFIG_UML_ENGINE
  ifeq ($(and $(UML_ENGINE_LIB),$(UML_ENGINE_INCLUDE)),)
  $(error CONFIG_UML_ENGINE needs UML_ENGINE_LIB=<libvan_engine.a> UML_ENGINE_INCLUDE=<engine/include>)
@@ -723,7 +887,9 @@ index 733c9b534c7826cee11d45077fcb8a6211e42dc6..348689f01c2c365bdf179ebcb07b5c2d
 +endif
 +ifneq ($(CONFIG_UML_ENGINE)$(CONFIG_UML_VAN_HOST),)
 +UML_HOST_CXXLIB := $(shell $(CC) -print-file-name=libstdc++.a)
-+export UML_HOST_CXXLIB
++# The math functions they use come from the C library's libm.a.
++UML_HOST_MATHLIB := $(shell $(CC) -print-file-name=libm.a)
++export UML_HOST_CXXLIB UML_HOST_MATHLIB
  endif
  
  # When cleaning we don't include .config, so we don't include

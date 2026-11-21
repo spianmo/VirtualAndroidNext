@@ -29,6 +29,7 @@ drives its devices through stock drivers.
 | `config/common.fragment` | UML/arm64 basics; the configuration that boots |
 | `config/android.fragment` | the Android-capable option set, with `# pending:` options |
 | `config/board.fragment` | the host runtime's board: `CONFIG_UML_VAN_HOST` and the drivers of its devices |
+| `config/renderer.fragment` | a dynamically linked kernel, for the runtime's Android extension, which loads the host renderer with `dlopen()` |
 | `scripts/prepare-source.sh` | fetch, verify and import the tarball; apply the series |
 | `scripts/export-series.py` | turn the topic commits of a work repository into `patches/` |
 | `scripts/verify-series.py` | check `patches/` offline, or replay it and compare trees |
@@ -128,11 +129,18 @@ unless `--engine-lib <libvan_engine.a>` names one, and passes it with
 and `libvan_devices.a` in the same CMake tree and passes them with
 `runtime/include` (`UML_RUNTIME_LIBS`, `UML_RUNTIME_INCLUDE`);
 `--test-extension` adds `libvan_runtime_test_extension.a`, for the board
-suite only. The build links the libraries, their shims
+suite only, and `--android-extension` the runtime's Android extension
+(`libvan_runtime_android.a` with `libvan_services.a`; the two exclude each
+other), with `renderer.fragment` for Android runs (`runtime/README.md`,
+Running Android). The build links the libraries, their shims
 (`arch/arm64/um/os-Linux/engine-host.c`, `van-host.c`), the C++ runtime
 support both need (`cxx-host.c`) and the parts of the compiler's
-`libstdc++.a` they use into one relocatable object (`van-bundle.o`). This
-bundle is specific to a Linux host (see Limitations).
+`libstdc++.a` and of the C library's `libm.a` they use into one
+relocatable object (`van-bundle.o`). The kernel defines its own
+`snprintf()`, `vsnprintf()`, `sprintf()` and `vsprintf()`, which would win
+the link, so the bundle's calls are renamed to `cxx-host.c`'s, which call
+the C library's. This bundle is specific to a Linux host (see
+Limitations).
 
 `# pending: CONFIG_X=v <reason>` lines name options Android needs that this
 tree cannot enable yet. `check-config.py` reports each as "absent upstream"
@@ -141,7 +149,7 @@ fragment has to be updated. Pending in `android.fragment` today:
 
 | Absent upstream (port from ACK or not needed) | Dependencies not met |
 |---|---|
-| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | CPUSETS, CPUSETS_V1, UCLAMP_TASK, UCLAMP_TASK_GROUP (need SMP), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
+| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
 
 `android.fragment` follows AOSP `kernel/configs`
 `c/android-6.12/android-base.config` and `android-base-conditional.xml`; the
@@ -302,7 +310,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
   sizes, mmap limits, `/proc/self/maps`, sharing over `SCM_RIGHTS`,
   pin/unpin/purge, `PURGE_ALL_CACHES`, `SET_PROT_MASK`), `k3bpf` (JIT
-  sysctls, maps, a socket filter by `PROG_TEST_RUN` and on a socket,
+  sysctls, maps, 8192 updates in a row of a hash map without
+  preallocation, a socket filter by `PROG_TEST_RUN` and on a socket,
   callbacks of `bpf_loop` and `bpf_for_each_map_elem` with func_info, 600
   programs with a callback loaded one after another (trampolines are
   reused), a `cgroup_skb` egress program that counts and drops,
@@ -325,8 +334,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   Adiantum against dm-crypt with the same key, bow constructor errors,
   bow states and its log, user with a test daemon), `k3misc` (userfaultfd with
   `UFFD_FEATURE_SIGBUS` and a handler thread, `MREMAP_DONTUNMAP`, memfd
-  seals, PSI files and a trigger, io_uring, the cgroup v2 controllers and
-  `cgroup.freeze`), then toybox and mksh of `/android` in a chroot on
+  seals, PSI files and a trigger, io_uring, the cgroup v2 controllers
+  (cpuset, cpu, io, memory, pids) and `cgroup.freeze`), then toybox and mksh of `/android` in a chroot on
   binderfs and ashmem; linker64's missing-configuration warning is the only
   stderr output allowed. `k3tagged` passes unchanged on a native arm64
   Linux host; `k3dm`'s oracle is dm-crypt; `k3bpf` checks
@@ -575,6 +584,29 @@ them is `arch/um/include/shared/um_engine.h`.
   (`ENOSPC` while all are taken). Programs that need a JIT do not load:
   kfunc calls, trampolines and struct_ops (`ENOTSUPP`).
   `BPF_JIT_ALWAYS_ON` cannot be combined with the facade.
+- cpusets (`CPUSETS`, `CPUSETS_V1`; the series drops their SMP
+  dependency): the v1 `cpuset` filesystem and the v2 controller, every
+  cpuset holding CPU 0 and memory node 0. Android 17's init mounts the v1
+  hierarchy at `/dev/cpuset` from `cgroups.json` and stops the boot without
+  it; UCLAMP stays absent, so the `cpu.uclamp.*` attributes of
+  `task_profiles.json` do not exist and the profiles that write them fail
+  without effect.
+- Tracepoint programs (`PERF_EVENTS`, `FTRACE`, `BPF_EVENTS`): UML has perf
+  events without a PMU (software and tracepoint events) and the series lets
+  `BPF_EVENTS` build on UML with tracing alone, so
+  `BPF_PROG_TYPE_TRACEPOINT` programs load and attach to tracepoints: API
+  37's bpfloader pins the gpuMem and gpuWork maps, which system_server
+  reads (a missing gpuMem map aborts it).
+- SELinux `memfd_class` (backported from Linux 6.19): `memfd_create()`
+  labels the file with its task's context in class `memfd_file` when the
+  policy has the capability. API 37's libcutils uses memfd only when
+  `/sys/fs/selinux/policy_capabilities/memfd_class` is 1, and its policy no
+  longer lets system_server and others open the ashmem device.
+- irq_work: UML has no self-interrupt, so a raised irq_work runs before
+  the current task returns to userspace (and at the next tick otherwise);
+  the BPF memory allocator refills its caches there, which a burst of
+  updates of a hash map without preallocation needs (system_server's fill
+  of netd's uid permission map got `ENOMEM` from the tick-only refill).
 - Module sink (`CONFIG_VAN_MODULE_SINK`, android.fragment): `init_module`
   copies the image and `finit_module` reads the file with the checks and
   security hooks of a real load (capability, flags, a readable regular
@@ -636,13 +668,13 @@ them is `arch/um/include/shared/um_engine.h`.
   gives them).
 - BPF: no JIT, so programs that call kfuncs or mix tail calls with
   BPF-to-BPF calls do not load (none of the API 37 tethering objects
-  does); programs of tracepoint, raw_tp, iter and fuse types cannot load
-  (no `PERF_EVENTS`, `BPF_EVENTS` or ACK's `FUSE_BPF`). The android suite
+  does); programs that need kernel BTF (`DEBUG_INFO_BTF`: API 37's
+  `timeInState.bpf`), kprobes, uprobes or ACK's `FUSE_BPF` do not load;
+  perf events have no PMU. The android suite
   loads netbpfload's objects with its own loader, not netbpfload itself
   (no pinning, bpffs or SELinux).
 - Not ported (ACK only): FUSE_BPF, INCREMENTAL_FS, xt_quota2,
-  UID_SYS_STATS, CPU_FREQ_TIMES and SELinux's `memfd_class` policy
-  capability (so API 37's libcutils keeps using ashmem).
+  UID_SYS_STATS and CPU_FREQ_TIMES.
 - Device mapper coverage: dm-user has a smoke test only (no snapuserd),
   dm-bow no restore path, dm-default-key raw keys only (`wrappedkey_v0`
   cannot work with the software fallback).

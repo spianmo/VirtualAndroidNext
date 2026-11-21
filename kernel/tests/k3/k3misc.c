@@ -226,13 +226,21 @@ static void check_cgroup2(const char *root)
 
 	snprintf(path, sizeof(path), "%s/cgroup.controllers", root);
 	k3_read_file(path, ctl, sizeof(ctl));
-	static const char *const want[] = { "cpu", "io", "memory", "pids" };
-	for (int i = 0; i < 4; i++) {
-		char n[48], *s = strstr(ctl, want[i]);
+	static const char *const want[] = { "cpuset", "cpu", "io", "memory", "pids" };
+	char words[520];
+
+	/* whole words: " cpu " is not found in " cpuset " */
+	snprintf(words, sizeof(words), " %s ", ctl);
+	for (char *c = words; *c; c++) {
+		if (*c == '\n')
+			*c = ' ';
+	}
+	for (int i = 0; i < 5; i++) {
+		char n[48], w[24];
 
 		snprintf(n, sizeof(n), "cgroup2-controller-%s", want[i]);
-		CHECK(n, s && (s == ctl || s[-1] == ' ') && (s[strlen(want[i])] == ' ' ||
-		      s[strlen(want[i])] == '\n' || !s[strlen(want[i])]), "controllers '%s'", ctl);
+		snprintf(w, sizeof(w), " %s ", want[i]);
+		CHECK(n, strstr(words, w), "controllers '%s'", ctl);
 	}
 	/* freeze a child through cgroup.freeze */
 	snprintf(path, sizeof(path), "%s/k3freeze", root);

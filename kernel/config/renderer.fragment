@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# A kernel that loads the host renderer (libvan_gfx.so, gfxstream and the
+# EGL driver) with dlopen(): merged after board.fragment, with
+# kernel/scripts/build.sh --android-extension. The kernel is then a
+# dynamically linked host executable (UML's usual link), because the
+# renderer is a set of shared libraries; arm64_defconfig, and with it
+# every other configuration, links statically. Every line must hold in the
+# final .config.
+
+# CONFIG_STATIC_LINK is not set

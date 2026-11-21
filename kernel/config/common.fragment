@@ -16,9 +16,10 @@ CONFIG_LOG_BUF_SHIFT=17
 CONFIG_PRINTK_TIME=y
 CONFIG_FRAME_WARN=2048
 
-# The binary is one static host executable. Modules stay off here (stock
-# .ko files target another kernel); android.fragment adds the module sink.
-CONFIG_STATIC_LINK=y
+# The binary is one static host executable (arm64_defconfig's
+# CONFIG_STATIC_LINK; renderer.fragment links dynamically). Modules stay off
+# here (stock .ko files target another kernel); android.fragment adds the
+# module sink.
 CONFIG_KERNEL_STACK_ORDER=2
 # CONFIG_UML_TIME_TRAVEL_SUPPORT is not set
 
