@@ -441,19 +441,26 @@ enum : uint32_t {
     OP_rcSetPuid = 10033,
     OP_rcUpdateColorBufferDMA = 10034,
     OP_rcReadColorBufferDMA = 10064,
+    OP_glBindBuffer = 2051,
+    OP_glBufferData = 2060,
     OP_glClear = 2063,
     OP_glClearColor = 2064,
     OP_glDisable = 2086,
     OP_glEnable = 2090,
     OP_glScissor = 2144,
+    OP_glGenBuffers = 2097,
     OP_glViewport = 2189,
+    OP_glMapBufferRangeDMA = 2459,
+    OP_glUnmapBufferDMA = 2460,
 };
 
 constexpr uint32_t GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02,
                    GL_EXTENSIONS = 0x1F03, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401,
                    GL_COLOR_BUFFER_BIT = 0x4000, GL_SCISSOR_TEST = 0x0C11;
 constexpr uint32_t FB_WIDTH = 1, FB_HEIGHT = 2, FB_XDPI = 3, FB_FPS = 5;
-constexpr uint32_t GLES_API_2 = 2;
+constexpr uint32_t GLES_API_2 = 2, GLES_API_3_0 = 3;
+constexpr uint32_t GL_ARRAY_BUFFER = 0x8892, GL_STATIC_DRAW = 0x88E4, GL_MAP_READ_BIT = 0x1,
+                   GL_MAP_WRITE_BIT = 0x2;
 
 // renderControl and GLESv2 over one opengles connection.
 class Gl {
@@ -1033,6 +1040,90 @@ TEST(dma_bounds)
     CHECK(g_devmem.canary_intact());
 
     CHECK(gl.renderer_version() == 1);  // the connection still works
+    ref.close();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+// GLESv2's DMA forms of buffer mapping (glMapBufferRangeDMA copies a GL
+// buffer into guest memory, glUnmapBufferDMA copies guest memory into it):
+// in place inside the device memory, refused when the range runs past it.
+TEST(dma_buffers)
+{
+    REQUIRE(start_renderer(true) == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    const uint32_t config = gl.choose_config();
+    REQUIRE(config != 0xffffffffu);
+    const uint32_t ctx = gl.call(OP_rcCreateContext, {config, 0, GLES_API_3_0}, true);
+    const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, 64, 64}, true);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {64, 64, GL_RGBA}, true);
+    REQUIRE(ctx && surf && cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
+    REQUIRE(gl.call(OP_rcMakeCurrent, {ctx, surf, surf}, true) == 1);
+
+    constexpr uint32_t kLen = 4096;
+    std::vector<uint8_t> data(kLen), next(kLen);
+    for (uint32_t i = 0; i < kLen; i++) {
+        data[i] = static_cast<uint8_t>(i * 7 + 1);
+        next[i] = static_cast<uint8_t>(i * 13 + 5);
+    }
+    Packet gen(OP_glGenBuffers);
+    gen.u32(1).out(4);
+    gl.send(gen);
+    const uint32_t buffer = gl.u32();
+    REQUIRE(buffer);
+    gl.call(OP_glBindBuffer, {GL_ARRAY_BUFFER, buffer}, false);
+    Packet bd(OP_glBufferData);
+    bd.u32(GL_ARRAY_BUFFER).u32(kLen).in(data.data(), kLen).u32(GL_STATIC_DRAW);
+    gl.send(bd);
+    auto map_dma = [&](uint64_t gpa, uint32_t len) {
+        Packet p(OP_glMapBufferRangeDMA);
+        p.u32(GL_ARRAY_BUFFER).u32(0).u32(len).u32(GL_MAP_READ_BIT).u64(gpa);
+        gl.send(p);
+        CHECK(gl.renderer_version() == 1);  // decoded in order: the copy is done
+    };
+    auto unmap_dma = [&](uint64_t gpa, uint32_t len) {
+        Packet p(OP_glUnmapBufferDMA);
+        p.u32(GL_ARRAY_BUFFER).u32(0).u32(len).u32(GL_MAP_WRITE_BIT).u64(gpa).out(1);
+        gl.send(p);
+        return gl.bytes(1)[0];
+    };
+    uint8_t* mem = g_devmem.bytes.data();
+    // Inside the device memory: the buffer's bytes land in place, and back.
+    const uint64_t in_off = 0x3000;
+    std::memset(mem + in_off, 0, kLen);
+    map_dma(FakeDeviceMemory::kBase + in_off, kLen);
+    REQUIRE(std::equal(data.begin(), data.end(), mem + in_off));
+
+    // Past the end of the block: nothing written there or after it, nothing read.
+    const uint64_t tail_off = FakeDeviceMemory::kSize - kLen / 2;
+    std::memset(mem + tail_off, 0x33, kLen / 2);
+    map_dma(FakeDeviceMemory::kBase + tail_off, kLen);
+    CHECK(g_devmem.canary_intact());
+    CHECK(std::all_of(mem + tail_off, mem + FakeDeviceMemory::kSize, [](uint8_t b) { return b == 0x33; }));
+    CHECK(unmap_dma(FakeDeviceMemory::kBase + tail_off, kLen) == 0);  // GL_FALSE
+    CHECK(unmap_dma(0x1000, kLen) == 0);                              // no memory there
+    std::memset(mem + in_off, 0, kLen);
+    map_dma(FakeDeviceMemory::kBase + in_off, kLen);
+    CHECK(std::equal(data.begin(), data.end(), mem + in_off));  // the buffer is unchanged
+
+    // Inside: the guest's bytes go into the buffer.
+    std::memcpy(mem + in_off, next.data(), kLen);
+    CHECK(unmap_dma(FakeDeviceMemory::kBase + in_off, kLen) == 1);  // GL_TRUE
+    std::memset(mem + in_off + kLen, 0, kLen);
+    map_dma(FakeDeviceMemory::kBase + in_off + kLen, kLen);
+    CHECK(std::equal(next.begin(), next.end(), mem + in_off + kLen));
+    CHECK(g_devmem.canary_intact());
+
+    CHECK(gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
     ref.close();
     pipe.close();
     proc.close();

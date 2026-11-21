@@ -28,7 +28,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `source.env` | the pinned gfxstream revision and archive digest |
 | `patches/` | our patches to the pinned gfxstream (below), applied by the build script |
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix |
-| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-dma`, `gfx-dma-bounds` (integration) |
+| `tests/` | `gfx-services` (unit), `gfx-source-pin` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so`, Linux, when `VAN_GFXSTREAM_PREFIX` names a built prefix).
@@ -201,6 +201,7 @@ zero-copy IOSurface present beside this readback path.
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
 | `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
+| `gfx-dma-buffers` | integration | a GLES 3.0 context and a GL buffer: `glMapBufferRangeDMA` copies it into the fake device memory and `glUnmapBufferDMA` back, in place; a range past the block or without memory is refused (nothing written there or after it, `GL_FALSE`, the buffer unchanged) |
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
 library) and an EGL driver; they run each case in its own process (one
