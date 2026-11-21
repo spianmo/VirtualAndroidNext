@@ -13,6 +13,7 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -306,6 +307,13 @@ void fault_write(void* ucontext, const van_bridge_fault& f)
     for (int i = 0; i < 31; i++)
         if (i != 18) mc.regs[i] = f.x[i];
     if (uint8_t* fp = frame_record(uc, kFpsimdMagic, kFpsimdSize)) std::memcpy(fp + 16, f.v, sizeof(f.v));
+}
+
+bool read_memory(uint64_t addr, void* out, size_t len)
+{
+    // the process's own memory: a fault becomes EFAULT
+    iovec local{out, len}, remote{reinterpret_cast<void*>(addr), len};
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(len);
 }
 
 std::string self_executable() { return "/proc/self/exe"; }

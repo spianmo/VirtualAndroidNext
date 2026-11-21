@@ -393,6 +393,14 @@ void fault_write(void* ucontext, const van_bridge_fault& f)
     std::memcpy(mc->__ns.__v, f.v, sizeof(f.v));
 }
 
+bool read_memory(uint64_t addr, void* out, size_t len)
+{
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), static_cast<vm_address_t>(addr), static_cast<vm_size_t>(len),
+                             reinterpret_cast<vm_address_t>(out), &got) == KERN_SUCCESS &&
+           got == len;
+}
+
 std::string self_executable()
 {
     uint32_t size = 0;

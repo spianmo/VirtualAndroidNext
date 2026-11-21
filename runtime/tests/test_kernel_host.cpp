@@ -6,14 +6,19 @@
 // virtual area, the host-page rules (with a host page of 16 KiB every
 // mapping that is not in whole 16 KiB pages is refused, as on an Apple
 // host), the timer and the idle wait, a fault of the image's code passed
-// to its hook, and the host's count of window calls and refusals.
+// to its hook, and the host's count of window calls and refusals; the
+// stall watchdog (threshold 200 ms) reports nothing.
+//
+// runtime-kernel-host-stall ("stall"): the image spins 1.5 s without
+// taking the timer's pending bit; the watchdog reports one stall whose
+// first sample's innermost kernel frame is in the image's spin().
 //
 // pthread_create() is replaced here by one that stores the new thread's
 // identity 300 ms after the thread started (Darwin's libpthread stores it
 // only after the thread may already run): the vCPU's faults, from its
 // first milliseconds on, must reach the image's hook all the same.
 //
-//   van-runtime-test-kernel-host <image> <host page size, 0: the system's>
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall]
 #include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -21,6 +26,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "van/kernel_host.h"
 
@@ -50,13 +56,47 @@ namespace {
 // The image's CHECK_* bits (tests/kernel_host/image.c)
 constexpr int64_t kAlways = 0x01 | 0x02 | 0x40 | 0x80;  // relocation, alias, timer, fault
 constexpr int64_t kFineGrained = 0x04 | 0x08 | 0x10 | 0x20;  // 4 KiB maps and protection
+// The stall mode's STALL_* bits; the low 32 bits are spin()'s offset
+constexpr int64_t kStallRan = 1ll << 40, kStallTaken = 1ll << 41;
+constexpr uint64_t kSpinSize = 256;  // more than spin()'s code
+
+int stall_test(van_kernel_host_options& o)
+{
+    o.cmdline = "mem=4M stall";
+    char error[512] = {};
+    const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+    if (got < 0) {
+        std::fprintf(stderr, "FAIL: %s\n", error);
+        return 1;
+    }
+    van_kernel_host_stats st{};
+    st.size = sizeof(st);
+    if (van_kernel_host_get_stats(&st) != 0) {
+        std::fprintf(stderr, "FAIL: no statistics\n");
+        return 1;
+    }
+    const uint64_t spin = static_cast<uint64_t>(got) & 0xffffffffu;
+    std::fprintf(stderr, "stall: result 0x%llx, spin() at kernel+0x%llx; %llu stalls, first sample at kernel+0x%llx\n",
+                 static_cast<unsigned long long>(got), static_cast<unsigned long long>(spin),
+                 static_cast<unsigned long long>(st.stalls), static_cast<unsigned long long>(st.stall_pc));
+    if ((got & (kStallRan | kStallTaken)) != (kStallRan | kStallTaken)) {
+        std::fprintf(stderr, "FAIL: the image did not spin with the timer's bit pending\n");
+        return 1;
+    }
+    if (st.stalls != 1 || st.stall_pc < spin || st.stall_pc - spin >= kSpinSize) {
+        std::fprintf(stderr, "FAIL: expected one stall reported in spin()\n");
+        return 1;
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
 
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3) {
-        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page>\n");
+    if (argc != 3 && !(argc == 4 && std::strcmp(argv[3], "stall") == 0)) {
+        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -65,6 +105,8 @@ int main(int argc, char** argv)
     o.cmdline = "mem=4M";
     o.host_page_size = std::strtoull(argv[2], nullptr, 0);
     o.vmalloc_size = 64ull << 20;
+    o.stall_ms = 200;
+    if (argc == 4) return stall_test(o);
     const uint64_t page = o.host_page_size ? o.host_page_size : static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     // 4 KiB requests succeed only on a host whose pages are 4 KiB
     const int64_t want = kAlways | (page <= 4096 ? kFineGrained : 0);
@@ -96,7 +138,7 @@ int main(int argc, char** argv)
                  static_cast<unsigned long long>(st.protects), static_cast<unsigned long long>(st.discards),
                  static_cast<unsigned long long>(st.refused));
     if (st.maps != 4 || st.unmaps != 0 || st.protects != (fine ? 2u : 1u) || st.discards != 0 ||
-        st.refused != (fine ? 0u : 4u)) {
+        st.refused != (fine ? 0u : 4u) || st.stalls != 0) {
         std::fprintf(stderr, "FAIL: unexpected window statistics\n");
         return 1;
     }

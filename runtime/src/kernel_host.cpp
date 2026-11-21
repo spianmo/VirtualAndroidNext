@@ -6,7 +6,8 @@
 // thread and the handler of synchronous faults in kernel code. The kernel
 // runs on a vCPU thread of its own; the timer and the device runtime's
 // threads raise interrupts as bits in the pending word and wake the vCPU
-// (its idle wait, the engine's pending bit for a run).
+// (its idle wait, the engine's pending bit for a run). A watchdog thread
+// reports a vCPU that stopped taking them (a stall).
 //
 // What differs between hosts is kernel_host_platform.h's: on Linux the
 // text is mapped from the image file and RAM is a shared memory file
@@ -17,6 +18,7 @@
 // pages, as an Apple host requires.
 #include "van/kernel_host.h"
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -24,10 +26,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "kernel_host_platform.h"
@@ -123,9 +129,21 @@ struct Host {
 
     // the window calls (mem_*) the kernel made, and how many were refused
     std::atomic<uint64_t> maps{0}, unmaps{0}, protects{0}, discards{0}, refused{0};
+
+    // what the stall watchdog watches: the times the pending word went
+    // from zero to nonzero, the vCPU's beats (the clock, the timer, the
+    // idle wait, the end of an engine run) and the guest pc of the run in
+    // progress; its threshold (0: no watchdog) and its findings
+    std::atomic<uint64_t> raises{0}, beats{0}, run_pc{0};
+    std::atomic<bool> entered{false};  // the vCPU called the kernel's entry
+    uint64_t stall_ns = 0;
+    std::atomic<uint64_t> stalls{0}, stall_pc{~0ull};
 };
 
 Host g_host;
+
+// A sign of life of the vCPU (only the vCPU thread calls it)
+void beat() { g_host.beats.store(g_host.beats.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 
 void set_error(char* error, uint64_t size, const char* what)
 {
@@ -142,7 +160,8 @@ void wake_vcpu()
 
 void raise(uint64_t bits)
 {
-    g_host.pending.fetch_or(bits, std::memory_order_acq_rel);
+    if (g_host.pending.fetch_or(bits, std::memory_order_acq_rel) == 0)
+        g_host.raises.fetch_add(1, std::memory_order_relaxed);
     wake_vcpu();
 }
 
@@ -230,13 +249,23 @@ int64_t mem_discard(uint64_t phys, uint64_t len)
 
 // ---- time ----
 
-uint64_t time_monotonic() { return plat::monotonic_ns(); }
+uint64_t time_monotonic()
+{
+    beat();
+    return plat::monotonic_ns();
+}
+
 uint64_t time_realtime() { return plat::realtime_ns(); }
 
-void timer_set(uint64_t deadline, uint64_t period) { plat::timer_set(deadline, deadline ? period : 0); }
+void timer_set(uint64_t deadline, uint64_t period)
+{
+    beat();
+    plat::timer_set(deadline, deadline ? period : 0);
+}
 
 void idle_wait(uint64_t deadline)
 {
+    beat();
     uint64_t wait = 1000000000ull;
     if (deadline) {
         const uint64_t now = plat::monotonic_ns();
@@ -340,11 +369,13 @@ uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, va
         g_host.selected = as;
     }
     RunArgs a{static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
+    g_host.run_pc.store(a.st->pc, std::memory_order_relaxed);
     g_host.in_guest.store(true, std::memory_order_release);
     // an interrupt raised before the run ends it at once
     if (g_host.pending.load(std::memory_order_acquire)) van_cpu_post(g_host.cpu, VAN_PENDING_IRQ);
     van_call_on_stack(&a, run_on_engine_stack, g_host.engine_stack);
     g_host.in_guest.store(false, std::memory_order_release);
+    beat();
     // the pending word stays the record of what is pending
     van_cpu_clear(g_host.cpu, VAN_PENDING_IRQ);
     *out = van_bridge_exit{a.kind, a.ex.flags, a.ex.pc,     a.ex.fault_addr, a.ex.esr,
@@ -515,6 +546,239 @@ bool install_fault_handler(std::string* why)
     return true;
 }
 
+// ---- the stall watchdog ----
+//
+// Interrupts are polled (the kernel takes the pending word when it enables
+// them, in cpu_relax() and after an engine run or an idle wait): kernel
+// code that loops without doing either, an engine run that misses its
+// pending bit or a lost wake-up stops the guest for good. The watchdog
+// thread looks at the pending word and the vCPU's beats every quarter of
+// its threshold (at most every second); when an interrupt has stayed
+// pending, or the vCPU has not beaten, for the threshold, it logs the stall
+// and samples of the vCPU's registers and frame chain (a signal to the vCPU
+// thread, whose handler copies them; the chain is read without faulting),
+// again every minute while it lasts. Kernel locations are offsets in the
+// image ("kernel+0x..."), host ones offsets in their module.
+
+constexpr uint64_t kDefaultStallMs = 10000;
+// ignored by default; only the vCPU thread leaves it unblocked
+constexpr int kSampleSignal = SIGURG;
+constexpr int kSampleFrames = 12;
+constexpr int kSamplesPerReport = 5;
+constexpr uint64_t kSampleGapNs = 200000000ull;
+constexpr uint64_t kSampleWaitNs = 500000000ull;
+constexpr uint64_t kStallRepeatNs = 60000000000ull;
+constexpr int kStallReportsMax = 10;
+
+struct Watchdog {
+    std::mutex lock;
+    std::condition_variable cv;
+    bool stop = false;
+    std::thread thread;
+    // the last sample: the vCPU's handler stores the registers, then
+    // moves seq
+    std::atomic<uint64_t> seq{0};
+    std::atomic<uint64_t> pc{0}, lr{0}, fp{0}, sp{0};
+    std::atomic<bool> in_guest{false};
+};
+
+Watchdog g_watch;
+
+void on_sample(int, siginfo_t* si, void* ctx)
+{
+    if (!on_vcpu()) return;
+    van_bridge_fault f{};
+    plat::fault_read(ctx, si, f);
+    g_watch.pc.store(f.pc, std::memory_order_relaxed);
+    g_watch.lr.store(f.x[30], std::memory_order_relaxed);
+    g_watch.fp.store(f.x[29], std::memory_order_relaxed);
+    g_watch.sp.store(f.sp, std::memory_order_relaxed);
+    g_watch.in_guest.store(g_host.in_guest.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_watch.seq.fetch_add(1, std::memory_order_release);
+}
+
+struct Sample {
+    uint64_t pc, lr, fp, sp;
+    bool in_guest;
+};
+
+// Signals the vCPU and waits (bounded) for its handler's registers
+bool sample_vcpu(Sample& out)
+{
+    if (!g_host.vcpu_known.load(std::memory_order_acquire)) return false;
+    const uint64_t seq = g_watch.seq.load(std::memory_order_acquire);
+    if (pthread_kill(g_host.vcpu_self.load(std::memory_order_relaxed), kSampleSignal) != 0) return false;
+    const uint64_t deadline = plat::monotonic_ns() + kSampleWaitNs;
+    while (g_watch.seq.load(std::memory_order_acquire) == seq) {
+        if (plat::monotonic_ns() >= deadline) return false;
+        usleep(1000);
+    }
+    out = Sample{g_watch.pc.load(std::memory_order_relaxed), g_watch.lr.load(std::memory_order_relaxed),
+                 g_watch.fp.load(std::memory_order_relaxed), g_watch.sp.load(std::memory_order_relaxed),
+                 g_watch.in_guest.load(std::memory_order_relaxed)};
+    return true;
+}
+
+// A code address without the pointer-authentication bits a saved return
+// address may carry (every host and kernel address is below 2^48)
+uint64_t code_address(uint64_t a) { return a & ((1ull << 48) - 1); }
+
+bool in_text(uint64_t a)
+{
+    const uint64_t text = reinterpret_cast<uint64_t>(g_host.base);
+    return a >= text && a - text < g_host.text_end;
+}
+
+std::string where(uint64_t a)
+{
+    char buf[256];
+    a = code_address(a);
+    Dl_info info{};
+    if (in_text(a)) {
+        std::snprintf(buf, sizeof(buf), "kernel+0x%llx",
+                      static_cast<unsigned long long>(a - reinterpret_cast<uint64_t>(g_host.base)));
+    } else if (a && dladdr(reinterpret_cast<void*>(a), &info) && info.dli_fname && info.dli_fbase) {
+        const char* slash = std::strrchr(info.dli_fname, '/');
+        std::snprintf(buf, sizeof(buf), "%s+0x%llx", slash ? slash + 1 : info.dli_fname,
+                      static_cast<unsigned long long>(a - reinterpret_cast<uint64_t>(info.dli_fbase)));
+    } else {
+        std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(a));
+    }
+    return buf;
+}
+
+// The return addresses of the frame chain from fp; *kernel gets the first
+// in the kernel's text when it has none yet
+std::string frame_chain(uint64_t fp, uint64_t* kernel)
+{
+    std::string out;
+    for (int i = 0; i < kSampleFrames && fp && (fp & 7) == 0; i++) {
+        uint64_t record[2];
+        if (!plat::read_memory(fp, record, sizeof(record))) break;
+        const uint64_t ret = code_address(record[1]);
+        if (!ret) break;
+        out += ' ';
+        out += where(ret);
+        if (*kernel == ~0ull && in_text(ret)) *kernel = ret;
+        if (record[0] == fp) break;
+        fp = record[0];
+    }
+    return out;
+}
+
+void report_stall(const char* what, uint64_t ms, bool first)
+{
+    char line[512];
+    int len = std::snprintf(line, sizeof(line), "van-kernel: stall: %s for %llu ms\n", what,
+                            static_cast<unsigned long long>(ms));
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    for (int i = 0; i < kSamplesPerReport; i++) {
+        if (i) usleep(static_cast<useconds_t>(kSampleGapNs / 1000));
+        Sample sm{};
+        std::string text;
+        if (!sample_vcpu(sm)) {
+            text = "the vCPU did not answer";
+        } else {
+            // the innermost kernel frame: the pc, a host leaf's return
+            // address, or the chain's first
+            const uint64_t pc = code_address(sm.pc), lr = code_address(sm.lr);
+            uint64_t kernel = in_text(pc) ? pc : in_text(lr) ? lr : ~0ull;
+            const std::string chain = frame_chain(sm.fp, &kernel);
+            char head[256];
+            if (sm.in_guest)
+                std::snprintf(head, sizeof(head), "in an engine run from guest pc 0x%llx",
+                              static_cast<unsigned long long>(g_host.run_pc.load(std::memory_order_relaxed)));
+            else
+                std::snprintf(head, sizeof(head), "in the kernel");
+            text = std::string(head) + ", pc " + where(pc) + ", lr " + where(lr) + ", frames" +
+                   (chain.empty() ? std::string(" none") : chain);
+            if (first && i == 0)
+                g_host.stall_pc.store(kernel == ~0ull ? ~0ull : kernel - reinterpret_cast<uint64_t>(g_host.base),
+                                      std::memory_order_relaxed);
+        }
+        len = std::snprintf(line, sizeof(line), "van-kernel: stall: sample %d: %s\n", i + 1, text.c_str());
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    }
+}
+
+void watchdog_loop()
+{
+    const uint64_t threshold = g_host.stall_ns;
+    const auto interval = std::chrono::nanoseconds(
+        std::min<uint64_t>(1000000000ull, std::max<uint64_t>(threshold / 4, 10000000ull)));
+    uint64_t last_raises = g_host.raises.load(std::memory_order_relaxed);
+    uint64_t last_beats = g_host.beats.load(std::memory_order_relaxed);
+    uint64_t pending_since = 0, quiet_since = plat::monotonic_ns(), reported_at = 0;
+    bool stalled = false;
+    int reports = 0;
+    std::unique_lock<std::mutex> lock(g_watch.lock);
+    while (!g_watch.stop) {
+        g_watch.cv.wait_for(lock, interval);
+        if (g_watch.stop) break;
+        const uint64_t now = plat::monotonic_ns();
+        if (!g_host.entered.load(std::memory_order_acquire)) {
+            quiet_since = now;
+            continue;
+        }
+        const uint64_t pending = g_host.pending.load(std::memory_order_acquire);
+        const uint64_t raises = g_host.raises.load(std::memory_order_relaxed);
+        const uint64_t beats = g_host.beats.load(std::memory_order_relaxed);
+        // nonzero since the last look without becoming zero (no new
+        // raise from zero): the same interrupts are still pending
+        if (!pending) pending_since = 0;
+        else if (raises != last_raises || !pending_since) pending_since = now;
+        last_raises = raises;
+        if (beats != last_beats) quiet_since = now;
+        last_beats = beats;
+
+        const bool not_taken = pending_since && now - pending_since >= threshold;
+        const bool quiet = now - quiet_since >= threshold;
+        if (!not_taken && !quiet) {
+            stalled = false;
+            continue;
+        }
+        const bool first = !stalled;
+        if ((first || now - reported_at >= kStallRepeatNs) && reports < kStallReportsMax) {
+            if (first) g_host.stalls.fetch_add(1, std::memory_order_relaxed);
+            char what[160];
+            if (not_taken)
+                std::snprintf(what, sizeof(what), "interrupts 0x%llx pending, not taken",
+                              static_cast<unsigned long long>(pending));
+            else
+                std::snprintf(what, sizeof(what), "no clock, timer, idle wait or engine-run end on the vCPU");
+            const uint64_t ms = (now - (not_taken ? pending_since : quiet_since)) / 1000000ull;
+            lock.unlock();
+            report_stall(what, ms, first);
+            lock.lock();
+            reported_at = now;
+            reports++;
+        }
+        stalled = true;
+    }
+}
+
+bool watchdog_start(std::string* why)
+{
+    if (!g_host.stall_ns) return true;
+    struct sigaction sa{};
+    sa.sa_sigaction = on_sample;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(kSampleSignal, &sa, nullptr) != 0) return why && (*why = "sigaction failed", false);
+    g_watch.thread = van::runtime::start_host_thread(watchdog_loop);
+    return true;
+}
+
+void watchdog_stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_watch.lock);
+        g_watch.stop = true;
+    }
+    g_watch.cv.notify_all();
+    if (g_watch.thread.joinable()) g_watch.thread.join();
+}
+
 // ---- loading ----
 
 uint64_t parse_size(const std::string& s)
@@ -589,6 +853,9 @@ bool load(const van_kernel_host_options& o, std::string* why)
     if (!initrd.empty() && !read_file(initrd, g_host.initrd, why)) return false;
 
     const uint64_t vmalloc = o.vmalloc_size ? (o.vmalloc_size + page - 1) & ~(page - 1) : kDefaultVmalloc;
+    g_host.stall_ns = o.stall_ms == UINT64_MAX ? 0
+                      : o.stall_ms         ? std::min<uint64_t>(o.stall_ms, 1ull << 40) * 1000000ull
+                                           : kDefaultStallMs * 1000000ull;
     g_host.text_end = image.text_end;
     g_host.entry = image.entry;
     g_host.mem_start = image.mem_start;
@@ -680,12 +947,17 @@ void* vcpu_main(void* p)
     sigset_t set;
     sigfillset(&set);
     for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) sigdelset(&set, s);
+    // and the watchdog's samples
+    if (g_host.stall_ns) sigdelset(&set, kSampleSignal);
     pthread_sigmask(SIG_SETMASK, &set, nullptr);
-    if (!install_fault_handler(&a->error)) {
+    if (!install_fault_handler(&a->error) || !watchdog_start(&a->error)) {
         a->result = -1;
         return nullptr;
     }
+    g_host.entered.store(true, std::memory_order_release);
     a->result = a->entry(&g_host.bridge);
+    // while this thread lives: the watchdog signals it
+    watchdog_stop();
     return nullptr;
 }
 
@@ -748,5 +1020,7 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     out->protects = g_host.protects.load();
     out->discards = g_host.discards.load();
     out->refused = g_host.refused.load();
+    out->stalls = g_host.stalls.load();
+    out->stall_pc = g_host.stall_pc.load();
     return 0;
 }

@@ -96,7 +96,8 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
         set(kernel_host_platform src/kernel_host_darwin.cpp)
     endif()
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
-    target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads)
+    target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads
+        ${CMAKE_DL_LIBS})
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
@@ -164,6 +165,9 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-stall SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stall
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
     endif()
 endif()
 
@@ -202,6 +206,8 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 0)
         van_add_test(NAME runtime-kernel-host-16k SUITE unit
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384)
+        van_add_test(NAME runtime-kernel-host-stall SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 0 stall)
     endif()
 endif()
 

@@ -343,11 +343,14 @@ The bridge's errors are Linux errno values on both.
   discard; N refused`); a kernel that keeps the bridge's rules makes no
   refused call.
 - Threads: the kernel runs on a vCPU thread of its own (8 MiB stack) that
-  blocks every signal but the synchronous fault signals; the engine runs on
+  blocks every signal but the synchronous fault signals and the stall
+  watchdog's `SIGURG`, and records its own identity (for the fault
+  handler) before it installs its handlers; the engine runs on
   a 512 KiB stack and the device models' entry points (init, start, stop,
   register reads and writes) on a 1 MiB stack of the host's, switched to by
   `van_call_on_stack()`, never on a task's 16 KiB kernel stack. A timer
-  thread and the device runtime's threads block every signal.
+  thread, the watchdog thread and the device runtime's threads block every
+  signal.
 - Clocks and the timer: monotonic time is Linux's `CLOCK_MONOTONIC` and
   Darwin's mach absolute time (neither counts system sleep), in ns; the
   timer thread waits on a condition variable (Linux) or a kqueue with one
@@ -363,6 +366,23 @@ The bridge's errors are Linux errno values on both.
   word (a futex; Darwin: `os_sync_wait_on_address`) ends its idle wait
   (which returns at once when a bit is set, and after a second at the
   latest). An engine run with a bit already set ends at once.
+- Stalls: interrupts are polled, so a kernel loop that never takes them,
+  an engine run that misses its bit or a lost wake-up stops the guest. A
+  watchdog thread looks at the pending word and the vCPU's beats (the
+  clock, the timer, the idle wait, the end of an engine run) every quarter
+  of its threshold (`stall_ms` of the options, default 10 s; at most every
+  second); from the kernel's entry on, when interrupts have stayed pending
+  without the word becoming empty, or the vCPU has not beaten, for the
+  threshold, it logs `van-kernel: stall: <what> for N ms` and five samples
+  of the vCPU 200 ms apart (`SIGURG` to the vCPU thread, whose handler
+  copies its registers): in the kernel or in an engine run (with the guest
+  pc the run began at), the pc, lr and up to 12 return addresses of the
+  frame chain (read without faulting: `process_vm_readv`, Darwin
+  `vm_read_overwrite`), kernel addresses as offsets in the image
+  (`kernel+0x...`, `addr2line -e <image>`), host ones as offsets in their
+  module; again every minute while the stall lasts (ten reports at most).
+  It only reports; `van_kernel_host_get_stats()` counts the stalls and
+  gives the innermost kernel frame of the last one's first sample.
 - Faults: a `SIGSEGV` or `SIGBUS` handler on the vCPU thread's signal stack
   passes a fault whose pc lies in the kernel's text to the kernel's fault
   hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30,
@@ -413,7 +433,12 @@ run the host on a stand-in image linked like the kernel
 area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
 host page and refused at 16 KiB, the timer ending the idle wait, a fault
 in the virtual area passed to its hook and resumed, and the host's count
-of window calls and refusals. `runtime-kernel-host-darwin` (unit, macOS)
+of window calls and refusals, with a `pthread_create()` that stores the
+vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
+the same) and a stall threshold of 200 ms that nothing reaches;
+`runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
+that never takes the timer's pending bit), which the watchdog reports
+once, its first sample in that loop. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
@@ -428,7 +453,8 @@ entropy, the executable's path and the stacks' guard.
 `runtime-kernel-host-darwin-image` (integration, macOS) runs the whole
 host on the stand-in image of `runtime-kernel-host`, built on Linux and
 named by `-DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image of a Linux
-build>`, packaged here, with the 16 KiB refusals. `van-kernel-table-test` (a test target that
+build>`, packaged here, with the 16 KiB refusals, and
+`runtime-kernel-host-darwin-image-stall` its stall mode. `van-kernel-table-test` (a test target that
 `kernel/scripts/build.sh --test-extension` installs beside the launcher
 and `kernel/tests/run-boot-test.sh --freestanding` runs on the real image)
 loads the image with a window from 2^41 and one below 2^39 and checks that

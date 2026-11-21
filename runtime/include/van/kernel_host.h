@@ -28,6 +28,16 @@ struct van_kernel_host_options {
 	 */
 	uint64_t host_page_size;
 	uint64_t vmalloc_size;		/* bytes of kernel virtual area; 0: the default (4 GiB) */
+	/*
+	 * The stall watchdog's threshold in ms: 0 for the default (10 s),
+	 * UINT64_MAX for no watchdog. A stall is an interrupt the host raised
+	 * that the kernel has not taken (the pending word stayed nonzero), or
+	 * a vCPU that has not called the clock, the timer, the idle wait or
+	 * ended an engine run, for that long; the host logs it
+	 * ("van-kernel: stall: ...") with samples of the vCPU's registers and
+	 * frame chain, again every minute while it lasts.
+	 */
+	uint64_t stall_ms;
 };
 
 /*
@@ -56,6 +66,12 @@ struct van_kernel_host_stats {
 	uint64_t protects;
 	uint64_t discards;
 	uint64_t refused;
+	uint64_t stalls;		/* stalls the watchdog reported */
+	/*
+	 * The image offset (link address) of the innermost kernel frame of
+	 * the last stall's first sample, or UINT64_MAX
+	 */
+	uint64_t stall_pc;
 };
 
 /* Fills out with the counts so far (any thread); 0, or -1 for a bad size */

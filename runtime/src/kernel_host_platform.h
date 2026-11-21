@@ -6,8 +6,8 @@
 // the fault handler. This interface is what differs, implemented by
 // kernel_host_linux.cpp and kernel_host_darwin.cpp: the image's bytes and
 // the mapping of its read-only part, the window, RAM, the clocks and the
-// timer, the vCPU's wait, entropy, stacks and the signal frame of a
-// synchronous fault.
+// timer, the vCPU's wait, entropy, stacks, the signal frame of a
+// synchronous fault and reads that cannot fault.
 //
 // Errors are negative Linux errno values (the bridge's) on every host.
 #pragma once
@@ -100,6 +100,11 @@ void fault_read(const void* ucontext, const siginfo_t* si, van_bridge_fault& f);
 // Resume with f's pc, sp, general registers (the platform register stays
 // the host's) and V registers
 void fault_write(void* ucontext, const van_bridge_fault& f);
+
+// Copies len bytes at addr of this process to out without faulting:
+// false when any of them is not readable (the stall watchdog's walk of
+// the vCPU's frame chain)
+bool read_memory(uint64_t addr, void* out, size_t len);
 
 // The running executable's path (the launcher executes itself again on a
 // guest reboot)
