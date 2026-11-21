@@ -82,6 +82,34 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
     target_link_libraries(van-kernel-test PRIVATE van_kernel_host
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
     van_target_defaults(van-kernel-test)
+
+    # The host with a stand-in image in the kernel's format (tests/kernel_host/,
+    # freestanding, linked like the kernel): loading, the window, the host-page
+    # rules at the system's page size and at 16 KiB, the timer, the fault hook.
+    # Not with the sanitizers (the image has no runtime for them).
+    if(VAN_HOST_RUNNABLE AND NOT VAN_SANITIZE)
+        add_executable(van_kernel_test_image tests/kernel_host/image.c)
+        target_include_directories(van_kernel_test_image PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_compile_options(van_kernel_test_image PRIVATE
+            -Wall -Wextra -Werror -ffixed-x18 -fno-omit-frame-pointer -ffreestanding -fno-builtin
+            -fPIE -fno-stack-protector -mgeneral-regs-only -mno-outline-atomics
+            -mbranch-protection=none -fno-asynchronous-unwind-tables -fno-unwind-tables)
+        set(image_lds "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/image.lds")
+        target_link_options(van_kernel_test_image PRIVATE
+            -nostdlib -pie -Wl,--no-dynamic-linker -Wl,-z,text -Wl,-z,norelro
+            -Wl,-z,max-page-size=0x4000 -Wl,-z,noexecstack -Wl,--no-undefined
+            -Wl,--build-id=none "-Wl,-T,${image_lds}")
+        set_target_properties(van_kernel_test_image PROPERTIES LINK_DEPENDS "${image_lds}")
+
+        add_executable(van-runtime-test-kernel-host tests/test_kernel_host.cpp)
+        target_link_libraries(van-runtime-test-kernel-host PRIVATE van_kernel_host)
+        van_target_defaults(van-runtime-test-kernel-host)
+        add_dependencies(van-runtime-test-kernel-host van_kernel_test_image)
+        van_add_test(NAME runtime-kernel-host SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 0)
+        van_add_test(NAME runtime-kernel-host-16k SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384)
+    endif()
 endif()
 
 if(NOT VAN_HOST_RUNNABLE)

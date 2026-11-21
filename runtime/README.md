@@ -316,7 +316,12 @@ ctest --test-dir .build/runtime -L unit --output-on-failure
 
 `runtime-kernel-image` checks the freestanding image's format on synthetic
 images: what the loader accepts and refuses, and the placement with its
-relocations. `runtime-config` checks the option file and boot.json; `runtime-board`
+relocations. `runtime-kernel-host` and `runtime-kernel-host-16k` (Linux)
+run the host on a stand-in image linked like the kernel
+(`tests/kernel_host/`): its relocated data, RAM aliased into the virtual
+area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
+host page and refused at 16 KiB, the timer ending the idle wait, and a
+fault in the virtual area passed to its hook and resumed. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// runtime-kernel-host, runtime-kernel-host-16k: the freestanding kernel's
+// host (van_kernel_host_run()) with a stand-in image in the kernel's format
+// (tests/kernel_host/): loading and relocation, aliasing RAM into the
+// virtual area, the host-page rules (with a host page of 16 KiB every
+// mapping that is not in whole 16 KiB pages is refused, as on an Apple
+// host), the timer and the idle wait, and a fault of the image's code
+// passed to its hook.
+//
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+
+#include "van/kernel_host.h"
+
+namespace {
+
+// The image's CHECK_* bits (tests/kernel_host/image.c)
+constexpr int64_t kAlways = 0x01 | 0x02 | 0x40 | 0x80;  // relocation, alias, timer, fault
+constexpr int64_t kFineGrained = 0x04 | 0x08 | 0x10 | 0x20;  // 4 KiB maps and protection
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page>\n");
+        return 2;
+    }
+    van_kernel_host_options o{};
+    o.size = sizeof(o);
+    o.image = argv[1];
+    o.cmdline = "mem=4M";
+    o.host_page_size = std::strtoull(argv[2], nullptr, 0);
+    o.vmalloc_size = 64ull << 20;
+    const uint64_t page = o.host_page_size ? o.host_page_size : static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    // 4 KiB requests succeed only on a host whose pages are 4 KiB
+    const int64_t want = kAlways | (page <= 4096 ? kFineGrained : 0);
+
+    char error[512] = {};
+    const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+    if (got < 0) {
+        std::fprintf(stderr, "FAIL: %s\n", error);
+        return 1;
+    }
+    std::fprintf(stderr, "host page %llu: checks 0x%02llx, expected 0x%02llx\n",
+                 static_cast<unsigned long long>(page), static_cast<unsigned long long>(got),
+                 static_cast<unsigned long long>(want));
+    if (got != want) {
+        std::fprintf(stderr, "FAIL: the checks differ\n");
+        return 1;
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
