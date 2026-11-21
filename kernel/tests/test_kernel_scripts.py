@@ -15,6 +15,7 @@ $VAN_TEST_SCRATCH (or a temporary directory).
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -25,6 +26,9 @@ from pathlib import Path
 KROOT = Path(__file__).resolve().parents[1]
 ROOT = KROOT.parent
 SCRIPTS = KROOT / "scripts"
+# the bridge ABI version the synthetic freestanding images carry: the header's
+BRIDGE_ABI = int(re.search(r"#define VAN_BRIDGE_ABI_VERSION\s+(\d+)ull",
+                           (ROOT / "runtime/include/van/kernel_bridge.h").read_text(encoding="utf-8")).group(1))
 NAME = "Test Kernel"
 EMAIL = "kernel@example.invalid"
 FIXED_DATE = "2026-01-01T12:00:00+0000"
@@ -340,7 +344,7 @@ def android_subset_cases(tmp: Path) -> None:
 
 
 def freestanding_elf(*, textrel: bool = False, abs64: bool = False, svc: bool = False,
-                     note_abi: int = 1, wx: bool = False, needed: bool = False,
+                     note_abi: int = BRIDGE_ABI, wx: bool = False, needed: bool = False,
                      insn: int | None = None, tags: tuple = (), extra_load: tuple | None = None,
                      data_vaddr: int = 0x4000) -> bytes:
     """A freestanding image: text (R-X) at 0 with the headers, the bridge
@@ -396,7 +400,7 @@ def freestanding_cases(tmp: Path) -> None:
                status, message)
 
     run("check-freestanding: a good image", 0,
-        "1 RELATIVE and 0 NONE relocations; 0 loads and stores, all emulable; bridge ABI 1")
+        f"1 RELATIVE and 0 NONE relocations; 0 loads and stores, all emulable; bridge ABI {BRIDGE_ABI}")
     run("check-freestanding: DT_TEXTREL", 1, "DT_TEXTREL", textrel=True)
     run("check-freestanding: an absolute relocation", 1, "relocation type 257", abs64=True)
     run("check-freestanding: a system call", 1, "an SVC instruction at 0x1000", svc=True)
@@ -408,7 +412,7 @@ def freestanding_cases(tmp: Path) -> None:
     run("check-freestanding: Android's packed relocations", 1, "DT_ANDROID_RELA: the loader",
         tags=((0x60000011, 0x4100), (0x60000012, 16)))
     run("check-freestanding: initializers", 1, "DT_INIT_ARRAY: the loader", tags=((25, 0x5000), (27, 8)))
-    run("check-freestanding: the kernel's dynamic tags", 0, "bridge ABI 1",
+    run("check-freestanding: the kernel's dynamic tags", 0, f"bridge ABI {BRIDGE_ABI}",
         tags=((4, 0x4400), (0x6ffffef5, 0x4500), (21, 0), (0x6ffffffb, 0x8000000), (0x6ffffff9, 1)))
     run("check-freestanding: a read-only segment away from its address", 1,
         "PT_LOAD at 0x2000: at file offset 0x6000, not at its address", extra_load=(4, 0x6000, 0x2000, 0x100))

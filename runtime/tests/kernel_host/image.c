@@ -91,8 +91,9 @@ int64_t van_kernel_entry(const struct van_bridge* b)
         return -1;
     if (has_word(b->cmdline, "stall")) return stall(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
-    // the first host page of the virtual area, and RAM's last two pages
-    const uint64_t vm = base + b->ram_end;
+    // the first host page of the virtual area (after the files area), and
+    // RAM's last two pages
+    const uint64_t vm = base + b->files_end;
     const uint64_t ram_last = b->ram_end - page, ram_prev = b->ram_end - 2 * page;
     uint64_t result = 0;
 

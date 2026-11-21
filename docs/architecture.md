@@ -81,13 +81,14 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 1, also
-  in the image's ELF note): the window and its mappings in whole host
-  pages, clocks, the timer, the idle wait, the log, entropy, the engine
-  (init with the kernel's page provider, address spaces, TLB flush, code
-  invalidation, run with budget and single step, kick), the device runtime
-  (`um_host.h`'s calls), vCPU start (later, for S1), the fault hook and
-  the fatal end. Every slot takes and returns 64-bit scalars and pointers
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 2, also
+  in the image's ELF note): the window (RAM, the files area of read-only
+  host files, the virtual area) and its mappings in whole host pages,
+  clocks (with the host's suspended time), the timer, the idle wait, the
+  log, entropy, the engine (init with the kernel's page provider, address
+  spaces, TLB flush, code invalidation, run with budget and single step,
+  kick), the device runtime (`um_host.h`'s calls), vCPU start (later, for
+  S1) and hints of what a vCPU runs, the fault hook and the fatal end. Every slot takes and returns 64-bit scalars and pointers
   only and nothing variadic (Darwin's calling convention differs from
   AAPCS64 for both). Interrupts are bits the host sets in the table's
   pending word and the kernel polls (when it enables interrupts, in
@@ -104,6 +105,19 @@ Kernel).
   builds map physical memory executable and check that the temporary
   directory allows it (`check_tmpexec()`); the freestanding kernel maps
   nothing executable.
+- Read-only partitions from host files (K4): the freestanding kernel's
+  host maps every read-only disk's file read-only into the files area
+  after RAM (`files_end`), which the kernel reserves (struct pages the
+  page allocator never owns), and names it on the disk's virtio-mmio
+  node (`van,host-window`). The disk gets a DAX device, device-mapper's
+  linear target passes it through without `FS_DAX` (which needs
+  `ZONE_DEVICE`), and ext4 on a read-only mount maps file data from it
+  (`vm_insert_page()`, so `get_user_pages()` pins it) and reads from it,
+  instead of copying it into the page cache (`kernel/README.md`, Read-only
+  partitions from host files). Android's system, system_ext, product and
+  vendor are such mounts; the host counts their pages as its clean file
+  cache, not as the process's memory. System_dlkm (EROFS) and APEX
+  payloads (loop devices) keep the page cache.
 - Device memory (a PFN mapping outside physmem, such as the
   goldfish_address_space area at `0x8_0000_0000`): the runtime backs each
   block with its arena (`runtime/README.md`). In engine mode the page
@@ -211,6 +225,21 @@ the iPhone run is pending.
   `CLOCK_MONOTONIC`), a kqueue timer thread with an absolute
   `EVFILT_TIMER` on it without coalescing, the idle wait
   `os_sync_wait_on_address` on the pending word (macOS 14.4, iOS 17.4).
+  The guest's monotonic clock also leaves out the time the process was
+  suspended (iOS suspends a background application; macOS `SIGSTOP`):
+  every thread's look at the clock, and a heartbeat thread's every
+  100 ms, find such a gap, and the kernel adds it to its boot and
+  real-time clocks as time asleep, so Android's watchdogs and ANR timers
+  see no stall after a resume (`runtime/README.md`, Clocks and the
+  timer).
+- vCPU scheduling: the kernel's hint of what the vCPU runs (nice value,
+  policy, Android cpuset) sets the vCPU thread's QoS class at a context
+  switch (`runtime/src/vcpu_qos.h`): the foreground application and
+  display or audio priorities user-interactive, background cpusets
+  utility, `SCHED_IDLE` and nice 19 background.
+- Files: the files area holds read-only host files the host maps there
+  (shared read-only `mmap`, clean file pages the system may drop and
+  read again).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

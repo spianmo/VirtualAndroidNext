@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: a files area of reserved pages after RAM (freestanding
+ kernel)
+
+
+The host of the freestanding kernel can map read-only host files (the
+read-only disks of an Android image) into the kernel's physical address
+space, so that file data reaches userspace from the host's file instead
+of a copy in guest RAM. Mapped there as PFNs without struct pages, the
+data cannot be pinned: get_user_pages() refuses such PFNs (-EEXIST),
+and the goldfish pipe, which pins the buffers userspace writes, fails
+for data in .rodata of a mapped library.
+
+Version 2 of the bridge (the project's runtime/include/van/
+kernel_bridge.h) has files_end: guest-physical [ram_end, files_end) is
+the files area, where the host maps such files read-only. It is part of
+physical memory (physmem_size is files_end; the entry refuses a
+files_end below ram_end, off host pages or at the end of the window) and
+memblock-reserved: its pages get struct pages that the page allocator
+never owns and that the kernel reads at __va(), like RAM. The engine's
+page provider maps them like RAM. The page table sync of the kernel's
+virtual area maps host pages of RAM only (the host maps no other view of
+a file), phys_mapping() gives RAM only, and the device runtime's
+physical memory is RAM and the files area (the runtime's devices read
+the files it mapped there).
+---
+ arch/um/include/shared/um_bridge.h | 8 ++++++--
+ arch/um/kernel/physmem.c           | 9 +++++++--
+ arch/um/kernel/tlb.c               | 7 +++++--
+ arch/um/kernel/um_arch.c           | 7 +++++--
+ arch/um/os-bridge/entry.c          | 5 ++++-
+ arch/um/os-bridge/van-host.c       | 3 ++-
+ 6 files changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/arch/um/include/shared/um_bridge.h b/arch/um/include/shared/um_bridge.h
+index 39f53a64aac6e6064d6e2c07dd7e836e42b025ce..625972d78939436466c7c372813cfedffc90ffb0 100644
+--- a/arch/um/include/shared/um_bridge.h
++++ b/arch/um/include/shared/um_bridge.h
+@@ -17,11 +17,15 @@ extern unsigned long um_host_page_size;
+ /*
+  * The window: guest-physical address P is host address uml_physmem + P.
+  * RAM is one host memory object from um_mem_start (the image's first
+- * writable page) to the end of physical memory; the kernel's virtual area
+- * (vmalloc) ends at um_window_end.
++ * writable page) to um_ram_end; the files area, read-only host files the
++ * host maps there, from um_ram_end to um_files_end, the end of physical
++ * memory (its pages are reserved: they have struct pages, the page
++ * allocator never owns them); the kernel's virtual area (vmalloc) ends at
++ * um_window_end.
+  */
+ extern unsigned long um_mem_start;
+ extern unsigned long um_ram_end;
++extern unsigned long um_files_end;
+ extern unsigned long um_window_end;
+ 
+ /* Protections of os_bridge_map() and os_bridge_protect() */
+diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
+index c0a1d3fe883c7fc2bb5a498641b456864eb9c5f5..5d5490786e3d98914dc173543fb0fd50e424bf3c 100644
+--- a/arch/um/kernel/physmem.c
++++ b/arch/um/kernel/physmem.c
+@@ -67,7 +67,10 @@ void map_memory(unsigned long virt, unsigned long phys, unsigned long len,
+ /*
+  * The freestanding kernel: physical memory is the host's window, which
+  * the host mapped before the entry (RAM from um_mem_start, the image's
+- * first writable page): nothing to create or map.
++ * first writable page, to um_ram_end): nothing to create or map. The
++ * files area after RAM (to um_files_end) is reserved: its pages get
++ * struct pages, so file data mapped from there can be pinned like any
++ * page, and the page allocator never owns them.
+  */
+ void __init setup_physmem(unsigned long start, unsigned long reserve_end,
+ 			  unsigned long len)
+@@ -81,6 +84,8 @@ void __init setup_physmem(unsigned long start, unsigned long reserve_end,
+ 	}
+ 	memblock_add(__pa(start), len);
+ 	memblock_reserve(__pa(start), reserve);
++	if (um_files_end > um_ram_end)
++		memblock_reserve(um_ram_end, um_files_end - um_ram_end);
+ 
+ 	min_low_pfn = PFN_UP(__pa(reserve_end));
+ 	max_low_pfn = min_low_pfn + ((len - reserve) >> PAGE_SHIFT);
+@@ -131,7 +136,7 @@ int phys_mapping(unsigned long phys, unsigned long long *offset_out)
+ 
+ #ifdef CONFIG_UML_FREESTANDING
+ 	/* RAM is "descriptor 0" of os_map_memory(), at its physical address */
+-	if (phys >= um_mem_start && phys < physmem_size) {
++	if (phys >= um_mem_start && phys < um_ram_end) {
+ 		fd = 0;
+ 		*offset_out = phys;
+ 	}
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index 50daf30326819c401048e13791baca18bf90a03e..849ba55cedc35abc84b78faaaa020174a216a1d5 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -198,9 +198,12 @@ static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t
+ 	}
+ 	if (!present)
+ 		return host_run_add(run, hpage, size, 0, -1);
+-	/* every entry present: a host page never shows frames its PTEs do not name */
++	/*
++	 * every entry present: a host page never shows frames its PTEs do not
++	 * name; only RAM is mapped (the host maps no view of the files area)
++	 */
+ 	if (present == n && mappable && !(block & (size - 1)) && block >= um_mem_start &&
+-	    block + size <= physmem_size)
++	    block + size <= um_ram_end)
+ 		return host_run_add(run, hpage, size, block, prot);
+ 	kern_unmappable++;
+ 	pr_warn_ratelimited("host page 0x%lx: its pages are not one host page of RAM; not mapped (%lu so far)\n",
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index 41bf4e64c025faca46bd6d00398ef1355be77d0d..c4756f88fd32d2bd7ffd3d58fa391f7103e52ecd 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -413,12 +413,15 @@ int __init linux_main(int argc, char **argv, char **envp)
+ #ifdef CONFIG_UML_FREESTANDING
+ 	/*
+ 	 * The host's window: the image at physical 0, RAM to the end the host
+-	 * made (it sized it by mem=), the kernel's virtual area after it.
++	 * made (it sized it by mem=), the files area, the kernel's virtual
++	 * area after it.
+ 	 */
+ 	uml_reserved = brk_start;
+ 	if (physmem_size != um_ram_end)
+ 		os_info("Physical memory is the host's %lu bytes\n", um_ram_end);
+-	physmem_size = um_ram_end;
++	if (um_files_end > um_ram_end)
++		os_info("Files area of the host: %lu bytes\n", um_files_end - um_ram_end);
++	physmem_size = um_files_end;
+ #else
+ 	/* Reserve up to 4M after the current brk */
+ 	uml_reserved = ROUND_4M(brk_start) + (1 << 22);
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index 7d94a8d21255760ef2ff2b7fa209c927ace2779e..f689aee01eb7a7b3202797851291d65b2244c07e 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -31,6 +31,7 @@ const struct van_bridge *um_bridge;
+ unsigned long um_host_page_size;
+ unsigned long um_mem_start;
+ unsigned long um_ram_end;
++unsigned long um_files_end;
+ unsigned long um_window_end;
+ 
+ /* The command line, split into words: argv[0] is the program's name */
+@@ -74,7 +75,8 @@ static int __init bridge_usable(const struct van_bridge *b)
+ 	if (page < PAGE_SIZE || (page & (page - 1)) || !b->pending ||
+ 	    (b->window_base & (page - 1)) || (b->mem_start & (page - 1)) ||
+ 	    (b->ram_end & (page - 1)) || b->mem_start >= b->ram_end ||
+-	    b->ram_end >= b->window_size)
++	    (b->files_end & (page - 1)) || b->files_end < b->ram_end ||
++	    b->files_end >= b->window_size)
+ 		return 0;
+ #ifdef CONFIG_UML_HOST_PAGE_16K
+ 	/* vmalloc keeps the kernel's mappings apart in 16 KiB, not more */
+@@ -102,6 +104,7 @@ int64_t __init van_kernel_entry(const struct van_bridge *b)
+ 	um_host_page_size = b->host_page_size;
+ 	um_mem_start = b->mem_start;
+ 	um_ram_end = b->ram_end;
++	um_files_end = b->files_end;
+ 	um_window_end = b->window_base + b->window_size;
+ 
+ 	b->set_fault_hook(um_kernel_fault);
+diff --git a/arch/um/os-bridge/van-host.c b/arch/um/os-bridge/van-host.c
+index 37c2b20317c3c1b2a13725ba2b3c2a88775bf619..036faeeef8f71b4cf98079aaa815bcdc5a2860d2 100644
+--- a/arch/um/os-bridge/van-host.c
++++ b/arch/um/os-bridge/van-host.c
+@@ -21,7 +21,8 @@ int os_van_host_init(const char *options, void *ram, unsigned long long ram_size
+ 			error_size);
+ 		return -1;
+ 	}
+-	if (ram != (void *)um_bridge->window_base || ram_size != um_bridge->ram_end) {
++	/* physical memory: RAM and the files area, whose files the host maps */
++	if (ram != (void *)um_bridge->window_base || ram_size != um_bridge->files_end) {
+ 		strscpy(error, "physical memory is not the host's window", error_size);
+ 		return -1;
+ 	}

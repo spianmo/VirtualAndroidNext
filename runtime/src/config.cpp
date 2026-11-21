@@ -483,6 +483,10 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
             if (v == "online") cfg.battery_ac = true;
             else if (v == "offline") cfg.battery_ac = false;
             else return bad("online or offline");
+        } else if (k == "host_windows") {
+            if (!parse_bool(v, cfg.host_windows)) return bad("not a boolean");
+        } else if (k == "vcpu_qos") {
+            if (!parse_bool(v, cfg.vcpu_qos)) return bad("not a boolean");
         } else if (k == "extensions") {
             cfg.extensions = words(v);
         } else if (k.rfind("ext.", 0) == 0) {

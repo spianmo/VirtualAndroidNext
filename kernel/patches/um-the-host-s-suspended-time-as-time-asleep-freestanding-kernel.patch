@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: the host's suspended time as time asleep (freestanding
+ kernel)
+
+
+The host of the freestanding kernel can be suspended: a stopped
+process, an iOS application in the background. Its monotonic clock
+(the bridge's time_monotonic) leaves that time out, so the guest's
+monotonic clock stops as on a device in suspend to RAM, and Android's
+watchdogs and ANR timers, on the monotonic clock, see no stall. Version
+2 of the bridge (the project's runtime/include/van/kernel_bridge.h)
+reports the time it left out: time_suspended() gives the total, and the
+host raises VAN_BRIDGE_PENDING_RESUMED when it grows.
+
+The kernel takes the bit with the others and runs a work item, which
+adds what time_suspended() grew by since the last one to the boot and
+real-time clocks with timekeeping_inject_sleeptime64(), as rtc_resume()
+does after a suspend ("host suspended for N s: the boot and real-time
+clocks gained it"). A resume before the workqueues exist runs the work
+once they do.
+---
+ arch/um/include/shared/um_bridge.h |  7 ++++
+ arch/um/os-bridge/signal.c         |  5 ++-
+ arch/um/os-bridge/time.c           | 51 +++++++++++++++++++++++++++++-
+ 3 files changed, 61 insertions(+), 2 deletions(-)
+
+diff --git a/arch/um/include/shared/um_bridge.h b/arch/um/include/shared/um_bridge.h
+index 625972d78939436466c7c372813cfedffc90ffb0..43b9264478e2b19e26c9f436e786a9beb301454a 100644
+--- a/arch/um/include/shared/um_bridge.h
++++ b/arch/um/include/shared/um_bridge.h
+@@ -54,6 +54,13 @@ extern void os_bridge_set_device_irq(int irq);
+  */
+ extern void os_bridge_poll(void);
+ 
++/*
++ * The host was suspended (VAN_BRIDGE_PENDING_RESUMED): the time it was
++ * is added to the boot and real-time clocks as time asleep, in a work
++ * item (an interrupt handler's call)
++ */
++extern void os_bridge_resumed(void);
++
+ /*
+  * The subarchitecture's handler of a synchronous fault of kernel code,
+  * which the host's fault handler calls (the bridge's fault hook): 0 when
+diff --git a/arch/um/os-bridge/signal.c b/arch/um/os-bridge/signal.c
+index 69fe5e217485ab3a5e51565ef1b4f40d3a1ab610..86784c1e33eb0b9dcad6a7bcec80f70138cd7134 100644
+--- a/arch/um/os-bridge/signal.c
++++ b/arch/um/os-bridge/signal.c
+@@ -7,7 +7,8 @@
+  * them whenever it enables interrupts, in cpu_relax() and after an engine
+  * run or an idle wait, and runs their handlers with interrupts disabled,
+  * as the Linux-host build replays signals that arrived while it had them
+- * disabled. No kernel code ever runs on top of other kernel code.
++ * disabled. No kernel code ever runs on top of other kernel code. The
++ * host's resume after a suspension is a pending bit too.
+  *
+  * Derived from arch/um/os-Linux/signal.c:
+  * Copyright (C) 2015 Anton Ivanov (aivanov@{brocade.com,kot-begemot.co.uk})
+@@ -91,6 +92,8 @@ void unblock_signals(void)
+ 		signals_enabled = 0;
+ 		um_trace_signals_off();
+ 
++		if (pending & VAN_BRIDGE_PENDING_RESUMED)
++			os_bridge_resumed();
+ 		/* devices first: the timer's handler may schedule */
+ 		if (pending & VAN_BRIDGE_PENDING_DEVICE)
+ 			device_interrupt();
+diff --git a/arch/um/os-bridge/time.c b/arch/um/os-bridge/time.c
+index 104e934fd93233cf6df40238a52899b5f7856105..231cd248dbee97de31b05b27ff57a2a2f167a0fd 100644
+--- a/arch/um/os-bridge/time.c
++++ b/arch/um/os-bridge/time.c
+@@ -3,7 +3,9 @@
+  * Clocks, the clock event timer and the idle wait of the freestanding
+  * kernel, on the host bridge: the timer is the host's (it sets the timer's
+  * pending bit at the deadline), the idle wait returns once a bit is
+- * pending.
++ * pending. The host's monotonic clock leaves out the time the host process
++ * was suspended; once it was, the boot and real-time clocks gain that time
++ * as time asleep, as after a suspend to RAM.
+  *
+  * Derived from arch/um/os-Linux/time.c:
+  * Copyright (C) 2015 Anton Ivanov (aivanov@{brocade.com,kot-begemot.co.uk})
+@@ -12,11 +14,16 @@
+  * Copyright (C) 2000 - 2007 Jeff Dike (jdike{addtoit,linux.intel}.com)
+  */
+ #include <linux/delay.h>
++#include <linux/init.h>
+ #include <linux/math64.h>
+ #include <linux/jiffies.h>
+ #include <linux/minmax.h>
++#include <linux/printk.h>
+ #include <linux/time64.h>
++#include <linux/timekeeping.h>
++#include <linux/workqueue.h>
+ #include <os.h>
++#include <um_bridge.h>
+ #include "internal.h"
+ 
+ long long os_nsecs(void)
+@@ -29,6 +36,48 @@ long long os_persistent_clock_emulation(void)
+ 	return um_bridge->time_realtime();
+ }
+ 
++/* The host's suspended time the clocks have gained so far */
++static u64 suspended_ns;
++
++static void resumed_work(struct work_struct *work)
++{
++	u64 total = um_bridge->time_suspended();
++	struct timespec64 delta;
++
++	if (total <= suspended_ns)
++		return;
++	delta = ns_to_timespec64(total - suspended_ns);
++	suspended_ns = total;
++#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_RTC_HCTOSYS_DEVICE)
++	timekeeping_inject_sleeptime64(&delta);
++	pr_info("host suspended for %lld.%03ld s: the boot and real-time clocks gained it\n",
++		(long long)delta.tv_sec, delta.tv_nsec / NSEC_PER_MSEC);
++#else
++	pr_warn("host suspended for %lld.%03ld s: without PM_SLEEP and RTC_HCTOSYS_DEVICE the clocks cannot gain it\n",
++		(long long)delta.tv_sec, delta.tv_nsec / NSEC_PER_MSEC);
++#endif
++}
++
++static DECLARE_WORK(resumed, resumed_work);
++/* A resume before the workqueues exist: the work runs once they do */
++static bool resumed_early;
++
++void os_bridge_resumed(void)
++{
++	if (system_wq)
++		schedule_work(&resumed);
++	else
++		resumed_early = true;
++}
++
++static int __init resumed_early_init(void)
++{
++	if (resumed_early)
++		schedule_work(&resumed);
++	return 0;
++}
++core_initcall(resumed_early_init);
++
+ int os_timer_create(void)
+ {
+ 	return 0;

@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um, cpuset: hints of what the vCPU runs (freestanding kernel)
+
+
+The host runs the freestanding kernel's vCPU on a thread of its own,
+which it schedules like any other (on Darwin by its QoS class, which
+also picks the cores). It cannot see what the guest runs on it: the
+user's foreground application, a background job or nothing.
+
+Version 2 of the bridge has vcpu_hint(cpu, hint): __switch_to() passes
+the next task's hint when it differs from the last one, its nice value,
+its scheduling policy (normal, batch, idle, real-time), whether it is a
+kernel thread and the class of its cpuset; the idle task's hint says the
+vCPU has nothing to run. The cpuset class is Android's cpuset by name
+(enum cpuset_class: top-app, foreground and camera-daemon, background,
+system-background, restricted; another name has its parent's class,
+the root none), computed when the cpuset comes online and read with
+cpuset_task_class().
+---
+ arch/um/include/shared/um_bridge.h |  4 ++
+ arch/um/kernel/process.c           |  4 ++
+ arch/um/os-bridge/Makefile         |  2 +-
+ arch/um/os-bridge/hint.c           | 66 ++++++++++++++++++++++++++++++
+ include/linux/cpuset.h             | 20 +++++++++
+ kernel/cgroup/cpuset-internal.h    |  3 ++
+ kernel/cgroup/cpuset.c             | 43 +++++++++++++++++++
+ 7 files changed, 141 insertions(+), 1 deletion(-)
+ create mode 100644 arch/um/os-bridge/hint.c
+
+diff --git a/arch/um/include/shared/um_bridge.h b/arch/um/include/shared/um_bridge.h
+index 43b9264478e2b19e26c9f436e786a9beb301454a..795fe846ced926512691f05231f23859246aef61 100644
+--- a/arch/um/include/shared/um_bridge.h
++++ b/arch/um/include/shared/um_bridge.h
+@@ -61,6 +61,10 @@ extern void os_bridge_poll(void);
+  */
+ extern void os_bridge_resumed(void);
+ 
++/* What the vCPU runs from now on, for the host's scheduling of its thread */
++struct task_struct;
++extern void os_bridge_vcpu_hint(struct task_struct *next);
++
+ /*
+  * The subarchitecture's handler of a synchronous fault of kernel code,
+  * which the host's fault handler calls (the bridge's fault hook): 0 when
+diff --git a/arch/um/kernel/process.c b/arch/um/kernel/process.c
+index 2977c985c2523fe2770490b439984c4fbddff972..b03904a3ef69980e1179dc47a8e4d6ae2e45c6d1 100644
+--- a/arch/um/kernel/process.c
++++ b/arch/um/kernel/process.c
+@@ -36,6 +36,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <registers.h>
++#include <um_bridge.h>
+ #include <linux/time-internal.h>
+ #include <linux/elfcore.h>
+ 
+@@ -75,6 +76,9 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
+ {
+ 	to->thread.prev_sched = from;
+ 	set_current(to);
++#ifdef CONFIG_UML_FREESTANDING
++	os_bridge_vcpu_hint(to);
++#endif
+ 
+ 	switch_threads(&from->thread.switch_buf, &to->thread.switch_buf);
+ 	arch_switch_to(current);
+diff --git a/arch/um/os-bridge/Makefile b/arch/um/os-bridge/Makefile
+index d7201fed6ac666c2d382cb5747ec83c80b705e07..9919d214c84a25568b2b38420ab09e8609f40505 100644
+--- a/arch/um/os-bridge/Makefile
++++ b/arch/um/os-bridge/Makefile
+@@ -4,7 +4,7 @@
+ # the engine's and device runtime's interfaces on the host's bridge table.
+ # Kernel objects: nothing here sees the C library.
+ 
+-obj-y := console.o engine.o entry.o irq.o mem.o process.o sections.o \
++obj-y := console.o engine.o entry.o hint.o irq.o mem.o process.o sections.o \
+ 	 signal.o time.o util.o van-host.o
+ 
+ # The bridge table (van/kernel_bridge.h of the project's runtime)
+diff --git a/arch/um/os-bridge/hint.c b/arch/um/os-bridge/hint.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a27f2954472edb1a44c8cd2eff0a1ec68f59b94f
+--- /dev/null
++++ b/arch/um/os-bridge/hint.c
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * What the vCPU runs, for the host's scheduling of its thread: at every
++ * context switch the next task's nice value, scheduling policy and the
++ * class of its cpuset (Android's cpusets, by name) form a hint, which the
++ * host gets when it changes (on Darwin it sets the vCPU thread's QoS class
++ * from it). The idle task's hint says the vCPU has nothing to run.
++ */
++#include <linux/build_bug.h>
++#include <linux/cpuset.h>
++#include <linux/sched.h>
++#include <linux/sched/prio.h>
++#include <um_bridge.h>
++#include "internal.h"
++
++static_assert(CPUSET_CLASS_NONE == VAN_BRIDGE_HINT_CPUSET_NONE);
++static_assert(CPUSET_CLASS_TOP_APP == VAN_BRIDGE_HINT_CPUSET_TOP_APP);
++static_assert(CPUSET_CLASS_FOREGROUND == VAN_BRIDGE_HINT_CPUSET_FOREGROUND);
++static_assert(CPUSET_CLASS_BACKGROUND == VAN_BRIDGE_HINT_CPUSET_BACKGROUND);
++static_assert(CPUSET_CLASS_SYSTEM_BACKGROUND == VAN_BRIDGE_HINT_CPUSET_SYSTEM_BACKGROUND);
++static_assert(CPUSET_CLASS_RESTRICTED == VAN_BRIDGE_HINT_CPUSET_RESTRICTED);
++
++/* The hint the host has (none yet: every hint differs from it) */
++static u64 vcpu_hint = ~0ULL;
++
++static u64 task_hint(struct task_struct *p)
++{
++	u64 hint, policy;
++
++	if (is_idle_task(p))
++		return VAN_BRIDGE_HINT_IDLE;
++	switch (p->policy) {
++	case SCHED_BATCH:
++		policy = VAN_BRIDGE_HINT_POLICY_BATCH;
++		break;
++	case SCHED_IDLE:
++		policy = VAN_BRIDGE_HINT_POLICY_IDLE;
++		break;
++	case SCHED_FIFO:
++	case SCHED_RR:
++	case SCHED_DEADLINE:
++		policy = VAN_BRIDGE_HINT_POLICY_RT;
++		break;
++	default:
++		policy = VAN_BRIDGE_HINT_POLICY_NORMAL;
++		break;
++	}
++	hint = (u64)(task_nice(p) - MIN_NICE) & VAN_BRIDGE_HINT_NICE_MASK;
++	hint |= policy << VAN_BRIDGE_HINT_POLICY_SHIFT;
++	hint |= ((u64)cpuset_task_class(p) << VAN_BRIDGE_HINT_CPUSET_SHIFT) &
++		VAN_BRIDGE_HINT_CPUSET_MASK;
++	if (p->flags & PF_KTHREAD)
++		hint |= VAN_BRIDGE_HINT_KTHREAD;
++	return hint;
++}
++
++/* Called by __switch_to() with interrupts disabled */
++void os_bridge_vcpu_hint(struct task_struct *next)
++{
++	u64 hint = task_hint(next);
++
++	if (hint == vcpu_hint)
++		return;
++	vcpu_hint = hint;
++	um_bridge->vcpu_hint(0, hint);
++}
+diff --git a/include/linux/cpuset.h b/include/linux/cpuset.h
+index 75283991e77abe42d4e1bbb9c4e79b5cb27abf5c..fcabab5febeed943434acc3dd3d02e273861b7e9 100644
+--- a/include/linux/cpuset.h
++++ b/include/linux/cpuset.h
+@@ -18,6 +18,20 @@
+ #include <linux/mmu_context.h>
+ #include <linux/jump_label.h>
+ 
++/*
++ * Android's cpusets by name, for a host's scheduling hints (the
++ * freestanding User-Mode Linux kernel's vCPU hints): a cpuset of another
++ * name has its parent's class, the root cpuset none.
++ */
++enum cpuset_class {
++	CPUSET_CLASS_NONE,
++	CPUSET_CLASS_TOP_APP,		/* top-app */
++	CPUSET_CLASS_FOREGROUND,	/* foreground, camera-daemon */
++	CPUSET_CLASS_BACKGROUND,	/* background */
++	CPUSET_CLASS_SYSTEM_BACKGROUND,	/* system-background */
++	CPUSET_CLASS_RESTRICTED,	/* restricted */
++};
++
+ #ifdef CONFIG_CPUSETS
+ 
+ /*
+@@ -174,6 +188,7 @@ static inline void set_mems_allowed(nodemask_t nodemask)
+ }
+ 
+ extern void cpuset_nodes_allowed(struct cgroup *cgroup, nodemask_t *mask);
++extern enum cpuset_class cpuset_task_class(struct task_struct *p);
+ #else /* !CONFIG_CPUSETS */
+ 
+ static inline bool cpusets_enabled(void) { return false; }
+@@ -298,6 +313,11 @@ static inline void cpuset_nodes_allowed(struct cgroup *cgroup, nodemask_t *mask)
+ {
+ 	nodes_copy(*mask, node_states[N_MEMORY]);
+ }
++
++static inline enum cpuset_class cpuset_task_class(struct task_struct *p)
++{
++	return CPUSET_CLASS_NONE;
++}
+ #endif /* !CONFIG_CPUSETS */
+ 
+ #endif /* _LINUX_CPUSET_H */
+diff --git a/kernel/cgroup/cpuset-internal.h b/kernel/cgroup/cpuset-internal.h
+index 0eb9ebd4fcb92d2aac42b0535708dfd58b23fbf2..6bcaa8d506368bd5d533b032588ba70a76d4f7ea 100644
+--- a/kernel/cgroup/cpuset-internal.h
++++ b/kernel/cgroup/cpuset-internal.h
+@@ -180,6 +180,9 @@ struct cpuset {
+ 
+ 	/* Used to merge intersecting subsets for generate_sched_domains */
+ 	struct uf_node node;
++
++	/* Android's cpuset this is, by its name (enum cpuset_class) */
++	u8 class;
+ };
+ 
+ static inline struct cpuset *css_cs(struct cgroup_subsys_state *css)
+diff --git a/kernel/cgroup/cpuset.c b/kernel/cgroup/cpuset.c
+index 0cc6dc423315987e4aa502882cd7dd04ec9790a0..eb10e9a2d20cf4c22708ad34672ec95863e40f99 100644
+--- a/kernel/cgroup/cpuset.c
++++ b/kernel/cgroup/cpuset.c
+@@ -3687,6 +3687,47 @@ cpuset_css_alloc(struct cgroup_subsys_state *parent_css)
+ 	return &cs->css;
+ }
+ 
++/* The class of an Android cpuset by its name; another name has parent's */
++static u8 cpuset_name_class(struct cgroup *cgrp, u8 parent)
++{
++	static const struct {
++		const char *name;
++		u8 class;
++	} names[] = {
++		{ "top-app", CPUSET_CLASS_TOP_APP },
++		{ "foreground", CPUSET_CLASS_FOREGROUND },
++		{ "camera-daemon", CPUSET_CLASS_FOREGROUND },
++		{ "background", CPUSET_CLASS_BACKGROUND },
++		{ "system-background", CPUSET_CLASS_SYSTEM_BACKGROUND },
++		{ "restricted", CPUSET_CLASS_RESTRICTED },
++	};
++	char name[32];
++	int i;
++
++	if (cgroup_name(cgrp, name, sizeof(name)) < 0)
++		return parent;
++	for (i = 0; i < ARRAY_SIZE(names); i++)
++		if (!strcmp(name, names[i].name))
++			return names[i].class;
++	return parent;
++}
++
++/**
++ * cpuset_task_class - the class of a task's cpuset by its name
++ * @p: the task
++ *
++ * For a host's scheduling hints (enum cpuset_class); any context.
++ */
++enum cpuset_class cpuset_task_class(struct task_struct *p)
++{
++	enum cpuset_class class;
++
++	rcu_read_lock();
++	class = task_cs(p)->class;
++	rcu_read_unlock();
++	return class;
++}
++
+ static int cpuset_css_online(struct cgroup_subsys_state *css)
+ {
+ 	struct cpuset *cs = css_cs(css);
+@@ -3697,6 +3738,8 @@ static int cpuset_css_online(struct cgroup_subsys_state *css)
+ 	if (!parent)
+ 		return 0;
+ 
++	cs->class = cpuset_name_class(css->cgroup, parent->class);
++
+ 	cpuset_full_lock();
+ 	if (is_spread_page(parent))
+ 		set_bit(CS_SPREAD_PAGE, &cs->flags);

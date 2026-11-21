@@ -55,7 +55,12 @@ bool fail(std::string* error, std::string what)
     return false;
 }
 
+KernelServices* g_kernel_services = nullptr;
+
 }  // namespace
+
+void set_kernel_services(KernelServices* services) { g_kernel_services = services; }
+KernelServices* kernel_services() { return g_kernel_services; }
 
 std::thread start_host_thread(std::function<void()> fn)
 {

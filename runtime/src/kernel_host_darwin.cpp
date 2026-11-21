@@ -43,6 +43,7 @@
 #include <sys/ucontext.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
@@ -299,6 +300,43 @@ int64_t protect(uint64_t addr, uint64_t len, uint64_t prot)
 {
     return kr_errno(vm_protect(mach_task_self(), static_cast<vm_address_t>(addr), static_cast<vm_size_t>(len),
                                FALSE, vm_prot_of(prot)));
+}
+
+bool map_file(uint8_t* at, int fd, uint64_t len, std::string* why)
+{
+    void* p = mmap(at, len, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (p != at) return why && (*why = std::string("mapping the file: ") + std::strerror(errno), false);
+    // as the window: not inherited
+    minherit(at, len, VM_INHERIT_NONE);
+    return true;
+}
+
+void prefault(uint64_t addr, uint64_t len)
+{
+    // Wiring faults the pages in with the mapping's protection (writable
+    // pages are made writable, nothing is copied: the entry stays shared),
+    // and unwiring leaves them in place; a chunk the protection does not
+    // allow is refused and skipped. Reading through another view would
+    // count the pages in the footprint a second time.
+    constexpr uint64_t kChunk = 1ull << 20;
+    for (uint64_t off = 0; off < len; off += kChunk) {
+        void* p = reinterpret_cast<void*>(addr + off);
+        const size_t n = static_cast<size_t>(std::min(kChunk, len - off));
+        if (mlock(p, n) == 0) munlock(p, n);
+    }
+}
+
+void set_thread_qos(VcpuQos qos)
+{
+    qos_class_t c = QOS_CLASS_DEFAULT;
+    switch (qos) {
+    case VcpuQos::UserInteractive: c = QOS_CLASS_USER_INTERACTIVE; break;
+    case VcpuQos::UserInitiated: c = QOS_CLASS_USER_INITIATED; break;
+    case VcpuQos::Default: c = QOS_CLASS_DEFAULT; break;
+    case VcpuQos::Utility: c = QOS_CLASS_UTILITY; break;
+    case VcpuQos::Background: c = QOS_CLASS_BACKGROUND; break;
+    }
+    pthread_set_qos_class_self_np(c, 0);
 }
 
 int64_t discard(uint64_t addr, uint64_t offset, uint64_t len)

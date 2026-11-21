@@ -1,0 +1,352 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] ext4: map read-only file data from the block device's DAX
+ device
+
+
+Android's read-only partitions (system, system_ext, product, vendor)
+are ext4 on device-mapper's linear target. Their file data is copied
+into the page cache, guest memory, which a host that runs the kernel in
+its own process counts as its own dirty memory, while the same data
+sits in the host's clean file cache too.
+
+With CONFIG_EXT4_RO_DAX_MAP (needs DAX_BLOCK_HOSTS) a read-only mount
+of a device that has a DAX device and 4 KiB blocks maps the data of
+regular files from the DAX device when its pages are reserved pages
+(struct pages the page allocator never owns: a disk in a host window,
+VIRTIO_BLK_HOST_WINDOW), without filesystem DAX (FS_DAX needs
+ZONE_DEVICE):
+
+- mmap() gives the file a VM_MIXEDMAP mapping whose read faults insert
+  the device's pages with vm_insert_page() (refcounted and in the rmap,
+  so get_user_pages() pins them as it pins page cache pages), the
+  faulting page and up to 16 more of the same extent; a copy-on-write
+  fault of a private mapping returns the device's page, which
+  do_cow_fault() copies, and a write fault of a mapped page copies it
+  in do_wp_page();
+- read_iter copies from the device (holes and unwritten extents read
+  zero) and falls back to the page cache where the device has no page;
+  IOCB_NOWAIT and direct I/O keep their paths;
+- fadvise(POSIX_FADV_WILLNEED), and with it madvise(MADV_WILLNEED) and
+  readahead(), read nothing into the page cache for such a file.
+
+The page cache stays for holes and unwritten extents in mappings, a
+last page whose bytes past the end of the file are not zero, files with
+inline data, encryption or verity, a DAX device whose pages are not
+reserved, and a filesystem mounted read-write or with -o dax.
+ext4.ro_dax_map=0 on the command line turns it off.
+---
+ fs/ext4/Kconfig  |  13 ++++
+ fs/ext4/Makefile |   1 +
+ fs/ext4/ext4.h   |  12 ++++
+ fs/ext4/file.c   |  23 ++++++
+ fs/ext4/ro_dax.c | 182 +++++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 231 insertions(+)
+ create mode 100644 fs/ext4/ro_dax.c
+
+diff --git a/fs/ext4/Kconfig b/fs/ext4/Kconfig
+index 01873c2a34ad2734eda869495ecc2fce42964606..669cad2780a3cb517dacf98b5578e430372670dd 100644
+--- a/fs/ext4/Kconfig
++++ b/fs/ext4/Kconfig
+@@ -65,6 +65,19 @@ config EXT4_FS_SECURITY
+ 	  If you are not using a security module that requires using
+ 	  extended attributes for file security labels, say N.
+ 
++config EXT4_RO_DAX_MAP
++	bool "Ext4 read-only file data from the block device's DAX device"
++	depends on EXT4_FS && DAX_BLOCK_HOSTS && MMU
++	help
++	  On a read-only mount of a block device that has a DAX device
++	  without filesystem DAX (DAX_BLOCK_HOSTS) whose pages are
++	  reserved pages (struct pages the page allocator never owns),
++	  mappings of regular files get the device's pages and reads copy
++	  from them, so the data of such files does not enter the page
++	  cache (a host file mapped read-only into a User-Mode Linux
++	  guest: the host counts the pages as its clean file cache).
++	  ext4.ro_dax_map=0 turns it off.
++
+ config EXT4_DEBUG
+ 	bool "Ext4 debugging support"
+ 	depends on EXT4_FS
+diff --git a/fs/ext4/Makefile b/fs/ext4/Makefile
+index 72206a2926765feba6fc59332ffeca7c03c8677b..b03b2d354604bf92cf4db46ceb39f897f7d37f8b 100644
+--- a/fs/ext4/Makefile
++++ b/fs/ext4/Makefile
+@@ -18,3 +18,4 @@ ext4-inode-test-objs			+= inode-test.o
+ obj-$(CONFIG_EXT4_KUNIT_TESTS)		+= ext4-inode-test.o
+ ext4-$(CONFIG_FS_VERITY)		+= verity.o
+ ext4-$(CONFIG_FS_ENCRYPTION)		+= crypto.o
++ext4-$(CONFIG_EXT4_RO_DAX_MAP)		+= ro_dax.o
+diff --git a/fs/ext4/ext4.h b/fs/ext4/ext4.h
+index 9c67a2c28faf5e6648838e5e388cfd036478ad04..2f11b6601a65b639099698f1167488ee0820b810 100644
+--- a/fs/ext4/ext4.h
++++ b/fs/ext4/ext4.h
+@@ -3668,6 +3668,18 @@ extern const struct inode_operations ext4_file_inode_operations;
+ extern const struct file_operations ext4_file_operations;
+ extern loff_t ext4_llseek(struct file *file, loff_t offset, int origin);
+ 
++/* ro_dax.c */
++#ifdef CONFIG_EXT4_RO_DAX_MAP
++extern bool ext4_ro_dax_inode(struct inode *inode);
++extern const struct vm_operations_struct ext4_ro_dax_vm_ops;
++extern ssize_t ext4_ro_dax_read_iter(struct kiocb *iocb, struct iov_iter *to);
++#else
++static inline bool ext4_ro_dax_inode(struct inode *inode)
++{
++	return false;
++}
++#endif
++
+ /* inline.c */
+ extern int ext4_get_max_inline_size(struct inode *inode);
+ extern int ext4_find_inline_data_nolock(struct inode *inode);
+diff --git a/fs/ext4/file.c b/fs/ext4/file.c
+index 149a7fe5a0962949fcc5f5c204f2360cf2f2792a..f4b6ab269fbdd1aa8c4b3205c6c07d7d0a8755f3 100644
+--- a/fs/ext4/file.c
++++ b/fs/ext4/file.c
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/time.h>
+ #include <linux/fs.h>
++#include <linux/fadvise.h>
+ #include <linux/iomap.h>
+ #include <linux/mount.h>
+ #include <linux/path.h>
+@@ -144,6 +145,10 @@ static ssize_t ext4_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
+ 	if (iocb->ki_flags & IOCB_DIRECT)
+ 		return ext4_dio_read_iter(iocb, to);
+ 
++#ifdef CONFIG_EXT4_RO_DAX_MAP
++	if (!(iocb->ki_flags & IOCB_NOWAIT) && ext4_ro_dax_inode(inode))
++		return ext4_ro_dax_read_iter(iocb, to);
++#endif
+ 	return generic_file_read_iter(iocb, to);
+ }
+ 
+@@ -836,12 +841,27 @@ static int ext4_file_mmap_prepare(struct vm_area_desc *desc)
+ 	if (IS_DAX(file_inode(file))) {
+ 		desc->vm_ops = &ext4_dax_vm_ops;
+ 		desc->vm_flags |= VM_HUGEPAGE;
++#ifdef CONFIG_EXT4_RO_DAX_MAP
++	} else if (ext4_ro_dax_inode(inode)) {
++		desc->vm_ops = &ext4_ro_dax_vm_ops;
++		desc->vm_flags |= VM_MIXEDMAP;
++#endif
+ 	} else {
+ 		desc->vm_ops = &ext4_file_vm_ops;
+ 	}
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_EXT4_RO_DAX_MAP
++/* Mapped from the device: nothing to read ahead into the page cache */
++static int ext4_fadvise(struct file *file, loff_t offset, loff_t len, int advice)
++{
++	if (advice == POSIX_FADV_WILLNEED && ext4_ro_dax_inode(file_inode(file)))
++		return 0;
++	return generic_fadvise(file, offset, len, advice);
++}
++#endif
++
+ static int ext4_sample_last_mounted(struct super_block *sb,
+ 				    struct vfsmount *mnt)
+ {
+@@ -984,6 +1004,9 @@ const struct file_operations ext4_file_operations = {
+ 	.splice_read	= ext4_file_splice_read,
+ 	.splice_write	= iter_file_splice_write,
+ 	.fallocate	= ext4_fallocate,
++#ifdef CONFIG_EXT4_RO_DAX_MAP
++	.fadvise	= ext4_fadvise,
++#endif
+ 	.fop_flags	= FOP_MMAP_SYNC | FOP_BUFFER_RASYNC |
+ 			  FOP_DIO_PARALLEL_WRITE |
+ 			  FOP_DONTCACHE,
+diff --git a/fs/ext4/ro_dax.c b/fs/ext4/ro_dax.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b9a740ad80d3999f4246b1c99ed3ce19b918959
+--- /dev/null
++++ b/fs/ext4/ro_dax.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Read-only file data from the block device's DAX device, without
++ * filesystem DAX (which needs ZONE_DEVICE, and so memory hotplug, which
++ * User-Mode Linux has not): on a read-only mount of a device with a DAX
++ * device (CONFIG_DAX_BLOCK_HOSTS; a disk in a host window,
++ * CONFIG_VIRTIO_BLK_HOST_WINDOW, through device-mapper's linear target)
++ * whose pages are reserved pages (struct pages the page allocator never
++ * owns), mappings of a regular file get the device's pages (VM_MIXEDMAP,
++ * vm_insert_page(): refcounted, so get_user_pages() pins them like page
++ * cache pages) and reads copy from them, so the file's data does not enter
++ * the page cache. A copy-on-write fault copies from the device's page.
++ * The page cache stays for holes and unwritten extents, a last page whose
++ * bytes past the end of the file are not zero, files with inline data,
++ * encryption or verity, and a DAX device whose pages are not reserved.
++ *
++ * ext4.ro_dax_map=0 on the command line turns it off.
++ */
++
++#include <linux/dax.h>
++#include <linux/fs.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/pagemap.h>
++#include <linux/string.h>
++#include <linux/uio.h>
++#include "ext4.h"
++
++static bool ext4_ro_dax_enabled = true;
++module_param_named(ro_dax_map, ext4_ro_dax_enabled, bool, 0444);
++MODULE_PARM_DESC(ro_dax_map, "Map the data of files on read-only mounts from the block device's DAX device");
++
++/* Pages a fault maps beyond the one that faulted, as fault-around would */
++#define EXT4_RO_DAX_AROUND	16
++
++bool ext4_ro_dax_inode(struct inode *inode)
++{
++	struct super_block *sb = inode->i_sb;
++	struct ext4_sb_info *sbi = EXT4_SB(sb);
++
++	return ext4_ro_dax_enabled && sbi->s_daxdev && sb_rdonly(sb) &&
++	       test_bit(EXT4_FLAGS_BDEV_IS_DAX, &sbi->s_ext4_flags) &&
++	       S_ISREG(inode->i_mode) && !IS_DAX(inode) &&
++	       !IS_ENCRYPTED(inode) && !IS_VERITY(inode) &&
++	       !ext4_has_inline_data(inode);
++}
++
++/*
++ * The file's pages from pgoff on (at most max, none past the end of the
++ * file) on the device: the number of them that lie there contiguously,
++ * with the first one's kernel address and PFN. 0 when pgoff is not on the
++ * device: *hole then counts the pages from pgoff on that read as zero (a
++ * hole or an unwritten extent), or is 0 when the page cache must read it.
++ * -errno when the block mapping fails.
++ */
++static long ext4_ro_dax_pages(struct inode *inode, pgoff_t pgoff, long max,
++			      void **kaddr, unsigned long *pfn, long *hole)
++{
++	struct ext4_sb_info *sbi = EXT4_SB(inode->i_sb);
++	pgoff_t end = DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE);
++	struct ext4_map_blocks map;
++	long n;
++	int id, ret;
++
++	*hole = 0;
++	if (pgoff >= end || max <= 0)
++		return 0;
++	/* EXT4_FLAGS_BDEV_IS_DAX: a block is a page */
++	map.m_lblk = pgoff;
++	map.m_len = min_t(long, max, end - pgoff);
++	map.m_flags = 0;
++	ret = ext4_map_blocks(NULL, inode, &map, 0);
++	if (ret < 0)
++		return ret;
++	if (!ret) {
++		*hole = max_t(long, map.m_len, 1);
++		return 0;
++	}
++	if (!(map.m_flags & EXT4_MAP_MAPPED)) {
++		*hole = ret;
++		return 0;
++	}
++	id = dax_read_lock();
++	n = dax_direct_access(sbi->s_daxdev,
++			      (sbi->s_dax_part_off >> PAGE_SHIFT) + map.m_pblk,
++			      ret, DAX_ACCESS, kaddr, pfn);
++	dax_read_unlock(id);
++	if (n <= 0 || !pfn_valid(*pfn) || !PageReserved(pfn_to_page(*pfn)))
++		return 0;
++	return n;
++}
++
++/* Whether the bytes of the file's last page past its end are zero */
++static bool ext4_ro_dax_tail_clean(struct inode *inode, void *page)
++{
++	unsigned int tail = offset_in_page(i_size_read(inode));
++
++	return !tail || !memchr_inv(page + tail, 0, PAGE_SIZE - tail);
++}
++
++static vm_fault_t ext4_ro_dax_fault(struct vm_fault *vmf)
++{
++	struct vm_area_struct *vma = vmf->vma;
++	struct inode *inode = file_inode(vma->vm_file);
++	pgoff_t last = (i_size_read(inode) - 1) >> PAGE_SHIFT;
++	bool cow = (vmf->flags & FAULT_FLAG_WRITE) && !(vma->vm_flags & VM_SHARED);
++	unsigned long pfn;
++	struct page *page;
++	void *kaddr;
++	long n, i, hole;
++	vm_fault_t ret;
++
++	n = ext4_ro_dax_pages(inode, vmf->pgoff,
++			      cow ? 1 : min_t(long, EXT4_RO_DAX_AROUND + 1,
++					      (vma->vm_end - vmf->address) >> PAGE_SHIFT),
++			      &kaddr, &pfn, &hole);
++	if (n > 0 && vmf->pgoff + n - 1 == last &&
++	    !ext4_ro_dax_tail_clean(inode, kaddr + (n - 1) * PAGE_SIZE))
++		n--;
++	if (n <= 0)
++		return filemap_fault(vmf);
++	page = pfn_to_page(pfn);
++	if (cow) {
++		/* do_cow_fault() copies from it */
++		get_page(page);
++		lock_page(page);
++		vmf->page = page;
++		return VM_FAULT_LOCKED;
++	}
++	ret = vmf_insert_page(vma, vmf->address, page);
++	for (i = 1; i < n && !(ret & VM_FAULT_ERROR); i++)
++		vmf_insert_page(vma, vmf->address + i * PAGE_SIZE, page + i);
++	return ret;
++}
++
++const struct vm_operations_struct ext4_ro_dax_vm_ops = {
++	.fault		= ext4_ro_dax_fault,
++};
++
++ssize_t ext4_ro_dax_read_iter(struct kiocb *iocb, struct iov_iter *to)
++{
++	struct file *file = iocb->ki_filp;
++	struct inode *inode = file_inode(file);
++	loff_t size = i_size_read(inode);
++	ssize_t done = 0;
++
++	while (iov_iter_count(to) && iocb->ki_pos < size) {
++		loff_t pos = iocb->ki_pos;
++		size_t off = offset_in_page(pos), want, got;
++		unsigned long pfn;
++		void *kaddr;
++		long n, hole;
++
++		want = min_t(loff_t, iov_iter_count(to), size - pos);
++		n = ext4_ro_dax_pages(inode, pos >> PAGE_SHIFT,
++				      DIV_ROUND_UP(off + want, PAGE_SIZE),
++				      &kaddr, &pfn, &hole);
++		if (n < 0)
++			return done ? done : n;
++		if (!n && !hole)
++			/* the rest from the page cache */
++			return filemap_read(iocb, to, done);
++		if (n) {
++			want = min_t(size_t, want, n * PAGE_SIZE - off);
++			got = copy_to_iter(kaddr + off, want, to);
++		} else {
++			want = min_t(size_t, want, hole * PAGE_SIZE - off);
++			got = iov_iter_zero(want, to);
++		}
++		iocb->ki_pos += got;
++		done += got;
++		if (got < want) {
++			if (!done)
++				done = -EFAULT;
++			break;
++		}
++		if (fatal_signal_pending(current))
++			break;
++	}
++	file_accessed(file);
++	return done;
++}

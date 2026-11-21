@@ -204,8 +204,14 @@ kernel_bridge.h`).
   physical memory: guest-physical 0 is the image's first byte
   (`uml_physmem`), RAM is one host memory object from the first writable
   page to the end the host made (`mem=` sizes it; the kernel takes the
-  table's), the kernel's virtual area (vmalloc) is the rest of the window
-  (`VMALLOC_END`). The image is memblock-reserved up to `_end`.
+  table's `ram_end`), the files area follows to the table's `files_end`
+  (read-only host files the host maps there, see Read-only partitions
+  from host files), and the kernel's virtual area (vmalloc) is the rest
+  of the window (`VMALLOC_END`). Physical memory ends at `files_end`;
+  the image and the files area are memblock-reserved (the files area's
+  pages have struct pages the page allocator never owns). The page table
+  sync maps host pages of RAM only, and the device runtime's physical
+  memory is RAM and the files area.
 - The image (`arch/um/kernel/freestanding.lds.S`, linked with `$(LD) -pie
   --no-dynamic-linker -z text -z norelro -z max-page-size=0x4000
   --no-undefined`): an aarch64 PIE at 0 with one read-only and executable
@@ -245,7 +251,23 @@ kernel_bridge.h`).
   spins until a tick moves `jiffies`, which polling never delivers.
 - Timer: the clock event device arms the host's timer (`timer_set`), the
   clock source is the host's monotonic clock, the persistent clock its
-  real-time clock; idle is `idle_wait`.
+  real-time clock; idle is `idle_wait`. The host's monotonic clock leaves
+  out the time the host process was suspended (`time_suspended()` gives
+  the total; the host raises `VAN_BRIDGE_PENDING_RESUMED` when it grows),
+  so the guest's `CLOCK_MONOTONIC` stops as in suspend to RAM; the
+  interrupt handler then queues a work item that adds the growth to the
+  boot and real-time clocks (`timekeeping_inject_sleeptime64()`, needs
+  `PM_SLEEP` and `RTC_HCTOSYS_DEVICE`: "host suspended for N s: the boot
+  and real-time clocks gained it").
+- vCPU hints: `__switch_to()` passes the next task's hint to the table's
+  `vcpu_hint` when it differs from the last one
+  (`arch/um/os-bridge/hint.c`): nice value, scheduling policy (normal,
+  batch, idle, real time), kernel thread, and the class of its cpuset by
+  Android's names (`cpuset_task_class()`: top-app, foreground and
+  camera-daemon, background, system-background, restricted; another name
+  has its parent's class); the idle task's hint says the vCPU has nothing
+  to run. The host maps it to its thread's scheduling class
+  (`runtime/README.md`).
 - Logging: the "hostlog" console writes to the host's log (standard error
   on Linux) from `console_initcall` on, whatever `console=` says; `os_info`
   and `os_warn` format in the kernel (nothing variadic crosses the bridge).
@@ -264,6 +286,35 @@ kernel_bridge.h`).
   `iomem=`, `dtb=` (no host files; the host reads `initrd=` and passes it),
   vmap stacks, static linking, the ptrace and seccomp modes (`umlmode=` and
   `seccomp=` other than the engine stop the boot).
+- Read-only partitions from host files (`freestanding.fragment`:
+  `CONFIG_DAX`, `CONFIG_DAX_BLOCK_HOSTS`, `CONFIG_VIRTIO_BLK_HOST_WINDOW`,
+  `CONFIG_EXT4_RO_DAX_MAP`): the host maps a read-only disk's file
+  read-only in the files area and names the range on the disk's
+  virtio-mmio node (`van,host-window = <base size>`, two address and two
+  size cells). virtio_blk gives such a disk (read-only, page aligned, at
+  least the disk's size, every page reserved; otherwise a warning and no
+  window) a DAX device whose `direct_access` is `__va()` and the PFN of
+  the window's page ("[vda] host window ...: DAX device"). The DAX core's
+  block-device registry and device-mapper's linear pass-through build
+  without `FS_DAX` (`DAX_BLOCK_HOSTS`; `FS_DAX` needs `ZONE_DEVICE`,
+  which UML cannot have), so Android's logical partitions (dm-linear on
+  `super`) get the DAX device too. ext4 on a read-only mount of such a
+  device with 4 KiB blocks, for regular files without inline data,
+  encryption or verity, maps file data from it instead of the page
+  cache: `mmap()` is `VM_MIXEDMAP` and a read fault inserts the device's
+  page and up to 16 more of the extent with `vm_insert_page()`
+  (refcounted and in the rmap: `get_user_pages()` pins them, so the
+  goldfish pipe and `process_vm_readv()` work on them), a copy-on-write
+  fault copies from the device's page, `read()` copies from it, and
+  `POSIX_FADV_WILLNEED` (and `MADV_WILLNEED`, `readahead()`) reads nothing
+  ahead; holes and unwritten extents in mappings, and a last page with
+  bytes past the end of the file that are not zero, stay in the page
+  cache. `ext4.ro_dax_map=0` turns it off. Android 17's system,
+  system_ext, product and vendor are such mounts (ext4 on dm-linear over
+  `vda`, vendor also on `vde`); system_dlkm is EROFS and APEX payloads
+  are on loop devices, both through the page cache. A mapping of such a
+  file is not `mlock()`ed (`VM_MIXEDMAP` is `VM_SPECIAL`); the host's
+  file pages are clean memory the host may drop and read again.
 - 16 KiB host pages (`CONFIG_UML_HOST_PAGE_16K`, selected): the kernel keeps
   4 KiB pages, and the host maps its virtual area in whole 16 KiB pages.
   vmalloc allocates physically contiguous, aligned blocks of four pages
@@ -838,7 +889,9 @@ them is `arch/um/include/shared/um_engine.h`.
   frames); kernel
   accesses to `vmap()`/`vm_map_ram()` mappings of scattered pages are
   emulated one by one (correct, slow; a hot user would need a contiguous
-  allocation); the bridge is Linux-only so far (P1 adds Darwin).
+  allocation), and so are accesses to a `vmap()` of files-area pages
+  (the host maps no view of a file in the virtual area); the bridge runs
+  on Linux and Darwin hosts.
 - Engine mode is uniprocessor: one engine context (vCPU, selected address
   space, stack, pending-signal deferral, TLB-sync ranges) and a TLB sync
   at user entry. SMP needs a per-vCPU engine context, per-thread signal

@@ -83,7 +83,10 @@ void timer_loop()
         } else {
             g_timer.deadline = 0;
         }
+        // without the lock: the callback may arm the timer again
+        lock.unlock();
         g_timer.expired();
+        lock.lock();
     }
 }
 
@@ -121,13 +124,14 @@ bool open_image(const char* path, ImageData& out, std::string* why)
 
 uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, std::string* why)
 {
-    // with room to align the base to the host page
+    // with room to align the base to the host page; from 1 TiB, or from lo
+    // when that is higher (a file above the window)
     const uint64_t len = size + page;
-    void* p = mmap(reinterpret_cast<void*>(kWindowHint), len, PROT_NONE,
+    const uint64_t hint = lo > kWindowHint ? (lo + page - 1) & ~(page - 1) : kWindowHint;
+    void* p = mmap(reinterpret_cast<void*>(hint), len, PROT_NONE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED)
-        p = mmap(reinterpret_cast<void*>(kWindowHint), len, PROT_NONE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        p = mmap(reinterpret_cast<void*>(hint), len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) {
         if (why) *why = "cannot reserve the window";
         return nullptr;
@@ -179,6 +183,28 @@ int64_t protect(uint64_t addr, uint64_t len, uint64_t prot)
 {
     return mprotect(reinterpret_cast<void*>(addr), len, prot_of(prot)) == 0 ? 0 : -errno;
 }
+
+bool map_file(uint8_t* at, int fd, uint64_t len, std::string* why)
+{
+    void* p = mmap(at, len, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (p != at) return why && (*why = std::string("mapping the file: ") + std::strerror(errno), false);
+    return true;
+}
+
+void prefault(uint64_t addr, uint64_t len)
+{
+#ifdef MADV_POPULATE_WRITE
+    // writable pages without writing them; a read-only range only for
+    // reading; a range without access is refused
+    auto* p = reinterpret_cast<uint8_t*>(addr);
+    if (madvise(p, len, MADV_POPULATE_WRITE) != 0) madvise(p, len, MADV_POPULATE_READ);
+#else
+    (void)addr;
+    (void)len;
+#endif
+}
+
+void set_thread_qos(VcpuQos) {}
 
 int64_t discard(uint64_t, uint64_t offset, uint64_t len)
 {

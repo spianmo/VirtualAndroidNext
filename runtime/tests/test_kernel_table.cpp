@@ -111,7 +111,8 @@ van_bridge usable(const Loaded& l)
     b.window_base = reinterpret_cast<uint64_t>(l.base);
     b.mem_start = l.image.mem_start;
     b.ram_end = l.image.image_end + (64ull << 20);
-    b.window_size = b.ram_end + kVmalloc;
+    b.files_end = b.ram_end + 4 * kPage;
+    b.window_size = b.files_end + kVmalloc;
     b.cmdline = "";
     b.pending = &g_pending;
     set_stub(b.mem_map);
@@ -122,6 +123,7 @@ van_bridge usable(const Loaded& l)
     set_stub(b.time_realtime);
     set_stub(b.timer_set);
     set_stub(b.idle_wait);
+    set_stub(b.time_suspended);
     b.log = log_stub;
     set_stub(b.random);
     set_stub(b.engine_init);
@@ -154,6 +156,7 @@ van_bridge usable(const Loaded& l)
     b.ncpus = 1;
     set_stub(b.vcpu_start);
     set_stub(b.vcpu_kick);
+    set_stub(b.vcpu_hint);
     set_stub(b.set_fault_hook);
     b.fatal = fatal_stub;
     return b;
@@ -241,10 +244,13 @@ int main(int argc, char** argv)
         b.host_page_size = 0x8000;
         b.mem_start = (b.mem_start + 0x7fff) & ~0x7fffull;
         b.ram_end = (b.ram_end + 0x7fff) & ~0x7fffull;
+        b.files_end = b.ram_end;
     });
     check("RAM's start off a host page", high, [](van_bridge& b) { b.mem_start += 0x1000; });
     check("RAM's end at its start", high, [](van_bridge& b) { b.ram_end = b.mem_start; });
-    check("a window without a virtual area", high, [](van_bridge& b) { b.window_size = b.ram_end; });
+    check("a files area that ends before RAM", high, [](van_bridge& b) { b.files_end = b.ram_end - kPage; });
+    check("a files area off host pages", high, [](van_bridge& b) { b.files_end += 0x1000; });
+    check("a window without a virtual area", high, [](van_bridge& b) { b.window_size = b.files_end; });
     check("a window that is not the image's", high, [](van_bridge& b) { b.window_base += kPage; });
     check("a window beyond the kernel's page tables (2^48)", high,
           [](van_bridge& b) { b.window_size = (1ull << 48) - b.window_base + kPage; });

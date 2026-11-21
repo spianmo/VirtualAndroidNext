@@ -23,7 +23,7 @@ the fault hook).
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -49,6 +49,8 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
+| `host_windows` | boolean (default true): the freestanding kernel's host makes room in its files area for the read-only disks |
+| `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
 
@@ -317,8 +319,13 @@ The bridge's errors are Linux errno values on both.
   reach), never released: `[0, mem_start)` the text, read-only and
   executable; `[mem_start, ram_end)` RAM, one memory object mapped
   writable; RAM's size is `mem=` (64 MiB without it) rounded up to the
-  host page; `[ram_end, end)` the kernel's virtual area (`--vmalloc-mib`,
-  default 4096), reserved until the kernel maps RAM there. Linux: `mmap`
+  host page; `[ram_end, files_end)` the files area: room for every
+  read-only disk of the option file (`vanrt=`, read before the window is
+  made; each file in whole host pages; none with `host_windows = false`),
+  where the runtime's host windows map the files read-only, shared and
+  never executable (`mmap`, Darwin also `VM_INHERIT_NONE`);
+  `[files_end, end)` the kernel's virtual area (`--vmalloc-mib`, default
+  4096), reserved until the kernel maps RAM there. Linux: `mmap`
   `PROT_NONE`, the text mapped from the image file, RAM a shared memory
   file (memfd). Darwin: `vm_map` of no object with current and maximum
   protection none (`VM_FLAGS_ANYWHERE` searches from the address it is
@@ -349,18 +356,43 @@ The bridge's errors are Linux errno values on both.
 - Threads: the kernel runs on a vCPU thread of its own (8 MiB stack) that
   blocks every signal but the synchronous fault signals and the stall
   watchdog's `SIGURG`, and records its own identity (for the fault
-  handler) before it installs its handlers; the engine runs on
+  handler) before it installs its handlers; the stall watchdog's
+  thresholds are on the guest's clock (a suspension is no stall); the
+  engine runs on
   a 512 KiB stack and the device models' entry points (init, start, stop,
   register reads and writes) on a 1 MiB stack of the host's, switched to by
   `van_call_on_stack()`, never on a task's 16 KiB kernel stack. A timer
   thread, the watchdog thread and the device runtime's threads block every
   signal.
-- Clocks and the timer: monotonic time is Linux's `CLOCK_MONOTONIC` and
-  Darwin's mach absolute time (neither counts system sleep), in ns; the
-  timer thread waits on a condition variable (Linux) or a kqueue with one
-  absolute `EVFILT_TIMER` on mach absolute time without coalescing
-  (`NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL`, Darwin), and a period
-  re-arms it from the deadline.
+- Clocks and the timer: the host clock is Linux's `CLOCK_MONOTONIC` and
+  Darwin's mach absolute time (neither counts system sleep), in ns. The
+  guest's monotonic clock (`time_monotonic`, `src/guest_clock.h`) is the
+  host clock without the time the process was suspended (stopped, or not
+  run at all, as an iOS application in the background): a heartbeat
+  thread looks at the clock every 100 ms and every reader looks too, so a
+  gap of more than a second since the last look is a suspension, less
+  one heartbeat; the clock never goes backwards. A suspension is logged
+  (`van-kernel: the host was suspended for N ms (M ms in all)`), added to
+  `time_suspended` and raised as `VAN_BRIDGE_PENDING_RESUMED`, and the
+  kernel adds it to its boot and real-time clocks; the time before the
+  heartbeat starts (loading) is not watched. The timer's deadlines and
+  the idle wait are on the guest's clock (a one-shot deadline armed
+  before a suspension is armed again on the host time it has after it);
+  the timer thread waits on a condition variable (Linux) or a kqueue
+  with one absolute `EVFILT_TIMER` on mach absolute time without
+  coalescing (`NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL`, Darwin),
+  and a period re-arms it from the deadline.
+- The vCPU's scheduling class: the kernel's hint of what the vCPU runs
+  (`vcpu_hint`) sets the vCPU thread's class (`src/vcpu_qos.h`, Darwin
+  QoS; nothing on Linux) at a context switch, when the class changes:
+  nothing to run, user-initiated; a real-time policy, user-interactive;
+  `SCHED_IDLE` or nice 19, background; the background, system-background
+  and restricted cpusets, utility (user-initiated from nice -4 down);
+  nice -4 and below, user-interactive; top-app, user-interactive to nice
+  0, user-initiated to nice 9, utility from 10; nice 10 and above,
+  utility; foreground or a negative nice value, user-initiated; the rest
+  (nice 0 to 9, kernel threads), default. `vcpu_qos = false` keeps the
+  default class.
 - Interrupts: the table's pending word. The timer thread sets the timer
   bit at the armed deadline (with the guest-code bit while the vCPU is in
   an engine run, so the tick counts as user time), the device runtime's
@@ -462,7 +494,10 @@ of the linear mapping in its range); the clocks, the kqueue timer
 timeout, at once, woken); the fault frame (pc, FAR, an EL0 data-abort ESR,
 x0-x30, V registers in; pc, x0 and V registers out, the frame's platform
 register kept whatever the hook's copy says); errno translation,
-entropy, the executable's path and the stacks' guard.
+entropy, the executable's path and the stacks' guard; a file mapped in a
+window (its contents, never writable, not in the footprint, a change of
+the file seen); RAM faulted in ahead (resident, unchanged, read-only
+pages skipped, counted once); the thread's QoS class for each class.
 `runtime-kernel-host-darwin-image` (integration, macOS) runs the whole
 host on the stand-in image of `runtime-kernel-host`, built on Linux and
 named by `-DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image of a Linux
@@ -475,7 +510,11 @@ its entry point refuses (`-EPROTO`, no slot called) a table with another
 magic, ABI version or size, no pending word, a host page that is not a
 power of two or is larger than 16 KiB, RAM off host pages or empty, no
 virtual area, a window that is not the image's, one beyond 2^48, and one
-below 2^39. `runtime-config` checks the option file and boot.json; `runtime-board`
+below 2^39. `runtime-host-lifecycle` (unit) checks the guest's clock on a host clock
+the test moves (no gap while running, a 10-minute stop left out and
+reported once, gaps before the heartbeat starts ignored, never backwards
+with readers on four threads), the platform timer armed again from its
+own callback, and every vCPU hint class's QoS class. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "van/kernel_bridge.h"
+#include "vcpu_qos.h"
 
 namespace van::runtime::kernel::platform {
 
@@ -56,6 +57,20 @@ uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, 
 // writable later
 bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why);
 
+// Maps [0, len) of the open file fd at at, read-only, shared and never
+// executable, replacing the reservation there (a read-only disk's host
+// window)
+bool map_file(uint8_t* at, int fd, uint64_t len, std::string* why);
+
+// Faults [addr, addr + len) of RAM's linear mapping in without changing
+// it, skipping what its protection does not allow (the working set's
+// read-ahead; never the vCPU)
+void prefault(uint64_t addr, uint64_t len);
+
+// The calling thread's scheduling class (Darwin: its QoS class; Linux:
+// nothing)
+void set_thread_qos(VcpuQos qos);
+
 // RAM: one memory object of size bytes, mapped read-write at at (its
 // linear mapping), reading as zero
 bool create_ram(uint8_t* at, uint64_t size, std::string* why);
@@ -77,8 +92,9 @@ uint64_t monotonic_ns();
 uint64_t realtime_ns();
 
 // The timer: a thread of its own (every signal blocked) calls expired()
-// at each deadline (monotonic ns); a period re-arms it, deadline 0
-// disarms it. timer_set() may run on any thread.
+// at each deadline (monotonic ns), without the timer's lock (expired() may
+// call timer_set()); a period re-arms it, deadline 0 disarms it.
+// timer_set() may run on any thread.
 bool timer_start(void (*expired)(), std::string* why);
 void timer_set(uint64_t deadline, uint64_t period);
 void timer_stop();

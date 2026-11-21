@@ -17,3 +17,12 @@ CONFIG_UML_FREESTANDING=y
 # CONFIG_PTY_CHAN is not set
 # CONFIG_TTY_CHAN is not set
 # CONFIG_BLK_DEV_UBD is not set
+
+# Read-only disks in a host window (the host maps the image file there):
+# their DAX devices, passed through device-mapper's linear target, and ext4
+# mapping the data of files on read-only mounts from them instead of the
+# page cache.
+CONFIG_DAX=y
+CONFIG_DAX_BLOCK_HOSTS=y
+CONFIG_VIRTIO_BLK_HOST_WINDOW=y
+CONFIG_EXT4_RO_DAX_MAP=y

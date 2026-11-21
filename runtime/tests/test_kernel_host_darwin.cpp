@@ -16,13 +16,23 @@
 //   and the idle wait on a word (timeout, at once, woken);
 // - the signal frame of a fault: pc, FAR, ESR, x0-x30, V registers in, and
 //   pc, x0 and V registers out, the platform register untouched;
+// - a file mapped above the window (a disk's host window): its contents,
+//   read-only, never writable, a shared view of the file that the
+//   footprint does not count;
+// - RAM faulted in ahead (prefault): resident afterwards, contents
+//   unchanged, read-only pages skipped, no second charge in the footprint;
+// - the vCPU thread's QoS class for each scheduling class;
 // - errno translation, entropy, the executable's path.
 //
 //   van-runtime-test-kernel-host-darwin <kernel package of tests/kernel_host/text.bin>
+#include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/task_info.h>
 #include <mach/vm_map.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -436,6 +446,116 @@ void test_fault_frame(uint64_t reserved)
     CHECK(g_seen.platform_read && g_seen.platform_kept);
 }
 
+// ---- host windows, the working set's prefault, QoS ----
+
+uint64_t footprint()
+{
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return 0;
+    return info.phys_footprint;
+}
+
+bool resident(uint64_t addr)
+{
+    char v = 0;
+    return mincore(reinterpret_cast<void*>(addr), kPage, &v) == 0 && (v & MINCORE_INCORE);
+}
+
+void test_file_window(uint8_t* window, uint64_t window_size)
+{
+    // a file of 64 host pages and a bit, every 8 bytes its offset
+    char path[] = "/tmp/van-test-window-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    // the disk's own descriptor is read-only, as the runtime opens it
+    const int rfd = open(path, O_RDONLY);
+    unlink(path);
+    CHECK(rfd >= 0);
+    const uint64_t size = 64 * kPage + 4096;
+    std::vector<uint64_t> data(size / 8);
+    for (uint64_t i = 0; i < data.size(); i++) data[i] = i * 8;
+    CHECK(pwrite(fd, data.data(), size, 0) == static_cast<ssize_t>(size));
+
+    std::string why;
+    const uint64_t len = (size + kPage - 1) & ~(kPage - 1);
+    const uint64_t lo = reinterpret_cast<uint64_t>(window) + window_size;
+    uint8_t* at = plat::reserve_window(len, kPage, lo, kTop, &why);
+    CHECK(at && reinterpret_cast<uint64_t>(at) >= lo);
+    if (!at || rfd < 0) return;
+    CHECK(faults_on_read(reinterpret_cast<uint64_t>(at)));
+    const uint64_t before = footprint();
+    CHECK(plat::map_file(at, rfd, len, &why));
+    const auto* q = reinterpret_cast<const volatile uint64_t*>(at);
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < size / 8; i += kPage / 8) sum += q[i];
+    CHECK(q[1] == 8 && q[(10 * kPage) / 8 + 3] == 10 * kPage + 24 && q[size / 8 - 1] == size - 8);
+    CHECK(sum != 0);
+    // a shared view of the file's clean pages: not in the footprint
+    CHECK(footprint() < before + 8 * kPage);
+    CHECK(faults_on_write(reinterpret_cast<uint64_t>(at)));
+    CHECK(mprotect(at, kPage, PROT_READ | PROT_WRITE) != 0);
+    // the file seen through it as it changes (pwrite through the other descriptor)
+    const uint64_t v = 0xfeed;
+    CHECK(pwrite(fd, &v, 8, 5 * kPage) == 8);
+    CHECK(q[(5 * kPage) / 8] == 0xfeed);
+    close(rfd);
+    close(fd);
+}
+
+void test_prefault(uint8_t* window, uint64_t window_size)
+{
+    // RAM as the host makes it (one memory entry), four untouched host
+    // pages of it at the end of the window, the second read-only
+    memory_object_size_t size = 4 * kPage;
+    mach_port_t entry = MACH_PORT_NULL;
+    CHECK(mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE,
+                                    &entry, MACH_PORT_NULL) == KERN_SUCCESS);
+    vm_address_t a = reinterpret_cast<vm_address_t>(window) + window_size - 8 * kPage;
+    CHECK(vm_map(mach_task_self(), &a, 4 * kPage, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, 0, FALSE,
+                 VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) == KERN_SUCCESS);
+    const uint64_t base = a;
+    reinterpret_cast<volatile uint64_t*>(base)[0] = 0x4242;
+    CHECK(!resident(base + 2 * kPage) && !resident(base + 3 * kPage));
+    CHECK(plat::protect(base + kPage, kPage, VAN_BRIDGE_PROT_READ) == 0);
+    const uint64_t before = footprint();
+    plat::prefault(base, 4 * kPage);
+    CHECK(resident(base + 2 * kPage) && resident(base + 3 * kPage));
+    CHECK(reinterpret_cast<volatile uint64_t*>(base)[0] == 0x4242);
+    CHECK(reinterpret_cast<volatile uint64_t*>(base + 2 * kPage)[0] == 0);
+    // the pages once (no second view charged)
+    CHECK(footprint() <= before + 4 * kPage);
+    CHECK(faults_on_write(base + kPage));
+    CHECK(!faults_on_write(base + 2 * kPage));
+    CHECK(plat::unmap(base, 4 * kPage) == 0);
+    mach_port_deallocate(mach_task_self(), entry);
+}
+
+void test_qos()
+{
+    using van::runtime::kernel::VcpuQos;
+    std::thread t([] {
+        const struct {
+            VcpuQos q;
+            qos_class_t want;
+        } cases[] = {
+            {VcpuQos::UserInteractive, QOS_CLASS_USER_INTERACTIVE}, {VcpuQos::Background, QOS_CLASS_BACKGROUND},
+            {VcpuQos::UserInitiated, QOS_CLASS_USER_INITIATED},     {VcpuQos::Utility, QOS_CLASS_UTILITY},
+            {VcpuQos::Default, QOS_CLASS_DEFAULT},
+        };
+        for (const auto& c : cases) {
+            plat::set_thread_qos(c.q);
+            qos_class_t got = QOS_CLASS_UNSPECIFIED;
+            int rel = 0;
+            pthread_get_qos_class_np(pthread_self(), &got, &rel);
+            CHECK(got == c.want);
+        }
+    });
+    t.join();
+}
+
 // ---- the rest ----
 
 void test_misc()
@@ -477,6 +597,9 @@ int main(int argc, char** argv)
     }
     test_package_and_text(argv[1], window);
     test_window_and_ram(window, window_size, ram_off, ram_size);
+    test_prefault(window, window_size);
+    test_file_window(window, window_size);
+    test_qos();
     test_time();
     test_fault_frame(reinterpret_cast<uint64_t>(window) + window_size - kPage);
     test_misc();

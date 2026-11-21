@@ -9,6 +9,15 @@
 // (its idle wait, the engine's pending bit for a run). A watchdog thread
 // reports a vCPU that stopped taking them (a stall).
 //
+// The guest's monotonic clock leaves out the time the host process was
+// suspended (guest_clock.h; a heartbeat thread watches for gaps), the
+// timer's deadlines are on that clock, and the kernel learns what was left
+// out (time_suspended, VAN_BRIDGE_PENDING_RESUMED). The vCPU's hints set
+// its thread's scheduling class (vcpu_qos.h). Read-only files (the disks
+// of the runtime's host windows) are mapped in the files area after RAM,
+// which the kernel reserves (KernelServices); its size is the option
+// file's read-only disks, found before the window is made.
+//
 // What differs between hosts is kernel_host_platform.h's: on Linux the
 // text is mapped from the image file and RAM is a shared memory file
 // (kernel_host_linux.cpp); on Darwin the text is an alias of the signed
@@ -21,6 +30,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -36,10 +46,13 @@
 #include <thread>
 #include <vector>
 
+#include "guest_clock.h"
 #include "kernel_host_platform.h"
 #include "kernel_image.h"
+#include "vcpu_qos.h"
 #include "van/engine.h"
 #include "van/kernel_bridge.h"
+#include "van/runtime/config.h"
 #include "van/runtime/runtime.h"
 #include "van/um_host.h"
 
@@ -95,6 +108,10 @@ struct Host {
     // the window
     uint8_t* base = nullptr;
     uint64_t window_size = 0;
+    // the files area [ram_end, files_end) and its next free byte
+    uint64_t files_end = 0;
+    uint64_t files_next = 0;
+    std::mutex files_lock;
     uint64_t host_page = 0;
     uint64_t text_end = 0;
     uint64_t mem_start = 0;
@@ -138,6 +155,20 @@ struct Host {
     std::atomic<bool> entered{false};  // the vCPU called the kernel's entry
     uint64_t stall_ns = 0;
     std::atomic<uint64_t> stalls{0}, stall_pc{~0ull};
+
+    // the vCPU's hint and the scheduling class of its thread (set from the
+    // hints unless qos_map is off)
+    std::atomic<uint64_t> hint{~0ull}, qos_changes{0};
+    int qos = -1;
+    bool qos_map = true;
+    // guest time in each class (VcpuQos order) up to the last change
+    std::atomic<uint64_t> qos_ns[5]{};
+    std::atomic<uint64_t> qos_since{0};
+    std::atomic<int> qos_now{-1};
+
+    // the timer's deadline and period on the guest's clock (0: disarmed)
+    std::mutex timer_lock;
+    uint64_t timer_deadline = 0, timer_period = 0;
 };
 
 Host g_host;
@@ -165,15 +196,78 @@ void raise(uint64_t bits)
     wake_vcpu();
 }
 
-// The platform timer's deadline passed (on its thread)
+void kick_from_devices(void*) { raise(VAN_BRIDGE_PENDING_DEVICE); }
+
+void log_text(const char* text, uint64_t len);
+
+// ---- the guest's clock ----
+
+void on_suspended(uint64_t ns, uint64_t total)
+{
+    char line[160];
+    const int len = std::snprintf(line, sizeof(line), "van-kernel: the host was suspended for %llu ms (%llu ms in all)\n",
+                                  static_cast<unsigned long long>(ns / 1000000ull),
+                                  static_cast<unsigned long long>(total / 1000000ull));
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    raise(VAN_BRIDGE_PENDING_RESUMED);
+}
+
+GuestClock g_clock(plat::monotonic_ns, on_suspended);
+
+// Looks at the clock every GuestClock::kHeartbeat, so that a gap in it is a
+// suspension of the process
+struct Heartbeat {
+    std::mutex lock;
+    std::condition_variable cv;
+    bool stop = false;
+    std::thread thread;
+};
+
+Heartbeat g_heartbeat;
+
+void heartbeat_start()
+{
+    g_clock.start();
+    g_heartbeat.thread = van::runtime::start_host_thread([] {
+        // ahead of the guest's work: a late look would be a suspension
+        plat::set_thread_qos(VcpuQos::UserInitiated);
+        std::unique_lock<std::mutex> lock(g_heartbeat.lock);
+        while (!g_heartbeat.stop) {
+            g_heartbeat.cv.wait_for(lock, std::chrono::nanoseconds(GuestClock::kHeartbeat));
+            g_clock.now();
+        }
+    });
+}
+
+void heartbeat_stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_heartbeat.lock);
+        g_heartbeat.stop = true;
+    }
+    g_heartbeat.cv.notify_all();
+    if (g_heartbeat.thread.joinable()) g_heartbeat.thread.join();
+}
+
+// The platform timer's deadline passed (on its thread). A one-shot
+// deadline the guest's clock has not reached was armed before a
+// suspension: armed again on the host time it has now.
 void timer_expired()
 {
+    {
+        std::lock_guard<std::mutex> lock(g_host.timer_lock);
+        if (g_host.timer_deadline && !g_host.timer_period) {
+            if (g_clock.now() < g_host.timer_deadline) {
+                plat::timer_set(g_clock.to_host(g_host.timer_deadline), 0);
+                return;
+            }
+            g_host.timer_deadline = 0;
+        }
+    }
     uint64_t bits = VAN_BRIDGE_PENDING_TIMER;
     if (g_host.in_guest.load(std::memory_order_acquire)) bits |= VAN_BRIDGE_PENDING_TIMER_USER;
     raise(bits);
 }
-
-void kick_from_devices(void*) { raise(VAN_BRIDGE_PENDING_DEVICE); }
 
 // ---- window and memory ----
 
@@ -187,8 +281,6 @@ bool in_window(uint64_t addr, uint64_t len, uint64_t lo, uint64_t hi)
     return aligned(addr) && aligned(len) && len && addr >= addr_of(lo) && addr <= addr_of(hi) &&
            addr_of(hi) - addr >= len;
 }
-
-void log_text(const char* text, uint64_t len);
 
 // The first refusals are logged one by one, every one is counted: a kernel
 // that keeps to the bridge's rules makes none.
@@ -252,15 +344,20 @@ int64_t mem_discard(uint64_t phys, uint64_t len)
 uint64_t time_monotonic()
 {
     beat();
-    return plat::monotonic_ns();
+    return g_clock.now();
 }
 
 uint64_t time_realtime() { return plat::realtime_ns(); }
 
+uint64_t time_suspended() { return g_clock.suspended(); }
+
 void timer_set(uint64_t deadline, uint64_t period)
 {
     beat();
-    plat::timer_set(deadline, deadline ? period : 0);
+    std::lock_guard<std::mutex> lock(g_host.timer_lock);
+    g_host.timer_deadline = deadline;
+    g_host.timer_period = deadline ? period : 0;
+    plat::timer_set(deadline ? g_clock.to_host(deadline) : 0, g_host.timer_period);
 }
 
 void idle_wait(uint64_t deadline)
@@ -268,7 +365,7 @@ void idle_wait(uint64_t deadline)
     beat();
     uint64_t wait = 1000000000ull;
     if (deadline) {
-        const uint64_t now = plat::monotonic_ns();
+        const uint64_t now = g_clock.now();
         if (deadline <= now) return;
         wait = std::min(wait, deadline - now);
     }
@@ -500,6 +597,87 @@ void vcpu_kick(uint64_t cpu)
 {
     if (cpu == 0) wake_vcpu();
 }
+
+// On the vCPU: its thread's scheduling class follows what it runs
+void vcpu_hint(uint64_t cpu, uint64_t hint)
+{
+    if (cpu != 0) return;
+    g_host.hint.store(hint, std::memory_order_relaxed);
+    if (!g_host.qos_map) return;
+    const int qos = static_cast<int>(vcpu_qos_for_hint(hint));
+    if (qos == g_host.qos) return;
+    const uint64_t now = g_clock.now();
+    if (g_host.qos >= 0)
+        g_host.qos_ns[g_host.qos].fetch_add(now - g_host.qos_since.load(std::memory_order_relaxed),
+                                            std::memory_order_relaxed);
+    g_host.qos_since.store(now, std::memory_order_relaxed);
+    g_host.qos = qos;
+    g_host.qos_now.store(qos, std::memory_order_relaxed);
+    plat::set_thread_qos(static_cast<VcpuQos>(qos));
+    g_host.qos_changes.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The vCPU's scheduling classes so far, for the log (any thread)
+std::string qos_summary()
+{
+    if (!g_host.qos_map) return "vCPU QoS: fixed (vcpu_qos off)";
+    uint64_t ns[5];
+    for (int i = 0; i < 5; i++) ns[i] = g_host.qos_ns[i].load(std::memory_order_relaxed);
+    const int now = g_host.qos_now.load(std::memory_order_relaxed);
+    if (now >= 0) ns[now] += g_clock.now() - g_host.qos_since.load(std::memory_order_relaxed);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "vCPU QoS: %llu changes; s in user-interactive %.1f, user-initiated %.1f, "
+                  "default %.1f, utility %.1f, background %.1f",
+                  static_cast<unsigned long long>(g_host.qos_changes.load()), ns[0] / 1e9, ns[1] / 1e9, ns[2] / 1e9,
+                  ns[3] / 1e9, ns[4] / 1e9);
+    return buf;
+}
+
+// ---- what the runtime gets beyond the C ABI ----
+
+class HostServices final : public van::runtime::KernelServices {
+public:
+    bool map_file(int fd, uint64_t size, uint64_t* gpa, void** host, std::string* error) override
+    {
+        std::lock_guard<std::mutex> lock(g_host.files_lock);
+        const uint64_t page = g_host.host_page;
+        const uint64_t len = (size + page - 1) & ~(page - 1);
+        if (!len || g_host.files_end - g_host.files_next < len) {
+            if (error) *error = "no room in the files area (the option file's read-only disks changed?)";
+            return false;
+        }
+        uint8_t* at = reinterpret_cast<uint8_t*>(addr_of(g_host.files_next));
+        if (!plat::map_file(at, fd, len, error)) return false;
+        *gpa = g_host.files_next;
+        *host = at;
+        g_host.files_next += len;
+        return true;
+    }
+
+    void report(const char* when) override
+    {
+        const std::string q = qos_summary();
+        char line[512];
+        const int len = std::snprintf(line, sizeof(line), "van-kernel: %s: %s; suspended %llu times, %llu ms\n", when,
+                                      q.c_str(), static_cast<unsigned long long>(g_clock.suspensions()),
+                                      static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    }
+
+    void prefault_ram(uint64_t offset, uint64_t length) override
+    {
+        if (offset < g_host.mem_start || offset >= g_host.ram_end) {
+            const uint64_t skip = offset < g_host.mem_start ? g_host.mem_start - offset : length;
+            if (skip >= length) return;
+            offset += skip;
+            length -= skip;
+        }
+        length = std::min(length, g_host.ram_end - offset);
+        plat::prefault(addr_of(offset), length);
+    }
+};
+
+HostServices g_services;
 
 // ---- faults of kernel code ----
 
@@ -759,14 +937,15 @@ void watchdog_loop()
         std::min<uint64_t>(1000000000ull, std::max<uint64_t>(threshold / 4, 10000000ull)));
     uint64_t last_raises = g_host.raises.load(std::memory_order_relaxed);
     uint64_t last_beats = g_host.beats.load(std::memory_order_relaxed);
-    uint64_t pending_since = 0, quiet_since = plat::monotonic_ns(), reported_at = 0;
+    // on the guest's clock: a suspension of the process is no stall
+    uint64_t pending_since = 0, quiet_since = g_clock.now(), reported_at = 0;
     bool stalled = false;
     int reports = 0;
     std::unique_lock<std::mutex> lock(g_watch.lock);
     while (!g_watch.stop) {
         g_watch.cv.wait_for(lock, interval);
         if (g_watch.stop) break;
-        const uint64_t now = plat::monotonic_ns();
+        const uint64_t now = g_clock.now();
         if (!g_host.entered.load(std::memory_order_acquire)) {
             quiet_since = now;
             continue;
@@ -860,6 +1039,21 @@ std::string cmdline_value(const std::string& cmdline, const std::string& key)
     return value;
 }
 
+// The files area for the option file's read-only disks: each file's size
+// in whole host pages (none when the runtime puts no disk in a host
+// window, or the file cannot be read: the runtime then reports it)
+uint64_t files_size(const van::runtime::Config& cfg, uint64_t page)
+{
+    if (!cfg.host_windows) return 0;
+    uint64_t total = 0;
+    for (const auto& d : cfg.disks) {
+        struct stat st{};
+        if (d.path.empty() || !d.read_only || stat(d.path.c_str(), &st) != 0 || st.st_size <= 0) continue;
+        total += (static_cast<uint64_t>(st.st_size) + page - 1) & ~(page - 1);
+    }
+    return total;
+}
+
 bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string* why)
 {
     FILE* f = std::fopen(path.c_str(), "rb");
@@ -911,9 +1105,19 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.entry = image.entry;
     g_host.mem_start = image.mem_start;
     g_host.ram_end = ram;
-    g_host.window_size = ram + vmalloc;
+    // the option file's settings of the host (the runtime reads it again,
+    // and reports what is wrong with it)
+    van::runtime::Config cfg;
+    const std::string options = cmdline_value(g_host.cmdline, "vanrt=");
+    if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
+    g_host.qos_map = cfg.vcpu_qos;
+    const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
+    g_host.files_end = ram + files;
+    g_host.files_next = ram;
+    g_host.window_size = ram + files + vmalloc;
     g_host.base = plat::reserve_window(g_host.window_size, page, kUserTop, kWindowTop, why);
     if (!g_host.base) return false;
+    van::runtime::set_kernel_services(&g_services);
 
     // the text, read-only and executable, in place; RAM from the first
     // writable page, one memory object
@@ -933,6 +1137,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.window_size = g_host.window_size;
     b.mem_start = image.mem_start;
     b.ram_end = ram;
+    b.files_end = g_host.files_end;
     b.cmdline = g_host.cmdline.c_str();
     b.initrd = g_host.initrd.empty() ? nullptr : g_host.initrd.data();
     b.initrd_size = g_host.initrd.size();
@@ -945,6 +1150,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.time_realtime = time_realtime;
     b.timer_set = timer_set;
     b.idle_wait = idle_wait;
+    b.time_suspended = time_suspended;
     b.log = log_text;
     b.random = random_bytes;
     b.engine_init = engine_init;
@@ -977,6 +1183,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.ncpus = 1;
     b.vcpu_start = vcpu_start;
     b.vcpu_kick = vcpu_kick;
+    b.vcpu_hint = vcpu_hint;
     b.set_fault_hook = set_fault_hook;
     b.fatal = fatal;
     return true;
@@ -1033,6 +1240,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         set_error(error, error_size, why.c_str());
         return -1;
     }
+    heartbeat_start();
 
     // the entry point, at its link address in the window
     VcpuArgs a{reinterpret_cast<van_kernel_entry_fn>(reinterpret_cast<uint64_t>(g_host.base) + g_host.entry), 0,
@@ -1051,6 +1259,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     }
     pthread_attr_destroy(&attr);
     platform::timer_stop();
+    heartbeat_stop();
 
     char line[256];
     const int len = std::snprintf(
@@ -1060,6 +1269,12 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         static_cast<unsigned long long>(g_host.discards.load()),
         static_cast<unsigned long long>(g_host.refused.load()));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    if (g_clock.suspensions()) {
+        const int n = std::snprintf(line, sizeof(line), "van-kernel: the host was suspended %llu times, %llu ms in all\n",
+                                    static_cast<unsigned long long>(g_clock.suspensions()),
+                                    static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
+        if (n > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(n), sizeof(line) - 1));
+    }
     return result;
 }
 
@@ -1073,5 +1288,9 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     out->refused = g_host.refused.load();
     out->stalls = g_host.stalls.load();
     out->stall_pc = g_host.stall_pc.load();
+    out->suspensions = g_clock.suspensions();
+    out->suspended_ns = g_clock.suspended();
+    out->vcpu_hint = g_host.hint.load();
+    out->qos_changes = g_host.qos_changes.load();
     return 0;
 }

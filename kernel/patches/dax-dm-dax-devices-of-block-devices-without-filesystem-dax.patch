@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] dax, dm: DAX devices of block devices without filesystem DAX
+
+
+A block device registers its DAX device with dax_add_host(), a
+filesystem or device-mapper finds it with fs_dax_get_by_bdev(), and
+device-mapper's linear target passes it through to the device below.
+All of that was built only with FS_DAX, which needs ZONE_DEVICE and so
+memory hotplug and SPARSEMEM_VMEMMAP, which User-Mode Linux does not
+have.
+
+CONFIG_DAX_BLOCK_HOSTS (in the DAX menu, needs BLOCK and a built-in DAX
+core) now builds them: dax_add_host(), dax_remove_host(),
+fs_dax_get_by_bdev() and fs_put_dax(), and dm-linear's direct_access,
+zero_page_range and recovery_write. FS_DAX selects it, so a kernel with
+FS_DAX is built as before. Without FS_DAX a filesystem gets the DAX
+device but no filesystem DAX: it can map the device's pages itself
+(EXT4_RO_DAX_MAP).
+---
+ drivers/dax/Kconfig    | 13 +++++++++++++
+ drivers/dax/super.c    |  4 ++--
+ drivers/md/dm-linear.c |  2 +-
+ fs/Kconfig             |  1 +
+ include/linux/dax.h    |  4 ++--
+ 5 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/dax/Kconfig b/drivers/dax/Kconfig
+index d656e4c0eb8463d72f9663655f74b2572e31bc6d..2a999640d1b327a2a3ed0615019e93d91d4fe582 100644
+--- a/drivers/dax/Kconfig
++++ b/drivers/dax/Kconfig
+@@ -5,6 +5,19 @@ menuconfig DAX
+ 
+ if DAX
+ 
++config DAX_BLOCK_HOSTS
++	bool "DAX devices of block devices without filesystem DAX"
++	depends on BLOCK && DAX=y
++	help
++	  Block devices register their DAX devices (dax_add_host()) and
++	  device-mapper's linear target passes them through, as with
++	  FS_DAX, without filesystem DAX: for a filesystem that maps the
++	  data of read-only files from the DAX device itself
++	  (EXT4_RO_DAX_MAP) on an architecture without ZONE_DEVICE, which
++	  FS_DAX needs (User-Mode Linux).
++
++	  FS_DAX selects it.
++
+ config DEV_DAX
+ 	tristate "Device DAX: direct access mapping device"
+ 	depends on TRANSPARENT_HUGEPAGE
+diff --git a/drivers/dax/super.c b/drivers/dax/super.c
+index 9b46166fd2148870d4f8d8dbf02d3049144565e7..ab00a15599f937f0519d83bc0683520ed5f938a7 100644
+--- a/drivers/dax/super.c
++++ b/drivers/dax/super.c
+@@ -54,7 +54,7 @@ void dax_read_unlock(int id)
+ }
+ EXPORT_SYMBOL_GPL(dax_read_unlock);
+ 
+-#if defined(CONFIG_BLOCK) && defined(CONFIG_FS_DAX)
++#if IS_ENABLED(CONFIG_DAX_BLOCK_HOSTS)
+ #include <linux/blkdev.h>
+ 
+ static DEFINE_XARRAY(dax_hosts);
+@@ -119,7 +119,7 @@ void fs_put_dax(struct dax_device *dax_dev, void *holder)
+ 	put_dax(dax_dev);
+ }
+ EXPORT_SYMBOL_GPL(fs_put_dax);
+-#endif /* CONFIG_BLOCK && CONFIG_FS_DAX */
++#endif /* CONFIG_DAX_BLOCK_HOSTS */
+ 
+ enum dax_device_flags {
+ 	/* !alive + rcu grace period == no new operations / mappings */
+diff --git a/drivers/md/dm-linear.c b/drivers/md/dm-linear.c
+index 73bf290af18124e122d4edf59eb20cae7956ee38..b0969ee41264982eec76d8d9e6aefaef96f6696f 100644
+--- a/drivers/md/dm-linear.c
++++ b/drivers/md/dm-linear.c
+@@ -158,7 +158,7 @@ static int linear_iterate_devices(struct dm_target *ti,
+ 	return fn(ti, lc->dev, lc->start, ti->len, data);
+ }
+ 
+-#if IS_ENABLED(CONFIG_FS_DAX)
++#if IS_ENABLED(CONFIG_DAX_BLOCK_HOSTS)
+ static struct dax_device *linear_dax_pgoff(struct dm_target *ti, pgoff_t *pgoff)
+ {
+ 	struct linear_c *lc = ti->private;
+diff --git a/fs/Kconfig b/fs/Kconfig
+index 0bfdaecaa87751e0283b29b8056f316e002e5b3e..0aa81f4c646f9d9fea7a59b03d745e84525f90ca 100644
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -61,6 +61,7 @@ config FS_DAX
+ 	depends on ZONE_DEVICE
+ 	select FS_IOMAP
+ 	select DAX
++	select DAX_BLOCK_HOSTS if BLOCK
+ 	help
+ 	  Direct Access (DAX) can be used on memory-backed block devices.
+ 	  If the block device supports DAX and the filesystem supports DAX,
+diff --git a/include/linux/dax.h b/include/linux/dax.h
+index 9d624f4d9df66d2111112770baa2a3e394f9d92d..cecfccedc5611fe974c8745cde0b9432d8ee63f3 100644
+--- a/include/linux/dax.h
++++ b/include/linux/dax.h
+@@ -125,7 +125,7 @@ static inline size_t dax_recovery_write(struct dax_device *dax_dev,
+ #endif
+ 
+ struct writeback_control;
+-#if defined(CONFIG_BLOCK) && defined(CONFIG_FS_DAX)
++#if IS_ENABLED(CONFIG_DAX_BLOCK_HOSTS)
+ int dax_add_host(struct dax_device *dax_dev, struct gendisk *disk);
+ void dax_remove_host(struct gendisk *disk);
+ struct dax_device *fs_dax_get_by_bdev(struct block_device *bdev, u64 *start_off,
+@@ -148,7 +148,7 @@ static inline struct dax_device *fs_dax_get_by_bdev(struct block_device *bdev,
+ static inline void fs_put_dax(struct dax_device *dax_dev, void *holder)
+ {
+ }
+-#endif /* CONFIG_BLOCK && CONFIG_FS_DAX */
++#endif /* CONFIG_DAX_BLOCK_HOSTS */
+ 
+ #if IS_ENABLED(CONFIG_FS_DAX)
+ int dax_writeback_mapping_range(struct address_space *mapping,

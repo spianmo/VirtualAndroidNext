@@ -97,6 +97,13 @@ struct Config {
     // Extensions to enable, by name, and their options ("ext.<name>.<key>").
     std::vector<std::string> extensions;
     std::map<std::string, std::string> extension_options;
+    // Read-only disks in a host window (the host maps their files where the
+    // kernel maps file data from), when the kernel's host offers one.
+    bool host_windows = true;
+    // The freestanding kernel's host sets the vCPU thread's scheduling
+    // class from the kernel's hints (on: Darwin QoS classes); off keeps
+    // the default class.
+    bool vcpu_qos = true;
 };
 
 // Disk slot index of "vda".."vde", or -1.

@@ -72,6 +72,20 @@ struct van_kernel_host_stats {
 	 * the last stall's first sample, or UINT64_MAX
 	 */
 	uint64_t stall_pc;
+	/*
+	 * Suspensions of the host process the guest's clock left out (each a
+	 * gap of more than a second in the host's monotonic clock that no
+	 * thread of the process saw) and their total in ns; the kernel adds
+	 * them to its boot and real-time clocks as time asleep
+	 */
+	uint64_t suspensions;
+	uint64_t suspended_ns;
+	/*
+	 * The vCPU's last hint (VAN_BRIDGE_HINT_*; UINT64_MAX before one) and
+	 * how often its thread's scheduling class changed for one
+	 */
+	uint64_t vcpu_hint;
+	uint64_t qos_changes;
 };
 
 /* Fills out with the counts so far (any thread); 0, or -1 for a bad size */

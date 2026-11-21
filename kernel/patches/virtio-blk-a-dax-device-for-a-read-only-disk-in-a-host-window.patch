@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] virtio_blk: a DAX device for a read-only disk in a host
+ window
+
+
+The VirtualAndroidNext host can map a read-only disk's contents (the
+image file) read-only at a guest-physical range of the User-Mode Linux
+kernel's files area: reserved pages, with struct pages the page
+allocator never owns, which the kernel reads at __va(). It says so in
+the device tree: "van,host-window" = <base size> (two address and two
+size cells) on the node of the disk's virtio-mmio transport.
+
+With CONFIG_VIRTIO_BLK_HOST_WINDOW (needs a built-in VIRTIO_BLK, OF and
+DAX_BLOCK_HOSTS) such a disk advertises BLK_FEAT_DAX and gets a DAX
+device for the window: direct_access gives __va() and the PFN of the
+window's page for a page offset of the disk, zero_page_range refuses
+(-EROFS), recovery_write writes nothing. The window is used only when
+the disk is read-only (VIRTIO_BLK_F_RO), page aligned, at least as large
+as the disk, and every page of it is a reserved page; otherwise the
+driver warns and the disk has no DAX device. The DAX device is removed before
+the disk.
+---
+ drivers/block/Kconfig      |  13 +++
+ drivers/block/virtio_blk.c | 157 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 170 insertions(+)
+
+diff --git a/drivers/block/Kconfig b/drivers/block/Kconfig
+index b11a0731b8534347692983cd6e0b68e9a2f6859e..26cb3dc282e486c1f7135fbcf0e4dbd61736cd5f 100644
+--- a/drivers/block/Kconfig
++++ b/drivers/block/Kconfig
+@@ -312,6 +312,19 @@ config VIRTIO_BLK
+ 	  This is the virtual block driver for virtio.  It can be used with
+           QEMU based VMMs (like KVM or Xen).  Say Y or M.
+ 
++config VIRTIO_BLK_HOST_WINDOW
++	bool "DAX devices of read-only virtio-blk disks in a host window"
++	depends on VIRTIO_BLK=y && OF && DAX_BLOCK_HOSTS
++	help
++	  A read-only virtio-blk disk whose transport's device tree node
++	  has "van,host-window" = <base size> (2 address and 2 size cells)
++	  gets a DAX device for that guest-physical range: a host
++	  (VirtualAndroidNext's User-Mode Linux kernel) maps the disk's
++	  contents read-only there, in physical memory the kernel reserved
++	  (its pages have struct pages the page allocator never owns), so a
++	  read-only filesystem can map file data from it instead of a copy
++	  in the page cache (EXT4_RO_DAX_MAP).
++
+ config BLK_DEV_RBD
+ 	tristate "Rados block device (RBD)"
+ 	depends on INET && BLOCK
+diff --git a/drivers/block/virtio_blk.c b/drivers/block/virtio_blk.c
+index 84dc751266e9b048a680f5d488e6f7b1212f594d..8889e12802a96ef260485218f946e795e999a1bb 100644
+--- a/drivers/block/virtio_blk.c
++++ b/drivers/block/virtio_blk.c
+@@ -16,6 +16,11 @@
+ #include <linux/numa.h>
+ #include <linux/vmalloc.h>
+ #include <uapi/linux/virtio_ring.h>
++#ifdef CONFIG_VIRTIO_BLK_HOST_WINDOW
++#include <linux/dax.h>
++#include <linux/of.h>
++#include <linux/pfn.h>
++#endif
+ 
+ #define PART_BITS 4
+ #define VQ_NAME_LEN 16
+@@ -83,6 +88,13 @@ struct virtio_blk {
+ 
+ 	/* For zoned device */
+ 	unsigned int zone_sectors;
++
++#ifdef CONFIG_VIRTIO_BLK_HOST_WINDOW
++	/* The host window of a read-only disk and its DAX device, or NULL */
++	struct dax_device *dax_dev;
++	phys_addr_t host_window;
++	u64 host_window_size;
++#endif
+ };
+ 
+ struct virtblk_req {
+@@ -1428,6 +1440,144 @@ static int virtblk_read_limits(struct virtio_blk *vblk,
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_VIRTIO_BLK_HOST_WINDOW
++/*
++ * A host window: the host maps a read-only disk's contents at a
++ * guest-physical range of reserved pages ("van,host-window" = <base size>
++ * on the device tree node of the disk's transport): they have struct
++ * pages, which the page allocator never owns, and the kernel reads them
++ * at __va(). The disk then has a DAX device for the range, which
++ * device-mapper's linear target passes through (CONFIG_DAX_BLOCK_HOSTS),
++ * so a read-only filesystem can map file data from the host's file
++ * instead of a copy in the page cache (CONFIG_EXT4_RO_DAX_MAP).
++ */
++static long virtblk_dax_direct_access(struct dax_device *dax_dev, pgoff_t pgoff,
++				      long nr_pages, enum dax_access_mode mode,
++				      void **kaddr, unsigned long *pfn)
++{
++	struct virtio_blk *vblk = dax_get_private(dax_dev);
++	u64 pages = vblk->host_window_size >> PAGE_SHIFT;
++	phys_addr_t phys;
++
++	if (mode != DAX_ACCESS)
++		return -EOPNOTSUPP;
++	if (pgoff >= pages)
++		return -ERANGE;
++	phys = vblk->host_window + ((phys_addr_t)pgoff << PAGE_SHIFT);
++	if (kaddr)
++		*kaddr = __va(phys);
++	if (pfn)
++		*pfn = PHYS_PFN(phys);
++	return min_t(u64, nr_pages, pages - pgoff);
++}
++
++/* The window is read-only: nothing is zeroed or written through it */
++static int virtblk_dax_zero_page_range(struct dax_device *dax_dev, pgoff_t pgoff,
++				       size_t nr_pages)
++{
++	return -EROFS;
++}
++
++static size_t virtblk_dax_recovery_write(struct dax_device *dax_dev, pgoff_t pgoff,
++					 void *addr, size_t bytes, struct iov_iter *iter)
++{
++	return 0;
++}
++
++static const struct dax_operations virtblk_dax_ops = {
++	.direct_access = virtblk_dax_direct_access,
++	.zero_page_range = virtblk_dax_zero_page_range,
++	.recovery_write = virtblk_dax_recovery_write,
++};
++
++/* Every page of [base, base + size) is a reserved page */
++static bool virtblk_window_reserved(u64 base, u64 size)
++{
++	unsigned long pfn;
++
++	for (pfn = PHYS_PFN(base); pfn < PHYS_PFN(base + size); pfn++) {
++		if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn)))
++			return false;
++		cond_resched();
++	}
++	return true;
++}
++
++/*
++ * The disk's host window: true when it has one it can use (a read-only
++ * disk, a page-aligned window of reserved pages that covers it)
++ */
++static bool virtblk_read_host_window(struct virtio_blk *vblk)
++{
++	struct virtio_device *vdev = vblk->vdev;
++	struct device_node *np = vdev->dev.parent ? vdev->dev.parent->of_node : NULL;
++	u64 window[2], capacity;
++
++	vblk->dax_dev = NULL;
++	vblk->host_window = 0;
++	vblk->host_window_size = 0;
++	if (!np || of_property_read_u64_array(np, "van,host-window", window, 2))
++		return false;
++	virtio_cread(vdev, struct virtio_blk_config, capacity, &capacity);
++	if (!virtio_has_feature(vdev, VIRTIO_BLK_F_RO) || !window[1] ||
++	    !PAGE_ALIGNED(window[0]) || !PAGE_ALIGNED(window[1]) ||
++	    window[0] + window[1] < window[0] ||
++	    capacity > (window[1] >> SECTOR_SHIFT) ||
++	    !virtblk_window_reserved(window[0], window[1])) {
++		dev_warn(&vdev->dev, "host window %#llx+%#llx unusable\n",
++			 window[0], window[1]);
++		return false;
++	}
++	vblk->host_window = window[0];
++	vblk->host_window_size = window[1];
++	return true;
++}
++
++static void virtblk_add_dax(struct virtio_blk *vblk)
++{
++	struct dax_device *dax_dev = alloc_dax(vblk, &virtblk_dax_ops);
++
++	if (IS_ERR(dax_dev)) {
++		dev_warn(&vblk->vdev->dev, "no DAX device for the host window: %ld\n",
++			 PTR_ERR(dax_dev));
++		return;
++	}
++	set_dax_nocache(dax_dev);
++	set_dax_nomc(dax_dev);
++	if (dax_add_host(dax_dev, vblk->disk)) {
++		kill_dax(dax_dev);
++		put_dax(dax_dev);
++		return;
++	}
++	vblk->dax_dev = dax_dev;
++	dev_info(&vblk->vdev->dev, "[%s] host window %pa+%#llx: DAX device\n",
++		 vblk->disk->disk_name, &vblk->host_window, vblk->host_window_size);
++}
++
++static void virtblk_remove_dax(struct virtio_blk *vblk)
++{
++	if (!vblk->dax_dev)
++		return;
++	dax_remove_host(vblk->disk);
++	kill_dax(vblk->dax_dev);
++	put_dax(vblk->dax_dev);
++	vblk->dax_dev = NULL;
++}
++#else
++static inline bool virtblk_read_host_window(struct virtio_blk *vblk)
++{
++	return false;
++}
++
++static inline void virtblk_add_dax(struct virtio_blk *vblk)
++{
++}
++
++static inline void virtblk_remove_dax(struct virtio_blk *vblk)
++{
++}
++#endif
++
+ static int virtblk_probe(struct virtio_device *vdev)
+ {
+ 	struct virtio_blk *vblk;
+@@ -1499,6 +1649,8 @@ static int virtblk_probe(struct virtio_device *vdev)
+ 
+ 	if (virtblk_get_cache_mode(vdev))
+ 		lim.features |= BLK_FEAT_WRITE_CACHE;
++	if (virtblk_read_host_window(vblk))
++		lim.features |= BLK_FEAT_DAX;
+ 
+ 	vblk->disk = blk_mq_alloc_disk(&vblk->tag_set, &lim, vblk);
+ 	if (IS_ERR(vblk->disk)) {
+@@ -1533,6 +1685,9 @@ static int virtblk_probe(struct virtio_device *vdev)
+ 			goto out_cleanup_disk;
+ 	}
+ 
++	if (blk_queue_dax(vblk->disk->queue))
++		virtblk_add_dax(vblk);
++
+ 	err = device_add_disk(&vdev->dev, vblk->disk, virtblk_attr_groups);
+ 	if (err)
+ 		goto out_cleanup_disk;
+@@ -1540,6 +1695,7 @@ static int virtblk_probe(struct virtio_device *vdev)
+ 	return 0;
+ 
+ out_cleanup_disk:
++	virtblk_remove_dax(vblk);
+ 	put_disk(vblk->disk);
+ out_free_tags:
+ 	blk_mq_free_tag_set(&vblk->tag_set);
+@@ -1561,6 +1717,7 @@ static void virtblk_remove(struct virtio_device *vdev)
+ 	/* Make sure no work handler is accessing the device. */
+ 	flush_work(&vblk->config_work);
+ 
++	virtblk_remove_dax(vblk);
+ 	del_gendisk(vblk->disk);
+ 	blk_mq_free_tag_set(&vblk->tag_set);
+ 

@@ -30,8 +30,8 @@
  * (the engine's page provider, inside engine_run(), and the fault hook,
  * from the host's handler of a synchronous fault in kernel code) and never
  * asynchronously: interrupts are bits the host sets in *pending, which the
- * kernel polls (when it enables interrupts, in cpu_relax(), after an
- * engine run, after idle_wait()).
+ * kernel polls (when it enables interrupts, in cpu_relax(), at voluntary
+ * preemption points, after an engine run, after idle_wait()).
  */
 #ifndef VAN_KERNEL_BRIDGE_H
 #define VAN_KERNEL_BRIDGE_H
@@ -46,7 +46,7 @@
 extern "C" {
 #endif
 
-#define VAN_BRIDGE_ABI_VERSION	1ull
+#define VAN_BRIDGE_ABI_VERSION	2ull
 #define VAN_BRIDGE_MAGIC	0x4744495242524156ull	/* "VANBRIDG" */
 
 /*
@@ -66,6 +66,32 @@ extern "C" {
 #define VAN_BRIDGE_PENDING_TIMER	0x1ull	/* the timer expired */
 #define VAN_BRIDGE_PENDING_TIMER_USER	0x2ull	/* ... while the vCPU ran guest code */
 #define VAN_BRIDGE_PENDING_DEVICE	0x4ull	/* a device interrupt line became pending */
+/* the host was suspended: time_suspended() grew */
+#define VAN_BRIDGE_PENDING_RESUMED	0x8ull
+
+/*
+ * vcpu_hint(): what the vCPU runs, for the host's scheduling of its thread
+ * (on Darwin its QoS class). The nice value is in the low byte (nice + 20,
+ * 0..39), then the scheduling policy and the class of the task's cpuset
+ * (Android's cpusets, by name).
+ */
+#define VAN_BRIDGE_HINT_NICE_MASK		0xffull
+#define VAN_BRIDGE_HINT_POLICY_SHIFT		8
+#define VAN_BRIDGE_HINT_POLICY_MASK		(0xfull << VAN_BRIDGE_HINT_POLICY_SHIFT)
+#define VAN_BRIDGE_HINT_POLICY_NORMAL		0ull	/* SCHED_NORMAL */
+#define VAN_BRIDGE_HINT_POLICY_BATCH		1ull	/* SCHED_BATCH */
+#define VAN_BRIDGE_HINT_POLICY_IDLE		2ull	/* SCHED_IDLE */
+#define VAN_BRIDGE_HINT_POLICY_RT		3ull	/* SCHED_FIFO, SCHED_RR, SCHED_DEADLINE */
+#define VAN_BRIDGE_HINT_CPUSET_SHIFT		12
+#define VAN_BRIDGE_HINT_CPUSET_MASK		(0xfull << VAN_BRIDGE_HINT_CPUSET_SHIFT)
+#define VAN_BRIDGE_HINT_CPUSET_NONE		0ull	/* the root cpuset or another name */
+#define VAN_BRIDGE_HINT_CPUSET_TOP_APP		1ull	/* top-app */
+#define VAN_BRIDGE_HINT_CPUSET_FOREGROUND	2ull	/* foreground, camera-daemon */
+#define VAN_BRIDGE_HINT_CPUSET_BACKGROUND	3ull	/* background */
+#define VAN_BRIDGE_HINT_CPUSET_SYSTEM_BACKGROUND 4ull	/* system-background */
+#define VAN_BRIDGE_HINT_CPUSET_RESTRICTED	5ull	/* restricted */
+#define VAN_BRIDGE_HINT_KTHREAD			(1ull << 16)	/* a kernel thread */
+#define VAN_BRIDGE_HINT_IDLE			(1ull << 17)	/* the idle task: nothing to run */
 
 /* Protections of window mappings */
 #define VAN_BRIDGE_PROT_READ	0x1ull
@@ -173,9 +199,12 @@ struct van_bridge {
 	 * address window_base + P. [0, mem_start) is the image's read-only
 	 * part (aliased from the signed image, never written); RAM is one
 	 * host memory object from mem_start to ram_end: the image's data and
-	 * BSS (loaded and relocated), then free RAM. Above ram_end, to the
-	 * end of the window, is the kernel's virtual area (vmalloc), reserved
-	 * without access until mem_map() maps RAM there.
+	 * BSS (loaded and relocated), then free RAM. [ram_end, files_end) is
+	 * the files area: read-only host files the host maps there (the
+	 * runtime's host windows of read-only disks), part of the kernel's
+	 * physical memory but never given to its page allocator. Above
+	 * files_end, to the end of the window, is the kernel's virtual area
+	 * (vmalloc), reserved without access until mem_map() maps RAM there.
 	 */
 	/*
 	 * 16384 on Apple hosts; every mapping is in these pages. A power of
@@ -193,6 +222,7 @@ struct van_bridge {
 	uint64_t window_size;
 	uint64_t mem_start;		/* guest-physical start of RAM (the first writable page) */
 	uint64_t ram_end;		/* guest-physical end of RAM */
+	uint64_t files_end;		/* guest-physical end of the files area (ram_end: none) */
 
 	/* Boot inputs, valid until the entry returns */
 	const char *cmdline;		/* the kernel command line, NUL-terminated */
@@ -214,7 +244,7 @@ struct van_bridge {
 	 * virtual area with prot (VAN_BRIDGE_PROT_*), replacing what was
 	 * there: the same memory as its linear mapping. -EINVAL for an
 	 * address, offset or length that is not host-page aligned, or a range
-	 * outside RAM or the virtual area.
+	 * outside RAM (the files area included) or the virtual area.
 	 */
 	int64_t (*mem_map)(uint64_t addr, uint64_t phys, uint64_t len, uint64_t prot);
 	/* Back to reserved without access (the virtual area only) */
@@ -241,6 +271,15 @@ struct van_bridge {
 	 * at once when *pending is nonzero.
 	 */
 	void (*idle_wait)(uint64_t deadline);
+	/*
+	 * Host time that time_monotonic() leaves out (ns, any thread): the
+	 * time the host process was suspended (stopped, or not run at all by
+	 * its system, as an iOS application in the background), which the
+	 * kernel adds to its boot and real-time clocks as time asleep. It
+	 * only grows; the host raises VAN_BRIDGE_PENDING_RESUMED when it
+	 * does. time_monotonic() and the timer's deadlines never count it.
+	 */
+	uint64_t (*time_suspended)(void);
 
 	/* ---- logging and entropy ---- */
 
@@ -312,6 +351,11 @@ struct van_bridge {
 	int64_t (*vcpu_start)(uint64_t cpu, void (*entry)(uint64_t cpu), void *stack_top);
 	/* Ends cpu's engine run at its next block boundary and its idle wait; any thread */
 	void (*vcpu_kick)(uint64_t cpu);
+	/*
+	 * What cpu runs from now on (VAN_BRIDGE_HINT_*), called by that vCPU
+	 * when it changes (at a context switch)
+	 */
+	void (*vcpu_hint)(uint64_t cpu, uint64_t hint);
 
 	/* ---- faults and the end ---- */
 

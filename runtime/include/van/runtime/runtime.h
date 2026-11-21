@@ -52,6 +52,30 @@ struct RamInfo {
     uint64_t size = 0;
 };
 
+// What the host of a freestanding kernel offers the runtime beyond the C
+// ABI (the kernel runs in the host's process): read-only files mapped
+// into the kernel's physical memory, and RAM faulted in ahead of the
+// kernel. The Linux-host kernel has none. Set before van_um_host_init().
+class KernelServices {
+public:
+    virtual ~KernelServices() = default;
+    // Maps [0, size) of fd read-only at a guest-physical range of the
+    // files area after RAM, which the kernel reserves (its pages have
+    // struct pages, the kernel reads them at its linear address), at host
+    // address *host (the window's); false with the reason. The host sized
+    // the area by the option file's read-only disks. The mapping lasts as
+    // long as the process.
+    virtual bool map_file(int fd, uint64_t size, uint64_t* gpa, void** host, std::string* error) = 0;
+    // Faults RAM [offset, offset + length) in without changing it (on a
+    // thread of the caller's, never the vCPU)
+    virtual void prefault_ram(uint64_t offset, uint64_t length) = 0;
+    // Writes the host's lifecycle counts (the vCPU's scheduling classes,
+    // suspensions) to its log, tagged with when ("boot completed")
+    virtual void report(const char* when) = 0;
+};
+void set_kernel_services(KernelServices* services);
+KernelServices* kernel_services();
+
 enum class UserMode { Engine, Ptrace, Seccomp };
 
 class Runtime {

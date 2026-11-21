@@ -228,6 +228,16 @@ endif()
 van_target_defaults(van-runtime-test-config)
 van_add_test(NAME runtime-config SUITE unit COMMAND van-runtime-test-config)
 
+# The host's lifecycle without a kernel: the guest's clock across
+# suspensions, the vCPU hints' scheduling classes, the working set
+if(TARGET van_kernel_host)
+    add_executable(van-runtime-test-host-lifecycle tests/test_host_lifecycle.cpp)
+    target_link_libraries(van-runtime-test-host-lifecycle PRIVATE van_kernel_host)
+    target_include_directories(van-runtime-test-host-lifecycle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    van_target_defaults(van-runtime-test-host-lifecycle)
+    van_add_test(NAME runtime-host-lifecycle SUITE unit COMMAND van-runtime-test-host-lifecycle)
+endif()
+
 add_executable(van-runtime-test-kernel-image tests/test_kernel_image.cpp)
 target_link_libraries(van-runtime-test-kernel-image PRIVATE van_kernel_image)
 target_include_directories(van-runtime-test-kernel-image PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
