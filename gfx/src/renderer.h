@@ -69,6 +69,7 @@ private:
 
     std::string vendor_, renderer_string_, version_;
     int gles_major_ = 2, gles_minor_ = 0;
+    bool read_color_buffer_dma_ = false;
 
     // Frames for config_.present: gfxstream's FrameReady event (one per
     // guest post, on the posting render thread) counts posts; the frame

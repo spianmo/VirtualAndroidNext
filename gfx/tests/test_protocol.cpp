@@ -164,7 +164,34 @@ constexpr uint32_t kW = 320;
 constexpr uint32_t kH = 480;
 constexpr uint32_t kDpi = 240;
 
-int start_renderer()
+// goldfish_address_space memory as the board shows it: one host buffer at
+// a guest-physical range of the area. The DMA hook translates into it; the
+// renderer must read and write it in place.
+struct FakeDeviceMemory {
+    static constexpr uint64_t kBase = 0x800000000ull + 0x200000;
+    static constexpr size_t kSize = 2 * size_t{kW} * kH * 4 + 0x10000;
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(kSize);
+    std::mutex mu;
+    std::vector<uint64_t> lookups;
+    int maps = 0;
+} g_devmem;
+
+void* devmem_host_addr(void*, uint64_t gpa)
+{
+    std::lock_guard lock(g_devmem.mu);
+    g_devmem.lookups.push_back(gpa);
+    if (gpa < FakeDeviceMemory::kBase || gpa - FakeDeviceMemory::kBase >= FakeDeviceMemory::kSize) return nullptr;
+    return g_devmem.bytes.data() + (gpa - FakeDeviceMemory::kBase);
+}
+int devmem_map_user(void*, uint64_t, void*, uint64_t)
+{
+    std::lock_guard lock(g_devmem.mu);
+    g_devmem.maps++;
+    return 0;
+}
+void devmem_unmap_user(void*, uint64_t, uint64_t) {}
+
+int start_renderer(bool shared_slots = false)
 {
     VanGfxConfig cfg{};
     cfg.struct_size = sizeof(cfg);
@@ -181,6 +208,12 @@ int start_renderer()
     cfg.present = on_present;
     cfg.log = on_log;
     cfg.min_log_level = VAN_GFX_LOG_INFO;
+    if (shared_slots) {
+        cfg.dma_host_addr = devmem_host_addr;
+        cfg.shared_slots = 1;
+        cfg.map_user_memory = devmem_map_user;
+        cfg.unmap_user_memory = devmem_unmap_user;
+    }
     if (g_api.init(&cfg) != 0) return -1;
     return g_api.register_services();
 }
@@ -393,6 +426,8 @@ enum : uint32_t {
     OP_rcUpdateColorBuffer = 10024,
     OP_rcCreateSyncKHR = 10029,
     OP_rcSetPuid = 10033,
+    OP_rcUpdateColorBufferDMA = 10034,
+    OP_rcReadColorBufferDMA = 10064,
     OP_glClear = 2063,
     OP_glClearColor = 2064,
     OP_glDisable = 2086,
@@ -478,6 +513,15 @@ public:
         Packet p(OP_rcUpdateColorBuffer);
         p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE);
         p.in(px.data(), static_cast<uint32_t>(px.size()));
+        send(p);
+        return static_cast<int32_t>(u32());
+    }
+    // The DMA forms: the pixels are guest memory at a guest-physical
+    // address, never in the stream.
+    int32_t color_buffer_dma(uint32_t op, uint32_t cb, uint32_t w, uint32_t h, uint64_t gpa)
+    {
+        Packet p(op);
+        p.u32(cb).u32(0).u32(0).u32(w).u32(h).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).u64(gpa).u32(w * h * 4);
         send(p);
         return static_cast<int32_t>(u32());
     }
@@ -637,6 +681,7 @@ TEST(protocol)
     CHECK(extensions.find("ANDROID_EMU_gles_max_version_") != std::string::npos);
     CHECK(!has_token(extensions, "ANDROID_EMU_read_color_buffer_dma"));
     CHECK(!has_token(extensions, "ANDROID_EMU_direct_mem"));
+    CHECK(info().read_color_buffer_dma == 0);
     CHECK(!has_token(extensions, "ANDROID_EMU_dma_v1"));
     CHECK(!has_token(extensions, "ANDROID_EMU_vulkan"));
 
@@ -857,6 +902,56 @@ TEST(teardown_open)
     const VanGfxInfo i = info();
     CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
     CHECK(g_api.teardown(1000) == 0);  // idempotent
+}
+
+// With goldfish_address_space's shared slots and DMA the renderer offers
+// read_color_buffer_dma (direct memory, the shared-slots allocator), and the
+// DMA commands read and write the guest's memory in place: the pixels never
+// travel in the stream.
+TEST(dma)
+{
+    REQUIRE(start_renderer(true) == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    const std::string extensions = gl.gl_string(GL_EXTENSIONS);
+    CHECK(has_token(extensions, "ANDROID_EMU_read_color_buffer_dma"));
+    CHECK(has_token(extensions, "ANDROID_EMU_direct_mem"));
+    CHECK(has_token(extensions, "ANDROID_EMU_has_shared_slots_host_memory_allocator"));
+    CHECK(!has_token(extensions, "ANDROID_EMU_vulkan"));
+    CHECK(info().read_color_buffer_dma == 1);
+
+    // mapper.ranchu's order: no context, a color buffer, its CPU copy in
+    // device memory.
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    const size_t n = size_t{kW} * kH * 4;
+    const uint64_t up = FakeDeviceMemory::kBase + 0x1000, down = FakeDeviceMemory::kBase + 0x2000 + n;
+    const std::vector<uint8_t> pattern = gradient(kW, kH);
+    std::memcpy(g_devmem.bytes.data() + (up - FakeDeviceMemory::kBase), pattern.data(), n);
+    // flushToHost(): rcUpdateColorBufferDMA reads the guest's buffer.
+    CHECK(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, up) == 0);
+    CHECK(gl.read_color_buffer(cb, kW, kH) == pattern);
+    // readFromHost(): rcReadColorBufferDMA writes the guest's buffer.
+    std::memset(g_devmem.bytes.data() + (down - FakeDeviceMemory::kBase), 0, n);
+    CHECK(gl.color_buffer_dma(OP_rcReadColorBufferDMA, cb, kW, kH, down) == 0);
+    CHECK(std::memcmp(g_devmem.bytes.data() + (down - FakeDeviceMemory::kBase), pattern.data(), n) == 0);
+    CHECK(gl.renderer_version() == 1);  // the stream carried only the 4-byte results
+    {
+        std::lock_guard lock(g_devmem.mu);
+        CHECK(std::find(g_devmem.lookups.begin(), g_devmem.lookups.end(), up) != g_devmem.lookups.end());
+        CHECK(std::find(g_devmem.lookups.begin(), g_devmem.lookups.end(), down) != g_devmem.lookups.end());
+        CHECK(g_devmem.maps == 0);  // renderer memory only with Vulkan
+    }
+    ref.close();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
 }
 
 int main(int argc, char** argv)

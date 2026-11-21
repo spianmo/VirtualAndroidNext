@@ -20,7 +20,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 |---|---|
 | `include/van/gfx/van_gfx.h` | the C API the runtime loads with `dlopen()` |
 | `src/api.cpp` | API entry points, global state |
-| `src/renderer.{h,cpp}` | gfxstream `RenderLib`/`Renderer` setup, features, goldfish_sync and DMA hooks, frames, bounded stop |
+| `src/renderer.{h,cpp}` | gfxstream `RenderLib`/`Renderer` setup, features, goldfish_sync, DMA and VM-memory hooks, frames, bounded stop |
 | `src/opengles_pipe.cpp` | the `opengles` service on a `RenderChannel` |
 | `src/process_pipe.cpp` | `GLProcessPipe` and `refcount` |
 | `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
@@ -101,7 +101,9 @@ VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
 | `guest_api_level` | profile | |
 | `pipe` | devices' pipe core | `add_type` = `android_pipe_add_type`, `host_close` / `host_signal_wake` = `android_pipe_host_close` / `_signal_wake`, `lock` / `unlock` = `PipeCore::global().lock()` / `unlock()` |
 | `sync` | `goldfish::GoldfishSync` | `create_timeline`, `create_fence`, `timeline_inc`, `destroy_timeline`, `register_trigger_wait` (an `fn` of NULL unregisters); all NULL: no native sync |
-| `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_address(gpa)` | `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA`; unused until DMA is advertised (below) |
+| `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_address(gpa)` | `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA` read and write the guest's goldfish_address_space memory in place (mapper.ranchu's CPU copies of GPU buffers); also gfxstream's `lookup_user_memory` |
+| `shared_slots` | 1 when the board has goldfish_address_space (its shared-slots sub-device) | with `dma_host_addr`: `GlDirectMem` and `HasSharedSlotsHostMemoryAllocator` on, so the guest gets `ANDROID_EMU_read_color_buffer_dma` and gralloc allocates from shared slots |
+| `map_user_memory`, `unmap_user_memory` | `goldfish::GoldfishAddressSpace::map_user_memory()` / `unmap_user_memory()` | gfxstream's VM operations: the renderer's own memory shown to the guest at a guest-physical address the guest reserved (Vulkan's `vkMapMemoryIntoAddressSpaceGOOGLE`; nothing calls them with Vulkan off) |
 | `present` | runtime | frames (below); NULL: none |
 | `feature_overrides`, `log`, `min_log_level` | runtime | `VAN_GFX_FEATURES` (environment) is applied after `feature_overrides` |
 
@@ -115,8 +117,10 @@ Rules:
 - Wakes and host closes for the guest come from inside a callback (same
   thread, lock held) or from the library's waker thread, which takes the pipe
   lock. Renderer threads never take it. A closed pipe never receives a wake.
-- `sync`, `dma_host_addr`, `present` and `log` run on renderer threads
-  without the pipe lock; they must not block on the guest. `create_timeline`
+- `sync`, `dma_host_addr`, `map_user_memory`, `unmap_user_memory`,
+  `present` and `log` run on renderer threads without the pipe lock; they
+  must not block on the guest (an unmap waits at most for the engine's
+  current run, runtime/README.md). `create_timeline`
   and `create_fence` may wait for the guest's reply (goldfish_sync bounds it),
   so the guest must keep running while they wait.
 - `van_gfx_teardown(timeout_ms)`: call it without the pipe lock. It refuses
@@ -151,17 +155,18 @@ zero-copy IOSurface present beside this readback path.
   at the pinned revision).
 - Features (`src/renderer.cpp`): on: `EglOnEgl`, `Surfaceless` (Linux),
   `GlesDynamicVersion`, `HostComposition`, `HwcMultiConfigs`, `RefCountPipe`,
-  `YuvCache`, `GlAsyncSwap` (with goldfish_sync). Off: `GlDma`, `GlDma2`,
-  `GlDirectMem`, `HasSharedSlotsHostMemoryAllocator` (so no
-  `ANDROID_EMU_read_color_buffer_dma`), `Vulkan`, virtio-gpu features,
+  `YuvCache`, `GlAsyncSwap` (with goldfish_sync), `GlDirectMem` and
+  `HasSharedSlotsHostMemoryAllocator` (with `shared_slots` and
+  `dma_host_addr`: they make `ANDROID_EMU_read_color_buffer_dma`, which
+  mapper.ranchu requires for CPU reads of GPU buffers, `screencap` among
+  them). Off: `GlDma`, `GlDma2`, `Vulkan`, virtio-gpu features,
   `Yuv420888ToNv21`, `GlPipeChecksum`, `NoDelayCloseColorBuffer`. The guest
   sees `ANDROID_EMU_native_sync_v2` only (v3/v4 need `HOST`), host
   composition v1/v2, YUV cache, HWC multi-configs, color transform, power
-  mode, `gles_max_version_3_1`.
-- Known API 37 gaps (research R1): `mapper.ranchu` aborts on CPU reads of GPU
-  buffers (`screencap`) without `read_color_buffer_dma`, which needs
-  `GlDirectMem` + `HasSharedSlotsHostMemoryAllocator` and the shared-slots
-  host-memory sub-device of goldfish_address_space; boot does not need it.
+  mode, `gles_max_version_3_1`, and with shared slots direct memory, the
+  shared-slots allocator and read color buffer DMA.
+  `VanGfxInfo.read_color_buffer_dma` says whether the guest is offered it
+  (an override can turn it off).
 
 ## Tests
 
@@ -172,6 +177,7 @@ zero-copy IOSurface present beside this readback path.
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
+| `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results); the `protocol` case checks they are absent without shared slots |
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
 library) and an EGL driver; they run each case in its own process (one
@@ -216,5 +222,5 @@ The same `van_gfx.h`, services and renderer glue; what changes:
    into an IOSurface-backed ANGLE pbuffer, as libva_gfx does) next to the
    readback path; the runtime chooses it at init.
 3. Package `van_gfx` as a framework; the runtime resolves the same symbols.
-4. ReadColorBufferDma (shared-slots host memory in goldfish_address_space),
-   then Vulkan (MoltenVK) as separate steps.
+4. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
+   guest through `map_user_memory`.

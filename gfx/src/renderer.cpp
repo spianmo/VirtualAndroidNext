@@ -26,6 +26,9 @@ constexpr uint32_t kGlUnsignedByte = 0x1401;
 VanGfxSyncHost g_sync{};
 void* (*g_dma)(void*, uint64_t) = nullptr;
 void* g_dma_opaque = nullptr;
+int (*g_map_user)(void*, uint64_t, void*, uint64_t) = nullptr;
+void (*g_unmap_user)(void*, uint64_t, uint64_t) = nullptr;
+void* g_memory_opaque = nullptr;
 std::atomic<bool> g_callbacks{false};
 
 bool sync_device_exists()
@@ -68,6 +71,34 @@ void* dma_host_addr(uint64_t gpa)
 
 void dma_unlock(uint64_t) {}
 
+// gfxstream's VM operations: only the guest-memory ones have a board side.
+void vm_map_user_memory(uint64_t gpa, void* hva, uint64_t size)
+{
+    if (!g_callbacks.load() || !g_map_user) {
+        gfx_log(VAN_GFX_LOG_ERROR, "renderer memory 0x%llx+0x%llx: no device memory to show it in",
+            static_cast<unsigned long long>(gpa), static_cast<unsigned long long>(size));
+        return;
+    }
+    if (g_map_user(g_memory_opaque, gpa, hva, size) != 0) {
+        gfx_log(VAN_GFX_LOG_ERROR, "renderer memory 0x%llx+0x%llx: refused by the board",
+            static_cast<unsigned long long>(gpa), static_cast<unsigned long long>(size));
+    }
+}
+
+void vm_unmap_user_memory(uint64_t gpa, uint64_t size)
+{
+    if (g_callbacks.load() && g_unmap_user) g_unmap_user(g_memory_opaque, gpa, size);
+}
+
+void vm_register_vulkan_instance(uint64_t, const char*) {}
+void vm_unregister_vulkan_instance(uint64_t) {}
+void vm_set_skip_snapshot_save(bool) {}
+void vm_set_skip_snapshot_save_reason(uint32_t) {}
+void vm_set_snapshot_uses_vulkan() {}
+void vm_add_crash_reporter_log(const char* message) { gfx_log(VAN_GFX_LOG_ERROR, "gfxstream: %s", message); }
+
+bool shared_slots_on(const VanGfxConfig& cfg) { return cfg.shared_slots && cfg.dma_host_addr; }
+
 void gfxstream_log(gfxstream_logging_level level, const char* file, int line, const char*,
                    const char* message)
 {
@@ -99,8 +130,10 @@ gfxstream_logging_level gfxstream_level(int ours)
 }
 
 // The feature set of a goldfish-pipe guest (gltransport=pipe) on a host
-// without goldfish DMA, direct memory or address-space graphics: what the
-// stock emulator negotiates with API 33-37, minus those and minus Vulkan.
+// without goldfish DMA or address-space graphics: what the stock emulator
+// negotiates with API 33-37, minus those and minus Vulkan. Direct memory and
+// the shared-slots allocator (which make ANDROID_EMU_read_color_buffer_dma)
+// need goldfish_address_space's shared slots and DMA.
 bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
 {
 #define VAN_FEATURE(name, value) GFXSTREAM_SET_BOOL_FEATURE_ON_CONDITION(&f, name, value)
@@ -111,7 +144,7 @@ bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
     VAN_FEATURE(AsyncComposeSupport, false);
     VAN_FEATURE(ExternalBlob, false);
     VAN_FEATURE(GlAsyncSwap, sync_device_exists());
-    VAN_FEATURE(GlDirectMem, false);
+    VAN_FEATURE(GlDirectMem, shared_slots_on(cfg));
     VAN_FEATURE(GlDma, false);
     VAN_FEATURE(GlDma2, false);
     VAN_FEATURE(GlPipeChecksum, false);
@@ -119,7 +152,7 @@ bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
     VAN_FEATURE(GlesDynamicVersion, true);
     VAN_FEATURE(GrallocSync, false);
     VAN_FEATURE(GuestVulkanOnly, false);
-    VAN_FEATURE(HasSharedSlotsHostMemoryAllocator, false);
+    VAN_FEATURE(HasSharedSlotsHostMemoryAllocator, shared_slots_on(cfg));
     VAN_FEATURE(HostComposition, true);
     VAN_FEATURE(HwcMultiConfigs, true);
     VAN_FEATURE(Minigbm, false);
@@ -161,6 +194,9 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     g_sync = cfg.sync;
     g_dma = cfg.dma_host_addr;
     g_dma_opaque = cfg.dma_opaque;
+    g_map_user = cfg.map_user_memory;
+    g_unmap_user = cfg.unmap_user_memory;
+    g_memory_opaque = cfg.memory_opaque;
     g_callbacks.store(true);
 
     // Headless: no window system. Mesa's EGL needs the surfaceless platform
@@ -192,6 +228,18 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     lib.setSyncDevice(sync_create_timeline, sync_create_fence, sync_timeline_inc,
                       sync_destroy_timeline, sync_register_trigger_wait, sync_device_exists);
     lib.setDmaOps(gfxstream_dma_ops{dma_host_addr, dma_unlock});
+    gfxstream_vm_ops vm{};
+    vm.map_user_memory = vm_map_user_memory;
+    vm.unmap_user_memory = vm_unmap_user_memory;
+    vm.unmap_user_memory_async = vm_unmap_user_memory;
+    vm.lookup_user_memory = dma_host_addr;
+    vm.register_vulkan_instance = vm_register_vulkan_instance;
+    vm.unregister_vulkan_instance = vm_unregister_vulkan_instance;
+    vm.set_skip_snapshot_save = vm_set_skip_snapshot_save;
+    vm.set_skip_snapshot_save_reason = vm_set_skip_snapshot_save_reason;
+    vm.set_snapshot_uses_vulkan = vm_set_snapshot_uses_vulkan;
+    vm.add_crash_reporter_log = vm_add_crash_reporter_log;
+    lib.setVmOps(vm);
 
     const int w = static_cast<int>(cfg.display_width);
     const int h = static_cast<int>(cfg.display_height);
@@ -210,6 +258,9 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     self->vendor_ = strings.vendor;
     self->renderer_string_ = strings.renderer;
     self->version_ = strings.version;
+    // render_control.cpp: read_color_buffer_dma = GlDirectMem && HasSharedSlotsHostMemoryAllocator
+    self->read_color_buffer_dma_ =
+        features.GlDirectMem.enabled() && features.HasSharedSlotsHostMemoryAllocator.enabled();
 
     gfxstream::Renderer& r = *self->renderer_;
     r.setDisplayConfigs(0, w, h, dpi, dpi);
@@ -229,10 +280,11 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
         r.addListener(&self->listener_);
     }
 
-    gfx_log(VAN_GFX_LOG_INFO, "renderer %dx%d dpi %d @%u Hz: %s / %s / %s, guest GLES %d.%d, sync %s",
+    gfx_log(VAN_GFX_LOG_INFO,
+        "renderer %dx%d dpi %d @%u Hz: %s / %s / %s, guest GLES %d.%d, sync %s, read color buffer DMA %s",
         w, h, dpi, cfg.refresh_hz, self->vendor_.c_str(), self->renderer_string_.c_str(),
         self->version_.c_str(), self->gles_major_, self->gles_minor_,
-        sync_device_exists() ? "on" : "off");
+        sync_device_exists() ? "on" : "off", self->read_color_buffer_dma_ ? "on" : "off");
     return self;
 }
 
@@ -270,6 +322,7 @@ void Renderer::fill_info(VanGfxInfo& info) const
     std::snprintf(info.vendor, sizeof(info.vendor), "%s", vendor_.c_str());
     std::snprintf(info.renderer, sizeof(info.renderer), "%s", renderer_string_.c_str());
     std::snprintf(info.version, sizeof(info.version), "%s", version_.c_str());
+    info.read_color_buffer_dma = read_color_buffer_dma_ ? 1 : 0;
 }
 
 bool Renderer::read_last_posted(std::vector<uint8_t>& out)

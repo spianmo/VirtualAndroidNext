@@ -21,9 +21,9 @@
  *    callback (same thread, lock held) or from the library's waker thread,
  *    which takes the pipe lock with VanGfxPipeHost.lock() around them.
  *    Renderer threads never take the pipe lock.
- *  - Sync, DMA, present and log callbacks run on renderer threads without
- *    the pipe lock; they must not block on the guest or call back into
- *    van_gfx.
+ *  - Sync, DMA, memory, present and log callbacks run on renderer threads
+ *    without the pipe lock; they must not block on the guest or call back
+ *    into van_gfx.
  */
 #ifndef VAN_GFX_VAN_GFX_H
 #define VAN_GFX_VAN_GFX_H
@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-#define VAN_GFX_ABI_VERSION 1u
+#define VAN_GFX_ABI_VERSION 2u
 
 struct AndroidPipeFuncs; /* devices/include/van/devices/android_pipe.h */
 
@@ -102,7 +102,9 @@ typedef struct VanGfxConfig {
     VanGfxPipeHost pipe;  /* required */
     VanGfxSyncHost sync;  /* all NULL: no goldfish_sync (no native sync) */
     /* Guest-physical address -> host pointer for rcUpdateColorBufferDMA /
-     * rcReadColorBufferDMA; NULL: no DMA (those commands see no memory). */
+     * rcReadColorBufferDMA (goldfish_address_space memory, which the guest
+     * maps: the renderer reads and writes it in place); NULL: no DMA (those
+     * commands see no memory). */
     void *(*dma_host_addr)(void *opaque, uint64_t guest_paddr);
     void *dma_opaque;
     /* After guest posts on display 0 (rcFBPost, rcCompose), on the
@@ -116,6 +118,20 @@ typedef struct VanGfxConfig {
     void (*log)(void *opaque, int level, const char *message);
     void *log_opaque;
     int min_log_level;
+    /* Nonzero: goldfish_address_space serves the shared-slots host-memory
+     * allocator (sub-device 6). With dma_host_addr the renderer then turns
+     * on GlDirectMem and HasSharedSlotsHostMemoryAllocator, so the guest
+     * gets ANDROID_EMU_read_color_buffer_dma (mapper.ranchu's CPU reads of
+     * GPU buffers, screencap) and gralloc allocates from shared slots. */
+    uint32_t shared_slots;
+    /* Renderer memory shown to the guest without a copy (gfxstream's
+     * map_user_memory / unmap_user_memory): host memory the renderer owns
+     * at guest-physical gpa, inside a range the guest reserved in
+     * goldfish_address_space; 0 or -1. lookup_user_memory is dma_host_addr.
+     * NULL: none (gfxstream's map requests are dropped). */
+    int (*map_user_memory)(void *opaque, uint64_t gpa, void *host, uint64_t size);
+    void (*unmap_user_memory)(void *opaque, uint64_t gpa, uint64_t size);
+    void *memory_opaque;
 } VanGfxConfig;
 
 typedef struct VanGfxInfo {
@@ -131,6 +147,9 @@ typedef struct VanGfxInfo {
     uint32_t opengles_pipes;
     uint32_t process_pipes;
     uint32_t refcount_pipes;
+    /* 1: the guest is offered ANDROID_EMU_read_color_buffer_dma (shared
+     * slots and DMA in VanGfxConfig, not turned off by an override). */
+    uint32_t read_color_buffer_dma;
 } VanGfxInfo;
 
 /* Creates the renderer (EGL, GL threads). 0 on success, -1 on failure. */
