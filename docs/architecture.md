@@ -25,9 +25,10 @@ app (SwiftUI, Metal display, host bridges)
 ```
 
 Dependency direction is strictly downward; `engine`, `devices` and `images`
-do not depend on one another or on `runtime`. The kernel reaches the engine
-only through the runtime's host bridge; until the freestanding kernel exists,
-the Linux-host kernel build links the engine directly (see Kernel).
+do not depend on one another or on `runtime`. The freestanding kernel
+reaches the engine and the devices only through the runtime's bridge table;
+the Linux-host kernel builds, the references, link them directly (see
+Kernel).
 
 ## Kernel
 
@@ -76,21 +77,30 @@ the Linux-host kernel build links the engine directly (see Kernel).
   built in) runs EL0 on the A64 engine inside the kernel's host thread;
   `ptrace` and `seccomp` run it natively on a Linux aarch64 host and are the
   references. User page tables carry an execute-never bit.
-- Engine and host bridge: on the Linux build host the kernel links the
-  engine itself (`arch/arm64/um/os-Linux/engine-host.c` with
-  `libvan_engine.a` and `libstdc++.a` in one object, the kernel's codegen
-  flags, the C library's allocator). The freestanding kernel image links no
-  C++ runtime: `arch/um/include/shared/um_engine.h` becomes a table of
-  functions that the runtime fills (init, address space create and destroy,
-  TLB flush, code invalidation, run with budget and single step, kick), and
-  the kernel passes its page provider (`translate`) and pending-signal test
-  to `init` as callbacks instead of the host resolving kernel symbols. The
-  stack switch, the allocator and the C++ runtime move to `runtime/`, where
-  `libvan_engine` links with the platform's own C++ runtime. The Linux
-  build maps physical memory executable and checks that the temporary
-  directory allows it (`check_tmpexec()`) in every mode; the freestanding
-  kernel does both only for the ptrace and seccomp modes, which map it into
-  host processes (iOS forbids executable file mappings).
+- Engine and host bridge: the freestanding kernel
+  (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
+  image that links no library and makes no system call. Its one entry
+  point, `van_kernel_entry()`, takes the bridge table
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 1, also
+  in the image's ELF note): the window and its mappings in whole host
+  pages, clocks, the timer, the idle wait, the log, entropy, the engine
+  (init with the kernel's page provider, address spaces, TLB flush, code
+  invalidation, run with budget and single step, kick), the device runtime
+  (`um_host.h`'s calls), vCPU start (later, for S1), the fault hook and
+  the fatal end. Every slot takes and returns 64-bit scalars and pointers
+  only and nothing variadic (Darwin's calling convention differs from
+  AAPCS64 for both). Interrupts are bits the host sets in the table's
+  pending word and the kernel polls; no host signal reaches the kernel
+  except a synchronous fault of its own code, which the host passes to the
+  fault hook. The host (`runtime/`: the loader, the bridge, the engine's
+  stack, allocator and C++ runtime, the device runtime, the vCPU thread;
+  `van-kernel`) runs on Linux now; the Linux-host builds, which link the
+  engine (`arch/arm64/um/os-Linux/engine-host.c` with `libvan_engine.a`
+  and `libstdc++.a`, the C library's allocator) and the runtime into the
+  kernel, stay as references, with ptrace and seccomp. The Linux-host
+  builds map physical memory executable and check that the temporary
+  directory allows it (`check_tmpexec()`); the freestanding kernel maps
+  nothing executable.
 - Device memory (a PFN mapping outside physmem, such as the
   goldfish_address_space area at `0x8_0000_0000`): the runtime backs each
   block with its arena (`runtime/README.md`). In engine mode the page
@@ -121,8 +131,18 @@ the Linux-host kernel build links the engine directly (see Kernel).
   host (in that mode `AT_HWCAP` is the profile limited to the host's
   features), (2) engine backend replacing the ptrace stub, linked into the
   kernel on that host (done), (3) freestanding kernel image with the host
-  bridge table, (4) Darwin host, (5) iOS packaging (kernel ELF in a signed
-  `__TEXT` section, text aliased, data copied).
+  bridge table, loaded by the runtime on Linux with 16 KiB host pages
+  enforced (done), (4) Darwin host, (5) iOS packaging (kernel ELF in a
+  signed `__TEXT` section, text aliased, data copied).
+- Host pages: the freestanding kernel keeps 4 KiB guest pages; its host maps
+  only whole 16 KiB pages (the Apple page). Guest user memory needs no host
+  mapping (the engine translates 4 KiB pages); the linear map is the host's
+  RAM. vmalloc allocates aligned blocks of four contiguous frames and every
+  vmalloc and vmap area starts on 16 KiB, so the kernel's page table sync
+  maps its virtual area in whole host pages; a host page whose frames do not
+  form one 16 KiB page of RAM (`vmap()` of scattered pages: BPF ring
+  buffers) stays unmapped, and the fault hook emulates the kernel's loads
+  and stores there on the linear map (counted and logged).
 
 ## Guest images
 

@@ -258,8 +258,15 @@ kernel_bridge.h`).
   name one 16 KiB page of RAM at matching offsets with one protection,
   unmapped when none is present; any other host page stays unmapped and is
   reported (`host page ...: its pages are not one host page of RAM`,
-  counted, rate limited), so an access there faults (and panics) instead
-  of reaching other memory. Kernel stacks come from the linear map and
+  counted, rate limited); a kernel access there faults, and the fault hook
+  emulates the load or store on the linear map of the frames the entries
+  name (`arch/arm64/um/host_page_emul.c`: the register and pair forms with
+  their addressing modes, general and SIMD&FP registers, exclusive and
+  acquire/release forms; logged at every power of two, `host pages: N
+  kernel accesses emulated`). Users seen: the double mapping of BPF ring
+  buffers (bpfloader) and EROFS LZ4 decompression into `vm_map_ram()`
+  pages (API 37's system_dlkm: between 2^17 and 2^18 accesses in about
+  0.2 s of the boot). Kernel stacks come from the linear map and
   per-CPU memory from the page allocator (percpu-km on the uniprocessor
   kernel). No kernel user discards RAM (no balloon or page reporting); the
   bridge refuses a discard that is not in whole host pages.
@@ -788,11 +795,10 @@ them is `arch/um/include/shared/um_engine.h`.
   table).
 - The freestanding image: interrupts are polled, so kernel code that waits
   for one in a loop without `cpu_relax()` or enabling interrupts waits
-  forever (none is known after the delay-loop calibration);
-  a kernel mapping of pages that do not form whole 16 KiB host pages
-  (`vmap()` or `vm_map_ram()` of scattered pages) is not mapped and its
-  access panics (no boot test reports one; there is no fault-hook
-  emulation); the bridge is Linux-only so far (P1 adds Darwin).
+  forever (none is known after the delay-loop calibration); kernel
+  accesses to `vmap()`/`vm_map_ram()` mappings of scattered pages are
+  emulated one by one (correct, slow; a hot user would need a contiguous
+  allocation); the bridge is Linux-only so far (P1 adds Darwin).
 - Engine mode is uniprocessor: one engine context (vCPU, selected address
   space, stack, pending-signal deferral, TLB-sync ranges) and a TLB sync
   at user entry. SMP needs a per-vCPU engine context, per-thread signal
