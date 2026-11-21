@@ -4,8 +4,10 @@
 // that need no kernel: the guest's clock across suspensions of the process
 // (guest_clock.h, on a host clock the test moves), the platform timer
 // armed again from its own callback (as the host does when a deadline
-// armed before a suspension comes early) and the vCPU hint's scheduling
-// class (vcpu_qos.h).
+// armed before a suspension comes early), the vCPU hint's scheduling class
+// (vcpu_qos.h) and the working set's file, traces and RAM residency
+// (working_set.h).
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -18,7 +20,9 @@
 #include "guest_clock.h"
 #include "kernel_host_platform.h"
 #include "vcpu_qos.h"
+#include "working_set.h"
 
+using namespace van::runtime;
 using namespace van::runtime::kernel;
 
 namespace {
@@ -217,3 +221,75 @@ TEST(qos_of_hints)
     CHECK(vcpu_hint(0, rt, top) == (20 | (3ull << 8) | (1ull << 12)));
 }
 
+TEST(working_set_round_trip)
+{
+    WorkingSetData d;
+    d.ram_size = 4ull << 30;
+    d.ram_page = 16384;
+    d.ram = {{0, 16384}, {65536, 1u << 20}};
+    d.disks.push_back(WorkingSetDisk{0, 1898971136, 123456789, "/images/a b/system.img", {{0, 16384}, {32768, 49152}}});
+    d.disks.push_back(WorkingSetDisk{4, 101711872, 7, "/images/vendor.img", {}});
+    const std::string text = format_working_set(d);
+    WorkingSetData e;
+    std::string why;
+    REQUIRE(parse_working_set(text, e, &why));
+    CHECK(e.ram_size == d.ram_size && e.ram_page == d.ram_page);
+    REQUIRE(e.ram.size() == 2);
+    CHECK(e.ram[1].offset == 65536 && e.ram[1].length == (1u << 20));
+    REQUIRE(e.disks.size() == 2);
+    CHECK(e.disks[0].path == "/images/a b/system.img");
+    CHECK(e.disks[0].mtime_ns == 123456789);
+    REQUIRE(e.disks[0].ranges.size() == 2);
+    CHECK(e.disks[0].ranges[1].offset == 32768 && e.disks[0].ranges[1].length == 49152);
+    CHECK(e.disks[1].slot == 4 && e.disks[1].ranges.empty());
+    CHECK(e.ram_bytes() == 16384 + (1u << 20));
+    CHECK(e.disk_bytes() == 65536);
+
+    // refused: another format, ranges out of order, past the end, before a disk
+    const char* bad[] = {
+        "van-working-set 2\nram 1 1\n",
+        "van-working-set 1\n",
+        "van-working-set 1\nram 65536 4096\nram-range 8192 4096\nram-range 0 4096\n",
+        "van-working-set 1\nram 65536 4096\nram-range 0 8192\nram-range 8192 4096\n",
+        "van-working-set 1\nram 65536 4096\nram-range 61440 8192\n",
+        "van-working-set 1\nram 65536 4096\nrange 0 4096\n",
+        "van-working-set 1\nram 65536 4096\ndisk 0 100 0\n",
+        "van-working-set 1\nram 65536 4096\nram-range 0 4096",
+        "van-working-set 1\nram 65536 4096\nwhat 1\n",
+    };
+    for (const char* t : bad) {
+        WorkingSetData x;
+        if (parse_working_set(t, x, &why)) rt_test::fail(__FILE__, __LINE__, std::string("accepted: ") + t);
+    }
+}
+
+TEST(granule_trace)
+{
+    GranuleTrace t(10 * GranuleTrace::kGranule + 100);
+    CHECK(t.ranges().empty());
+    t.mark(0, 1);
+    t.mark(GranuleTrace::kGranule - 1, 2);  // two granules
+    t.mark(5 * GranuleTrace::kGranule + 7, 3);
+    t.mark(10 * GranuleTrace::kGranule + 50, 1000);  // the short last one
+    t.mark(11 * GranuleTrace::kGranule, 10);         // past the end
+    t.mark(3 * GranuleTrace::kGranule, 0);           // nothing
+    const auto r = t.ranges();
+    REQUIRE(r.size() == 3);
+    CHECK(r[0].offset == 0 && r[0].length == 2 * GranuleTrace::kGranule);
+    CHECK(r[1].offset == 5 * GranuleTrace::kGranule && r[1].length == GranuleTrace::kGranule);
+    CHECK(r[2].offset == 10 * GranuleTrace::kGranule && r[2].length == 100);
+}
+
+TEST(resident_ranges_of_a_mapping)
+{
+    const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t size = 64 * page;
+    auto* p = static_cast<uint8_t*>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+    REQUIRE(p != MAP_FAILED);
+    for (uint64_t i : {2ull, 3ull, 4ull, 40ull}) p[i * page] = 1;
+    const auto r = resident_ranges(p, size, page);
+    REQUIRE(r.size() == 2);
+    CHECK(r[0].offset == 2 * page && r[0].length == 3 * page);
+    CHECK(r[1].offset == 40 * page && r[1].length == page);
+    munmap(p, size);
+}

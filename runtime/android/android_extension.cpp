@@ -201,6 +201,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         break;
     case VAN_GUEST_EVENT_BOOT_COMPLETED:
         rt->log("android: guest boot completed");
+        rt->guest_boot_completed();
         break;
     }
 }

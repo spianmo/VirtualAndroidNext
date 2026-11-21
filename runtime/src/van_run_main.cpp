@@ -7,6 +7,7 @@
 //   van-run --kernel <image> --vm <instance dir> --logs <dir>
 //           [--options <file>] [--mem MiB] [--timeout S] [--adb-port N]
 //           [--extensions "<names>"] [--ext <name>.<key>=<value>]...
+//           [--option <key>=<value>]... [--working-set <file>]
 //           [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
 //           [--host-page N] [--vmalloc-mib N]
 //
@@ -17,7 +18,9 @@
 // writes it: boot.json, hvc0 to <logs>/console.log, hvc1 to
 // <logs>/logcat.log, the runtime's log to <logs>/runtime.log, the adb
 // forward 127.0.0.1:<port> (0, the default, picks a free port), the
-// extensions and their options. The kernel's own log (its hostlog console
+// extensions and their options, the boot's working set (--working-set:
+// <vm>/working-set by default, none for none) and the --option lines. The
+// kernel's own log (its hostlog console
 // and the host's lines) goes to <logs>/kernel.log. The logs are emptied
 // first and appended to across guest reboots.
 //
@@ -59,6 +62,7 @@ namespace {
 const char kUsage[] =
     "usage: van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--mem MiB]\n"
     "               [--timeout S] [--adb-port N] [--extensions \"<names>\"] [--ext <name>.<key>=<value>]...\n"
+    "               [--option <key>=<value>]... [--working-set <file>|none]\n"
     "               [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin] [--host-page N]\n"
     "               [--vmalloc-mib N]\n";
 
@@ -209,8 +213,8 @@ int main(int argc, char** argv)
 {
     if (argc > 1 && std::strcmp(argv[1], kKernelProcess) == 0) return kernel_process(argc, argv);
 
-    std::string kernel, vm, logs, options, append, extensions;
-    std::vector<std::string> ext_opts;
+    std::string kernel, vm, logs, options, append, extensions, working_set;
+    std::vector<std::string> ext_opts, rt_opts;
     unsigned long long mem = 0, timeout_s = 3600, adb_port = 0, max_reboots = 0, vmalloc_mib = 4096;
     unsigned long long host_page = 0;
     bool use_stdin = false;
@@ -235,6 +239,10 @@ int main(int argc, char** argv)
             extensions = argv[++i];
         } else if (a == "--ext") {
             ext_opts.push_back(argv[++i]);
+        } else if (a == "--option") {
+            rt_opts.push_back(argv[++i]);
+        } else if (a == "--working-set") {
+            working_set = argv[++i];
         } else if (a == "--mem" || a == "--timeout" || a == "--adb-port" || a == "--max-reboots" ||
                    a == "--host-page" || a == "--vmalloc-mib") {
             unsigned long long v = 0;
@@ -288,6 +296,13 @@ int main(int argc, char** argv)
             const size_t eq = o.find('=');
             if (eq == std::string::npos || eq == 0) return usage("--ext takes <name>.<key>=<value>");
             out << "ext." << o.substr(0, eq) << " = " << o.substr(eq + 1) << "\n";
+        }
+        if (working_set.empty()) working_set = vm + "/working-set";
+        if (working_set != "none") out << "working_set = " << absolute(working_set) << "\n";
+        for (const std::string& o : rt_opts) {
+            const size_t eq = o.find('=');
+            if (eq == std::string::npos || eq == 0) return usage("--option takes <key>=<value>");
+            out << o.substr(0, eq) << " = " << o.substr(eq + 1) << "\n";
         }
         if (!out) return usage(("cannot write " + conf).c_str());
     }

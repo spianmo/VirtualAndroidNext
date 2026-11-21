@@ -34,6 +34,7 @@ add_library(van_runtime STATIC
     src/json.cpp
     src/runtime.cpp
     src/um_host.cpp
+    src/working_set.cpp
 )
 add_library(van::runtime ALIAS van_runtime)
 target_include_directories(van_runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

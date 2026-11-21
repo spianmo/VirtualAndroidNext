@@ -487,6 +487,8 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
             if (!parse_bool(v, cfg.host_windows)) return bad("not a boolean");
         } else if (k == "vcpu_qos") {
             if (!parse_bool(v, cfg.vcpu_qos)) return bad("not a boolean");
+        } else if (k == "working_set") {
+            cfg.working_set = v == "none" ? std::string() : v;
         } else if (k == "extensions") {
             cfg.extensions = words(v);
         } else if (k.rfind("ext.", 0) == 0) {

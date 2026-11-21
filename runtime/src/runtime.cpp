@@ -2,6 +2,7 @@
 #include "van/runtime/runtime.h"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 
 #include "host_io.h"
+#include "working_set.h"
 #include "van/devices/goldfish/battery.h"
 #include "van/devices/log.h"
 #include "van/devices/virtio/blk.h"
@@ -57,10 +59,196 @@ bool fail(std::string* error, std::string what)
 
 KernelServices* g_kernel_services = nullptr;
 
+uint64_t ms_since(std::chrono::steady_clock::time_point t0)
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+
+double mib(uint64_t bytes) { return static_cast<double>(bytes) / (1 << 20); }
+
+// A read-only disk whose reads join the working set while it is recorded
+class TrackingBackend final : public dev::virtio::BlockBackend {
+public:
+    TrackingBackend(std::unique_ptr<dev::virtio::BlockBackend> inner, GranuleTrace& trace,
+                    const std::atomic<bool>& recording)
+        : inner_(std::move(inner)), trace_(trace), recording_(recording)
+    {
+    }
+    uint64_t size_bytes() const override { return inner_->size_bytes(); }
+    bool read_only() const override { return inner_->read_only(); }
+    bool read(uint64_t offset, std::span<const dev::HostRange> buffers) override
+    {
+        if (recording_.load(std::memory_order_relaxed)) {
+            uint64_t len = 0;
+            for (const auto& b : buffers) len += b.size;
+            trace_.mark(offset, len);
+        }
+        return inner_->read(offset, buffers);
+    }
+    bool write(uint64_t offset, std::span<const dev::HostRange> buffers) override
+    {
+        return inner_->write(offset, buffers);
+    }
+    bool flush() override { return inner_->flush(); }
+    bool discard(uint64_t offset, uint64_t len) override { return inner_->discard(offset, len); }
+    bool write_zeroes(uint64_t offset, uint64_t len, bool may_unmap) override
+    {
+        return inner_->write_zeroes(offset, len, may_unmap);
+    }
+
+private:
+    std::unique_ptr<dev::virtio::BlockBackend> inner_;
+    GranuleTrace& trace_;
+    const std::atomic<bool>& recording_;
+};
+
 }  // namespace
 
 void set_kernel_services(KernelServices* services) { g_kernel_services = services; }
 KernelServices* kernel_services() { return g_kernel_services; }
+
+// The boot's working set (working_set.h): the read-only disks' reads and
+// host-window pages while it is recorded, RAM's resident pages when the
+// guest's boot completed; read ahead from the last run's file at start.
+class WorkingSet {
+public:
+    WorkingSet(Runtime& rt, std::string path) : rt_(rt), path_(std::move(path)) {}
+    ~WorkingSet() { stop(); }
+
+    // A read-only disk of this run; its trace
+    GranuleTrace& add_disk(unsigned slot, const std::string& path, int fd, uint64_t size)
+    {
+        disks_.push_back(Disk{slot, path, fd, size, file_mtime_ns(fd), std::make_unique<GranuleTrace>(size)});
+        return *disks_.back().trace;
+    }
+    // Its host window: the pages of the file the host's cache holds there
+    // when the working set is recorded join its trace
+    void set_window(unsigned slot, const uint8_t* host, uint64_t size)
+    {
+        for (auto& d : disks_)
+            if (d.slot == slot) {
+                d.window = host;
+                d.window_size = size;
+            }
+    }
+    GranuleTrace* trace(unsigned slot) const
+    {
+        for (const auto& d : disks_)
+            if (d.slot == slot) return d.trace.get();
+        return nullptr;
+    }
+    const std::atomic<bool>& recording() const { return recording_; }
+
+    // Reads ahead what the last run's file names, on a thread of its own
+    void start(RamInfo ram)
+    {
+        std::string text, why;
+        FILE* f = std::fopen(path_.c_str(), "rb");
+        if (!f) {
+            rt_.log("working set: none yet at %s", path_.c_str());
+            return;
+        }
+        char buf[1 << 16];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+        WorkingSetData data;
+        if (!parse_working_set(text, data, &why)) {
+            rt_.log("working set: %s: %s; not read ahead", path_.c_str(), why.c_str());
+            return;
+        }
+        thread_ = start_host_thread([this, ram, data = std::move(data)] { prefetch(ram, data); });
+    }
+
+    // Once: RAM's resident pages and the disks' traces to the file
+    void record(RamInfo ram)
+    {
+        if (recorded_.exchange(true)) return;
+        recording_.store(false, std::memory_order_relaxed);
+        const auto t0 = std::chrono::steady_clock::now();
+        WorkingSetData data;
+        data.ram_size = ram.size;
+        data.ram_page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+        data.ram = resident_ranges(ram.host, ram.size, data.ram_page);
+        for (const auto& d : disks_) {
+            if (d.window)
+                for (const auto& r : resident_ranges(d.window, d.window_size, data.ram_page))
+                    d.trace->mark(r.offset, r.length);
+            data.disks.push_back(WorkingSetDisk{d.slot, d.size, d.mtime, d.path, d.trace->ranges()});
+        }
+        const std::string text = format_working_set(data);
+        const std::string tmp = path_ + ".tmp";
+        FILE* f = std::fopen(tmp.c_str(), "wb");
+        bool ok = f && std::fwrite(text.data(), 1, text.size(), f) == text.size();
+        if (f && std::fclose(f) != 0) ok = false;
+        if (!ok || std::rename(tmp.c_str(), path_.c_str()) != 0) {
+            rt_.log("working set: cannot write %s", path_.c_str());
+            return;
+        }
+        rt_.log("working set: recorded %.1f MiB of disks and %.1f MiB of RAM to %s in %llu ms",
+                mib(data.disk_bytes()), mib(data.ram_bytes()), path_.c_str(),
+                static_cast<unsigned long long>(ms_since(t0)));
+    }
+
+    void stop()
+    {
+        stop_.store(true, std::memory_order_relaxed);
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    struct Disk {
+        unsigned slot;
+        std::string path;
+        int fd;
+        uint64_t size;
+        uint64_t mtime;
+        std::unique_ptr<GranuleTrace> trace;
+        const uint8_t* window = nullptr;
+        uint64_t window_size = 0;
+    };
+
+    void prefetch(RamInfo ram, const WorkingSetData& data)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        uint64_t disk_bytes = 0, ram_bytes = 0;
+        for (const auto& want : data.disks) {
+            const Disk* d = nullptr;
+            for (const auto& have : disks_)
+                if (have.slot == want.slot && have.path == want.path && have.size == want.size &&
+                    have.mtime == want.mtime_ns)
+                    d = &have;
+            if (!d) continue;
+            for (const auto& r : want.ranges) {
+                if (stop_.load(std::memory_order_relaxed)) return;
+                read_ahead(d->fd, r.offset, r.length);
+                disk_bytes += r.length;
+            }
+        }
+        KernelServices* ks = kernel_services();
+        if (ks && data.ram_size == ram.size && data.ram_page == static_cast<uint64_t>(sysconf(_SC_PAGESIZE))) {
+            constexpr uint64_t kChunk = 64ull << 20;
+            for (const auto& r : data.ram) {
+                for (uint64_t off = 0; off < r.length; off += kChunk) {
+                    if (stop_.load(std::memory_order_relaxed)) return;
+                    ks->prefault_ram(r.offset + off, std::min(kChunk, r.length - off));
+                }
+                ram_bytes += r.length;
+            }
+        }
+        rt_.log("working set: read ahead %.1f MiB of disks and faulted in %.1f MiB of RAM from %s in %llu ms",
+                mib(disk_bytes), mib(ram_bytes), path_.c_str(), static_cast<unsigned long long>(ms_since(t0)));
+    }
+
+    Runtime& rt_;
+    std::string path_;
+    std::vector<Disk> disks_;
+    std::atomic<bool> recording_{true};
+    std::atomic<bool> recorded_{false};
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
 
 std::thread start_host_thread(std::function<void()> fn)
 {
@@ -183,6 +371,8 @@ void Runtime::irq_unmask(unsigned line)
 
 bool Runtime::open_disks(std::string* error)
 {
+    if (!config_.working_set.empty()) working_set_ = std::make_unique<WorkingSet>(*this, config_.working_set);
+    KernelServices* ks = config_.host_windows ? kernel_services() : nullptr;
     for (unsigned i = 0; i < kDiskSlots; i++) {
         const DiskConfig& d = config_.disks[i];
         if (d.path.empty()) {
@@ -194,11 +384,44 @@ bool Runtime::open_disks(std::string* error)
         if (!backend) {
             return fail(error, std::string("disk vd") + static_cast<char>('a' + i) + ": " + d.path + ": " + why);
         }
+        const int fd = backend->fd();
+        const uint64_t size = backend->size_bytes();
         debug("disk vd%c: %s (%s, %llu bytes)", 'a' + i, d.path.c_str(), d.read_only ? "read-only" : "read-write",
-              static_cast<unsigned long long>(backend->size_bytes()));
-        backends_.push_back(std::move(backend));
+              static_cast<unsigned long long>(size));
+        if (d.read_only && ks && size) {
+            HostWindow w;
+            void* host = nullptr;
+            if (!ks->map_file(fd, size, &w.gpa, &host, &why)) {
+                return fail(error, std::string("disk vd") + static_cast<char>('a' + i) + ": host window: " + why);
+            }
+            w.slot = i;
+            w.size = (size + 4095) & ~uint64_t{4095};
+            w.host = static_cast<uint8_t*>(host);
+            w.fd = fd;
+            // the devices read it as guest memory (a write is refused)
+            const std::string name = std::string("disk vd") + static_cast<char>('a' + i);
+            if (!memory_.add_region(w.gpa, w.size, w.host, dev::GuestMemory::Access::ReadOnly, name.c_str())) {
+                return fail(error, name + ": the host window overlaps guest memory");
+            }
+            windows_.push_back(w);
+            if (working_set_) working_set_->set_window(i, w.host, w.size);
+            log("disk vd%c: host window at 0x%llx, %llu bytes", 'a' + i, static_cast<unsigned long long>(w.gpa),
+                static_cast<unsigned long long>(w.size));
+        }
+        if (d.read_only && working_set_) {
+            GranuleTrace& trace = working_set_->add_disk(i, d.path, fd, size);
+            backends_.push_back(std::make_unique<TrackingBackend>(std::move(backend), trace, working_set_->recording()));
+        } else {
+            backends_.push_back(std::move(backend));
+        }
     }
     return true;
+}
+
+void Runtime::guest_boot_completed()
+{
+    if (KernelServices* ks = kernel_services()) ks->report("boot completed");
+    if (working_set_) working_set_->record(ram_);
 }
 
 ranchu::BoardOptions Runtime::board_options()
@@ -228,6 +451,7 @@ ranchu::BoardOptions Runtime::board_options()
         o.disks[i].backend = backends_[i].get();
         o.disks[i].config.read_only = config_.disks[i].read_only;
     }
+    for (const auto& w : windows_) o.disks[w.slot].host_window = ranchu::MemoryRange{w.gpa, w.size};
     // /firmware/android/fstab/<partition> nodes, properties in order.
     for (const auto& [key, value] : config_.dt_fstab) {
         const size_t dot = key.find('.');
@@ -360,6 +584,7 @@ bool Runtime::start(std::string* error)
     }
     if (adb_ && !adb_->start(error)) return false;
     if (stdin_pump_) stdin_pump_->start();
+    if (working_set_) working_set_->start(ram_);
     for (const Extension* ext : extensions_) {
         if (ext->start && !ext->start(*this, error)) return false;
     }
@@ -377,6 +602,7 @@ void Runtime::stop()
     }
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
+    if (working_set_) working_set_->stop();
     // Host threads have stopped calling the models; now the workers, then
     // the board (its transports wait for host calls in flight), then the
     // backends.

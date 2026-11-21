@@ -237,9 +237,11 @@ the iPhone run is pending.
   switch (`runtime/src/vcpu_qos.h`): the foreground application and
   display or audio priorities user-interactive, background cpusets
   utility, `SCHED_IDLE` and nice 19 background.
-- Files: the files area holds read-only host files the host maps there
-  (shared read-only `mmap`, clean file pages the system may drop and
-  read again).
+- Files: a read-only disk's host window is a shared read-only `mmap` of
+  the image file in the files area, clean file pages the system may drop
+  and read again; the boot's working set (disk ranges and resident RAM)
+  is recorded at boot completion and read ahead (`F_RDADVISE`) and
+  faulted in on the next launch (`runtime/README.md`, Working set).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

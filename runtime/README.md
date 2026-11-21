@@ -23,7 +23,7 @@ the fault hook).
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -49,7 +49,8 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
-| `host_windows` | boolean (default true): the freestanding kernel's host makes room in its files area for the read-only disks |
+| `host_windows` | boolean (default true): read-only disks in host windows when the kernel's host offers them (Host windows) |
+| `working_set` | path of the boot's working set file, or `none` (default): read ahead at start, recorded at boot completion (Working set) |
 | `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
@@ -80,6 +81,40 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   (`GoldfishSync::create_timeline()`, `create_fence()`) runs on a thread of
   its own, never on a vCPU and never on `Runtime::loop()`, whose timers the
   guest's reply may need.
+
+## Host windows
+
+With the freestanding kernel (`KernelServices`, set by its host before
+`van_um_host_init()`), every read-only disk's file is mapped read-only
+into the kernel's files area (`KernelServices::map_file()`: guest-physical
+memory after RAM that the kernel reserves, `van/kernel_bridge.h`
+`files_end`; the host sized it from the option file's read-only disks
+before the window was made), logged as `van-rt: disk vda: host window at
+0x..., N bytes`. The device tree names the range on the disk's
+virtio_mmio node (`van,host-window`, `devices/README.md`), the device
+models read it as read-only guest memory, and the kernel maps file data
+of the read-only partitions from it (`kernel/README.md`, Read-only
+partitions from host files): the pages count as the host's clean file
+cache, not in the process's footprint. `host_windows = false` turns them
+off; the Linux-host kernel has none.
+
+## Working set
+
+`working_set = <file>` (van-run: `<vm>/working-set` unless `--working-set`
+says otherwise) records the boot's working set when the guest reports its
+boot completed (`Runtime::guest_boot_completed()`, from the Android
+extension), once per run: the 16 KiB granules of the read-only disks the
+virtio-blk model read, those of the host windows the host's cache holds
+(`mincore()`), and the host pages of RAM that are resident (format in
+`src/working_set.h`; written to `<file>.tmp`, then renamed; `van-rt:
+working set: recorded ...`). At the next start a thread of its own reads
+the disk ranges ahead into the host's cache (`F_RDADVISE` on Darwin,
+`POSIX_FADV_WILLNEED` on Linux; only for a disk with the same slot,
+path, size and modification time) and faults the RAM ranges in through
+the kernel's host (`KernelServices::prefault_ram()`: Darwin wires and
+unwires them, Linux `MADV_POPULATE_WRITE`, without changing them or
+counting them twice), while the kernel boots (`van-rt: working set: read
+ahead ...`). A file of another format, RAM size or host page is ignored.
 
 ## Interrupts (`van,uml-intc`)
 
@@ -260,6 +295,7 @@ kernel for an instance, with the Android extension linked in; it does what
 ```sh
 van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--mem MiB]
         [--timeout S] [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
+        [--option <key>=<value>]... [--working-set <file>|none]
         [--append "<kernel arguments>"] [--max-reboots N] [--stdin] [--host-page N] [--vmalloc-mib N]
 ```
 
@@ -270,7 +306,9 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 - The option file is `--options <file>` as given, or `<logs>/vanrt.conf`
   written as `run-android.sh` writes it (boot.json, hvc0 to
   `console.log`, hvc1 to `logcat.log`, `runtime.log`, the adb forward on
-  127.0.0.1, the extensions and `--ext` options). The kernel's own log
+  127.0.0.1, the extensions and `--ext` options, `working_set` (the
+  instance's `working-set` file unless `--working-set` names another or
+  `none`) and the `--option` lines). The kernel's own log
   (the hostlog console, the host's `van-kernel:` lines) is `kernel.log`;
   `command.txt` has the command and the end. The logs are emptied first
   and appended to across guest reboots.
@@ -392,7 +430,9 @@ The bridge's errors are Linux errno values on both.
   0, user-initiated to nice 9, utility from 10; nice 10 and above,
   utility; foreground or a negative nice value, user-initiated; the rest
   (nice 0 to 9, kernel threads), default. `vcpu_qos = false` keeps the
-  default class.
+  default class. At boot completion the host logs `van-kernel: boot
+  completed: vCPU QoS: N changes; s in user-interactive ...; suspended N
+  times, M ms` (`KernelServices::report()`).
 - Interrupts: the table's pending word. The timer thread sets the timer
   bit at the armed deadline (with the guest-code bit while the vCPU is in
   an engine run, so the tick counts as user time), the device runtime's
@@ -514,7 +554,8 @@ below 2^39. `runtime-host-lifecycle` (unit) checks the guest's clock on a host c
 the test moves (no gap while running, a 10-minute stop left out and
 reported once, gaps before the heartbeat starts ignored, never backwards
 with readers on four threads), the platform timer armed again from its
-own callback, and every vCPU hint class's QoS class. `runtime-config` checks the option file and boot.json; `runtime-board`
+own callback, every vCPU hint class's QoS class, the working set file's
+format and refusals, the granule trace and RAM residency. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

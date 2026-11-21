@@ -76,6 +76,8 @@ public:
 void set_kernel_services(KernelServices* services);
 KernelServices* kernel_services();
 
+class WorkingSet;
+
 enum class UserMode { Engine, Ptrace, Seccomp };
 
 class Runtime {
@@ -116,6 +118,11 @@ public:
     void irq_unmask(unsigned line);
     void set_kick_handler(void (*fn)(void* opaque), void* opaque);
 
+    // The guest reported its boot completed (the Android extension): the
+    // kernel's host logs its counts (KernelServices::report()) and the
+    // working set is recorded (once per run). Any thread.
+    void guest_boot_completed();
+
     // Runtime log (the option file's `log`). Any thread.
     void log(const char* format, ...) __attribute__((format(printf, 2, 3)));
     void debug(const char* format, ...) __attribute__((format(printf, 2, 3)));
@@ -152,6 +159,15 @@ private:
     std::vector<const Extension*> extensions_;
     std::unique_ptr<devices::ranchu::RanchuBoard> board_;
     std::vector<uint8_t> dtb_;
+    struct HostWindow {
+        unsigned slot = 0;
+        uint64_t gpa = 0;
+        uint64_t size = 0;  // the window's (the disk's, 4 KiB aligned)
+        uint8_t* host = nullptr;
+        int fd = -1;
+    };
+    std::vector<HostWindow> windows_;
+    std::unique_ptr<WorkingSet> working_set_;
     bool started_ = false;
     bool stopped_ = false;
 };

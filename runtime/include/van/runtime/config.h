@@ -104,6 +104,9 @@ struct Config {
     // class from the kernel's hints (on: Darwin QoS classes); off keeps
     // the default class.
     bool vcpu_qos = true;
+    // The boot's working set: read ahead at start when the file is there,
+    // recorded when the guest reports its boot completed; empty: none.
+    std::string working_set;
 };
 
 // Disk slot index of "vda".."vde", or -1.
