@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Spike M0: the test kernel images as 16 KiB-aligned sections of __TEXT, the
+// way the kernel ELF ships inside the signed app (configured by CMake with
+// the image paths; empty sections when no image was given).
+
+	.section __TEXT,__van_kfixed,regular,pure_instructions
+	.p2align 14
+@M0_INCBIN_FIXED@
+	.p2align 14
+
+	.section __TEXT,__van_kpie,regular,pure_instructions
+	.p2align 14
+@M0_INCBIN_PIE@
+	.p2align 14
+
+	.text
+	.p2align 2
+	.globl _m0_kimage_anchor
+_m0_kimage_anchor:
+	ret

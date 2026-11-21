@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Spike M0: a section of @M0_BIG_MIB@ MiB of instructions with a
+// function at its end (configured by CMake per size and segment).
+
+	.section @M0_BIG_SEG@,__van_kbig,regular,pure_instructions
+	.p2align 14
+	.fill @M0_BIG_WORDS@, 4, 0xd503201f
+	.globl _m0_big_tail
+_m0_big_tail:
+	add x0, x0, #1
+	ret
+	.p2align 14
