@@ -8,7 +8,14 @@
 #
 #   android-boot-test.sh --work <kernel work dir> --image <installed image dir>
 #                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
+#                        [--freestanding [--host-page N]]
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#
+# --freestanding boots the freestanding kernel instead (common, android,
+# board and freestanding fragments, --android-extension; built in
+# <work>/kernel-build/android-freestanding with the runtime's launcher
+# beside it), engine mode only, the launcher's host page size --host-page
+# (default 16384).
 #
 # <work> is the kernel boot test's work directory (kernel/README.md):
 # kernel-src is made from the series when missing or not the series, and
@@ -36,8 +43,9 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh --work <dir> --image <dir> --vanimg <file> --gfx <file> [--mode engine|ptrace] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh --work <dir> --image <dir> --vanimg <file> --gfx <file> [--mode engine|ptrace] [--freestanding [--host-page N]] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
+freestanding=0 host_page=16384
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -48,12 +56,16 @@ while [ $# -gt 0 ]; do
 	--selinux) selinux=$2; shift 2 ;;
 	--timeout) timeout_s=$2; shift 2 ;;
 	--scratch) scratch=$2; shift 2 ;;
+	--freestanding) freestanding=1; shift ;;
+	--host-page) host_page=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
 [ -n "$work" ] && [ -n "$image" ] && [ -n "$vanimg" ] && [ -n "$gfx" ] && [ -n "$scratch" ] ||
 	{ echo "$usage" >&2; exit 2; }
 case $mode in engine|ptrace) ;; *) echo "$usage" >&2; exit 2 ;; esac
+[ "$freestanding" -eq 0 ] || [ "$mode" = engine ] || { echo "$usage" >&2; exit 2; }
+case $host_page in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 [ "$(uname -m)" = aarch64 ] || { echo "android-boot-test: needs an aarch64 Linux host" >&2; exit 2; }
@@ -74,11 +86,23 @@ if [ -d "$ksrc/.git" ]; then
 else
 	"$root/kernel/scripts/prepare-source.sh" --work "$work"
 fi
-kout=$work/kernel-build/android-run
-"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
-	--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
-	--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/renderer.fragment" \
-	--android-extension
+launch=()
+if [ "$freestanding" -eq 1 ]; then
+	kout=$work/kernel-build/android-freestanding
+	"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
+		--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
+		--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/freestanding.fragment" \
+		--android-extension
+	launch=(--launcher "$kout/van-kernel" --host-page "$host_page")
+	runner_cmd=$kout/van-kernel
+else
+	kout=$work/kernel-build/android-run
+	"$root/kernel/scripts/build.sh" --src "$ksrc" --out "$kout" \
+		--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
+		--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/renderer.fragment" \
+		--android-extension
+	runner_cmd=$kout/linux
+fi
 
 # The instance, with fresh data
 vm=$scratch/vm logs=$scratch/logs
@@ -93,11 +117,11 @@ __EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --ke
 	--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" --extensions android \
 	--ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled" \
 	--ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1 \
-	>"$scratch/run-android.out" 2>&1 &
+	${launch[@]+"${launch[@]}"} >"$scratch/run-android.out" 2>&1 &
 runner=$!
 stop_kernel() {
 	kill -TERM "$runner" 2>/dev/null || true
-	pkill -TERM -f "^$kout/linux .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
+	pkill -TERM -f "^$runner_cmd .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
 	wait "$runner" 2>/dev/null || true
 }
 trap stop_kernel EXIT
@@ -121,7 +145,9 @@ left=$((deadline - $(date +%s)))
 timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
 	--timeout "$left" wait-boot --interval 10 </dev/null || fail "sys.boot_completed is not 1"
 uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
-echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($mode, $selinux)"
+kind=$mode
+[ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page"
+echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($kind, $selinux)"
 
 # The launcher, a frame, the boot-completed report
 until adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.launcher3/' &&
@@ -180,4 +206,4 @@ if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
 	grep -E 'system_server|surfaceflinger|composer|allocator|screencap' >&2; then
 	fail "tombstones of system_server, surfaceflinger, the composer, the allocator or screencap"
 fi
-echo "android-boot-test: PASS ($mode, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"
+echo "android-boot-test: PASS ($kind, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"

@@ -1,21 +1,28 @@
 # runtime
 
-The host side of the User-Mode Linux kernel's device bridge. The kernel
+The host side of the User-Mode Linux kernel. The Linux-host kernel
 (`CONFIG_UML_VAN_HOST`, `kernel/config/board.fragment`) links
 `libvan_runtime.a` and `libvan_devices.a` into its host bundle and calls the
 C ABI of [`include/van/um_host.h`](include/van/um_host.h) on its host thread.
-The runtime owns the ranchu board of `devices/` (models, device tree, MMIO
-windows, interrupt lines), the backends (disk files, console sinks, the adb
-forward), the device-memory area and the device worker threads. It never
-calls kernel code.
+The freestanding kernel (`kernel/config/freestanding.fragment`) links
+nothing: the runtime loads its image and runs it in its own process, behind
+the bridge table of [`include/van/kernel_bridge.h`](include/van/kernel_bridge.h)
+(see The freestanding kernel). The runtime owns the ranchu board of
+`devices/` (models, device tree, MMIO windows, interrupt lines), the
+backends (disk files, console sinks, the adb forward), the device-memory
+area and the device worker threads. It never calls kernel code, except the
+callbacks the freestanding kernel registers (the engine's page provider,
+the fault hook).
 
 | Path | Contents |
 |---|---|
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
+| `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
+| `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its Linux host, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -218,6 +225,13 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   kernel's status (124: the timeout). SIGTERM, SIGINT or SIGHUP to the
   script stop the kernel (SIGTERM, then `timeout`'s SIGKILL 30 s later),
   remove `<logs>/scratch` and exit 128 + the signal.
+- The freestanding kernel: build it with `freestanding.fragment` in place
+  of `renderer.fragment` (and `--android-extension`, which builds
+  `van-kernel` with the Android extension beside it) and pass
+  `--launcher <out>/van-kernel [--host-page 16384]`; the script then runs
+  `van-kernel --host-page <n> <image> ...` without the host-file console
+  arguments (engine mode only), and `kernel.log` is the kernel's hostlog
+  console.
 - Host composition is turned off (`HostComposition:disabled`): the
   standalone gfxstream build composes HWC's layers without posting the
   result, so neither the readback (`screenshot`, `van_gfx_read_screen()`)
@@ -234,6 +248,64 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   from the script's stdin (a pipe or a file: the kernel runs in a process
   group of its own, so a terminal would stop it).
 
+## The freestanding kernel (`van-kernel`)
+
+```sh
+van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
+```
+
+`van_kernel_host_run()` (`include/van/kernel_host.h`; Linux so far, Darwin
+in P1) runs a freestanding kernel image once in this process and returns
+its halt status, or 256 when the guest asks for a reboot; the launcher
+(`van-kernel`, with the Android extension when `services/` is built;
+`van-kernel-test`, with the test extension, a test target) then executes
+itself again with the same arguments, as the Linux-host kernel does. The
+kernel arguments are the command line (`mem=`, `initrd=`, `vanrt=` and the
+rest as for the Linux-host kernel, without its host-file options).
+
+- Image: `src/kernel_image.*` checks the format (`kernel/README.md`, The
+  freestanding image) for the host page size and gives the plan: the
+  read-only part `[0, mem_start)` is mapped in place from the image, the
+  writable segments are copied into RAM at their link addresses and the
+  `R_AARCH64_RELATIVE` relocations applied there; the image's
+  `VAN_BRIDGE_NOTE_ABI` note must name this host's `VAN_BRIDGE_ABI_VERSION`.
+- Window: reserved once (`PROT_NONE`) from 1 TiB up, never below 2^39 (the
+  end of the kernel's user address space): `[0, mem_start)` the text,
+  mapped read-only and executable from the image file; `[mem_start,
+  ram_end)` RAM, one shared memory file (memfd) mapped writable; RAM's size
+  is `mem=` (64 MiB without it) rounded up to the host page;
+  `[ram_end, end)` the kernel's virtual area (`--vmalloc-mib`, default
+  4096), reserved until the kernel maps RAM there.
+- Host pages: every window call (`mem_map`, `mem_unmap`, `mem_protect`,
+  `mem_discard`) needs host-page aligned addresses, offsets and lengths
+  inside its range and is refused with `-EINVAL` otherwise; `--host-page
+  16384` makes the Linux host enforce 16 KiB pages as an Apple host does
+  (the default is the system's page). Kernel mappings are never executable.
+- Threads: the kernel runs on a vCPU thread of its own (8 MiB stack) that
+  blocks every signal but the synchronous fault signals; the engine runs on
+  a 512 KiB stack and the device models' entry points (init, start, stop,
+  register reads and writes) on a 1 MiB stack of the host's, switched to by
+  `van_call_on_stack()`, never on a task's 16 KiB kernel stack. A timer
+  thread and the device runtime's threads block every signal.
+- Interrupts: the table's pending word. The timer thread sets the timer
+  bit at the armed deadline (with the guest-code bit while the vCPU is in
+  an engine run, so the tick counts as user time), the device runtime's
+  kick (`Runtime::set_kick_handler()`, at most once until the kernel's
+  drain) the device bit; each then wakes the vCPU: the engine's pending
+  IRQ bit ends a run at the next block boundary, and a futex wakes its idle
+  wait (which returns at once when a bit is set, and after a second at the
+  latest). An engine run with a bit already set ends at once.
+- Faults: a `SIGSEGV` or `SIGBUS` handler on the vCPU thread's signal stack
+  passes a fault whose pc lies in the kernel's text to the kernel's fault
+  hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30) and
+  resumes at the pc and registers it returns, the platform register left
+  as the host's; any other fault takes the default action.
+- The rest of the table: monotonic and real-time clocks, the log (standard
+  error), entropy (`getrandom`), the engine (`engine/`), the device runtime
+  (this directory's C ABI, in engine mode, with physical memory the
+  window), `fatal` (the reason to the log, then `abort()`); `vcpu_start`
+  answers `-ENOSYS` (one vCPU until S1).
+
 ## Build and test
 
 ```sh
@@ -242,7 +314,9 @@ cmake --build .build/runtime
 ctest --test-dir .build/runtime -L unit --output-on-failure
 ```
 
-`runtime-config` checks the option file and boot.json; `runtime-board`
+`runtime-kernel-image` checks the freestanding image's format on synthetic
+images: what the loader accepts and refuses, and the placement with its
+relocations. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
@@ -261,8 +335,12 @@ signal to the script stops the kernel and removes the scratch files. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
-(`kernel/README.md`). The Android boot test
-(`runtime-android-boot-{engine,ptrace}`, `tests/android-boot-test.sh`)
+(`kernel/README.md`); `runtime-board-boot-freestanding` runs it on the
+freestanding image with `van-kernel` and 16 KiB host pages. The Android
+boot test (`runtime-android-boot-{engine,ptrace,freestanding}`,
+`tests/android-boot-test.sh`; `--freestanding`: the freestanding image of
+common, android, board and freestanding fragments with `van-kernel` and
+`--host-page 16384`, through `run-android.sh --launcher`)
 needs `VAN_KERNEL_WORK`, an installed image (`-DVAN_ANDROID_IMAGE=<store
 directory of the image>`), `vanimg` and `libvan_gfx.so` in the same build,
 and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance

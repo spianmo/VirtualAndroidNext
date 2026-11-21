@@ -155,6 +155,15 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
             REQUIRES "${VAN_KERNEL_WORK}"
             RESOURCE_LOCK van-kernel-work)
     endforeach()
+    # the freestanding kernel, loaded by the runtime's launcher with 16 KiB
+    # host pages
+    van_add_test(NAME runtime-board-boot-freestanding SUITE integration TIMEOUT 1800
+        COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
+            --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --freestanding
+            --host-page 16384
+            --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding"
+        REQUIRES "${VAN_KERNEL_WORK}"
+        RESOURCE_LOCK van-kernel-work)
 endif()
 
 # The Android boot test (tests/android-boot-test.sh; runtime/README.md,
@@ -166,12 +175,17 @@ set(VAN_ANDROID_IMAGE "" CACHE PATH "An installed image (vanimg install) for the
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
    AND TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "linux"
    AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    foreach(mode engine ptrace)
+    foreach(mode engine ptrace freestanding)
+        if(mode STREQUAL "freestanding")
+            set(boot_mode --mode engine --freestanding --host-page 16384)
+        else()
+            set(boot_mode --mode ${mode})
+        endif()
         van_add_test(NAME runtime-android-boot-${mode} SUITE integration TIMEOUT 3600
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
                 --work "${VAN_KERNEL_WORK}" --image "${VAN_ANDROID_IMAGE}"
                 --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-                --mode ${mode} --selinux enforcing --timeout 2400
+                ${boot_mode} --selinux enforcing --timeout 2400
             REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
             RESOURCE_LOCK van-kernel-work)
     endforeach()

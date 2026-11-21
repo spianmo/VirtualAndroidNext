@@ -8,6 +8,13 @@
 #                  [--mode engine|ptrace|seccomp] [--mem MiB] [--timeout S]
 #                  [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
 #                  [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
+#                  [--launcher <van-kernel> [--host-page N]]
+#
+# --launcher runs a freestanding kernel image (kernel/config/
+# freestanding.fragment) with the runtime's launcher, which has the device
+# runtime and its Android extension linked in (engine mode only; the
+# kernel's log goes to its standard error, kernel.log); --host-page
+# (default 16384) is the launcher's host page size.
 #
 # The instance's boot.json gives the board, the command line and the
 # initrd; this script writes the runtime's option file (<logs>/vanrt.conf):
@@ -31,8 +38,9 @@ set -euo pipefail
 export LC_ALL=C
 usage="usage: run-android.sh --kernel <linux> --vm <dir> --logs <dir> [--mode engine|ptrace|seccomp]
        [--mem MiB] [--timeout S] [--adb-port N] [--extensions \"<names>\"] [--ext <name>.<key>=<value>]...
-       [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin]"
+       [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin] [--launcher <van-kernel> [--host-page N]]"
 kernel= vm= logs= mode=engine mem= timeout_s=3600 adb_port=0 extensions= append= stdin=0 max_reboots=0
+launcher= host_page=16384
 ext_opts=()
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -48,6 +56,8 @@ while [ $# -gt 0 ]; do
 	--append) append=$2; shift 2 ;;
 	--max-reboots) max_reboots=$2; shift 2 ;;
 	--stdin) stdin=1; shift ;;
+	--launcher) launcher=$2; shift 2 ;;
+	--host-page) host_page=$2; shift 2 ;;
 	*) echo "run-android: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -56,7 +66,15 @@ case $mode in engine|ptrace|seccomp) ;; *) echo "run-android: --mode is engine, 
 case $timeout_s in ''|*[!0-9]*) echo "run-android: --timeout takes seconds" >&2; exit 2 ;; esac
 case $adb_port in ''|*[!0-9]*) echo "run-android: --adb-port takes a number" >&2; exit 2 ;; esac
 case $max_reboots in ''|*[!0-9]*) echo "run-android: --max-reboots takes a number" >&2; exit 2 ;; esac
-[ -x "$kernel" ] || { echo "run-android: no kernel at $kernel" >&2; exit 2; }
+case $host_page in ''|*[!0-9]*) echo "run-android: --host-page takes a number" >&2; exit 2 ;; esac
+if [ -n "$launcher" ]; then
+	[ "$mode" = engine ] || { echo "run-android: the freestanding kernel runs userspace on the engine only" >&2; exit 2; }
+	[ -x "$launcher" ] || { echo "run-android: no launcher at $launcher" >&2; exit 2; }
+	[ -f "$kernel" ] || { echo "run-android: no kernel at $kernel" >&2; exit 2; }
+	launcher=$(cd "$(dirname "$launcher")" && pwd)/$(basename "$launcher")
+else
+	[ -x "$kernel" ] || { echo "run-android: no kernel at $kernel" >&2; exit 2; }
+fi
 [ -f "$vm/boot.json" ] || { echo "run-android: no boot.json in $vm (run vanimg prepare)" >&2; exit 2; }
 kernel=$(cd "$(dirname "$kernel")" && pwd)/$(basename "$kernel")
 vm=$(cd "$vm" && pwd)
@@ -103,11 +121,20 @@ mkdir -p "$scratch/tmp" "$scratch/uml"
 	done
 } >"$logs/vanrt.conf"
 
-# shellcheck disable=SC2206
-args=("umlmode=$mode" "mem=${mem}M" "vanrt=$logs/vanrt.conf" "uml_dir=$scratch/uml"
-      con0=null con=null stderr=1 console=stderr console=hvc0 $cmdline $append)
+if [ -n "$launcher" ]; then
+	# the freestanding kernel: no host-file consoles; its log is the
+	# launcher's standard error
+	# shellcheck disable=SC2206
+	args=("umlmode=$mode" "mem=${mem}M" "vanrt=$logs/vanrt.conf" console=hvc0 $cmdline $append)
+else
+	# shellcheck disable=SC2206
+	args=("umlmode=$mode" "mem=${mem}M" "vanrt=$logs/vanrt.conf" "uml_dir=$scratch/uml"
+	      con0=null con=null stderr=1 console=stderr console=hvc0 $cmdline $append)
+fi
 [ -z "$initrd" ] || args=("initrd=$initrd" "${args[@]}")
-echo "run-android: timeout ${timeout_s}s: $kernel ${args[*]}" | tee "$logs/command.txt"
+run=("$kernel")
+[ -z "$launcher" ] || run=("$launcher" --host-page "$host_page" "$kernel")
+echo "run-android: timeout ${timeout_s}s: ${run[*]} ${args[*]}" | tee "$logs/command.txt"
 : >"$logs/console.log"
 : >"$logs/logcat.log"
 : >"$logs/runtime.log"
@@ -139,7 +166,7 @@ if [ "$stdin" -eq 1 ]; then
 else
 	exec 3</dev/null
 fi
-(ulimit -c 0; TMPDIR=$scratch/tmp exec timeout -k 30 "$timeout_s" "$kernel" "${args[@]}" \
+(ulimit -c 0; TMPDIR=$scratch/tmp exec timeout -k 30 "$timeout_s" "${run[@]}" "${args[@]}" \
 	<&3 3<&- >"$logs/kernel.log" 2>&1) &
 pid=$!
 exec 3<&-
