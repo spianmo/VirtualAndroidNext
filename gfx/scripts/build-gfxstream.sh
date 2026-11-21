@@ -12,7 +12,9 @@
 #                                      the RenderLib API headers
 #   <prefix>/share/gfxstream/          LICENSE, third_party/<name>/LICENSE*,
 #                                      source.env, build.env, patches/
-#   <prefix>/share/angle/              ANGLE's LICENSE and build.env (--angle)
+#   <prefix>/share/angle/              ANGLE's LICENSE, third_party/ (the
+#                                      notices of code it compiles in) and
+#                                      build.env (--angle)
 #
 # usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
 #            [--archive <file>] [--cc <cc>] [--cxx <c++>]
@@ -123,8 +125,8 @@ Darwin) libname=libgfxstream_backend.dylib ;;
 esac
 if [ -n "$angle" ]; then
 	[ "$(uname -s)" = Darwin ] || die "--angle is for macOS"
-	[ -f "$angle/lib/libGLESv2.dylib" ] ||
-		die "$angle has no lib/libGLESv2.dylib (gfx/scripts/build-angle.sh)"
+	[ -f "$angle/lib/libGLESv2.dylib" ] && [ -d "$angle/share/angle/third_party" ] ||
+		die "$angle has no lib/libGLESv2.dylib or share/angle/third_party (gfx/scripts/build-angle.sh)"
 	angle=$(cd "$angle" && pwd)
 fi
 case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
@@ -239,6 +241,7 @@ if [ -n "$angle" ]; then
 	cp "$angle/lib/libGLESv2.dylib" "$stage/lib/"
 	mkdir -p "$stage/share/angle"
 	cp "$angle/share/angle/LICENSE" "$angle/share/angle/build.env" "$stage/share/angle/"
+	cp -R "$angle/share/angle/third_party" "$stage/share/angle/"
 fi
 mkdir -p "$stage/share/gfxstream/patches"
 gfx_patches | while IFS= read -r p; do cp "$p" "$stage/share/gfxstream/patches/"; done

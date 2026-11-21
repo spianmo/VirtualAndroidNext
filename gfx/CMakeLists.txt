@@ -34,33 +34,21 @@ set_target_properties(van_gfx_services PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 van_target_defaults(van_gfx_services)
 
-# The prefix must carry gfx/patches (libvan_gfx relies on them): the id the
-# build script records (GFXSTREAM_PATCHES in build.env) is the first 12 hex
-# digits of the SHA-256 of the patches' SHA-256 lines, in name order, then
-# on macOS those of patches/apple/ in name order.
+# The prefix must carry gfx/patches (libvan_gfx relies on them), and on
+# macOS ANGLE with gfx/patches/angle and its notices: cmake/VanGfxPrefix.cmake
+# compares the ids the build scripts record in the prefix's build.env files.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/VanGfxPrefix.cmake")
+# (a patch added, removed or changed, or a rebuilt prefix, configures again)
 file(GLOB van_gfx_patches LIST_DIRECTORIES false CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
-list(SORT van_gfx_patches)
-if(VAN_PLATFORM STREQUAL "macos")
-    file(GLOB van_gfx_apple_patches LIST_DIRECTORIES false CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/patches/apple/*.patch")
-    list(SORT van_gfx_apple_patches)
-    list(APPEND van_gfx_patches ${van_gfx_apple_patches})
-endif()
-set(van_gfx_patch_id none)
-if(van_gfx_patches)
-    set(ids "")
-    foreach(patch IN LISTS van_gfx_patches)
-        file(SHA256 "${patch}" id)
-        string(APPEND ids "${id}\n")
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/apple/*.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/angle/*.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${van_gfx_patches})
+if(VAN_GFXSTREAM_PREFIX)
+    foreach(f share/gfxstream/build.env share/angle/build.env)
+        if(EXISTS "${VAN_GFXSTREAM_PREFIX}/${f}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VAN_GFXSTREAM_PREFIX}/${f}")
+        endif()
     endforeach()
-    string(SHA256 van_gfx_patch_id "${ids}")
-    string(SUBSTRING "${van_gfx_patch_id}" 0 12 van_gfx_patch_id)
-endif()
-set(van_gfx_prefix_patches "")
-if(EXISTS "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env")
-    file(STRINGS "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env" line REGEX "^GFXSTREAM_PATCHES=")
-    string(REGEX REPLACE "^GFXSTREAM_PATCHES=" "" van_gfx_prefix_patches "${line}")
 endif()
 
 if(VAN_PLATFORM STREQUAL "macos")
@@ -73,13 +61,13 @@ if((VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL "macos") AND VAN_GFXS
    AND EXISTS "${van_gfx_backend}")
     set(van_gfx_host ON)
 endif()
-if(van_gfx_host AND VAN_PLATFORM STREQUAL "macos" AND NOT EXISTS "${VAN_GFXSTREAM_PREFIX}/lib/libGLESv2.dylib")
-    message(WARNING "gfx: libvan_gfx skipped: ${VAN_GFXSTREAM_PREFIX} has no ANGLE (build it with "
-                    "gfx/scripts/build-gfxstream.sh --angle <gfx/scripts/build-angle.sh prefix>)")
-elseif(van_gfx_host AND NOT van_gfx_prefix_patches STREQUAL van_gfx_patch_id)
-    message(WARNING "gfx: libvan_gfx skipped: ${VAN_GFXSTREAM_PREFIX} has gfxstream patches "
-                    "'${van_gfx_prefix_patches}', gfx/patches are '${van_gfx_patch_id}'; rebuild "
-                    "it with gfx/scripts/build-gfxstream.sh")
+set(van_gfx_prefix_ok FALSE)
+if(van_gfx_host)
+    van_gfx_check_prefix(van_gfx_prefix_ok van_gfx_prefix_why PREFIX "${VAN_GFXSTREAM_PREFIX}"
+        PLATFORM "${VAN_PLATFORM}" PATCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/patches")
+endif()
+if(van_gfx_host AND NOT van_gfx_prefix_ok)
+    message(WARNING "gfx: libvan_gfx skipped: ${van_gfx_prefix_why}")
 elseif(van_gfx_host AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/RenderLib.h")
     add_library(van_gfxstream SHARED IMPORTED)
     set_target_properties(van_gfxstream PROPERTIES IMPORTED_LOCATION "${van_gfx_backend}")
@@ -116,8 +104,12 @@ elseif(van_gfx_host AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/Ren
         endif()
     endif()
     van_target_defaults(van_gfx)
-    message(STATUS "gfx: libvan_gfx with gfxstream from ${VAN_GFXSTREAM_PREFIX} "
-                   "(patches ${van_gfx_patch_id})")
+    van_gfx_build_env(van_gfx_ids "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env" GFXSTREAM_PATCHES)
+    if(VAN_PLATFORM STREQUAL "macos")
+        van_gfx_build_env(van_gfx_angle_ids "${VAN_GFXSTREAM_PREFIX}/share/angle/build.env" ANGLE_PATCHES)
+        string(APPEND van_gfx_ids ", ANGLE patches ${van_gfx_angle_ids}")
+    endif()
+    message(STATUS "gfx: libvan_gfx with gfxstream from ${VAN_GFXSTREAM_PREFIX} (patches ${van_gfx_ids})")
 else()
     message(STATUS "gfx: libvan_gfx skipped (needs VAN_GFXSTREAM_PREFIX from "
                    "gfx/scripts/build-gfxstream.sh)")

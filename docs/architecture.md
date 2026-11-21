@@ -347,5 +347,7 @@ correctness.
 GPL-2.0-or-later, except where a file's SPDX header says otherwise. Code
 derived from Linux or from GPL-2.0-only originals is GPL-2.0-only. Combining
 the GPL-2.0-only kernel with Apache-2.0 components (gfxstream support code,
-MoltenVK) and BSD-3-Clause ANGLE in one process needs a licensing decision
-before distribution.
+MoltenVK) and BSD-3-Clause ANGLE (with the xxHash, BSD-2-Clause, and
+Chromium zlib wrapper, BSD-3-Clause, code it compiles in, and Apache-2.0
+font data; `gfx/README.md`, Licensing) in one process needs a licensing
+decision before distribution.

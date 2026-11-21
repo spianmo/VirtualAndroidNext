@@ -9,16 +9,23 @@
 #
 #   <prefix>/lib/libEGL.dylib, <prefix>/lib/libGLESv2.dylib
 #   <prefix>/include/angle/            ANGLE's public headers
-#   <prefix>/share/angle/              LICENSE, angle.env, build.env, patches/
+#   <prefix>/share/angle/              LICENSE, third_party/<name>/ (the
+#                                      notices of ANGLE_NOTICES), angle.env,
+#                                      build.env, patches/
 #
-# usage: build-angle.sh --work <dir> [--prefix <dir>] [--source <WebKit checkout>]
+# usage: build-angle.sh --work <dir> [--prefix <dir>] [--source <WebKit tree>]
 #            [--sdk macosx|iphoneos|iphonesimulator]
 #        build-angle.sh --check-pin
 #
-# --source takes an existing WebKit checkout at the pinned revision (with
-# Source/ThirdParty/ANGLE and Configurations) instead of fetching one; its
-# revision is checked when it is a git checkout, and a checkout whose
-# files differ from the revision is refused. ANGLE is built with its
+# --source takes an existing WebKit tree (Source/ThirdParty/ANGLE,
+# Configurations and Tools/ccache) instead of fetching one. Every source,
+# fetched or given, must have the tree digest of angle.env
+# (ANGLE_TREE_SHA256: its files, .git aside, are the pinned revision's),
+# and a git checkout must be at the revision; any other tree is refused.
+# Every source the build compiles from a third_party/ directory must lie
+# in one of ANGLE_THIRD_PARTY_DIRS, whose notices (ANGLE_NOTICES) are
+# installed with ANGLE's LICENSE; the build log must name the compiled
+# sources (<work>/build-<sdk>.compiled lists them). ANGLE is built with its
 # share-group locks (ANGLE_ENABLE_SHARE_CONTEXT_LOCK, ANGLE_ENABLE_CONTEXT_MUTEX),
 # which WebKit leaves off (WebKit serializes GL itself) and gfxstream needs
 # (many render threads, one share group). The fetch and the build are
@@ -40,7 +47,15 @@ die() {
 
 check_pin() {
 	echo "$ANGLE_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || die "ANGLE_COMMIT is not a full commit id"
+	echo "$ANGLE_TREE_SHA256" | grep -Eq '^[0-9a-f]{64}$' || die "ANGLE_TREE_SHA256 is not a SHA-256"
 	case "$ANGLE_REPO" in https://*) ;; *) die "ANGLE_REPO must be https" ;; esac
+	[ -n "$ANGLE_NOTICES" ] || die "ANGLE_NOTICES is empty"
+}
+
+# The tree digest of a WebKit tree (angle.env, ANGLE_TREE_SHA256)
+tree_digest() {
+	(cd "$1" && find Source/ThirdParty/ANGLE Configurations Tools/ccache -name .git -prune -o -type f -print0 |
+		LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
 }
 
 # A bounded command: timeout(1), or the repository's portable one on macOS
@@ -78,7 +93,7 @@ while [ $# -gt 0 ]; do
 	--prefix) prefix=$2; shift 2 ;;
 	--source) source=$2; shift 2 ;;
 	--sdk) sdk=$2; shift 2 ;;
-	-h | --help) sed -n '3,27p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,34p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -93,7 +108,8 @@ fetch_timeout=${VAN_GFX_FETCH_TIMEOUT:-900}
 build_timeout=${VAN_GFX_BUILD_TIMEOUT:-3600}
 
 mkdir -p "$work"
-work=$(cd "$work" && pwd)
+# physical: xcodebuild logs the sources by their physical paths
+work=$(cd "$work" && pwd -P)
 [ -n "$prefix" ] || prefix="$work/prefix-$sdk"
 case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac
 short=$(echo "$ANGLE_COMMIT" | cut -c1-12)
@@ -111,27 +127,30 @@ if [ -z "$source" ] && [ ! -d "$checkout/Source/ThirdParty/ANGLE" ]; then
 		</dev/null || die "fetch failed: $ANGLE_REPO $ANGLE_COMMIT"
 	bounded "$fetch_timeout" git -C "$checkout" checkout -q FETCH_HEAD </dev/null || die "checkout failed"
 fi
+source_kind=fetched
+[ -z "$source" ] || source_kind=given
 [ -n "$source" ] || source=$checkout
-[ -d "$source/Source/ThirdParty/ANGLE" ] && [ -d "$source/Configurations" ] ||
-	die "$source is not a WebKit checkout with Source/ThirdParty/ANGLE and Configurations"
+[ -d "$source/Source/ThirdParty/ANGLE" ] && [ -d "$source/Configurations" ] && [ -d "$source/Tools/ccache" ] ||
+	die "$source is not a WebKit tree with Source/ThirdParty/ANGLE, Configurations and Tools/ccache"
 if [ -e "$source/.git" ]; then
 	rev=$(git -C "$source" rev-parse HEAD </dev/null)
 	[ "$rev" = "$ANGLE_COMMIT" ] || die "$source is at $rev, expected $ANGLE_COMMIT"
-	[ -z "$(git -C "$source" status --porcelain -- Source/ThirdParty/ANGLE </dev/null)" ] ||
-		die "$source has local changes in Source/ThirdParty/ANGLE"
 fi
+digest=$(tree_digest "$source")
+[ "$digest" = "$ANGLE_TREE_SHA256" ] ||
+	die "$source differs from WebKit $short (tree digest $digest, angle.env has $ANGLE_TREE_SHA256)"
 src="$work/src-$short-p$patch_id"
-if [ ! -f "$src/.van-extracted" ]; then
+if [ "$(cat "$src/.van-extracted" 2>/dev/null)" != "$ANGLE_COMMIT $ANGLE_TREE_SHA256 $patch_id" ]; then
 	rm -rf "$src" "$src.tmp"
 	mkdir -p "$src.tmp/Source/ThirdParty" "$src.tmp/Tools"
 	rsync -a --exclude '.git' "$source/Source/ThirdParty/ANGLE" "$src.tmp/Source/ThirdParty/"
 	rsync -a "$source/Configurations" "$src.tmp/"
-	[ ! -d "$source/Tools/ccache" ] || rsync -a "$source/Tools/ccache" "$src.tmp/Tools/"
+	rsync -a "$source/Tools/ccache" "$src.tmp/Tools/"
 	angle_patches | while IFS= read -r p; do
 		patch -d "$src.tmp" -p1 --forward --batch --silent <"$p" ||
 			die "$(basename "$p") does not apply to ANGLE $short"
 	done
-	echo "$ANGLE_COMMIT $patch_id" >"$src.tmp/.van-extracted"
+	echo "$ANGLE_COMMIT $ANGLE_TREE_SHA256 $patch_id" >"$src.tmp/.van-extracted"
 	mv "$src.tmp" "$src"
 fi
 
@@ -140,14 +159,16 @@ build="$work/build-$sdk-p$patch_id"
 rm -rf "$build"
 mkdir -p "$build"
 echo "building ANGLE $short for $sdk (patches $patch_id)"
-# xcodebuild in a clean environment: WebKit's configurations read many
-# variables, and a developer's environment changes the result. The
+# xcodebuild (the one on PATH) in a clean environment: WebKit's
+# configurations read many variables, and a developer's environment changes
+# the result. The
 # deployment targets stay below macOS 14 and iOS 17, from which WebKit's
 # configurations define _LIBCPP_ENABLE_ASSERTIONS, which Xcode 26's libc++
 # refuses.
+xcodebuild=$(command -v xcodebuild)
 (cd "$src/Source/ThirdParty/ANGLE" &&
 	bounded "$build_timeout" env -i PATH="/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" \
-		xcodebuild archive -archivePath "$build/ANGLE" -scheme ANGLE -sdk "$sdk" -arch arm64 \
+		"$xcodebuild" archive -archivePath "$build/ANGLE" -scheme ANGLE -sdk "$sdk" -arch arm64 \
 		-configuration Release -derivedDataPath "$build/dd" \
 		WEBCORE_LIBRARY_DIR=/usr/local/lib NORMAL_UMBRELLA_FRAMEWORKS_DIR="" \
 		CODE_SIGNING_ALLOWED=NO GCC_TREAT_WARNINGS_AS_ERRORS=NO \
@@ -160,6 +181,22 @@ for f in libEGL.dylib libGLESv2.dylib; do
 	[ -f "$lib/$f" ] || die "$lib/$f was not built"
 done
 
+# ---- what the build compiled of others' code ------------------------------------------
+# xcodebuild logs "CompileC <object> <source> ..." for every source
+angle_dir="$src/Source/ThirdParty/ANGLE"
+compiled="$work/build-$sdk.compiled"
+grep '^CompileC ' "$work/build-$sdk.log" | tr ' ' '\n' | grep -F "$angle_dir/" |
+	grep -E '\.(c|cc|cpp|m|mm)$' | sed "s|^$angle_dir/||" | LC_ALL=C sort -u >"$compiled" || true
+[ -s "$compiled" ] || die "the build log names no compiled source ($work/build-$sdk.log)"
+while IFS= read -r f; do
+	case "/$f" in */third_party/*) ;; *) continue ;; esac
+	ok=0
+	for d in $ANGLE_THIRD_PARTY_DIRS; do
+		case "$f" in "$d"/*) ok=1 ;; esac
+	done
+	[ "$ok" -eq 1 ] || die "the build compiled $f, in a third_party/ directory without a notice (ANGLE_THIRD_PARTY_DIRS)"
+done <"$compiled"
+
 # ---- install into the prefix ---------------------------------------------------------
 stage="$prefix.tmp"
 rm -rf "$stage"
@@ -167,10 +204,35 @@ mkdir -p "$stage/lib" "$stage/include" "$stage/share/angle/patches"
 cp "$lib/libEGL.dylib" "$lib/libGLESv2.dylib" "$stage/lib/"
 cp -R "$src/Source/ThirdParty/ANGLE/include" "$stage/include/angle"
 cp "$src/Source/ThirdParty/ANGLE/LICENSE" "$stage/share/angle/LICENSE"
+for notice in $ANGLE_NOTICES; do
+	name=${notice%%=*} spec=${notice#*=}
+	dest="$stage/share/angle/third_party/$name"
+	mkdir -p "$dest"
+	case "$spec" in
+	gfx/*)
+		[ -f "$gfx/${spec#gfx/}" ] || die "no notice $spec"
+		cp "$gfx/${spec#gfx/}" "$dest/"
+		;;
+	header:*)
+		f="$angle_dir/${spec#header:}"
+		[ -f "$f" ] || die "no source ${spec#header:} for the notice $name"
+		# the leading comment, to its end
+		sed -n '1,/\*\//p' "$f" >"$dest/NOTICE"
+		grep -q 'Copyright' "$dest/NOTICE" || die "${spec#header:} has no copyright header"
+		;;
+	*)
+		[ -f "$angle_dir/$spec" ] || die "no notice $spec in ANGLE"
+		cp "$angle_dir/$spec" "$dest/"
+		;;
+	esac
+done
 cp "$gfx/angle.env" "$stage/share/angle/angle.env"
 angle_patches | while IFS= read -r p; do cp "$p" "$stage/share/angle/patches/"; done
 {
 	echo "ANGLE_COMMIT=$ANGLE_COMMIT"
+	# the source's files had this digest (fetched or --source: given)
+	echo "ANGLE_TREE_SHA256=$digest"
+	echo "ANGLE_SOURCE=$source_kind"
 	echo "ANGLE_PATCHES=$patch_id"
 	echo "ANGLE_SDK=$sdk"
 } >"$stage/share/angle/build.env"

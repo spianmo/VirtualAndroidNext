@@ -9,7 +9,10 @@ no source to patch). Checked: every gfx/patches/*.patch is applied once, in
 name order, before the configure; the configure and the build run under
 `timeout` with the VAN_GFX_*_TIMEOUT values; ninja gets -j min(jobs, 16)
 for an explicit --jobs and for the CPU count; a --jobs that is not a
-positive integer is refused before anything runs.
+positive integer is refused before anything runs. As a macOS host (uname
+Darwin), --angle installs ANGLE's library, LICENSE, build.env and the
+notices of the code it compiles in (share/angle/third_party/) beside the
+renderer, and an ANGLE prefix without those notices is refused.
 
 usage: test_build_script.py --script <build-gfxstream.sh> --source-env <file>
 """
@@ -17,6 +20,7 @@ import argparse
 import io
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,14 +34,14 @@ printf '\n' >>"$STUB_LOG"
 '''
 
 STUBS = {
-    "uname": "#!/bin/sh\necho Linux\n",
+    "uname": "#!/bin/sh\necho \"${STUB_UNAME:-Linux}\"\n",
     "nproc": "#!/bin/sh\necho \"$STUB_NPROC\"\n",
     "curl": STUB_LOG + "exit 1\n",
     "clang": "#!/bin/sh\necho 'stub clang version 0'\n",
     "clang++": "#!/bin/sh\necho 'stub clang++ version 0'\n",
     "cmake": STUB_LOG,
     # ninja -C <build> ...: leave the library the script installs.
-    "ninja": STUB_LOG + 'mkdir -p "$2" && : >"$2/libgfxstream_backend.so"\n',
+    "ninja": STUB_LOG + 'mkdir -p "$2" && : >"$2/libgfxstream_backend.so" && : >"$2/libgfxstream_backend.dylib"\n',
     # timeout <seconds> <cmd...>: log, then run the command.
     "timeout": STUB_LOG + 'shift\nexec "$@"\n',
     # patch <options> < file: log "patch-in <first line of the file>".
@@ -96,6 +100,9 @@ class Rig:
             with open(self.log) as f:
                 lines = [line.split() for line in f]
         return p.returncode, p.stdout, lines
+
+    def work(self):
+        return os.path.join(self.root, "work%d" % self.runs)
 
 
 def ninja_jobs(lines):
@@ -175,6 +182,26 @@ def main():
             rc, out, lines = rig.run(["--jobs", bad])
             check(rc != 0 and "--jobs must be a positive integer" in out and not lines,
                   "--jobs '%s' is refused before anything runs" % bad, out + str(lines))
+
+        # macOS with ANGLE: its notices go beside the renderer
+        angle = os.path.join(root, "angle-prefix")
+        for rel, text in (("lib/libGLESv2.dylib", ""), ("share/angle/LICENSE", "ANGLE licence\n"),
+                          ("share/angle/build.env", "ANGLE_PATCHES=none\n"),
+                          ("share/angle/third_party/xxhash/LICENSE", "xxHash licence\n")):
+            os.makedirs(os.path.dirname(os.path.join(angle, rel)), exist_ok=True)
+            with open(os.path.join(angle, rel), "w") as f:
+                f.write(text)
+        rc, out, lines = rig.run(["--angle", angle], env={"STUB_UNAME": "Darwin"})
+        prefix = os.path.join(rig.work(), "prefix")
+        notice = os.path.join(prefix, "share", "angle", "third_party", "xxhash", "LICENSE")
+        check(rc == 0 and os.path.exists(os.path.join(prefix, "lib", "libGLESv2.dylib")) and
+              os.path.exists(os.path.join(prefix, "share", "angle", "LICENSE")) and
+              os.path.exists(os.path.join(prefix, "share", "angle", "build.env")) and os.path.exists(notice),
+              "--angle installs ANGLE with its LICENSE, build.env and third-party notices", out)
+        shutil.rmtree(os.path.join(angle, "share", "angle", "third_party"))
+        rc, out, lines = rig.run(["--angle", angle], env={"STUB_UNAME": "Darwin"})
+        check(rc != 0 and "share/angle/third_party" in out and not lines,
+              "an ANGLE prefix without its notices is refused before anything runs", out + str(lines))
 
     if failures:
         print("%d check(s) failed" % len(failures))

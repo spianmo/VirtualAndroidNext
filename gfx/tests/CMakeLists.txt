@@ -13,6 +13,17 @@ van_add_test(NAME gfx-services SUITE unit COMMAND van-gfx-test-services)
 # The gfxstream pin in gfx/source.env is well formed.
 van_add_test(NAME gfx-source-pin SUITE tooling
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh" --check-pin)
+# The prefix check of CMakeLists.txt (cmake/VanGfxPrefix.cmake): the patch
+# ids of gfxstream and, on macOS, of ANGLE, ANGLE's notices.
+van_add_test(NAME gfx-prefix-check SUITE tooling
+    COMMAND "${CMAKE_COMMAND}" "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../patches"
+        "-DSCRATCH=${CMAKE_BINARY_DIR}/test-scratch/gfx-prefix-check"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/test_prefix_check.cmake")
+# build-angle.sh with stub tools: the source's tree digest, the notices of
+# the code it compiles in.
+van_add_python_test(NAME gfx-angle-script SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_angle_script.py"
+    ARGS --gfx "${CMAKE_CURRENT_SOURCE_DIR}/..")
 # build-gfxstream.sh with stub tools: bounded configure and build, -j <= 16.
 van_add_python_test(NAME gfx-build-script SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_build_script.py"
