@@ -93,6 +93,11 @@ if(TARGET van_runtime_android)
     van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
 endif()
 
+# The Android launcher (scripts/run-android.sh) with a stand-in kernel:
+# --stdin, and the kernel stopped when the script is.
+van_add_python_test(NAME runtime-scripts SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_run_android.py")
+
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
 # on the engine and in the ptrace and seccomp modes. Linux aarch64 with a

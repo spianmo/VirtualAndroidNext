@@ -21,9 +21,12 @@
 # exits 3. The kernel runs under timeout (default 3600 s)
 # with its scratch files (physical memory, umid directory) in
 # <logs>/scratch, which the script removes afterwards. --stdin copies this
-# script's stdin to hvc0 (the console shell of a debuggable image);
-# otherwise the kernel reads nothing. The exit status is the kernel's (124
-# when the timeout stopped it, 3 after too many reboots).
+# script's stdin, a pipe or a file, to hvc0 (the console shell of a
+# debuggable image); otherwise the kernel reads nothing. SIGTERM, SIGINT or
+# SIGHUP to the script stop the kernel (SIGTERM; timeout sends SIGKILL 30 s
+# later), wait for it, remove the scratch files and exit 128 + the signal.
+# The exit status is otherwise the kernel's (124 when the timeout stopped
+# it, 3 after too many reboots).
 set -euo pipefail
 export LC_ALL=C
 usage="usage: run-android.sh --kernel <linux> --vm <dir> --logs <dir> [--mode engine|ptrace|seccomp]
@@ -92,7 +95,7 @@ mkdir -p "$scratch/tmp" "$scratch/uml"
 	echo "adb.forward = 127.0.0.1:$adb_port"
 	echo "log = append:$logs/runtime.log"
 	[ -z "$extensions" ] || echo "extensions = $extensions"
-	for o in "${ext_opts[@]}"; do
+	for o in ${ext_opts[@]+"${ext_opts[@]}"}; do  # bash 3.2: an empty array is unset
 		case $o in
 		*=*) echo "ext.${o%%=*} = ${o#*=}" ;;
 		*) echo "run-android: --ext takes <name>.<key>=<value>" >&2; exit 2 ;;
@@ -111,15 +114,35 @@ echo "run-android: timeout ${timeout_s}s: $kernel ${args[*]}" | tee "$logs/comma
 start=$(date +%s)
 # Each boot of the kernel logs one board line; a reboot is a second one.
 boots() { grep -c '^van-rt: board: ' "$logs/runtime.log" || true; }
+# A signal to the script stops the kernel too (it would run on until its
+# timeout) and removes the scratch files.
+pid=
+on_signal() {
+	set +e
+	trap '' TERM INT HUP
+	echo "run-android: $1: stopping the kernel" >>"$logs/command.txt"
+	if [ -n "$pid" ]; then
+		kill -TERM "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+	fi
+	rm -rf "$scratch"
+	exit "$2"
+}
+trap 'on_signal SIGTERM 143' TERM
+trap 'on_signal SIGINT 130' INT
+trap 'on_signal SIGHUP 129' HUP
 set +e
+# bash gives a background command /dev/null as its stdin: --stdin passes
+# the script's own stdin explicitly (fd 3), which the kernel gets as its 0.
 if [ "$stdin" -eq 1 ]; then
-	(ulimit -c 0; TMPDIR=$scratch/tmp exec timeout -k 30 "$timeout_s" "$kernel" "${args[@]}" \
-		>"$logs/kernel.log" 2>&1) &
+	exec 3<&0
 else
-	(ulimit -c 0; TMPDIR=$scratch/tmp exec timeout -k 30 "$timeout_s" "$kernel" "${args[@]}" \
-		</dev/null >"$logs/kernel.log" 2>&1) &
+	exec 3</dev/null
 fi
+(ulimit -c 0; TMPDIR=$scratch/tmp exec timeout -k 30 "$timeout_s" "$kernel" "${args[@]}" \
+	<&3 3<&- >"$logs/kernel.log" 2>&1) &
 pid=$!
+exec 3<&-
 rebooted=0
 while kill -0 "$pid" 2>/dev/null; do
 	if [ "$(boots)" -gt $((max_reboots + 1)) ]; then

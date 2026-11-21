@@ -16,7 +16,7 @@ calls kernel code.
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the test extension and the Android extension's stand-in renderer |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
 
@@ -215,7 +215,9 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   logcat port at `androidboot.logcat`'s filter), `runtime.log`, `kernel.log`
   (the kernel's stderr console). It stops the kernel after `--max-reboots`
   guest reboots (default 0) and then exits 3; otherwise it exits with the
-  kernel's status (124: the timeout).
+  kernel's status (124: the timeout). SIGTERM, SIGINT or SIGHUP to the
+  script stop the kernel (SIGTERM, then `timeout`'s SIGKILL 30 s later),
+  remove `<logs>/scratch` and exit 128 + the signal.
 - Host composition is turned off (`HostComposition:disabled`): the
   standalone gfxstream build composes HWC's layers without posting the
   result, so neither the readback (`screenshot`, `van_gfx_read_screen()`)
@@ -228,7 +230,9 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   sets `ro.adb.secure=0`; no Android SDK on the server) and takes the port
   from the runtime's `adb: listening on` line.
 - The kernel's console (`console=hvc0`) is the image's `/dev/console`; a
-  debuggable image starts its console shell there, which `--stdin` feeds.
+  debuggable image starts its console shell there, which `--stdin` feeds
+  from the script's stdin (a pipe or a file: the kernel runs in a process
+  group of its own, so a terminal would stop it).
 
 ## Build and test
 
@@ -250,7 +254,10 @@ adb forward's port line, and the C ABI as the kernel calls it.
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
 calling thread does not, and its DMA hook answers only ranges inside one
-shared slot (not into the adjacent slot, the free space or past the area). The board
+shared slot (not into the adjacent slot, the free space or past the area).
+`runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
+`--stdin` reaches the kernel, without it the kernel reads nothing, and a
+signal to the script stops the kernel and removes the scratch files. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
