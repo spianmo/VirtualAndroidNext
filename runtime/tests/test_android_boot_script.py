@@ -2,16 +2,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tooling test of runtime/tests/android-boot-test.sh (--kernel --launcher)
 with stand-ins: a launcher in van-run's place, a vanimg, and an adbd that
-answers sys.boot_completed with 1 and drops every other command, as a
-guest that stopped answering would fail adb.
+answers sys.boot_completed with 1 and `dumpsys activity activities` with
+1 MiB whose first line names the launcher as the resumed activity, and
+drops every other command, as a guest that stopped answering would fail
+adb.
 
 The stand-in launcher records its arguments, logs a watchdog stall line,
-starts a stand-in kernel process with van-run's arguments under another
-executable name (/proc/self/exe, as van-run's on Linux) and, when the
-script stops it, exits without stopping that process. Checked: the script
-fails at once with "the guest is unresponsive" (not at its deadline with
-an empty answer), shows the stall line, passes --host-page 16384 to the
-launcher, and stops the kernel process the launcher left behind. Runs on
+the runtime's boot-completed line, the launcher's "Displayed" line and a
+screenshot line every second, starts a stand-in kernel process with
+van-run's arguments under another executable name (/proc/self/exe, as
+van-run's on Linux) and, when the script stops it, exits without stopping
+that process. Checked, with SIGPIPE at its default and ignored (as under
+ctest): the large answer read by `grep -q` passes the launcher stage (a
+writer ended by the reader's early exit must not fail it), and the script
+then fails at once with "the guest is unresponsive" at the next command
+(not at its deadline with an empty answer), shows the stall line, passes
+--host-page 16384 to the launcher, and stops the kernel process the
+launcher left behind. Runs on
 an aarch64 Linux host with Mesa's EGL vendor file or an arm64 Mac (the
 script's own requirements); skipped (77) elsewhere. Works in
 $VAN_TEST_SCRATCH (or a temporary directory).
@@ -50,9 +57,16 @@ echo "van-kernel: stall: interrupts 0x1 pending, not taken for 10000 ms" >"$logs
 (exec -a /proc/self/exe bash -c 'trap "exit 0" TERM; while :; do sleep 1; done' \
 	--kernel-process 16384 4096 kernel "vanrt=$logs/vanrt.conf") &
 echo $! >"$STUB_DIR/kernel.pid"
-echo "van-rt: adb: listening on 127.0.0.1:$STUB_ADB_PORT -> vsock:5555" >"$logs/runtime.log"
+{
+	echo "van-rt: adb: listening on 127.0.0.1:$STUB_ADB_PORT -> vsock:5555"
+	echo "van-rt: android: guest boot completed"
+} >"$logs/runtime.log"
+echo "11-22 00:00:00.000  1  1 I ActivityTaskManager: Displayed com.android.launcher3/.Launcher" >"$logs/logcat.log"
 trap 'exit 143' TERM
-while :; do sleep 1; done
+while :; do
+	echo "van-rt: android: screenshot $logs/screen.png" >>"$logs/runtime.log"
+	sleep 1
+done
 """
 
 VANIMG = r"""#!/bin/bash
@@ -99,8 +113,14 @@ def recv_message(conn: socket.socket) -> tuple[int, int, int, bytes]:
     return command, arg0, arg1, exact(length) if length else b""
 
 
+# The resumed activity first, then enough to outlast any pipe buffer
+DUMPSYS = b"  topResumedActivity=ActivityRecord{1 u0 com.android.launcher3/.Launcher t1}\n" + (b"y" * 1023 + b"\n") * 1024
+ANSWERS = {b"shell:getprop sys.boot_completed": b"1\n", b"shell:dumpsys activity activities": DUMPSYS}
+
+
 class Adbd(threading.Thread):
-    """sys.boot_completed is 1; any other command: the connection drops."""
+    """sys.boot_completed is 1, dumpsys a large answer; any other command:
+    the connection drops."""
 
     def __init__(self) -> None:
         super().__init__(daemon=True)
@@ -130,10 +150,13 @@ class Adbd(threading.Thread):
             return
         conn.sendall(adb_message(A_CNXN, 0x01000001, 256 * 1024, b"device::stand-in\0"))
         command, local, _a1, data = recv_message(conn)
-        if command != A_OPEN or data.rstrip(b"\0") != b"shell:getprop sys.boot_completed":
+        answer = ANSWERS.get(data.rstrip(b"\0")) if command == A_OPEN else None
+        if answer is None:
             return
-        conn.sendall(adb_message(A_OKAY, 7, local) + adb_message(A_WRTE, 7, local, b"1\n") +
-                     adb_message(A_CLSE, 7, local))
+        out = adb_message(A_OKAY, 7, local)
+        for i in range(0, len(answer), 64 * 1024):
+            out += adb_message(A_WRTE, 7, local, answer[i:i + 64 * 1024])
+        conn.sendall(out + adb_message(A_CLSE, 7, local))
         time.sleep(0.2)
 
 
@@ -147,14 +170,8 @@ def alive(pid: int) -> bool:
     return True
 
 
-def main() -> int:
-    host = (platform.system(), platform.machine())
-    if host not in (("Linux", "aarch64"), ("Darwin", "arm64")) or (host[0] == "Linux" and not MESA.exists()):
-        print(f"skipped: the script needs an aarch64 Linux host with {MESA} or an arm64 Mac")
-        return SKIP
-    base = os.environ.get("VAN_TEST_SCRATCH")
-    adbd = Adbd()
-    adbd.start()
+def run_case(base: str | None, host: tuple[str, str], port: int, ignore_sigpipe: bool) -> None:
+    label = "SIGPIPE ignored" if ignore_sigpipe else "SIGPIPE default"
     kernel_pid = 0
     with tempfile.TemporaryDirectory(dir=base) as d:
         tmp = Path(d)
@@ -166,41 +183,63 @@ def main() -> int:
         (stub / "kernel").write_bytes(b"not an ELF image")
         (stub / "libvan_gfx").write_bytes(b"")
         (stub / "image").mkdir()
-        env = {k: v for k, v in os.environ.items()}
-        env.update(STUB_DIR=str(stub), STUB_ADB_PORT=str(adbd.port), LC_ALL="C")
+        env = dict(os.environ)
+        env.update(STUB_DIR=str(stub), STUB_ADB_PORT=str(port), LC_ALL="C")
         if shutil.which("timeout") is None and host[0] == "Linux":
             (stub / "bin").mkdir()
             (stub / "bin" / "timeout").write_text(TIMEOUT, encoding="utf-8")
             (stub / "bin" / "timeout").chmod(0o755)
             env["PATH"] = f"{stub / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+
+        def child_signals() -> None:
+            signal.signal(signal.SIGPIPE, signal.SIG_IGN if ignore_sigpipe else signal.SIG_DFL)
+
         start = time.monotonic()
         try:
             p = subprocess.run(["bash", str(SCRIPT), "--kernel", str(stub / "kernel"), "--launcher",
                                 str(stub / "van-run"), "--image", str(stub / "image"), "--vanimg",
-                                str(stub / "vanimg"), "--gfx", str(stub / "libvan_gfx"), "--timeout", "90",
+                                str(stub / "vanimg"), "--gfx", str(stub / "libvan_gfx"), "--timeout", "150",
                                 "--scratch", str(tmp / "scratch")],
-                               stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=240)
+                               stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=280,
+                               preexec_fn=child_signals)
             out = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
             took = time.monotonic() - start
             if (stub / "kernel.pid").exists():
                 kernel_pid = int((stub / "kernel.pid").read_text().strip())
-            check("an unresponsive guest fails the test at once",
-                  p.returncode == 1 and "FAIL: the guest is unresponsive: adb shell" in out and took < 60,
+            check(f"{label}: a large answer read by grep -q passes the launcher stage, and the unresponsive "
+                  f"guest fails the next one at once",
+                  p.returncode == 1 and "FAIL: the guest is unresponsive: adb shell 'getprop "
+                  "init.svc.surfaceflinger'" in out and took < 120,
                   f"status {p.returncode} after {took:.0f} s\n{out}")
-            check("the failure shows the host's stall report",
+            check(f"{label}: no write error", "write error" not in out, out)
+            check(f"{label}: the failure shows the host's stall report",
                   "van-kernel: stall: interrupts 0x1 pending" in p.stderr.decode(errors="replace"), out)
             args = (stub / "launcher.args").read_text().split("\n") if (stub / "launcher.args").exists() else []
-            check("--host-page 16384 reaches van-run",
+            check(f"{label}: --host-page 16384 reaches van-run",
                   "--host-page" in args and args[args.index("--host-page") + 1] == "16384", repr(args))
             deadline = time.monotonic() + 10
             while kernel_pid and alive(kernel_pid) and time.monotonic() < deadline:
                 time.sleep(0.2)
-            check("the kernel process the launcher left behind is stopped",
+            check(f"{label}: the kernel process the launcher left behind is stopped",
                   kernel_pid != 0 and not alive(kernel_pid), f"kernel pid {kernel_pid}")
         finally:
             if kernel_pid and alive(kernel_pid):
                 os.kill(kernel_pid, signal.SIGKILL)
-            adbd.stop = True
+
+
+def main() -> int:
+    host = (platform.system(), platform.machine())
+    if host not in (("Linux", "aarch64"), ("Darwin", "arm64")) or (host[0] == "Linux" and not MESA.exists()):
+        print(f"skipped: the script needs an aarch64 Linux host with {MESA} or an arm64 Mac")
+        return SKIP
+    base = os.environ.get("VAN_TEST_SCRATCH")
+    adbd = Adbd()
+    adbd.start()
+    try:
+        for ignore_sigpipe in (False, True):
+            run_case(base, host, adbd.port, ignore_sigpipe)
+    finally:
+        adbd.stop = True
     print(f"{failures} failures")
     return 1 if failures else 0
 

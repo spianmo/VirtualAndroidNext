@@ -201,7 +201,10 @@ adb() {
 	for try in 1 2; do
 		if out=$(timeout 60 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
 			--timeout 30 shell "$1" </dev/null 2>"$scratch/adb.err"); then
-			printf '%s' "$out"
+			# in a subshell of its own: a reader that stops early (grep
+			# -q) ends the write with SIGPIPE or EPIPE, which must not
+			# end this function's subshell or fail it under set -e
+			(printf '%s' "$out") 2>/dev/null || true
 			return 0
 		fi
 		[ "$try" -eq 2 ] || sleep 5

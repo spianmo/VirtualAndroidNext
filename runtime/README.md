@@ -490,7 +490,8 @@ signal to the script stops the kernel and removes the scratch files.
 --kernel --launcher` with a stand-in launcher, vanimg and adbd: a guest
 that stops answering adb fails it at once as unresponsive, with the host's
 stall lines shown; `--host-page` reaches the launcher; a kernel process the
-launcher left behind is stopped. The board
+launcher left behind is stopped; a large answer read by `grep -q` passes
+its stage (with SIGPIPE at its default and ignored). The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
