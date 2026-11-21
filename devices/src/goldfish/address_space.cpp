@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // goldfish_address_space: register and ping logic ported from the previous
-// VirtualAndroid project's hw/android/goldfish_address_space.c.
+// VirtualAndroid project's hw/android/goldfish_address_space.c; the
+// shared-slots sub-device follows the emulator's protocol
+// (address_space_shared_slots_host_memory_allocator.cpp) with its own
+// allocator.
 #include "van/devices/goldfish/address_space.h"
 
 #include <algorithm>
@@ -53,6 +56,12 @@ bool write_ping(const GuestMemory& memory, uint64_t gpa, const PingInfo& info)
 
 }  // namespace
 
+void AddressSpaceMemory::discard(uint64_t, uint64_t size, void* host) { std::memset(host, 0, size); }
+
+bool AddressSpaceMemory::map_external(uint64_t, void*, uint64_t) { return false; }
+
+void AddressSpaceMemory::unmap_external(uint64_t, uint64_t, void*) {}
+
 void* AnonymousAddressSpaceMemory::map(uint64_t, uint64_t size)
 {
     void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -88,59 +97,219 @@ uint64_t GoldfishAddressSpace::align_up(uint64_t value) const
 
 // ---- address ranges (ALLOCATE_BLOCK) ----
 
-bool GoldfishAddressSpace::alloc_range_locked(uint64_t size, uint64_t& offset)
+bool GoldfishAddressSpace::alloc_range_locked(uint64_t size, bool host, uint64_t& offset)
 {
     uint64_t pos = 0;
-    for (const auto& [start, len] : ranges_) {
+    for (const auto& [start, range] : ranges_) {
         if (start - pos >= size) break;
-        pos = start + len;
+        pos = start + range.size;
     }
     if (pos > options_.area_size || size > options_.area_size - pos) return false;
-    ranges_.emplace(pos, size);
+    ranges_.emplace(pos, Range{size, host});
     offset = pos;
     return true;
 }
 
 // ---- host memory blocks ----
 
-bool GoldfishAddressSpace::add_block_locked(uint32_t handle, uint64_t offset, uint64_t size)
+// Inside one range the guest allocated, and not over host memory.
+bool GoldfishAddressSpace::fits_guest_range_locked(uint64_t offset, uint64_t size) const
 {
-    const uint64_t a = std::max<uint64_t>(host_memory_.alignment(), 1);
-    if (!size || offset % a || size % a || offset >= options_.area_size ||
-        size > options_.area_size - offset) {
-        return false;
-    }
-    // Inside one range the guest allocated, and not over another block.
     auto r = ranges_.upper_bound(offset);
     if (r == ranges_.begin()) return false;
     --r;
-    if (offset - r->first >= r->second || size > r->second - (offset - r->first)) return false;
+    if (r->second.host || offset - r->first >= r->second.size || size > r->second.size - (offset - r->first)) {
+        return false;
+    }
     auto next = blocks_.lower_bound(offset);
     if (next != blocks_.end() && next->first < offset + size) return false;
     if (next != blocks_.begin()) {
         auto prev = std::prev(next);
         if (prev->first + prev->second.size > offset) return false;
     }
+    return true;
+}
+
+bool GoldfishAddressSpace::add_block_locked(uint32_t handle, uint64_t offset, uint64_t size)
+{
+    const uint64_t a = std::max<uint64_t>(host_memory_.alignment(), 1);
+    if (!size || offset % a || size % a || offset >= options_.area_size ||
+        size > options_.area_size - offset || !fits_guest_range_locked(offset, size)) {
+        return false;
+    }
     void* host = host_memory_.map(offset, size);
     if (!host) return false;
-    blocks_.emplace(offset, Block{size, handle, host});
+    Block b;
+    b.size = size;
+    b.handle = handle;
+    b.host = host;
+    b.kind = Kind::Allocator;
+    blocks_.emplace(offset, std::move(b));
     return true;
 }
 
 void GoldfishAddressSpace::free_block_locked(std::map<uint64_t, Block>::iterator it)
 {
-    host_memory_.unmap(it->first, it->second.size, it->second.host);
+    const Block& b = it->second;
+    if (b.kind == Kind::External) {
+        host_memory_.unmap_external(it->first, b.size, b.host);
+    } else {
+        host_memory_.unmap(it->first, b.size, b.host);
+    }
+    if (b.kind == Kind::Shared) ranges_.erase(it->first);  // the device's own range
     blocks_.erase(it);
 }
 
+// By handle: its allocator blocks. By range: what lies in a guest range
+// (allocator blocks, renderer memory); shared blocks never do.
 void GoldfishAddressSpace::free_blocks_locked(bool by_handle, uint32_t handle, uint64_t start, uint64_t end)
 {
     for (auto it = blocks_.begin(); it != blocks_.end();) {
         auto cur = it++;
-        const bool hit = by_handle ? cur->second.handle == handle
-                                   : (cur->first < end && start < cur->first + cur->second.size);
+        const Block& b = cur->second;
+        const bool hit = by_handle ? b.kind == Kind::Allocator && b.handle == handle
+                                   : b.kind != Kind::Shared && cur->first < end && start < cur->first + b.size;
         if (hit) free_block_locked(cur);
     }
+}
+
+// ---- shared slots ----
+
+uint64_t GoldfishAddressSpace::guest_page_locked() const
+{
+    const uint64_t p = guest_page_size_;
+    return p >= 4096 && (p & (p - 1)) == 0 ? p : 4096;
+}
+
+// Best fit inside the first shared block with room, else a new shared block.
+// The slot reads as zero; size becomes whole guest pages.
+bool GoldfishAddressSpace::alloc_slot_locked(uint32_t handle, uint64_t& size, uint64_t& offset)
+{
+    const uint64_t page = guest_page_locked();
+    if (!size || size > options_.area_size) return false;
+    size = (size + page - 1) / page * page;
+    for (auto& [base, b] : blocks_) {
+        if (b.kind != Kind::Shared) continue;
+        auto best = b.free.end();
+        for (auto f = b.free.begin(); f != b.free.end(); ++f) {
+            if (f->second >= size && (best == b.free.end() || f->second < best->second)) best = f;
+        }
+        if (best == b.free.end()) continue;
+        offset = best->first;
+        const uint64_t left = best->second - size;
+        b.free.erase(best);
+        if (left) b.free.emplace(offset + size, left);
+        slots_.emplace(offset, Slot{size, handle, base});
+        // Whatever a stale mapping of a freed slot wrote there.
+        host_memory_.discard(offset, size, static_cast<uint8_t*>(b.host) + (offset - base));
+        return true;
+    }
+    const uint64_t want = align_up(std::max(size, options_.shared_block_size));
+    uint64_t base = 0;
+    if (!want || !alloc_range_locked(want, true, base)) return false;
+    void* host = host_memory_.map(base, want);
+    if (!host) {
+        ranges_.erase(base);
+        return false;
+    }
+    Block b;
+    b.size = want;
+    b.handle = kAddressSpaceInvalidHandle;
+    b.host = host;
+    b.kind = Kind::Shared;
+    if (want > size) b.free.emplace(base + size, want - size);
+    blocks_.emplace(base, std::move(b));
+    slots_.emplace(base, Slot{size, handle, base});
+    offset = base;
+    return true;
+}
+
+// Back into its block's free list (merged with its neighbours), its pages
+// to the system.
+void GoldfishAddressSpace::release_slot_locked(std::map<uint64_t, Slot>::iterator it)
+{
+    const uint64_t off = it->first, size = it->second.size;
+    auto b = blocks_.find(it->second.block);
+    slots_.erase(it);
+    if (b == blocks_.end()) return;
+    host_memory_.discard(off, size, static_cast<uint8_t*>(b->second.host) + (off - b->first));
+    auto& free = b->second.free;
+    auto cur = free.emplace(off, size).first;
+    auto next = std::next(cur);
+    if (next != free.end() && cur->first + cur->second == next->first) {
+        cur->second += next->second;
+        free.erase(next);
+    }
+    if (cur != free.begin()) {
+        auto prev = std::prev(cur);
+        if (prev->first + prev->second == cur->first) {
+            prev->second += cur->second;
+            free.erase(cur);
+        }
+    }
+}
+
+bool GoldfishAddressSpace::free_slot_locked(uint32_t handle, uint64_t offset)
+{
+    auto it = slots_.find(offset);
+    if (it == slots_.end() || it->second.handle != handle) return false;
+    release_slot_locked(it);
+    free_empty_shared_blocks_locked(1);
+    return true;
+}
+
+// Shared blocks without slots beyond the first `keep` go (the emulator
+// keeps one).
+void GoldfishAddressSpace::free_empty_shared_blocks_locked(size_t keep)
+{
+    size_t kept = 0;
+    for (auto it = blocks_.begin(); it != blocks_.end();) {
+        auto cur = it++;
+        const Block& b = cur->second;
+        if (b.kind != Kind::Shared || b.free.size() != 1 || b.free.begin()->first != cur->first ||
+            b.free.begin()->second != b.size) {
+            continue;
+        }
+        if (kept < keep) {
+            kept++;
+            continue;
+        }
+        free_block_locked(cur);
+    }
+}
+
+bool GoldfishAddressSpace::map_user_memory(uint64_t gpa, void* host, uint64_t size)
+{
+    const uint64_t a = std::max<uint64_t>(host_memory_.alignment(), 1);
+    if (!host || gpa < options_.area_base) return false;
+    const uint64_t offset = gpa - options_.area_base;
+    if (!size || offset % a || size % a || reinterpret_cast<uintptr_t>(host) % a ||
+        offset >= options_.area_size || size > options_.area_size - offset) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!fits_guest_range_locked(offset, size) || !host_memory_.map_external(offset, host, size)) {
+        log(LogLevel::Warning, "goldfish_address_space",
+            "renderer memory at 0x%" PRIx64 "+0x%" PRIx64 " refused", gpa, size);
+        return false;
+    }
+    Block b;
+    b.size = size;
+    b.handle = kAddressSpaceInvalidHandle;
+    b.host = host;
+    b.kind = Kind::External;
+    blocks_.emplace(offset, std::move(b));
+    return true;
+}
+
+bool GoldfishAddressSpace::unmap_user_memory(uint64_t gpa)
+{
+    if (gpa < options_.area_base) return false;
+    std::lock_guard lock(mutex_);
+    auto it = blocks_.find(gpa - options_.area_base);
+    if (it == blocks_.end() || it->second.kind != Kind::External) return false;
+    free_block_locked(it);
+    return true;
 }
 
 void* GoldfishAddressSpace::host_address(uint64_t gpa) const
@@ -169,7 +338,7 @@ uint64_t GoldfishAddressSpace::hma_locked(uint32_t handle, const PingInfo& info)
     case hma_cmd::kUnallocate:
         if (info.offset >= base) {
             auto it = blocks_.find(info.offset - base);
-            if (it != blocks_.end()) {
+            if (it != blocks_.end() && it->second.kind == Kind::Allocator) {
                 free_block_locked(it);
                 return 0;
             }
@@ -180,6 +349,35 @@ uint64_t GoldfishAddressSpace::hma_locked(uint32_t handle, const PingInfo& info)
     }
     log(LogLevel::GuestError, "goldfish_address_space",
         "host memory command %" PRIu64 " at 0x%" PRIx64 "+0x%" PRIx64 " failed", info.metadata,
+        info.offset, info.size);
+    return ~uint64_t{0};
+}
+
+// Allocate answers in offset (relative to the area: the guest claims and
+// maps it) and size (whole guest pages).
+uint64_t GoldfishAddressSpace::shared_slots_locked(uint32_t handle, PingInfo& info)
+{
+    const uint64_t base = options_.area_base;
+    switch (info.metadata) {
+    case hma_cmd::kAllocate: {
+        uint64_t offset = 0, size = info.size;
+        if (alloc_slot_locked(handle, size, offset)) {
+            info.offset = offset;
+            info.size = size;
+            return 0;
+        }
+        break;
+    }
+    case hma_cmd::kUnallocate:
+        if (info.offset >= base && free_slot_locked(handle, info.offset - base)) return 0;
+        break;
+    case hma_cmd::kCheckIfSharedSlotsSupported:
+        return 0;
+    default:
+        break;
+    }
+    log(LogLevel::GuestError, "goldfish_address_space",
+        "shared slots command %" PRIu64 " at 0x%" PRIx64 "+0x%" PRIx64 " failed", info.metadata,
         info.offset, info.size);
     return ~uint64_t{0};
 }
@@ -198,14 +396,16 @@ void GoldfishAddressSpace::ping_locked(uint32_t handle)
     }
     if (ctx->second.type == as_type::kNone) {
         // The first ping selects the sub-device.
-        if (info.metadata == static_cast<uint64_t>(as_type::kHostMemoryAllocator)) {
-            ctx->second.type = as_type::kHostMemoryAllocator;
+        const auto type = static_cast<int64_t>(info.metadata);
+        if (type == as_type::kHostMemoryAllocator || type == as_type::kSharedSlotsHostMemoryAllocator) {
+            ctx->second.type = type;
             info.metadata = 0;
         } else {
-            log(LogLevel::Info, "goldfish_address_space", "sub-device type %" PRId64 " not provided",
-                static_cast<int64_t>(info.metadata));
+            log(LogLevel::Info, "goldfish_address_space", "sub-device type %" PRId64 " not provided", type);
             info.metadata = ~uint64_t{0};
         }
+    } else if (ctx->second.type == as_type::kSharedSlotsHostMemoryAllocator) {
+        info.metadata = shared_slots_locked(handle, info);
     } else {
         info.metadata = hma_locked(handle, info);
     }
@@ -218,15 +418,15 @@ uint32_t GoldfishAddressSpace::run_command_locked(uint32_t cmd)
     case as_cmd::kAllocateBlock: {
         const uint64_t size = align_up(block_size_);
         uint64_t offset = 0;
-        if (!size || !alloc_range_locked(size, offset)) return ENOMEM;
+        if (!size || !alloc_range_locked(size, false, offset)) return ENOMEM;
         block_offset_ = offset;
         block_size_ = size;
         return 0;
     }
     case as_cmd::kDeallocateBlock: {
         auto it = ranges_.find(block_offset_);
-        if (it == ranges_.end()) return EINVAL;
-        free_blocks_locked(false, 0, it->first, it->first + it->second);
+        if (it == ranges_.end() || it->second.host) return EINVAL;
+        free_blocks_locked(false, 0, it->first, it->first + it->second.size);
         ranges_.erase(it);
         return 0;
     }
@@ -243,6 +443,11 @@ uint32_t GoldfishAddressSpace::run_command_locked(uint32_t cmd)
         return 0;
     case as_cmd::kDestroyHandle:
         free_blocks_locked(true, handle_, 0, 0);
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            auto cur = it++;
+            if (cur->second.handle == handle_) release_slot_locked(cur);
+        }
+        free_empty_shared_blocks_locked(1);
         contexts_.erase(handle_);
         return 0;
     case as_cmd::kTellPingInfoAddr: {
@@ -353,6 +558,7 @@ void GoldfishAddressSpace::mmio_write(uint64_t offset, unsigned size, uint64_t v
 
 void GoldfishAddressSpace::reset_locked()
 {
+    slots_.clear();
     while (!blocks_.empty()) free_block_locked(blocks_.begin());
     ranges_.clear();
     contexts_.clear();
@@ -388,6 +594,20 @@ size_t GoldfishAddressSpace::range_count() const
 {
     std::lock_guard lock(mutex_);
     return ranges_.size();
+}
+
+size_t GoldfishAddressSpace::shared_block_count() const
+{
+    std::lock_guard lock(mutex_);
+    size_t n = 0;
+    for (const auto& [offset, b] : blocks_) n += b.kind == Kind::Shared;
+    return n;
+}
+
+size_t GoldfishAddressSpace::slot_count() const
+{
+    std::lock_guard lock(mutex_);
+    return slots_.size();
 }
 
 }  // namespace van::devices::goldfish

@@ -137,7 +137,9 @@ Kernel requirements that follow:
 device: `reg[0]` is the register window (the stock BAR0), `reg[1]` the
 address area (the stock BAR1); the driver writes `PHYS_START` = `reg[1]`
 base. The runtime maps host blocks into that guest-physical range through
-`goldfish::AddressSpaceMemory`.
+`goldfish::AddressSpaceMemory` (`map`/`unmap` for the device's blocks,
+`discard` to zero part of one, `map_external`/`unmap_external` for host
+memory the device does not own); the device calls it with its lock held.
 
 ## Models
 
@@ -239,8 +241,26 @@ base. The runtime maps host blocks into that guest-physical range through
 - **goldfish_pipe v2** with `PipeCore`: `android_pipe.h` keeps the previous
   project's (aemu-compatible) ABI, so its services attach unchanged. Service
   callbacks run under the re-entrant pipe lock.
-- **goldfish_address_space**: blocks, handles, ping pages, the
-  HostMemoryAllocator sub-device; `host_address(gpa)` for the renderer.
+- **goldfish_address_space**: blocks, handles, ping pages, and the
+  emulator's host-memory sub-devices; `host_address(gpa)` for the renderer
+  (every kind of host memory in the area).
+  - HostMemoryAllocator (type 5): a block of host memory at an area offset
+    inside a range the guest reserved (`ALLOCATE_BLOCK`); freed by its
+    unallocate ping, by `DEALLOCATE_BLOCK` of the range or with its handle.
+  - SharedSlotsHostMemoryAllocator (type 6, the emulator's protocol):
+    allocate answers a slot's area offset (for the driver's `CLAIM_SHARED`
+    and `mmap`) and its size in whole guest pages; unallocate takes the
+    slot's guest-physical address and frees only the handle's own slots;
+    command 3 answers 0. Slots are a best fit inside host-owned shared
+    blocks of at least 64 MiB (`Options::shared_block_size`) that the
+    device reserves in the area like a guest range (the guest can neither
+    free nor allocate inside them). A slot reads as zero when allocated and
+    is discarded when freed; a handle's slots go when it is destroyed; of
+    the shared blocks left empty one is kept.
+  - Renderer memory (`map_user_memory(gpa, host, size)`, gfxstream's VM
+    operation): host memory the caller owns, inside one range the guest
+    reserved and not over other host memory, until `unmap_user_memory()`
+    or until the guest frees the range (a later unmap does nothing).
 - **PL031**: counter on the `Clock`, match interrupt through the `Scheduler`.
 
 ## Threading rules

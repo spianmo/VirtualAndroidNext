@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <cerrno>
+#include <cstring>
 #include <map>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "check.h"
 #include "fake_guest.h"
@@ -36,11 +39,32 @@ public:
         unmaps++;
     }
     uint64_t alignment() const override { return 4096; }
+    void discard(uint64_t offset, uint64_t size, void* host) override
+    {
+        discards.push_back({offset, size});
+        std::memset(host, 0, size);
+    }
+    bool map_external(uint64_t offset, void* host, uint64_t size) override
+    {
+        if (refuse_external) return false;
+        externals[offset] = {host, size};
+        return true;
+    }
+    void unmap_external(uint64_t offset, uint64_t size, void* host) override
+    {
+        auto it = externals.find(offset);
+        if (it != externals.end() && it->second.first == host && it->second.second == size) externals.erase(it);
+        external_unmaps++;
+    }
 
     std::map<uint64_t, std::unique_ptr<uint8_t[]>> blocks;
+    std::map<uint64_t, std::pair<void*, uint64_t>> externals;
+    std::vector<std::pair<uint64_t, uint64_t>> discards;
     int maps = 0;
     int unmaps = 0;
+    int external_unmaps = 0;
     bool fail_next = false;
+    bool refuse_external = false;
 };
 
 // The guest side of goldfish_address_space.c.
@@ -111,7 +135,8 @@ struct AsDriver {
     }
 
     // as_ioctl_ping_impl(): offset is relative to the area; the driver
-    // adds the area base. Returns metadata.
+    // adds the area base and copies offset and size back unchanged. Returns
+    // metadata.
     uint64_t ping(const File& f, uint64_t offset, uint64_t size, uint64_t metadata)
     {
         g.put<uint64_t>(f.ping, offset + kAreaBase);
@@ -122,12 +147,29 @@ struct AsDriver {
         w(as_reg::kPing, f.handle);
         return g.get<uint64_t>(f.ping + 16);
     }
+    uint64_t ping_offset(const File& f) { return g.get<uint64_t>(f.ping); }
+    uint64_t ping_size(const File& f) { return g.get<uint64_t>(f.ping + 8); }
+
+    // GoldfishAddressSpaceHostMemoryAllocator(true).hostMalloc(): the
+    // allocation answers the area offset to claim and map.
+    bool slot_malloc(const File& f, uint64_t size, uint64_t& offset, uint64_t& got)
+    {
+        if (ping(f, 0, size, hma_cmd::kAllocate) != 0) return false;
+        offset = ping_offset(f);
+        got = ping_size(f);
+        return true;
+    }
+    // hostFree(): the area offset, which the driver turns guest-physical.
+    uint64_t slot_free(const File& f, uint64_t offset) { return ping(f, offset, 0, hma_cmd::kUnallocate); }
 };
+
+constexpr uint64_t kSharedBlock = 64 * 1024;  // small shared blocks for the tests
 
 struct Rig {
     FakeGuest g;
     RecordingMemory host;
-    GoldfishAddressSpace dev{g.memory, host, GoldfishAddressSpace::Options{kAreaBase, kAddressSpaceAreaSize, 4}};
+    GoldfishAddressSpace dev{g.memory, host,
+                             GoldfishAddressSpace::Options{kAreaBase, kAddressSpaceAreaSize, 4, kSharedBlock}};
     AsDriver guest{g, dev};
 };
 
@@ -270,4 +312,187 @@ TEST(anonymous_memory)
     REQUIRE(p != nullptr);
     static_cast<uint8_t*>(p)[0] = 1;
     m.unmap(0, m.alignment(), p);
+}
+
+TEST(shared_slots_allocate_and_free)
+{
+    Rig rig;
+    rig.guest.probe();
+    AsDriver::File f;
+    REQUIRE(rig.guest.open(f));
+    // set_address_space_subdevice_type(): the first ping answers 0.
+    REQUIRE(rig.guest.ping(f, 0, 0, as_type::kSharedSlotsHostMemoryAllocator) == 0);
+    CHECK_EQ(rig.guest.ping(f, 0, 0, hma_cmd::kCheckIfSharedSlotsSupported), 0u);
+    CHECK_EQ(rig.dev.shared_block_count(), 0u);  // nothing before the first slot
+
+    uint64_t a = 0, a_size = 0;
+    REQUIRE(rig.guest.slot_malloc(f, 5000, a, a_size));
+    CHECK_EQ(a_size, 8192u);  // whole guest pages
+    CHECK_EQ(a, 0u);          // the area's first range: the new shared block
+    CHECK_EQ(rig.dev.shared_block_count(), 1u);
+    CHECK_EQ(rig.host.maps, 1);
+    REQUIRE(rig.host.blocks.count(0));
+    auto* block = rig.host.blocks[0].get();
+    // The guest's and the renderer's view of a slot are the block's memory.
+    CHECK(rig.dev.host_address(kAreaBase + a) == block);
+    CHECK(rig.dev.host_address(kAreaBase + kSharedBlock - 1) == block + kSharedBlock - 1);
+    CHECK(rig.dev.host_address(kAreaBase + kSharedBlock) == nullptr);
+
+    uint64_t b = 0, b_size = 0;
+    REQUIRE(rig.guest.slot_malloc(f, 4096, b, b_size));
+    CHECK_EQ(b, 8192u);  // the same block, after a
+    CHECK_EQ(b_size, 4096u);
+    CHECK_EQ(rig.dev.slot_count(), 2u);
+    CHECK_EQ(rig.host.maps, 1);
+    block[b] = 0x77;  // the guest writes its slot
+
+    // Another handle cannot free them; unknown commands fail.
+    AsDriver::File other;
+    REQUIRE(rig.guest.open(other));
+    REQUIRE(rig.guest.ping(other, 0, 0, as_type::kSharedSlotsHostMemoryAllocator) == 0);
+    CHECK_EQ(rig.guest.slot_free(other, a), ~0ull);
+    CHECK_EQ(rig.guest.ping(f, 0, 0, 77), ~0ull);
+    CHECK_EQ(rig.guest.ping(f, 0, 0, hma_cmd::kAllocate), ~0ull);  // size 0
+    CHECK_EQ(rig.guest.ping(f, 0, kAddressSpaceAreaSize + 1, hma_cmd::kAllocate), ~0ull);
+
+    // Freed slots read as zero; their pages go back (discard).
+    const size_t discards = rig.host.discards.size();
+    CHECK_EQ(rig.guest.slot_free(f, b), 0u);
+    CHECK_EQ(rig.guest.slot_free(f, b), ~0ull);
+    REQUIRE(rig.host.discards.size() == discards + 1);
+    CHECK(rig.host.discards.back() == std::make_pair(b, b_size));
+    CHECK_EQ(block[b], uint8_t{0});
+    // The hole is reused (best fit) and reads as zero again.
+    uint64_t c = 0, c_size = 0;
+    REQUIRE(rig.guest.slot_malloc(f, 100, c, c_size));
+    CHECK_EQ(c, b);
+    CHECK_EQ(block[c], uint8_t{0});
+    // A slot is no allocator block: the other sub-device's unallocate and
+    // DEALLOCATE_BLOCK of the shared block's range fail.
+    AsDriver::File hma;
+    REQUIRE(rig.guest.open(hma));
+    REQUIRE(rig.guest.ping(hma, 0, 0, as_type::kHostMemoryAllocator) == 0);
+    CHECK_EQ(rig.guest.ping(hma, 0, 0, hma_cmd::kUnallocate), ~0ull);
+    CHECK_EQ(rig.guest.ping(hma, 0, 4096, hma_cmd::kAllocate), ~0ull);
+    CHECK_EQ(rig.guest.deallocate(0), -EINVAL);
+    CHECK_EQ(rig.dev.shared_block_count(), 1u);
+
+    // Destroying the handle frees its slots; the empty block stays (one is kept).
+    rig.guest.release(f);
+    CHECK_EQ(rig.dev.slot_count(), 0u);
+    CHECK_EQ(rig.dev.shared_block_count(), 1u);
+    CHECK_EQ(rig.host.unmaps, 0);
+    rig.dev.reset();
+    CHECK_EQ(rig.dev.shared_block_count(), 0u);
+    CHECK_EQ(rig.dev.range_count(), 0u);
+    CHECK(rig.host.blocks.empty());
+}
+
+TEST(shared_blocks_grow_and_shrink)
+{
+    Rig rig;
+    rig.guest.probe();
+    AsDriver::File f;
+    REQUIRE(rig.guest.open(f));
+    REQUIRE(rig.guest.ping(f, 0, 0, as_type::kSharedSlotsHostMemoryAllocator) == 0);
+    // A guest range first: shared blocks and guest ranges never overlap.
+    uint64_t gsize = 16384, goff = 0;
+    REQUIRE(rig.guest.allocate(gsize, goff) == 0);
+    CHECK_EQ(goff, 0u);
+    uint64_t s[4] = {}, n = 0;
+    REQUIRE(rig.guest.slot_malloc(f, kSharedBlock, s[0], n));  // fills a block
+    CHECK_EQ(s[0], gsize);
+    REQUIRE(rig.guest.slot_malloc(f, 4096, s[1], n));  // a second block
+    CHECK_EQ(s[1], gsize + kSharedBlock);
+    REQUIRE(rig.guest.slot_malloc(f, 3 * kSharedBlock, s[2], n));  // larger than a block: its own
+    CHECK_EQ(n, 3 * kSharedBlock);
+    CHECK_EQ(rig.dev.shared_block_count(), 3u);
+    uint64_t g2size = 4096, g2off = 0;
+    REQUIRE(rig.guest.allocate(g2size, g2off) == 0);
+    CHECK(g2off >= s[2] + 3 * kSharedBlock);  // after every shared block
+    CHECK_EQ(rig.dev.range_count(), 5u);
+    // Emptied blocks go, but one.
+    CHECK_EQ(rig.guest.slot_free(f, s[0]), 0u);
+    CHECK_EQ(rig.dev.shared_block_count(), 3u);  // the one kept
+    CHECK_EQ(rig.guest.slot_free(f, s[2]), 0u);
+    CHECK_EQ(rig.dev.shared_block_count(), 2u);
+    CHECK_EQ(rig.host.unmaps, 1);
+    CHECK_EQ(rig.guest.slot_free(f, s[1]), 0u);
+    CHECK_EQ(rig.dev.shared_block_count(), 1u);
+    CHECK_EQ(rig.dev.range_count(), 3u);  // two guest ranges and the kept block
+    // The host refusing memory fails the allocation and leaves no range.
+    rig.host.fail_next = true;
+    REQUIRE(rig.guest.slot_malloc(f, 2 * kSharedBlock, s[3], n) == false);
+    CHECK_EQ(rig.dev.range_count(), 3u);
+}
+
+TEST(shared_slots_in_a_full_area)
+{
+    FakeGuest g;
+    RecordingMemory host;
+    GoldfishAddressSpace dev{g.memory, host, GoldfishAddressSpace::Options{kAreaBase, 2 * kSharedBlock, 4, kSharedBlock}};
+    AsDriver guest{g, dev};
+    guest.probe();
+    AsDriver::File f;
+    REQUIRE(guest.open(f));
+    REQUIRE(guest.ping(f, 0, 0, as_type::kSharedSlotsHostMemoryAllocator) == 0);
+    uint64_t gsize = kSharedBlock + 4096, goff = 0;
+    REQUIRE(guest.allocate(gsize, goff) == 0);
+    uint64_t off = 0, n = 0;
+    CHECK(!guest.slot_malloc(f, 4096, off, n));  // no room for a shared block
+    CHECK_EQ(dev.shared_block_count(), 0u);
+    CHECK_EQ(dev.range_count(), 1u);
+}
+
+TEST(renderer_memory)
+{
+    Rig rig;
+    rig.guest.probe();
+    alignas(4096) static uint8_t mem[4 * 4096];
+    uint64_t size = 4 * 4096, offset = 0;
+    // Only inside a range the guest reserved.
+    CHECK(!rig.dev.map_user_memory(kAreaBase, mem, sizeof(mem)));
+    REQUIRE(rig.guest.allocate(size, offset) == 0);
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset + 1, mem, 4096));       // unaligned
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset, mem + 1, 4096));       // unaligned host
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset, mem, size + 4096));    // past the range
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset, nullptr, 4096));
+    rig.host.refuse_external = true;
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset, mem, 4096));
+    rig.host.refuse_external = false;
+    REQUIRE(rig.dev.map_user_memory(kAreaBase + offset + 4096, mem, 2 * 4096));
+    CHECK(rig.host.externals.count(offset + 4096));
+    CHECK(rig.dev.host_address(kAreaBase + offset + 4096 + 5) == mem + 5);
+    CHECK(rig.dev.host_address(kAreaBase + offset) == nullptr);
+    CHECK(!rig.dev.map_user_memory(kAreaBase + offset + 2 * 4096, mem, 4096));  // overlaps
+    // The allocator cannot put a block over it.
+    AsDriver::File f;
+    REQUIRE(rig.guest.open(f));
+    REQUIRE(rig.guest.ping(f, 0, 0, as_type::kHostMemoryAllocator) == 0);
+    CHECK_EQ(rig.guest.ping(f, offset + 4096, 4096, hma_cmd::kAllocate), ~0ull);
+    CHECK_EQ(rig.guest.ping(f, offset + 4096, 0, hma_cmd::kUnallocate), ~0ull);  // not the allocator's
+    REQUIRE(rig.guest.ping(f, offset, 4096, hma_cmd::kAllocate) == 0);            // beside it
+    CHECK_EQ(rig.dev.block_count(), 2u);
+    // The renderer unmaps it.
+    CHECK(rig.dev.unmap_user_memory(kAreaBase + offset + 4096));
+    CHECK(!rig.dev.unmap_user_memory(kAreaBase + offset + 4096));
+    CHECK(!rig.dev.unmap_user_memory(kAreaBase + offset));  // an allocator block
+    CHECK(rig.host.externals.empty());
+    CHECK(rig.dev.host_address(kAreaBase + offset + 4096) == nullptr);
+    // The guest frees the range first: the mapping goes with it, the
+    // renderer's later unmap does nothing.
+    REQUIRE(rig.dev.map_user_memory(kAreaBase + offset + 4096, mem, 3 * 4096));
+    CHECK_EQ(rig.guest.deallocate(offset), 0);
+    CHECK(rig.host.externals.empty());
+    CHECK_EQ(rig.dev.block_count(), 0u);
+    CHECK(!rig.dev.unmap_user_memory(kAreaBase + offset + 4096));
+    // Destroying a handle leaves renderer memory alone; a reset does not.
+    uint64_t size2 = 4096, offset2 = 0;
+    REQUIRE(rig.guest.allocate(size2, offset2) == 0);
+    REQUIRE(rig.dev.map_user_memory(kAreaBase + offset2, mem, 4096));
+    rig.guest.release(f);
+    CHECK_EQ(rig.dev.block_count(), 1u);
+    rig.dev.reset();
+    CHECK(rig.host.externals.empty());
+    CHECK_EQ(rig.host.external_unmaps, 3);
 }

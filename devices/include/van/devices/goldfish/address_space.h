@@ -3,14 +3,14 @@
 // goldfish_address_space: register and ping logic ported from the previous
 // VirtualAndroid project's hw/android/goldfish_address_space.c, which follows
 // the guest driver goldfish_address_space.c (common-modules/virtual-device)
-// and the emulator's host-memory allocator protocol. Needed by the stock
+// and the emulator's host-memory allocator protocols. Needed by the stock
 // gralloc/mapper ("GoldfishAddressSpaceHostMemoryAllocator").
 //
 // The device has a 4 KiB register window and an "address area" (8 GiB of
 // guest-physical space at area_base). The area is empty; host memory appears
-// in it per HostMemoryAllocator allocation, through an AddressSpaceMemory the
-// runtime implements (it must make the block visible to the guest at
-// area_base + offset, e.g. by mapping it into the soft MMU's physical map).
+// in it per allocation, through an AddressSpaceMemory the runtime implements
+// (it must make the block visible to the guest at area_base + offset, e.g.
+// by mapping it into the soft MMU's physical map).
 //
 // Commands (write COMMAND, result in STATUS as a positive errno):
 //   ALLOCATE_BLOCK(BLOCK_SIZE) -> BLOCK_OFFSET/BLOCK_SIZE, DEALLOCATE_BLOCK
@@ -20,7 +20,18 @@
 // handle's ping-info page, run it and write it back. A handle's first ping
 // selects its sub-device type (metadata); unknown types get metadata = -1.
 // HostMemoryAllocator (type 5): metadata 1 = allocate [offset (guest
-// physical), size], 2 = unallocate [offset]; result in metadata (0 = ok).
+// physical), size] (the guest reserved the range with ALLOCATE_BLOCK),
+// 2 = unallocate [offset]; result in metadata (0 = ok).
+// SharedSlotsHostMemoryAllocator (type 6): metadata 1 = allocate [size]
+// -> offset (relative to the area, for the driver's CLAIM_SHARED and mmap),
+// size (rounded up to the guest page); 2 = unallocate [offset (guest
+// physical)] of a slot of this handle; 3 = supported? (0). Slots come from
+// host-owned shared blocks of at least Options::shared_block_size, which
+// the device reserves in the area itself; a handle's slots go when it is
+// destroyed, and of the shared blocks left empty one is kept.
+// Renderer memory (map_user_memory(), gfxstream's vm operation): host memory
+// the renderer owns, shown to the guest inside a range it reserved with
+// ALLOCATE_BLOCK, until the renderer unmaps it or the guest frees the range.
 #pragma once
 
 #include <cstdint>
@@ -64,11 +75,13 @@ namespace as_type {
 inline constexpr int64_t kNone = -1;
 inline constexpr int64_t kGraphics = 0;
 inline constexpr int64_t kHostMemoryAllocator = 5;
+inline constexpr int64_t kSharedSlotsHostMemoryAllocator = 6;
 }  // namespace as_type
 
 namespace hma_cmd {
 inline constexpr uint64_t kAllocate = 1;
 inline constexpr uint64_t kUnallocate = 2;
+inline constexpr uint64_t kCheckIfSharedSlotsSupported = 3;  // shared slots only
 }  // namespace hma_cmd
 
 inline constexpr uint32_t kAddressSpaceWindowSize = 0x1000;
@@ -79,7 +92,10 @@ inline constexpr uint32_t kAddressSpaceInvalidHandle = 0xffffffffu;
 inline constexpr uint32_t kPingInfoSize = 48;
 inline constexpr uint32_t kPingInfoDataOffset = 48;
 
-// The host side of the address area, implemented by the runtime.
+inline constexpr uint64_t kSharedBlockSize = uint64_t{64} << 20;  // the emulator's
+
+// The host side of the address area, implemented by the runtime. The device
+// calls it with its own lock held.
 class AddressSpaceMemory {
 public:
     virtual ~AddressSpaceMemory() = default;
@@ -91,6 +107,15 @@ public:
     virtual void unmap(uint64_t offset, uint64_t size, void* host) = 0;
     // Block granularity (the host page size the mapping needs).
     virtual uint64_t alignment() const = 0;
+    // Makes [offset, offset + size) of a block returned by map() read as
+    // zero (host is its host address); its pages may go back to the system.
+    // Any 4 KiB-aligned range. The default writes zeros.
+    virtual void discard(uint64_t offset, uint64_t size, void* host);
+    // Shows host memory the device does not own (a renderer's) to the guest
+    // at area_base + offset until unmap_external(); offset, size and host
+    // are multiples of alignment(). The default refuses.
+    virtual bool map_external(uint64_t offset, void* host, uint64_t size);
+    virtual void unmap_external(uint64_t offset, uint64_t size, void* host);
 };
 
 // Anonymous host memory per block. The guest's own MMU never sees it; use it
@@ -119,6 +144,9 @@ public:
         uint64_t area_base = 0;  // guest-physical address of the area
         uint64_t area_size = kAddressSpaceAreaSize;
         uint32_t max_handles = 4096;
+        // Smallest shared block of the shared-slots sub-device (a multiple
+        // of the host memory's alignment).
+        uint64_t shared_block_size = kSharedBlockSize;
     };
 
     // `host_memory` must outlive the device.
@@ -128,9 +156,19 @@ public:
     uint64_t mmio_read(uint64_t offset, unsigned size) override;
     void mmio_write(uint64_t offset, unsigned size, uint64_t value) override;
 
-    // Host address of a guest-physical address inside a host memory block,
-    // or nullptr. Any thread (the renderer's DMA path).
+    // Host address of a guest-physical address inside host memory of the
+    // area (an allocator block, a shared block, renderer memory), or
+    // nullptr. Any thread (the renderer's DMA path).
     void* host_address(uint64_t gpa) const;
+
+    // Renderer memory (gfxstream's map_user_memory): host at guest-physical
+    // gpa, which must lie inside one range the guest reserved
+    // (ALLOCATE_BLOCK) without host memory there yet; gpa, size and host
+    // are multiples of the host memory's alignment. False if refused. It
+    // stays until unmap_user_memory() or until the guest frees the range
+    // (later unmaps then do nothing). Any thread.
+    bool map_user_memory(uint64_t gpa, void* host, uint64_t size);
+    bool unmap_user_memory(uint64_t gpa);
 
     // Device reset: all blocks, ranges and handles are released.
     void reset();
@@ -138,29 +176,54 @@ public:
     uint64_t area_base() const { return options_.area_base; }
     uint64_t area_size() const { return options_.area_size; }
     size_t handle_count() const;
-    size_t block_count() const;
-    size_t range_count() const;
+    size_t block_count() const;  // allocator blocks, shared blocks and renderer memory
+    size_t range_count() const;  // the guest's ranges and the shared blocks'
+    size_t shared_block_count() const;
+    size_t slot_count() const;
 
 private:
     struct Context {
         uint64_t ping_info_addr = 0;
         int64_t type = as_type::kNone;
     };
+    enum class Kind : uint8_t {
+        Allocator,  // HostMemoryAllocator, in a guest range
+        Shared,     // a shared block of the shared-slots sub-device, in its own range
+        External,   // renderer memory, in a guest range
+    };
     struct Block {
         uint64_t size = 0;
-        uint32_t handle = 0;
+        uint32_t handle = 0;  // Allocator: the handle that allocated it
         void* host = nullptr;
+        Kind kind = Kind::Allocator;
+        std::map<uint64_t, uint64_t> free;  // Shared: free area offset -> size
+    };
+    struct Range {
+        uint64_t size = 0;
+        bool host = false;  // a shared block's, not the guest's
+    };
+    struct Slot {
+        uint64_t size = 0;
+        uint32_t handle = 0;
+        uint64_t block = 0;  // area offset of its shared block
     };
 
     uint32_t run_command_locked(uint32_t cmd);
     void ping_locked(uint32_t handle);
     uint64_t hma_locked(uint32_t handle, const PingInfo& info);
-    bool alloc_range_locked(uint64_t size, uint64_t& offset);
+    uint64_t shared_slots_locked(uint32_t handle, PingInfo& info);
+    bool alloc_range_locked(uint64_t size, bool host, uint64_t& offset);
+    bool fits_guest_range_locked(uint64_t offset, uint64_t size) const;
     bool add_block_locked(uint32_t handle, uint64_t offset, uint64_t size);
     void free_block_locked(std::map<uint64_t, Block>::iterator it);
     void free_blocks_locked(bool by_handle, uint32_t handle, uint64_t start, uint64_t end);
+    bool alloc_slot_locked(uint32_t handle, uint64_t& size, uint64_t& offset);
+    bool free_slot_locked(uint32_t handle, uint64_t offset);
+    void release_slot_locked(std::map<uint64_t, Slot>::iterator it);
+    void free_empty_shared_blocks_locked(size_t keep);
     void reset_locked();
     uint64_t align_up(uint64_t value) const;
+    uint64_t guest_page_locked() const;
 
     const GuestMemory& memory_;
     AddressSpaceMemory& host_memory_;
@@ -176,8 +239,9 @@ private:
     uint64_t phys_start_ = 0;
     uint32_t next_handle_ = 0;
     std::unordered_map<uint32_t, Context> contexts_;
-    std::map<uint64_t, uint64_t> ranges_;  // area offset -> size (ALLOCATE_BLOCK)
-    std::map<uint64_t, Block> blocks_;     // area offset -> host block
+    std::map<uint64_t, Range> ranges_;  // area offset -> range (ALLOCATE_BLOCK, shared blocks)
+    std::map<uint64_t, Block> blocks_;  // area offset -> host memory
+    std::map<uint64_t, Slot> slots_;    // area offset -> shared-slots allocation
 };
 
 }  // namespace van::devices::goldfish
