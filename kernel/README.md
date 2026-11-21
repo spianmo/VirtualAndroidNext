@@ -229,8 +229,16 @@ kernel_bridge.h`).
   pending word (timer, timer during guest code, device kick) and wakes the
   vCPU. `unblock_signals()` takes them (the device interrupt first, then
   the tick, as the Linux-host build replays signals), and so do
-  `cpu_relax()`, the end of each engine run (the engine's run ends at the
-  next block boundary when a bit is set) and the end of the idle wait. The
+  `cpu_relax()`, every voluntary preemption point (`__cond_resched()` and
+  the `__cond_resched_lock()` family call `arch_cond_resched_poll()`, an
+  empty macro on other architectures: a loop that waits for another task
+  with `cond_resched()` alone, as `shrink_dcache_parent()` does, needs the
+  tick or that task's wake-up to let it run), the end of each engine run
+  (the engine's run ends at the next block boundary when a bit is set) and
+  the end of the idle wait. `irq_poll_selftest` on the command line runs a
+  self-test at boot: a kthread sleeps 20 ms and sets a flag that an
+  initcall waits for with `cond_resched()` alone, failing after 5 s
+  (`interrupt polling self-test: ok (N ms)`). The
   device runtime's interrupt kick is the device bit; van-intc's handler
   drains and scans the lines as before. The delay loop is calibrated on the
   host's clock (`calibrate_delay_is_known()`): the generic calibration
@@ -330,10 +338,11 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   the launcher) must find every unusable bridge table refused. With no
   host-file disks or consoles every suite boots as the board suite does
   (an option file per run, the rootfs on `vda`, `console=hvc0`,
-  `host_page_selftest`); the test extension's services and the adb
+  `host_page_selftest`, `irq_poll_selftest`); the test extension's services and the adb
   forward are configured in the board suite only. A run passes on the same
   markers as the suite's, with the runtime's `van-rt: stopped`, the
-  host-page emulation self-test passed (skipped at `--host-page 4096`), no
+  host-page emulation self-test passed (skipped at `--host-page 4096`), the
+  interrupt polling self-test passed (`irq_poll_selftest`), no
   window call refused and at most
   10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
   the android suite).
@@ -822,8 +831,11 @@ them is `arch/um/include/shared/um_engine.h`.
   allocator and the device runtime are its host's, behind the bridge
   table).
 - The freestanding image: interrupts are polled, so kernel code that waits
-  for one in a loop without `cpu_relax()` or enabling interrupts waits
-  forever (none is known after the delay-loop calibration); kernel
+  for one in a loop without `cpu_relax()`, `cond_resched()` or enabling
+  interrupts waits forever (none is known after the delay-loop
+  calibration and the polling at voluntary preemption points; the host's
+  stall watchdog, `runtime/README.md`, reports one with the vCPU's kernel
+  frames); kernel
   accesses to `vmap()`/`vm_map_ram()` mappings of scattered pages are
   emulated one by one (correct, slow; a hot user would need a contiguous
   allocation); the bridge is Linux-only so far (P1 adds Darwin).

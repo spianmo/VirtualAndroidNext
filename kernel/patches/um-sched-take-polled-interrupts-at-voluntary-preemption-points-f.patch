@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sat, 21 Nov 2026 16:57:54 +0000
+Subject: [PATCH] um, sched: take polled interrupts at voluntary preemption
+ points (freestanding kernel)
+
+
+The freestanding kernel polls its interrupts: it takes the host's
+pending word when it enables them, in cpu_relax() and after an engine
+run or an idle wait. A kernel loop that waits for another task with
+cond_resched() alone never takes them. On the uniprocessor kernel
+without preemption that task can be one that sleeps until the tick or a
+device interrupt wakes it, and the loop then spins for good with the
+interrupts pending: shrink_dcache_parent(), from wait4() reaping a task
+(proc_flush_pid, d_invalidate), loops over d_walk() while the dentries
+it waits for sit on the shrink list of a task that is asleep. The
+Android boot froze this way after sys.boot_completed on some boots, the
+host's stall watchdog sampling the vCPU in that loop with the timer and
+device bits pending.
+
+__cond_resched() and the __cond_resched_lock() family now call
+arch_cond_resched_poll() before they test need_resched; UML's
+freestanding kernel defines it as os_bridge_poll(), which takes pending
+interrupts when they are enabled. Every other architecture gets an
+empty definition.
+
+irq_poll_selftest on the command line runs a self-test at boot
+(late_initcall): a kthread sleeps 20 ms and sets a flag, the initcall
+waits for the flag with cond_resched() alone, and fails after 5 s of
+the host's clock ("interrupt polling self-test: ok" or "FAIL"). It
+failed before this change and passes after it (22 ms).
+---
+ arch/arm64/um/asm/processor.h |  7 +++-
+ arch/arm64/um/freestanding.c  | 62 +++++++++++++++++++++++++++++++++--
+ kernel/sched/core.c           | 26 +++++++++++++--
+ 3 files changed, 89 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
+index 0c26a674eab4112ae6a8145ea5f54c0abb30e122..c101c8c4f596c0265f36a47043cff8014c324693 100644
+--- a/arch/arm64/um/asm/processor.h
++++ b/arch/arm64/um/asm/processor.h
+@@ -71,8 +71,13 @@ static inline void arch_copy_thread(struct arch_thread *from,
+ #define KSTK_EBP(tsk) KSTK_REG(tsk, HOST_FP)
+ 
+ #ifdef CONFIG_UML_FREESTANDING
+-/* Interrupts are polled: a spin-wait with them enabled takes them here */
++/*
++ * Interrupts are polled: a spin-wait with them enabled takes them here, and
++ * so does a voluntary preemption point (cond_resched()), whose loops wait
++ * for other tasks that only the tick or an interrupt makes run
++ */
+ extern void os_bridge_poll(void);
++#define arch_cond_resched_poll() os_bridge_poll()
+ #endif
+ 
+ static __always_inline void cpu_relax(void)
+diff --git a/arch/arm64/um/freestanding.c b/arch/arm64/um/freestanding.c
+index 43cca33d523f4ddefbde7c37b547e2367a77aa6c..796d182268f587f0882a409b0ec8f2363e93d490 100644
+--- a/arch/arm64/um/freestanding.c
++++ b/arch/arm64/um/freestanding.c
+@@ -4,8 +4,9 @@
+  * (CONFIG_UML_FREESTANDING): the register templates and jmp_buf access the
+  * Linux-host build keeps on its host side, the layout check of the
+  * register set against the bridge's engine state, the host CPU features
+- * (there are none to limit by: userspace runs on the engine), and the
+- * fault hook through which the host passes faults of kernel code.
++ * (there are none to limit by: userspace runs on the engine), the fault
++ * hook through which the host passes faults of kernel code, and the
++ * self-test of interrupt polling at voluntary preemption points.
+  *
+  * Derived from arch/arm64/um/os-Linux/registers.c, mcontext.c and
+  * arch/arm64/um/fault.c (from arch/x86/um):
+@@ -13,8 +14,12 @@
+  * Copyright (C) 2002 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+  */
+ #include <linux/build_bug.h>
++#include <linux/delay.h>
++#include <linux/err.h>
+ #include <linux/extable.h>
+ #include <linux/init.h>
++#include <linux/kthread.h>
++#include <linux/ktime.h>
+ #include <linux/mm.h>
+ #include <linux/printk.h>
+ #include <linux/stddef.h>
+@@ -203,3 +208,56 @@ int64_t um_kernel_fault(struct van_bridge_fault *f)
+ 		f->pc = UPT_IP(&regs);
+ 	return 0;
+ }
++
++/*
++ * irq_poll_selftest on the command line: a task that waits for another one
++ * with cond_resched() alone, as shrink_dcache_parent() waits for the
++ * dentries on another task's shrink list, must let it run. The other task
++ * sleeps 20 ms first, so only a timer interrupt makes it runnable again;
++ * interrupts are polled, and the waiting loop can take them only at its
++ * cond_resched(). It gives up after 5 s of the host's clock.
++ */
++static bool irq_poll_selftest __initdata;
++
++static int __init irq_poll_selftest_setup(char *str)
++{
++	irq_poll_selftest = true;
++	return 1;
++}
++__setup("irq_poll_selftest", irq_poll_selftest_setup);
++
++/* Not __init: after a failed wait it runs once interrupts are taken */
++static int irq_poll_selftest_done;
++
++static int irq_poll_selftest_sleeper(void *data)
++{
++	msleep(20);
++	WRITE_ONCE(irq_poll_selftest_done, 1);
++	return 0;
++}
++
++static int __init irq_poll_selftest_run(void)
++{
++	struct task_struct *t;
++	u64 start;
++
++	if (!irq_poll_selftest)
++		return 0;
++	t = kthread_run(irq_poll_selftest_sleeper, NULL, "irq_poll_test");
++	if (IS_ERR(t)) {
++		pr_err("interrupt polling self-test: FAIL: no thread\n");
++		return 0;
++	}
++	start = ktime_get_ns();
++	while (!READ_ONCE(irq_poll_selftest_done)) {
++		if (ktime_get_ns() - start > 5 * NSEC_PER_SEC) {
++			pr_err("interrupt polling self-test: FAIL: cond_resched() never let a sleeping task run in 5 s\n");
++			return 0;
++		}
++		cond_resched();
++	}
++	pr_info("interrupt polling self-test: ok (%llu ms)\n",
++		(unsigned long long)((ktime_get_ns() - start) / NSEC_PER_MSEC));
++	return 0;
++}
++late_initcall(irq_poll_selftest_run);
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index dbd871c6235f42e0462090bc2ccb5d66f0a45d5e..23488611fdf2e14e645e7263407c6a2d57fdaffe 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -7466,9 +7466,20 @@ void rt_mutex_setprio(struct task_struct *p, struct task_struct *pi_task)
+ }
+ #endif /* CONFIG_RT_MUTEXES */
+ 
++/*
++ * An architecture whose interrupts are polled (UML's freestanding kernel)
++ * takes them at a voluntary preemption point, before need_resched is
++ * tested: a loop that waits for another task with cond_resched() relies on
++ * the tick, or on the interrupt that wakes that task, to let it run.
++ */
++#ifndef arch_cond_resched_poll
++#define arch_cond_resched_poll() do { } while (0)
++#endif
++
+ #if !defined(CONFIG_PREEMPTION) || defined(CONFIG_PREEMPT_DYNAMIC)
+ int __sched __cond_resched(void)
+ {
++	arch_cond_resched_poll();
+ 	if (should_resched(0) && !irqs_disabled()) {
+ 		preempt_schedule_common();
+ 		return 1;
+@@ -7536,9 +7547,12 @@ EXPORT_SYMBOL(dynamic_might_resched);
+  */
+ int __cond_resched_lock(spinlock_t *lock)
+ {
+-	int resched = should_resched(PREEMPT_LOCK_OFFSET);
++	int resched;
+ 	int ret = 0;
+ 
++	arch_cond_resched_poll();
++	resched = should_resched(PREEMPT_LOCK_OFFSET);
++
+ 	lockdep_assert_held(lock);
+ 
+ 	if (spin_needbreak(lock) || resched) {
+@@ -7554,9 +7568,12 @@ EXPORT_SYMBOL(__cond_resched_lock);
+ 
+ int __cond_resched_rwlock_read(rwlock_t *lock)
+ {
+-	int resched = should_resched(PREEMPT_LOCK_OFFSET);
++	int resched;
+ 	int ret = 0;
+ 
++	arch_cond_resched_poll();
++	resched = should_resched(PREEMPT_LOCK_OFFSET);
++
+ 	lockdep_assert_held_read(lock);
+ 
+ 	if (rwlock_needbreak(lock) || resched) {
+@@ -7572,9 +7589,12 @@ EXPORT_SYMBOL(__cond_resched_rwlock_read);
+ 
+ int __cond_resched_rwlock_write(rwlock_t *lock)
+ {
+-	int resched = should_resched(PREEMPT_LOCK_OFFSET);
++	int resched;
+ 	int ret = 0;
+ 
++	arch_cond_resched_poll();
++	resched = should_resched(PREEMPT_LOCK_OFFSET);
++
+ 	lockdep_assert_held_write(lock);
+ 
+ 	if (rwlock_needbreak(lock) || resched) {

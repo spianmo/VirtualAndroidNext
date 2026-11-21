@@ -58,7 +58,9 @@
 # Before the boots the launcher's van-kernel-table-test (built beside it)
 # must find every unusable bridge table refused; every boot runs the
 # kernel's host-page emulation self-test (host_page_selftest), which must
-# pass (with a host page of 4 KiB it is skipped), and passes only if the
+# pass (with a host page of 4 KiB it is skipped), and its interrupt polling
+# self-test (irq_poll_selftest: cond_resched() lets a sleeping task run),
+# which must pass, and passes only if the
 # host refused no window call and the kernel made at most
 # WINDOW_CALL_LIMIT of them (maps and unmaps).
 #
@@ -286,6 +288,11 @@ check_log() {
 				echo "run-boot-test: the host-page emulation self-test did not run" >&2
 			return 1
 		}
+		grep -q 'interrupt polling self-test: ok' "$log" || {
+			grep 'interrupt polling self-test' "$log" >&2 ||
+				echo "run-boot-test: the interrupt polling self-test did not run" >&2
+			return 1
+		}
 		local calls
 		calls=$(sed -n 's/^van-kernel: window calls: \([0-9]*\) map, \([0-9]*\) unmap, [0-9]* protect, [0-9]* discard; \([0-9]*\) refused$/\1 \2 \3/p' "$log")
 		[ -n "$calls" ] || { echo "run-boot-test: the launcher reported no window calls" >&2; return 1; }
@@ -388,7 +395,7 @@ EOF
 			# shellcheck disable=SC2206
 			cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
 			     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
-			     "k1mode=$mode" k4battery=77 k4adb=5555 host_page_selftest $append)
+			     "k1mode=$mode" k4battery=77 k4adb=5555 host_page_selftest irq_poll_selftest $append)
 		else
 			# shellcheck disable=SC2206
 			cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
@@ -408,7 +415,7 @@ EOF
 		# shellcheck disable=SC2206
 		cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
 		     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0 "k1mode=$mode"
-		     host_page_selftest $append)
+		     host_page_selftest irq_poll_selftest $append)
 	else
 		# shellcheck disable=SC2206
 		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
