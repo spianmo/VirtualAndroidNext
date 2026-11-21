@@ -61,13 +61,28 @@
 # when it can read the image). A guest that does not answer adb twice in
 # a row (adb.py failing: a timeout, a refused or closed connection) fails
 # the test at once as unresponsive.
+#
+# With --kernel and --launcher the read-only disks are in host windows
+# (the host maps their files; the kernel maps file data from there), which
+# the kernel must report for vda; --host-windows off boots without them.
+# --working-set <file> gives van-run the boot's working set to read ahead
+# and record (default none: every run starts alike). --suspend S then
+# stops the kernel process (SIGSTOP) for S seconds once the checks above
+# passed, continues it and requires: the guest answers adb within 60 s,
+# system_server is the same process, sys.boot_completed is still 1 a
+# minute later, the log since the stop has no watchdog kill, ANR or fatal
+# exception of the system process, the host reported the suspension, the
+# kernel's monotonic clock (its log's timestamps) moved by less than 30 s
+# over it, the kernel added S to S + 30 s to its boot and real-time
+# clocks, the guest's boot time grew by at least that, and its real time
+# is within 10 s of the host's.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N] [--host-windows on|off] [--working-set <file>] [--suspend S]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
-freestanding=0 host_page=16384 kernel= launcher=
+freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -82,6 +97,9 @@ while [ $# -gt 0 ]; do
 	--host-page) host_page=$2; shift 2 ;;
 	--kernel) kernel=$2; shift 2 ;;
 	--launcher) launcher=$2; shift 2 ;;
+	--host-windows) host_windows=$2; shift 2 ;;
+	--working-set) working_set=$2; shift 2 ;;
+	--suspend) suspend_s=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -106,6 +124,10 @@ case $mode in engine|ptrace) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $host_page in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+case $host_windows in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
+[ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ]; } ||
+	{ echo "android-boot-test: --suspend, --host-windows and --working-set need --kernel and --launcher" >&2; exit 2; }
 case $(uname -s)/$(uname -m) in
 Linux/aarch64) ;;
 Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only with --kernel and --launcher" >&2; exit 2; } ;;
@@ -113,7 +135,8 @@ Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only 
 esac
 [ -x "$vanimg" ] && [ -f "$gfx" ] || { echo "android-boot-test: no vanimg at $vanimg or renderer at $gfx" >&2; exit 2; }
 mkdir -p "$scratch"
-scratch=$(cd "$scratch" && pwd)
+# physical: van-run names the option file by its real path
+scratch=$(cd "$scratch" && pwd -P)
 
 launch=()
 # kimage: the kernel ELF the stall report's locations are in (none for the
@@ -166,6 +189,10 @@ timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-ani
 
 exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1)
+if [ "$prebuilt" -eq 1 ]; then
+	exts+=(--working-set "$working_set")
+	[ "$host_windows" = on ] || exts+=(--option host_windows=false)
+fi
 start=$(date +%s)
 if [ "$(uname -s)" = Darwin ]; then
 	# the renderer on ANGLE Metal, beside it in the gfxstream prefix
@@ -354,6 +381,73 @@ done
 if grep -a 'F DEBUG   : Cmdline: ' "$logs/logcat.log" |
 	grep -E 'system_server|surfaceflinger|composer|allocator|screencap' >&2; then
 	fail "tombstones of system_server, surfaceflinger, the composer, the allocator or screencap"
+fi
+# The read-only disks in host windows: the system disk's DAX device
+if [ "$prebuilt" -eq 1 ] && [ "$host_windows" = on ]; then
+	grep -q '^van-rt: disk vda: host window at ' "$logs/runtime.log" || fail "no host window of vda"
+	grep -aq '\[vda\] host window .*: DAX device' "$logs/kernel.log" "$logs/console.log" ||
+		fail "the kernel has no DAX device for vda's host window"
+fi
+
+# A suspension of the kernel process (an iOS application in the
+# background): the guest's monotonic clock (and the kernel log's
+# timestamps, which follow it) leaves it out, its boot and real-time clocks
+# gain it
+if [ "$suspend_s" -gt 0 ]; then
+	kpid=$(pgrep -f -- "$runner_cmd .*vanrt=$logs/vanrt.conf" | head -n 1 || true)
+	[ -n "$kpid" ] || fail "no kernel process to suspend"
+	ss_before=$(adb 'pidof system_server' | tr -d '\r\n')
+	up_before=$(adb 'cut -d " " -f 1 /proc/uptime' | tr -d '\r\n')
+	responsive
+	[ -n "$ss_before" ] && [ -n "$up_before" ] || fail "no system_server or uptime before the suspension"
+	log_at=$(wc -c <"$logs/logcat.log")
+	t0=$(date +%s)
+	kill -STOP "$kpid"
+	# the kernel log's last timestamp before the stop (monotonic)
+	mono_before=$(sed -n 's/^\[ *\([0-9]*\)\.[0-9]*\].*/\1/p' "$logs/kernel.log" | tail -n 1)
+	echo "android-boot-test: kernel process $kpid stopped for $suspend_s s (guest boot time $up_before s, kernel log at $mono_before s)"
+	sleep "$suspend_s"
+	kill -CONT "$kpid"
+	resumed=$(date +%s)
+	# answers again
+	until [ "$(adb 'getprop sys.boot_completed' | tr -d '\r\n')" = 1 ]; do
+		rm -f "$unresponsive"
+		[ $(($(date +%s) - resumed)) -lt 60 ] || fail "the guest did not answer within 60 s of the resume"
+		sleep 2
+	done
+	# a minute running: Android's watchdog checks every 30 s (or less
+	# with the timeout multiplier), the ANR timers fire within seconds
+	sleep 60
+	ss_after=$(adb 'pidof system_server' | tr -d '\r\n')
+	up_after=$(adb 'cut -d " " -f 1 /proc/uptime' | tr -d '\r\n')
+	guest_now=$(adb 'date +%s' | tr -d '\r\n')
+	host_now=$(date +%s)
+	responsive
+	[ "$ss_after" = "$ss_before" ] || fail "system_server is another process after the suspension ($ss_before, now $ss_after)"
+	[ "$(adb 'getprop sys.boot_completed' | tr -d '\r\n')" = 1 ] || fail "sys.boot_completed is not 1 after the suspension"
+	if tail -c +"$((log_at + 1))" "$logs/logcat.log" |
+		grep -aE 'WATCHDOG KILLING SYSTEM PROCESS|Watchdog: .*(Blocked in|Kill)|ANR in |FATAL EXCEPTION IN SYSTEM PROCESS' >&2; then
+		fail "a watchdog kill, an ANR or a fatal exception of the system process after the suspension"
+	fi
+	ran=$(($(date +%s) - t0 - suspend_s))
+	grep -q '^van-kernel: the host was suspended for ' "$logs/kernel.log" ||
+		fail "the host did not report the suspension"
+	# the kernel's line: its timestamp (monotonic) and the time it added
+	line=$(grep -aE 'host suspended for [0-9.]+ s: the boot and real-time clocks gained it' "$logs/kernel.log" | head -n 1 || true)
+	[ -n "$line" ] || fail "the kernel did not add the suspension to its clocks"
+	mono_at=$(printf '%s\n' "$line" | sed -n 's/^\[ *\([0-9]*\)\.[0-9]*\].*/\1/p')
+	gained=$(printf '%s\n' "$line" | sed -n 's/.*host suspended for \([0-9]*\)\.[0-9]* s.*/\1/p')
+	[ -n "$mono_at" ] && [ -n "$mono_before" ] && [ $((mono_at - mono_before)) -lt 30 ] ||
+		fail "the monotonic clock moved from $mono_before to $mono_at s over the suspension"
+	[ -n "$gained" ] && [ "$gained" -ge $((suspend_s - 2)) ] && [ "$gained" -le $((suspend_s + 30)) ] ||
+		fail "the kernel added ${gained:-?} s for a suspension of $suspend_s s"
+	grew=$(awk -v a="$up_before" -v b="$up_after" 'BEGIN { printf "%d", b - a }')
+	[ "$grew" -ge $((suspend_s - 2)) ] && [ "$grew" -lt $((suspend_s + ran + 60)) ] ||
+		fail "the guest's boot time grew by $grew s over a suspension of $suspend_s s and $ran s running"
+	skew=$((guest_now > host_now ? guest_now - host_now : host_now - guest_now))
+	[ "$skew" -le 10 ] || fail "the guest's clock is $skew s off the host's after the suspension"
+	echo "android-boot-test: suspended $suspend_s s: system_server $ss_after unchanged, no watchdog kill or ANR," \
+		"monotonic +$((mono_at - mono_before)) s, boot time +$grew s ($gained s added, $ran s running), real time within $skew s"
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"

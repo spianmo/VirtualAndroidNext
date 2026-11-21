@@ -603,6 +603,19 @@ no stall (the stall report's kernel locations are resolved with
 `addr2line` when the image is an ELF). adb.py failing twice in a row (a
 timeout, a refused or closed connection) fails the test at once: the
 guest is unresponsive.
+With `--kernel` and `--launcher` the read-only disks are in host windows
+and vda's must be reported by the runtime and the kernel (`--host-windows
+off` boots without them); `--working-set <file>` gives van-run a working
+set (default none); `--suspend S` then stops the kernel process
+(`SIGSTOP`) for S seconds after the other checks, continues it and
+requires the guest to answer adb within 60 s, the same system_server and
+`sys.boot_completed` still 1 a minute later, no watchdog kill, ANR or
+fatal exception of the system process in the log since the stop, the
+host's report of the suspension, the kernel's monotonic clock (its log's
+timestamps) moved by less than 30 s over it, the kernel's line that it
+added the suspension (S to S + 30 s) to its boot and real-time clocks,
+the guest's boot time (`/proc/uptime`) grown by at least that, and its
+real time within 10 s of the host's.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
@@ -611,3 +624,5 @@ by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
 (`-DVAN_GFXSTREAM_PREFIX` with ANGLE, `-DVAN_ANDROID_IMAGE`) with host
 pages of `--host-page` (default 16384); the same mode runs on Linux with
 the ELF and Mesa, where the host then enforces 16 KiB pages too.
+`runtime-android-suspend-darwin` (macOS) is that boot with `--suspend
+600`.
