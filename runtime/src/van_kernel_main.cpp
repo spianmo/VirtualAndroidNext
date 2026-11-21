@@ -5,8 +5,9 @@
 //
 //   van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
 //
-// The kernel arguments form its command line (mem=, initrd= and vanrt= as
-// for the Linux-host kernel). --host-page 16384 makes the bridge refuse
+// The image is the kernel ELF on Linux and a kernel package on Darwin
+// (van/kernel_package.h). The kernel arguments form its command line
+// (mem=, initrd= and vanrt= as for the Linux-host kernel). --host-page 16384 makes the bridge refuse
 // every mapping that is not in whole 16 KiB pages, as an Apple host does.
 // The exit status is the kernel's; when the guest asks for a reboot the
 // launcher executes itself again with the same arguments, as the

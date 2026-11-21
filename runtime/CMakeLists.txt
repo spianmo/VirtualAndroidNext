@@ -17,9 +17,13 @@
 #                               parsing, checks, placement (all platforms)
 #   van_kernel_host             the host of the freestanding kernel: the
 #                               window, the bridge table, the vCPU thread
-#                               (include/van/kernel_host.h; Linux for now)
+#                               (include/van/kernel_host.h; Linux and macOS)
 #   van-kernel                  its launcher, with the Android extension when
 #                               services/ is built
+#   van_kernel_package()        a kernel package for Darwin hosts: the image
+#                               in a signed section of a dylib
+#                               (include/van/kernel_package.h); with
+#                               VAN_KERNEL_IMAGE set, libvan_kernel.dylib
 #   van-kernel-test             the launcher with the test extension, for the
 #                               kernel's boot tests (a test target)
 
@@ -61,9 +65,37 @@ add_library(van_kernel_image STATIC src/kernel_image.cpp)
 target_include_directories(van_kernel_image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 van_target_defaults(van_kernel_image NO_EXCEPTIONS)
 
-if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
+# van_kernel_package(<target> <image>): a dylib that carries the kernel ELF
+# <image> in its 16 KiB-aligned section __TEXT,__van_kernel (Darwin hosts;
+# README.md, Kernel packages). The linker signs it (ad hoc); the image is a
+# dependency of the build.
+function(van_kernel_package target image)
+    set(VAN_PACKAGE_IMAGE "${image}")
+    set(asm "${CMAKE_CURRENT_BINARY_DIR}/${target}.S")
+    configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/kernel_package.S.in" "${asm}" @ONLY)
+    set_source_files_properties("${asm}" PROPERTIES OBJECT_DEPENDS "${image}")
+    add_library(${target} SHARED "${asm}")
+    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
+endfunction()
+
+set(VAN_KERNEL_IMAGE "" CACHE FILEPATH
+    "A freestanding kernel image (ELF) to package as libvan_kernel.dylib (macOS)")
+if(VAN_PLATFORM STREQUAL "macos" AND VAN_KERNEL_IMAGE)
+    if(NOT EXISTS "${VAN_KERNEL_IMAGE}")
+        message(FATAL_ERROR "VAN_KERNEL_IMAGE ${VAN_KERNEL_IMAGE} does not exist")
+    endif()
+    van_kernel_package(van_kernel_package "${VAN_KERNEL_IMAGE}")
+    set_target_properties(van_kernel_package PROPERTIES OUTPUT_NAME van_kernel)
+endif()
+
+if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL "macos"))
     find_package(Threads REQUIRED)
-    add_library(van_kernel_host STATIC src/kernel_host.cpp src/kernel_host_linux.cpp src/call_on_stack.S)
+    if(VAN_PLATFORM STREQUAL "linux")
+        set(kernel_host_platform src/kernel_host_linux.cpp)
+    else()
+        set(kernel_host_platform src/kernel_host_darwin.cpp)
+    endif()
+    add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
     target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads)
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
@@ -83,6 +115,9 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
     van_target_defaults(van-kernel-test)
 
+endif()
+
+if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
     # The kernel refusing bridge tables it cannot use, on the real image (a
     # test target: kernel/scripts/build.sh --test-extension builds it beside
     # the launcher, kernel/tests/run-boot-test.sh --freestanding runs it)

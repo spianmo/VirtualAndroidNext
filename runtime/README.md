@@ -19,10 +19,11 @@ the fault hook).
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
 | `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`) |
+| `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` the Linux platform, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -254,38 +255,55 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
 van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
 ```
 
-`van_kernel_host_run()` (`include/van/kernel_host.h`; Linux so far, Darwin
-in P1) runs a freestanding kernel image once in this process and returns
-its halt status, or 256 when the guest asks for a reboot; the launcher
+`van_kernel_host_run()` (`include/van/kernel_host.h`; Linux and macOS)
+runs a freestanding kernel image once in this process and returns its halt
+status, or 256 when the guest asks for a reboot; the launcher
 (`van-kernel`, with the Android extension when `services/` is built;
 `van-kernel-test`, with the test extension, a test target) then executes
 itself again with the same arguments, as the Linux-host kernel does. The
-kernel arguments are the command line (`mem=`, `initrd=`, `vanrt=` and the
-rest as for the Linux-host kernel, without its host-file options).
+image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
+packages, below). The kernel arguments are the command line (`mem=`,
+`initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its
+host-file options). `src/kernel_host.cpp` is what both hosts share;
+`src/kernel_host_platform.h` names what differs, which
+`src/kernel_host_linux.cpp` and `src/kernel_host_darwin.cpp` implement.
+The bridge's errors are Linux errno values on both.
 
 - Image: `src/kernel_image.*` checks the format (`kernel/README.md`, The
   freestanding image) for the host page size and gives the plan: the
-  read-only part `[0, mem_start)` is mapped in place from the image file's
-  same bytes (so every read-only segment lies at its address in the file,
-  and no writable segment's bytes lie there), the writable segments are
-  copied into RAM at their link addresses and the `R_AARCH64_RELATIVE`
+  read-only part `[0, mem_start)` is mapped in place from the image's same
+  bytes (so every read-only segment lies at its address in the file, and
+  no writable segment's bytes lie there), the writable segments are copied
+  into RAM at their link addresses and the `R_AARCH64_RELATIVE`
   relocations of `DT_RELA` applied there (an image with any other
   relocation table, initializers or a dynamic tag the loader does not know
   is refused); the image's `VAN_BRIDGE_NOTE_ABI` note must name this
   host's `VAN_BRIDGE_ABI_VERSION`.
-- Window: reserved once (`PROT_NONE`) from 1 TiB up, never below 2^39 (the
-  end of the kernel's user address space): `[0, mem_start)` the text,
-  mapped read-only and executable from the image file; `[mem_start,
-  ram_end)` RAM, one shared memory file (memfd) mapped writable; RAM's size
-  is `mem=` (64 MiB without it) rounded up to the host page;
-  `[ram_end, end)` the kernel's virtual area (`--vmalloc-mib`, default
-  4096), reserved until the kernel maps RAM there.
+- Window: reserved once without access from 1 TiB up, inside `[2^39,
+  2^48)` (above the kernel's user address space, within its page tables'
+  reach), never released: `[0, mem_start)` the text, read-only and
+  executable; `[mem_start, ram_end)` RAM, one memory object mapped
+  writable; RAM's size is `mem=` (64 MiB without it) rounded up to the
+  host page; `[ram_end, end)` the kernel's virtual area (`--vmalloc-mib`,
+  default 4096), reserved until the kernel maps RAM there. Linux: `mmap`
+  `PROT_NONE`, the text mapped from the image file, RAM a shared memory
+  file (memfd). Darwin: `vm_map` of no object with current and maximum
+  protection none (`VM_FLAGS_ANYWHERE` searches from the address it is
+  given), the text an alias of the package's section (`vm_remap` without
+  copy, current and maximum protection `r-x`: no executable memory is
+  made and the pages keep their code-signing validation), RAM one named
+  memory entry (`mach_make_memory_entry_64`, `MAP_MEM_NAMED_CREATE`) that
+  every view maps (`VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`, maximum
+  read-write); an unmapped range is reserved again, never deallocated.
 - Host pages: every window call (`mem_map`, `mem_unmap`, `mem_protect`,
   `mem_discard`) needs host-page aligned addresses, offsets and lengths
   inside its range and is refused with `-EINVAL` otherwise; `--host-page
   16384` makes the Linux host enforce 16 KiB pages as an Apple host does
-  (the default is the system's page). Kernel mappings are never executable.
-  The host counts the window calls and the refusals
+  (the default is the system's page, 16 KiB on Apple hosts). Kernel
+  mappings are never executable. A discard reads as zero afterwards in
+  every view (Linux: `FALLOC_FL_PUNCH_HOLE`; Darwin: `MADV_ZERO`, then
+  `MADV_FREE_REUSABLE`, which takes the pages out of the footprint). The
+  host counts the window calls and the refusals
   (`van_kernel_host_get_stats()`), logs each of the first 16 refusals
   (`van-kernel: refused <call>(...)`) and, when the kernel returns, the
   totals (`van-kernel: window calls: N map, N unmap, N protect, N
@@ -297,25 +315,54 @@ rest as for the Linux-host kernel, without its host-file options).
   register reads and writes) on a 1 MiB stack of the host's, switched to by
   `van_call_on_stack()`, never on a task's 16 KiB kernel stack. A timer
   thread and the device runtime's threads block every signal.
+- Clocks and the timer: monotonic time is Linux's `CLOCK_MONOTONIC` and
+  Darwin's mach absolute time (neither counts system sleep), in ns; the
+  timer thread waits on a condition variable (Linux) or a kqueue with one
+  absolute `EVFILT_TIMER` on mach absolute time without coalescing
+  (`NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL`, Darwin), and a period
+  re-arms it from the deadline.
 - Interrupts: the table's pending word. The timer thread sets the timer
   bit at the armed deadline (with the guest-code bit while the vCPU is in
   an engine run, so the tick counts as user time), the device runtime's
   kick (`Runtime::set_kick_handler()`, at most once until the kernel's
   drain) the device bit; each then wakes the vCPU: the engine's pending
-  IRQ bit ends a run at the next block boundary, and a futex wakes its idle
-  wait (which returns at once when a bit is set, and after a second at the
+  IRQ bit ends a run at the next block boundary, and a wait on the pending
+  word (a futex; Darwin: `os_sync_wait_on_address`) ends its idle wait
+  (which returns at once when a bit is set, and after a second at the
   latest). An engine run with a bit already set ends at once.
 - Faults: a `SIGSEGV` or `SIGBUS` handler on the vCPU thread's signal stack
   passes a fault whose pc lies in the kernel's text to the kernel's fault
   hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30,
-  V0-V31, FPSR and FPCR) and resumes at the pc, sp, general registers and
-  V registers it returns, the platform register left as the host's; any
-  other fault takes the default action.
-- The rest of the table: monotonic and real-time clocks, the log (standard
-  error), entropy (`getrandom`), the engine (`engine/`), the device runtime
+  V0-V31, FPSR and FPCR; Darwin: the frame's exception, thread and NEON
+  states) and resumes at the pc, sp, general registers and V registers it
+  returns, the platform register left as the host's; any other fault takes
+  the default action.
+- The rest of the table: the log (standard error), entropy (`getrandom`;
+  Darwin: `arc4random_buf`), the engine (`engine/`), the device runtime
   (this directory's C ABI, in engine mode, with physical memory the
   window), `fatal` (the reason to the log, then `abort()`); `vcpu_start`
   answers `-ENOSYS` (one vCPU until S1).
+
+## Kernel packages (Darwin)
+
+A Darwin host runs the kernel only from signed code: the image ELF is the
+16 KiB-aligned section `__TEXT,__van_kernel` of a Mach-O image that holds
+nothing else but the anchor function `van_kernel_package_anchor`
+(`include/van/kernel_package.h`), by which the host finds the section
+(`dlopen()`, `dladdr()`, `getsectiondata()`). `van_kernel_package(<target>
+<image>)` (`CMakeLists.txt`) assembles one from an ELF
+(`src/kernel_package.S.in`, `.incbin`); the linker signs it ad hoc and an
+application signs it with its own identity. With `-DVAN_KERNEL_IMAGE=<the
+kernel ELF>` the macOS build makes `libvan_kernel.dylib`:
+
+```sh
+cmake --preset host -B .build/host -DVAN_KERNEL_IMAGE=<kernel-build>/linux
+cmake --build .build/host --target van-kernel van_kernel_package
+.build/host/runtime/van-kernel .build/host/runtime/libvan_kernel.dylib mem=512M console=hvc0
+```
+
+The image is built on the Linux build server (`kernel/README.md`, The
+freestanding image); it is the same file for both hosts.
 
 ## Build and test
 

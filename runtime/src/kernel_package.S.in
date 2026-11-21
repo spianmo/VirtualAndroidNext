@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// A kernel package (van/kernel_package.h), configured by CMake's
+// van_kernel_package() with the image to carry: the kernel ELF in the
+// 16 KiB-aligned section __TEXT,__van_kernel and the anchor by which the
+// host finds this Mach-O image.
+
+	.section __TEXT,__van_kernel,regular,pure_instructions
+	.p2align 14
+	.incbin "@VAN_PACKAGE_IMAGE@"
+	.p2align 14
+
+	.text
+	.p2align 2
+	.globl _van_kernel_package_anchor
+_van_kernel_package_anchor:
+	ret
