@@ -19,8 +19,8 @@
 # frames). The test passes when, within the timeout, sys.boot_completed is
 # 1, the runtime logged the guest's QemuMiscPipe boot completion,
 # init.svc.surfaceflinger is running, getenforce gives the requested mode,
-# the launcher is the resumed activity, the renderer wrote a screenshot
-# (<scratch>/logs/screen.png), odrefresh found the image's boot class path
+# the launcher is the resumed activity and was displayed, the renderer wrote
+# a screenshot after that (<scratch>/logs/screen.png), odrefresh found the image's boot class path
 # and system_server artifacts up to date, and logcat has no tombstone of
 # system_server, surfaceflinger, the composer or the allocator; it prints
 # the boot time (kernel uptime at sys.boot_completed).
@@ -122,10 +122,17 @@ until adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.andr
 	[ "$(date +%s)" -lt "$deadline" ] || fail "no launcher, boot-completed report or screenshot"
 	sleep 10
 done
-# A frame drawn after the launcher resumed
+# A frame drawn after the launcher's first draw (ActivityTaskManager's
+# "Displayed"), once the screen has settled: the screenshot is rewritten
+# only when the frame changes, so the last one is the screen as it is.
+until grep -aq 'ActivityTaskManager: Displayed com.android.launcher3/' "$logs/logcat.log"; do
+	[ "$(date +%s)" -lt "$deadline" ] || fail "the launcher was never displayed"
+	sleep 5
+done
 shots=$(grep -c '^van-rt: android: screenshot ' "$logs/runtime.log")
+sleep 30
 until [ "$(grep -c '^van-rt: android: screenshot ' "$logs/runtime.log")" -gt "$shots" ]; do
-	[ "$(date +%s)" -lt "$deadline" ] || fail "no frame after the launcher resumed"
+	[ "$(date +%s)" -lt "$deadline" ] || fail "no frame after the launcher was displayed"
 	sleep 5
 done
 [ "$(adb 'getprop init.svc.surfaceflinger' | tr -d '\r\n')" = running ] || fail "surfaceflinger is not running"
