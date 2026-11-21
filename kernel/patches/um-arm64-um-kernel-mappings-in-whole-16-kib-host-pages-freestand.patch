@@ -13,35 +13,47 @@ pages and makes the host mappings of its virtual area whole host pages:
   blocks of four pages (split as usual, so vfree() and
   vmalloc_to_page() see single pages), vmalloc sizes are rounded to
   four pages, and every vmalloc and vmap area starts on a four-page
-  boundary, so no two areas share a host page.
+  boundary, so no two areas share a host page. The kernel refuses a
+  bridge table whose host page is larger than four pages.
 - The kernel's page table sync (um_tlb_sync() of init_mm) works in host
-  pages: a host page of the virtual area is mapped when its present
-  entries name one host page of RAM at matching offsets with one
+  pages: a host page of the virtual area is mapped when all its entries
+  are present and name one host page of RAM at matching offsets with one
   protection (a present kernel entry is readable), unmapped when none is
   present, and otherwise left unmapped and reported (rate limited,
-  counted).
-- A kernel access to such a host page (vmap() of scattered pages, such as
-  the double mapping of a BPF ring buffer) faults into the fault hook,
-  which emulates the load or store on the linear map of the frames the
-  entries name and resumes after it (arch/arm64/um/host_page_emul.c):
-  the register and pair forms with their addressing modes, general and
-  SIMD&FP registers, the exclusive and acquire/release forms. The kernel
-  is uniprocessor and no host thread touches such memory, so an exclusive
-  load is a load and an exclusive store a store that succeeds. The
-  emulated accesses are counted (logged at each power of two).
+  counted), so no address whose entry is absent reaches memory. A sync
+  looks only at host pages with an entry marked _PAGE_NEEDSYNC (and at
+  absent tables marked so), skips absent tables whole, and merges
+  adjacent unmaps and contiguous maps into one host call; a host call
+  that fails is a warning, and the sync goes on with the rest.
+- A kernel access to such a host page (vmap() of scattered pages or of a
+  count that is not a multiple of four, vm_map_ram(), the double mapping
+  of a BPF ring buffer) faults into the fault hook, which emulates the
+  load or store on the linear map of the frames the entries name and
+  resumes after it (arch/arm64/um/host_page_emul.c): load/store register
+  and pair with their addressing modes, general and SIMD&FP registers,
+  the exclusive and acquire/release forms, and the AdvSIMD multiple and
+  single structure forms (LD1-LD4, ST1-ST4, LD1R-LD4R). An access that
+  is not entirely in present pages is not emulated, and nothing of it is
+  done. The kernel is uniprocessor and no host thread touches such
+  memory, so an exclusive load is a load and an exclusive store a store
+  that succeeds. The emulated accesses are counted (logged at each power
+  of two). host_page_selftest on the command line runs every form on a
+  host page the host cannot map against the hardware on ordinary memory,
+  and checks that a partly present host page stays unmapped.
 
 Kernel stacks come from the linear map (no vmap stacks) and per-CPU
 memory from the page allocator (percpu-km), so neither needs a mapping.
 ---
  arch/arm64/um/Makefile             |   2 +
  arch/arm64/um/freestanding.c       |   6 +
- arch/arm64/um/host_page_emul.c     | 322 +++++++++++++++++++++++++++++
+ arch/arm64/um/host_page_emul.c     | 819 +++++++++++++++++++++++++++++
  arch/um/Kconfig                    |   9 +
  arch/um/include/shared/um_bridge.h |   8 +
- arch/um/kernel/tlb.c               |  96 +++++++++
+ arch/um/kernel/tlb.c               | 223 ++++++++
+ arch/um/os-bridge/entry.c          |   5 +
  mm/Kconfig                         |   9 +
- mm/vmalloc.c                       |  25 ++-
- 8 files changed, 476 insertions(+), 1 deletion(-)
+ mm/vmalloc.c                       |  25 +-
+ 9 files changed, 1105 insertions(+), 1 deletion(-)
  create mode 100644 arch/arm64/um/host_page_emul.c
 
 diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
@@ -83,30 +95,47 @@ index 464670598d2ecbad0b740de7b4c1c39de958e357..43cca33d523f4ddefbde7c37b547e236
  		f->pc = UPT_IP(&regs);
 diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f4727bfdd4c9eb5f307aebca90095948b573bed
+index 0000000000000000000000000000000000000000..77f8ae49ea6fabaa7e2a7e5d19d1ac364f30e329
 --- /dev/null
 +++ b/arch/arm64/um/host_page_emul.c
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,819 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Kernel accesses to pages of the kernel's virtual area that the host
-+ * cannot map (CONFIG_UML_HOST_PAGE_16K): a host page whose present PTEs do
-+ * not name one host page of RAM stays unmapped (vmap() of scattered pages,
-+ * the double mapping of a small BPF ring buffer), and an access there
-+ * reaches the fault hook. This emulates the faulting load or store on the
-+ * linear map of the frames the PTEs name and resumes after it: every A64
-+ * load and store the kernel's code generation uses (register and pair
-+ * forms with their addressing modes, general and SIMD&FP registers, the
-+ * exclusive and acquire/release forms). The kernel is uniprocessor and no
-+ * host thread touches such memory (it is never a DMA target), so an
-+ * exclusive load is a load and an exclusive store a store that succeeds,
-+ * and both are atomic with respect to every other access.
++ * cannot map (CONFIG_UML_HOST_PAGE_16K): a host page whose PTEs are not
++ * all present and naming one host page of RAM stays unmapped (vmap() of
++ * scattered pages or of a count that is not a multiple of a host page,
++ * vm_map_ram(), the double mapping of a small BPF ring buffer), and an
++ * access there reaches the fault hook. This emulates the faulting load or
++ * store on the linear map of the frames the PTEs name and resumes after
++ * it. It decodes the A64 loads and stores of these classes, and only
++ * these (kernel/scripts/check-freestanding.py refuses an image with any
++ * other load or store): load/store register (unsigned offset, unscaled,
++ * pre- and post-index, unprivileged, register offset; general and
++ * SIMD&FP registers, PRFM), load/store pair (offset, pre- and post-index,
++ * no-allocate; general, LDPSW and SIMD&FP), the exclusive and
++ * acquire/release single-register forms, and the AdvSIMD load/store
++ * multiple structures and single structure classes (LD1-LD4, ST1-ST4,
++ * LD1R-LD4R, with post-index). The kernel is uniprocessor and no host
++ * thread touches such memory (it is never a DMA target), so an exclusive
++ * load is a load and an exclusive store a store that succeeds, and both
++ * are atomic with respect to every other access. An access that is not
++ * entirely in present pages (with write permission for a store) is not
++ * emulated, and nothing of it is done.
++ *
++ * host_page_selftest on the command line runs a self-test at boot
++ * (late_initcall): every class above, on a host page the host cannot map,
++ * against the same instruction on ordinary memory.
 + */
++#include <linux/gfp.h>
++#include <linux/init.h>
 +#include <linux/kernel.h>
 +#include <linux/mm.h>
 +#include <linux/pgtable.h>
 +#include <linux/printk.h>
 +#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
 +#include <asm/pgtable.h>
 +#include <as-layout.h>
 +#include <mem.h>
@@ -147,15 +176,32 @@ index 0000000000000000000000000000000000000000..4f4727bfdd4c9eb5f307aebca9009594
 +	return uml_to_virt(phys) + (va & ~PAGE_MASK);
 +}
 +
-+/* Copies len bytes between buf and kernel virtual va, page by page */
++/* Whether [va, va + len) lies in present pages (writable ones for write) */
++static int kern_span_ok(unsigned long va, unsigned long len, int write)
++{
++	unsigned long end = va + len, p;
++
++	if (!len || end < va)
++		return !len;
++	for (p = va & PAGE_MASK; p < end; p += PAGE_SIZE)
++		if (!kern_linear(max(p, va), write))
++			return 0;
++	return 1;
++}
++
++/*
++ * Copies len bytes between buf and kernel virtual va, page by page; -1,
++ * and nothing copied, unless every page is present (and writable for a
++ * write)
++ */
 +static int kern_copy(unsigned long va, void *buf, unsigned long len, int write)
 +{
++	if (!kern_span_ok(va, len, write))
++		return -1;
 +	while (len) {
 +		unsigned long n = min(len, PAGE_SIZE - (va & ~PAGE_MASK));
 +		void *p = kern_linear(va, write);
 +
-+		if (!p)
-+			return -1;
 +		if (write)
 +			memcpy(p, buf, n);
 +		else
@@ -245,11 +291,129 @@ index 0000000000000000000000000000000000000000..4f4727bfdd4c9eb5f307aebca9009594
 +	return 0;
 +}
 +
++/*
++ * AdvSIMD load/store multiple structures (LD1-LD4, ST1-ST4) and single
++ * structure (one lane, or LD1R-LD4R), with and without post-index: the
++ * decode of the Arm architecture's pseudocode. The whole access is
++ * checked first, so a fault leaves registers and memory as they were.
++ */
++static int simd_structures(struct van_bridge_fault *f, u32 insn, u64 base)
++{
++	unsigned int q = (insn >> 30) & 1, load = (insn >> 22) & 1, post = (insn >> 23) & 1;
++	unsigned int rt = insn & 0x1f, rn = (insn >> 5) & 0x1f, rm = (insn >> 16) & 0x1f;
++	unsigned int size = (insn >> 10) & 3, datasize = q ? 16 : 8;
++	struct van_bridge_fault tmp = *f;
++	unsigned int i, tt = rt;
++	u64 offs = 0;
++
++	if (!((insn >> 24) & 1)) {
++		/* multiple structures: rpt registers of selem-way interleaved elements */
++		unsigned int rpt, selem, esize = 1U << size, r, e, n;
++
++		switch ((insn >> 12) & 0xf) {
++		case 0x0: rpt = 1; selem = 4; break;	/* LD4/ST4 */
++		case 0x2: rpt = 4; selem = 1; break;	/* LD1/ST1, four registers */
++		case 0x4: rpt = 1; selem = 3; break;	/* LD3/ST3 */
++		case 0x6: rpt = 3; selem = 1; break;	/* LD1/ST1, three registers */
++		case 0x7: rpt = 1; selem = 1; break;	/* LD1/ST1, one register */
++		case 0x8: rpt = 1; selem = 2; break;	/* LD2/ST2 */
++		case 0xa: rpt = 2; selem = 1; break;	/* LD1/ST1, two registers */
++		default: return -1;
++		}
++		if (size == 3 && !q && selem != 1)
++			return -1;
++		n = rpt * selem;
++		if (!kern_span_ok(base, n * datasize, !load))
++			return -1;
++		for (r = 0; r < rpt; r++) {
++			for (e = 0; e < datasize / esize; e++) {
++				tt = (rt + r) % 32;
++				for (i = 0; i < selem; i++) {
++					u8 *lane = (u8 *)tmp.v[tt] + e * esize;
++
++					if (kern_copy(base + offs, lane, esize, !load))
++						return -1;
++					offs += esize;
++					tt = (tt + 1) % 32;
++				}
++			}
++		}
++		/* a load of 64-bit registers clears their upper halves */
++		for (i = 0; load && !q && i < n; i++)
++			tmp.v[(rt + i) % 32][1] = 0;
++	} else {
++		/* single structure: one lane of selem registers, or replicated */
++		unsigned int opcode = (insn >> 13) & 7, s = (insn >> 12) & 1;
++		unsigned int scale = opcode >> 1, selem = (((opcode & 1) << 1) | ((insn >> 21) & 1)) + 1;
++		unsigned int index = 0, esize, replicate = 0;
++
++		switch (scale) {
++		case 3:
++			if (!load || s)
++				return -1;
++			scale = size;
++			replicate = 1;
++			break;
++		case 0:
++			index = (q << 3) | (s << 2) | size;
++			break;
++		case 1:
++			if (size & 1)
++				return -1;
++			index = (q << 2) | (s << 1) | (size >> 1);
++			break;
++		default:
++			if (size & 2)
++				return -1;
++			if (!(size & 1)) {
++				index = (q << 1) | s;
++			} else {
++				if (s)
++					return -1;
++				index = q;
++				scale = 3;
++			}
++			break;
++		}
++		esize = 1U << scale;
++		if (!kern_span_ok(base, selem * esize, !load))
++			return -1;
++		for (i = 0; i < selem; i++) {
++			if (replicate) {
++				u8 elem[8];
++				unsigned int b;
++
++				if (kern_copy(base + offs, elem, esize, 0))
++					return -1;
++				for (b = 0; b < datasize; b += esize)
++					memcpy((u8 *)tmp.v[tt] + b, elem, esize);
++				if (!q)
++					tmp.v[tt][1] = 0;
++			} else if (kern_copy(base + offs, (u8 *)tmp.v[tt] + index * esize, esize, !load)) {
++				return -1;
++			}
++			offs += esize;
++			tt = (tt + 1) % 32;
++		}
++	}
++	/* post-index: by the bytes transferred (Rm 31) or by Xm */
++	if (post)
++		*xreg(&tmp, rn) = base + (rm == 31 ? offs : xval(&tmp, rm));
++	*f = tmp;
++	f->pc += 4;
++	return 0;
++}
++
 +/* Emulates insn of the fault; 0 when it did (and pc moved on) */
 +static int emulate(struct van_bridge_fault *f, u32 insn)
 +{
 +	unsigned int rt = insn & 0x1f, rn = (insn >> 5) & 0x1f;
 +	u64 base = *xreg(f, rn);
++
++	/* AdvSIMD load/store multiple structures and single structure */
++	if ((insn & 0xbfbf0000) == 0x0c000000 || (insn & 0xbfa00000) == 0x0c800000 ||
++	    (insn & 0xbf9f0000) == 0x0d000000 || (insn & 0xbf800000) == 0x0d800000)
++		return simd_structures(f, insn, base);
 +
 +	/* Load/store register: unsigned offset, unscaled, pre/post-index, register offset */
 +	if ((insn & 0x3b000000) == 0x39000000 || (insn & 0x3b200000) == 0x38000000 ||
@@ -352,6 +516,8 @@ index 0000000000000000000000000000000000000000..4f4727bfdd4c9eb5f307aebca9009594
 +			va = base + imm7 * size;
 +			break;
 +		}
++		if (!kern_span_ok(va, 2 * size, !load))
++			return -1;
 +		if (load) {
 +			/* both values first: rt or rt2 may be the base */
 +			struct van_bridge_fault tmp = *f;
@@ -409,6 +575,349 @@ index 0000000000000000000000000000000000000000..4f4727bfdd4c9eb5f307aebca9009594
 +			emulated, insn, f->pc - 4, f->addr);
 +	return 0;
 +}
++
++/*
++ * The self-test (host_page_selftest): each case runs one instruction (the
++ * string of EMUL_CASE) with x0 the base, x1 an index, x3-x6 and v0-v3
++ * operands, all loaded from and stored back to a struct emul_regs, once on
++ * a host page the host cannot map (vmap() of the four frames of an aligned
++ * block in the order 1, 0, 3, 2: emulated) and once on ordinary memory
++ * (the linear map: the hardware's result), with the same bytes in both;
++ * the registers (the base relative to the area), the bytes around the
++ * access and the need of an emulated access must agree. A second vmap() of
++ * two frames checks that a host page whose PTEs are partly present is not
++ * mapped: its absent entries fault (copy_from_kernel_nofault() fails).
++ */
++struct emul_regs {
++	u64 x0, x1, x3, x4, x5, x6;
++	u8 v[4][16];
++};
++
++#define EMUL_CASE(name, insn)							\
++static noinline void name(struct emul_regs *r)					\
++{										\
++	asm volatile("ldp	x0, x1, [%0]\n\t"					\
++		     "ldp	x3, x4, [%0, #16]\n\t"					\
++		     "ldp	x5, x6, [%0, #32]\n\t"					\
++		     "add	x7, %0, #48\n\t"					\
++		     "ld1	{v0.16b-v3.16b}, [x7]\n\t"				\
++		     insn "\n\t"							\
++		     "stp	x0, x1, [%0]\n\t"					\
++		     "stp	x3, x4, [%0, #16]\n\t"					\
++		     "stp	x5, x6, [%0, #32]\n\t"					\
++		     "add	x7, %0, #48\n\t"					\
++		     "st1	{v0.16b-v3.16b}, [x7]"					\
++		     : : "r"(r)							\
++		     : "x0", "x1", "x3", "x4", "x5", "x6", "x7",			\
++		       "v0", "v1", "v2", "v3", "memory");				\
++}
++
++/* load/store register */
++EMUL_CASE(t_ldr_x, "ldr x3, [x0, #8]")
++EMUL_CASE(t_ldr_x_cross, "ldr x3, [x0, #4]")
++EMUL_CASE(t_ldr_w, "ldr w3, [x0, #4]")
++EMUL_CASE(t_ldrb, "ldrb w3, [x0, #3]")
++EMUL_CASE(t_ldrh, "ldrh w3, [x0, #6]")
++EMUL_CASE(t_ldrsb_x, "ldrsb x3, [x0, #1]")
++EMUL_CASE(t_ldrsb_w, "ldrsb w3, [x0, #2]")
++EMUL_CASE(t_ldrsh_x, "ldrsh x3, [x0, #2]")
++EMUL_CASE(t_ldrsh_w, "ldrsh w3, [x0, #4]")
++EMUL_CASE(t_ldrsw, "ldrsw x3, [x0, #4]")
++EMUL_CASE(t_str_x, "str x3, [x0, #8]")
++EMUL_CASE(t_str_w, "str w3, [x0, #4]")
++EMUL_CASE(t_strb, "strb w3, [x0, #5]")
++EMUL_CASE(t_strh, "strh w3, [x0, #2]")
++EMUL_CASE(t_str_xzr, "str xzr, [x0, #16]")
++EMUL_CASE(t_ldr_q, "ldr q0, [x0, #16]")
++EMUL_CASE(t_ldr_d, "ldr d1, [x0, #8]")
++EMUL_CASE(t_ldr_s, "ldr s2, [x0, #4]")
++EMUL_CASE(t_ldr_h, "ldr h3, [x0, #2]")
++EMUL_CASE(t_ldr_b, "ldr b0, [x0, #1]")
++EMUL_CASE(t_str_q, "str q1, [x0, #16]")
++EMUL_CASE(t_str_d, "str d2, [x0, #8]")
++EMUL_CASE(t_ldur_x, "ldur x3, [x0, #-3]")
++EMUL_CASE(t_stur_w, "stur w3, [x0, #-5]")
++EMUL_CASE(t_ldursw, "ldursw x3, [x0, #-7]")
++EMUL_CASE(t_ldurh, "ldurh w3, [x0, #9]")
++EMUL_CASE(t_ldur_q, "ldur q0, [x0, #-1]")
++EMUL_CASE(t_ldr_pre, "ldr x3, [x0, #-8]!")
++EMUL_CASE(t_str_pre, "str w3, [x0, #4]!")
++EMUL_CASE(t_ldr_post, "ldr x3, [x0], #16")
++EMUL_CASE(t_strb_post, "strb w3, [x0], #-1")
++EMUL_CASE(t_ldr_q_post, "ldr q2, [x0], #32")
++EMUL_CASE(t_ldr_reg_lsl, "ldr x3, [x0, x1, lsl #3]")
++EMUL_CASE(t_ldr_reg_sxtw, "ldr w3, [x0, w1, sxtw #2]")
++EMUL_CASE(t_ldr_reg_uxtw, "ldrh w3, [x0, w1, uxtw]")
++EMUL_CASE(t_ldrb_reg, "ldrb w3, [x0, x1]")
++EMUL_CASE(t_str_reg, "str x3, [x0, x1]")
++EMUL_CASE(t_ldr_q_reg, "ldr q1, [x0, x1, lsl #4]")
++/* load/store pair */
++EMUL_CASE(t_ldp_x, "ldp x3, x4, [x0, #-16]")
++EMUL_CASE(t_ldp_w, "ldp w3, w4, [x0, #4]")
++EMUL_CASE(t_ldp_base, "ldp x3, x0, [x0, #8]")
++EMUL_CASE(t_stp_x, "stp x3, x4, [x0, #8]")
++EMUL_CASE(t_stp_w, "stp w5, w6, [x0, #-8]")
++EMUL_CASE(t_ldpsw, "ldpsw x3, x4, [x0]")
++EMUL_CASE(t_ldp_q, "ldp q0, q1, [x0, #-32]")
++EMUL_CASE(t_stp_q, "stp q2, q3, [x0]")
++EMUL_CASE(t_ldp_d, "ldp d0, d1, [x0, #8]")
++EMUL_CASE(t_stp_s, "stp s2, s3, [x0, #-4]")
++EMUL_CASE(t_ldp_pre, "ldp x3, x4, [x0, #-16]!")
++EMUL_CASE(t_stp_post, "stp x5, x6, [x0], #32")
++EMUL_CASE(t_ldnp, "ldnp x3, x4, [x0, #8]")
++EMUL_CASE(t_stnp_q, "stnp q0, q1, [x0, #-32]")
++/* exclusive and ordered (aligned) */
++EMUL_CASE(t_ldxr_stxr, "ldxr x3, [x0]\n\tstxr w5, x4, [x0]")
++EMUL_CASE(t_ldaxr_stlxr_w, "ldaxr w3, [x0]\n\tstlxr w5, w4, [x0]")
++EMUL_CASE(t_ldxrb_stlxrb, "ldxrb w3, [x0]\n\tstlxrb w5, w4, [x0]")
++EMUL_CASE(t_ldxrh_stxrh, "ldxrh w3, [x0]\n\tstxrh w5, w4, [x0]")
++EMUL_CASE(t_ldar, "ldar x3, [x0]")
++EMUL_CASE(t_stlr_w, "stlr w4, [x0]")
++/* AdvSIMD multiple structures */
++EMUL_CASE(t_ld1_1, "ld1 {v0.16b}, [x0]")
++EMUL_CASE(t_ld1_2, "ld1 {v0.16b-v1.16b}, [x0]")
++EMUL_CASE(t_st1_2, "st1 {v0.16b-v1.16b}, [x0]")
++EMUL_CASE(t_ld1_3_8b, "ld1 {v1.8b-v3.8b}, [x0]")
++EMUL_CASE(t_ld1_4, "ld1 {v0.4s-v3.4s}, [x0]")
++EMUL_CASE(t_st1_4, "st1 {v0.2d-v3.2d}, [x0]")
++EMUL_CASE(t_st1_1_8b, "st1 {v2.8b}, [x0]")
++EMUL_CASE(t_ld1_post_imm, "ld1 {v0.16b-v1.16b}, [x0], #32")
++EMUL_CASE(t_st1_post_reg, "st1 {v1.4s}, [x0], x1")
++EMUL_CASE(t_ld2, "ld2 {v0.8h-v1.8h}, [x0]")
++EMUL_CASE(t_st2_8b, "st2 {v2.8b-v3.8b}, [x0]")
++EMUL_CASE(t_ld3, "ld3 {v0.4s-v2.4s}, [x0]")
++EMUL_CASE(t_st3, "st3 {v1.16b-v3.16b}, [x0]")
++EMUL_CASE(t_ld4_8b, "ld4 {v0.8b-v3.8b}, [x0]")
++EMUL_CASE(t_st4, "st4 {v0.2d-v3.2d}, [x0], #64")
++/* AdvSIMD single structure */
++EMUL_CASE(t_st1_s3, "st1 {v1.s}[3], [x0]")
++EMUL_CASE(t_ld1_b5, "ld1 {v0.b}[5], [x0]")
++EMUL_CASE(t_ld1_h6, "ld1 {v2.h}[6], [x0]")
++EMUL_CASE(t_ld1_d1, "ld1 {v3.d}[1], [x0]")
++EMUL_CASE(t_st1_b15, "st1 {v0.b}[15], [x0]")
++EMUL_CASE(t_ld1r_4s, "ld1r {v0.4s}, [x0]")
++EMUL_CASE(t_ld1r_8b, "ld1r {v1.8b}, [x0]")
++EMUL_CASE(t_ld2_s1, "ld2 {v0.s-v1.s}[1], [x0]")
++EMUL_CASE(t_st3_h7, "st3 {v1.h-v3.h}[7], [x0]")
++EMUL_CASE(t_ld4r_2d, "ld4r {v0.2d-v3.2d}, [x0]")
++EMUL_CASE(t_ld3r_4h, "ld3r {v0.4h-v2.4h}, [x0], #6")
++EMUL_CASE(t_ld1_s2_post, "ld1 {v0.s}[2], [x0], #4")
++EMUL_CASE(t_st1_d0_post_reg, "st1 {v3.d}[0], [x0], x1")
++EMUL_CASE(t_st4_b9, "st4 {v0.b-v3.b}[9], [x0]")
++
++struct emul_case {
++	const char *name;
++	void (*fn)(struct emul_regs *r);
++	unsigned int off;	/* the base's offset in the 16 KiB area */
++	s64 index;		/* x1 */
++	unsigned int flags;
++};
++
++#define EMUL_X0_LOADED	0x1	/* x0 is loaded: compared as it is */
++#define EMUL_EXCLUSIVE	0x2	/* x5 is a store-exclusive's status */
++
++/* Offsets: 0xff8-0x1010 straddle the area's first two (separate) frames */
++#define C(fn, off, index) { #fn, fn, off, index, 0 }
++#define CF(fn, off, index, flags) { #fn, fn, off, index, flags }
++static const struct emul_case emul_cases[] __initconst = {
++	C(t_ldr_x, 0xff8, 0), C(t_ldr_x_cross, 0xffc, 0), C(t_ldr_w, 0xffe, 0),
++	C(t_ldrb, 0xffd, 0), C(t_ldrh, 0xffb, 0), C(t_ldrsb_x, 0x1100, 0),
++	C(t_ldrsb_w, 0x2101, 0), C(t_ldrsh_x, 0xfff, 0), C(t_ldrsh_w, 0x3002, 0),
++	C(t_ldrsw, 0xffd, 0), C(t_str_x, 0xffb, 0), C(t_str_w, 0x1ffe, 0),
++	C(t_strb, 0xffb, 0), C(t_strh, 0x2fff, 0), C(t_str_xzr, 0xff4, 0),
++	C(t_ldr_q, 0xff0, 0), C(t_ldr_d, 0xffc, 0), C(t_ldr_s, 0x1ffe, 0),
++	C(t_ldr_h, 0xffe, 0), C(t_ldr_b, 0xfff, 0), C(t_str_q, 0xff4, 0),
++	C(t_str_d, 0x2ffb, 0), C(t_ldur_x, 0x1001, 0), C(t_stur_w, 0x1002, 0),
++	C(t_ldursw, 0x1005, 0), C(t_ldurh, 0xff6, 0), C(t_ldur_q, 0x1008, 0),
++	C(t_ldr_pre, 0x1004, 0), C(t_str_pre, 0xff9, 0), C(t_ldr_post, 0xffc, 0),
++	C(t_strb_post, 0x1000, 0), C(t_ldr_q_post, 0xff8, 0), C(t_ldr_reg_lsl, 0xfe0, 3),
++	C(t_ldr_reg_sxtw, 0x1010, -5), C(t_ldr_reg_uxtw, 0xff0, 15), C(t_ldrb_reg, 0x1000, -1),
++	C(t_str_reg, 0xff0, 10), C(t_ldr_q_reg, 0xfe8, 1),
++	C(t_ldp_x, 0x1008, 0), C(t_ldp_w, 0xff8, 0), CF(t_ldp_base, 0xff0, 0, EMUL_X0_LOADED),
++	C(t_stp_x, 0xff4, 0), C(t_stp_w, 0x1004, 0), C(t_ldpsw, 0xffc, 0),
++	C(t_ldp_q, 0x1010, 0), C(t_stp_q, 0xff0, 0), C(t_ldp_d, 0xff4, 0),
++	C(t_stp_s, 0x2ffc, 0), C(t_ldp_pre, 0x1008, 0), C(t_stp_post, 0xff8, 0),
++	C(t_ldnp, 0xff0, 0), C(t_stnp_q, 0x1010, 0),
++	CF(t_ldxr_stxr, 0x1ff8, 0, EMUL_EXCLUSIVE), CF(t_ldaxr_stlxr_w, 0x2004, 0, EMUL_EXCLUSIVE),
++	CF(t_ldxrb_stlxrb, 0x2fff, 0, EMUL_EXCLUSIVE), CF(t_ldxrh_stxrh, 0x3ffe, 0, EMUL_EXCLUSIVE),
++	C(t_ldar, 0x1000, 0), C(t_stlr_w, 0xffc, 0),
++	C(t_ld1_1, 0xff8, 0), C(t_ld1_2, 0xff0, 0), C(t_st1_2, 0xfec, 0),
++	C(t_ld1_3_8b, 0xff3, 0), C(t_ld1_4, 0xfe0, 0), C(t_st1_4, 0xfe5, 0),
++	C(t_st1_1_8b, 0xffd, 0), C(t_ld1_post_imm, 0xff8, 0), C(t_st1_post_reg, 0xffa, -48),
++	C(t_ld2, 0xff1, 0), C(t_st2_8b, 0x1ff7, 0), C(t_ld3, 0xfe9, 0),
++	C(t_st3, 0x2fe1, 0), C(t_ld4_8b, 0xff0, 0), C(t_st4, 0xfde, 0),
++	C(t_st1_s3, 0xffe, 0), C(t_ld1_b5, 0x1000, 0), C(t_ld1_h6, 0xfff, 0),
++	C(t_ld1_d1, 0xffc, 0), C(t_st1_b15, 0x2fff, 0), C(t_ld1r_4s, 0xffe, 0),
++	C(t_ld1r_8b, 0x1001, 0), C(t_ld2_s1, 0xffc, 0), C(t_st3_h7, 0xffd, 0),
++	C(t_ld4r_2d, 0xff0, 0), C(t_ld3r_4h, 0x1ffd, 0), C(t_ld1_s2_post, 0xffe, 0),
++	C(t_st1_d0_post_reg, 0xffc, 7), C(t_st4_b9, 0x3ffc, 0),
++};
++#undef C
++#undef CF
++
++#define EMUL_AREA	(4 * PAGE_SIZE)
++#define EMUL_WINDOW	192	/* bytes compared on each side of the base */
++
++static bool emul_selftest __initdata;
++
++static int __init emul_selftest_setup(char *str)
++{
++	emul_selftest = true;
++	return 1;
++}
++__setup("host_page_selftest", emul_selftest_setup);
++
++static u8 __init emul_pattern(unsigned int off, unsigned int seed)
++{
++	return (u8)(off * 37 + seed * 101 + (off >> 7));
++}
++
++/* Byte off of the vmap()ed area: frame order[off / PAGE_SIZE] */
++static u8 *__init emul_vbyte(struct page *block, const unsigned int *order, unsigned int off)
++{
++	return (u8 *)page_address(block + order[off / PAGE_SIZE]) + off % PAGE_SIZE;
++}
++
++static void __init emul_fill(u8 *ref, struct page *block, const unsigned int *order,
++			     unsigned int seed)
++{
++	unsigned int off;
++
++	for (off = 0; off < EMUL_AREA; off++)
++		ref[off] = *emul_vbyte(block, order, off) = emul_pattern(off, seed);
++}
++
++static void __init emul_regs_init(struct emul_regs *r, u64 base, s64 index, unsigned int seed)
++{
++	unsigned int i;
++
++	r->x0 = base;
++	r->x1 = index;
++	r->x3 = 0x8899aabbccddeeffULL ^ seed;
++	r->x4 = 0x0123456789abcdefULL + seed;
++	r->x5 = 0xfedcba9876543210ULL;
++	r->x6 = 0x5555aaaa3333ccccULL ^ ((u64)seed << 32);
++	for (i = 0; i < sizeof(r->v); i++)
++		((u8 *)r->v)[i] = (u8)(0xa5 ^ (i * 29 + seed));
++}
++
++static int __init emul_run_case(const struct emul_case *c, unsigned long vbase, u8 *ref,
++				struct page *block, const unsigned int *order, unsigned int seed)
++{
++	struct emul_regs rv, rr;
++	unsigned long before = emulated;
++	unsigned int lo = c->off > EMUL_WINDOW ? c->off - EMUL_WINDOW : 0;
++	unsigned int hi = min_t(unsigned int, EMUL_AREA, c->off + EMUL_WINDOW);
++	unsigned int off;
++	int tries;
++
++	emul_fill(ref, block, order, seed);
++	emul_regs_init(&rv, vbase + c->off, c->index, seed);
++	c->fn(&rv);
++	if (emulated == before) {
++		pr_err("host page emulation self-test: FAIL: %s: no access was emulated\n", c->name);
++		return 1;
++	}
++	/* the hardware's result; a store-exclusive may fail spuriously there */
++	for (tries = 0; tries < 100; tries++) {
++		unsigned int i;
++
++		for (i = 0; i < EMUL_AREA; i++)
++			ref[i] = emul_pattern(i, seed);
++		emul_regs_init(&rr, (unsigned long)ref + c->off, c->index, seed);
++		c->fn(&rr);
++		if (!(c->flags & EMUL_EXCLUSIVE) || !rr.x5)
++			break;
++	}
++	if (!(c->flags & EMUL_X0_LOADED)) {
++		rv.x0 -= vbase;
++		rr.x0 -= (unsigned long)ref;
++	}
++	if (memcmp(&rv, &rr, sizeof(rv))) {
++		pr_err("host page emulation self-test: FAIL: %s: registers differ (x0 %llx/%llx x3 %llx/%llx x4 %llx/%llx x5 %llx/%llx v0 %016llx%016llx/%016llx%016llx)\n",
++		       c->name, rv.x0, rr.x0, rv.x3, rr.x3, rv.x4, rr.x4, rv.x5, rr.x5,
++		       ((u64 *)rv.v[0])[1], ((u64 *)rv.v[0])[0],
++		       ((u64 *)rr.v[0])[1], ((u64 *)rr.v[0])[0]);
++		return 1;
++	}
++	for (off = lo; off < hi; off++) {
++		if (*emul_vbyte(block, order, off) != ref[off]) {
++			pr_err("host page emulation self-test: FAIL: %s: memory at +0x%x is 0x%02x, the hardware wrote 0x%02x\n",
++			       c->name, off, *emul_vbyte(block, order, off), ref[off]);
++			return 1;
++		}
++	}
++	return 0;
++}
++
++/* A host page whose PTEs are partly present stays unmapped */
++static int __init emul_partial_page(struct page *block)
++{
++	struct page *pages[2] = { block, block + 1 };
++	u64 v = 0, want = 0x1122334455667788ULL;
++	unsigned long before = emulated;
++	void *area;
++	int failed = 0;
++
++	memcpy(page_address(block), &want, sizeof(want));
++	area = vmap(pages, 2, VM_MAP, PAGE_KERNEL);
++	if (!area) {
++		pr_err("host page emulation self-test: FAIL: vmap() of two pages\n");
++		return 1;
++	}
++	if (copy_from_kernel_nofault(&v, area, sizeof(v)) || v != want || emulated == before) {
++		pr_err("host page emulation self-test: FAIL: a present page of a partly present host page (read %llx, %lu emulated)\n",
++		       v, emulated - before);
++		failed = 1;
++	}
++	if (!copy_from_kernel_nofault(&v, area + 2 * PAGE_SIZE, sizeof(v))) {
++		pr_err("host page emulation self-test: FAIL: an absent page of a partly present host page is readable\n");
++		failed = 1;
++	}
++	vunmap(area);
++	return failed;
++}
++
++static int __init emul_selftest_run(void)
++{
++	static const unsigned int order[4] = { 1, 0, 3, 2 };
++	struct page *block, *pages[4];
++	unsigned int i, failed = 0;
++	u8 *ref;
++	void *area;
++
++	if (!emul_selftest)
++		return 0;
++	block = alloc_pages(GFP_KERNEL, 2);
++	ref = kmalloc(EMUL_AREA, GFP_KERNEL);
++	if (!block || !ref) {
++		pr_err("host page emulation self-test: FAIL: no memory\n");
++		goto out;
++	}
++	for (i = 0; i < 4; i++)
++		pages[i] = block + order[i];
++	area = vmap(pages, 4, VM_MAP, PAGE_KERNEL);
++	if (!area) {
++		pr_err("host page emulation self-test: FAIL: vmap() of four pages\n");
++		failed++;
++		goto out;
++	}
++	for (i = 0; i < ARRAY_SIZE(emul_cases); i++)
++		failed += emul_run_case(&emul_cases[i], (unsigned long)area, ref, block, order, i);
++	vunmap(area);
++	failed += emul_partial_page(block);
++	if (failed)
++		pr_err("host page emulation self-test: FAIL: %u of %zu checks\n", failed,
++		       ARRAY_SIZE(emul_cases) + 1);
++	else
++		pr_info("host page emulation self-test: %zu checks ok\n", ARRAY_SIZE(emul_cases) + 1);
++out:
++	kfree(ref);
++	if (block)
++		__free_pages(block, 2);
++	return 0;
++}
++late_initcall(emul_selftest_run);
 diff --git a/arch/um/Kconfig b/arch/um/Kconfig
 index 85bbbf829e69368bc286b4b538f3d09af462285f..d6f4e89279ac5f84cb92968c915c80a44afb71e8 100644
 --- a/arch/um/Kconfig
@@ -456,7 +965,7 @@ index 4d2408a300dfdc3d4f34061300dc1424702ef0f4..39f53a64aac6e6064d6e2c07dd7e836e
  
  #endif /* __UM_BRIDGE_H */
 diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
-index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeefc3061300 100644
+index e59336c20e435ac046c0b311158a054e4090c91e..50daf30326819c401048e13791baca18bf90a03e 100644
 --- a/arch/um/kernel/tlb.c
 +++ b/arch/um/kernel/tlb.c
 @@ -15,6 +15,7 @@
@@ -467,7 +976,7 @@ index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeef
  
  #ifdef CONFIG_UML_ENGINE
  /*
-@@ -101,6 +102,96 @@ static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
+@@ -101,6 +102,223 @@ static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
  }
  #endif
  
@@ -476,51 +985,85 @@ index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeef
 + * The kernel's mappings outside the linear map (vmalloc, vmap) on a host
 + * whose pages are larger than the kernel's (16 KiB on Apple hosts): the
 + * host maps only whole host pages, so a host page of the kernel's virtual
-+ * area is mapped when its present PTEs name the frames of one host page
-+ * of RAM at the same offsets with one protection (vmalloc allocates such
-+ * blocks), and stays unmapped otherwise: an access there faults. Such
-+ * unmappable host pages are counted and reported.
++ * area is mapped when all its PTEs are present and name the frames of one
++ * host page of RAM at the same offsets with one protection (vmalloc
++ * allocates such blocks), unmapped when none is present, and otherwise
++ * stays unmapped: an access there faults (and is emulated, see
++ * arch/arm64/um/host_page_emul.c). Such unmappable host pages are counted
++ * and reported.
++ *
++ * A sync looks only at host pages with a PTE marked _PAGE_NEEDSYNC (set
++ * whenever an entry changes) and at absent page tables marked so, skips
++ * absent tables whole, and merges adjacent unmaps and contiguous maps into
++ * one host call each. A host call that fails is reported; the sync goes on
++ * with the rest and returns the first error.
 + */
-+static unsigned long kern_unmappable;
++static unsigned long kern_unmappable, kern_sync_errors;
 +
-+static pte_t *kern_pte(unsigned long addr)
++/* A run of host pages for one host call: an unmap, or a map of contiguous RAM */
++struct host_run {
++	unsigned long start, end, phys;
++	int prot;	/* UM_PROT_*, -1: unmap */
++};
++
++static int host_run_flush(struct host_run *r)
 +{
-+	pgd_t *pgd = pgd_offset_k(addr);
-+	p4d_t *p4d;
-+	pud_t *pud;
-+	pmd_t *pmd;
++	unsigned long len = r->end - r->start;
++	int ret;
 +
-+	if (!pgd_present(*pgd))
-+		return NULL;
-+	p4d = p4d_offset(pgd, addr);
-+	if (!p4d_present(*p4d))
-+		return NULL;
-+	pud = pud_offset(p4d, addr);
-+	if (!pud_present(*pud))
-+		return NULL;
-+	pmd = pmd_offset(pud, addr);
-+	if (!pmd_present(*pmd))
-+		return NULL;
-+	return pte_offset_kernel(pmd, addr);
++	if (!len)
++		return 0;
++	if (r->prot < 0)
++		ret = os_bridge_unmap(r->start, len);
++	else
++		ret = os_bridge_map(r->start, r->phys, len,
++				    ((r->prot & UM_PROT_READ) ? UM_BRIDGE_PROT_READ : 0) |
++				    ((r->prot & UM_PROT_WRITE) ? UM_BRIDGE_PROT_WRITE : 0));
++	if (ret) {
++		kern_sync_errors++;
++		WARN(1, "host page sync: %s of 0x%lx-0x%lx (RAM 0x%lx) failed: %d (%lu so far)\n",
++		     r->prot < 0 ? "unmap" : "map", r->start, r->end, r->phys, ret,
++		     kern_sync_errors);
++	}
++	r->start = r->end = 0;
++	return ret;
 +}
 +
-+static int kern_sync_host_page(unsigned long hpage)
++/* Adds [addr, addr + len) to the run, or flushes it and starts another */
++static int host_run_add(struct host_run *r, unsigned long addr, unsigned long len,
++			unsigned long phys, int prot)
 +{
-+	unsigned long size = um_host_page_size, addr, block = 0;
-+	int present = 0, prot = 0, mappable = 1;
++	int ret;
 +
-+	for (addr = hpage; addr < hpage + size; addr += PAGE_SIZE) {
-+		pte_t *pte = kern_pte(addr);
-+		unsigned long phys, start;
-+		int p;
++	if (r->end != r->start && r->end == addr && r->prot == prot &&
++	    (prot < 0 || r->phys + (r->end - r->start) == phys)) {
++		r->end += len;
++		return 0;
++	}
++	ret = host_run_flush(r);
++	r->start = addr;
++	r->end = addr + len;
++	r->phys = phys;
++	r->prot = prot;
++	return ret;
++}
 +
-+		if (!pte)
-+			continue;
-+		if (pte_present(*pte)) {
-+			phys = pte_val(*pte) & PAGE_MASK;
-+			start = phys - (addr - hpage);
++/* The host page at hpage, whose PTEs start at pte */
++static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t *pte)
++{
++	unsigned long size = um_host_page_size, n = size / PAGE_SIZE, i, block = 0;
++	int present = 0, prot = 0, mappable = 1, changed = 0;
++
++	for (i = 0; i < n; i++)
++		changed |= pte_needsync(pte[i]);
++	if (!changed)
++		return 0;
++	for (i = 0; i < n; i++) {
++		if (pte_present(pte[i])) {
++			unsigned long start = (pte_val(pte[i]) & PAGE_MASK) - i * PAGE_SIZE;
 +			/* kernel entries: present is readable (no _PAGE_USER) */
-+			p = UM_PROT_READ | (pte_write(*pte) ? UM_PROT_WRITE : 0);
++			int p = UM_PROT_READ | (pte_write(pte[i]) ? UM_PROT_WRITE : 0);
++
 +			if (!present) {
 +				block = start;
 +				prot = p;
@@ -529,42 +1072,135 @@ index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeef
 +			}
 +			present++;
 +		}
-+		*pte = pte_mkuptodate(*pte);
++		pte[i] = pte_mkuptodate(pte[i]);
 +	}
 +	if (!present)
-+		return os_unmap_memory((void *)hpage, size);
-+	if (mappable && !(block & (size - 1)) && block >= um_mem_start &&
-+	    block + size <= physmem_size && prot)
-+		return os_map_memory((void *)hpage, 0, block, size,
-+				     prot & UM_PROT_READ, prot & UM_PROT_WRITE, 0);
++		return host_run_add(run, hpage, size, 0, -1);
++	/* every entry present: a host page never shows frames its PTEs do not name */
++	if (present == n && mappable && !(block & (size - 1)) && block >= um_mem_start &&
++	    block + size <= physmem_size)
++		return host_run_add(run, hpage, size, block, prot);
 +	kern_unmappable++;
 +	pr_warn_ratelimited("host page 0x%lx: its pages are not one host page of RAM; not mapped (%lu so far)\n",
 +			    hpage, kern_unmappable);
-+	return os_unmap_memory((void *)hpage, size);
++	return host_run_add(run, hpage, size, 0, -1);
++}
++
++/* An absent table over [addr, end) marked for sync: the range is unmapped */
++static int kern_sync_absent(struct host_run *run, unsigned long addr, unsigned long end)
++{
++	return host_run_add(run, addr, end - addr, 0, -1);
++}
++
++static int kern_sync_pmd(struct host_run *run, pud_t *pud, unsigned long addr, unsigned long end)
++{
++	unsigned long size = um_host_page_size, next;
++	pmd_t *pmd = pmd_offset(pud, addr);
++	int ret = 0, err;
++
++	do {
++		next = pmd_addr_end(addr, end);
++		if (!pmd_present(*pmd)) {
++			if (pmd_needsync(*pmd)) {
++				err = kern_sync_absent(run, addr, next);
++				ret = ret ?: err;
++				pmd_mkuptodate(*pmd);
++			}
++			continue;
++		}
++		/* a PMD maps whole host pages: addr and next are host-page aligned */
++		for (; addr < next; addr += size) {
++			err = kern_sync_host_page(run, addr, pte_offset_kernel(pmd, addr));
++			ret = ret ?: err;
++		}
++	} while (pmd++, addr = next, addr < end);
++	return ret;
++}
++
++static int kern_sync_pud(struct host_run *run, p4d_t *p4d, unsigned long addr, unsigned long end)
++{
++	pud_t *pud = pud_offset(p4d, addr);
++	unsigned long next;
++	int ret = 0, err;
++
++	do {
++		next = pud_addr_end(addr, end);
++		if (!pud_present(*pud)) {
++			if (pud_needsync(*pud)) {
++				err = kern_sync_absent(run, addr, next);
++				ret = ret ?: err;
++				pud_mkuptodate(*pud);
++			}
++			continue;
++		}
++		err = kern_sync_pmd(run, pud, addr, next);
++		ret = ret ?: err;
++	} while (pud++, addr = next, addr < end);
++	return ret;
++}
++
++static int kern_sync_p4d(struct host_run *run, pgd_t *pgd, unsigned long addr, unsigned long end)
++{
++	p4d_t *p4d = p4d_offset(pgd, addr);
++	unsigned long next;
++	int ret = 0, err;
++
++	do {
++		next = p4d_addr_end(addr, end);
++		if (!p4d_present(*p4d)) {
++			if (p4d_needsync(*p4d)) {
++				err = kern_sync_absent(run, addr, next);
++				ret = ret ?: err;
++				p4d_mkuptodate(*p4d);
++			}
++			continue;
++		}
++		err = kern_sync_pud(run, p4d, addr, next);
++		ret = ret ?: err;
++	} while (p4d++, addr = next, addr < end);
++	return ret;
 +}
 +
 +static int kern_sync_host_pages(struct mm_struct *mm)
 +{
 +	unsigned long size = um_host_page_size;
-+	unsigned long addr = mm->context.sync_tlb_range_from & ~(size - 1);
-+	unsigned long end = ALIGN(mm->context.sync_tlb_range_to, size);
-+	int ret = 0;
++	unsigned long addr = ALIGN_DOWN(mm->context.sync_tlb_range_from, size);
++	unsigned long end = ALIGN(mm->context.sync_tlb_range_to, size), next;
++	struct host_run run = { 0 };
++	pgd_t *pgd;
++	int ret = 0, err;
 +
-+	/* the kernel's virtual area only: the linear map is the host's RAM */
-+	addr = max(addr, ALIGN_DOWN(VMALLOC_START, size));
-+	end = min(end, VMALLOC_END);
-+	for (; addr < end && !ret; addr += size)
-+		ret = kern_sync_host_page(addr);
++	BUILD_BUG_ON(PMD_SIZE % (4 * PAGE_SIZE));
 +	mm->context.sync_tlb_range_from = 0;
 +	mm->context.sync_tlb_range_to = 0;
-+	return ret;
++	/* the kernel's virtual area only (host-page aligned): the linear map is RAM */
++	addr = max(addr, VMALLOC_START);
++	end = min(end, VMALLOC_END);
++	if (addr >= end)
++		return 0;
++	pgd = pgd_offset_k(addr);
++	do {
++		next = pgd_addr_end(addr, end);
++		if (!pgd_present(*pgd)) {
++			if (pgd_needsync(*pgd)) {
++				err = kern_sync_absent(&run, addr, next);
++				ret = ret ?: err;
++				pgd_mkuptodate(*pgd);
++			}
++			continue;
++		}
++		err = kern_sync_p4d(&run, pgd, addr, next);
++		ret = ret ?: err;
++	} while (pgd++, addr = next, addr < end);
++	err = host_run_flush(&run);
++	return ret ?: err;
 +}
 +#endif
 +
  void report_enomem(void)
  {
  	printk(KERN_ERR "UML ran out of memory on the host side! "
-@@ -228,6 +319,11 @@ int um_tlb_sync(struct mm_struct *mm)
+@@ -228,6 +446,11 @@ int um_tlb_sync(struct mm_struct *mm)
  	if (mm->context.sync_tlb_range_to == 0)
  		return 0;
  
@@ -576,6 +1212,22 @@ index e59336c20e435ac046c0b311158a054e4090c91e..4e8eeeeafb834badbc9fc3997b8cfeef
  	ops.mm_idp = &mm->context.id;
  	if (mm == &init_mm) {
  		ops.mmap = kern_map;
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index 46760078cf93e9123ebc935fb585e385af870fbf..7d94a8d21255760ef2ff2b7fa209c927ace2779e 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -76,6 +76,11 @@ static int __init bridge_usable(const struct van_bridge *b)
+ 	    (b->ram_end & (page - 1)) || b->mem_start >= b->ram_end ||
+ 	    b->ram_end >= b->window_size)
+ 		return 0;
++#ifdef CONFIG_UML_HOST_PAGE_16K
++	/* vmalloc keeps the kernel's mappings apart in 16 KiB, not more */
++	if (page > 4 * PAGE_SIZE)
++		return 0;
++#endif
+ 	/*
+ 	 * The kernel's own addresses lie above its user address space and
+ 	 * within the reach of its page tables
 diff --git a/mm/Kconfig b/mm/Kconfig
 index 76001e9ba04f1c116c92b3b76f43d45464a00f36..c2f8ac4e41048c322cd7dc8501ee5338df908273 100644
 --- a/mm/Kconfig

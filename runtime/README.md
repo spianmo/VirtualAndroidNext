@@ -333,7 +333,15 @@ run the host on a stand-in image linked like the kernel
 area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
 host page and refused at 16 KiB, the timer ending the idle wait, a fault
 in the virtual area passed to its hook and resumed, and the host's count
-of window calls and refusals. `runtime-config` checks the option file and boot.json; `runtime-board`
+of window calls and refusals. `van-kernel-table-test` (a test target that
+`kernel/scripts/build.sh --test-extension` installs beside the launcher
+and `kernel/tests/run-boot-test.sh --freestanding` runs on the real image)
+loads the image with a window from 2^41 and one below 2^39 and checks that
+its entry point refuses (`-EPROTO`, no slot called) a table with another
+magic, ABI version or size, no pending word, a host page that is not a
+power of two or is larger than 16 KiB, RAM off host pages or empty, no
+virtual area, a window that is not the image's, one beyond 2^48, and one
+below 2^39. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

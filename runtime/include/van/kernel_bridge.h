@@ -12,11 +12,12 @@
  *
  * Darwin ABI rules hold for every slot, because the kernel is built for
  * AAPCS64 and the host may be Darwin: arguments and results are 64-bit
- * scalars or pointers (Darwin needs sub-64-bit arguments extended by the
- * caller, AAPCS64 does not), never variadic (Darwin passes variadic
- * arguments on the stack), and every structure the table names holds only
- * 64-bit members. x18 belongs to the host. Errors are negative Linux errno
- * values.
+ * scalars or pointers (Darwin's caller extends arguments narrower than 32
+ * bits to 32 bits and AAPCS64's does not, and in neither ABI are the upper
+ * 32 bits of a 32-bit argument defined), never variadic (Darwin passes
+ * variadic arguments on the stack), and every structure the table names
+ * holds only 64-bit members. x18 belongs to the host. Errors are negative
+ * Linux errno values.
  *
  * Versioning: VAN_BRIDGE_ABI_VERSION changes whenever a slot, a structure,
  * a constant or a meaning here changes. The kernel refuses a table of
@@ -176,11 +177,17 @@ struct van_bridge {
 	 * end of the window, is the kernel's virtual area (vmalloc), reserved
 	 * without access until mem_map() maps RAM there.
 	 */
-	uint64_t host_page_size;	/* 16384 on Apple hosts; every mapping is in these pages */
+	/*
+	 * 16384 on Apple hosts; every mapping is in these pages. A power of
+	 * two from 4 KiB to 16 KiB (the kernel keeps its mappings apart in
+	 * 16 KiB).
+	 */
+	uint64_t host_page_size;
 	/*
 	 * Host address of guest-physical 0, host-page aligned and at or above
 	 * 2^39: the kernel's user address space is [0, 2^39), and its own
-	 * addresses must not lie there (the kernel refuses such a window)
+	 * addresses must not lie there; the window ends at or below 2^48, the
+	 * reach of the kernel's page tables (the kernel refuses another window)
 	 */
 	uint64_t window_base;
 	uint64_t window_size;
@@ -320,8 +327,11 @@ struct van_bridge {
 /*
  * The image's entry point (ELF e_entry): boots the kernel on the calling
  * thread and returns once the guest halts (its exit status, 0..255) or
- * asks for a reboot (VAN_BRIDGE_REBOOT); negative when it refuses the
- * table. Called once per process.
+ * asks for a reboot (VAN_BRIDGE_REBOOT); -EPROTO, before it calls any
+ * slot, when it refuses the table (another magic or ABI version, a smaller
+ * size, no pending word, a host page or window the comments above rule
+ * out, RAM off host pages or empty, no virtual area, or a window_base that
+ * is not where the image lies). Called once per process.
  */
 typedef int64_t (*van_kernel_entry_fn)(const struct van_bridge *bridge);
 

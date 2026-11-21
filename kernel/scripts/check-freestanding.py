@@ -7,15 +7,23 @@ freestanding image"):
 - an ELF64 little-endian aarch64 PIE (ET_DYN) linked at 0, without
   PT_INTERP, whose entry point lies in its executable segment;
 - no loadable segment both writable and executable; every segment that is
-  not writable has the same offset modulo 16 KiB in the file and in memory,
-  no zero-filled tail, and ends before the first writable 16 KiB page;
-  the executable segment starts at file offset 0 and address 0;
+  not writable lies at its own address in the file (offset == address),
+  has no zero-filled tail, and ends before the first writable 16 KiB page
+  (the loader maps the file's [0, that page) in one piece), which the file
+  reaches; the executable segment starts at file offset 0 and address 0;
+  no writable segment's bytes lie in the file below that page;
 - dynamic section: no DT_NEEDED, DT_TEXTREL (or DF_TEXTREL), DT_RELR or
-  DT_JMPREL; DT_RELA holds R_AARCH64_RELATIVE entries only (and
-  R_AARCH64_NONE, which do nothing), each inside a writable segment;
+  DT_JMPREL, and no tag but those of DT_RELA, the hash and symbol tables,
+  DT_DEBUG and flags (no DT_REL, Android's packed relocations or
+  initializers: the loader applies DT_RELA only); DT_RELA holds
+  R_AARCH64_RELATIVE entries only (and R_AARCH64_NONE, which do nothing),
+  each inside a writable segment;
 - every section holding instructions (SHF_EXECINSTR) lies inside the
   executable segment, and none holds an SVC instruction (the image makes
-  no host system call);
+  no host system call) or a load or store that the kernel's host-page
+  emulation (arch/arm64/um/host_page_emul.c, from the series) does not
+  decode: the same classes as its emulate(), plus PC-relative literal
+  loads, which never reach the kernel's virtual area;
 - no undefined symbol in the symbol table (the image links no library)
   and the bridge's ABI note (VAN_BRIDGE_NOTE_NAME, type 1) in a PT_NOTE
   segment, with the version of runtime/include/van/kernel_bridge.h when
@@ -49,6 +57,62 @@ SHN_UNDEF = 0
 R_AARCH64_NONE, R_AARCH64_RELATIVE = 0, 1027
 NOTE_NAME = "VirtualAndroidNext"
 NOTE_ABI = 1
+
+# The dynamic tags the loader accepts (runtime/src/kernel_image.cpp) and
+# names of refused ones, for the message
+DT_ACCEPTED = {0, 4, 5, 6, 7, 8, 9, 10, 11, 14, 21, 24, 30, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9,
+               0x6ffffffb, 0x6ffffffc, 0x6ffffffd}
+DT_NAMES = {2: "DT_PLTRELSZ", 3: "DT_PLTGOT", 12: "DT_INIT", 13: "DT_FINI", 17: "DT_REL",
+            18: "DT_RELSZ", 19: "DT_RELENT", 20: "DT_PLTREL", 25: "DT_INIT_ARRAY",
+            26: "DT_FINI_ARRAY", 27: "DT_INIT_ARRAYSZ", 28: "DT_FINI_ARRAYSZ",
+            32: "DT_PREINIT_ARRAY", 33: "DT_PREINIT_ARRAYSZ", 35: "DT_RELRSZ", 37: "DT_RELRENT",
+            0x6000000f: "DT_ANDROID_REL", 0x60000010: "DT_ANDROID_RELSZ",
+            0x60000011: "DT_ANDROID_RELA", 0x60000012: "DT_ANDROID_RELASZ",
+            0x6fffe000: "DT_ANDROID_RELR", 0x6fffe001: "DT_ANDROID_RELRSZ",
+            0x6fffe003: "DT_ANDROID_RELRENT", 0x6ffffffa: "DT_RELCOUNT", 0x6ffffffe: "DT_VERNEED",
+            0x6fffffff: "DT_VERNEEDNUM"}
+
+
+def emulable(w: int) -> bool | None:
+    """Whether the kernel's host-page emulation (host_page_emul.c emulate())
+    decodes the A64 word w; None when w is not a load or store. Keep in
+    step with emulate()."""
+    if (w >> 25) & 0b101 != 0b100:
+        return None
+    if w & 0x3b000000 == 0x18000000:
+        return True     # literal (PC-relative): text and read-only data only
+    if (w & 0xbfbf0000 == 0x0c000000 or w & 0xbfa00000 == 0x0c800000 or
+            w & 0xbf9f0000 == 0x0d000000 or w & 0xbf800000 == 0x0d800000):
+        q, load, size = (w >> 30) & 1, (w >> 22) & 1, (w >> 10) & 3
+        if not (w >> 24) & 1:
+            selem = {0x0: 4, 0x2: 1, 0x4: 3, 0x6: 1, 0x7: 1, 0x8: 2, 0xa: 1}.get((w >> 12) & 0xf)
+            return selem is not None and not (size == 3 and not q and selem != 1)
+        scale, s = (w >> 14) & 3, (w >> 12) & 1
+        if scale == 3:
+            return bool(load) and not s
+        if scale == 1:
+            return not size & 1
+        if scale == 2:
+            return not size & 2 and not (size & 1 and s)
+        return True
+    if (w & 0x3b000000 == 0x39000000 or w & 0x3b200000 == 0x38000000 or
+            w & 0x3b200c00 == 0x38200800):
+        size, opc, simd = w >> 30, (w >> 22) & 3, (w >> 26) & 1
+        if simd and opc & 2 and size:
+            return False
+        if not simd and opc == 3 and size >= 2:
+            return False
+        if w & 0x3b200c00 == 0x38200800 and (w >> 13) & 7 not in (2, 3, 6, 7):
+            return False
+        return True
+    if w & 0x3a000000 == 0x28000000:
+        opc, simd, load = w >> 30, (w >> 26) & 1, (w >> 22) & 1
+        if simd:
+            return opc != 3
+        return opc in (0, 2) or (opc == 1 and bool(load))
+    if w & 0x3f000000 == 0x08000000:
+        return not (w >> 21) & 1
+    return False
 
 
 class Image:
@@ -111,23 +175,28 @@ def check(img: Image, bridge_version: int | None) -> list[str]:
     first_w = min((p[3] for p in writable), default=None)
     if first_w is not None and first_w % HOST_PAGE:
         errors.append(f"the first writable segment at 0x{first_w:x} is not on a 16 KiB page")
+    if first_w is not None and first_w > len(img.d):
+        errors.append("the file ends inside the image's read-only part")
     for p in loads:
         _, flags, off, vaddr, _, filesz, memsz, _ = p
         name = f"PT_LOAD at 0x{vaddr:x}"
         if flags & PF_W and flags & PF_X:
             errors.append(f"{name} is writable and executable")
         if flags & PF_W:
+            if first_w is not None and filesz and off < first_w:
+                errors.append(f"{name}: at file offset 0x{off:x}, inside the read-only part of the file")
             continue
-        if off % HOST_PAGE != vaddr % HOST_PAGE:
-            errors.append(f"{name}: offset and address differ modulo 16 KiB")
+        if off != vaddr:
+            errors.append(f"{name}: at file offset 0x{off:x}, not at its address")
         if filesz != memsz:
             errors.append(f"{name}: a zero-filled tail of 0x{memsz - filesz:x} bytes")
         end = (vaddr + memsz + HOST_PAGE - 1) // HOST_PAGE * HOST_PAGE
         if first_w is not None and end > first_w:
             errors.append(f"{name} reaches into the first writable page")
 
-    # Sections with instructions: inside the executable segment, no SVC
-    svc = 0
+    # Sections with instructions: inside the executable segment, no SVC, no
+    # load or store the host-page emulation does not decode
+    svc = unemulable = loads_stores = 0
     for sh in img.shdrs:
         if not (sh[2] & SHF_EXECINSTR and sh[5] and sh[1] != SHT_NOBITS):
             continue
@@ -138,8 +207,20 @@ def check(img: Image, bridge_version: int | None) -> list[str]:
         for i in hits[:5]:
             errors.append(f"an SVC instruction at 0x{sh[3] + 4 * i:x} ({img.section_name(sh)})")
         svc += len(hits)
+        for i, w in enumerate(words):
+            e = emulable(w)
+            if e is None:
+                continue
+            loads_stores += 1
+            if not e:
+                if unemulable < 5:
+                    errors.append(f"a load or store the host-page emulation does not decode at "
+                                  f"0x{sh[3] + 4 * i:x} (0x{w:08x}, {img.section_name(sh)})")
+                unemulable += 1
     if svc > 5:
         errors.append(f"... {svc - 5} more SVC instructions")
+    if unemulable > 5:
+        errors.append(f"... {unemulable - 5} more loads and stores the host-page emulation does not decode")
 
     # The dynamic section and its relocations
     relocs = {R_AARCH64_RELATIVE: 0, R_AARCH64_NONE: 0}
@@ -152,6 +233,9 @@ def check(img: Image, bridge_version: int | None) -> list[str]:
                 break
             if tag == DT_NEEDED:
                 errors.append("DT_NEEDED: the image needs a shared library")
+            elif tag not in DT_ACCEPTED and tag not in (DT_TEXTREL, DT_JMPREL, DT_RELR):
+                errors.append(f"{DT_NAMES.get(tag, f'the dynamic tag 0x{tag:x}')}: "
+                              "the loader applies DT_RELA only")
             tags[tag] = val
         if DT_TEXTREL in tags or tags.get(DT_FLAGS, 0) & DF_TEXTREL:
             errors.append("DT_TEXTREL: relocations in read-only segments")
@@ -220,7 +304,7 @@ def check(img: Image, bridge_version: int | None) -> list[str]:
             + f" 0x{p[3]:x}+0x{p[6]:x}" for p in loads)
         print(f"check-freestanding: ok: entry 0x{img.entry:x}; {segs}; "
               f"{relocs[R_AARCH64_RELATIVE]} RELATIVE and {relocs[R_AARCH64_NONE]} NONE relocations; "
-              f"bridge ABI {note_version}")
+              f"{loads_stores} loads and stores, all emulable; bridge ABI {note_version}")
     return errors
 
 

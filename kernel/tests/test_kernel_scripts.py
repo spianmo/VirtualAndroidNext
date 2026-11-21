@@ -340,17 +340,21 @@ def android_subset_cases(tmp: Path) -> None:
 
 
 def freestanding_elf(*, textrel: bool = False, abs64: bool = False, svc: bool = False,
-                     note_abi: int = 1, wx: bool = False, needed: bool = False) -> bytes:
+                     note_abi: int = 1, wx: bool = False, needed: bool = False,
+                     insn: int | None = None, tags: tuple = (), extra_load: tuple | None = None,
+                     data_vaddr: int = 0x4000) -> bytes:
     """A freestanding image: text (R-X) at 0 with the headers, the bridge
-    note and one .text section; data (RW-) at 0x4000 with the dynamic
-    section and one relocation into data."""
+    note and one .text section (its first word insn, or RET); data (RW-)
+    at file offset 0x4000 (address data_vaddr) with the dynamic section
+    (and the extra tags) and one relocation into data; extra_load is one
+    more PT_LOAD (flags, offset, address, size)."""
     f = bytearray(0x8000)
     dyn_off, rela_off, note_off, text_off = 0x4000, 0x4100, 0x200, 0x1000
     name = b"VirtualAndroidNext\0"
     struct.pack_into("<III", f, note_off, len(name), 4, 1)
     f[note_off + 12:note_off + 12 + len(name)] = name
     struct.pack_into("<I", f, note_off + 12 + (len(name) + 3) // 4 * 4, note_abi)
-    struct.pack_into("<I", f, text_off, 0xd4000001 if svc else 0xd65f03c0)
+    struct.pack_into("<I", f, text_off, insn if insn is not None else 0xd4000001 if svc else 0xd65f03c0)
     rtype = 257 if abs64 else 1027
     struct.pack_into("<QQq", f, rela_off, 0x5000, rtype, 0x1000)
     dyn = [(7, rela_off), (8, 24), (9, 24)]
@@ -358,11 +362,15 @@ def freestanding_elf(*, textrel: bool = False, abs64: bool = False, svc: bool = 
         dyn.append((22, 0))
     if needed:
         dyn.append((1, 0))
+    dyn += list(tags)
     dyn.append((0, 0))
     for i, (tag, val) in enumerate(dyn):
         struct.pack_into("<qQ", f, dyn_off + 16 * i, tag, val)
-    phdrs = [(1, 5, 0, 0, 0x2000, 0x2000), (1, 7 if wx else 6, 0x4000, 0x4000, 0x4000, 0x8000),
+    phdrs = [(1, 5, 0, 0, 0x2000, 0x2000), (1, 7 if wx else 6, 0x4000, data_vaddr, 0x4000, 0x8000),
              (2, 6, dyn_off, dyn_off, 16 * len(dyn), 16 * len(dyn)), (4, 4, note_off, note_off, 0x30, 0x30)]
+    if extra_load:
+        fl, off, va, size = extra_load
+        phdrs.append((1, fl, off, va, size, size))
     for i, (t, fl, off, va, fs, ms) in enumerate(phdrs):
         struct.pack_into("<IIQQQQQQ", f, 64 + 56 * i, t, fl, off, va, va, fs, ms, 0x4000)
     # section headers: null, .text, .shstrtab
@@ -387,13 +395,32 @@ def freestanding_cases(tmp: Path) -> None:
                             str(ROOT / "runtime/include/van/kernel_bridge.h"), str(path)),
                status, message)
 
-    run("check-freestanding: a good image", 0, "1 RELATIVE and 0 NONE relocations; bridge ABI 1")
+    run("check-freestanding: a good image", 0,
+        "1 RELATIVE and 0 NONE relocations; 0 loads and stores, all emulable; bridge ABI 1")
     run("check-freestanding: DT_TEXTREL", 1, "DT_TEXTREL", textrel=True)
     run("check-freestanding: an absolute relocation", 1, "relocation type 257", abs64=True)
     run("check-freestanding: a system call", 1, "an SVC instruction at 0x1000", svc=True)
     run("check-freestanding: another bridge ABI", 1, "bridge ABI note 7", note_abi=7)
     run("check-freestanding: writable code", 1, "is writable and executable", wx=True)
     run("check-freestanding: a needed library", 1, "DT_NEEDED", needed=True)
+    run("check-freestanding: DT_REL relocations", 1, "DT_REL: the loader applies DT_RELA only",
+        tags=((17, 0x4100), (18, 24), (19, 16)))
+    run("check-freestanding: Android's packed relocations", 1, "DT_ANDROID_RELA: the loader",
+        tags=((0x60000011, 0x4100), (0x60000012, 16)))
+    run("check-freestanding: initializers", 1, "DT_INIT_ARRAY: the loader", tags=((25, 0x5000), (27, 8)))
+    run("check-freestanding: the kernel's dynamic tags", 0, "bridge ABI 1",
+        tags=((4, 0x4400), (0x6ffffef5, 0x4500), (21, 0), (0x6ffffffb, 0x8000000), (0x6ffffff9, 1)))
+    run("check-freestanding: a read-only segment away from its address", 1,
+        "PT_LOAD at 0x2000: at file offset 0x6000, not at its address", extra_load=(4, 0x6000, 0x2000, 0x100))
+    run("check-freestanding: data in the read-only part of the file", 1,
+        "PT_LOAD at 0x8000: at file offset 0x4000, inside the read-only part", data_vaddr=0x8000)
+    run("check-freestanding: LD1 and ST1 (multiple, single) are emulable", 0,
+        "loads and stores, all emulable", insn=0x4c40a020)
+    run("check-freestanding: ST1 of one lane is emulable", 0, "all emulable", insn=0x4d0090c1)
+    run("check-freestanding: an LSE atomic", 1,
+        "a load or store the host-page emulation does not decode at 0x1000 (0xf8200020", insn=0xf8200020)
+    run("check-freestanding: an exclusive pair", 1, "does not decode at 0x1000 (0xc87f0420", insn=0xc87f0420)
+    run("check-freestanding: LDAPR", 1, "does not decode at 0x1000 (0xf8bfc020", insn=0xf8bfc020)
 
 
 def shell(path: Path, *args: str) -> subprocess.CompletedProcess:

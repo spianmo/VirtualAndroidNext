@@ -83,6 +83,14 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
     van_target_defaults(van-kernel-test)
 
+    # The kernel refusing bridge tables it cannot use, on the real image (a
+    # test target: kernel/scripts/build.sh --test-extension builds it beside
+    # the launcher, kernel/tests/run-boot-test.sh --freestanding runs it)
+    add_executable(van-kernel-table-test tests/test_kernel_table.cpp)
+    target_link_libraries(van-kernel-table-test PRIVATE van_kernel_image)
+    target_include_directories(van-kernel-table-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    van_target_defaults(van-kernel-table-test)
+
     # The host with a stand-in image in the kernel's format (tests/kernel_host/,
     # freestanding, linked like the kernel): loading, the window, the host-page
     # rules at the system's page size and at 16 KiB, the timer, the fault hook.

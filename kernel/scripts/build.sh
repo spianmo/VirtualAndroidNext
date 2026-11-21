@@ -40,8 +40,10 @@
 # host that runs it, the runtime's launcher, is built instead (CMake,
 # Release, <out>/van-host): van-kernel-test with --test-extension,
 # van-kernel otherwise (with the Android extension with
-# --android-extension), installed as <out>/van-kernel. The image is checked
-# with check-freestanding.py.
+# --android-extension), installed as <out>/van-kernel; --test-extension
+# also installs the runtime's van-kernel-table-test there (the image's
+# refusal of bridge tables it cannot use, which run-boot-test.sh runs). The
+# image is checked with check-freestanding.py.
 set -euo pipefail
 export LC_ALL=C
 
@@ -138,17 +140,23 @@ if [ "$freestanding" -eq 1 ]; then
 		rm -rf "$host"
 	fi
 	components="engine;devices;runtime" launcher=van-kernel
-	[ "$test_extension" -eq 0 ] || launcher=van-kernel-test
+	targets=()
+	[ "$test_extension" -eq 0 ] || { launcher=van-kernel-test; targets=(van-kernel-table-test); }
 	[ "$android_extension" -eq 0 ] || components="$components;services"
 	echo "build.sh: building the host $launcher in $host"
 	timeout 900 cmake -S "$root" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DVAN_ENABLE="$components" </dev/null >"$out/van-host.log" 2>&1 ||
 		{ tail -n 30 "$out/van-host.log" >&2; exit 1; }
-	nice -n 10 timeout 3600 cmake --build "$host" --target "$launcher" -j "$jobs" \
-		</dev/null >>"$out/van-host.log" 2>&1 ||
+	nice -n 10 timeout 3600 cmake --build "$host" --target "$launcher" ${targets[@]+"${targets[@]}"} \
+		-j "$jobs" </dev/null >>"$out/van-host.log" 2>&1 ||
 		{ tail -n 30 "$out/van-host.log" >&2; exit 1; }
 	cp "$host/runtime/$launcher" "$out/van-kernel.tmp"
 	mv -f "$out/van-kernel.tmp" "$out/van-kernel"
+	rm -f "$out/van-kernel-table-test"
+	for t in ${targets[@]+"${targets[@]}"}; do
+		cp "$host/runtime/$t" "$out/$t.tmp"
+		mv -f "$out/$t.tmp" "$out/$t"
+	done
 	kmake -j"$jobs" UML_RUNTIME_INCLUDE="$root/runtime/include" linux
 	timeout 900 python3 -I -B "$here/check-freestanding.py" --tools \
 		--bridge-header "$root/runtime/include/van/kernel_bridge.h" "$out/linux" </dev/null

@@ -63,7 +63,7 @@ unchanged.
  arch/um/kernel/kmsg_dump.c           |  11 +-
  arch/um/kernel/ksyms.c               |   4 +
  arch/um/kernel/load_file.c           |  14 ++
- arch/um/kernel/mem.c                 |   4 +
+ arch/um/kernel/mem.c                 |   9 +-
  arch/um/kernel/physmem.c             |  35 +++++
  arch/um/kernel/skas/Makefile         |   5 +
  arch/um/kernel/um_arch.c             |  58 ++++++-
@@ -71,7 +71,7 @@ unchanged.
  arch/um/os-bridge/Makefile           |  13 ++
  arch/um/os-bridge/console.c          |  33 ++++
  arch/um/os-bridge/engine.c           |  80 ++++++++++
- arch/um/os-bridge/entry.c            |  99 ++++++++++++
+ arch/um/os-bridge/entry.c            | 111 +++++++++++++
  arch/um/os-bridge/internal.h         |  31 ++++
  arch/um/os-bridge/irq.c              | 101 ++++++++++++
  arch/um/os-bridge/mem.c              |  80 ++++++++++
@@ -86,7 +86,7 @@ unchanged.
  drivers/char/hw_random/Kconfig       |   2 +-
  drivers/watchdog/Kconfig             |   2 +-
  scripts/link-vmlinux.sh              |   3 +-
- 42 files changed, 1995 insertions(+), 19 deletions(-)
+ 42 files changed, 2011 insertions(+), 20 deletions(-)
  create mode 100644 arch/arm64/um/freestanding.c
  create mode 100644 arch/um/include/shared/um_bridge.h
  create mode 100644 arch/um/kernel/freestanding.lds.S
@@ -1056,7 +1056,7 @@ index cb9d178ab7d84236e8a528fdef2a1b23a73aa10e..416e0c191ce0555a1f95f27ceb77e602
  }
 +#endif
 diff --git a/arch/um/kernel/mem.c b/arch/um/kernel/mem.c
-index 5771f47c2d6915a6f6d389bcba0a81a3b077de53..ce85000241c7bc5bcdcb3ab614d30fc35c7b4e42 100644
+index 5771f47c2d6915a6f6d389bcba0a81a3b077de53..86fd16934dde4923735d070e31aa93d2da1fe36b 100644
 --- a/arch/um/kernel/mem.c
 +++ b/arch/um/kernel/mem.c
 @@ -57,8 +57,10 @@ pgd_t swapper_pg_dir[PTRS_PER_PGD];
@@ -1082,6 +1082,17 @@ index 5771f47c2d6915a6f6d389bcba0a81a3b077de53..ce85000241c7bc5bcdcb3ab614d30fc3
 +#endif
  	min_low_pfn = PFN_UP(__pa(uml_reserved));
  	max_pfn = max_low_pfn;
+ }
+@@ -257,6 +261,9 @@ void mark_rodata_ro(void)
+ {
+ 	unsigned long rodata_start = PFN_ALIGN(__start_rodata);
+ 	unsigned long rodata_end = PFN_ALIGN(__end_rodata);
++	int err = os_protect_memory((void *)rodata_start, rodata_end - rodata_start, 1, 0, 0);
+ 
+-	os_protect_memory((void *)rodata_start, rodata_end - rodata_start, 1, 0, 0);
++	/* a host that refuses (a range not in whole host pages, say) leaves it writable */
++	WARN(err, "the host did not write-protect read-only data 0x%lx-0x%lx: %d\n",
++	     rodata_start, rodata_end, err);
  }
 diff --git a/arch/um/kernel/physmem.c b/arch/um/kernel/physmem.c
 index c6d5aed1427482f5cb3a8fb563ad62c9769206be..c0a1d3fe883c7fc2bb5a498641b456864eb9c5f5 100644
@@ -1510,10 +1521,10 @@ index 0000000000000000000000000000000000000000..f96405a14808d03daf7b214831235636
 +}
 diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..d3a8738b59e3bd9f158541c98a481d8a361620bf
+index 0000000000000000000000000000000000000000..46760078cf93e9123ebc935fb585e385af870fbf
 --- /dev/null
 +++ b/arch/um/os-bridge/entry.c
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,111 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The freestanding kernel's single entry point. The host maps the image
@@ -1529,6 +1540,7 @@ index 0000000000000000000000000000000000000000..d3a8738b59e3bd9f158541c98a481d8a
 +#include <linux/elfnote.h>
 +#include <linux/errno.h>
 +#include <linux/init.h>
++#include <linux/pgtable.h>
 +#include <linux/string.h>
 +#include <asm/page.h>
 +#include <asm/sections.h>
@@ -1536,6 +1548,7 @@ index 0000000000000000000000000000000000000000..d3a8738b59e3bd9f158541c98a481d8a
 +#include <as-layout.h>
 +#include <kern_util.h>
 +#include <os.h>
++#include <sysdep/ptrace.h>
 +#include <um_bridge.h>
 +#include "internal.h"
 +
@@ -1574,6 +1587,9 @@ index 0000000000000000000000000000000000000000..d3a8738b59e3bd9f158541c98a481d8a
 +	return argc;
 +}
 +
++/* The end of what the kernel's page tables map (4 levels of 4 KiB pages) */
++#define BRIDGE_VA_END	(PTRS_PER_PGD * PGDIR_SIZE)
++
 +static int __init bridge_usable(const struct van_bridge *b)
 +{
 +	unsigned long page;
@@ -1586,6 +1602,13 @@ index 0000000000000000000000000000000000000000..d3a8738b59e3bd9f158541c98a481d8a
 +	    (b->window_base & (page - 1)) || (b->mem_start & (page - 1)) ||
 +	    (b->ram_end & (page - 1)) || b->mem_start >= b->ram_end ||
 +	    b->ram_end >= b->window_size)
++		return 0;
++	/*
++	 * The kernel's own addresses lie above its user address space and
++	 * within the reach of its page tables
++	 */
++	if (b->window_base < UM_TASK_SIZE_MAX || b->window_base >= BRIDGE_VA_END ||
++	    b->window_size > BRIDGE_VA_END - b->window_base)
 +		return 0;
 +	/* the image is linked at 0, so __binary_start is the window's base */
 +	return b->window_base == (unsigned long)__binary_start;

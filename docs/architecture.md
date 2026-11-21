@@ -139,10 +139,14 @@ Kernel).
   mapping (the engine translates 4 KiB pages); the linear map is the host's
   RAM. vmalloc allocates aligned blocks of four contiguous frames and every
   vmalloc and vmap area starts on 16 KiB, so the kernel's page table sync
-  maps its virtual area in whole host pages; a host page whose frames do not
-  form one 16 KiB page of RAM (`vmap()` of scattered pages: BPF ring
-  buffers) stays unmapped, and the fault hook emulates the kernel's loads
-  and stores there on the linear map (counted and logged).
+  maps its virtual area in whole host pages (calling the host only for host
+  pages whose entries changed); a host page whose entries are not all
+  present and one 16 KiB page of RAM (`vmap()` of scattered pages or of a
+  count that is not a multiple of four, `vm_map_ram()`: BPF ring buffers,
+  EROFS LZ4 decompression, almost all of the accesses) stays unmapped, and
+  the fault hook emulates the kernel's loads and stores there on the linear
+  map (counted and logged). The image may hold only loads and stores the
+  emulation decodes (`check-freestanding.py`).
 
 ## Guest images
 

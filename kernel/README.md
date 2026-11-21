@@ -189,10 +189,14 @@ kernel_bridge.h`).
 
 - Entry: `int64_t van_kernel_entry(const struct van_bridge *)` (ELF
   `e_entry`) runs on the host's vCPU thread and returns when the guest
-  halts (its status, 0..255) or asks for a reboot (256); negative when it
-  refuses the table (another `VAN_BRIDGE_ABI_VERSION`, a smaller table, a
-  window that is not host-page aligned or that lies below 2^39, the end of
-  the user address space). The command line is the table's.
+  halts (its status, 0..255) or asks for a reboot (256); `-EPROTO`, before
+  it calls any slot, when it refuses the table (another magic or
+  `VAN_BRIDGE_ABI_VERSION`, a smaller table, no pending word, a host page
+  that is not a power of two from 4 KiB to 16 KiB, RAM off host pages or
+  empty, no virtual area, a window that is not host-page aligned, not
+  where the image lies, below 2^39 (the end of the user address space) or
+  beyond 2^48 (the reach of the kernel's page tables)). The command line
+  is the table's.
 - Layout: `arch/arm64/um` and `arch/um/os-bridge/` replace `os-Linux/` and
   the host objects (`USER_OBJS` refuse to build). The host's window is
   physical memory: guest-physical 0 is the image's first byte
@@ -211,8 +215,10 @@ kernel_bridge.h`).
   and the BSS), which the host copies into RAM. Its dynamic relocations are
   `R_AARCH64_RELATIVE` (and `R_AARCH64_NONE`), all in the writable
   segment: no `DT_TEXTREL`, `DT_RELR`, `DT_JMPREL`, `DT_NEEDED` or
-  `PT_INTERP`, no undefined symbol and no SVC instruction
-  (`check-freestanding.py`). Empty writable input sections
+  `PT_INTERP`, no dynamic tag but those of `DT_RELA`, the hash and symbol
+  tables, `DT_DEBUG` and flags, no undefined symbol, no SVC instruction
+  and no load or store the host-page emulation does not decode
+  (`check-freestanding.py`, which mirrors its decoder). Empty writable input sections
   (`os-bridge/sections.S`) make the address tables of read-only data
   (`__ksymtab`, `__ksymtab_gpl`, `__param`, `__modver`) writable output
   sections, so `-z text` holds. Nothing patches the text at run time
@@ -254,16 +260,29 @@ kernel_bridge.h`).
   (`ARCH_VMALLOC_MIN_ORDER_2`; split as usual, so `vfree()` and
   `vmalloc_to_page()` see single pages), rounds sizes to four pages and
   starts every vmalloc and vmap area on a 16 KiB boundary. The page table
-  sync of `init_mm` works per host page: mapped when its present entries
-  name one 16 KiB page of RAM at matching offsets with one protection,
-  unmapped when none is present; any other host page stays unmapped and is
-  reported (`host page ...: its pages are not one host page of RAM`,
-  counted, rate limited); a kernel access there faults, and the fault hook
-  emulates the load or store on the linear map of the frames the entries
-  name (`arch/arm64/um/host_page_emul.c`: the register and pair forms with
-  their addressing modes, general and SIMD&FP registers, exclusive and
-  acquire/release forms; logged at every power of two, `host pages: N
-  kernel accesses emulated`). Users seen: the double mapping of BPF ring
+  sync of `init_mm` works per host page and only on host pages with an
+  entry marked for sync (`_PAGE_NEEDSYNC`; absent tables marked so unmap
+  their range, unmarked ones are skipped whole), merging adjacent unmaps
+  and contiguous maps into one host call: mapped when all its entries are
+  present and name one 16 KiB page of RAM at matching offsets with one
+  protection, unmapped when none is present; any other host page stays
+  unmapped and is reported (`host page ...: its pages are not one host
+  page of RAM`, counted, rate limited), so an address whose entry is
+  absent never reaches memory. A failed host call is a warning, and the
+  sync goes on; so is a refused protection of read-only data. A kernel
+  access to an unmapped host page faults, and the fault hook emulates the
+  load or store on the linear map of the frames the entries name
+  (`arch/arm64/um/host_page_emul.c`: load/store register and pair with
+  their addressing modes, general and SIMD&FP registers, PRFM, the
+  exclusive and acquire/release single-register forms, and the AdvSIMD
+  multiple and single structure forms, LD1-LD4, ST1-ST4 and LD1R-LD4R;
+  an access not entirely in present pages, writable ones for a store, is
+  not emulated and nothing of it done; logged at every power of two,
+  `host pages: N kernel accesses emulated`). `host_page_selftest` on the
+  command line runs every form at boot on a host page the host cannot map
+  against the same instruction on ordinary memory, and checks that a
+  partly present host page stays unmapped (`host page emulation
+  self-test: N checks ok`). Users seen: the double mapping of BPF ring
   buffers (bpfloader) and EROFS LZ4 decompression into `vm_map_ram()`
   pages (API 37's first-stage mounts: 2^17 to 2^19 accesses, varying from
   boot to boot, within the first 2 s of uptime). Kernel stacks come from the linear map and
@@ -304,11 +323,16 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   (`kernel-build/freestanding/linux`, with `van-kernel` beside it, the
   launcher with the test extension), engine mode only, loaded with
   `--host-page` (default 16384, the bridge refusing every mapping that is
-  not in whole 16 KiB pages). With no host-file disks or consoles every
-  suite boots as the board suite does (an option file per run, the rootfs
-  on `vda`, `console=hvc0`); the test extension's services and the adb
+  not in whole 16 KiB pages). First `van-kernel-table-test` (built beside
+  the launcher) must find every unusable bridge table refused. With no
+  host-file disks or consoles every suite boots as the board suite does
+  (an option file per run, the rootfs on `vda`, `console=hvc0`,
+  `host_page_selftest`); the test extension's services and the adb
   forward are configured in the board suite only. A run passes on the same
-  markers as the suite's, with the runtime's `van-rt: stopped`.
+  markers as the suite's, with the runtime's `van-rt: stopped`, the
+  host-page emulation self-test passed, no window call refused and at most
+  10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
+  the android suite).
 - `--work` takes a directory of its own (the server's work root holds
   development trees). Every run makes the inputs there from the tracked
   files: `kernel-src` from the tarball and the series when it is missing,

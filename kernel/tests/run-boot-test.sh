@@ -55,6 +55,11 @@
 # the runtime's test extension and adb forward in the board suite only).
 # --host-page (default 16384) is the launcher's: the bridge refuses
 # mappings that are not in whole pages of that size, as an Apple host does.
+# Before the boots the launcher's van-kernel-table-test (built beside it)
+# must find every unusable bridge table refused; every boot runs the
+# kernel's host-page emulation self-test (host_page_selftest), which must
+# pass, and passes only if the host refused no window call and the kernel
+# made at most WINDOW_CALL_LIMIT of them (maps and unmaps).
 #
 # Each run boots a fresh copy of the rootfs with umlmode=<mode> and the
 # --append arguments; all scratch files (disk copy, umid directory, TMPDIR)
@@ -137,6 +142,10 @@ if [ "$freestanding" -eq 1 ]; then
 	fi
 	fs_label=", freestanding, host page $host_page"
 fi
+# The freestanding kernel's window calls per boot (maps and unmaps): its
+# page-table sync calls the host only for host pages that changed (about
+# 5000 in the android suite, a dozen in the others)
+WINDOW_CALL_LIMIT=10000
 
 # The markers init.sh prints, in order.
 MARKERS="init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
@@ -266,6 +275,27 @@ check_log() {
 		{ echo "run-boot-test: the kernel did not use $mode mode" >&2; return 1; }
 	grep -qF "$banner" "$log" ||
 		{ echo "run-boot-test: no banner '$banner...': $(grep -m1 -o 'Linux version .*' "$log")" >&2; return 1; }
+	if [ "$freestanding" -eq 1 ]; then
+		grep -q 'host page emulation self-test: [0-9]* checks ok' "$log" || {
+			grep 'host page emulation self-test' "$log" >&2 ||
+				echo "run-boot-test: the host-page emulation self-test did not run" >&2
+			return 1
+		}
+		local calls
+		calls=$(sed -n 's/^van-kernel: window calls: \([0-9]*\) map, \([0-9]*\) unmap, [0-9]* protect, [0-9]* discard; \([0-9]*\) refused$/\1 \2 \3/p' "$log")
+		[ -n "$calls" ] || { echo "run-boot-test: the launcher reported no window calls" >&2; return 1; }
+		# shellcheck disable=SC2086
+		set -- $calls
+		if [ "$3" -ne 0 ] || grep -q '^van-kernel: refused ' "$log"; then
+			grep '^van-kernel: refused ' "$log" >&2 || true
+			echo "run-boot-test: the host refused $3 window calls" >&2
+			return 1
+		fi
+		[ $(($1 + $2)) -le "$WINDOW_CALL_LIMIT" ] || {
+			echo "run-boot-test: $1 maps and $2 unmaps, more than $WINDOW_CALL_LIMIT window calls" >&2
+			return 1
+		}
+	fi
 	if grep -q 'Kernel panic\|Oops\|BUG:\|WARNING:' "$log"; then
 		grep -m 5 'Kernel panic\|Oops\|BUG:\|WARNING:' "$log" >&2
 		echo "run-boot-test: kernel panic, oops, BUG or WARNING" >&2
@@ -314,6 +344,19 @@ adb_ok() {
 }
 
 failures=0
+if [ "$freestanding" -eq 1 ]; then
+	table_test=$(dirname "$launcher")/van-kernel-table-test
+	if [ -x "$table_test" ]; then
+		echo "run-boot-test: $table_test $kernel"
+		timeout 300 "$table_test" "$kernel" </dev/null 2>&1 ||
+			{ echo "run-boot-test: the kernel did not refuse every unusable bridge table" >&2; exit 1; }
+	elif [ -n "$work" ]; then
+		echo "run-boot-test: no $table_test (build.sh --test-extension makes it)" >&2
+		exit 2
+	else
+		echo "run-boot-test: no van-kernel-table-test beside the launcher: the bridge table refusals are not checked"
+	fi
+fi
 for run in $(seq 1 "$runs"); do
 	dir=$scratch/run$run
 	rm -rf "$dir"
@@ -340,7 +383,7 @@ EOF
 			# shellcheck disable=SC2206
 			cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
 			     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
-			     "k1mode=$mode" k4battery=77 k4adb=5555 $append)
+			     "k1mode=$mode" k4battery=77 k4adb=5555 host_page_selftest $append)
 		else
 			# shellcheck disable=SC2206
 			cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
@@ -359,7 +402,8 @@ log = stderr
 EOF
 		# shellcheck disable=SC2206
 		cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
-		     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0 "k1mode=$mode" $append)
+		     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0 "k1mode=$mode"
+		     host_page_selftest $append)
 	else
 		# shellcheck disable=SC2206
 		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
