@@ -68,7 +68,8 @@ int64_t map_ram(uint64_t addr, uint64_t offset, uint64_t len, uint64_t prot);
 int64_t unmap(uint64_t addr, uint64_t len);
 int64_t protect(uint64_t addr, uint64_t len, uint64_t prot);
 // RAM [offset, offset + len), whose linear mapping is at addr, reads as
-// zero afterwards in every view, and the host may drop its pages
+// zero afterwards in every view, whatever their protection, and the host
+// may drop its pages
 int64_t discard(uint64_t addr, uint64_t offset, uint64_t len);
 
 // Clocks (ns): monotonic (not counting system sleep) and real time

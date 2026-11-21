@@ -200,6 +200,7 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
 
         add_executable(van-runtime-test-kernel-host tests/test_kernel_host.cpp)
         target_link_libraries(van-runtime-test-kernel-host PRIVATE van_kernel_host)
+        target_include_directories(van-runtime-test-kernel-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         van_target_defaults(van-runtime-test-kernel-host)
         add_dependencies(van-runtime-test-kernel-host van_kernel_test_image)
         van_add_test(NAME runtime-kernel-host SUITE unit

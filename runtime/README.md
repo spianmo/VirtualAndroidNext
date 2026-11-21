@@ -334,8 +334,12 @@ The bridge's errors are Linux errno values on both.
   16384` makes the Linux host enforce 16 KiB pages as an Apple host does
   (the default is the system's page, 16 KiB on Apple hosts). Kernel
   mappings are never executable. A discard reads as zero afterwards in
-  every view (Linux: `FALLOC_FL_PUNCH_HOLE`; Darwin: `MADV_ZERO`, then
-  `MADV_FREE_REUSABLE`, which takes the pages out of the footprint). The
+  every view, whatever their protection (Linux: `FALLOC_FL_PUNCH_HOLE`;
+  Darwin: `MADV_ZERO` on a read-write view of RAM the host keeps outside
+  the window, as `MADV_ZERO` refuses a range that is not writable, then
+  `MADV_FREE_REUSABLE` on the linear mapping, which takes the pages out of
+  the footprint, page by page where part of it is read-only, where it
+  refuses). The
   host counts the window calls and the refusals
   (`van_kernel_host_get_stats()`), logs each of the first 16 refusals
   (`van-kernel: refused <call>(...)`) and, when the kernel returns, the
@@ -433,7 +437,9 @@ run the host on a stand-in image linked like the kernel
 area, mappings and protections at 4 KiB granularity accepted at a 4 KiB
 host page and refused at 16 KiB, the timer ending the idle wait, a fault
 in the virtual area passed to its hook and resumed, and the host's count
-of window calls and refusals, with a `pthread_create()` that stores the
+of window calls and refusals (on Linux also `fault_write()` on a synthetic
+frame: every register the hook's but the platform register), with a
+`pthread_create()` that stores the
 vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
 the same) and a stall threshold of 200 ms that nothing reaches;
 `runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
@@ -445,10 +451,12 @@ found by its anchor, aliased into the window, run there, `r-x` for current
 and maximum protection and never writable; the window above 2^39 without
 access; RAM's memory entry, a second and a read-only view of it, protection
 and back, unmapping to the reservation, a 4 KiB offset refused by the
-system, a discard reading zero in every view; the clocks, the kqueue timer
+system, a discard reading zero in every view (also with a read-only page
+of the linear mapping in its range); the clocks, the kqueue timer
 (one shot, re-armed later, periodic, disarmed) and the idle wait (its
 timeout, at once, woken); the fault frame (pc, FAR, an EL0 data-abort ESR,
-x0-x30, V registers in; pc, x0 and V registers out); errno translation,
+x0-x30, V registers in; pc, x0 and V registers out, the frame's platform
+register kept whatever the hook's copy says); errno translation,
 entropy, the executable's path and the stacks' guard.
 `runtime-kernel-host-darwin-image` (integration, macOS) runs the whole
 host on the stand-in image of `runtime-kernel-host`, built on Linux and

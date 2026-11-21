@@ -10,7 +10,8 @@
 // - the window: above 2^39, host-page aligned, without access;
 // - RAM: one memory entry, a second view in the window is the same memory,
 //   protection, unmapping back to the reservation, a 4 KiB offset refused
-//   by the system, discard reading zero in every view;
+//   by the system, discard reading zero in every view (also where part of
+//   the linear mapping is read-only);
 // - clocks, the kqueue timer (one shot, periodic, re-armed later, disarmed)
 //   and the idle wait on a word (timeout, at once, woken);
 // - the signal frame of a fault: pc, FAR, ESR, x0-x30, V registers in, and
@@ -221,6 +222,23 @@ void test_window_and_ram(uint8_t* window, uint64_t window_size, uint64_t ram_off
     linear[kPage / 8] = 7;  // and the discarded page is usable again
     CHECK(alias[0] == 7);
     CHECK(plat::unmap(view, kPage) == 0);
+
+    // discard where part of the linear mapping is read-only (the kernel's
+    // mark_rodata_ro() protects RAM's linear mapping): zero all the same,
+    // in every view, the protection unchanged
+    const auto page = [&](uint64_t i) { return reinterpret_cast<volatile uint64_t*>(base + ram_off + i * kPage); };
+    for (uint64_t i = 0; i < 4; i++) page(i)[5] = 0x100 + i;
+    CHECK(plat::map_ram(view, kPage, 2 * kPage, VAN_BRIDGE_PROT_READ) == 0);
+    CHECK(alias[5] == 0x101 && alias[kPage / 8 + 5] == 0x102);
+    CHECK(plat::protect(base + ram_off + kPage, kPage, VAN_BRIDGE_PROT_READ) == 0);
+    CHECK(plat::discard(base + ram_off + kPage, kPage, 2 * kPage) == 0);
+    CHECK(page(1)[5] == 0 && page(2)[5] == 0 && alias[5] == 0 && alias[kPage / 8 + 5] == 0);
+    CHECK(page(0)[5] == 0x100 && page(3)[5] == 0x103);
+    CHECK(faults_on_write(base + ram_off + kPage));
+    CHECK(plat::protect(base + ram_off + kPage, kPage, VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE) == 0);
+    page(1)[5] = 9;
+    CHECK(alias[5] == 9);
+    CHECK(plat::unmap(view, 2 * kPage) == 0);
 }
 
 // ---- clocks, the timer, the idle wait ----
@@ -321,7 +339,12 @@ struct FaultSeen {
     uint64_t pc = 0, addr = 0, esr = 0, x1 = 0, x9 = 0, x29 = 0, sp = 0;
     uint64_t v2_lo = 0;
     bool resumed = false;
+    bool platform_read = false;  // fault_read() gave the frame's platform register
+    bool platform_kept = false;  // fault_write() left it as it was
 };
+// The index of the platform register in the register file (by number: it is
+// never named)
+constexpr int kPlatformRegister = 18;
 FaultSeen g_seen;
 uint64_t g_fault_target = 0;
 
@@ -349,7 +372,14 @@ void on_fault(int, siginfo_t* si, void* ctx)
     f.v[3][1] = 0xfedcba9876543210ull;
     f.pc += 4;
     g_seen.resumed = true;
+    // the platform register is the host's: a resumed frame keeps its value
+    // whatever the hook's copy says
+    const auto* mc = static_cast<const ucontext_t*>(ctx)->uc_mcontext;
+    const uint64_t platform = mc->__ss.__x[kPlatformRegister];
+    g_seen.platform_read = f.x[kPlatformRegister] == platform;
+    f.x[kPlatformRegister] = ~platform;
     plat::fault_write(ctx, f);
+    g_seen.platform_kept = mc->__ss.__x[kPlatformRegister] == platform;
 }
 
 // Loads from addr with x1 = addr, x9 = 0x9999, v2 = 0x2222 (low half); the
@@ -403,6 +433,7 @@ void test_fault_frame(uint64_t reserved)
     CHECK(g_seen.v2_lo == 0x2222);
     CHECK(x0 == 0x5a5a5a5aull);
     CHECK(lo == 0x0123456789abcdefull && hi == 0xfedcba9876543210ull);
+    CHECK(g_seen.platform_read && g_seen.platform_kept);
 }
 
 // ---- the rest ----

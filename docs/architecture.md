@@ -183,9 +183,13 @@ the iPhone run is pending.
   and guest RAM; the kernel's views map the same entry. `phys_footprint`
   charges every mapping that touched a page, so a view maps only what it
   uses. Discard is `MADV_ZERO` (zero in every view without faulting pages
-  in) and then `MADV_FREE_REUSABLE`, which takes the pages out of the
-  footprint (`MADV_DONTNEED` and `MADV_FREE` lower nothing on entry
-  memory).
+  in) on a read-write view of the entry the host keeps outside the window
+  (`MADV_ZERO` and `MADV_FREE_REUSABLE` refuse a range that is not
+  writable, and the kernel protects parts of its linear mapping), then
+  `MADV_FREE_REUSABLE` on the linear mapping, page by page where part of
+  it is read-only, which takes the pages out of the footprint (only on the
+  view that touched them; `MADV_DONTNEED` and `MADV_FREE` lower nothing on
+  entry memory).
 - Host pages are 16 KiB: every map, unmap, protect and discard in the
   window is in whole 16 KiB pages at 16 KiB-aligned addresses and entry
   offsets, and the bridge refuses anything else (4 KiB requests fail with

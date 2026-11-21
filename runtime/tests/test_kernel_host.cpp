@@ -13,6 +13,9 @@
 // taking the timer's pending bit; the watchdog reports one stall whose
 // first sample's innermost kernel frame is in the image's spin().
 //
+// On Linux it also checks that the platform's fault_write() leaves the
+// frame's platform register as it was (a synthetic frame).
+//
 // pthread_create() is replaced here by one that stores the new thread's
 // identity 300 ms after the thread started (Darwin's libpthread stores it
 // only after the thread may already run): the vCPU's faults, from its
@@ -29,6 +32,12 @@
 #include <cstring>
 
 #include "van/kernel_host.h"
+
+#ifdef __linux__
+#include <ucontext.h>
+
+#include "kernel_host_platform.h"
+#endif
 
 #ifdef __GLIBC__
 #define VAN_TEST_NOEXCEPT noexcept  // as glibc declares it for C++
@@ -59,6 +68,27 @@ constexpr int64_t kFineGrained = 0x04 | 0x08 | 0x10 | 0x20;  // 4 KiB maps and p
 // The stall mode's STALL_* bits; the low 32 bits are spin()'s offset
 constexpr int64_t kStallRan = 1ll << 40, kStallTaken = 1ll << 41;
 constexpr uint64_t kSpinSize = 256;  // more than spin()'s code
+
+#ifdef __linux__
+// The platform register's index in the register file (never named)
+constexpr int kPlatformRegister = 18;
+
+// fault_write() resumes with the hook's registers but the platform's
+bool platform_register_kept()
+{
+    ucontext_t uc{};
+    for (int i = 0; i < 31; i++) uc.uc_mcontext.regs[i] = 0x1000 + static_cast<uint64_t>(i);
+    van_bridge_fault f{};
+    for (int i = 0; i < 31; i++) f.x[i] = 0x2000 + static_cast<uint64_t>(i);
+    f.pc = 0x4000;
+    f.sp = 0x5000;
+    van::runtime::kernel::platform::fault_write(&uc, f);
+    bool ok = uc.uc_mcontext.pc == 0x4000 && uc.uc_mcontext.sp == 0x5000;
+    for (int i = 0; i < 31; i++)
+        ok = ok && uc.uc_mcontext.regs[i] == (i == kPlatformRegister ? 0x1000u : 0x2000u) + static_cast<uint64_t>(i);
+    return ok;
+}
+#endif
 
 int stall_test(van_kernel_host_options& o)
 {
@@ -107,6 +137,12 @@ int main(int argc, char** argv)
     o.vmalloc_size = 64ull << 20;
     o.stall_ms = 200;
     if (argc == 4) return stall_test(o);
+#ifdef __linux__
+    if (!platform_register_kept()) {
+        std::fprintf(stderr, "FAIL: fault_write() changed the frame's platform register\n");
+        return 1;
+    }
+#endif
     const uint64_t page = o.host_page_size ? o.host_page_size : static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     // 4 KiB requests succeed only on a host whose pages are 4 KiB
     const int64_t want = kAlways | (page <= 4096 ? kFineGrained : 0);

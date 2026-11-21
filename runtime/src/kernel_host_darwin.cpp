@@ -14,9 +14,13 @@
 //   never released. Mappings replace parts of it (VM_FLAGS_FIXED |
 //   VM_FLAGS_OVERWRITE); an unmapped part is reserved again.
 // - RAM: one named memory entry (MAP_MEM_NAMED_CREATE) from the image's
-//   first writable page; the linear mapping and every kernel view map it.
-//   Discard is MADV_ZERO (zero in every view without faulting pages in)
-//   and MADV_FREE_REUSABLE (the footprint no longer counts them).
+//   first writable page; the linear mapping and every kernel view map it,
+//   and so does a read-write view of the host's own outside the window.
+//   Discard is MADV_ZERO on the host's view (zero in every view without
+//   faulting pages in, whatever the kernel's views allow: MADV_ZERO
+//   refuses a range that is not writable) and MADV_FREE_REUSABLE on the
+//   linear mapping (the footprint no longer counts them; page by page
+//   where part of it is read-only, which it refuses).
 // - Clocks: mach absolute time (uptime; stops in system sleep, as Linux's
 //   CLOCK_MONOTONIC) in ns; the timer is a kqueue thread with an absolute
 //   EVFILT_TIMER on that clock (NOTE_CRITICAL: no coalescing); the idle
@@ -62,6 +66,8 @@ constexpr size_t kGuard = 64u << 10;
 constexpr uint64_t kWindowHint = 1ull << 40;
 
 mach_port_t g_ram_entry = MACH_PORT_NULL;
+// RAM read-write, outside the window: the view discard() zeroes through
+uint8_t* g_ram_host = nullptr;
 
 vm_prot_t vm_prot_of(uint64_t prot)
 {
@@ -270,6 +276,11 @@ bool create_ram(uint8_t* at, uint64_t size, std::string* why)
     if (kr != KERN_SUCCESS) return why && (*why = std::string("RAM: ") + mach_error_string(kr), false);
     if (map_ram(reinterpret_cast<uint64_t>(at), 0, size, VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE) != 0)
         return why && (*why = "mapping RAM failed", false);
+    vm_address_t host = 0;
+    kr = vm_map(mach_task_self(), &host, static_cast<vm_size_t>(size), 0, VM_FLAGS_ANYWHERE, g_ram_entry, 0, FALSE,
+                VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) return why && (*why = std::string("RAM's host view: ") + mach_error_string(kr), false);
+    g_ram_host = reinterpret_cast<uint8_t*>(host);
     return true;
 }
 
@@ -290,13 +301,16 @@ int64_t protect(uint64_t addr, uint64_t len, uint64_t prot)
                                FALSE, vm_prot_of(prot)));
 }
 
-int64_t discard(uint64_t addr, uint64_t, uint64_t len)
+int64_t discard(uint64_t addr, uint64_t offset, uint64_t len)
 {
-    void* p = reinterpret_cast<void*>(addr);
-    if (madvise(p, len, MADV_ZERO) != 0) return -linux_errno(errno);
-    // the zeroed pages leave the footprint; their contents stay zero
-    // whether the system takes them or not
-    madvise(p, len, MADV_FREE_REUSABLE);
+    // zero in every view, through the host's own writable one
+    if (madvise(g_ram_host + offset, len, MADV_ZERO) != 0) return -linux_errno(errno);
+    // the zeroed pages leave the footprint (their contents stay zero
+    // whether the system takes them or not): refused for a range with a
+    // read-only page, so then page by page, the read-only ones staying
+    auto* p = reinterpret_cast<uint8_t*>(addr);
+    if (madvise(p, len, MADV_FREE_REUSABLE) != 0)
+        for (uint64_t off = 0; off < len; off += vm_page_size) madvise(p + off, vm_page_size, MADV_FREE_REUSABLE);
     return 0;
 }
 
