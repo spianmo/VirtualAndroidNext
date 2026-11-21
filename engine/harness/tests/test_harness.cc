@@ -20,6 +20,7 @@
 #include "a64_asm.h"
 #include "check.h"
 #include "guest_mem.h"
+#include "hotset.h"
 #include "paths.h"
 #include "process.h"
 #include "van/cpu_profile.h"
@@ -485,6 +486,71 @@ TEST(run_fault_and_signal) {
     r = run_program(dir + "/sig", {"sig"});
     CHECK(WIFEXITED(r.status));
     CHECK_EQ(WEXITSTATUS(r.status), 5);
+}
+
+TEST(profile_file_identity) {
+    using namespace a64;
+    const std::string dir = scratch_dir();
+    // exit_group(7): one block, at file offset 0x100 of the program.
+    const std::vector<uint32_t> code = {movz(0, 7), movz(8, 94), svc(0)};
+    for (const bool dyn : {false, true}) {
+        const std::string path = dir + (dyn ? "/prof_dyn" : "/prof_exec");
+        write_file(path, make_elf(code, "", dyn), 0755);
+        Process p;
+        p.opt.profile_dir = dir;
+        CHECK_EQ(p.paths.set_root(""), 0);
+        CHECK_EQ(p.init_engine(), 0);
+        p.argv = {"prof"};
+        std::string err;
+        CHECK_EQ(p.load(path, &err), 0);
+        CHECK_EQ(p.mem.file_names().size(), 1);  // the program, by its guest path
+        const uint64_t id = p.mem.file_names().empty() ? 0 : p.mem.file_names().begin()->first;
+        CHECK(p.mem.file_names().count(id) && p.mem.file_names().at(id) == path);
+        CHECK_EQ(id, van::hotset::path_id(path));
+        van_exit ex{};
+        CHECK_EQ(van_run(p.cpu, &p.st, 0, &ex), VAN_EXIT_SYSCALL);
+        van_profile_entry e{};
+        CHECK_EQ(van_engine_profile_read(p.engine, 0, &e, 1), 1);
+        CHECK_EQ(van_engine_profile_size(p.engine), 1);
+        CHECK_EQ(e.file_id, id);
+        CHECK_EQ(e.file_offset, 0x100);
+        CHECK_EQ(e.count, 1);
+        CHECK_EQ(e.nwords, 3);
+        CHECK_EQ(e.hash, van_code_hash(code.data(), code.size()));
+        // The hot-set file of this image.
+        const std::string out = p.write_profile();
+        CHECK(!out.empty());
+        std::string text;
+        if (const int fd = ::open(out.c_str(), O_RDONLY); fd >= 0) {
+            char buf[512];
+            ssize_t n;
+            while ((n = ::read(fd, buf, sizeof buf)) > 0) text.append(buf, size_t(n));
+            ::close(fd);
+        }
+        char line[160];
+        std::snprintf(line, sizeof line, "block 1 %016llx %016llx 100 d28000e0,d2800bc8,d4000001\n",
+                      static_cast<unsigned long long>(e.hash), static_cast<unsigned long long>(id));
+        CHECK(text.rfind("van-hotset 1\nruns 1\nfile ", 0) == 0);
+        CHECK(text.find(line) != std::string::npos);
+        // The next image of the same process gets the next number.
+        const std::string out2 = p.write_profile();
+        CHECK(!out2.empty() && out2 != out);
+        // Unmapping the program removes its identity: the same code in
+        // anonymous memory there is another entry.
+        const uint64_t page = (p.st.pc - 8) & ~uint64_t(0xfff);
+        CHECK_EQ(p.mem.munmap(page, kPageSize), 0);
+        CHECK_EQ(p.mem.mmap(page, kPageSize, PROT_READ | PROT_WRITE | PROT_EXEC,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0),
+                 int64_t(page));
+        CHECK(p.mem.poke(page + 0x100, code.data(), 4 * code.size()));
+        p.st.pc = page + 0x100;
+        CHECK_EQ(van_run(p.cpu, &p.st, 0, &ex), VAN_EXIT_SYSCALL);
+        van_profile_entry two[2] = {};
+        CHECK_EQ(van_engine_profile_read(p.engine, 0, two, 2), 2);
+        CHECK_EQ(two[1].file_id, 0);
+        CHECK_EQ(two[1].hash, e.hash);
+        CHECK_EQ(two[1].count, 1);
+    }
 }
 
 int main(int argc, char** argv) { return check::run_all(argc, argv); }

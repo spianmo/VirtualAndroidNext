@@ -27,6 +27,7 @@ struct Options {
     bool strace = false;      // log system calls to stderr
     bool stats = false;       // print engine counters at exit
     uint32_t max_block = 0;   // van_engine_config.max_block_insns
+    std::string profile_dir;  // write the block profile there at exit and exec (empty: no profile)
     bool env_clear = false;
     std::vector<std::string> env_set;    // NAME=VALUE
     std::vector<std::string> env_unset;  // NAME
@@ -81,6 +82,10 @@ public:
     int load(const std::string& guest_path, std::string* err);
     // Runs the guest until it exits; returns the exit status for the host.
     int run();
+    // Writes this process image's block profile as <profile_dir>/<pid>.<n>.hotset
+    // (n the first free number); returns the path, or empty when there is no
+    // profile or it could not be written (a message goes to stderr).
+    std::string write_profile();
 
     // ---- system calls (syscalls.cc) ----
     int64_t syscall(uint64_t nr);

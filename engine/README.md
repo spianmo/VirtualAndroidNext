@@ -266,7 +266,9 @@ counts and runs. Writers list files first and blocks by decreasing count.
 of `*.hotset` files), `show` prints totals, coverage (blocks holding
 50/90/99% of the executed instructions, counted as entries times words) and
 the hottest blocks, `check [--root DIR]` validates hashes and, under a guest
-root, the words of file-backed blocks against the files.
+root, the words of file-backed blocks against the files. `van-user
+--profile-dir DIR` writes one hot-set file per process image
+([`harness/README.md`](harness/README.md), "Profiles").
 
 ### Exclusives and atomics
 

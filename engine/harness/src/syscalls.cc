@@ -384,6 +384,10 @@ int64_t Process::sys_execve(int dirfd, uint64_t gpath, uint64_t gargv, uint64_t 
         h.push_back("--max-block");
         h.push_back(std::to_string(opt.max_block));
     }
+    if (!opt.profile_dir.empty()) {
+        h.push_back("--profile-dir");
+        h.push_back(opt.profile_dir);
+    }
     h.push_back("--keep-env");
     h.push_back("--argv0");
     h.push_back(nargv.empty() ? std::string() : nargv[0]);
@@ -396,6 +400,8 @@ int64_t Process::sys_execve(int dirfd, uint64_t gpath, uint64_t gargv, uint64_t 
     for (std::string& x : nenvp) he.push_back(x.data());
     he.push_back(nullptr);
     if (opt.stats) print_stats();
+    // This image's profile; a failed exec continues with fresh counts.
+    if (!write_profile().empty()) van_engine_profile_reset(engine);
     ::execve(self_exe.c_str(), hv.data(), he.data());
     return -errno;
 }
@@ -428,6 +434,7 @@ int64_t Process::sys_clone(uint64_t flags, uint64_t stack, uint64_t ptid, uint64
     Sys s{*this};
     if (pid == 0) {
         if (vf[0] >= 0) ::close(vf[0]);
+        van_engine_profile_reset(engine);  // the parent reports what ran before the fork
         const int32_t tid = int32_t(::gettid());
         if (flags & CLONE_CHILD_SETTID) s.out(ctid, &tid, 4);
         if (flags & CLONE_CHILD_CLEARTID) clear_child_tid = ctid;

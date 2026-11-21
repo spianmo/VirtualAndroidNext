@@ -4,11 +4,15 @@
 // fault or signal it stands for, on the same host thread.
 #include "process.h"
 
+#include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cinttypes>
 #include <cstdio>
+#include <cstring>
+
+#include "hotset.h"
 
 namespace vu {
 
@@ -43,6 +47,7 @@ Process::~Process() {
 int Process::init_engine() {
     van_engine_config cfg{};
     cfg.max_block_insns = opt.max_block;
+    if (!opt.profile_dir.empty()) cfg.flags |= VAN_ENGINE_F_PROFILE;
     engine = van_engine_create(&cfg);
     if (!engine) return -ENOMEM;
     const van_mmu_ops ops{&GuestMemory::translate_cb};
@@ -66,11 +71,38 @@ void Process::print_stats() {
                  mem.present_pages());
 }
 
+std::string Process::write_profile() {
+    if (opt.profile_dir.empty() || !engine) return {};
+    std::vector<van::hotset::File> files;
+    for (const auto& [id, name] : mem.file_names()) files.push_back({id, name});
+    const std::string text = van::hotset::text(engine, files);
+    for (int n = 0; n < 1000; ++n) {
+        const std::string path = opt.profile_dir + "/" + std::to_string(::getpid()) + "." + std::to_string(n) + ".hotset";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0 && errno == EEXIST) continue;
+        if (fd < 0) break;
+        size_t at = 0;
+        while (at < text.size()) {
+            const ssize_t w = ::write(fd, text.data() + at, text.size() - at);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) break;
+            at += size_t(w);
+        }
+        ::close(fd);
+        if (at == text.size()) return path;
+        break;
+    }
+    std::fprintf(stderr, "van-user: cannot write a profile into %s: %s\n", opt.profile_dir.c_str(),
+                 std::strerror(errno));
+    return {};
+}
+
 void Process::exit_group(int status) {
     if (clear_child_tid) {
         const int32_t zero = 0;
         mem.write(untag(clear_child_tid), &zero, 4);
     }
+    write_profile();
     if (opt.stats) print_stats();
     std::fflush(stderr);
     ::_exit(status & 0xff);

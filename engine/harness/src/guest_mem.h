@@ -94,6 +94,9 @@ public:
 
     // /proc/self/maps text.
     std::string maps_text() const;
+    // Paths of the file mappings declared to the engine, by file id
+    // (van::hotset::path_id of the guest path); never shrinks.
+    const std::map<uint64_t, std::string>& file_names() const { return file_names_; }
     const std::map<uint64_t, Vma>& vmas() const { return vmas_; }
     // A free range of len bytes, top-down below the mmap base; 0 if none.
     uint64_t find_free(uint64_t len, uint64_t align) const;
@@ -107,11 +110,14 @@ private:
     void unmap_range(uint64_t lo, uint64_t hi);
     bool covered(uint64_t lo, uint64_t hi) const;
     void invalidate(uint64_t lo, uint64_t hi);
+    // Declares the file mapping at start to the engine (file identity of code).
+    void declare_file(uint64_t start, const Vma& v);
 
     static constexpr unsigned kL2Bits = 13;
     static constexpr unsigned kL1Bits = 39 - 12 - kL2Bits;
     std::vector<uint64_t*> l1_;
     std::map<uint64_t, Vma> vmas_;  // keyed by start; never overlapping
+    std::map<uint64_t, std::string> file_names_;
     van_aspace* as_ = nullptr;
     uint64_t mmap_top_ = 0;
     uint64_t brk_start_ = 0;

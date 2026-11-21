@@ -464,6 +464,7 @@ int64_t Process::sys_sigaltstack(uint64_t ss, uint64_t old) {
 }
 
 void Process::die_by_signal(int sig) {
+    write_profile();
     if (opt.stats) print_stats();
     std::fflush(stderr);
     if (default_action(sig) == Dfl::Core) {

@@ -31,6 +31,8 @@ void usage(FILE* f) {
         "  --strace           log system calls to stderr\n"
         "  --stats            print engine counters at exit\n"
         "  --max-block N      longest translated block in instructions\n"
+        "  --profile-dir DIR  count block entries; each process image writes DIR/<pid>.<n>.hotset\n"
+        "                     at exit and exec (merge them with engine/tools/van_hotset.py)\n"
         "PROGRAM without a '/' is looked up in the guest's PATH.\n",
         f);
 }
@@ -72,6 +74,7 @@ int main(int argc, char** argv) {
         } else if (a == "--strace") p.opt.strace = true;
         else if (a == "--stats") p.opt.stats = true;
         else if (a == "--max-block") p.opt.max_block = uint32_t(std::strtoul(value().c_str(), nullptr, 0));
+        else if (a == "--profile-dir") p.opt.profile_dir = value();
         else if (a == "--help" || a == "-h") {
             usage(stdout);
             return 0;

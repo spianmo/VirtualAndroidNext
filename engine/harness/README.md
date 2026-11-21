@@ -57,6 +57,19 @@ host's system call numbers and structure layouts are the guest's.
 - Every change of a mapping invalidates the engine's TLB entries and
   translations for the range before the host pages go away (`madvise` that
   replaces contents included).
+- Every file mapping is declared to the engine (`van_aspace_map_file`) with
+  the file id `van::hotset::path_id` of its guest path (FNV-1a 64) and its
+  file offset, and undeclared when the range is unmapped or moved, so
+  profile entries name the file and offset of their code.
+
+### Profiles
+
+- `--profile-dir DIR` creates the engine with `VAN_ENGINE_F_PROFILE`; each
+  process image writes its hot-set file (`engine/README.md`, "Hot-set
+  files") as `DIR/<pid>.<n>.hotset` (the first free n) when it exits, dies
+  by a signal or execs; the option passes to exec'd images, and a forked
+  child starts with zero counts. `engine/tools/van_hotset.py merge` merges
+  the files of a run.
 
 ### Paths
 
@@ -145,7 +158,7 @@ van-user --sysroot <android-root> /system/bin/toybox uname -a
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `harness-unit` | unit | guest memory (mmap family, brk, permissions, file mappings, maps text), path resolution under a root, ELF loading, auxv and the initial stack, faults and a signal handler in generated programs |
+| `harness-unit` | unit | guest memory (mmap family, brk, permissions, file mappings, maps text), path resolution under a root, ELF loading, auxv and the initial stack, faults and a signal handler in generated programs, the file identity of a loaded program in the profile and its hot-set file |
 | `harness-static` | integration | the guest programs in `tests/guest/` (integer arithmetic, string and memory routines static, static-pie and dynamic, FP/NEON at -O2 and -O3 and with the profile's extensions, the extension intrinsics, CRC32, atomics as LL/SC, LSE and outline, qsort/printf, C++ exceptions and the standard library, a CPU benchmark, a system call and signal probe) natively and under van-user: stdout, stderr and exit status must be equal |
 | `harness-busybox` | integration | 32 applet runs of a static busybox (`VAN_HARNESS_BUSYBOX`, default: the one on `PATH`), with `ls`/`find` of the Android root when one is configured |
 | `harness-android-toybox` | integration | the image's own dynamically linked toybox through `linker64` (uname, ls, sha256sum, `seq | wc` and 23 more), bzip2, sqlite3 with ICU, unzip, e2fsck on an APEX payload, ART's dexdump, and mksh forking toybox applets; natively each runs as `linker64 <program>` with `LD_LIBRARY_PATH` into the root (`VAN_HARNESS_ANDROID_SYSROOT`) |
@@ -153,4 +166,5 @@ van-user --sysroot <android-root> /system/bin/toybox uname -a
 
 `harness_compare.py --suite static|busybox|android|bench` runs one suite by
 hand; `--case NAME` selects cases and `--van-user-arg=--max-block
---van-user-arg=1` passes options to every engine run.
+--van-user-arg=1` passes options to every engine run
+(`--van-user-arg=--profile-dir --van-user-arg=DIR` profiles them).

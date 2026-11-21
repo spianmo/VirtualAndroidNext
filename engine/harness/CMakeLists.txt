@@ -17,7 +17,7 @@ add_library(van_user_core STATIC
     src/signals.cc
     src/syscalls.cc)
 target_include_directories(van_user_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(van_user_core PUBLIC van_engine)
+target_link_libraries(van_user_core PUBLIC van_engine van_hotset)
 van_target_defaults(van_user_core)
 
 add_executable(van-user src/main.cc)

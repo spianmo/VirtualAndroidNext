@@ -15,6 +15,8 @@
 #include <cstring>
 #include <iterator>
 
+#include "hotset.h"
+
 namespace vu {
 
 namespace {
@@ -100,6 +102,13 @@ void GuestMemory::invalidate(uint64_t lo, uint64_t hi) {
     if (as_ && hi > lo) van_aspace_invalidate(as_, lo, hi - lo);
 }
 
+void GuestMemory::declare_file(uint64_t start, const Vma& v) {
+    if (!as_ || (v.flags & MAP_ANONYMOUS) || v.name.empty()) return;
+    const uint64_t id = van::hotset::path_id(v.name);
+    file_names_.emplace(id, v.name);
+    van_aspace_map_file(as_, start, v.end - start, id, v.offset);
+}
+
 bool GuestMemory::is_free(uint64_t lo, uint64_t hi) const {
     if (hi <= lo) return true;
     auto it = vmas_.upper_bound(lo);
@@ -160,6 +169,7 @@ void GuestMemory::unmap_range(uint64_t lo, uint64_t hi) {
     // The engine must drop its TLB entries and translations before the host
     // pages go away.
     invalidate(lo, hi);
+    if (as_) van_aspace_unmap_file(as_, lo, hi - lo);
     std::vector<Run> runs;
     for (uint64_t va = lo; va < hi;) {
         const uint64_t pfn = va >> 12;
@@ -266,6 +276,7 @@ int64_t GuestMemory::mmap(uint64_t addr, uint64_t len, int prot, int flags, int 
     v.ino = ino;
     v.name = anon ? (shared ? std::string("/dev/zero (deleted)") : std::string()) : name;
     vmas_[at] = v;
+    declare_file(at, v);
     return int64_t(at);
 }
 
@@ -374,6 +385,7 @@ int64_t GuestMemory::mremap(uint64_t old_addr, uint64_t old_len, uint64_t new_le
         for (auto it = vmas_.lower_bound(old_addr); it != vmas_.end() && it->first < old_end;)
             it = vmas_.erase(it);
         for (uint64_t i = 0; i < old_size; i += kPageSize) set_entry(old_addr + i, 0);
+        if (as_) van_aspace_unmap_file(as_, old_addr, old_size);
     } else {
         void* p = ::mmap(nullptr, new_size, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -399,6 +411,7 @@ int64_t GuestMemory::mremap(uint64_t old_addr, uint64_t old_len, uint64_t new_le
         v.flags = (v.flags & ~MAP_SHARED) | MAP_PRIVATE;
     }
     vmas_[dest] = v;
+    declare_file(dest, v);
     return int64_t(dest);
 }
 
