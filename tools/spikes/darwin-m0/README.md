@@ -116,8 +116,8 @@ Faults:
 
 Platform register:
 
-- Darwin changes it on every system call, yield and signal delivery, and about
-  once per millisecond in a busy loop; Linux preserves it in all of these.
+- Darwin sets it to zero on every system call, yield and signal delivery, and
+  about once per millisecond in a busy loop; Linux preserves it in all of these.
 - gcc 13, clang 18 and Apple clang for an ELF target allocate it unless given
   `-ffixed-x18`; Apple clang for Darwin and iOS never does. The B1 kernel
   build has no instruction that names it.

@@ -18,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-uint64_t m0_x18_spin(uint64_t magic, uint64_t iters, uint64_t mode);
+uint64_t m0_x18_spin(uint64_t magic, uint64_t iters, uint64_t mode, uint64_t seen[2]);
 int m0_probe_x18(int argc, char** argv);
 
 #define MAGIC 0x1800cafe5a5a1818ull
@@ -74,7 +74,8 @@ static uint64_t run(const char* name, uint64_t iters, uint64_t mode, int kick, i
             pthread_create(&s[i], NULL, spinner, (void*)(uintptr_t)(i + 1));
     }
     uint64_t t0 = now_ns();
-    uint64_t diffs = m0_x18_spin(MAGIC, iters, mode);
+    uint64_t seen[2] = {0, 0};
+    uint64_t diffs = m0_x18_spin(MAGIC, iters, mode, seen);
     uint64_t dt = now_ns() - t0;
     atomic_store(&stop, 1);
     if (kick)
@@ -87,6 +88,8 @@ static uint64_t run(const char* name, uint64_t iters, uint64_t mode, int kick, i
         printf(", %lu signals", (unsigned long)atomic_load(&signals));
     if (busy)
         printf(", %d busy threads", ns);
+    if (diffs)
+        printf("; %llu of them zero, last value %#llx", (unsigned long long)seen[1], (unsigned long long)seen[0]);
     printf("\n");
     fflush(stdout);
     return diffs;
@@ -113,7 +116,8 @@ int m0_probe_x18(int argc, char** argv)
     total += run("spin", iters, 0, 0, 0);
     total += run("spin_busy", iters, 0, 0, 1);
     total += run("syscalls", iters / 100, 1, 0, 0);
-    total += run("yields", iters / 1000, 2, 0, 1);
+    /* Linux's sched_yield behind 2 x ncpu busy threads takes ~0.1-0.3 ms. */
+    total += run("yields", iters / 30000, 2, 0, 1);
     total += run("signals", iters, 0, 1, 0);
     printf("m0.preg.preserved=%s\n", total == 0 ? "yes" : "no");
     /* A fact, not a requirement: the exit status is 0 either way. */
