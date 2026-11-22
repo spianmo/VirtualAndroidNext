@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // "clipboard" as EmulatorClipboardMonitor (API 33+) uses it: le32 length
-// and UTF-8 text both ways, the host text on connect, no echoes.
+// and UTF-8 text both ways, the host text on connect, no echoes; each side's
+// text compared with what that side holds (a host text sent to the monitor
+// is the guest's clip: API 37 sends no echo of it).
 #include <memory>
 #include <string>
 #include <vector>
@@ -118,6 +120,69 @@ TEST(host_text_again_after_a_guest_copy)
     rig.services.clipboard_from_host("T");
     CHECK(messages(*p) == std::vector<std::string>{"T"});
     CHECK(rig.host.get(&RecordingHost::clipboard) == std::vector<std::string>{"X"});
+}
+
+TEST(host_text_of_an_earlier_guest_copy)
+{
+    // the guest copies X, the host sets Y (the guest's clip is Y: no echo),
+    // then X (a paste of the guest's earlier copy): the guest gets X
+    Rig rig;
+    auto p = rig.clip();
+    REQUIRE(p);
+    p->write(protocol::le32_message("X"));
+    rig.services.clipboard_from_host("X");  // the host mirrored the copy
+    CHECK(messages(*p).empty());
+    rig.services.clipboard_from_host("Y");
+    CHECK(messages(*p) == std::vector<std::string>{"Y"});
+    rig.services.clipboard_from_host("X");
+    CHECK(!rig.services.clipboard_delivered());  // a paste waits for the read
+    CHECK(messages(*p) == std::vector<std::string>{"X"});
+    CHECK(rig.services.clipboard_delivered());
+    // without the mirror: the same
+    rig.services.clipboard_from_host("Y");
+    p->write(protocol::le32_message("Z"));
+    rig.services.clipboard_from_host("W");
+    rig.services.clipboard_from_host("Z");
+    CHECK(messages(*p) == (std::vector<std::string>{"Y", "W", "Z"}));
+    CHECK(rig.host.get(&RecordingHost::clipboard) == (std::vector<std::string>{"X", "Z"}));
+}
+
+TEST(guest_copy_again_after_a_host_text)
+{
+    // the guest copies T, the host sets M, the guest copies T again: the
+    // host gets T again (its clipboard holds M)
+    Rig rig;
+    auto p = rig.clip();
+    REQUIRE(p);
+    p->write(protocol::le32_message("T"));
+    rig.services.clipboard_from_host("M");
+    CHECK(messages(*p) == std::vector<std::string>{"M"});
+    p->write(protocol::le32_message("T"));
+    CHECK(rig.host.get(&RecordingHost::clipboard) == (std::vector<std::string>{"T", "T"}));
+    // the same copy once more: the host holds it
+    p->write(protocol::le32_message("T"));
+    CHECK(rig.host.get(&RecordingHost::clipboard) == (std::vector<std::string>{"T", "T"}));
+    // and a host text the guest holds is not sent
+    rig.services.clipboard_from_host("T");
+    CHECK(messages(*p).empty());
+}
+
+TEST(a_new_monitor_gets_the_host_text)
+{
+    // a monitor that connects again (its system restarted) holds nothing
+    // the earlier one held: the host's text goes to it, and later texts
+    // compare with what it holds
+    Rig rig;
+    auto p = rig.clip();
+    REQUIRE(p);
+    rig.services.clipboard_from_host("A");
+    CHECK(messages(*p) == std::vector<std::string>{"A"});
+    p.reset();
+    auto q = rig.clip();
+    REQUIRE(q);
+    CHECK(messages(*q) == std::vector<std::string>{"A"});
+    rig.services.clipboard_from_host("A");
+    CHECK(messages(*q).empty());
 }
 
 TEST(oversized_guest_text_is_dropped)

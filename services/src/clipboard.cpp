@@ -7,10 +7,16 @@
 // "pipe:clipboard\0", and both sides then exchange le32 messages of UTF-8
 // text without a NUL:
 //   host -> guest: the host clipboard changed; the guest sets its clip
-//                  (and sends it back, which is not echoed to the host)
+//                  (API 37 sends no echo of it; older monitors send it
+//                  back, which is not echoed to the host)
 //   guest -> host: the guest clipboard changed ("" when cleared)
 // A new connection gets the current host text, as the stock emulator does.
 // The guest accepts up to 128 MiB; longer guest messages are dropped here.
+//
+// The service keeps what each side holds: the host's text (its last text,
+// or the guest copy passed to it) and the guest's clip (its last copy, or
+// the host text sent to its monitor). A guest copy goes to the host unless
+// the host holds it, a host text to the guest unless the guest holds it.
 #include "internal.h"
 
 namespace van::services {
@@ -31,7 +37,7 @@ public:
     }
     ~Pipe() override { std::erase(service_.pipes_, this); }
 
-    void send_text(std::string_view text) { queue(protocol::le32_message(text)); }
+    bool send_text(std::string_view text) { return queue(protocol::le32_message(text)); }
 
 private:
     void on_data(const uint8_t* data, size_t len) override
@@ -53,16 +59,23 @@ PipeInstance* ClipboardService::open(void* hwpipe, const char*)
     if (pipes_.size() >= kMaxPipes) return nullptr;
     auto* p = new Pipe(*this, ctx_, hwpipe);
     log(LogLevel::Info, "clipboard", "guest connected");
-    if (host_valid_) p->send_text(host_text_);
+    // a new monitor: its system's clip is not the one of an earlier one
+    guest_valid_ = false;
+    if (host_valid_ && p->send_text(host_text_)) {
+        guest_text_ = host_text_;
+        guest_valid_ = true;
+    }
     return p;
 }
 
 void ClipboardService::from_guest(std::string_view text)
 {
-    if (guest_valid_ && text == guest_text_) return;
     guest_text_ = text;
     guest_valid_ = true;
-    if (host_valid_ && text == host_text_) return;  // the guest took the host's text
+    // the host holds it: its own text sent back, or the same copy again
+    if (host_valid_ && text == host_text_) return;
+    host_text_ = text;
+    host_valid_ = true;
     log(LogLevel::Debug, "clipboard", "guest copied %zu bytes", text.size());
     if (ctx_.host.clipboard_from_guest) ctx_.host.clipboard_from_guest(ctx_.host.opaque, text.data(), text.size());
 }
@@ -70,13 +83,16 @@ void ClipboardService::from_guest(std::string_view text)
 void ClipboardService::from_host(std::string_view text)
 {
     if (text.size() > kMaxText) text = text.substr(0, kMaxText);
-    const bool unchanged = host_valid_ && text == host_text_;
     host_text_ = text;
     host_valid_ = true;
-    if (guest_valid_ && text == guest_text_) return;  // the guest has it (or the host took the guest's)
-    // the same text again: sent already, unless the guest copied another since
-    if (unchanged && !guest_valid_) return;
-    for (Pipe* p : pipes_) p->send_text(host_text_);
+    // the guest holds it: sent already, or the host took the guest's copy
+    if (guest_valid_ && text == guest_text_) return;
+    bool sent = false;
+    for (Pipe* p : pipes_) sent |= p->send_text(host_text_);
+    if (!sent) return;
+    // the monitor sets the guest's clip to it (and sends no echo)
+    guest_text_ = host_text_;
+    guest_valid_ = true;
 }
 
 bool ClipboardService::delivered() const
