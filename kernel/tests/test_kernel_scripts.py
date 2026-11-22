@@ -425,6 +425,9 @@ def freestanding_cases(tmp: Path) -> None:
         "a load or store the host-page emulation does not decode at 0x1000 (0xf8200020", insn=0xf8200020)
     run("check-freestanding: an exclusive pair", 1, "does not decode at 0x1000 (0xc87f0420", insn=0xc87f0420)
     run("check-freestanding: LDAPR", 1, "does not decode at 0x1000 (0xf8bfc020", insn=0xf8bfc020)
+    run("check-freestanding: DC ZVA is emulable", 0, "1 loads and stores, all emulable", insn=0xd50b7428)
+    run("check-freestanding: DC CIVAC", 1, "does not decode at 0x1000 (0xd50b7e20", insn=0xd50b7e20)
+    run("check-freestanding: IC IVAU", 1, "does not decode at 0x1000 (0xd50b7521", insn=0xd50b7521)
 
 
 def shell(path: Path, *args: str) -> subprocess.CompletedProcess:

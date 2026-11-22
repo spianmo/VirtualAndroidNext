@@ -228,7 +228,8 @@ kernel_bridge.h`).
   segment: no `DT_TEXTREL`, `DT_RELR`, `DT_JMPREL`, `DT_NEEDED` or
   `PT_INTERP`, no dynamic tag but those of `DT_RELA`, the hash and symbol
   tables, `DT_DEBUG` and flags, no undefined symbol, no SVC instruction
-  and no load or store the host-page emulation does not decode
+  and no load or store the host-page emulation does not decode, nor a
+  cache or zeroing operation by address but DC ZVA
   (`check-freestanding.py`, which mirrors its decoder). Empty writable input sections
   (`os-bridge/sections.S`) make the address tables of read-only data
   (`__ksymtab`, `__ksymtab_gpl`, `__param`, `__modver`) writable output
@@ -273,6 +274,13 @@ kernel_bridge.h`).
   has its parent's class); the idle task's hint says the vCPU has nothing
   to run. The host maps it to its thread's scheduling class
   (`runtime/README.md`).
+- String routines: `memcpy()`, `memmove()`, `memset()`, `memcmp()`,
+  `memchr()`, `strlen()`, `strnlen()`, `strcmp()`, `strncmp()`,
+  `strchr()` and `strrchr()` are arm64's optimized ones from
+  `arch/arm64/lib` (`arch/arm64/um/asm/string.h`; the routines' MOPS
+  variants are arm64-only), not `lib/string.c`'s byte loops, which the
+  Linux-host builds keep; none of them names x18 or x28, and `memset()`
+  zeroes with DC ZVA where `DCZID_EL0` allows it.
 - Logging: the "hostlog" console writes to the host's log (standard error
   on Linux) from `console_initcall` on, whatever `console=` says; `os_info`
   and `os_warn` format in the kernel (nothing variadic crosses the bridge).
@@ -345,15 +353,18 @@ kernel_bridge.h`).
   (`arch/arm64/um/host_page_emul.c`: load/store register and pair with
   their addressing modes, general and SIMD&FP registers, PRFM, the
   exclusive and acquire/release single-register forms, and the AdvSIMD
-  multiple and single structure forms, LD1-LD4, ST1-ST4 and LD1R-LD4R;
-  an access not entirely in present pages, writable ones for a store, is
-  not emulated and nothing of it done; logged at every power of two,
-  `host pages: N kernel accesses emulated`). `host_page_selftest` on the
-  command line runs every form at boot on a host page the host cannot map
-  against the same instruction on ordinary memory, and checks that a
-  partly present host page stays unmapped (`host page emulation
-  self-test: N checks ok`; skipped with 4 KiB host pages, where every
-  present entry is mapped). `host_page_smp_selftest[=rounds]` (default
+  multiple and single structure forms, LD1-LD4, ST1-ST4 and LD1R-LD4R,
+  and DC ZVA, the zeroing of the block of `DCZID_EL0`'s size that holds
+  the address; an access not entirely in present pages, writable ones
+  for a store, is not emulated and nothing of it done; logged at every
+  power of two, `host pages: N kernel accesses emulated`).
+  `host_page_selftest` on the command line runs every form at boot on a
+  host page the host cannot map against the same instruction on ordinary
+  memory (DC ZVA where the host allows it), and the string routines
+  across the frames of such a host page against the same calls on
+  ordinary memory, and checks that a partly present host page stays
+  unmapped (`host page emulation self-test: N checks ok`; skipped with
+  4 KiB host pages, where every present entry is mapped). `host_page_smp_selftest[=rounds]` (default
   500), with several CPUs online: a thread on every CPU maps four frames
   with `vm_map_ram()` per round, in order and scattered, checks a word of
   each through the mapping and the linear map, unmaps them, and

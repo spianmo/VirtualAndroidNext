@@ -23,7 +23,10 @@ freestanding image"):
   no host system call) or a load or store that the kernel's host-page
   emulation (arch/arm64/um/host_page_emul.c, from the series) does not
   decode: the same classes as its emulate(), plus PC-relative literal
-  loads, which never reach the kernel's virtual area;
+  loads, which never reach the kernel's virtual area; of the cache and
+  zeroing operations by address (SYS with op1 3 and CRn 7: DC ZVA, the
+  DC cleans, IC IVAU, the MTE tag stores) only DC ZVA, which it
+  emulates;
 - no undefined symbol in the symbol table (the image links no library)
   and the bridge's ABI note (VAN_BRIDGE_NOTE_NAME, type 1) in a PT_NOTE
   segment, with the version of runtime/include/van/kernel_bridge.h when
@@ -77,6 +80,9 @@ def emulable(w: int) -> bool | None:
     """Whether the kernel's host-page emulation (host_page_emul.c emulate())
     decodes the A64 word w; None when w is not a load or store. Keep in
     step with emulate()."""
+    if w & 0xfffff000 == 0xd50b7000:
+        # an operation by address at EL0 (SYS, op1 3, CRn 7): DC ZVA only
+        return w & 0xffffffe0 == 0xd50b7420
     if (w >> 25) & 0b101 != 0b100:
         return None
     if w & 0x3b000000 == 0x18000000:

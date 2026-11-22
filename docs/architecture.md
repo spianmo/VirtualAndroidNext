@@ -178,7 +178,9 @@ Kernel).
   EROFS LZ4 decompression, almost all of the accesses) stays unmapped, and
   the fault hook emulates the kernel's loads and stores there on the linear
   map (counted and logged). The image may hold only loads and stores the
-  emulation decodes (`check-freestanding.py`).
+  emulation decodes, and of the operations by address only DC ZVA, which
+  arm64's `memset()` uses (`check-freestanding.py`); the kernel's string
+  routines are arm64's optimized ones.
 
 ## Darwin host
 
