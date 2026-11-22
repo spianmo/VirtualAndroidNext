@@ -81,7 +81,8 @@ the generators, never their output.
   instructions of the blocks entered (`insns_entered`, as the budget charges
   them: a block's whole length at its entry), translations and their
   instructions, links patched, indirect misses, TLB fills and flushes, slow
-  accesses, blocks invalidated, cache evictions and precompiled translations; profiling
+  accesses, blocks invalidated, cache evictions, blocks copied from another
+  address space (`blocks_cloned`) and precompiled translations; profiling
   engines also count the time spent translating (`translate_ns`).
 
 ### Address spaces and memory
@@ -162,6 +163,15 @@ the generators, never their output.
   `max_block_insns` (default 256). Conditional branches leave through a link
   and fall through inline. Blocks are cached per address space, keyed by PC
   with the mode in the key's low two bits (1: single-step blocks).
+- A block an address space needs is copied, not translated, when another
+  address space has a live block with the same key whose PC maps the same
+  host code page (the engine keeps the first one published per key and
+  host page): the copy has the same stream, its own records and unresolved
+  links, and the source's head (profile counter and precompiled entry).
+  Copies are made under the engine mutex, never of single-step blocks,
+  never while precompiled code is registered, and in profiling engines
+  only when neither address space declares files. A zygote's children
+  thus share the work of translating the code it ran.
 - Chaining is data only: a link `{first gadget, &first operand}` is patched
   with one 16-byte store when its target is first reached; BL pushes
   `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
@@ -415,7 +425,7 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget (the least recently used address space evicted first), chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C; the content hash's fixed values, profile counts (chained entries, sharing by content across addresses and address spaces, file identity with split and removed declarations, reset, single steps uncounted, off by default); precompiled code with a test-only precompiled block (`tests/test_codeid.cc`, implementing a ten-instruction block natively through the TLBs; expected states worked out from the architecture, the gadget path compared as well): cold and warm TLBs, a forced return at every instruction boundary (NEXT and FALLBACK), entry at every PC of the block and at another address, an uncovered instruction, precise page and permission faults in the middle, IC IVAU, host invalidation and unregistration dropping its use, no match for blocks cut differently, profile counting, an interrupt (a signal) while the code runs and the budget around it; a second block entered through a chained link sees the NZCV and FPSR the gadget code before it set |
+| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget (the least recently used address space evicted first), copies of another address space's translations (same host page: copied with their own links; another host page: translated; host invalidation drops both), chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, the public headers and API from C; the content hash's fixed values, profile counts (chained entries, sharing by content across addresses and address spaces, file identity with split and removed declarations, reset, single steps uncounted, off by default); precompiled code with a test-only precompiled block (`tests/test_codeid.cc`, implementing a ten-instruction block natively through the TLBs; expected states worked out from the architecture, the gadget path compared as well): cold and warm TLBs, a forced return at every instruction boundary (NEXT and FALLBACK), entry at every PC of the block and at another address, an uncovered instruction, precise page and permission faults in the middle, IC IVAU, host invalidation and unregistration dropping its use, no match for blocks cut differently, profile counting, an interrupt (a signal) while the code runs and the budget around it; a second block entered through a chained link sees the NZCV and FPSR the gadget code before it set |
 | `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align (also with SP misaligned; the class must raise SP alignment faults), sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
 | `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting, completing each version with DC CVAU/DSB/IC IVAU/DSB/ISB and then publishing its number, while synchronized runners read that number, execute ISB behind a control dependency and call the function through the table (BLR) and a direct link (BL), another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, a runner never runs a version older than the newest it ran minus one (calls that ran the previous version are counted, not failed), a synchronized runner never one older than the number it read, and the last version is seen at the end (run it, the jitter variant and `engine-code-race` under ASan and ThreadSanitizer too, see below) |

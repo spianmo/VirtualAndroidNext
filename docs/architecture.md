@@ -345,7 +345,8 @@ CPU reads of GPU buffers (`screencap`) work.
   atomics of the same width and ordering.
 - Blocks chain through data-only links (no executable memory is written);
   indirect branches go through a return ring and per-address-space target
-  table.
+  table. An address space copies another's block of the same code page at
+  the same PC instead of translating it again.
 - Code identity for invalidation is the provider's host page. IC IVAU and
   `van_engine_invalidate_code()` drop translations in every address space and
   may run while vCPUs run; a killed block is freed only after every running

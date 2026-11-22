@@ -206,7 +206,21 @@ void block_head(van_engine* e, const van_aspace* as, uint64_t pc, const uint32_t
                 BlockHead* out);
 
 // ---- translated blocks ------------------------------------------------------------
-// One allocation per block: [Block][pad][Block*][stream][records][exits][slot_start].
+// What a copy of a block (clone_block) rewrites: its records, and the stream
+// words that hold a record's address (shifted, with low bits kept).
+struct RelRec {
+    uint32_t off;      // offset in the records
+    uint32_t ret_off;  // Bl/Blr: offset of the return link record
+    uint8_t kind;      // Tx::RecKind
+};
+struct RelFix {
+    uint32_t word;     // stream word
+    uint32_t rec_off;  // offset of the record it holds
+    uint8_t shift;
+};
+
+// One allocation per block: [Block][pad][Block*][stream][records][exits]
+// [slot_start][relocations].
 struct Block {
     uint64_t pc = 0;
     uint64_t key = 0;            // cache key: pc | mode (1 = single-step block)
@@ -226,6 +240,10 @@ struct Block {
     uint32_t nslots = 0;
     Link* in_head = nullptr;     // incoming direct links
     const uint16_t* slot_start = nullptr;  // per instruction: first stream word
+    uint8_t* recs = nullptr;               // the records
+    const RelRec* rel_recs = nullptr;
+    const RelFix* rel_fixes = nullptr;
+    uint32_t nrecs = 0, nfixes = 0;
     const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
 };
@@ -353,7 +371,12 @@ struct Tx {
 // (every block but single-step ones) starts with the profile counter and the
 // precompiled-code call when the engine has them for its words.
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns = 0, bool head = true);
+                       uint32_t max_insns = 0, bool head = true, const van_page* code = nullptr);
+// A copy of the live block src for the address space as, whose PC maps the
+// same host code page (engine mutex held): the same stream with its own
+// records, unresolved links, no head of its own (src's counter and
+// precompiled entry) and code generation code_gen.
+Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_gen);
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
@@ -433,6 +456,10 @@ struct van_engine {
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
     std::atomic<uint64_t> code_gen[van::kCodeGenBuckets]{};
+    // One live block per (cache key, host code page), which another address
+    // space mapping that page at that PC copies instead of translating
+    // (clone_block); the first one published stays until it is killed.
+    std::unordered_map<uint64_t, van::Block*> templates;
 
     // Profile, precompiled registrations and the address spaces' file maps.
     // Translation reads them without mu; lock order mu before aux_mu.

@@ -180,6 +180,8 @@ typedef struct van_stats {
     uint64_t insns_entered;     /* guest instructions of the blocks entered (charged to the budget) */
     uint64_t translate_ns;      /* time spent translating (profiling engines only), host monotonic clock */
     uint64_t cache_evictions;   /* address spaces whose translations this vCPU dropped for the budget */
+    uint64_t blocks_cloned;     /* blocks copied from another address space's translation (not counted
+                                   in blocks_translated) */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */

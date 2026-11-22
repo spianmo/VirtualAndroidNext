@@ -549,8 +549,9 @@ TEST(translation_cache_budget) {
 
 TEST(translation_cache_evicts_least_recent_space) {
     // Over the budget, the translations of the address space used least
-    // recently go first: three spaces run the same 16-block chain; with
-    // room for 2.5 of them, translating in the third drops only the first.
+    // recently go first: three spaces run the same 16-block chain (copied
+    // or translated); with room for 2.5 of them, the third drops only the
+    // first.
     Guest g;
     const van_mmu_ops ops{&Guest::translate};
     van_aspace* as[3] = {g.as, van_aspace_create(g.e, &ops, &g), van_aspace_create(g.e, &ops, &g)};
@@ -566,7 +567,7 @@ TEST(translation_cache_evicts_least_recent_space) {
         g.st.x[0] = 0;
         CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
         CHECK_EQ(g.st.x[0], 16);
-        return g.stats().blocks_translated;
+        return g.stats().blocks_translated + g.stats().blocks_cloned;
     };
     const uint64_t t0 = run_in(0);
     g.e->cfg.cache_bytes = g.e->live_bytes * 5 / 2;
@@ -581,6 +582,88 @@ TEST(translation_cache_evicts_least_recent_space) {
     van_cpu_set_aspace(g.c, g.as);
     van_aspace_destroy(as[1]);
     van_aspace_destroy(as[2]);
+}
+
+namespace {
+// An address space whose code page at kCode is another host page.
+struct OtherCode {
+    Guest* g;
+    uint8_t* page;
+    static int translate(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+        auto* o = static_cast<OtherCode*>(ctx);
+        if (va == kCode) {
+            out->host = o->page;
+            out->prot = VAN_PROT_READ | VAN_PROT_EXEC;
+            return 0;
+        }
+        return Guest::translate(o->g, va, access, out);
+    }
+};
+}  // namespace
+
+TEST(translation_copied_from_another_space) {
+    // A space that maps the same host code page at the same PC copies the
+    // other space's translations (its own links, the same results); one
+    // that maps another host page there translates; invalidating the host
+    // page drops both spaces' blocks and the next run translates again.
+    Guest g;
+    std::vector<uint32_t> c = {
+        movz(1, 3),
+        bl(4),                // -> f
+        subsi(1, 1, 1),       // loop: three calls of f
+        bcond(1, -2),         // b.ne -> bl
+        svc(0),
+        addi(0, 0, 5),        // f: x0 += 5
+        ret(),
+    };
+    g.load(kCode, c);
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* b = van_aspace_create(g.e, &ops, &g);
+    auto run_in = [&](van_aspace* as) {
+        van_cpu_set_aspace(g.c, as);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 15);
+    };
+    run_in(g.as);
+    const van_stats s0 = g.stats();
+    CHECK(s0.blocks_translated >= 3);
+    CHECK_EQ(s0.blocks_cloned, 0);
+    run_in(b);
+    const van_stats s1 = g.stats();
+    CHECK_EQ(s1.blocks_translated, s0.blocks_translated);
+    CHECK_EQ(s1.blocks_cloned, s0.blocks_translated);
+    CHECK(s1.links_patched > s0.links_patched);  // its own links, resolved in b
+    run_in(b);                                   // chained in b now
+    CHECK_EQ(g.stats().blocks_cloned, s1.blocks_cloned);
+
+    // another host page with the same code at the same PC: translated
+    alignas(VAN_GUEST_PAGE_SIZE) static uint8_t copy[VAN_GUEST_PAGE_SIZE];
+    std::memcpy(copy, g.host(kCode), VAN_GUEST_PAGE_SIZE);
+    OtherCode oc{&g, copy};
+    const van_mmu_ops ops2{&OtherCode::translate};
+    van_aspace* other = van_aspace_create(g.e, &ops2, &oc);
+    run_in(other);
+    const van_stats s2 = g.stats();
+    CHECK_EQ(s2.blocks_cloned, s1.blocks_cloned);
+    CHECK_EQ(s2.blocks_translated, 2 * s0.blocks_translated);
+
+    // the host page changes: f adds 7 now; both spaces translate again
+    const uint32_t add7 = addi(0, 0, 7);
+    std::memcpy(g.host(kCode + 4 * 5), &add7, 4);
+    van_engine_invalidate_code(g.e, g.host(kCode), VAN_GUEST_PAGE_SIZE);
+    for (van_aspace* as : {g.as, b}) {
+        van_cpu_set_aspace(g.c, as);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 21);
+    }
+    const van_stats s3 = g.stats();
+    CHECK_EQ(s3.blocks_translated, s2.blocks_translated + s0.blocks_translated);
+    CHECK_EQ(s3.blocks_cloned, s2.blocks_cloned + s0.blocks_translated);
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_destroy(b);
+    van_aspace_destroy(other);
 }
 
 TEST(guest_register_18) {

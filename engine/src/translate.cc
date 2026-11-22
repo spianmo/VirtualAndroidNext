@@ -1115,7 +1115,7 @@ bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
 }  // namespace
 
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns, bool head) {
+                       uint32_t max_insns, bool head, const van_page* code) {
     *exit = {};
     if (pc & 3) {
         exit->kind = VAN_EXIT_PC_ALIGNMENT;
@@ -1127,7 +1127,9 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     const uint64_t pagebase = pc & kPageMask;
     van_page pg{};
     uint32_t fault = 0;
-    if (!as || as->ops.translate(as->ctx, pagebase, VAN_ACCESS_EXEC, &pg) != 0 || !pg.host) {
+    if (code) {
+        pg = *code;
+    } else if (!as || as->ops.translate(as->ctx, pagebase, VAN_ACCESS_EXEC, &pg) != 0 || !pg.host) {
         fault = VAN_FAULT_TRANSLATION;
     } else if (!(pg.prot & VAN_PROT_EXEC)) {
         fault = VAN_FAULT_PERMISSION;
@@ -1238,7 +1240,9 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     const size_t recs_at = head_bytes + 16 + stream_bytes;
     const size_t exits_at = recs_at + rec_bytes;
     const size_t slots_at = exits_at + nexits * sizeof(Link*);
-    const size_t total = (slots_at + t.slot_start.size() * sizeof(uint16_t) + 63) & ~size_t(63);
+    const size_t rrecs_at = (slots_at + t.slot_start.size() * sizeof(uint16_t) + 7) & ~size_t(7);
+    const size_t rfix_at = rrecs_at + t.recs.size() * sizeof(RelRec);
+    const size_t total = (rfix_at + t.fixes.size() * sizeof(RelFix) + 63) & ~size_t(63);
     auto* mem = static_cast<uint8_t*>(std::aligned_alloc(64, total));
     if (!mem) out_of_memory("translated block");
     std::memset(mem + recs_at, 0, rec_bytes);
@@ -1289,6 +1293,19 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     std::memcpy(slots, t.slot_start.data(), t.slot_start.size() * sizeof(uint16_t));
     b->slot_start = slots;
     b->nslots = uint32_t(t.slot_start.size());
+    b->recs = recs;
+    auto* rrecs = reinterpret_cast<RelRec*>(mem + rrecs_at);
+    for (size_t i = 0; i < t.recs.size(); ++i) {
+        const Tx::Rec& r = t.recs[i];
+        rrecs[i] = {r.off, r.kind == Tx::kLink ? 0 : t.recs[r.ret].off, uint8_t(r.kind)};
+    }
+    auto* rfix = reinterpret_cast<RelFix*>(mem + rfix_at);
+    for (size_t i = 0; i < t.fixes.size(); ++i)
+        rfix[i] = {t.fixes[i].word, t.recs[t.fixes[i].rec].off, uint8_t(t.fixes[i].shift)};
+    b->rel_recs = rrecs;
+    b->rel_fixes = rfix;
+    b->nrecs = uint32_t(t.recs.size());
+    b->nfixes = uint32_t(t.fixes.size());
     if (bh.fn) {
         b->pre = bh.pre;
         b->pre_gen = bh.pre_gen;
@@ -1309,6 +1326,71 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         t.slot_start.swap(c->tx_slot_start);
         t.recs.swap(c->tx_recs);
         t.fixes.swap(c->tx_fixes);
+    }
+    return b;
+}
+
+Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_gen) {
+    auto* mem = static_cast<uint8_t*>(std::aligned_alloc(64, src->bytes));
+    if (!mem) out_of_memory("translated block");
+    std::memcpy(mem, src, src->bytes);
+    const auto* base = reinterpret_cast<const uint8_t*>(src);
+    auto rel = [&](const void* p) { return mem + (static_cast<const uint8_t*>(p) - base); };
+    auto* b = reinterpret_cast<Block*>(mem);
+    b->dead = false;
+    b->verify = false;
+    b->retire_gen = 0;
+    b->as = as;
+    b->code_gen = code_gen;
+    b->in_head = nullptr;
+    b->stream = reinterpret_cast<uint64_t*>(rel(src->stream));
+    b->stream[-1] = reinterpret_cast<uint64_t>(b);
+    b->exits = reinterpret_cast<Link**>(rel(src->exits));
+    b->slot_start = reinterpret_cast<const uint16_t*>(rel(src->slot_start));
+    b->recs = rel(src->recs);
+    b->rel_recs = reinterpret_cast<const RelRec*>(rel(src->rel_recs));
+    b->rel_fixes = reinterpret_cast<const RelFix*>(rel(src->rel_fixes));
+    b->nexits = 0;
+    auto init_link = [&](Link* l) {
+        const uint64_t target = l->target_pc;
+        std::memset(static_cast<void*>(l), 0, sizeof(Link));
+        l->gadget = kGadgetAddr[G_unresolved];
+        l->op = reinterpret_cast<const uint64_t*>(&l->self);
+        l->target_pc = target;
+        l->self = l;
+        l->owner = b;
+        b->exits[b->nexits++] = l;
+    };
+    for (uint32_t i = 0; i < b->nrecs; ++i) {
+        const RelRec& r = b->rel_recs[i];
+        uint8_t* p = b->recs + r.off;
+        if (r.kind == Tx::kLink) {
+            init_link(reinterpret_cast<Link*>(p));
+        } else if (r.kind == Tx::kBl) {
+            auto* bl = reinterpret_cast<BlRec*>(p);
+            bl->ret_link = reinterpret_cast<Link*>(b->recs + r.ret_off);
+            init_link(&bl->target);
+        } else {
+            reinterpret_cast<BlrRec*>(p)->ret_link = reinterpret_cast<Link*>(b->recs + r.ret_off);
+        }
+    }
+    for (uint32_t i = 0; i < b->nfixes; ++i) {
+        const RelFix& f = b->rel_fixes[i];
+        const uint64_t low = f.shift ? b->stream[f.word] & ((uint64_t(1) << f.shift) - 1) : 0;
+        b->stream[f.word] = (reinterpret_cast<uint64_t>(b->recs + f.rec_off) << f.shift) | low;
+    }
+    Link& s = b->self;
+    std::memset(static_cast<void*>(&s), 0, sizeof(Link));
+    s.gadget = reinterpret_cast<const void*>(b->stream[0]);
+    s.op = &b->stream[1];
+    s.target_pc = b->pc;
+    s.self = &s;
+    s.ninsn = b->ninsn;
+    s.owner = b;
+    s.target = b;
+    if (c) {
+        c->stats.blocks_cloned++;
+        if (b->pre) c->stats.blocks_precompiled++;
     }
     return b;
 }

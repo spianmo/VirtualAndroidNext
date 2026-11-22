@@ -71,6 +71,9 @@ constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
 inline uint64_t block_key(uint64_t pc, uint64_t mode) { return pc | mode; }
 inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
 inline uint32_t itab_index(uint64_t pc) { return uint32_t(pc >> 2) & (VAN_ITAB_ENTRIES - 1); }
+inline uint64_t template_key(uint64_t key, uintptr_t host_page) {
+    return key ^ (uint64_t(host_page) * 0x9e3779b97f4a7c15ull);
+}
 
 void link_reset(Link* l) {
     if (l->target) {
@@ -211,6 +214,7 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
         }
     }
     as->blocks.emplace(b->key, b);
+    if (b->key == b->pc) e->templates.try_emplace(template_key(b->key, b->host_page), b);
     e->frames[b->host_page].push_back(b);
     as->pages[page_of(b->pc)].push_back(b);
     as->live_blocks++;
@@ -330,6 +334,8 @@ bool kill_block(van_engine* e, Block* b) {
     if (b->dead) return false;
     van_aspace* as = b->as;
     as->blocks.erase(b->key);
+    if (auto it = e->templates.find(template_key(b->key, b->host_page)); it != e->templates.end() && it->second == b)
+        e->templates.erase(it);
     erase_block(e->frames, b->host_page, b);
     erase_block(as->pages, page_of(b->pc), b);
     for (uint32_t i = 0; i < b->nexits; ++i) link_reset(b->exits[i]);
@@ -418,6 +424,13 @@ void out_of_memory(const char* what) {
 
 namespace {
 
+// Whether neither address space declares files (their blocks then share
+// profile entries by content alone).
+bool no_files(van_engine* e, const van_aspace* a, const van_aspace* b) {
+    std::lock_guard<std::mutex> lock(e->aux_mu);
+    return a->files.empty() && b->files.empty();
+}
+
 // The block to enter at pc (mutex held through lk): a cached one, after
 // verifying its page if a TLB flush asked for it, or a new translation made
 // with the mutex dropped. *transient is set when the translation raced with
@@ -437,10 +450,34 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
             continue;
         }
         const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
+        // Another address space's translation of the same code page at this
+        // PC is copied instead of translating again (zygote's children run
+        // the code it ran); not with precompiled registrations, nor for
+        // profiled spaces that declare files (their counters differ).
+        const bool may_copy = mode != kModeStep && !e->templates.empty() &&
+                              e->pre_live.load(std::memory_order_acquire) == 0;
         lk.unlock();
+        van_page code{};
+        const bool have_code = may_copy && as->ops.translate(as->ctx, pc & kPageMask, VAN_ACCESS_EXEC, &code) == 0 &&
+                               code.host && (code.prot & VAN_PROT_EXEC);
+        if (have_code) {
+            lk.lock();
+            if (as->blocks.count(key)) continue;  // published meanwhile
+            const uintptr_t host = reinterpret_cast<uintptr_t>(code.host);
+            auto tt = e->templates.find(template_key(key, host));
+            Block* src = tt == e->templates.end() ? nullptr : tt->second;
+            if (src && src->key == key && src->host_page == host && !src->dead &&
+                as->map_gen.load(std::memory_order_relaxed) == mg && (!e->profile || no_files(e, as, src->as))) {
+                Block* nb = clone_block(as, c, src, e->code_gen[code_bucket(host)].load(std::memory_order_relaxed));
+                publish(c, as, nb);
+                return nb;
+            }
+            lk.unlock();
+        }
         // translation time only in profiling engines (two clock reads per block)
         const auto t0 = e->profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode != kModeStep);
+        Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode != kModeStep,
+                                    have_code ? &code : nullptr);
         if (e->profile)
             c->stats.translate_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                   std::chrono::steady_clock::now() - t0)
