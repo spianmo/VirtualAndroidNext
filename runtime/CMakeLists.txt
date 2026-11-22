@@ -97,7 +97,7 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
         set(kernel_host_platform src/kernel_host_darwin.cpp)
     endif()
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
-    target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine Threads::Threads
+    target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine van_hotset Threads::Threads
         ${CMAKE_DL_LIBS})
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)

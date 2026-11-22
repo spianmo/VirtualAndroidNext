@@ -52,6 +52,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `host_windows` | boolean (default true): read-only disks in host windows when the kernel's host offers them (Host windows) |
 | `working_set` | path of the boot's working set file, or `none` (default): read ahead at start, recorded at boot completion (Working set) |
 | `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
+| `engine_profile` | a directory, or `none` (default): the freestanding kernel's host profiles the engine and writes hot-set files there (The freestanding kernel, Engine profile) |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
 
@@ -475,6 +476,19 @@ The bridge's errors are Linux errno values on both.
   error (`van-kernel: fatal SIGSEGV at pc ..., address ..., code ..., on
   the vCPU|on a host thread`, the kernel text's range, then on Linux
   `/proc/self/maps` to map the pc to its module).
+- Engine profile (`engine_profile = <dir>`): the engine is created with
+  `VAN_ENGINE_F_PROFILE` (block entry counts by content hash,
+  `engine/README.md`), and the host counts its runs' exits by kind and
+  times the engine runs and the idle wait. At boot completion
+  (`KernelServices::report()`, before the vCPU's next engine run) and when
+  the kernel returns it logs `van-kernel: engine profile at boot|exit: ...`
+  (seconds since the start, in the engine and idle; runs by exit kind:
+  syscall, page fault, irq, budget, other; the engine's counters,
+  `van_stats`) and writes the profile as a hot-set file
+  `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
+  not taken; counts since the start; file ids 0, as the kernel passes no
+  file identity yet), logged as `van-kernel: engine profile: wrote <path>`.
+  `engine/tools/van_hotset.py` merges and shows them.
 - The rest of the table: the log (standard error), entropy (`getrandom`;
   Darwin: `arc4random_buf`), the engine (`engine/`), the device runtime
   (this directory's C ABI, in engine mode, with physical memory the
@@ -624,7 +638,9 @@ kernel's first line that it added a suspension to its boot and real-time
 clocks, S to S + 30 s, with its timestamp (monotonic) less than 30 s
 after the kernel log's last one before the stop; the guest's boot time
 (`/proc/uptime`) grown by at least S, and its real time within 10 s of
-the host's.
+the host's. `--engine-profile <dir>` boots with `engine_profile = <dir>`
+and requires the host's profile line at boot completion and the boot's
+hot-set file there, which `engine/tools/van_hotset.py check` accepts.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,

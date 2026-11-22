@@ -66,10 +66,11 @@ void Process::print_stats() {
     std::fprintf(stderr,
                  "[van-user %d] runs %" PRIu64 " dispatches %" PRIu64 " blocks %" PRIu64 " insns %" PRIu64
                  " links %" PRIu64 " indirect_misses %" PRIu64 " tlb_fills %" PRIu64 " tlb_flushes %" PRIu64
-                 " slow %" PRIu64 " invalidated %" PRIu64 " pages %zu\n",
+                 " slow %" PRIu64 " invalidated %" PRIu64 " entered %" PRIu64 " translate_ns %" PRIu64
+                 " pages %zu\n",
                  ::getpid(), s.runs, s.dispatches, s.blocks_translated, s.insns_translated, s.links_patched,
                  s.indirect_misses, s.tlb_fills, s.tlb_flushes, s.slow_accesses, s.blocks_invalidated,
-                 mem.present_pages());
+                 s.insns_entered, s.translate_ns, mem.present_pages());
 }
 
 std::string Process::write_profile() {

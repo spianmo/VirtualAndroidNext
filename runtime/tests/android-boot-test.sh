@@ -12,8 +12,8 @@
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
-#                        [--host-page N] [--selinux enforcing|permissive] [--timeout S]
-#                        [--scratch <dir>]
+#                        [--host-page N] [--engine-profile <dir>] [--selinux enforcing|permissive]
+#                        [--timeout S] [--scratch <dir>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -77,14 +77,17 @@
 # its boot and real-time clocks, at a monotonic time (its log's
 # timestamps) less than 30 s after the last one before the stop; the
 # guest's boot time grew by at least S, and its real time is within 10 s
-# of the host's.
+# of the host's. --engine-profile <dir> boots with the engine profile
+# (engine_profile, runtime/README.md) and requires the host's profile line
+# at boot completion and its hot-set file in <dir>, which
+# engine/tools/van_hotset.py check accepts.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N] [--host-windows on|off] [--working-set <file>] [--suspend S]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir>]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
-freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0
+freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -102,6 +105,7 @@ while [ $# -gt 0 ]; do
 	--host-windows) host_windows=$2; shift 2 ;;
 	--working-set) working_set=$2; shift 2 ;;
 	--suspend) suspend_s=$2; shift 2 ;;
+	--engine-profile) profile_dir=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -128,8 +132,9 @@ case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $host_windows in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
-[ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ]; } ||
-	{ echo "android-boot-test: --suspend, --host-windows and --working-set need --kernel and --launcher" >&2; exit 2; }
+[ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
+	[ -z "$profile_dir" ]; } ||
+	{ echo "android-boot-test: --suspend, --host-windows, --working-set and --engine-profile need --kernel and --launcher" >&2; exit 2; }
 case $(uname -s)/$(uname -m) in
 Linux/aarch64) ;;
 Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only with --kernel and --launcher" >&2; exit 2; } ;;
@@ -194,6 +199,12 @@ exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=
 if [ "$prebuilt" -eq 1 ]; then
 	exts+=(--working-set "$working_set")
 	[ "$host_windows" = on ] || exts+=(--option host_windows=false)
+	if [ -n "$profile_dir" ]; then
+		mkdir -p "$profile_dir"
+		profile_dir=$(cd "$profile_dir" && pwd -P)
+		rm -f "$profile_dir"/boot.*.hotset "$profile_dir"/exit.*.hotset
+		exts+=(--option "engine_profile=$profile_dir")
+	fi
 fi
 start=$(date +%s)
 if [ "$(uname -s)" = Darwin ]; then
@@ -447,6 +458,15 @@ if [ "$suspend_s" -gt 0 ]; then
 	[ "$skew" -le 10 ] || fail "the guest's clock is $skew s off the host's after the suspension"
 	echo "android-boot-test: suspended $suspend_s s: system_server $ss_after unchanged, no watchdog kill or ANR," \
 		"monotonic +$((mono_at - mono_before)) s, boot time +$grew s ($gained s added, $ran s running), real time within $skew s"
+fi
+if [ -n "$profile_dir" ]; then
+	grep -h '^van-kernel: engine profile at boot: ' "$logs/kernel.log" ||
+		fail "no engine profile line at boot completion"
+	grep -q "^van-kernel: engine profile: wrote $profile_dir/boot.1.hotset\$" "$logs/kernel.log" ||
+		fail "no hot-set file of the boot in $profile_dir"
+	checked=$(timeout 600 python3 -I -B "$root/engine/tools/van_hotset.py" check "$profile_dir/boot.1.hotset" \
+		</dev/null 2>&1) || fail "van_hotset.py check: $checked"
+	echo "android-boot-test: engine profile: $profile_dir/boot.1.hotset"
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"

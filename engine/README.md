@@ -77,6 +77,12 @@ the generators, never their output.
 - The exclusive monitor lives in the register file (`engine_reserved`) and
   is open after every exit and at every entry, like the local monitor after
   an exception return.
+- `van_cpu_get_stats()` counts per vCPU: runs, dispatcher entries, the guest
+  instructions of the blocks entered (`insns_entered`, as the budget charges
+  them: a block's whole length at its entry), translations and their
+  instructions, links patched, indirect misses, TLB fills and flushes, slow
+  accesses, blocks invalidated and precompiled translations; profiling
+  engines also count the time spent translating (`translate_ns`).
 
 ### Address spaces and memory
 

@@ -104,9 +104,11 @@ TEST(options_without_boot_json)
         "log.level = debug\n"
         "extensions = test\n"
         "ext.test.x = 1\n"
-        "battery.capacity = 77\n";
+        "battery.capacity = 77\n"
+        "engine_profile = /work/profile\n";
     REQUIRE(parse_config(text, nullptr, c, &err));
     CHECK_EQ(c.api_level, 37);
+    CHECK_EQ(c.engine_profile, std::string("/work/profile"));
     CHECK_EQ(c.disks[0].path, std::string("/work/rootfs.img"));
     CHECK(!c.disks[0].read_only);
     CHECK(c.disks[1].path.empty());

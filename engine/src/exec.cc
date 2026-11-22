@@ -3,6 +3,7 @@
 // Run loop, block cache, chaining, TLB fills, slow paths, invalidation and
 // reclamation of killed blocks.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -417,7 +418,13 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
         }
         const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
         lk.unlock();
+        // translation time only in profiling engines (two clock reads per block)
+        const auto t0 = e->profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         Block* nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode != kModeStep);
+        if (e->profile)
+            c->stats.translate_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                  std::chrono::steady_clock::now() - t0)
+                                                  .count());
         if (nb) VAN_TEST_POINT(kTranslated, c, pc);
         lk.lock();
         if (!nb) return nullptr;
@@ -983,9 +990,11 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
         c->stats.dispatches++;
 
         // Enter the stream itself: b->self is reset once b is killed.
+        const int64_t budget_in = a.budget;
         const uint32_t code =
             van_enter(&a, st, reinterpret_cast<const void*>(b->stream[0]), &b->stream[1]);
         st->zero_slot = 0;
+        c->stats.insns_entered += b->ninsn + uint64_t(budget_in - a.budget);
 
         bool done = false;
         switch (code) {

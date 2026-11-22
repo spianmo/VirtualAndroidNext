@@ -25,10 +25,14 @@
 // section of a kernel package and RAM a memory entry
 // (kernel_host_darwin.cpp). With a host page size of 16 KiB every map,
 // unmap, protect and discard is refused unless it is in whole 16 KiB
-// pages, as an Apple host requires.
+// pages, as an Apple host requires. With engine_profile the engine
+// counts block entries and the host its runs' exits and times, logged and
+// written as hot-set files (engine/tools/hotset.h) at boot completion and
+// when the kernel returns.
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -48,6 +52,7 @@
 #include <vector>
 
 #include "guest_clock.h"
+#include "hotset.h"
 #include "kernel_host_platform.h"
 #include "kernel_image.h"
 #include "vcpu_qos.h"
@@ -132,6 +137,16 @@ struct Host {
     van_bridge_translate_fn translate = nullptr;
     char* engine_stack = nullptr;
     std::atomic<bool> in_guest{false};
+
+    // the engine's profile (engine_profile): the directory of its hot-set
+    // files, the runs' exits by kind and the time in the engine and in the
+    // idle wait (written on the vCPU; read there, or after it ended), and
+    // the report asked for at boot completion, made at the next run
+    std::string profile_dir;
+    uint64_t profile_start = 0;
+    uint64_t exits[16] = {};
+    uint64_t engine_ns = 0, idle_ns = 0;
+    std::atomic<bool> profile_due{false};
 
     // the device models' stack
     char* device_stack = nullptr;
@@ -373,7 +388,13 @@ void idle_wait(uint64_t deadline)
         wait = std::min(wait, deadline - now);
     }
     if (g_host.pending.load(std::memory_order_acquire)) return;
+    if (g_host.profile_dir.empty()) {
+        plat::wait_word(&g_host.pending, wait);
+        return;
+    }
+    const uint64_t t0 = plat::monotonic_ns();
     plat::wait_word(&g_host.pending, wait);
+    g_host.idle_ns += plat::monotonic_ns() - t0;
 }
 
 // ---- log, entropy, the end ----
@@ -419,7 +440,9 @@ int64_t engine_init(van_bridge_translate_fn translate)
 {
     if (g_host.engine || !translate) return -plat::kEINVAL;
     g_host.translate = translate;
-    g_host.engine = van_engine_create(nullptr);
+    van_engine_config cfg{};
+    if (!g_host.profile_dir.empty()) cfg.flags |= VAN_ENGINE_F_PROFILE;
+    g_host.engine = van_engine_create(&cfg);
     if (!g_host.engine) return -plat::kENOMEM;
     g_host.cpu = van_cpu_create(g_host.engine);
     g_host.engine_stack = plat::make_stack(kEngineStack);
@@ -461,6 +484,52 @@ void run_on_engine_stack(void* p)
     a->kind = a->step ? van_run_step(g_host.cpu, a->st, &a->ex) : van_run(g_host.cpu, a->st, a->budget, &a->ex);
 }
 
+// The profile's log line and hot-set file (on the vCPU between runs, or
+// after it ended): "<when>.<n>.hotset" in the profile directory, n the
+// first number not taken; the counts are the engine's since it started
+void profile_report(const char* when)
+{
+    van_stats s{};
+    van_cpu_get_stats(g_host.cpu, &s);
+    const uint64_t* x = g_host.exits;
+    uint64_t runs = 0, other = 0;
+    for (int i = 0; i < 16; i++) runs += x[i];
+    for (int i = 0; i < 16; i++)
+        if (i != VAN_EXIT_SYSCALL && i != VAN_EXIT_PAGE_FAULT && i != VAN_EXIT_IRQ && i != VAN_EXIT_BUDGET)
+            other += x[i];
+    const auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+    char line[1024];
+    int len = std::snprintf(
+        line, sizeof(line),
+        "van-kernel: engine profile at %s: %.3f s since the start, %.3f s in the engine, %.3f s idle; "
+        "%llu runs: %llu syscall, %llu page fault, %llu irq, %llu budget, %llu other; %llu guest instructions "
+        "entered, %llu dispatches, %llu blocks translated (%llu instructions, %.3f s), %llu links patched, "
+        "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated\n",
+        when, (plat::monotonic_ns() - g_host.profile_start) / 1e9, g_host.engine_ns / 1e9, g_host.idle_ns / 1e9,
+        u(runs), u(x[VAN_EXIT_SYSCALL]), u(x[VAN_EXIT_PAGE_FAULT]), u(x[VAN_EXIT_IRQ]), u(x[VAN_EXIT_BUDGET]),
+        u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
+        s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
+        u(s.slow_accesses), u(s.blocks_invalidated));
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+
+    const std::string text = van::hotset::text(g_host.engine, {});
+    for (int n = 1; n < 10000; n++) {
+        const std::string path = g_host.profile_dir + "/" + when + "." + std::to_string(n) + ".hotset";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0 && errno == EEXIST) continue;
+        if (fd < 0) {
+            len = std::snprintf(line, sizeof(line), "van-kernel: engine profile: cannot create %s: %s\n",
+                                path.c_str(), std::strerror(errno));
+        } else {
+            write_all(fd, text.data(), text.size());
+            ::close(fd);
+            len = std::snprintf(line, sizeof(line), "van-kernel: engine profile: wrote %s\n", path.c_str());
+        }
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+        break;
+    }
+}
+
 uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, van_bridge_exit* out)
 {
     auto* as = static_cast<van_aspace*>(aspace);
@@ -469,11 +538,20 @@ uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, va
         g_host.selected = as;
     }
     RunArgs a{static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
+    const bool profile = !g_host.profile_dir.empty();
+    if (profile && g_host.profile_due.exchange(false, std::memory_order_acquire)) {
+        static const char kBoot[] = "boot";
+        van_call_on_stack(const_cast<char*>(kBoot), [](void* w) { profile_report(static_cast<const char*>(w)); },
+                          g_host.engine_stack);
+    }
     g_host.run_pc.store(a.st->pc, std::memory_order_relaxed);
     g_host.in_guest.store(true, std::memory_order_release);
     // an interrupt raised before the run ends it at once
     if (g_host.pending.load(std::memory_order_acquire)) van_cpu_post(g_host.cpu, VAN_PENDING_IRQ);
+    const uint64_t t0 = profile ? plat::monotonic_ns() : 0;
     van_call_on_stack(&a, run_on_engine_stack, g_host.engine_stack);
+    if (profile) g_host.engine_ns += plat::monotonic_ns() - t0;
+    g_host.exits[a.kind & 15]++;
     g_host.in_guest.store(false, std::memory_order_release);
     beat();
     // the pending word stays the record of what is pending
@@ -659,6 +737,8 @@ public:
 
     void report(const char* when) override
     {
+        // the engine's profile, at the vCPU's next run
+        if (!g_host.profile_dir.empty()) g_host.profile_due.store(true, std::memory_order_release);
         const std::string q = qos_summary();
         char line[512];
         const int len = std::snprintf(line, sizeof(line),
@@ -1117,6 +1197,8 @@ bool load(const van_kernel_host_options& o, std::string* why)
     const std::string options = cmdline_value(g_host.cmdline, "vanrt=");
     if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
     g_host.qos_map = cfg.vcpu_qos;
+    g_host.profile_dir = cfg.engine_profile;
+    g_host.profile_start = plat::monotonic_ns();
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
     g_host.files_end = ram + files;
     g_host.files_next = ram;
@@ -1266,6 +1348,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     pthread_attr_destroy(&attr);
     platform::timer_stop();
     heartbeat_stop();
+    if (!g_host.profile_dir.empty() && g_host.cpu) profile_report("exit");
 
     char line[256];
     const int len = std::snprintf(

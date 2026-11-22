@@ -175,6 +175,8 @@ typedef struct van_stats {
     uint64_t slow_accesses;     /* loads/stores completed by the slow path */
     uint64_t blocks_invalidated;/* in this vCPU's current address space */
     uint64_t blocks_precompiled;/* translations by this vCPU that enter precompiled code */
+    uint64_t insns_entered;     /* guest instructions of the blocks entered (charged to the budget) */
+    uint64_t translate_ns;      /* time spent translating (profiling engines only), host monotonic clock */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
