@@ -80,7 +80,7 @@ REC = {  # call records
     "BLR_RET_PC": 0x00, "BLR_RET_LINK": 0x08, "BLR_RN": 0x10,
 }
 GEOM = {
-    "RING_ENTRIES": 16, "ITAB_ENTRIES": 4096, "TLB_BITS": 13,
+    "RING_ENTRIES": 16, "ITAB_ENTRIES": 16384, "ITAB_BITS": 14, "TLB_BITS": 13,
     "TLB_ENTRIES": 8192,
 }
 CODE = {  # values returned in w0 to van_enter's caller
@@ -1449,7 +1449,8 @@ def tails() -> list[str]:
     out += ["VFUNC S(van_indirect)",
             "// x9 = branch target (canonical): alignment, then the per-mm table.",
             "and x10, x9, #3", "cbnz x10, 2f",
-            "ubfx x10, x9, #2, #12",
+            "eor x10, x9, x9, lsr #16",
+            f"ubfx x10, x10, #2, #{GEOM['ITAB_BITS']}",
             "add x10, x28, x10, lsl #4",
             "ldp x11, x12, [x10]",
             "eor x11, x11, x9", "cbnz x11, 1f",

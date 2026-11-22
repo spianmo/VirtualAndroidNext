@@ -120,7 +120,9 @@ the generators, never their output.
   space (`van_aspace_flush_tlb()` or `van_aspace_invalidate()` of everything)
   also drops every other bank except those other vCPUs have selected, so an
   embedder that relies on a switch dropping a space's entries (device memory
-  unmapped without a page table change) flushes the whole space it runs.
+  unmapped without a page table change) flushes the whole space it runs. A
+  flush of more than 64 pages drops the entries the bank filled in the
+  range (it logs up to 2048 filled entries; past that, all of them).
 - Plain loads and stores (general and FP/SIMD) may be unaligned. LDAR, STLR,
   LDAPR, LDAPUR, STLUR, exclusives and LSE atomics fault with `ALIGNMENT` on
   any address not aligned to the access size (16 bytes for 2 x 64-bit pairs;
@@ -185,8 +187,9 @@ the generators, never their output.
 - Chaining is data only: a link `{first gadget, &first operand}` is patched
   with one 16-byte store when its target is first reached; BL pushes
   `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
-  pops; BR/BLR/RET misses go through a 4096-entry per-address-space target
-  table, then the dispatcher. A new block's links to blocks its address
+  pops; BR/BLR/RET misses go through a 16384-entry per-address-space target
+  table (direct-mapped by bits 2 and up of the target with its bits from 16
+  up folded in), then the dispatcher. A new block's links to blocks its address
   space has already are patched when it is published. Killing a block
   resets its own and its incoming links and its table entry. The return ring, pending word and
   TLBs are per vCPU; the register file is per task.

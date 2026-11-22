@@ -41,7 +41,7 @@ static_assert(sizeof(van_cpu_state) == VAN_ST_SIZE);
 namespace {
 
 constexpr uint32_t kKnownPending = VAN_PENDING_IRQ | VAN_PENDING_STOP | VAN_PENDING_KICK;
-constexpr size_t kTlbLogMax = 512;
+constexpr size_t kTlbLogMax = 2048;
 constexpr size_t kDefaultCacheBytes = size_t(256) << 20;
 constexpr uint64_t kVaTop = 1ull << 56;  // untagged guest VAs are below this
 
@@ -70,7 +70,10 @@ inline van_cpu* cpu_of(VcpuAsm* a) { return reinterpret_cast<van_cpu*>(a); }
 constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
 inline uint64_t block_key(uint64_t pc, uint64_t mode) { return pc | mode; }
 inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
-inline uint32_t itab_index(uint64_t pc) { return uint32_t(pc >> 2) & (VAN_ITAB_ENTRIES - 1); }
+// The indirect table's slot of a target (van_indirect computes the same):
+// bits 2.. of the PC with the bits from 16 up folded in, so targets 64 KiB
+// apart do not collide.
+inline uint32_t itab_index(uint64_t pc) { return uint32_t((pc ^ (pc >> 16)) >> 2) & (VAN_ITAB_ENTRIES - 1); }
 inline uint64_t template_key(uint64_t key, uintptr_t host_page) {
     return key ^ (uint64_t(host_page) * 0x9e3779b97f4a7c15ull);
 }
@@ -300,7 +303,15 @@ void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len
     const uint64_t first = va & kPageMask;
     const uint64_t last = (va + len - 1) & kPageMask;
     if (last < first || ((last - first) >> VAN_GUEST_PAGE_SHIFT) >= 64) {
-        bank_flush(c, b);
+        if (b.overflow || last < first) {
+            bank_flush(c, b);
+            return;
+        }
+        // a large range: the entries filled in it, by the log
+        for (uint32_t i : b.log) {
+            if (b.r[i].tag >= first && b.r[i].tag <= last) tlb_set(&b.r[i], kInvalidTag, 0);
+            if (b.w[i].tag >= first && b.w[i].tag <= last) tlb_set(&b.w[i], kInvalidTag, 0);
+        }
         return;
     }
     for (uint64_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
@@ -599,8 +610,21 @@ inline uint64_t& slot(van_cpu_state* st, uint32_t s) {
 #if !defined(VAN_GUEST_ACCESS)
 #define VAN_GUEST_ACCESS inline
 #endif
+// n bytes, with the sizes of single accesses as fixed-size copies (one
+// load and one store, no call)
+inline void copy_n(void* dst, const void* src, size_t n) {
+    switch (n) {
+    case 1: std::memcpy(dst, src, 1); return;
+    case 2: std::memcpy(dst, src, 2); return;
+    case 4: std::memcpy(dst, src, 4); return;
+    case 8: std::memcpy(dst, src, 8); return;
+    case 16: std::memcpy(dst, src, 16); return;
+    default: std::memcpy(dst, src, n); return;
+    }
+}
+
 VAN_GUEST_ACCESS void van_guest_copy(void* dst, const void* src, size_t n) {
-    std::memcpy(dst, src, n);
+    copy_n(dst, src, n);
 }
 VAN_GUEST_ACCESS void van_guest_zero(void* dst, size_t n) { std::memset(dst, 0, n); }
 
@@ -662,16 +686,16 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
     if (vreg) {
         uint8_t buf[32] = {};
         if (store) {
-            std::memcpy(buf, st->v[rt], esize);
-            if (pair) std::memcpy(buf + esize, st->v[rt2], esize);
+            copy_n(buf, st->v[rt], esize);
+            if (pair) copy_n(buf + esize, st->v[rt2], esize);
             van_guest_copy(host, buf, in0);
             if (in0 < bytes) van_guest_copy(h1, buf + in0, bytes - in0);
         } else {
             van_guest_copy(buf, host, in0);
             if (in0 < bytes) van_guest_copy(buf + in0, h1, bytes - in0);
             uint64_t r1[2] = {0, 0}, r2[2] = {0, 0};
-            std::memcpy(r1, buf, esize);
-            if (pair) std::memcpy(r2, buf + esize, esize);
+            copy_n(r1, buf, esize);
+            if (pair) copy_n(r2, buf + esize, esize);
             if (desc & VAN_D_WB_PRE) slot(st, rn) = va;
             if (desc & VAN_D_WB_POST) slot(st, rn) = va + uint64_t(off);
             std::memcpy(st->v[rt], r1, 16);
@@ -681,10 +705,10 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
     } else if (store) {
         uint8_t buf[16];
         const uint64_t v1 = slot(st, rt);
-        std::memcpy(buf, &v1, esize);
+        copy_n(buf, &v1, esize);
         if (pair) {
             const uint64_t v2 = slot(st, rt2);
-            std::memcpy(buf + esize, &v2, esize);
+            copy_n(buf + esize, &v2, esize);
         }
         if (desc & VAN_D_ORDERED) {
             switch (size_log2) {
@@ -714,7 +738,7 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
         }
         auto value = [&](uint32_t k) {
             uint64_t v = 0;
-            std::memcpy(&v, buf + k * esize, esize);
+            copy_n(&v, buf + k * esize, esize);
             if (desc & VAN_D_SIGNED) {
                 const unsigned sh = 64 - 8 * esize;
                 v = uint64_t(int64_t(v << sh) >> sh);
