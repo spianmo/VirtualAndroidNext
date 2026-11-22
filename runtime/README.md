@@ -18,12 +18,14 @@ the fault hook).
 |---|---|
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
-| `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`) |
+| `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
+| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
+| `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
 ## Option file (`vanrt=<path>`)
@@ -73,6 +75,12 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   the extensions' `start`.
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
   `stop`, forwards, the loops, then the board, then disk flushes.
+- `destroy_current()` (the freestanding kernel's host, when a run ended):
+  stops the runtime if the kernel did not and deletes it, so the next run
+  of the process makes a new one. `current_lock()` guards `current()`
+  for callers outside the kernel's thread (the in-process guest's input
+  and clipboard): shared while they use it, exclusive while it is made
+  and deleted.
 - Every runtime thread runs with every signal blocked
   (`start_host_thread()`): the kernel's host signals reach only its own
   thread.
@@ -223,9 +231,22 @@ The runtime log has `android: renderer <GL_RENDERER> ..., read color buffer
 DMA on|off` once it runs and `android: guest boot completed` when
 `QemuMiscPipe` reports it. `gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
 turns read color buffer DMA off (gralloc then uses the host-memory
-allocator, and `screencap` aborts in mapper.ranchu). The
-services are not destroyed at stop (the board may still hold guest pipes);
-the process exits after it.
+allocator, and `screencap` aborts in mapper.ranchu). The services are not
+destroyed at stop (the board may still hold guest pipes); the next run's
+`init` destroys them, after that run's board is gone, before it installs
+its own.
+
+Runs and the renderer: the pipe services are a run's; the renderer is the
+process's (one per process, gfx/README.md). Without an embedder it is torn
+down at stop, as the process ends after the kernel. With one
+(`android/android_host.h`, set by the in-process guest) it stays and
+serves the next run's board, which must have the same display; its
+callbacks (goldfish_sync, DMA, renderer memory, the log) reach the run in
+progress and nothing between runs. The embedder gets the frames
+(`present_surface` on Apple hosts, else `present`), the guest's clipboard
+and its boot completion, and passes the host's clipboard to every run
+(`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
+read it).
 
 ## Running Android
 
@@ -326,6 +347,92 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
   `--stdin` gives the kernel van-run's standard input (`console.input =
   stdin`), otherwise it reads nothing. The kernel process ignores SIGPIPE.
 
+## The in-process guest (`van/vm.h`, `libvan_vm`)
+
+An application that cannot fork or exec (iOS) runs the guest inside its
+own process: `libvan_vm` (a dylib on macOS, exporting only `van_vm_*`)
+plans an instance as van-run does (`src/instance.*`: boot.json, the option
+file with the logs, the Android extension with the renderer and
+`HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
+thread of its own. One guest per process. The kernel splits its command
+line at whitespace and an application's data has some ("Application
+Support"): the initrd and the option file then go on the command line as
+symbolic links in `<temporary directory>/van-vm-<pid>` (van-run refuses
+such paths).
+
+- Reboots are in-process: the guest's reboot (`VAN_BRIDGE_REBOOT`) makes
+  the boot thread run the kernel again in the same process (state
+  `REBOOTING`, then `BOOTING` with the run number); the window and the
+  renderer stay, the device runtime and the pipe services are made anew.
+- A stop (`van_vm_stop()`) asks the kernel's host to leave
+  (`van_kernel_host_request_stop()`): every vCPU parks at its next idle
+  wait, engine run or timer change, all of them leave the kernel once all
+  are parked at once (The freestanding kernel, below), and the host stops
+  the device runtime and flushes the disks; the guest gets no shutdown (a
+  power cut for its file systems). The guest's RAM then leaves the
+  process's footprint, and the engine goes with the run; the renderer
+  stays. `van_vm_start()` then boots again in the same process.
+- Callbacks: the state (`STOPPED`, `STARTING`, `BOOTING`, `RUNNING` when
+  QemuMiscPipe reports the boot completed, `REBOOTING`, `STOPPING`,
+  `FAILED`), frames (on Apple hosts the IOSurface of the renderer's ring:
+  gfx/README.md, Frames; only after guest posts), the guest's clipboard.
+- Input: touches in display pixels to the virtio touchscreen's units
+  (`vm_input.h`: the nearest unit whose pixel in Android's mapping is the
+  point), Linux key codes of the stock qwerty2.kl to the virtio keyboard.
+  Committed text (`van_vm_text()`, an input method's): ASCII characters of
+  the US layout as key presses (Shift around the shifted ones; one stroke
+  at a time, the next once the guest's driver passed the last one's events
+  on to evdev and 16 ms later: a burst overruns evdev's buffer of 64
+  events for qwerty2 before Android's InputReader reads it), everything
+  else (CJK, accented letters, emoji) through the guest's clipboard and
+  the paste key (`KEY_PASTE`, a TextView's paste): the guest's clipboard
+  service is set, and once the guest's clipboard monitor read the text,
+  and 300 ms more for it to set the clip (it sends no echo), the key is
+  pressed (`van_vm_paste()` does the same for any text). The stock image
+  has no key path for such text (its input method is LatinIME, the
+  emulator's ADB keyboard is not in it, and `input text` takes no
+  non-ASCII text), so the paste is the input-method-safe way; the guest's
+  clipboard keeps the text.
+- The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
+  later runs), the guest's copies to the clipboard callback; each side's
+  text is compared with what that side holds (services/README.md), so a
+  host text the guest copied earlier is sent again once another replaced
+  it, and the guest's copy reaches the host again after a host text.
+- The kernel's log goes to `<logs>/kernel.log` (`van_kernel_host_options.log`);
+  the other logs are van-run's.
+
+`van-vm-probe` (`tests/vm/`) drives the C API line by line with a
+headless present sink; `runtime-vm-darwin` (integration, macOS,
+`tests/vm/vm-test.py`) boots the installed image of `-DVAN_ANDROID_IMAGE`
+through it and checks, with the guest's tools over the adb forward: the
+boot and the launcher; the last frame's IOSurface equal to the renderer's
+readback pixel for pixel; frames only after posts (in 10 s windows no
+more frames than SurfaceFlinger presented, from its TimeStats' total
+frames, but two of posts at a window's edges; none in a window of a
+static screen, in which neither count moved, or, when the guest never
+stayed still for four windows, none with the display off, where
+SurfaceFlinger's count is not checked: TimeStats count frames that reach
+no display; frames again after it); a tap on an empty spot of the home
+screen in `getevent` with the mapped units and BTN_TOUCH and in the
+dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
+icon opening an activity; KEY_HOME from the keyboard; every key
+character of the US layout typed at once into the Settings search field
+(all of them in the field, no input buffer overrun in logcat), text typed
+over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
+through the paste, the host's clipboard
+pasted, the field's text copied back to the host's clipboard (Ctrl+A,
+`KEY_COPY`), the same copy again after a host text, a paste of that copy
+after the guest's clipboard held another text (in a fresh, focused search
+activity; up to three times, again only after a failure while logcat shows
+the activity's window relaunched: a configuration change of the young
+system recreates it); an in-process reboot and a second
+boot; a stop within its bound that gives the guest's RAM back (the
+probe's footprint falls by at least 512 MiB) and a start in the same
+process. `runtime-vm-test-script` (tooling) checks the script's frame
+windows, its reading of the search field and its retry rule on stand-ins.
+`runtime-vm-input` (unit) checks the touch units against Android's mapping
+back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
+
 ## The freestanding kernel (`van-kernel`)
 
 ```sh
@@ -333,11 +440,44 @@ van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] <image> [kernel argumen
 ```
 
 `van_kernel_host_run()` (`include/van/kernel_host.h`; Linux and macOS)
-runs a freestanding kernel image once in this process and returns its halt
-status, or 256 when the guest asks for a reboot; the launcher
+runs a freestanding kernel image in this process and returns its halt
+status, 256 when the guest asks for a reboot, or 257 when it left on a
+stop request (`van_kernel_host_request_stop()`); the launchers
 (`van-kernel`, with the Android extension when `services/` is built;
-`van-kernel-test`, with the test extension, a test target) then executes
-itself again with the same arguments, as the Linux-host kernel does. The
+`van-kernel-test`, with the test extension, a test target; van-run's
+kernel process) then execute themselves again with the same arguments, as
+the Linux-host kernel does; the in-process guest runs it again in the same
+process, on the vCPUs that run asks for. A run ends with every carrier
+joined, the timer and heartbeat threads joined, the device runtime
+stopped and deleted (`destroy_current()`), the engine destroyed with the
+kernel's address spaces and its vCPUs (the next run makes its own), and
+the window's RAM given back: the files area and the virtual area reserved
+again and RAM's memory object freed with its linear mapping (Linux: the
+shared memory file closed; Darwin: the memory entry and the host's view
+of it, so that its compressed pages go too), logged as `van-kernel: the
+window's RAM given back in N ms`; a stopped guest holds none of it. The
+next run reuses the window when the image and the layout (RAM, files
+area, virtual area, host page) are the same (RAM made anew, the writable
+segments placed again), else reserves another (the old one stays
+reserved). The guest's clock goes on across runs: the time between them
+and the system's sleep then are not suspended time (`GuestClock::resume()`).
+A stop request makes every vCPU park at its next stop point: its idle
+wait, engine run or timer change (none of them holds a host lock). A
+vCPU parked waits up to 2 ms for the others; once every vCPU that runs
+the kernel (started, its entry neither returned nor left) is parked at
+the same time, no kernel code runs anywhere and each one leaves the
+kernel (`siglongjmp` back to its carrier's start); one that waited in
+vain goes back to the kernel (an idle wait returns at once, an engine run
+returns `VAN_BRIDGE_EXIT_IRQ` without running, a timer change is made)
+and parks again at its next stop point, since another vCPU may need it
+there (an IPI it answers, a kernel lock it holds across a stop point).
+20 s after the request a vCPU leaves at its stop point without waiting;
+a carrier that has not left 30 s after the request ends the run with an
+error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
+process`), and the window, the engine and the device runtime stay. The
+kernel's state is discarded.
+`van_kernel_host_options.log` takes the host's and the kernel's log lines
+(else standard error). The
 image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
 packages, below). The kernel arguments are the command line (`mem=`,
 `initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its

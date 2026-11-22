@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// van-vm-probe: the in-process guest of van/vm.h driven line by line, for
+// runtime-vm-darwin (tests/vm/vm-test.py). It creates the guest with a
+// headless present sink (it keeps the last frame's surface and counts the
+// frames) and answers each command on standard input with one line on
+// standard output; events (state changes, the guest's clipboard) are lines
+// of their own. Text travels hex-encoded.
+//
+//   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx>
+//
+// Commands, each after a sequence number its reply ("reply <seq> ok|err
+// ...") repeats: start | info | frames | compare | tap X Y |
+// touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
+// keyup CODE | text HEX | paste HEX | clip HEX | footprint | stop MS | quit
+// (footprint: the process's physical footprint in bytes)
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOSurface/IOSurfaceRef.h>
+#include <mach/mach.h>
+#endif
+
+#include "van/vm.h"
+
+namespace {
+
+std::mutex g_out;
+
+void say(const std::string& line)
+{
+    std::lock_guard lock(g_out);
+    std::fwrite(line.data(), 1, line.size(), stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
+std::string hex(const char* p, size_t n)
+{
+    static const char d[] = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < n; i++) {
+        const auto b = static_cast<unsigned char>(p[i]);
+        out += d[b >> 4];
+        out += d[b & 15];
+    }
+    return out;
+}
+
+bool unhex(const std::string& h, std::string* out)
+{
+    if (h.size() % 2) return false;
+    out->clear();
+    for (size_t i = 0; i < h.size(); i += 2) {
+        char* end = nullptr;
+        const std::string byte = h.substr(i, 2);
+        const long v = std::strtol(byte.c_str(), &end, 16);
+        if (!end || *end) return false;
+        out->push_back(static_cast<char>(v));
+    }
+    return true;
+}
+
+// The sink: the frames and the last one's surface
+struct Sink {
+    std::mutex mu;
+    uint64_t frames = 0;
+    uint64_t last_number = 0;
+    uint32_t width = 0, height = 0, index = 0, count = 0;
+    void* surface = nullptr;  // retained
+} g_sink;
+
+void on_state(void*, int state, int64_t detail)
+{
+    say("state " + std::to_string(state) + " " + std::to_string(detail));
+}
+
+void on_frame(void*, const van_vm_frame* f)
+{
+    std::lock_guard lock(g_sink.mu);
+    g_sink.frames++;
+    g_sink.last_number = f->frame_number;
+    g_sink.width = f->width;
+    g_sink.height = f->height;
+    g_sink.index = f->surface_index;
+    g_sink.count = f->surface_count;
+#ifdef __APPLE__
+    if (f->surface != g_sink.surface) {
+        if (f->surface) CFRetain(f->surface);
+        if (g_sink.surface) CFRelease(g_sink.surface);
+        g_sink.surface = f->surface;
+    }
+#endif
+}
+
+void on_clipboard(void*, const char* utf8, size_t len) { say("clipboard " + hex(utf8, len)); }
+
+// The last frame's surface against the renderer's readback: differing
+// pixels (the frames before and after, to spot a post in between)
+std::string compare(van_vm* vm)
+{
+#ifdef __APPLE__
+    std::vector<uint8_t> screen(size_t{4096} * 4096 * 4);
+    uint32_t w = 0, h = 0;
+    uint64_t before = 0, after = 0;
+    std::vector<uint8_t> surface;
+    uint32_t sw = 0, sh = 0;
+    {
+        std::lock_guard lock(g_sink.mu);
+        before = g_sink.last_number;
+        auto* s = static_cast<IOSurfaceRef>(g_sink.surface);
+        if (!s) return "err no frame";
+        sw = static_cast<uint32_t>(IOSurfaceGetWidth(s));
+        sh = static_cast<uint32_t>(IOSurfaceGetHeight(s));
+        surface.resize(size_t{sw} * sh * 4);
+        if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, nullptr) != 0) return "err lock";
+        const auto* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(s));
+        const size_t stride = IOSurfaceGetBytesPerRow(s);
+        for (uint32_t y = 0; y < sh; y++)
+            for (uint32_t x = 0; x < sw; x++) {
+                const uint8_t* p = base + y * stride + size_t{x} * 4;
+                uint8_t* q = &surface[(size_t{y} * sw + x) * 4];
+                q[0] = p[2];
+                q[1] = p[1];
+                q[2] = p[0];
+                q[3] = p[3];
+            }
+        IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, nullptr);
+    }
+    if (van_vm_read_screen(vm, screen.data(), screen.size(), &w, &h) != 0) return "err read_screen";
+    {
+        std::lock_guard lock(g_sink.mu);
+        after = g_sink.last_number;
+    }
+    if (w != sw || h != sh) return "err size " + std::to_string(sw) + "x" + std::to_string(sh);
+    uint64_t differing = 0;
+    for (size_t i = 0; i < size_t{w} * h; i++)
+        if (std::memcmp(&surface[i * 4], &screen[i * 4], 4) != 0) differing++;
+    return "ok compare differing=" + std::to_string(differing) + " pixels=" + std::to_string(size_t{w} * h) +
+           " before=" + std::to_string(before) + " after=" + std::to_string(after);
+#else
+    (void)vm;
+    return "err no surfaces on this host";
+#endif
+}
+
+// The process's physical footprint (what the system's memory limits
+// count): Darwin's task_vm_info; the resident set elsewhere
+uint64_t footprint()
+{
+#ifdef __APPLE__
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return 0;
+    return info.phys_footprint;
+#else
+    long pages = 0, resident = 0;
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
+        std::fclose(f);
+    }
+    return static_cast<uint64_t>(resident) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
+}
+
+int touch(van_vm* vm, uint32_t id, bool down, float x, float y)
+{
+    const van_vm_touch_point p{id, down ? 1 : 0, x, y, 0};
+    return van_vm_touch(vm, &p, 1);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    std::string kernel, instance, logs, gfx;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        const std::string a = argv[i];
+        if (a == "--kernel") kernel = argv[i + 1];
+        else if (a == "--instance") instance = argv[i + 1];
+        else if (a == "--logs") logs = argv[i + 1];
+        else if (a == "--gfx") gfx = argv[i + 1];
+    }
+    if (kernel.empty() || instance.empty() || logs.empty()) {
+        std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>]\n");
+        return 2;
+    }
+    van_vm_options o{};
+    o.size = sizeof(o);
+    o.kernel = kernel.c_str();
+    o.instance = instance.c_str();
+    o.logs = logs.c_str();
+    o.gfx = gfx.empty() ? nullptr : gfx.c_str();
+    o.working_set = "none";
+    van_vm_callbacks cb{};
+    cb.size = sizeof(cb);
+    cb.state = on_state;
+    cb.frame = on_frame;
+    cb.clipboard = on_clipboard;
+    van_vm* vm = nullptr;
+    char error[512] = {};
+    if (van_vm_create(&o, &cb, &vm, error, sizeof(error)) != 0) {
+        std::fprintf(stderr, "van-vm-probe: %s\n", error);
+        return 1;
+    }
+    say("ready");
+    for (std::string line; std::getline(std::cin, line);) {
+        std::istringstream in(line);
+        std::string seq, cmd;
+        in >> seq >> cmd;
+        // every reply names the command's sequence number
+        auto say = [&seq](const std::string& text) { ::say("reply " + seq + " " + text); };
+        if (cmd == "start") {
+            say(van_vm_start(vm, error, sizeof(error)) == 0 ? "ok" : std::string("err ") + error);
+        } else if (cmd == "info") {
+            van_vm_info info{};
+            info.size = sizeof(info);
+            van_vm_get_info(vm, &info);
+            say("ok info state=" + std::to_string(info.state) + " boots=" + std::to_string(info.boots) +
+                " adb=" + std::to_string(info.adb_port) + " frames=" + std::to_string(info.frames) +
+                " display=" + std::to_string(info.display_width) + "x" + std::to_string(info.display_height) +
+                " exit=" + std::to_string(info.exit_status) + " renderer=" + hex(info.renderer, std::strlen(info.renderer)) +
+                " error=" + hex(info.error, std::strlen(info.error)));
+        } else if (cmd == "frames") {
+            std::string s;
+            {
+                std::lock_guard lock(g_sink.mu);
+                s = "ok frames " + std::to_string(g_sink.frames) + " " + std::to_string(g_sink.last_number) + " " +
+                    std::to_string(g_sink.width) + "x" + std::to_string(g_sink.height) + " " +
+                    std::to_string(g_sink.index) + "/" + std::to_string(g_sink.count);
+            }
+            say(s);
+        } else if (cmd == "compare") {
+            say(compare(vm));
+        } else if (cmd == "tap") {
+            float x = 0, y = 0;
+            in >> x >> y;
+            int rc = touch(vm, 0, true, x, y);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            rc |= touch(vm, 0, false, x, y);
+            say(rc ? "err tap" : "ok");
+        } else if (cmd == "touch") {
+            uint32_t id = 0;
+            int down = 0;
+            float x = 0, y = 0;
+            in >> id >> down >> x >> y;
+            say(touch(vm, id, down != 0, x, y) ? "err touch" : "ok");
+        } else if (cmd == "swipe") {
+            float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            int ms = 300;
+            in >> x0 >> y0 >> x1 >> y1 >> ms;
+            const int steps = std::max(2, ms / 16);
+            int rc = touch(vm, 0, true, x0, y0);
+            for (int i = 1; i <= steps; i++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(ms / steps));
+                const float t = static_cast<float>(i) / steps;
+                rc |= touch(vm, 0, true, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+            }
+            rc |= touch(vm, 0, false, x1, y1);
+            say(rc ? "err swipe" : "ok");
+        } else if (cmd == "key" || cmd == "keydown" || cmd == "keyup") {
+            uint32_t code = 0;
+            in >> code;
+            int rc = 0;
+            if (cmd != "keyup") rc |= van_vm_key(vm, code, 1);
+            if (cmd == "key") std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (cmd != "keydown") rc |= van_vm_key(vm, code, 0);
+            say(rc ? "err key" : "ok");
+        } else if (cmd == "text" || cmd == "paste" || cmd == "clip") {
+            std::string h, text;
+            in >> h;
+            if (!unhex(h, &text)) {
+                say("err hex");
+                continue;
+            }
+            const int rc = cmd == "text"    ? van_vm_text(vm, text.data(), text.size(), 10000)
+                           : cmd == "paste" ? van_vm_paste(vm, text.data(), text.size(), 10000)
+                                            : van_vm_clipboard_set(vm, text.data(), text.size());
+            say(rc ? "err " + cmd : "ok");
+        } else if (cmd == "footprint") {
+            say("ok footprint " + std::to_string(footprint()));
+        } else if (cmd == "stop") {
+            uint32_t ms = 30000;
+            in >> ms;
+            const auto t0 = std::chrono::steady_clock::now();
+            const int rc = van_vm_stop(vm, ms);
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+            say(rc ? "err stop" : "ok stopped in " + std::to_string(took.count()) + " ms");
+        } else if (cmd == "quit") {
+            say("ok");
+            break;
+        } else {
+            say("err unknown command " + cmd);
+        }
+    }
+    van_vm_destroy(vm);
+    say("bye");
+    return 0;
+}

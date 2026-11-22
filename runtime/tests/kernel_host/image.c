@@ -17,6 +17,18 @@
 // timer, runs a guest loop on the engine on vCPU 1 and changes the page
 // that loop loads from 200 times with a TLB shootdown from vCPU 0, and
 // returns the SMP_* bits of the checks that passed.
+//
+// With the word "fill" it writes every 4 KiB of RAM's upper half (the
+// image lies in the lower) and returns FILL_DONE and the MiB written in
+// the low 32 bits.
+//
+// With the word "stop" (and more than one vCPU) it never returns: it fills
+// RAM's upper half like "fill", starts the other vCPUs and runs a guest
+// loop on the engine on vCPU 0; vCPU 1 takes a lock (a kernel spinlock) and
+// holds it across its timer changes and idle waits, vCPU 2 spins for that
+// lock and then for an answer of vCPU 3 (an IPI's wait) without any bridge
+// call, and vCPU 3 answers between its idle waits; the host's stop request
+// must make them all leave (the vCPUs there are, up to four).
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -32,6 +44,7 @@
 
 #define STALL_RAN (1ull << 40)
 #define STALL_TAKEN (1ull << 41)
+#define FILL_DONE (1ull << 42)
 
 #define SMP_STARTED 0x01u        // every other vCPU started and ran its entry
 #define SMP_START_REFUSED 0x02u  // starts of vCPU 0, of one beyond ncpus and a second start were refused
@@ -271,6 +284,87 @@ static int64_t smp(const struct van_bridge* b)
     return (int64_t)result;
 }
 
+static int64_t fill(const struct van_bridge* b)
+{
+    const uint64_t page = b->host_page_size;
+    const uint64_t lo = b->window_base + ((b->ram_end / 2) & ~(page - 1)), hi = b->window_base + b->ram_end;
+    for (uint64_t p = lo; p < hi; p += 4096) *(volatile uint64_t*)p = p | 1;
+    return (int64_t)(FILL_DONE | ((hi - lo) >> 20));
+}
+
+// ---- the stop mode ----
+
+static volatile uint64_t lock_word, ack_asked, ack_given;
+static volatile uint64_t stop_loops[VAN_BRIDGE_MAX_CPUS];
+
+static void take_lock(void)
+{
+    while (__atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE))
+        ;
+}
+
+static void drop_lock(void) { __atomic_store_n(&lock_word, 0, __ATOMIC_RELEASE); }
+
+static void stop_secondary(uint64_t cpu)
+{
+    const struct van_bridge* b = g_b;
+    for (;;) {
+        stop_loops[cpu] = stop_loops[cpu] + 1;
+        take(b, cpu);
+        if (cpu == 1) {
+            // a stop point reached with the lock held
+            take_lock();
+            b->timer_set(cpu, b->time_monotonic() + 1000000, 0);
+            b->idle_wait(cpu, b->time_monotonic() + 500000);
+            drop_lock();
+            for (volatile int i = 0; i < 2000; i = i + 1)
+                ;
+        } else if (cpu == 2) {
+            // no bridge call while it waits: for the lock, then for vCPU 3
+            take_lock();
+            drop_lock();
+            if (b->ncpus > 3) {
+                const uint64_t ask = ack_asked + 1;
+                ack_asked = ask;
+                while (__atomic_load_n(&ack_given, __ATOMIC_ACQUIRE) < ask)
+                    ;
+            }
+            b->idle_wait(cpu, b->time_monotonic() + 200000);
+        } else {
+            if (cpu == 3) __atomic_store_n(&ack_given, ack_asked, __ATOMIC_RELEASE);
+            b->idle_wait(cpu, b->time_monotonic() + 1000000);
+        }
+    }
+}
+
+static int64_t stop(const struct van_bridge* b)
+{
+    static const uint32_t code[] = {0xf9400001u, 0xf9000041u, 0x91000463u, 0xc89ffc83u, 0x17fffffcu};
+    static uint64_t regs[VAN_BRIDGE_CPU_SIZE / 8] __attribute__((aligned(16)));
+    struct van_bridge_exit ex;
+
+    g_b = b;
+    if (b->ncpus < 2) return -1;
+    fill(b);
+    for (unsigned i = 0; i < sizeof(code) / sizeof(code[0]); i++) ((volatile uint32_t*)gpages[0])[i] = code[i];
+    *(volatile uint64_t*)gpages[1] = 1;
+    data_page = gpages[1];
+    if (b->engine_init(translate) != 0) return -2;
+    g_as = b->engine_aspace_create(gpages);
+    if (!g_as) return -3;
+    for (uint64_t i = 1; i < b->ncpus && i < 4; i++)
+        if (b->vcpu_start(i, stop_secondary) != 0) return -4;
+    regs[0] = G_DATA;
+    regs[2] = G_OUT;
+    regs[4] = G_OUT + 8;
+    regs[VAN_BRIDGE_CPU_PC / 8] = G_CODE;
+    for (;;) {
+        take(b, 0);
+        const uint64_t kind = b->engine_run(0, g_as, regs, 1u << 16, 0, &ex);
+        if (kind != VAN_BRIDGE_EXIT_IRQ && kind != VAN_BRIDGE_EXIT_BUDGET && kind != VAN_BRIDGE_EXIT_STOP) return -5;
+    }
+}
+
 int64_t van_kernel_entry(const struct van_bridge* b);
 
 int64_t van_kernel_entry(const struct van_bridge* b)
@@ -279,6 +373,8 @@ int64_t van_kernel_entry(const struct van_bridge* b)
         return -1;
     if (has_word(b->cmdline, "stall")) return stall(b);
     if (has_word(b->cmdline, "smp")) return smp(b);
+    if (has_word(b->cmdline, "fill")) return fill(b);
+    if (has_word(b->cmdline, "stop")) return stop(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages

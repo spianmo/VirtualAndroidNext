@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""runtime-vm-darwin: the in-process guest of van/vm.h on a stock image.
+
+Prepares an instance of the installed image (vanimg prepare, as the
+Android boot test does), boots it in the process of van-vm-probe through
+the C API with a headless present sink, and checks with the guest's own
+tools over the runtime's adb forward (runtime/scripts/adb.py):
+
+  - the boot completes (state RUNNING, sys.boot_completed), the launcher is
+    resumed, frames arrive as IOSurfaces, and the last one equals the
+    renderer's readback pixel for pixel;
+  - frames come only after guest posts: in 10 s windows never more than
+    SurfaceFlinger presented (its TimeStats; but two of posts at a window's
+    edges), none in a window of a static screen (or, without one, with the
+    display off: the host's count only), and again afterwards;
+  - a tap on an empty spot of the home screen reaches the touchscreen with
+    the units of the mapping (getevent) and the dispatcher at the tap's
+    pixels from the virtio device (dumpsys input); a tap on the launcher's
+    Phone icon opens an activity; KEY_HOME from the keyboard returns to
+    the launcher;
+  - text typed into the Settings search field (key presses: every
+    character the US layout has, at once, with no input buffer overrun in
+    the guest's log; MOVE_HOME and MOVE_END move the caret), CJK text (the clipboard and the paste key), the host
+    clipboard pasted, and the field's text copied back to the host's
+    clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
+    the host again, and a paste of that earlier copy pastes it (not the
+    host text the guest's clipboard held);
+  - a guest reboot runs the kernel again in the same process and the guest
+    boots again; a stop ends the run within its bound and gives the guest's
+    RAM back (the footprint falls by at least FREED_MIB), and a start in
+    the same process boots once more.
+
+    vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
+               --vanimg <vanimg> --gfx <libvan_gfx> [--scratch <dir>] [--timeout S]
+
+Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
+usage.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from xml.etree import ElementTree
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+import adb  # noqa: E402  (runtime/scripts/adb.py)
+
+TOUCH_MAX = 0x7FFF
+KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
+MOVE_HOME, MOVE_END = 452, 453  # qwerty2.kl's caret keys (the host's Home and End)
+PHONE = (102.0, 1019.0)  # the launcher's hotseat Phone icon, 720x1280
+EMPTY = (360.0, 300.0)   # an empty spot of its home screen
+# every character the text path types as keys of the US layout (vm_input.h)
+KEY_TEXT = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) not in "`~")
+OVERRUN = "input event buffer overrun"  # InputReader's, after evdev's buffer overran
+# WindowManager's, when a configuration change of the young system recreated
+# the search activity (its field's text, selection and focus are gone)
+RELAUNCH = re.compile(r"relaunch: Window\{[^}]*/com\.android\.settings\.intelligence\.search\.SearchActivity\}")
+FREED_MIB = 512  # a stop gives back at least this much of a booted guest's RAM
+
+
+class Failure(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    print(f"vm-test: {msg}", flush=True)
+
+
+def units(x: float, extent: int) -> int:
+    """vm_input.h's touch_units()"""
+    u = int(x * (TOUCH_MAX + 1) / extent + 0.5)
+    return max(0, min(TOUCH_MAX, u))
+
+
+class Probe:
+    def __init__(self, cmd: list[str], stderr_path: str):
+        self.err = open(stderr_path, "w")
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True,
+                                  bufsize=1)
+        self.replies: queue.Queue[str] = queue.Queue()
+        self.lock = threading.Lock()
+        self.call_lock = threading.Lock()  # one command at a time
+        self.seq = 0
+        self.states: list[tuple[float, int, int]] = []
+        self.clips: list[str] = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        assert self.p.stdout
+        for line in self.p.stdout:
+            line = line.rstrip("\n")
+            if line.startswith("state "):
+                _, s, d = line.split()
+                with self.lock:
+                    self.states.append((time.monotonic(), int(s), int(d)))
+                log(f"probe: {line}")
+            elif line.startswith("clipboard "):
+                text = bytes.fromhex(line.split(" ", 1)[1] if " " in line else "").decode("utf-8", "replace")
+                with self.lock:
+                    self.clips.append(text)
+                log(f"probe: guest clipboard {text!r}")
+            else:
+                self.replies.put(line)
+        self.replies.put("eof")
+
+    def call(self, line: str, timeout: float = 60) -> str:
+        """The reply to line (\"ok ...\"); a stale reply of an earlier
+        command that timed out is dropped"""
+        assert self.p.stdin
+        with self.call_lock:
+            self.seq += 1
+            seq = str(self.seq)
+            self.p.stdin.write(f"{seq} {line}\n")
+            self.p.stdin.flush()
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    reply = self.replies.get(timeout=max(0.01, deadline - time.monotonic()))
+                except queue.Empty as e:
+                    raise Failure(f"probe: no answer to {line!r} in {timeout:.0f} s") from e
+                if reply == "eof":
+                    self.replies.put(reply)
+                    raise Failure(f"probe: ended before answering {line!r}")
+                parts = reply.split(" ", 2)
+                if len(parts) == 3 and parts[0] == "reply" and parts[1] == seq:
+                    reply = parts[2]
+                    break
+        if not reply.startswith("ok"):
+            raise Failure(f"probe: {line!r}: {reply}")
+        return reply
+
+    def wait_state(self, state: int, timeout: float, after: float = 0.0) -> tuple[float, int, int]:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                for st in self.states:
+                    if st[0] >= after and st[1] == state:
+                        return st
+                bad = [st for st in self.states if st[0] >= after and st[1] == 6]
+            if bad:
+                raise Failure(f"the guest failed: {self.call('info')}")
+            time.sleep(0.5)
+        raise Failure(f"no state {state} in {timeout:.0f} s (states {self.states[-5:]})")
+
+    def info(self) -> dict[str, str]:
+        reply = self.call("info")
+        return dict(kv.split("=", 1) for kv in reply.split()[2:])
+
+    def frames(self) -> tuple[int, int]:
+        f = self.call("frames").split()
+        return int(f[2]), int(f[3])
+
+    def text(self, s: str) -> None:
+        self.call("text " + s.encode().hex(), timeout=60)
+
+    def clip(self, s: str) -> None:
+        self.call("clip " + s.encode().hex())
+
+    def paste(self, s: str) -> None:
+        self.call("paste " + s.encode().hex(), timeout=60)
+
+    def footprint_mib(self) -> int:
+        return int(self.call("footprint").split()[2]) >> 20
+
+    def close(self) -> None:
+        try:
+            if self.p.poll() is None and self.p.stdin:
+                self.p.stdin.write("0 quit\n")
+                self.p.stdin.flush()
+                self.p.wait(timeout=90)
+        except (subprocess.TimeoutExpired, BrokenPipeError, OSError):
+            pass
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait(timeout=30)
+        self.err.close()
+
+
+class Guest:
+    def __init__(self, probe: Probe):
+        self.probe = probe
+        self.cached_port = 0
+
+    def port(self) -> int:
+        if not self.cached_port:
+            self.cached_port = int(self.probe.info().get("adb", "0"))
+        if not self.cached_port:
+            raise Failure("no adb forward")
+        return self.cached_port
+
+    def sh(self, cmd: str, timeout: float = 60) -> str:
+        last = None
+        for _ in range(3):
+            try:
+                return adb.shell("127.0.0.1", self.port(), cmd, timeout).decode("utf-8", "replace")
+            except (adb.AdbError, OSError) as e:
+                last = e
+                self.cached_port = 0  # a new run has another forward
+                time.sleep(2)
+        raise Failure(f"adb {cmd!r}: {last}")
+
+    def wait(self, what: str, pred, timeout: float, interval: float = 3):
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            try:
+                last = pred()
+                if last:
+                    return last
+            except Failure as e:
+                last = str(e)
+            time.sleep(interval)
+        raise Failure(f"{what}: not within {timeout:.0f} s (last: {str(last)[:300]})")
+
+    def resumed(self) -> str:
+        out = self.sh("dumpsys activity activities | grep -m1 topResumedActivity")
+        return out.strip()
+
+    def focus(self) -> str:
+        """The window with input focus"""
+        return self.sh("dumpsys window | grep -m1 mCurrentFocus").strip()
+
+    def boot(self, timeout: float) -> None:
+        self.wait("sys.boot_completed", lambda: self.sh("getprop sys.boot_completed").strip() == "1", timeout, 5)
+        self.wait("the launcher resumed", lambda: "com.android.launcher3/" in self.resumed(), timeout, 5)
+
+    def recent(self) -> str:
+        out = self.sh("dumpsys input")
+        m = re.search(r"RecentQueue:.*?\n((?:\s{4,}.*\n)+)", out)
+        return m.group(1) if m else ""
+
+    def devices(self) -> dict[str, str]:
+        out = self.sh("getevent -pl")
+        devs = {}
+        for m in re.finditer(r'add device \d+: (\S+)\s*\n\s*name:\s*"([^"]*)"', out):
+            devs[m.group(2)] = m.group(1)
+        return devs
+
+    def field_text(self) -> str:
+        """The search field's text from the window's hierarchy (an XML
+        document: a text with a double quote is in single quotes)"""
+        out = self.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; cat /data/local/tmp/vm-ui.xml",
+                      timeout=120)
+        try:
+            root = ElementTree.fromstring(out[out.find("<?xml"):] if "<?xml" in out else out)
+        except ElementTree.ParseError:
+            return "(no hierarchy)"
+        for node in root.iter("node"):
+            if node.get("resource-id") == "android:id/search_src_text":
+                return node.get("text", "")
+        return "(no search field)"
+
+
+def getevent(guest: Guest, device: str, seconds: int, count: int, out: list[str]) -> threading.Thread:
+    """getevent of count events on device (it exits after them, which
+    flushes its output to the pipe; a kill would lose it)"""
+    def run() -> None:
+        try:
+            out.append(guest.sh(f"timeout {seconds} getevent -lt -c {count} {device}", timeout=seconds + 30))
+        except Failure as e:
+            out.append(f"(getevent failed: {e})")
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def wait_quiet(probe: Probe, quiet_s: float, timeout: float) -> int:
+    """Waits until no frame came for quiet_s; the frame count then"""
+    deadline = time.monotonic() + timeout
+    n, _ = probe.frames()
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        m, _ = probe.frames()
+        if m != n:
+            n, since = m, time.monotonic()
+        elif time.monotonic() - since >= quiet_s:
+            return n
+    raise Failure(f"frames never stopped for {quiet_s} s in {timeout:.0f} s")
+
+
+def check_surface(probe: Probe) -> None:
+    for attempt in range(10):
+        wait_quiet(probe, 2, 120)
+        reply = probe.call("compare")
+        f = dict(kv.split("=", 1) for kv in reply.split()[2:])
+        if f["before"] != f["after"]:
+            continue  # a post in between
+        if f["differing"] == "0":
+            log(f"surface equals the readback ({f['pixels']} pixels, frame {f['after']})")
+            return
+        log(f"surface differs from the readback: {reply} (attempt {attempt + 1})")
+    raise Failure("the last frame's surface never equalled the renderer's readback")
+
+
+def flips(guest: Guest) -> int | None:
+    """The frames SurfaceFlinger presented so far (its TimeStats, turned on
+    here; each one a post of HWC's client target); None without them"""
+    out = guest.sh("dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1; "
+                   "dumpsys SurfaceFlinger --timestats -dump 2>&1 | grep -m1 '^totalFrames'")
+    m = re.search(r"totalFrames = (\d+)", out)
+    return int(m.group(1)) if m else None
+
+
+EDGE_FRAMES = 2  # frames of posts at a window's edges (the two counts are read apart)
+
+
+def check_idle(probe: Probe, guest: Guest) -> None:
+    """Frames only after guest posts: never more frames than SurfaceFlinger
+    composited (up to EDGE_FRAMES more, also in a window in which it
+    composited nothing), and none in a 10 s window of a static screen
+    (neither count moved); without one in four windows, a
+    window with the display off (HWC posts nothing then) gives no frame: its
+    TimeStats may count frames that never reach a display, so only the
+    host's count"""
+    def window(label: str) -> tuple[int, int | None]:
+        f0, s0 = probe.frames()[0], flips(guest)
+        time.sleep(10)
+        f1, s1 = probe.frames()[0], flips(guest)
+        d = None if s0 is None or s1 is None else s1 - s0
+        log(f"{label}: {f1 - f0} frames, {d if d is not None else '?'} SurfaceFlinger frames in 10 s")
+        if d is not None and f1 - f0 > d + EDGE_FRAMES:
+            raise Failure(f"{f1 - f0} frames for {d} composited frames")
+        return f1 - f0, d
+
+    for attempt in range(4):
+        wait_quiet(probe, 3, 180)
+        n, d = window(f"idle window {attempt + 1}")
+        if n == 0 and (d is None or d == 0):
+            log("a static screen gave no frame")
+            return
+    guest.sh("input keyevent KEYCODE_SLEEP")
+    guest.wait("the display off", lambda: "mWakefulness=Asleep" in guest.sh("dumpsys power | grep mWakefulness="),
+               60, 2)
+    time.sleep(3)
+    n, d = window("display off")
+    guest.sh("input keyevent KEYCODE_WAKEUP")
+    if n:
+        raise Failure(f"{n} frames with the display off ({d} SurfaceFlinger frames)")
+    before = probe.frames()[0]
+    guest.wait("frames after the display is on", lambda: probe.frames()[0] > before, 60, 1)
+    guest.sh("wm dismiss-keyguard")
+    log("the display off gave no frame; frames came again when it was on")
+    # the launcher may relaunch after the wake-up: its window takes input
+    # again once it has the focus and is drawn
+    guest.wait("the launcher focused after the wake-up", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
+    wait_quiet(probe, 3, 180)
+
+
+def check_input(probe: Probe, guest: Guest) -> None:
+    devs = guest.devices()
+    touch, kbd = devs.get("virtio_input_multi_touch_1"), devs.get("qwerty2")
+    if not touch or not kbd:
+        raise Failure(f"input devices: {devs}")
+    # a tap on an empty spot of the home screen (nothing opens, so the
+    # dispatcher's recent events keep it), seen by getevent: the tap's
+    # first frame on a fresh position: TRACKING_ID, X, Y, (PRESSURE),
+    # BTN_TOUCH, SYN; then TRACKING_ID -1, BTN_TOUCH
+    raw: list[str] = []
+    t = getevent(guest, touch, 30, 8, raw)
+    time.sleep(4)
+    probe.call(f"tap {EMPTY[0]} {EMPTY[1]}")
+    down = re.compile(r"MotionEvent\(deviceId=(\d+),[^\n]*source=TOUCHSCREEN[^\n]*action=DOWN[^\n]*"
+                      r"pointers=\[0: \(([\d.]+), ([\d.]+)\)\]")
+    recent = guest.wait("the tap in the dispatcher", lambda: (r := guest.recent()) and down.search(r) and r, 60, 1)
+    t.join(60)
+    ev = raw[0] if raw else ""
+    want_x, want_y = units(EMPTY[0], 720), units(EMPTY[1], 1280)
+    for what, value in (("ABS_MT_POSITION_X", want_x), ("ABS_MT_POSITION_Y", want_y)):
+        if not re.search(rf"EV_ABS\s+{what}\s+{value:08x}\b", ev):
+            raise Failure(f"getevent: no {what} {value:08x} on {touch}:\n{ev[-1500:]}")
+    if not re.search(r"EV_KEY\s+BTN_TOUCH\s+DOWN", ev) or not re.search(r"EV_KEY\s+BTN_TOUCH\s+UP", ev):
+        raise Failure(f"getevent: no BTN_TOUCH down and up:\n{ev[-1500:]}")
+    log(f"getevent: the tap at {EMPTY} as units ({want_x:#x}, {want_y:#x}) with BTN_TOUCH down and up")
+    m = down.search(recent)
+    if not m or abs(float(m.group(2)) - EMPTY[0]) > 0.5 or abs(float(m.group(3)) - EMPTY[1]) > 0.5:
+        raise Failure(f"dumpsys input: no touchscreen DOWN at {EMPTY} from a device:\n{recent}")
+    log(f"dispatcher: DOWN from device {m.group(1)} at ({m.group(2)}, {m.group(3)})")
+    # the launcher's Phone icon opens the dialer (its window focused, so
+    # that the tap has a window to touch)
+    guest.wait("the launcher focused", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
+    frames0, _ = probe.frames()
+    probe.call(f"tap {PHONE[0]} {PHONE[1]}")
+    guest.wait("an activity over the launcher after the tap",
+               lambda: (r := guest.resumed()) and "com.android.launcher3/" not in r and r, 180, 3)
+    log(f"the tap opened {guest.resumed()}")
+    if probe.frames()[0] <= frames0:
+        raise Failure("no frame after the tap")
+
+    raw = []
+    t = getevent(guest, kbd, 30, 3, raw)  # KEY_HOME DOWN, SYN, KEY_HOME UP
+    time.sleep(4)
+    probe.call(f"key {KEY_HOME}")
+    home = re.compile(r"KeyEvent\(deviceId=(\d+),[^\n]*action=DOWN[^\n]*keyCode=HOME\(3\), scanCode=102")
+    recent = guest.wait("KEY_HOME in the dispatcher", lambda: (r := guest.recent()) and home.search(r) and r, 60, 1)
+    t.join(60)
+    ev = raw[0] if raw else ""
+    if not re.search(r"EV_KEY\s+KEY_HOME\s+DOWN", ev) or not re.search(r"EV_KEY\s+KEY_HOME\s+UP", ev):
+        raise Failure(f"getevent: no KEY_HOME down and up on {kbd}:\n{ev[-1500:]}")
+    m = home.search(recent)
+    if not m:
+        raise Failure(f"dumpsys input: no HOME from scan code 102:\n{recent}")
+    log(f"KEY_HOME: getevent and the dispatcher (device {m.group(1)}, scan code 102)")
+    guest.wait("the launcher after KEY_HOME", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
+
+
+def field_holds(guest: Guest, what: str, want: str, timeout: float) -> None:
+    """The search field holds want; a Failure with what it holds"""
+    seen = [""]
+
+    def check() -> bool:
+        seen[0] = guest.field_text()
+        return seen[0] == want
+
+    try:
+        guest.wait(what, check, timeout, 5)
+    except Failure as e:
+        raise Failure(f"{what}: the search field holds {seen[0]!r}, not {want!r}") from e
+
+
+def logcat_lines(logs: str, pred) -> int:
+    """The lines of logcat.log for which pred holds"""
+    try:
+        with open(os.path.join(logs, "logcat.log"), encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if pred(line))
+    except OSError:
+        return 0
+
+
+def overruns(logs: str) -> int:
+    """InputReader's reports of an input buffer overrun"""
+    return logcat_lines(logs, lambda line: OVERRUN in line)
+
+
+def relaunches(logs: str) -> int:
+    """The search activity recreated (RELAUNCH)"""
+    return logcat_lines(logs, lambda line: RELAUNCH.search(line) is not None)
+
+
+def select_all_and_copy(probe: Probe, want: str) -> None:
+    """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
+    with probe.lock:
+        clips_before = len(probe.clips)
+    probe.call(f"keydown {KEY_LEFTCTRL}")
+    probe.call(f"key {KEY_A}")
+    probe.call(f"keyup {KEY_LEFTCTRL}")
+    time.sleep(2)
+    probe.call(f"key {KEY_COPY}")
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        with probe.lock:
+            if want in probe.clips[clips_before:]:
+                return
+        time.sleep(1)
+    with probe.lock:
+        raise Failure(f"the guest's copy of {want!r} did not reach the host (since: {probe.clips[clips_before:]})")
+
+
+def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
+    # a fresh search activity, focused, before any key
+    guest.sh("am force-stop com.android.settings.intelligence")
+    guest.sh("am start -a com.android.settings.action.SETTINGS_SEARCH")
+    guest.wait("the Settings search", lambda: "SearchActivity" in guest.resumed(), 180, 3)
+    focused = re.compile(r'resource-id="android:id/search_src_text"[^>]*focused="true"')
+    guest.wait("its search field focused",
+               lambda: focused.search(guest.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; "
+                                               "cat /data/local/tmp/vm-ui.xml", timeout=120)), 180, 5)
+    time.sleep(3)
+    # every key character at once: paced, none lost
+    before = overruns(logs)
+    t0 = time.monotonic()
+    probe.text(KEY_TEXT)
+    took = time.monotonic() - t0
+    field_holds(guest, "a long typed text", KEY_TEXT, 120)
+    if overruns(logs) != before:
+        raise Failure(f"the guest's input buffer overran while {len(KEY_TEXT)} characters were typed")
+    log(f"key presses: {len(KEY_TEXT)} characters in {took:.1f} s, all in the field, no overrun")
+    # over the selection: the field then holds only what follows
+    probe.call(f"keydown {KEY_LEFTCTRL}")
+    probe.call(f"key {KEY_A}")
+    probe.call(f"keyup {KEY_LEFTCTRL}")
+    time.sleep(2)
+    # with the caret keys: "an", to the start, "V", to the end, "1"
+    probe.text("an")
+    probe.call(f"key {MOVE_HOME}")
+    probe.text("V")
+    probe.call(f"key {MOVE_END}")
+    probe.text("1")
+    field_holds(guest, "typed text with MOVE_HOME and MOVE_END", "Van1", 120)
+    log("key presses and the caret keys: the search field holds 'Van1'")
+    probe.text("你好")
+    field_holds(guest, "composed text", "Van1你好", 120)
+    log("composed text through the clipboard and KEY_PASTE: 'Van1你好'")
+    probe.clip("Zq-7")
+    time.sleep(2)
+    probe.call(f"key {KEY_PASTE}")
+    want = "Van1你好Zq-7"
+    field_holds(guest, "the host clipboard pasted", want, 120)
+    log(f"host to guest: the host clipboard pasted: {want!r}")
+    select_all_and_copy(probe, want)
+    log(f"guest to host: the copied text reached the host: {want!r}")
+    # the host sets another text; the same copy again reaches the host
+    probe.clip("Host-M")
+    time.sleep(2)
+    select_all_and_copy(probe, want)
+    log("guest to host: the same copy again after a host text")
+    # text over the selection (its clipboard then holds 世), then a paste of
+    # the earlier copy: that copy, not 世
+    probe.text("世")
+    field_holds(guest, "composed text over the selection", "世", 120)
+    probe.paste(want)
+    field_holds(guest, "a paste of the guest's earlier copy", "世" + want, 120)
+    log(f"host to guest: a paste of the guest's earlier copy: {'世' + want!r}")
+
+
+def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
+    """Typed and pasted text, the clipboard both ways; again (up to three
+    times) when the attempt failed and the search activity was recreated
+    meanwhile: a configuration change of the young system relaunches its
+    window, which loses the field's text, selection and keys"""
+    for attempt in range(1, 4):
+        before = relaunches(logs)
+        try:
+            text_and_clipboard_once(probe, guest, logs)
+            break
+        except Failure as e:
+            if attempt == 3 or relaunches(logs) == before:
+                raise
+            log(f"attempt {attempt}: {e}; the search activity was recreated meanwhile: again")
+    probe.call(f"key {KEY_HOME}")
+    guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
+
+
+def stop_and_check_footprint(probe: Probe) -> None:
+    """A stop of a booted guest: stopped, and its RAM out of the footprint"""
+    running = probe.footprint_mib()
+    reply = probe.call("stop 60000", timeout=90)
+    if probe.info()["state"] != "0":
+        raise Failure(f"not stopped: {probe.info()}")
+    time.sleep(1)
+    stopped = probe.footprint_mib()
+    log(f"stop: {reply}; footprint {running} MiB running, {stopped} MiB stopped")
+    if running - stopped < FREED_MIB:
+        raise Failure(f"the stop gave back {running - stopped} MiB, not {FREED_MIB}: the guest's RAM stayed")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--probe", required=True)
+    ap.add_argument("--kernel", required=True)
+    ap.add_argument("--image", required=True)
+    ap.add_argument("--vanimg", required=True)
+    ap.add_argument("--gfx", required=True)
+    ap.add_argument("--scratch", default=os.environ.get("VAN_TEST_SCRATCH", ""))
+    ap.add_argument("--timeout", type=float, default=1500, help="per boot")
+    args = ap.parse_args()
+    if not args.scratch:
+        print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
+        return 2
+    os.makedirs(args.scratch, exist_ok=True)
+    vm, logs = os.path.join(args.scratch, "vm"), os.path.join(args.scratch, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx],
+                  os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
+        guest.boot(600)
+        info = probe.info()
+        log(f"renderer {bytes.fromhex(info['renderer']).decode()}, display {info['display']}")
+        n, number = probe.frames()
+        if not n:
+            raise Failure("no frame")
+        log(f"{n} frames, the last of post {number}")
+        check_surface(probe)
+        check_idle(probe, guest)
+        check_input(probe, guest)
+        check_text_and_clipboard(probe, guest, logs)
+
+        # a guest reboot: the kernel runs again in this process
+        t1 = time.monotonic()
+        frames_before, _ = probe.frames()
+        try:
+            guest.sh("reboot", timeout=20)
+        except Failure:
+            pass  # the connection ends with the guest
+        probe.wait_state(4, 300, t1)
+        st = probe.wait_state(2, 300, t1)
+        if st[2] != 2:
+            raise Failure(f"the run after the reboot is {st[2]}")
+        probe.wait_state(3, args.timeout, t1)
+        guest.boot(600)
+        if probe.frames()[0] <= frames_before:
+            raise Failure("no frame after the reboot")
+        info = probe.info()
+        log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
+        check_surface(probe)
+
+        # a stop, then a start in the same process
+        stop_and_check_footprint(probe)
+        t2 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t2)
+        guest.boot(600)
+        frames_before, _ = probe.frames()
+        probe.call(f"tap {PHONE[0]} {PHONE[1]}")
+        guest.wait("a frame after the tap", lambda: probe.frames()[0] > frames_before, 60, 1)
+        log(f"start after the stop: booted again in {time.monotonic() - t2:.0f} s, frames after a tap")
+        stop_and_check_footprint(probe)
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

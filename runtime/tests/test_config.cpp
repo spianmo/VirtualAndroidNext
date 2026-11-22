@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The option file, boot.json (both formats, and as van_images writes it)
-// and the JSON reader under them.
+// and the JSON reader under them; an instance's boot planned from them.
+#include <unistd.h>
+
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 
+#include "../src/instance.h"
 #include "../src/json.h"
 #include "check.h"
 #include "van/runtime/config.h"
@@ -279,3 +285,56 @@ TEST(boot_json_from_van_images)
     CHECK_EQ(c.vsock_guest_cid, uint64_t{77});
 }
 #endif
+
+// An instance's boot (src/instance.h): boot.json to the kernel's command
+// line and the option file; paths with whitespace, which the kernel's
+// command line cannot carry, by links in a directory without any
+TEST(instance_plan_and_paths_with_spaces)
+{
+    char tmpl[] = "/tmp/van-instance-XXXXXX";
+    REQUIRE(mkdtemp(tmpl) != nullptr);
+    const std::string base = absolute_path(tmpl);  // the plan's paths are real ones
+    const std::string vm = base + "/Application Support/vm one";
+    REQUIRE(std::system(("mkdir -p '" + vm + "'").c_str()) == 0);
+    const std::string initrd = vm + "/initrd.img";
+    {
+        std::ofstream(initrd) << "ramdisk";
+        std::ofstream(vm + "/boot.json") << R"({"format": 2, "ram_mib": 2048, "kernel_cmdline": "a=1  b=2",
+            "initrd": {"path": ")" << initrd << R"("}})";
+    }
+    InstanceOptions o;
+    o.vm = vm;
+    o.logs = vm + "/logs";
+    o.extensions = "android";
+    o.ext = {"android.gfx=/lib/x"};
+    o.working_set = "none";
+    InstancePlan plan;
+    std::string err;
+    // no link directory: refused
+    CHECK(!plan_instance(o, &plan, &err));
+    CHECK(err.find("whitespace") != std::string::npos);
+    o.link_dir = base + "/links";
+    REQUIRE(plan_instance(o, &plan, &err));
+    CHECK_EQ(plan.mem_mib, 2048ull);
+    CHECK_EQ(plan.cmdline(), "initrd=" + base + "/links/initrd.img umlmode=engine mem=2048M vanrt=" + base +
+                                 "/links/vanrt.conf console=hvc0 a=1 b=2");
+    CHECK_EQ(plan.option_file, vm + "/logs/vanrt.conf");
+    for (const std::string name : {"initrd.img", "vanrt.conf"}) {
+        char target[1024] = {};
+        const ssize_t n = readlink((base + "/links/" + name).c_str(), target, sizeof(target) - 1);
+        CHECK(n > 0);
+        CHECK_EQ(std::string(target), name == "initrd.img" ? initrd : plan.option_file);
+    }
+    // the option file, read through its link, names the paths with their spaces
+    std::ifstream in(base + "/links/vanrt.conf");
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("boot_json = " + vm + "/boot.json\n") != std::string::npos);
+    CHECK(text.find("console.hvc0 = append:" + vm + "/logs/console.log\n") != std::string::npos);
+    CHECK(text.find("ext.android.gfx = /lib/x\n") != std::string::npos);
+    // planned again: the links are replaced
+    REQUIRE(plan_instance(o, &plan, &err));
+    // a link directory with whitespace is no help
+    o.link_dir = base + "/links 2";
+    CHECK(!plan_instance(o, &plan, &err));
+    REQUIRE(std::system(("rm -rf '" + base + "'").c_str()) == 0);
+}

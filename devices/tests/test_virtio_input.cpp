@@ -273,6 +273,46 @@ TEST(fifo_limit_drops_whole_frames)
     CHECK(!dev.send(foreign));
 }
 
+TEST(events_undelivered_until_the_driver_makes_their_buffers_available)
+{
+    // virtio_input passes a used buffer's event on (input_event()) and then
+    // makes the buffer available again: until then the event is undelivered
+    FakeGuest g;
+    IrqController irqs;
+    VirtioKeyboard kb;
+    VirtioMmioTransport t(g.memory, IrqLine(&irqs, 98), &kb);
+    GuestInput gi(t, g);
+    CHECK_EQ(kb.undelivered_events(), 0u);  // not live
+    REQUIRE(gi.probe());
+    CHECK_EQ(kb.undelivered_events(), 0u);  // the driver's first buffers
+    REQUIRE(kb.key(30, true));
+    REQUIRE(kb.key(30, false));
+    CHECK_EQ(kb.queued_events(), 0u);  // in the used ring
+    CHECK_EQ(kb.undelivered_events(), 4u);
+    // taken from the used ring, not made available again: undelivered
+    CHECK_EQ(gi.events(false).size(), 4u);
+    CHECK_EQ(kb.undelivered_events(), 4u);
+    for (int i = 0; i < 3; i++) gi.post_event_buffer(g.alloc(8, 8));
+    CHECK_EQ(kb.undelivered_events(), 1u);
+    gi.post_event_buffer(g.alloc(8, 8));
+    CHECK_EQ(kb.undelivered_events(), 0u);
+    // passed on and made available at once (virtinput_recv_events())
+    REQUIRE(kb.key(48, true));
+    CHECK_EQ(kb.undelivered_events(), 2u);
+    CHECK_EQ(gi.events().size(), 2u);
+    CHECK_EQ(kb.undelivered_events(), 0u);
+    // with no buffer: the FIFO's events are undelivered
+    for (int i = 0; i < 40; i++) REQUIRE(kb.key(30, (i & 1) == 0));
+    CHECK_EQ(kb.queued_events(), 80u - 64u);
+    CHECK_EQ(kb.undelivered_events(), 80u);
+    CHECK_EQ(gi.events().size(), 80u);  // requeued: the rest follows
+    CHECK_EQ(kb.undelivered_events(), 0u);
+    // a driver reset forgets them
+    REQUIRE(kb.key(30, true));
+    gi.d.w(mmio_reg::kStatus, 0);
+    CHECK_EQ(kb.undelivered_events(), 0u);
+}
+
 TEST(keyboard_keys_leds_and_home)
 {
     FakeGuest g;

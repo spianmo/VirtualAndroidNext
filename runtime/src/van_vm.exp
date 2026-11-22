@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# libvan_vm exports only its C API (van/vm.h); Mach-O names.
+_van_vm_*

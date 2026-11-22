@@ -329,6 +329,9 @@ public:
     }
     PipeInstance* open(void* hwpipe, const char* args) override;
     void from_host(std::string_view text);
+    // A guest monitor is connected and has read every host text queued
+    // for it
+    bool delivered() const;
 
     class Pipe;
 

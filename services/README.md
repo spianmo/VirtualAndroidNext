@@ -58,7 +58,7 @@ binary length with bit 31 set for 64 KiB and more); the le32 services use a
 | `qemud:fingerprintlisten` (framed) | `listen` | `on:<id>` / `off` with their NUL |
 | `qemud:hw-control` (framed) | `power:light:brightness:<light>:<v>`, `power:light:get-brightness:<light>` | `%03u` with its NUL |
 | `QemuMiscPipe` (le32) | `heartbeat`, `bootcomplete`, `get_random=<n>` (strings with their NUL) | `OK\0`, `KO\0` or n random bytes; `VAN_GUEST_EVENT_HEARTBEAT`, `..._BOOT_COMPLETED` |
-| `clipboard` (le32, UTF-8 without NUL) | the guest clip changed | the host clip changed; the current host text on connect; no echoes |
+| `clipboard` (le32, UTF-8 without NUL) | the guest clip changed (the guest's own copies; a host text it took is not sent back on API 37), passed to the host unless the host holds it (its own text, or that copy already) | a host text the guest does not hold (its clip is its last copy or the last host text sent to it); the current host text on connect; no echoes; `Services::clipboard_delivered()`: a monitor is connected and read every host text queued for it |
 | `multidisplay` (le32) | `QUERY` (3); `BIND` (4) id, color buffer | `ADD` (1) id w h dpi flags for display 0 and every secondary display on `QUERY`; `ADD`/`DEL` (2) when the host changes one |
 
 Behaviour that the stock image depends on:

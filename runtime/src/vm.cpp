@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The in-process guest (van/vm.h; runtime/README.md, The in-process guest):
+// an instance planned as van-run plans it (instance.h), the freestanding
+// kernel run in this process on a boot thread (van/kernel_host.h) and run
+// again on a guest reboot, the Android extension's renderer kept across
+// runs (android/android_host.h), input to the board's virtio touchscreen
+// and keyboard, the clipboard both ways.
+#include "van/vm.h"
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "android_host.h"
+#include "instance.h"
+#include "van/devices/virtio/input.h"
+#include "van/kernel_bridge.h"
+#include "van/kernel_host.h"
+#include "van/runtime/runtime.h"
+#include "vm_input.h"
+
+#define VAN_VM_EXPORT extern "C" __attribute__((visibility("default")))
+
+struct van_vm {
+    van_vm_options options{};
+    van_vm_callbacks callbacks{};
+    std::string kernel, instance, logs, gfx, working_set;
+    std::vector<std::string> option_lines;
+
+    std::mutex mu;  // the fields below
+    std::condition_variable cv;
+    std::thread boot;
+    bool booting = false;  // the boot thread runs
+    int state = VAN_VM_STOPPED;
+    uint32_t boots = 0;
+    int64_t exit_status = 0;
+    std::string error;
+    std::string clipboard;  // the host's, for the guest
+    bool clipboard_set = false;
+    std::atomic<bool> stop_requested{false};
+    std::atomic<uint64_t> frames{0};
+    uint32_t display_width = 0, display_height = 0, display_dpi = 0;
+    int kernel_log = -1;  // <logs>/kernel.log during a run
+};
+
+namespace {
+
+using van::runtime::Runtime;
+namespace android = van::runtime::android;
+namespace vmi = van::runtime::vm;
+
+// The process's guest, for the extension's callbacks (held shared while
+// one runs, exclusively to set and clear it)
+std::shared_mutex g_vm_mu;
+van_vm* g_vm = nullptr;
+
+// The process's temporary directory (Darwin: the user's, as
+// NSTemporaryDirectory() gives it), without its trailing slash
+std::string temporary_dir()
+{
+    std::string dir;
+#ifdef __APPLE__
+    char buf[1024];
+    if (confstr(_CS_DARWIN_USER_TEMP_DIR, buf, sizeof(buf)) > 0) dir = buf;
+#endif
+    if (dir.empty()) {
+        const char* env = std::getenv("TMPDIR");
+        dir = env && *env ? env : "/tmp";
+    }
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    return dir;
+}
+
+void set_error(char* error, size_t size, const std::string& what)
+{
+    if (error && size) std::snprintf(error, size, "%s", what.c_str());
+}
+
+void set_state(van_vm* vm, int state, int64_t detail)
+{
+    {
+        std::lock_guard lock(vm->mu);
+        vm->state = state;
+    }
+    vm->cv.notify_all();
+    if (vm->callbacks.state) vm->callbacks.state(vm->callbacks.opaque, state, detail);
+}
+
+// ---- the extension's embedder: to the process's guest ----
+
+[[maybe_unused]] void on_surface(void*, const VanGfxSurfaceFrame* f)
+{
+    std::shared_lock lock(g_vm_mu);
+    van_vm* vm = g_vm;
+    if (!vm) return;
+    vm->frames.fetch_add(1, std::memory_order_relaxed);
+    if (!vm->callbacks.frame) return;
+    const van_vm_frame frame{f->width, f->height, f->frame_number, f->surface, f->surface_index,
+                             f->surface_count, nullptr, 0, 0};
+    vm->callbacks.frame(vm->callbacks.opaque, &frame);
+}
+
+[[maybe_unused]] void on_frame(void*, const VanGfxFrame* f)
+{
+    std::shared_lock lock(g_vm_mu);
+    van_vm* vm = g_vm;
+    if (!vm) return;
+    vm->frames.fetch_add(1, std::memory_order_relaxed);
+    if (!vm->callbacks.frame) return;
+    const van_vm_frame frame{f->width, f->height, f->frame_number, nullptr, 0, 0, f->rgba, f->stride, 0};
+    vm->callbacks.frame(vm->callbacks.opaque, &frame);
+}
+
+void on_clipboard(void*, const char* utf8, size_t len)
+{
+    std::shared_lock lock(g_vm_mu);
+    if (g_vm && g_vm->callbacks.clipboard) g_vm->callbacks.clipboard(g_vm->callbacks.opaque, utf8, len);
+}
+
+void on_boot_completed(void*)
+{
+    std::shared_lock lock(g_vm_mu);
+    if (g_vm) set_state(g_vm, VAN_VM_RUNNING, 0);
+}
+
+const android::Embedder kEmbedder = {
+    nullptr,
+#ifdef __APPLE__
+    on_surface,
+    nullptr,
+#else
+    nullptr,
+    on_frame,
+#endif
+    on_clipboard,
+    on_boot_completed,
+};
+
+// ---- the kernel's log: <logs>/kernel.log (write(2) only: the vCPU's
+// signal handler may log) ----
+
+void kernel_log(void* opaque, const char* text, uint64_t len)
+{
+    const int fd = static_cast<van_vm*>(opaque)->kernel_log;
+    while (len && fd >= 0) {
+        const ssize_t n = ::write(fd, text, len);
+        if (n <= 0) return;
+        text += n;
+        len -= static_cast<uint64_t>(n);
+    }
+}
+
+// ---- the boot thread ----
+
+void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
+{
+    const std::string cmdline = plan.cmdline();
+    for (uint32_t run = 1;; run++) {
+        {
+            std::lock_guard lock(vm->mu);
+            vm->boots = run;
+        }
+        if (vm->stop_requested.load()) break;
+        set_state(vm, VAN_VM_BOOTING, run);
+        vm->kernel_log = ::open((plan.logs + "/kernel.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+        van_kernel_host_options o{};
+        o.size = sizeof(o);
+        o.image = vm->kernel.c_str();
+        o.cmdline = cmdline.c_str();
+        o.host_page_size = vm->options.host_page;
+        o.log = kernel_log;
+        o.log_opaque = vm;
+        char error[512] = {};
+        const int64_t rc = van_kernel_host_run(&o, error, sizeof(error));
+        if (vm->kernel_log >= 0) ::close(vm->kernel_log);
+        vm->kernel_log = -1;
+        {
+            std::lock_guard lock(vm->mu);
+            vm->exit_status = rc;
+            if (rc < 0) vm->error = error;
+        }
+        if (rc == VAN_BRIDGE_REBOOT && !vm->stop_requested.load()) {
+            set_state(vm, VAN_VM_REBOOTING, run);
+            continue;
+        }
+        if (rc < 0) {
+            set_state(vm, VAN_VM_FAILED, rc);
+        } else {
+            set_state(vm, VAN_VM_STOPPED, rc);
+        }
+        break;
+    }
+    {
+        std::lock_guard lock(vm->mu);
+        if (vm->stop_requested.load() && vm->state != VAN_VM_STOPPED && vm->state != VAN_VM_FAILED)
+            vm->state = VAN_VM_STOPPED;
+        vm->booting = false;
+    }
+    vm->cv.notify_all();
+}
+
+// The run's runtime, while it can take input (under its lock, shared)
+template <typename Fn>
+int with_runtime(Fn&& fn)
+{
+    std::shared_lock lock(van::runtime::current_lock());
+    Runtime* rt = van::runtime::current();
+    if (!rt || !rt->started() || rt->stopped()) return -1;
+    return fn(*rt);
+}
+
+int key_event(uint32_t code, bool down)
+{
+    return with_runtime([&](Runtime& rt) {
+        auto* kb = rt.board().keyboard();
+        return code <= UINT16_MAX && kb && kb->key(static_cast<uint16_t>(code), down) ? 0 : -1;
+    });
+}
+
+int key_press(const vmi::KeyStroke& k)
+{
+    int rc = 0;
+    if (k.shift) rc |= key_event(vmi::kKeyLeftShift, true);
+    rc |= key_event(k.code, true);
+    rc |= key_event(k.code, false);
+    if (k.shift) rc |= key_event(vmi::kKeyLeftShift, false);
+    return rc ? -1 : 0;
+}
+
+// The key strokes of a text go one at a time: the next once the guest's
+// driver passed the last one's events on to evdev and kKeyGap later (for
+// Android's InputReader to read them). A burst overruns evdev's buffer for
+// qwerty2 before the reader reads it, and the reader then drops keys.
+constexpr auto kKeyGap = std::chrono::milliseconds(16);
+
+// Every keyboard event passed on by the guest's driver; false at the
+// deadline or without a run
+bool keys_delivered(std::chrono::steady_clock::time_point deadline)
+{
+    for (;;) {
+        const int n = with_runtime([](Runtime& rt) {
+            const auto* kb = rt.board().keyboard();
+            return kb ? (kb->undelivered_events() ? 1 : 0) : -1;
+        });
+        if (n == 0) return true;
+        if (n < 0 || std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+int type_keys(const std::vector<vmi::KeyStroke>& keys, uint32_t timeout_ms)
+{
+    for (const vmi::KeyStroke& k : keys) {
+        if (key_press(k) != 0) return -1;
+        if (!keys_delivered(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms))) return -1;
+        std::this_thread::sleep_for(kKeyGap);
+    }
+    return 0;
+}
+
+// The guest's clipboard monitor sets the clip right after it read the
+// host's text (it sends no echo): the paste key waits this much more
+constexpr auto kClipSettle = std::chrono::milliseconds(300);
+
+// Pastes text: into the guest's clipboard, and once its monitor read it,
+// the paste key
+int paste(const std::string& text, uint32_t timeout_ms)
+{
+    android::clipboard_to_guest(text);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!android::clipboard_delivered()) {
+        if (std::chrono::steady_clock::now() >= deadline) return -1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(kClipSettle);
+    return key_press({vmi::kKeyPaste, false});
+}
+
+}  // namespace
+
+VAN_VM_EXPORT int van_vm_create(const van_vm_options* options, const van_vm_callbacks* callbacks, van_vm** out,
+                                char* error, size_t error_size)
+{
+    if (!options || options->size < sizeof(*options) || !out || !options->kernel || !options->instance ||
+        !options->logs) {
+        set_error(error, error_size, "bad options (kernel, instance and logs are needed)");
+        return -1;
+    }
+    if (callbacks && callbacks->size < sizeof(*callbacks)) {
+        set_error(error, error_size, "bad callbacks");
+        return -1;
+    }
+    std::unique_lock lock(g_vm_mu);
+    if (g_vm) {
+        set_error(error, error_size, "a guest exists in this process");
+        return -1;
+    }
+    auto* vm = new van_vm;
+    vm->options = *options;
+    if (callbacks) vm->callbacks = *callbacks;
+    vm->kernel = van::runtime::absolute_path(options->kernel);
+    vm->instance = options->instance;
+    vm->logs = options->logs;
+    if (options->gfx) vm->gfx = options->gfx;
+    if (options->working_set) vm->working_set = options->working_set;
+    for (const char* const* o = options->options; o && *o; o++) vm->option_lines.emplace_back(*o);
+    // the extension's frames, clipboard and boot (kept by it for the process)
+    android::set_embedder(&kEmbedder);
+    g_vm = vm;
+    *out = vm;
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::unique_lock lock(vm->mu);
+    if (vm->booting) {
+        set_error(error, error_size, "the guest runs");
+        return -1;
+    }
+    if (vm->boot.joinable()) vm->boot.join();
+    van::runtime::InstanceOptions io;
+    io.vm = vm->instance;
+    io.logs = vm->logs;
+    io.mem_mib = vm->options.ram_mib;
+    io.adb_port = vm->options.adb_port;
+    io.extensions = "android";
+    if (!vm->gfx.empty()) {
+        io.ext.push_back("android.gfx=" + van::runtime::absolute_path(vm->gfx));
+        // HWC posts SurfaceFlinger's client target (rcFBPost; gfx/README.md)
+        io.ext.push_back("android.gfx_features=HostComposition:disabled");
+    }
+    io.working_set = vm->working_set;
+    io.option = vm->option_lines;
+    // the kernel's command line splits at whitespace, and an application's
+    // data ("Application Support") has some: links in the temporary
+    // directory, which has none
+    io.link_dir = temporary_dir() + "/van-vm-" + std::to_string(getpid());
+    van::runtime::InstancePlan plan;
+    std::string why;
+    if (!van::runtime::plan_instance(io, &plan, &why)) {
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
+    }
+    van::runtime::Config cfg;
+    if (van::runtime::load_config(plan.option_file, cfg, &why)) {
+        vm->display_width = cfg.display.width ? cfg.display.width : 720;
+        vm->display_height = cfg.display.height ? cfg.display.height : 1280;
+        vm->display_dpi = cfg.display.density ? cfg.display.density : 320;
+    }
+    van::runtime::empty_logs(plan.logs);
+    vm->stop_requested.store(false);
+    vm->booting = true;
+    vm->boots = 0;
+    vm->error.clear();
+    vm->state = VAN_VM_STARTING;
+    lock.unlock();
+    if (vm->callbacks.state) vm->callbacks.state(vm->callbacks.opaque, VAN_VM_STARTING, 0);
+    vm->boot = van::runtime::start_host_thread([vm, plan] { boot_loop(vm, plan); });
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_stop(van_vm* vm, uint32_t timeout_ms)
+{
+    if (!vm) return -1;
+    std::unique_lock lock(vm->mu);
+    if (!vm->booting) {
+        if (vm->boot.joinable()) vm->boot.join();
+        return 0;
+    }
+    if (!vm->stop_requested.exchange(true)) {
+        vm->state = VAN_VM_STOPPING;
+        lock.unlock();
+        if (vm->callbacks.state) vm->callbacks.state(vm->callbacks.opaque, VAN_VM_STOPPING, 0);
+        // a run in progress leaves the kernel; none (loading, rebooting):
+        // the boot thread sees the request
+        van_kernel_host_request_stop();
+        lock.lock();
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (vm->booting) {
+        // a run that was loading when the request came: ask again
+        if (vm->cv.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(200)),
+                              [vm] { return !vm->booting; }))
+            break;
+        if (std::chrono::steady_clock::now() >= deadline) return -1;
+        van_kernel_host_request_stop();
+    }
+    if (vm->boot.joinable()) vm->boot.join();
+    return 0;
+}
+
+VAN_VM_EXPORT void van_vm_destroy(van_vm* vm)
+{
+    if (!vm) return;
+    const bool stopped = van_vm_stop(vm, 30000) == 0;
+    {
+        std::unique_lock lock(g_vm_mu);
+        if (g_vm == vm) g_vm = nullptr;
+    }
+    if (!stopped) {
+        // its boot thread still runs: the guest's memory stays
+        vm->boot.detach();
+        return;
+    }
+    delete vm;
+}
+
+VAN_VM_EXPORT int van_vm_get_info(van_vm* vm, van_vm_info* info)
+{
+    if (!vm || !info || info->size < sizeof(*info)) return -1;
+    const uint64_t size = info->size;
+    std::memset(info, 0, sizeof(*info));
+    info->size = size;
+    {
+        std::lock_guard lock(vm->mu);
+        info->state = vm->state;
+        info->boots = vm->boots;
+        info->display_width = vm->display_width;
+        info->display_height = vm->display_height;
+        info->display_dpi = vm->display_dpi;
+        info->exit_status = vm->exit_status;
+        std::snprintf(info->error, sizeof(info->error), "%s", vm->error.c_str());
+    }
+    info->frames = vm->frames.load();
+    std::snprintf(info->renderer, sizeof(info->renderer), "%s", android::renderer_name().c_str());
+    with_runtime([&](Runtime& rt) {
+        info->adb_port = rt.adb_port();
+        return 0;
+    });
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_touch(van_vm* vm, const van_vm_touch_point* points, uint32_t count)
+{
+    if (!vm || (!points && count)) return -1;
+    return with_runtime([&](Runtime& rt) {
+        auto* ts = rt.board().touchscreen(1);
+        if (!ts) return -1;
+        const uint32_t w = vm->display_width ? vm->display_width : 720;
+        const uint32_t h = vm->display_height ? vm->display_height : 1280;
+        const auto& o = ts->options();
+        std::vector<van::devices::virtio::TouchPoint> tp;
+        for (uint32_t i = 0; i < count; i++) {
+            const van_vm_touch_point& p = points[i];
+            van::devices::virtio::TouchPoint t;
+            t.slot = p.id;
+            t.down = p.down != 0;
+            t.x = vmi::touch_units(p.x, w, o.x_max);
+            t.y = vmi::touch_units(p.y, h, o.y_max);
+            t.pressure = p.pressure > 0 && p.pressure < 1 ? static_cast<int32_t>(p.pressure * o.pressure_max) : 0;
+            tp.push_back(t);
+        }
+        return ts->touch(tp) ? 0 : -1;
+    });
+}
+
+VAN_VM_EXPORT int van_vm_release_touches(van_vm* vm)
+{
+    if (!vm) return -1;
+    return with_runtime([](Runtime& rt) {
+        auto* ts = rt.board().touchscreen(1);
+        return ts && ts->release_all() ? 0 : -1;
+    });
+}
+
+VAN_VM_EXPORT int van_vm_key(van_vm* vm, uint32_t code, int down)
+{
+    if (!vm) return -1;
+    return key_event(code, down != 0);
+}
+
+VAN_VM_EXPORT int van_vm_text(van_vm* vm, const char* utf8, size_t len, uint32_t timeout_ms)
+{
+    if (!vm || (!utf8 && len)) return -1;
+    for (const vmi::TextStep& step : vmi::plan_text(std::string_view(utf8 ? utf8 : "", len))) {
+        if (step.paste.empty() ? type_keys(step.keys, timeout_ms) != 0 : paste(step.paste, timeout_ms) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_paste(van_vm* vm, const char* utf8, size_t len, uint32_t timeout_ms)
+{
+    if (!vm || (!utf8 && len)) return -1;
+    return paste(std::string(utf8 ? utf8 : "", len), timeout_ms);
+}
+
+VAN_VM_EXPORT int van_vm_clipboard_set(van_vm* vm, const char* utf8, size_t len)
+{
+    if (!vm || (!utf8 && len)) return -1;
+    android::clipboard_to_guest(std::string_view(utf8 ? utf8 : "", len));
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_read_screen(van_vm* vm, uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
+{
+    if (!vm) return -1;
+    return android::read_screen(rgba, size, width, height);
+}

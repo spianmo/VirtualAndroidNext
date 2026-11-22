@@ -10,6 +10,14 @@ target_link_libraries(van-gfx-test-services PRIVATE van_gfx_services)
 van_target_defaults(van-gfx-test-services)
 van_add_test(NAME gfx-services SUITE unit COMMAND van-gfx-test-services)
 
+# The frame thread's pacing and the surface ring (src/frame_pacing.h).
+add_executable(van-gfx-test-frame-pacing test_frame_pacing.cpp)
+target_include_directories(van-gfx-test-frame-pacing PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(van-gfx-test-frame-pacing PRIVATE Threads::Threads)
+van_target_defaults(van-gfx-test-frame-pacing)
+van_add_test(NAME gfx-frame-pacing SUITE unit COMMAND van-gfx-test-frame-pacing)
+
 # The gfxstream pin in gfx/source.env is well formed.
 van_add_test(NAME gfx-source-pin SUITE tooling
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh" --check-pin)
@@ -43,6 +51,10 @@ add_executable(van-gfx-test-protocol test_protocol.cpp)
 target_include_directories(van-gfx-test-protocol PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_link_libraries(van-gfx-test-protocol PRIVATE van::devices ${CMAKE_DL_LIBS})
+if(VAN_PLATFORM STREQUAL "macos")
+    # reads the surfaces of the surface present path
+    target_link_libraries(van-gfx-test-protocol PRIVATE "-framework IOSurface" "-framework CoreFoundation")
+endif()
 van_target_defaults(van-gfx-test-protocol)
 add_dependencies(van-gfx-test-protocol van_gfx)
 

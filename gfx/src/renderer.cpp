@@ -12,6 +12,9 @@
 
 #include "gfxstream/host/features.h"
 #include "render-utils/render_api.h"
+#ifdef __APPLE__
+#include "present_surface.h"
+#endif
 
 namespace van::gfx {
 
@@ -275,14 +278,17 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     r.setDisplayActiveConfig(0);
     r.setVsyncHz(static_cast<int>(cfg.refresh_hz));
     r.setMultiDisplay(0, 0, 0, cfg.display_width, cfg.display_height, cfg.display_dpi, true);
-    if (cfg.present) {
+#ifdef __APPLE__
+    // the post hook blits every post into a surface (present_surface.h)
+    if (cfg.present_surface) self->surfaces_ = surfaces::start();
+    if (cfg.present_surface && !self->surfaces_)
+        gfx_log(VAN_GFX_LOG_ERROR, "the surface present path is off (see above)");
+#else
+    if (cfg.present_surface) gfx_log(VAN_GFX_LOG_WARNING, "present_surface: no host surfaces on this host");
+#endif
+    if (cfg.present || self->surfaces_) {
         self->listener_ = [self](const gfxstream::FrameBufferChangeEvent event) {
-            if (event.change != gfxstream::FrameBufferChange::FrameReady) return;
-            {
-                std::lock_guard lock(self->frame_mu_);
-                self->posted_++;
-            }
-            self->frame_cv_.notify_one();
+            if (event.change == gfxstream::FrameBufferChange::FrameReady) self->pacer_.post();
         };
         self->frame_thread_ = std::thread([self] { self->frame_loop(); });
         r.addListener(&self->listener_);
@@ -371,20 +377,24 @@ int Renderer::read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t*
 void Renderer::frame_loop()
 {
     std::vector<uint8_t> frame;
-    std::unique_lock lock(frame_mu_);
     for (;;) {
-        frame_cv_.wait(lock, [this] { return frame_quit_ || posted_ != delivered_; });
-        if (frame_quit_) return;
-        const uint64_t number = posted_;
-        lock.unlock();
+        const std::optional<uint64_t> number = pacer_.wait();
+        if (!number) return;
+#ifdef __APPLE__
+        // the surface of the latest post, blitted before its FrameReady
+        VanGfxSurfaceFrame sf{};
+        if (surfaces_ && surfaces::latest(surface_frame_, &sf)) {
+            surface_frame_ = sf.frame_number;
+            config_.present_surface(config_.present_surface_opaque, &sf);
+        }
+#endif
         // Color buffers keep Android's layout: row 0 is the top of the screen.
-        if (read_last_posted(frame)) {
+        if (config_.present && read_last_posted(frame)) {
             const VanGfxFrame f{0, config_.display_width, config_.display_height,
-                                config_.display_width * 4, frame.data(), number};
+                                config_.display_width * 4, frame.data(), *number};
             config_.present(config_.present_opaque, &f);
         }
-        lock.lock();
-        delivered_ = number;
+        pacer_.presented(*number);
     }
 }
 
@@ -404,11 +414,10 @@ bool Renderer::stop(std::chrono::milliseconds timeout)
         on_last_ref_ = nullptr;
     }
     if (!renderer) return true;
-    {
-        std::lock_guard lock(frame_mu_);
-        frame_quit_ = true;
-    }
-    frame_cv_.notify_all();
+#ifdef __APPLE__
+    if (surfaces_) surfaces::stop();
+#endif
+    pacer_.stop();
 
     // On a helper thread, so a wedged render thread cannot hang the caller.
     // stop(true): stopFromHost() on every channel (their pipes see Stopped
@@ -422,7 +431,7 @@ bool Renderer::stop(std::chrono::milliseconds timeout)
             // No read in flight, and none can start (renderer_ is empty).
             std::lock_guard read_lock(read_mu_);
         }
-        if (config_.present) renderer->removeListener(&listener_);
+        if (config_.present || surfaces_) renderer->removeListener(&listener_);
         renderer->stop(true);
         renderer.reset();
         lib.reset();

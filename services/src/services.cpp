@@ -170,6 +170,12 @@ void Services::clipboard_from_host(std::string_view utf8)
     state_->clipboard->from_host(utf8);
 }
 
+bool Services::clipboard_delivered() const
+{
+    dev::goldfish::PipeLockGuard guard(state_->ctx.core);
+    return state_->clipboard->delivered();
+}
+
 void Services::fingerprint_touch(int finger_id)
 {
     dev::goldfish::PipeLockGuard guard(state_->ctx.core);

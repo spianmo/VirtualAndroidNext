@@ -74,6 +74,10 @@ void set_thread_qos(VcpuQos qos);
 // RAM: one memory object of size bytes, mapped read-write at at (its
 // linear mapping), reading as zero
 bool create_ram(uint8_t* at, uint64_t size, std::string* why);
+// The memory object of create_ram() freed with its pages, resident or
+// compressed, once no view maps it: its linear mapping [at, at + size)
+// reserved again (every other view must be gone)
+void release_ram(uint8_t* at, uint64_t size);
 
 // The window calls, after the common checks (whole host pages, ranges):
 // RAM [offset, offset + len) at addr with prot (VAN_BRIDGE_PROT_READ,

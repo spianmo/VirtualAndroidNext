@@ -165,6 +165,13 @@ bool create_ram(uint8_t* at, uint64_t size, std::string* why)
     return true;
 }
 
+void release_ram(uint8_t* at, uint64_t size)
+{
+    unmap(reinterpret_cast<uint64_t>(at), size);
+    if (g_ram_fd >= 0) close(g_ram_fd);
+    g_ram_fd = -1;
+}
+
 int64_t map_ram(uint64_t addr, uint64_t offset, uint64_t len, uint64_t prot)
 {
     void* p = mmap(reinterpret_cast<void*>(addr), len, prot_of(prot), MAP_SHARED | MAP_FIXED, g_ram_fd,
@@ -220,7 +227,13 @@ uint64_t realtime_ns() { return now_ns(CLOCK_REALTIME); }
 
 bool timer_start(void (*expired)(), std::string*)
 {
-    g_timer.expired = expired;
+    {
+        std::lock_guard<std::mutex> lock(g_timer.lock);
+        g_timer.expired = expired;
+        g_timer.stop = false;  // a run before this one stopped it
+        g_timer.deadline = 0;
+        g_timer.period = 0;
+    }
     g_timer.thread = van::runtime::start_host_thread(timer_loop);
     return true;
 }

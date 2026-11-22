@@ -68,6 +68,8 @@ public:
     bool event_idx() const { return event_idx_; }
     uint16_t last_avail_idx() const { return last_avail_; }
     uint16_t used_idx() const { return used_idx_; }
+    // The driver's available index (buffers it has made available so far)
+    uint16_t avail_idx() const;
 
     // Takes the next available chain. Empty also re-arms driver
     // notifications (avail_event) and re-checks, so no kick is missed.
@@ -86,7 +88,6 @@ public:
 private:
     bool walk(uint16_t head, DescriptorChain& chain);
     bool fail(std::string why);
-    uint16_t avail_idx() const;
 
     const GuestMemory& memory_;
     uint16_t size_;

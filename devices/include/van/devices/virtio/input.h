@@ -21,7 +21,10 @@
 //
 // Events queue in a bounded FIFO until the driver has buffers; a frame that
 // does not fit is dropped whole, and nothing is queued while the driver is
-// not live. Host calls take the transport lock (re-entrant).
+// not live. Linux's driver passes each used buffer's event to the input
+// core (evdev's buffer) and then makes the buffer available again: an event
+// is undelivered until then. Host calls take the transport lock
+// (re-entrant).
 #pragma once
 
 #include <cstddef>
@@ -134,6 +137,9 @@ public:
     // Driver -> device events (LEDs, sounds), under the transport lock.
     void set_status_handler(std::function<void(const InputEvent&)> handler);
     size_t queued_events() const;
+    // Events not passed on by the driver yet: queued, or in used buffers it
+    // has not made available again
+    size_t undelivered_events() const;
     uint64_t dropped_frames() const;
     bool supports(uint16_t type, uint16_t code) const;
 
@@ -149,6 +155,9 @@ private:
     std::vector<uint8_t> selection() const;
     void flush_events(VirtioTransport& t);
     void drain_status(VirtioTransport& t);
+    // Takes the buffers the driver made available again since the last call
+    // off the used ones it holds
+    void count_returns(VirtioTransport& t) const;
 
     InputDeviceConfig config_;
     VirtioHostLink link_;
@@ -157,6 +166,9 @@ private:
     uint8_t subsel_ = 0;
     std::deque<InputEvent> fifo_;
     uint64_t dropped_ = 0;
+    // used buffers the driver holds, and its available index last seen
+    mutable uint64_t in_driver_ = 0;
+    mutable uint16_t seen_avail_ = 0;
     std::function<void(const InputEvent&)> status_handler_;
 };
 

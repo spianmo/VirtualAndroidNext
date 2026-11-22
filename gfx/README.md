@@ -21,6 +21,8 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `include/van/gfx/van_gfx.h` | the C API the runtime loads with `dlopen()` |
 | `src/api.cpp` | API entry points, global state |
 | `src/renderer.{h,cpp}` | gfxstream `RenderLib`/`Renderer` setup, features, goldfish_sync, DMA and VM-memory hooks, frames, bounded stop |
+| `src/frame_pacing.h` | the frame thread's pacing (frames only after posts, coalesced) and the surface ring's choice |
+| `src/present_surface.{h,cpp}` | the surface present path of Apple hosts: the post hook's GPU blit into IOSurfaces |
 | `src/opengles_pipe.cpp` | the `opengles` service on a `RenderChannel` |
 | `src/process_pipe.cpp` | `GLProcessPipe` and `refcount` |
 | `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
@@ -33,7 +35,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on macOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS, when
@@ -153,6 +155,13 @@ rebuilding.
   its handle also finds names of the images it depends on, and a GL
   function ANGLE lacks, such as `glGetTexImage`, would bind to the
   system's desktop OpenGL and crash).
+- `apple/0002-post-texture-hook.patch` (Apache-2.0; Apple hosts only),
+  after the author's earlier libva_gfx: `FrameBuffer::Impl::postImpl()`
+  calls the hook set with `gfxstream_set_post_texture_hook()` on the
+  posting thread, with the FrameBuffer lock held, its pbuffer helper
+  context current and the color buffer's sync waited, with the posted
+  color buffer's texture as ANGLE names it (the translator's
+  `glGetGlobalTexName`) and its size (Frames).
 - `angle/0001-metal-wait-for-committed-buffers-only.patch` (BSD-3-Clause,
   as the ANGLE file), from libva_gfx: before a CPU access ANGLE's Metal
   command queue waits only for committed command buffers up to the
@@ -193,7 +202,8 @@ VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
 | `dma_host_addr` | `goldfish::GoldfishAddressSpace::host_range(gpa, size)` | `(opaque, gpa, size)`: the host address of `size` bytes, NULL unless one allocation backs them all; `rcUpdateColorBufferDMA` / `rcReadColorBufferDMA` (and `glMapBufferRangeDMA` / `glUnmapBufferDMA`) read and write the guest's goldfish_address_space memory in place (mapper.ranchu's CPU copies of GPU buffers), never more than `size` bytes (`patches/`); gfxstream's `lookup_user_memory` (no size, unused at the pin) answers NULL |
 | `shared_slots` | 1 when the board has goldfish_address_space (its shared-slots sub-device) | with `dma_host_addr`: `GlDirectMem` and `HasSharedSlotsHostMemoryAllocator` on, so the guest gets `ANDROID_EMU_read_color_buffer_dma` and gralloc allocates from shared slots |
 | `map_user_memory`, `unmap_user_memory` | `goldfish::GoldfishAddressSpace::map_user_memory()` / `unmap_user_memory()` | gfxstream's VM operations: the renderer's own memory shown to the guest at a guest-physical address the guest reserved (Vulkan's `vkMapMemoryIntoAddressSpaceGOOGLE`; nothing calls them with Vulkan off) |
-| `present` | runtime | frames (below); NULL: none |
+| `present` | runtime | RGBA frames read back (Frames); NULL: none |
+| `present_surface` | runtime (Apple hosts) | IOSurface frames, no CPU copy (Frames); NULL: none; ignored elsewhere |
 | `feature_overrides`, `log`, `min_log_level` | runtime | `VAN_GFX_FEATURES` (environment) is applied after `feature_overrides` |
 
 Rules:
@@ -212,7 +222,7 @@ Rules:
   thread, lock held) or from the library's waker thread, which takes the pipe
   lock. Renderer threads never take it. A closed pipe never receives a wake.
 - `sync`, `dma_host_addr`, `map_user_memory`, `unmap_user_memory`,
-  `present` and `log` run on renderer threads without the pipe lock; they
+  `present`, `present_surface` and `log` run on renderer threads without the pipe lock; they
   must not block on the guest (an unmap waits at most for the engine's
   current run, runtime/README.md). `create_timeline`
   and `create_fence` may wait for the guest's reply (goldfish_sync bounds it),
@@ -230,13 +240,30 @@ Rules:
 ### Frames
 
 Color buffers keep Android's layout: row 0 is the top of the screen (a GL
-draw to the bottom-left quadrant lands in the lower rows). `present` gets
-RGBA8 frames of display size, row 0 = top, after guest posts (`rcFBPost`,
-`rcCompose`): gfxstream's `FrameReady` event wakes the library's frame
-thread, which reads the last posted color buffer synchronously; posts made
-during a read coalesce. `van_gfx_read_screen()` does the same read on demand
-(screenshots). `van_gfx_write_png()` writes a frame as PNG. G1 adds a
-zero-copy IOSurface present beside this readback path.
+draw to the bottom-left quadrant lands in the lower rows). Frames come only
+after guest posts (`rcFBPost`, `rcCompose`): gfxstream's `FrameReady` event
+wakes the library's frame thread (`src/frame_pacing.h`), which hands out the
+latest frame; posts made meanwhile coalesce into the next one, the last
+post is always presented, and without posts nothing is presented (no
+timer). The guest's vsync stays at `refresh_hz` (60).
+
+- Surfaces (`present_surface`, Apple hosts; `src/present_surface.cpp`,
+  after the author's earlier libva_gfx): the post hook
+  (`patches/apple/0002-post-texture-hook.patch`) blits the posted color
+  buffer's ANGLE texture on the posting thread, with ANGLE's own calls on
+  the current context and every binding it changes restored, into one of
+  three IOSurfaces of the color buffer's size (BGRA8, `'BGRA'`, row 0 =
+  top) bound as ANGLE pbuffers (`EGL_ANGLE_iosurface_client_buffer`), and
+  waits for the GPU (`glFinish`); the frame thread then passes the surface
+  and the number of posts that reached a surface. The next post goes to
+  the surface after the last one that is not in use (`IOSurfaceIsInUse()`;
+  a host that shows a surface increments its use count), never to the last
+  one, and to the one after the last when all others are in use. No pixel
+  passes through the CPU. The surfaces live as long as the process.
+- Readback (`present`): RGBA8 frames of display size, row 0 = top: the
+  frame thread reads the last posted color buffer synchronously after the
+  surface. `van_gfx_read_screen()` does the same read on demand
+  (screenshots). `van_gfx_write_png()` writes a frame as PNG.
 
 ## Renderer configuration
 
@@ -272,12 +299,13 @@ zero-copy IOSurface present beside this readback path.
 
 | Test | Suite | What |
 |---|---|---|
+| `gfx-frame-pacing` | unit (every host) | the frame thread's pacing without a renderer: no frame without a post, one frame per post when the thread keeps up, coalesced posts with the last one presented, none while idle, a prompt stop; the surface ring never picks the last written surface or one in use while another is free |
 | `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
 | `gfx-source-pin` | tooling | `source.env` is well formed |
 | `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them |
 | `gfx-angle-script` | tooling | `scripts/build-angle.sh` with stub tools on a made-up pinned tree: a `--source` tree with the pinned files builds, one with a changed file or without `Tools/ccache`, and a git checkout at another commit, are refused before the build; every notice is installed, `build.env` records the tree digest; a compiled third-party source without a notice, or a log naming no compiled source, fails |
 | `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux and macOS; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, or a gfxstream id without `patches/apple/` fail; the ids are the shell scripts' |
-| `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
+| `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
@@ -355,14 +383,12 @@ free of a channel whose last reference gfxstream drops.
 
 The same `van_gfx.h`, services and renderer glue. Done on macOS: gfxstream
 from the same pin as a dylib with ANGLE (Metal) beside it (Building), the
-readback present path; API 37.0 boots to its launcher with it (runtime's
+surface present path (IOSurfaces by a GPU blit, Frames) and the readback
+path; API 37.0 boots to its launcher with it (runtime's
 `runtime-android-boot-darwin`). What remains:
 
 1. iOS: gfxstream and ANGLE for `iphoneos`/`iphonesimulator`
    (`build-angle.sh --sdk`; gfxstream's iOS build is not done).
-2. Present: an IOSurface frame path (GPU blit of the posted color buffer
-   into an IOSurface-backed ANGLE pbuffer, as libva_gfx does) next to the
-   readback path; the runtime chooses it at init.
-3. Package `van_gfx` as a framework; the runtime resolves the same symbols.
-4. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
+2. Package `van_gfx` as a framework; the runtime resolves the same symbols.
+3. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
    guest through `map_user_memory`.

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// runtime-vm-input: the in-process guest's input mapping (src/vm_input.h)
+// without a guest. Display pixels to the touchscreen's units, checked
+// against Android's own mapping back (TouchInputMapper: pixel = unit *
+// extent / (max + 1)); committed text to key strokes of the stock layout,
+// every one a key qwerty2.kl has, and everything else to paste.
+#include <cmath>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "van/devices/virtio/input.h"
+#include "vm_input.h"
+
+using namespace van::runtime::vm;
+
+namespace {
+
+double android_pixel(int32_t unit, uint32_t extent, int32_t max)
+{
+    return static_cast<double>(unit) * extent / (static_cast<double>(max) + 1);
+}
+
+std::set<uint16_t> stock_keys()
+{
+    const auto& keys = van::devices::virtio::VirtioKeyboard::stock_keys();
+    return {keys.begin(), keys.end()};
+}
+
+}  // namespace
+
+TEST(touch_units_round_trip)
+{
+    const int32_t max = 0x7fff;
+    for (uint32_t extent : {720u, 1280u, 1080u, 2340u, 1u}) {
+        double worst = 0;
+        for (uint32_t px = 0; px < extent; px++) {
+            for (float frac : {0.0f, 0.25f, 0.5f, 0.75f}) {
+                const float x = static_cast<float>(px) + frac;
+                const int32_t u = touch_units(x, extent, max);
+                CHECK(u >= 0 && u <= max);
+                worst = std::max(worst, std::fabs(android_pixel(u, extent, max) - x));
+            }
+        }
+        // half a unit at most: well under a pixel
+        CHECK(worst <= 0.5 * extent / (max + 1.0) + 1e-6);
+    }
+    // the dispatcher's coordinates of a known tap are its pixels
+    CHECK(std::fabs(android_pixel(touch_units(274, 720, max), 720, max) - 274) < 0.02);
+    CHECK(std::fabs(android_pixel(touch_units(1019, 1280, max), 1280, max) - 1019) < 0.02);
+}
+
+TEST(touch_units_clamped)
+{
+    CHECK_EQ(touch_units(-5, 720, 0x7fff), 0);
+    CHECK_EQ(touch_units(0, 720, 0x7fff), 0);
+    CHECK_EQ(touch_units(720, 720, 0x7fff), 0x7fff);
+    CHECK_EQ(touch_units(1e9f, 720, 0x7fff), 0x7fff);
+    CHECK_EQ(touch_units(std::nanf(""), 720, 0x7fff), 0);
+    CHECK_EQ(touch_units(10, 0, 0x7fff), 0);
+}
+
+TEST(ascii_keys_are_stock_keys)
+{
+    const std::set<uint16_t> stock = stock_keys();
+    int keys = 0;
+    for (int c = 0; c < 128; c++) {
+        KeyStroke k;
+        if (!ascii_key(static_cast<char>(c), &k)) continue;
+        keys++;
+        CHECK(stock.count(k.code));
+    }
+    CHECK(stock.count(kKeyLeftShift) && stock.count(kKeyPaste));
+    // letters, digits, the US symbols but ` and ~, space, Enter (\n \r), Tab
+    CHECK_EQ(keys, 26 * 2 + 10 + 10 + 20 + 1 + 2 + 1);
+}
+
+TEST(ascii_keys_us_layout)
+{
+    KeyStroke k;
+    REQUIRE(ascii_key('a', &k));
+    CHECK((k == KeyStroke{30, false}));
+    REQUIRE(ascii_key('A', &k));
+    CHECK((k == KeyStroke{30, true}));
+    REQUIRE(ascii_key('z', &k));
+    CHECK((k == KeyStroke{44, false}));
+    REQUIRE(ascii_key('0', &k));
+    CHECK((k == KeyStroke{11, false}));
+    REQUIRE(ascii_key('1', &k));
+    CHECK((k == KeyStroke{2, false}));
+    REQUIRE(ascii_key('!', &k));
+    CHECK((k == KeyStroke{2, true}));
+    REQUIRE(ascii_key(')', &k));
+    CHECK((k == KeyStroke{11, true}));
+    REQUIRE(ascii_key('@', &k));
+    CHECK((k == KeyStroke{3, true}));
+    REQUIRE(ascii_key('?', &k));
+    CHECK((k == KeyStroke{53, true}));
+    REQUIRE(ascii_key('"', &k));
+    CHECK((k == KeyStroke{40, true}));
+    REQUIRE(ascii_key(' ', &k));
+    CHECK((k == KeyStroke{57, false}));
+    REQUIRE(ascii_key('\n', &k));
+    CHECK((k == KeyStroke{28, false}));
+    REQUIRE(ascii_key('\t', &k));
+    CHECK((k == KeyStroke{15, false}));
+    CHECK(!ascii_key('`', &k));
+    CHECK(!ascii_key('~', &k));
+    CHECK(!ascii_key('\x01', &k));
+}
+
+TEST(plan_text_keys_and_paste)
+{
+    // all keys: one step
+    auto steps = plan_text("Hi!");
+    REQUIRE(steps.size() == 1);
+    CHECK((steps[0].keys == std::vector<KeyStroke>{{35, true}, {23, false}, {2, true}}));
+    CHECK(steps[0].paste.empty());
+    // CJK (an input method's commit): one paste
+    steps = plan_text("\xe4\xbd\xa0\xe5\xa5\xbd");
+    REQUIRE(steps.size() == 1);
+    CHECK(steps[0].keys.empty());
+    CHECK_EQ(steps[0].paste, std::string("\xe4\xbd\xa0\xe5\xa5\xbd"));
+    // mixed: in order, runs kept together
+    steps = plan_text("a\xc3\xa9\xe2\x82\xac b`~c");
+    REQUIRE(steps.size() == 5);
+    CHECK((steps[0].keys == std::vector<KeyStroke>{{30, false}}));
+    CHECK_EQ(steps[1].paste, std::string("\xc3\xa9\xe2\x82\xac"));
+    CHECK((steps[2].keys == std::vector<KeyStroke>{{57, false}, {48, false}}));
+    CHECK_EQ(steps[3].paste, std::string("`~"));
+    CHECK((steps[4].keys == std::vector<KeyStroke>{{46, false}}));
+    for (const TextStep& s : steps) CHECK(s.keys.empty() != s.paste.empty());
+    // "\r\n" is one Enter; other control characters and invalid bytes go
+    steps = plan_text("x\r\ny\x01\xff\xe4\xbd");
+    REQUIRE(steps.size() == 1);
+    CHECK((steps[0].keys == std::vector<KeyStroke>{{45, false}, {28, false}, {21, false}}));
+    CHECK(plan_text("").empty());
+    // a 4-byte code point stays whole
+    steps = plan_text("\xf0\x9f\x98\x80");
+    REQUIRE(steps.size() == 1);
+    CHECK_EQ(steps[0].paste, std::string("\xf0\x9f\x98\x80"));
+}

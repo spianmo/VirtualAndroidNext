@@ -13,7 +13,8 @@ namespace van::runtime {
 namespace {
 
 // Never destroyed by a static destructor: stop() releases everything, and
-// the process exits after the kernel does.
+// the process exits after the kernel does, or the freestanding kernel's
+// host destroys it before the next run (destroy_current()).
 Runtime* g_runtime = nullptr;
 
 void set_error(char* error, size_t size, const std::string& what)
@@ -30,6 +31,21 @@ devices::MmioHandle unpack(uint64_t handle)
 }  // namespace
 
 Runtime* current() { return g_runtime; }
+
+std::shared_mutex& current_lock()
+{
+    static auto* lock = new std::shared_mutex;  // never destroyed
+    return *lock;
+}
+
+void destroy_current()
+{
+    std::unique_lock lock(current_lock());
+    if (!g_runtime) return;
+    g_runtime->stop();
+    delete g_runtime;
+    g_runtime = nullptr;
+}
 
 }  // namespace van::runtime
 
@@ -70,6 +86,7 @@ int van_um_host_init(const struct van_um_host_init_args* args, char* error, size
         set_error(error, error_size, why);
         return -1;
     }
+    std::unique_lock lock(current_lock());
     g_runtime = rt.release();
     return 0;
 }
@@ -100,6 +117,7 @@ int van_um_host_start(char* error, size_t error_size)
 
 void van_um_host_stop(void)
 {
+    std::unique_lock lock(van::runtime::current_lock());
     if (g_runtime) g_runtime->stop();
 }
 

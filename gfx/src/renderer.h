@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "frame_pacing.h"
 #include "render-utils/RenderChannel.h"
 #include "render-utils/RenderLib.h"
 #include "services.h"
@@ -76,17 +77,17 @@ private:
     int gles_major_ = 2, gles_minor_ = 0;
     bool read_color_buffer_dma_ = false;
 
-    // Frames for config_.present: gfxstream's FrameReady event (one per
-    // guest post, on the posting render thread) counts posts; the frame
-    // thread reads the last posted color buffer and calls present. Posts
-    // that arrive during a read coalesce into the next one.
+    // Frames for config_.present_surface and config_.present: gfxstream's
+    // FrameReady event (one per guest post, on the posting render thread,
+    // after the post hook blitted the surface) counts posts; the frame
+    // thread hands out the latest surface and reads the last posted color
+    // buffer back. Posts that arrive meanwhile coalesce into the next one
+    // (frame_pacing.h); without posts nothing is presented.
     gfxstream::Renderer::FrameBufferChangeEventListener listener_;
     std::thread frame_thread_;
-    std::mutex frame_mu_;
-    std::condition_variable frame_cv_;
-    uint64_t posted_ = 0;
-    uint64_t delivered_ = 0;
-    bool frame_quit_ = false;
+    FramePacer pacer_;
+    bool surfaces_ = false;  // the surface present path is on
+    uint64_t surface_frame_ = 0;  // the frame number of the last surface handed out
 };
 
 // The "opengles" service: one RenderChannel per guest connection.
