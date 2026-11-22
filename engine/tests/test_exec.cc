@@ -32,18 +32,33 @@ std::string gadget_name(const void* addr) {
     return "?";
 }
 
-// Gadget names of the block translated at pc (stream entries only).
-std::vector<std::string> block_gadgets(Guest& g, uint64_t pc) {
+// The first gadget of a pair gadget, or g.
+const void* unpaired(const void* g) {
+    for (const auto& x : van::kPairs)
+        if (x.p != van::G_COUNT && van::kGadgetAddr[x.p] == g) return van::kGadgetAddr[x.a];
+    return g;
+}
+
+// Gadget names of the block translated at pc (stream entries only; a pair
+// gadget shows as its first gadget unless raw, the second keeps its entry).
+std::vector<std::string> block_gadgets(Guest& g, uint64_t pc, bool raw = false) {
     van_exit ex{};
     van::Block* b = van::translate_block(g.e, g.as, nullptr, pc, &ex);
     std::vector<std::string> out;
     if (!b) return out;
     for (size_t i = 0; i < b->nwords; i += 2) {
-        const std::string n = gadget_name(reinterpret_cast<const void*>(b->stream[i]));
-        out.push_back(n);
+        const void* a = reinterpret_cast<const void*>(b->stream[i]);
+        out.push_back(gadget_name(raw ? a : unpaired(a)));
     }
     van::free_block(b);
     return out;
+}
+
+bool has_pair(const char* a, const char* b) {
+    for (const auto& x : van::kPairs)
+        if (x.p != van::G_COUNT && !std::strcmp(van::kGadgetName[x.a], a) && !std::strcmp(van::kGadgetName[x.b], b))
+            return true;
+    return false;
 }
 
 }  // namespace
@@ -903,4 +918,87 @@ TEST(block_map_against_a_reference) {
         CHECK(m.find(k) == nullptr);
     }
     CHECK(m.empty());
+}
+
+// Pair gadgets: two adjacent entries the bank lists as a pair run as one
+// gadget (the second keeps its own entry); results, slow paths, faults in
+// either and SP alignment exits are those of the two entries.
+TEST(pair_gadgets) {
+    CHECK(has_pair("ldrx_off", "ldrx_off"));
+    CHECK(has_pair("mov_x", "mov_x"));
+    CHECK(has_pair("sub_imm_x", "stpx_off_sp_c"));
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 0x1111);
+    g.wr64(kData + 8, 0x2222);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    const size_t first = c.size();
+    c.push_back(madd(10, 10, 10, 10));  // a separator no pair starts or ends with
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(ldr_u(3, 3, 1, 8));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(mov(4, 2));
+    c.push_back(mov(5, 3));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(subi(31, 31, 16));  // sub sp, sp, #16
+    c.push_back(stp_x(2, 3, 31, 0));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    const auto raw = block_gadgets(g, kCode + 4 * first, true);
+    const std::vector<std::string> want = {"madd_x", "pair_ldrx_off__ldrx_off", "ldrx_off", "madd_x",
+                                           "pair_mov_x__mov_x", "mov_x", "madd_x",
+                                           "pair_sub_imm_x__stpx_off_sp_c", "stpx_off_sp_c", "madd_x", "exit_insn"};
+    CHECK(raw.size() >= want.size());  // then the exit's data word
+    for (size_t i = 0; i < want.size() && i < raw.size(); ++i)
+        if (raw[i] != want[i]) {
+            std::fprintf(stderr, "entry %zu: %s, expected %s\n", i, raw[i].c_str(), want[i].c_str());
+            CHECK(false);
+        }
+    for (int round = 0; round < 2; ++round) {  // cold TLB (the first load's slow path), then warm
+        g.st.sp = kData + 0x800;
+        g.st.x[2] = g.st.x[3] = g.st.x[4] = g.st.x[5] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[2], 0x1111);
+        CHECK_EQ(g.st.x[3], 0x2222);
+        CHECK_EQ(g.st.x[4], 0x1111);
+        CHECK_EQ(g.st.x[5], 0x2222);
+        CHECK_EQ(g.st.sp, kData + 0x800 - 16);
+        CHECK_EQ(g.rd64(kData + 0x800 - 16), 0x1111);
+        CHECK_EQ(g.rd64(kData + 0x800 - 8), 0x2222);
+    }
+    // SP misaligned: the pair's second entry exits at its own instruction,
+    // after the first one's effect
+    g.st.sp = kData + 0x808;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.st.pc, kCode + 4 * (first + 8));
+    CHECK_EQ(g.st.sp, kData + 0x808 - 16);
+    // a fault in the second load of a pair, then in the first
+    constexpr uint64_t kHole = 0x20000000;
+    std::vector<uint32_t> f;
+    li(f, 7, kHole);
+    const size_t f0 = f.size();
+    f.push_back(madd(10, 10, 10, 10));
+    f.push_back(ldr_u(3, 2, 1, 0));
+    f.push_back(ldr_u(3, 3, 7, 0));
+    f.push_back(madd(10, 10, 10, 10));
+    f.push_back(ldr_u(3, 4, 7, 0));
+    f.push_back(ldr_u(3, 5, 1, 8));
+    f.push_back(svc(0));
+    g.load(kCode + 0x1000, f);
+    const auto rf = block_gadgets(g, kCode + 0x1000 + 4 * f0, true);
+    CHECK(rf.size() > 4 && rf[1] == "pair_ldrx_off__ldrx_off" && rf[4] == "pair_ldrx_off__ldrx_off");
+    g.st.x[1] = kData;
+    g.st.x[2] = g.st.x[3] = g.st.x[4] = g.st.x[5] = 0;
+    CHECK_EQ(g.run(kCode + 0x1000), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.pc, kCode + 0x1000 + 4 * (f0 + 2));
+    CHECK_EQ(g.ex.fault_addr, kHole);
+    CHECK_EQ(g.st.x[2], 0x1111);  // the first entry ran
+    CHECK_EQ(g.st.x[3], 0);
+    g.st.pc = kCode + 0x1000 + 4 * (f0 + 4);  // the next pair: its first load faults
+    CHECK_EQ(g.resume(), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.pc, kCode + 0x1000 + 4 * (f0 + 4));
+    CHECK_EQ(g.st.x[4], 0);
+    CHECK_EQ(g.st.x[5], 0);  // the second entry did not run
 }

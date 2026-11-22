@@ -411,6 +411,7 @@ struct Tx {
     uint32_t nemit = 0;       // gadgets appended
     // Records the gadget about to be appended at w.size().
     void note(Gid g) {
+        gpos.push_back({uint32_t(w.size()), g});
         if (first_at == SIZE_MAX) {
             first_at = w.size();
             first_gid = g;
@@ -424,6 +425,13 @@ struct Tx {
 
     std::vector<uint64_t> w;
     std::vector<uint16_t> slot_start;
+    // Where each gadget of the stream is and which it is, in stream order
+    // (data words follow their gadget's operand).
+    struct GPos {
+        uint32_t at;
+        Gid g;
+    };
+    std::vector<GPos> gpos;
     // The words read so far, from start_pc on; a block never leaves its
     // page. In the Tx, not on the heap: one more allocation per translation
     // made engine-bench's process-level slow mode common on an M2 Max.
@@ -639,6 +647,7 @@ struct van_cpu {
     std::vector<uint16_t> tx_slot_start;
     std::vector<van::Tx::Rec> tx_recs;
     std::vector<van::Tx::Fix> tx_fixes;
+    std::vector<van::Tx::GPos> tx_gpos;
     van_engine* e = nullptr;
     // the selected address space: written under the engine mutex (by the
     // owner, or by a destroy of the space on another thread while the

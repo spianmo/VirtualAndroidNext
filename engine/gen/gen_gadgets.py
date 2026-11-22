@@ -130,6 +130,76 @@ FLAG_SETTERS = re.compile(
     r"^\s*msr\s+nzcv\b")
 X18 = re.compile(r"\b[xw]18\b")
 
+# Pair gadgets: the hottest adjacent pairs of gadgets of a boot's hot set
+# (an API 37.0 boot on 4 vCPUs, entries times executed pairs) whose first
+# gadget falls through to the next entry, each run as one gadget; pairs of
+# FP/SIMD stub calls are left out (two stub calls in one gadget made the
+# FMLA loop slower). Appended to the bank in this order.
+PAIRS: list[tuple[str, str]] = [
+    ("mov_x", "mov_x"),
+    ("ldpx_off_sp", "ldpx_off_sp"),
+    ("stpx_off_sp", "stpx_off_sp"),
+    ("ldrx_off", "ldrx_off"),
+    ("ldrx_off", "ldrx_off_f"),
+    ("mov_x", "ldrx_off"),
+    ("mov_x", "bl"),
+    ("subs_none_x", "mov_x"),
+    ("ldrx_off", "cbz_x_f"),
+    ("ldrx_off", "cbnz_x_f"),
+    ("ldrx_off", "add_imm_x"),
+    ("add_imm_x", "ret"),
+    ("ldpx_off_sp", "add_imm_x"),
+    ("movc", "ldrx_off"),
+    ("ldrb_off", "strb_off"),
+    ("add_imm_x", "br"),
+    ("lsr_amt_w", "sub_none_w"),
+    ("mov_x", "movc"),
+    ("ldrw_off", "tbnz_f"),
+    ("ldrx_off", "ldrw_reg_lsl_s2"),
+    ("ldrx_off", "sub_none_x"),
+    ("mov_w", "mov_w"),
+    ("strx_off", "ldrx_off"),
+    ("strb_off", "ldrb_off"),
+    ("ldrx_off", "mov_w"),
+    ("lsl_amt_w", "orr_lsl_w"),
+    ("ldrb_post", "lsl_amt_w"),
+    ("movc", "movc"),
+    ("ldrw_off", "ldrw_off"),
+    ("mov_x", "bcc_eq"),
+    ("ldrx_off", "mov_x"),
+    ("bfm_x", "br"),
+    ("ldrw_off", "ldrw_off_f"),
+    ("csel_w_cs", "csel_w_cs"),
+    ("ldrx_off", "ldrw_off"),
+    ("ldrw_off", "ldrx_off"),
+    ("add_imm_x", "add_imm_x"),
+    ("mov_w", "ldrx_off"),
+    ("lsrv_x", "lsrv_x"),
+    ("ldrx_off", "fcb_cmp_reg_x_ne"),
+    ("udiv_x", "msub_x"),
+    ("ldrx_off_f", "ldrx_off_f"),
+    ("ldpx_post_sp", "ret"),
+    ("movc", "b"),
+    ("movc", "mov_x"),
+    ("ldrw_reg_lsl_s2", "cbz_w_f"),
+    ("ldpx_off_sp_c", "ldpx_off_sp"),
+    ("sub_none_w", "subs_none_w"),
+    ("add_imm_w", "tbz"),
+    ("mov_w", "ldrw_reg_uxtw_s2"),
+    ("eor_none_w_f", "fcb_cmp_imm_w_ls_f"),
+    ("ldrw_reg_uxtw_s2", "eor_none_w_f"),
+    ("ldrh_pre", "bfm_x"),
+    ("ldrx_off", "blr"),
+    ("add_imm_x", "mov_x"),
+    ("sub_imm_x", "stpx_off_sp_c"),
+    ("subs_none_w", "csel_w_cs"),
+    ("mov_x", "strx_off"),
+    ("msub_x", "ldrx_off"),
+    ("ldrx_off", "movc"),
+    ("ldrx_off", "udiv_x"),
+    ("csel_w_cs", "cbnz_w"),
+]
+
 
 class Bank:
     def __init__(self) -> None:
@@ -139,6 +209,7 @@ class Bank:
         self.producers: list[str] = []  # gadgets that leave their result in x19
         self.pending_fwd: list = []
         self.forwards: list[tuple[str, str, int]] = []  # (gadget, forward variant, source byte)
+        self.pairs: list[tuple[str, str, str]] = []  # (first, second, pair gadget)
 
     def add(self, name: str, lines: list[str], sets_flags: bool = False) -> str:
         if name in self.names:
@@ -170,6 +241,33 @@ class Bank:
             self.forwards.append((name, f"{name}_f", lsb // 8))
         self.pending_fwd = []
 
+    def add_pairs(self, pairs: list[tuple[str, str]]) -> None:
+        """A gadget per pair (a, b) that runs a's entry and then b's: a's
+        body with b's inlined where a continues on its main path (its other
+        continuations branch there), b's local labels renumbered."""
+        body = {n: (lines, sf) for n, lines, sf in self.gadgets}
+        for a, b in pairs:
+            la, fa = body[a]
+            lb, fb = body[b]
+            if "60:" in la or not any(la[i:i + 2] == NEXT for i in range(len(la))):
+                raise SystemExit(f"pair {a} + {b}: {a} has no continuation")
+            if any(x.startswith(("add x21", "sub x21", "mov x21")) for x in la):
+                raise SystemExit(f"pair {a} + {b}: {a} skips entries")
+            lb = [renumber(x) for x in lb]
+            out, inlined, i = [], False, 0
+            while i < len(la):
+                if la[i:i + 2] == NEXT:
+                    out += ["b 60b"] if inlined else ["60:", NEXT[0]] + lb
+                    inlined = True
+                    i += 2
+                else:
+                    out.append(la[i])
+                    i += 1
+            name = self.add(f"pair_{a}__{b}", out, fa or fb)
+            if b in self.producers:
+                self.producers.append(name)
+            self.pairs.append((a, b, name))
+
     def table(self, cname: str, dims: list[int], names) -> None:
         def init(x):
             if isinstance(x, list):
@@ -177,6 +275,14 @@ class Bank:
             return "G_" + x
         shape = "".join(f"[{d}]" for d in dims)
         self.tables.append((f"inline constexpr Gid {cname}{shape}", init(names)))
+
+
+def renumber(line: str) -> str:
+    """A gadget line with its numeric local labels N moved to 1N."""
+    if re.fullmatch(r"\d:", line):
+        return "1" + line
+    code, sep, comment = line.partition("//")
+    return re.sub(r"\b(\d)([fb])\b", r"1\1\2", code) + sep + comment
 
 
 def ldslot(dst: str, tmp: str, lsb: int) -> list[str]:
@@ -1745,6 +1851,7 @@ def build() -> tuple[Bank, list[str]]:
     gen_block_head(b)
     gen_sp_access(b)
     b.add_forwards()
+    b.add_pairs(PAIRS)
     return b, tails()
 
 
@@ -1783,7 +1890,11 @@ def write_outputs(b: Bank, tail: list[str], out: Path, stubs: "Stubs") -> None:
             "inline constexpr Gid kFwdProducers[] = {" + ", ".join(f"G_{n}" for n in b.producers) + "};",
             "// {gadget, its forward variant, operand byte of the source it takes from x19}",
             "inline constexpr struct { Gid g, f; uint8_t byte; } kFwdVariants[] = {"
-            + ", ".join(f"{{G_{g}, G_{f}, {byte}}}" for g, f, byte in b.forwards) + "};"]
+            + ", ".join(f"{{G_{g}, G_{f}, {byte}}}" for g, f, byte in b.forwards) + "};",
+            "// {first gadget, second gadget, the pair gadget that runs both entries}",
+            "inline constexpr struct { Gid a, b, p; } kPairs[] = {"
+            + (", ".join(f"{{G_{x}, G_{y}, G_{p}}}" for x, y, p in b.pairs) or "{G_COUNT, G_COUNT, G_COUNT}")
+            + "};"]
     (out / "gadget_tables.inc").write_text("\n".join(tab) + "\n")
 
 

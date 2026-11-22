@@ -1111,6 +1111,36 @@ const FwdInfo& fwd_info() {
     return info;
 }
 
+// Pair gadgets (gen/gen_gadgets.py): the gadget that runs the entries of a
+// and b one after the other, or G_COUNT.
+struct PairInfo {
+    uint16_t first[G_COUNT + 1] = {};  // pairs whose first gadget is g: [first[g], first[g + 1])
+    Gid second[std::size(kPairs)];
+    Gid pairg[std::size(kPairs)];
+    PairInfo() {
+        uint32_t n[G_COUNT] = {};
+        for (const auto& x : kPairs)
+            if (x.a != G_COUNT) n[x.a]++;
+        for (uint32_t g = 0; g < G_COUNT; ++g) first[g + 1] = uint16_t(first[g] + n[g]);
+        uint16_t fill[G_COUNT];
+        for (uint32_t g = 0; g < G_COUNT; ++g) fill[g] = first[g];
+        for (const auto& x : kPairs)
+            if (x.a != G_COUNT) {
+                second[fill[x.a]] = x.b;
+                pairg[fill[x.a]++] = x.p;
+            }
+    }
+    Gid pair(Gid a, Gid b) const {
+        for (uint32_t i = first[a]; i < first[a + 1]; ++i)
+            if (second[i] == b) return pairg[i];
+        return G_COUNT;
+    }
+};
+const PairInfo& pair_info() {
+    static const PairInfo info;
+    return info;
+}
+
 // A load, store, exclusive or atomic with SP as its base checks SP's
 // alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
 bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
@@ -1194,6 +1224,8 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         t.slot_start.swap(c->tx_slot_start);
         t.recs.swap(c->tx_recs);
         t.fixes.swap(c->tx_fixes);
+        t.gpos.swap(c->tx_gpos);
+        t.gpos.clear();
         t.w.clear();
         t.slot_start.clear();
         t.recs.clear();
@@ -1234,6 +1266,8 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
                 t.w[w0] = gaddr(v);
                 t.w[w0 + 1] = t.w[at + 1];
                 t.w.resize(w0 + 2);
+                if (at != w0) t.gpos.pop_back();  // the sp_check entry takes the access
+                t.gpos.back() = {uint32_t(w0), v};
                 one = v;
                 one_at = w0;
             }
@@ -1248,6 +1282,11 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
                 if (t.fixes[k].word == at + 1) op = t.fixes[k].low;
             if (fwd.variant[g] != G_COUNT && ((op >> (8 * fwd.byte[g])) & 0xff) == uint64_t(prev_dst)) {
                 t.w[at] = gaddr(fwd.variant[g]);
+                for (size_t k = t.gpos.size(); k-- > 0;)
+                    if (t.gpos[k].at == at) {
+                        t.gpos[k].g = fwd.variant[g];
+                        break;
+                    }
                 if (one == g) one = fwd.variant[g];
             }
         }
@@ -1258,6 +1297,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
         if (!emitted) {
             t.w.resize(w0);
+            while (!t.gpos.empty() && t.gpos.back().at >= w0) t.gpos.pop_back();
             t.recs.resize(r0);
             t.fixes.resize(x0);
             t.pc = pc0;
@@ -1275,6 +1315,17 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         t.idx += 1;
     }
     if (!t.ended) t.goto_pc(t.pc);
+    // Adjacent entries that a pair gadget runs at once, left to right
+    // (single-step blocks keep one entry per gadget).
+    if (t.max_insns > 1) {
+        const PairInfo& pi = pair_info();
+        for (size_t k = 0; k + 1 < t.gpos.size(); ++k) {
+            const Gid p = pi.pair(t.gpos[k].g, t.gpos[k + 1].g);
+            if (p == G_COUNT) continue;
+            t.w[t.gpos[k].at] = gaddr(p);
+            ++k;
+        }
+    }
 
     // Head: the block's entry counter, then its precompiled code (whose
     // fallback is the stream behind it). Inserted in front of the stream.
@@ -1399,6 +1450,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         t.slot_start.swap(c->tx_slot_start);
         t.recs.swap(c->tx_recs);
         t.fixes.swap(c->tx_fixes);
+        t.gpos.swap(c->tx_gpos);
     }
     return b;
 }
