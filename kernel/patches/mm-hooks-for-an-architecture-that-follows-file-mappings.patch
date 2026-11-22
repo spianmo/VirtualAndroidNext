@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] mm: hooks for an architecture that follows file mappings
+
+
+An architecture whose userspace runs on a translator may name translated
+code by the file and the file offset it comes from (UML's engine
+profile). ARCH_HAS_VMA_FILE_HOOKS gives it arch_vma_file_mapped() for a
+file-backed VMA that was mapped or whose range changed, and
+arch_vma_file_unmapped() for a range of one before it goes away or
+changes, called where uprobes follows file mappings (mmap, splits,
+merges and expansions, munmap) and where an mremap copies a VMA (which
+uprobes leaves to the copy of its page tables). A merge's absorbed VMA
+gets no unmap call: the surviving VMA covers its range and is mapped
+again. Without the option the hooks are empty inline functions.
+---
+ include/linux/mm.h | 23 +++++++++++++++++++++++
+ mm/Kconfig         |  7 +++++++
+ mm/vma.c           | 25 +++++++++++++++++++++----
+ 3 files changed, 51 insertions(+), 4 deletions(-)
+
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..f1c018cb2a96ccf627afe495d9ff9336e08e455c 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -4064,6 +4064,29 @@ extern int randomize_va_space;
+ #endif
+ 
+ const char * arch_vma_name(struct vm_area_struct *vma);
++
++#ifdef CONFIG_ARCH_HAS_VMA_FILE_HOOKS
++/*
++ * The architecture follows the file mappings of user address spaces:
++ * arch_vma_file_mapped() for a file-backed VMA that was mapped or whose
++ * range changed (all of [vm_start, vm_end)), arch_vma_file_unmapped() for
++ * [start, end) of a file-backed VMA before it goes away or changes. Both
++ * run with the mmap lock held for writing and may sleep; an architecture
++ * that follows forks too does so in arch_dup_mmap().
++ */
++void arch_vma_file_mapped(struct vm_area_struct *vma);
++void arch_vma_file_unmapped(struct vm_area_struct *vma, unsigned long start,
++			    unsigned long end);
++#else
++static inline void arch_vma_file_mapped(struct vm_area_struct *vma)
++{
++}
++
++static inline void arch_vma_file_unmapped(struct vm_area_struct *vma,
++					  unsigned long start, unsigned long end)
++{
++}
++#endif
+ #ifdef CONFIG_MMU
+ void print_vma_addr(char *prefix, unsigned long rip);
+ #else
+diff --git a/mm/Kconfig b/mm/Kconfig
+index 60f544a757c629e1b97533319427cf1e9d9e6370..6372394ec1244d4c088b8ade80cb98066a7a80c8 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -426,6 +426,13 @@ config SPARSEMEM_VMEMMAP_PREINIT
+ # Select this config option from the architecture Kconfig, if it is preferred
+ # to enable the feature of HugeTLB/dev_dax vmemmap optimization.
+ #
++config ARCH_HAS_VMA_FILE_HOOKS
++	bool
++	help
++	  The architecture follows the file mappings of user address
++	  spaces: arch_vma_file_mapped() and arch_vma_file_unmapped() are
++	  called where uprobes follows them.
++
+ config ARCH_WANT_OPTIMIZE_DAX_VMEMMAP
+ 	bool
+ 
+diff --git a/mm/vma.c b/mm/vma.c
+index 0d4f344956642cf2907990cc583f5d59916a28d9..7570cf6fd5ccc9fbb24ae016859e8c4df383d36c 100644
+--- a/mm/vma.c
++++ b/mm/vma.c
+@@ -282,10 +282,14 @@ static void vma_prepare(struct vma_prepare *vp)
+ {
+ 	if (vp->file) {
+ 		uprobe_munmap(vp->vma, vp->vma->vm_start, vp->vma->vm_end);
++		arch_vma_file_unmapped(vp->vma, vp->vma->vm_start, vp->vma->vm_end);
+ 
+-		if (vp->adj_next)
++		if (vp->adj_next) {
+ 			uprobe_munmap(vp->adj_next, vp->adj_next->vm_start,
+ 				      vp->adj_next->vm_end);
++			arch_vma_file_unmapped(vp->adj_next, vp->adj_next->vm_start,
++					       vp->adj_next->vm_end);
++		}
+ 
+ 		i_mmap_lock_write(vp->mapping);
+ 		if (vp->insert && vp->insert->vm_file) {
+@@ -366,6 +370,10 @@ static void vma_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
+ 			if (vp->adj_next)
+ 				uprobe_mmap(vp->adj_next);
+ 		}
++		/* a merged VMA covers what vp->remove had */
++		arch_vma_file_mapped(vp->vma);
++		if (vp->adj_next)
++			arch_vma_file_mapped(vp->adj_next);
+ 	}
+ 
+ 	if (vp->remove) {
+@@ -394,8 +402,10 @@ static void vma_complete(struct vma_prepare *vp, struct vma_iterator *vmi,
+ 			goto again;
+ 		}
+ 	}
+-	if (vp->insert && vp->file)
++	if (vp->insert && vp->file) {
+ 		uprobe_mmap(vp->insert);
++		arch_vma_file_mapped(vp->insert);
++	}
+ }
+ 
+ /*
+@@ -1355,8 +1365,11 @@ static void vms_complete_munmap_vmas(struct vma_munmap_struct *vms,
+ 
+ 	/* Remove and clean up vmas */
+ 	mas_set(mas_detach, 0);
+-	mas_for_each(mas_detach, vma, ULONG_MAX)
++	mas_for_each(mas_detach, vma, ULONG_MAX) {
++		if (vma->vm_file)
++			arch_vma_file_unmapped(vma, vma->vm_start, vma->vm_end);
+ 		remove_vma(vma);
++	}
+ 
+ 	vm_unacct_memory(vms->nr_accounted);
+ 	validate_mm(mm);
+@@ -1963,6 +1976,8 @@ struct vm_area_struct *copy_vma(struct vm_area_struct **vmap,
+ 			new_vma->vm_ops->open(new_vma);
+ 		if (vma_link(mm, new_vma))
+ 			goto out_vma_link;
++		if (new_vma->vm_file)
++			arch_vma_file_mapped(new_vma);
+ 		*need_rmap_locks = false;
+ 	}
+ 	return new_vma;
+@@ -2634,8 +2649,10 @@ static void __mmap_complete(struct mmap_state *map, struct vm_area_struct *vma)
+ 			mm->locked_vm += map->pglen;
+ 	}
+ 
+-	if (vma->vm_file)
++	if (vma->vm_file) {
+ 		uprobe_mmap(vma);
++		arch_vma_file_mapped(vma);
++	}
+ 
+ 	/*
+ 	 * New (or expanded) vma always get soft dirty status.

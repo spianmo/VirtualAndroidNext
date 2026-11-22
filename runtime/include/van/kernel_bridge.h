@@ -50,7 +50,7 @@
 extern "C" {
 #endif
 
-#define VAN_BRIDGE_ABI_VERSION	3ull
+#define VAN_BRIDGE_ABI_VERSION	4ull
 #define VAN_BRIDGE_MAGIC	0x4744495242524156ull	/* "VANBRIDG" */
 
 /*
@@ -356,6 +356,23 @@ struct van_bridge {
 	 */
 	uint64_t (*engine_run)(uint64_t cpu, void *aspace, void *regs, uint64_t budget, uint64_t step,
 			       struct van_bridge_exit *exit);
+	/*
+	 * File identity of code, for the engine's profile: nonzero when the
+	 * host wants the kernel's engine_map_file() and engine_unmap_file()
+	 * calls (the kernel makes none otherwise)
+	 */
+	uint64_t engine_files;
+	/*
+	 * [va, va + len) of aspace (page aligned) maps the file at path
+	 * (path_len bytes, without a NUL) from file offset offset: the
+	 * engine's profile names code there by the file and its offset, which
+	 * replaces what was declared in the range before. Any vCPU, while
+	 * other vCPUs run.
+	 */
+	void (*engine_map_file)(void *aspace, uint64_t va, uint64_t len, uint64_t offset, const char *path,
+				uint64_t path_len);
+	/* [va, va + len) of aspace maps no file any more (any range) */
+	void (*engine_unmap_file)(void *aspace, uint64_t va, uint64_t len);
 
 	/* ---- the runtime's devices (runtime/include/van/um_host.h) ---- */
 

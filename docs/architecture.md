@@ -92,13 +92,13 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 3, also
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 4, also
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
   idle wait, the log, entropy, the engine (init with the kernel's page
   provider, address spaces, TLB flush, code invalidation, run with budget and single step,
-  kick), the device runtime (`um_host.h`'s calls), vCPU start and hints
+  kick, the files of executable mappings for its profile), the device runtime (`um_host.h`'s calls), vCPU start and hints
   of what a vCPU runs, the fault hook and the fatal end; every slot that
   acts on a vCPU (pending word, timer, idle wait, engine run, TLB flush,
   device-memory run) names it, each vCPU runs on a host carrier thread of

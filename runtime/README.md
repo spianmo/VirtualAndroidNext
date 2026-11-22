@@ -696,8 +696,17 @@ The bridge's errors are Linux errno values on both.
   `<n> vCPUs, <s>/<s>/... s in the engine`, each vCPU's engine time) and
   writes the profile as a hot-set file
   `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
-  not taken; counts since the start; file ids 0, as the kernel passes no
-  file identity yet), logged as `van-kernel: engine profile: wrote <path>`.
+  not taken; counts since the start), logged as `van-kernel: engine
+  profile: wrote <path>`. The table's `engine_files` is set then: the
+  kernel names the file of every executable mapping of a file on a
+  read-only mount (`engine_map_file`: its range, file offset and path as
+  the mapping task sees it) and forgets every file mapping that goes or
+  changes (`engine_unmap_file`); the host declares them to the engine
+  (`van_aspace_map_file()`) with the file id `van::hotset::path_id()` of
+  the path, so blocks there carry the file and the offset, and lists the
+  files in the hot-set files (`file <id> <path>`), which
+  `van_hotset.py check --root <guest root>` checks against the image's
+  files.
   `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
   logs the same line (`van-kernel: engine stats at ...`) with an engine
   that does not profile, and writes no file.
@@ -868,7 +877,10 @@ after the kernel log's last one before the stop; the guest's boot time
 (`/proc/uptime`) grown by at least S, and its real time within 10 s of
 the host's. `--engine-profile <dir>` boots with `engine_profile = <dir>`
 and requires the host's profile line at boot completion and the boot's
-hot-set file there, which `engine/tools/van_hotset.py check` accepts.
+hot-set file there, which `engine/tools/van_hotset.py check` accepts, with
+blocks in files the kernel named; `--profile-root <dir>` (a guest root of
+the image, `make_android_sysroot.py`) checks their words against those
+files.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,

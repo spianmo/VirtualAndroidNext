@@ -70,6 +70,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -279,6 +280,10 @@ struct Host {
     std::mutex aspaces_lock;
     HostAspace* aspaces = nullptr;
     std::atomic<uint64_t> next_aspace_id{1};
+    // the files the kernel named for the profile (engine_map_file), by
+    // their id (van::hotset::path_id of the path); for the hot-set files
+    std::mutex file_names_lock;
+    std::map<uint64_t, std::string> file_names;
 
     // the engine's profile (engine_profile) or stats (engine_stats): the
     // directory of its hot-set files, and the report asked for at boot
@@ -749,6 +754,10 @@ void engine_end_run()
             delete w;
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(g_host.file_names_lock);
+        g_host.file_names.clear();
+    }
     for (Vcpu& v : g_host.vcpus) {
         v.cpu = nullptr;
         v.selected.store(nullptr, std::memory_order_relaxed);
@@ -910,6 +919,27 @@ void tlb_catch_up(Vcpu& v, HostAspace* w, uint64_t& seen)
     seen = g;
 }
 
+// The kernel names the file an executable mapping maps (engine_profile)
+void engine_map_file(void* aspace, uint64_t va, uint64_t len, uint64_t offset, const char* path, uint64_t path_len)
+{
+    auto* w = static_cast<HostAspace*>(aspace);
+    if (!w || !path || !path_len || g_host.profile_dir.empty()) return;
+    const std::string_view name(path, path_len);
+    if (name.find('\n') != std::string_view::npos) return;
+    const uint64_t id = van::hotset::path_id(name);
+    {
+        std::lock_guard<std::mutex> lock(g_host.file_names_lock);
+        g_host.file_names.try_emplace(id, name);
+    }
+    van_aspace_map_file(w->as, va, len, id, offset);
+}
+
+void engine_unmap_file(void* aspace, uint64_t va, uint64_t len)
+{
+    auto* w = static_cast<HostAspace*>(aspace);
+    if (w && len && !g_host.profile_dir.empty()) van_aspace_unmap_file(w->as, va, len);
+}
+
 void engine_flush_cpu_tlb(uint64_t cpu)
 {
     if (valid_cpu(cpu)) van_cpu_flush_tlb(g_host.vcpus[cpu].cpu);
@@ -997,7 +1027,12 @@ void profile_report(const char* when, bool ended)
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     if (g_host.profile_dir.empty()) return;
 
-    const std::string text = van::hotset::text(g_host.engine, {});
+    std::vector<van::hotset::File> files;
+    {
+        std::lock_guard<std::mutex> lock(g_host.file_names_lock);
+        for (const auto& [id, name] : g_host.file_names) files.push_back({id, name});
+    }
+    const std::string text = van::hotset::text(g_host.engine, files);
     for (int n = 1; n < 10000; n++) {
         const std::string path = g_host.profile_dir + "/" + when + "." + std::to_string(n) + ".hotset";
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -1888,6 +1923,9 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.engine_invalidate_code = engine_invalidate_code;
     b.engine_flush_cpu_tlb = engine_flush_cpu_tlb;
     b.engine_run = engine_run;
+    b.engine_files = g_host.profile_dir.empty() ? 0 : 1;
+    b.engine_map_file = engine_map_file;
+    b.engine_unmap_file = engine_unmap_file;
     b.dev_init = dev_init;
     b.dev_dtb = dev_dtb;
     b.dev_start = dev_start;

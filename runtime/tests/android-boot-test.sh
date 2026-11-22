@@ -12,8 +12,8 @@
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
-#                        [--host-page N] [--vcpus N] [--engine-profile <dir>] [--selinux enforcing|permissive]
-#                        [--timeout S] [--scratch <dir>]
+#                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
+#                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -81,14 +81,18 @@
 # of the host's. --engine-profile <dir> boots with the engine profile
 # (engine_profile, runtime/README.md) and requires the host's profile line
 # at boot completion and its hot-set file in <dir>, which
-# engine/tools/van_hotset.py check accepts.
+# engine/tools/van_hotset.py check accepts, with blocks the kernel named
+# by their files; --profile-root <dir> (a guest root of the image, such as
+# engine/harness/tools/make_android_sysroot.py makes) checks their words
+# against those files too.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir>]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
+profile_root=
 vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -109,6 +113,7 @@ while [ $# -gt 0 ]; do
 	--working-set) working_set=$2; shift 2 ;;
 	--suspend) suspend_s=$2; shift 2 ;;
 	--engine-profile) profile_dir=$2; shift 2 ;;
+	--profile-root) profile_root=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -472,9 +477,14 @@ if [ -n "$profile_dir" ]; then
 		fail "no engine profile line at boot completion"
 	grep -q "^van-kernel: engine profile: wrote $profile_dir/boot.1.hotset\$" "$logs/kernel.log" ||
 		fail "no hot-set file of the boot in $profile_dir"
-	checked=$(timeout 600 python3 -I -B "$root/engine/tools/van_hotset.py" check "$profile_dir/boot.1.hotset" \
-		</dev/null 2>&1) || fail "van_hotset.py check: $checked"
-	echo "android-boot-test: engine profile: $profile_dir/boot.1.hotset"
+	checked=$(timeout 600 python3 -I -B "$root/engine/tools/van_hotset.py" check ${profile_root:+--root "$profile_root"} \
+		"$profile_dir/boot.1.hotset" </dev/null 2>&1) || fail "van_hotset.py check: $(echo "$checked" | tail -n 5)"
+	# the kernel named the files of executable mappings (bridge engine_files)
+	named=$(grep -c '^block [0-9]* [0-9a-f]* [0-9a-f]*[1-9a-f][0-9a-f]* ' "$profile_dir/boot.1.hotset" || true)
+	files=$(grep -c '^file ' "$profile_dir/boot.1.hotset" || true)
+	[ "$named" -gt 0 ] && [ "$files" -gt 0 ] || fail "no block of the hot set has a file"
+	echo "android-boot-test: engine profile: $profile_dir/boot.1.hotset ($(echo "$checked" | tail -n 1);" \
+		"$named of them in $files files${profile_root:+, checked against $profile_root})"
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"
