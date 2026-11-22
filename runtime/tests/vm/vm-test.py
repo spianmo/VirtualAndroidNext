@@ -28,8 +28,9 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     host text the guest's clipboard held);
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
-    RAM back (the footprint falls by at least FREED_MIB), and a start in
-    the same process boots once more;
+    RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
+    sampled each second, the lowest counted), and a start in the same
+    process boots once more;
   - every boot runs on all of the guest's vCPUs (--vcpus N, default the
     runtime's: 4 where the host has at least 4 performance cores, else 1):
     van_vm_info's vCPUs started equal its vCPUs.
@@ -67,6 +68,7 @@ OVERRUN = "input event buffer overrun"  # InputReader's, after evdev's buffer ov
 # the search activity (its field's text, selection and focus are gone)
 RELAUNCH = re.compile(r"relaunch: Window\{[^}]*/com\.android\.settings\.intelligence\.search\.SearchActivity\}")
 FREED_MIB = 512  # a stop gives back at least this much of a booted guest's RAM
+SETTLE_S = 30    # the footprint after a stop: sampled each second for this long
 
 
 class Failure(Exception):
@@ -544,16 +546,29 @@ def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
 
 
 def stop_and_check_footprint(probe: Probe) -> None:
-    """A stop of a booted guest: stopped, and its RAM out of the footprint"""
+    """A stop of a booted guest: stopped, and its RAM out of the footprint
+    within SETTLE_S (the system takes the freed pages back over tens of
+    seconds, with pauses: sampled each second for SETTLE_S, the lowest
+    counts)"""
     running = probe.footprint_mib()
     reply = probe.call("stop 60000", timeout=90)
     if probe.info()["state"] != "0":
         raise Failure(f"not stopped: {probe.info()}")
-    time.sleep(1)
-    stopped = probe.footprint_mib()
-    log(f"stop: {reply}; footprint {running} MiB running, {stopped} MiB stopped")
-    if running - stopped < FREED_MIB:
-        raise Failure(f"the stop gave back {running - stopped} MiB, not {FREED_MIB}: the guest's RAM stayed")
+    t0 = time.monotonic()
+    samples: list[tuple[float, int]] = []
+    while True:
+        time.sleep(1)
+        t = time.monotonic() - t0
+        samples.append((t, probe.footprint_mib()))
+        if t >= SETTLE_S:
+            break
+    low = min(f for _, f in samples)
+    first, last = samples[0], samples[-1]
+    log(f"stop: {reply}; footprint {running} MiB running; stopped {first[1]} MiB at {first[0]:.0f} s, "
+        f"{last[1]} MiB at {last[0]:.0f} s, lowest {low} MiB")
+    if running - low < FREED_MIB:
+        raise Failure(f"the stop gave back {running - low} MiB in {last[0]:.0f} s, not {FREED_MIB}: "
+                      "the guest's RAM stayed")
 
 
 def main() -> int:

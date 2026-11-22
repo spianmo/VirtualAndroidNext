@@ -13,7 +13,12 @@ on a stand-in probe and guest with a simulated clock:
     quotes) or markup characters;
   - check_text_and_clipboard(): a failed attempt is tried again only when
     logcat shows the search activity recreated meanwhile (WindowManager's
-    relaunch line), at most three times; any other failure fails at once.
+    relaunch line), at most three times; any other failure fails at once;
+  - stop_and_check_footprint(): the footprint is sampled for SETTLE_S after
+    the stop and the lowest counts: one that pauses at FREED_MIB below the
+    running one and falls later is judged by the later value, one that
+    falls by FREED_MIB only some seconds after the stop passes, and one
+    that never falls that far fails.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -185,6 +190,38 @@ def retries() -> None:
     check(run(["relaunch", "fail"]) == ("attempt 2 failed", 2), "a later failure without a relaunch fails")
 
 
+def footprint(curve, running: int = 2000) -> tuple[str, float, int]:
+    """stop_and_check_footprint() on a stand-in probe whose footprint after
+    the stop is curve(seconds since the stop): the verdict, the seconds it
+    sampled and the footprint it sampled last"""
+    clock = Clock()
+    vt.time.monotonic = clock.monotonic
+    vt.time.sleep = clock.sleep
+    probe = FakeProbe(World((0, 0), (0, 0)))
+    state = {"stopped_at": None}
+
+    def call(line: str, timeout: float = 60) -> str:
+        if line == "footprint":
+            at = state["stopped_at"]
+            mib = running if at is None else curve(clock.t - at)
+            return f"ok footprint {mib << 20}"
+        if line.startswith("stop"):
+            state["stopped_at"] = clock.t
+            return "ok stopped"
+        return "ok"
+
+    probe.call = call
+    probe.footprint_mib = lambda: int(call("footprint").split()[2]) >> 20
+    probe.info = lambda: {"state": "0"}
+    try:
+        vt.stop_and_check_footprint(probe)
+        verdict = ""
+    except vt.Failure as e:
+        verdict = str(e)
+    last = curve(clock.t - state["stopped_at"])
+    return verdict, clock.t - state["stopped_at"], last
+
+
 def main() -> int:
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
@@ -223,6 +260,16 @@ def main() -> int:
     guest.hierarchy = "ERROR: could not get idle state.\n"
     check(guest.field_text().startswith("("), "no hierarchy")
     retries()
+
+    # the footprint after a stop: a run's pause 1 s to 10 s after the stop
+    # (756 MiB of 1268, just FREED_MIB given back), then lower
+    got = footprint(lambda t: 756 if t < 10 else 252, running=1268)
+    check(got[0] == "" and got[2] == 252 and got[1] >= vt.SETTLE_S,
+          f"a footprint that pauses is sampled for the whole settle ({got!r})")
+    got = footprint(lambda t: 1500 if t < 12 else 600)
+    check(got[0] == "", f"RAM given back only 12 s after the stop passes ({got!r})")
+    got = footprint(lambda t: 1800)
+    check("not 512" in got[0] and got[1] >= vt.SETTLE_S, f"RAM that stays fails after the settle ({got!r})")
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1
