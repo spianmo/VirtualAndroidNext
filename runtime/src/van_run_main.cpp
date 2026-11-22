@@ -50,7 +50,7 @@
 #include <string>
 #include <vector>
 
-#include "json.h"
+#include "instance.h"
 #include "kernel_host_platform.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
@@ -90,30 +90,6 @@ uint64_t now_s()
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec);
-}
-
-std::vector<std::string> split_words(const std::string& s)
-{
-    std::vector<std::string> out;
-    std::istringstream in(s);
-    for (std::string w; in >> w;) out.push_back(w);
-    return out;
-}
-
-bool read_text(const std::string& path, std::string& out)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    out = ss.str();
-    return true;
-}
-
-std::string absolute(const std::string& path)
-{
-    char buf[PATH_MAX];
-    return realpath(path.c_str(), buf) ? std::string(buf) : path;
 }
 
 // ---- the kernel process ----
@@ -259,72 +235,38 @@ int main(int argc, char** argv)
     }
     if (kernel.empty() || vm.empty() || logs.empty()) return usage();
     if (access(kernel.c_str(), R_OK) != 0) return usage(("no kernel at " + kernel).c_str());
-    kernel = absolute(kernel);
-    vm = absolute(vm);
-    mkdir(logs.c_str(), 0755);
-    logs = absolute(logs);
+    kernel = van::runtime::absolute_path(kernel);
 
-    // boot.json: guest RAM, the command line and the initrd
-    std::string text, why;
-    van::runtime::json::Value boot;
-    if (!read_text(vm + "/boot.json", text)) return usage(("no boot.json in " + vm + " (run vanimg prepare)").c_str());
-    if (!van::runtime::json::parse(text, boot, &why)) return usage(("boot.json: " + why).c_str());
-    const auto* format = boot.find("format");
-    const auto* ram_mib = boot.find("ram_mib");
-    const auto* cmdline = boot.find("kernel_cmdline");
-    if (!format || !format->is_int() || format->as_int() != 2 || !ram_mib || !ram_mib->is_int() || !cmdline ||
-        !cmdline->is_string())
-        return usage("boot.json: format 2 with ram_mib and kernel_cmdline expected");
-    std::string initrd;
-    if (const auto* ir = boot.find("initrd"); ir && ir->is_object())
-        if (const auto* p = ir->find("path"); p && p->is_string()) initrd = p->as_string();
-    if (!mem) mem = static_cast<unsigned long long>(ram_mib->as_int());
-
-    // the runtime's option file
-    std::string conf = options.empty() ? logs + "/vanrt.conf" : absolute(options);
-    if (options.empty()) {
-        std::ofstream out(conf, std::ios::trunc);
-        out << "format = 1\n"
-            << "boot_json = " << vm << "/boot.json\n"
-            << "console.hvc0 = append:" << logs << "/console.log\n"
-            << "console.hvc1 = append:" << logs << "/logcat.log\n"
-            << "console.input = " << (use_stdin ? "stdin" : "none") << "\n"
-            << "adb.forward = 127.0.0.1:" << adb_port << "\n"
-            << "log = append:" << logs << "/runtime.log\n";
-        if (!extensions.empty()) out << "extensions = " << extensions << "\n";
-        for (const std::string& o : ext_opts) {
-            const size_t eq = o.find('=');
-            if (eq == std::string::npos || eq == 0) return usage("--ext takes <name>.<key>=<value>");
-            out << "ext." << o.substr(0, eq) << " = " << o.substr(eq + 1) << "\n";
-        }
-        if (working_set.empty()) working_set = vm + "/working-set";
-        if (working_set != "none") out << "working_set = " << absolute(working_set) << "\n";
-        for (const std::string& o : rt_opts) {
-            const size_t eq = o.find('=');
-            if (eq == std::string::npos || eq == 0) return usage("--option takes <key>=<value>");
-            out << o.substr(0, eq) << " = " << o.substr(eq + 1) << "\n";
-        }
-        if (!out) return usage(("cannot write " + conf).c_str());
-    }
+    // boot.json: guest RAM, the command line and the initrd; the runtime's
+    // option file (src/instance.h)
+    van::runtime::InstanceOptions io;
+    io.vm = vm;
+    io.logs = logs;
+    io.options_file = options;
+    io.mem_mib = mem;
+    io.adb_port = adb_port;
+    io.use_stdin = use_stdin;
+    io.extensions = extensions;
+    io.ext = ext_opts;
+    io.option = rt_opts;
+    io.working_set = working_set;
+    io.append = append;
+    van::runtime::InstancePlan plan;
+    std::string why;
+    if (!van::runtime::plan_instance(io, &plan, &why)) return usage(why.c_str());
+    logs = plan.logs;
 
     // the kernel's command line
     const std::string self = van::runtime::kernel::platform::self_executable();
     std::vector<std::string> args = {self, kKernelProcess, std::to_string(host_page), std::to_string(vmalloc_mib), kernel};
-    if (!initrd.empty()) args.push_back("initrd=" + initrd);
-    args.push_back("umlmode=engine");
-    args.push_back("mem=" + std::to_string(mem) + "M");
-    args.push_back("vanrt=" + conf);
-    args.push_back("console=hvc0");
-    for (const std::string& w : split_words(cmdline->as_string())) args.push_back(w);
-    for (const std::string& w : split_words(append)) args.push_back(w);
+    args.insert(args.end(), plan.kernel_args.begin(), plan.kernel_args.end());
 
     std::string command = "van-run: timeout " + std::to_string(timeout_s) + "s:";
     for (size_t i = 1; i < args.size(); i++) command += " " + args[i];
     std::fprintf(stderr, "%s\n", command.c_str());
     {
         std::ofstream(logs + "/command.txt", std::ios::trunc) << command << '\n';
-        for (const char* name : {"console.log", "logcat.log", "runtime.log", "kernel.log"})
-            std::ofstream(logs + "/" + name, std::ios::trunc);
+        van::runtime::empty_logs(logs);
     }
 
     // the kernel process: its own process group; standard output and error

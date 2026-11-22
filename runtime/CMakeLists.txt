@@ -31,6 +31,7 @@ add_library(van_runtime STATIC
     src/config.cpp
     src/device_memory.cpp
     src/host_io.cpp
+    src/instance.cpp
     src/json.cpp
     src/runtime.cpp
     src/um_host.cpp
