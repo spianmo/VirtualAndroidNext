@@ -1,0 +1,83 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Apple: a post hook with the posted color buffer's ANGLE texture
+
+FrameBuffer's post (rcFBPost, compose) calls the hook set with
+gfxstream_set_post_texture_hook() on the posting thread, with the
+FrameBuffer's lock held and its pbuffer helper context current, after the
+color buffer's sync waited: it gets the display (0), the posted
+ColorBuffer's texture as the GLES library underneath the translator names
+it (ANGLE's; glGetGlobalTexName) and its size. The hook can then blit the
+texture with ANGLE's own calls on the context that is current, into an
+IOSurface-backed pbuffer of EGL_ANGLE_iosurface_client_buffer, instead of a
+CPU readback. Every GL binding it changes it must restore (the
+translator's state cache). No hook: unchanged.
+
+VirtualAndroidNext (gfx/README.md, Patches), after the author's earlier
+libva_gfx. Its code is under __APPLE__.
+
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -23,6 +23,7 @@
+ #endif
+ #include <time.h>
+ 
++#include <atomic>
+ #include <iomanip>
+ #include <mutex>
+ #include <optional>
+@@ -40,6 +41,9 @@
+ #include "host/gl/yuv_converter.h"
+ #include "gl/gles2_dec/gles2_dec.h"
+ #include "gl/glestranslator/egl/egl_global_info.h"
++#ifdef __APPLE__
++#include "host/gl/color_buffer_gl.h"
++#endif
+ #endif
+ 
+ #include "color_buffer.h"
+@@ -2813,7 +2817,26 @@
+     }
+ 
+     return posted.Succeeded();
++}
++
++#if defined(__APPLE__) && GFXSTREAM_ENABLE_HOST_GLES
++// VirtualAndroidNext: the post hook of an Apple host. Called for every post
++// on the posting thread, with the FrameBuffer's lock held and its pbuffer
++// helper context current: |global_tex| names the posted ColorBuffer's
++// texture in the GLES library underneath the translator (ANGLE), whose
++// context is current, so the hook can blit it with ANGLE's own calls.
++extern "C" {
++typedef void (*gfxstream_post_texture_hook_t)(void* ctx, uint32_t display_id, uint32_t global_tex,
++                                              uint32_t width, uint32_t height);
++static std::atomic<gfxstream_post_texture_hook_t> sPostTextureHook{nullptr};
++static std::atomic<void*> sPostTextureHookCtx{nullptr};
++__attribute__((visibility("default"))) void gfxstream_set_post_texture_hook(
++    gfxstream_post_texture_hook_t hook, void* ctx) {
++    sPostTextureHookCtx.store(ctx);
++    sPostTextureHook.store(hook);
+ }
++}
++#endif
+ 
+ AsyncResult FrameBuffer::Impl::postImpl(HandleType p_colorbuffer, Post::CompletionCallback callback,
+                                         bool needLockAndBind, bool repaint) {
+@@ -2848,6 +2871,17 @@
+     m_lastPostedColorBuffer = p_colorbuffer;
+ 
+     colorBuffer->touch();
++#if defined(__APPLE__) && GFXSTREAM_ENABLE_HOST_GLES
++    if (const gfxstream_post_texture_hook_t hook = sPostTextureHook.load(); hook && m_emulationGl) {
++        RecursiveScopedContextBind hookBind(getPbufferSurfaceContextHelper());
++        gl::ColorBufferGl* colorBufferGl = colorBuffer->getColorBufferGl();
++        if (hookBind.isOk() && colorBufferGl) {
++            colorBufferGl->waitSync();
++            hook(sPostTextureHookCtx.load(), 0, gl::s_gles2.glGetGlobalTexName(colorBufferGl->getTexture()),
++                 colorBufferGl->getWidth(), colorBufferGl->getHeight());
++        }
++    }
++#endif
+     if (m_subWin) {
+         Post postCmd;
+         postCmd.cmd = PostCmd::Post;

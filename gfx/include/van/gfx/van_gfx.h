@@ -24,6 +24,10 @@
  *  - Sync, DMA, memory, present and log callbacks run on renderer threads
  *    without the pipe lock; they must not block on the guest or call back
  *    into van_gfx.
+ *
+ * Frames come only after guest posts (rcFBPost, rcCompose): nothing is
+ * presented while the guest posts nothing, and the guest's vsync stays at
+ * refresh_hz.
  */
 #ifndef VAN_GFX_VAN_GFX_H
 #define VAN_GFX_VAN_GFX_H
@@ -35,7 +39,7 @@
 extern "C" {
 #endif
 
-#define VAN_GFX_ABI_VERSION 3u
+#define VAN_GFX_ABI_VERSION 4u
 
 struct AndroidPipeFuncs; /* devices/include/van/devices/android_pipe.h */
 
@@ -78,6 +82,24 @@ typedef struct VanGfxFrame {
     const uint8_t *rgba;
     uint64_t frame_number; /* guest posts so far (posts during a readback coalesce) */
 } VanGfxFrame;
+
+/* A posted guest frame in a host surface (Apple hosts; gfx/README.md,
+ * Frames): the library blits the posted color buffer on the GPU into one of
+ * surface_count IOSurfaces of the color buffer's size, BGRA8 ('BGRA'), row
+ * 0 = top, which it owns for the life of the process; the CPU never touches
+ * the pixels. It writes a surface that is neither the last presented one
+ * nor in use (IOSurfaceIsInUse(): a host that shows a surface increments
+ * its use count), unless every other one is in use. */
+typedef struct VanGfxSurfaceFrame {
+    uint32_t display_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t surface_index; /* 0 .. surface_count - 1 */
+    uint32_t surface_count;
+    uint32_t pixel_format;  /* 'BGRA' (0x42475241) */
+    void *surface;          /* IOSurfaceRef; retained by the library */
+    uint64_t frame_number;  /* posts that reached a surface so far */
+} VanGfxSurfaceFrame;
 
 enum VanGfxLogLevel {
     VAN_GFX_LOG_ERROR = 1,
@@ -136,6 +158,12 @@ typedef struct VanGfxConfig {
     int (*map_user_memory)(void *opaque, uint64_t gpa, void *host, uint64_t size);
     void (*unmap_user_memory)(void *opaque, uint64_t gpa, uint64_t size);
     void *memory_opaque;
+    /* Apple hosts: after guest posts on display 0, on the library's frame
+     * thread, the surface the last post was blitted into (posts made since
+     * the last call coalesce into the latest; called before present). It
+     * must not block for long. NULL: no surfaces; ignored elsewhere. */
+    void (*present_surface)(void *opaque, const VanGfxSurfaceFrame *frame);
+    void *present_surface_opaque;
 } VanGfxConfig;
 
 typedef struct VanGfxInfo {

@@ -13,6 +13,10 @@
 //                              [--out <dir>] <case>
 // Each case runs in its own process (one renderer per process).
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOSurface/IOSurfaceRef.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -24,6 +28,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -156,6 +161,55 @@ void on_present(void*, const VanGfxFrame* f)
     g_frames.cv.notify_all();
 }
 
+#ifdef __APPLE__
+// The surface present path: the surface of each presented post, its pixels
+// as RGBA (row 0 = top) read on the CPU here, never by the library
+struct Surfaces {
+    std::mutex mu;
+    std::condition_variable cv;
+    uint64_t frame = 0;
+    uint32_t width = 0, height = 0, index = 0, count = 0, format = 0;
+    std::vector<uint8_t> rgba;
+    int with_pipe_lock = 0;
+    std::set<void*> seen;
+} g_surfaces;
+
+void on_surface(void*, const VanGfxSurfaceFrame* f)
+{
+    const bool locked = PipeCore::global().held_by_current_thread();
+    auto* s = static_cast<IOSurfaceRef>(f->surface);
+    std::vector<uint8_t> rgba(size_t{f->width} * f->height * 4);
+    if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, nullptr) == 0) {  // kIOReturnSuccess
+        const auto* base = static_cast<const uint8_t*>(IOSurfaceGetBaseAddress(s));
+        const size_t stride = IOSurfaceGetBytesPerRow(s);
+        for (uint32_t y = 0; y < f->height; y++) {
+            for (uint32_t x = 0; x < f->width; x++) {
+                const uint8_t* p = base + y * stride + size_t{x} * 4;  // B G R A
+                uint8_t* q = &rgba[(size_t{y} * f->width + x) * 4];
+                q[0] = p[2];
+                q[1] = p[1];
+                q[2] = p[0];
+                q[3] = p[3];
+            }
+        }
+        IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, nullptr);
+    }
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        if (locked) g_surfaces.with_pipe_lock++;
+        g_surfaces.frame = f->frame_number;
+        g_surfaces.width = f->width;
+        g_surfaces.height = f->height;
+        g_surfaces.index = f->surface_index;
+        g_surfaces.count = f->surface_count;
+        g_surfaces.format = f->pixel_format;
+        g_surfaces.rgba = std::move(rgba);
+        g_surfaces.seen.insert(f->surface);
+    }
+    g_surfaces.cv.notify_all();
+}
+#endif
+
 void on_log(void*, int level, const char* message)
 {
     std::fprintf(stderr, "[van_gfx %d] %s\n", level, message);
@@ -219,6 +273,9 @@ int start_renderer(bool shared_slots = false)
     cfg.sync = VanGfxSyncHost{nullptr, sync_create_timeline, sync_create_fence, sync_timeline_inc,
                               sync_destroy_timeline, sync_register_trigger_wait};
     cfg.present = on_present;
+#ifdef __APPLE__
+    cfg.present_surface = on_surface;
+#endif
     cfg.log = on_log;
     cfg.min_log_level = VAN_GFX_LOG_INFO;
     if (shared_slots) {
@@ -795,6 +852,22 @@ TEST(protocol)
     CHECK(g_api.read_screen(screen.data(), screen.size(), &sw, &sh) == 0);
     CHECK(sw == kW && sh == kH && screen == frame);
     write_png(frame, kW, kH, "gfx-protocol-upload.png");
+#ifdef __APPLE__
+    // the surface of the same post (handed out before the readback), the
+    // same pixels through the GPU blit, row 0 = top
+    void* first_surface = nullptr;
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        CHECK(g_surfaces.frame >= 1);
+        CHECK(g_surfaces.width == kW && g_surfaces.height == kH);
+        CHECK(g_surfaces.count == 3 && g_surfaces.index < 3 && g_surfaces.format == 0x42475241);
+        CHECK(g_surfaces.rgba == pattern);
+        if (g_surfaces.rgba != pattern && g_surfaces.rgba.size() == pattern.size())
+            std::printf("surface row 0 %s, last row %s\n", rgba(&g_surfaces.rgba[0]).c_str(),
+                        rgba(&g_surfaces.rgba[size_t{kH - 1} * kW * 4]).c_str());
+        first_surface = g_surfaces.seen.empty() ? nullptr : *g_surfaces.seen.begin();
+    }
+#endif
     {
         std::lock_guard lock(g_frames.mu);
         before = g_frames.count;
@@ -803,6 +876,37 @@ TEST(protocol)
     frame = last_frame();
     CHECK(frame == drawn);
     write_png(frame, kW, kH, "gfx-protocol-gles.png");
+#ifdef __APPLE__
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        CHECK(g_surfaces.rgba == drawn);
+        // the next post went to another surface of the ring
+        CHECK(g_surfaces.seen.size() == 2 && first_surface);
+    }
+#endif
+    // Frames only after posts: none while nothing is posted
+    {
+        std::lock_guard lock(g_frames.mu);
+        before = g_frames.count;
+    }
+#ifdef __APPLE__
+    uint64_t surfaces_before;
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        surfaces_before = g_surfaces.frame;
+    }
+#endif
+    std::this_thread::sleep_for(500ms);
+    {
+        std::lock_guard lock(g_frames.mu);
+        CHECK(g_frames.count == before);
+    }
+#ifdef __APPLE__
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        CHECK(g_surfaces.frame == surfaces_before);
+    }
+#endif
 
     // Native sync: rcCreateSyncKHR, then goldfish_sync's TRIGGER_HOST_WAIT
     // (the handler gfxstream registered) must signal the timeline once.
@@ -846,6 +950,12 @@ TEST(protocol)
     std::printf("teardown %lld ms\n", static_cast<long long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
     CHECK(g_api.read_screen(screen.data(), screen.size(), &sw, &sh) == -1);
+#ifdef __APPLE__
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        CHECK(g_surfaces.with_pipe_lock == 0);
+    }
+#endif
     std::lock_guard lock(g_frames.mu);
     CHECK(g_frames.with_pipe_lock == 0);
 }
