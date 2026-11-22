@@ -1890,16 +1890,25 @@ bool wait_for_vcpu0()
 
 // Joins the carriers of vCPUs 1.. once their entries returned (the kernel
 // returns from its entry after them) or they left the kernel; one that has
-// not after a while is reported and left. Whether every one was joined.
+// not is reported and left kJoinWaitNs after the join began or, once a
+// stop was requested, kStopGiveUpNs after the request (the bound of the
+// whole stop). Whether every one was joined.
+constexpr uint64_t kJoinWaitNs = 10'000'000'000ull;
+
 bool join_secondaries()
 {
     bool all = true;
-    const uint64_t deadline = plat::monotonic_ns() + 10'000'000'000ull;
+    const uint64_t began = plat::monotonic_ns();
+    const auto deadline = [began] {
+        std::lock_guard<std::mutex> lock(g_stop.lock);
+        return g_host.stop_requested.load(std::memory_order_acquire) ? g_stop.requested_at + kStopGiveUpNs
+                                                                      : began + kJoinWaitNs;
+    };
     for (unsigned i = 1; i < g_host.ncpus; i++) {
         Vcpu& v = g_host.vcpus[i];
         if (!v.started.load(std::memory_order_acquire)) continue;
         while (!v.known.load(std::memory_order_acquire) || v.alive.load(std::memory_order_acquire)) {
-            if (plat::monotonic_ns() >= deadline) break;
+            if (plat::monotonic_ns() >= deadline()) break;
             usleep(1000);
         }
         if (v.alive.load(std::memory_order_acquire) || !v.known.load(std::memory_order_acquire)) {

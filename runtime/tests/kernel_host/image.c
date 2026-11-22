@@ -29,6 +29,10 @@
 // lock and then for an answer of vCPU 3 (an IPI's wait) without any bridge
 // call, and vCPU 3 answers between its idle waits; the host's stop request
 // must make them all leave (the vCPUs there are, up to four).
+//
+// With the word "stuck" (and more than one vCPU) it starts vCPU 1, and
+// both spin forever without any bridge call once vCPU 1 runs: a stop
+// request can never make them leave.
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -365,6 +369,29 @@ static int64_t stop(const struct van_bridge* b)
     }
 }
 
+// ---- the stuck mode ----
+
+static volatile uint64_t stuck_running;
+
+static void stuck_secondary(uint64_t cpu)
+{
+    (void)cpu;
+    stuck_running = 1;
+    for (;;)
+        __asm__ volatile("" ::: "memory");
+}
+
+static int64_t stuck(const struct van_bridge* b)
+{
+    g_b = b;
+    if (b->ncpus < 2) return -1;
+    if (b->vcpu_start(1, stuck_secondary) != 0) return -4;
+    while (!stuck_running)
+        ;
+    for (;;)
+        __asm__ volatile("" ::: "memory");
+}
+
 int64_t van_kernel_entry(const struct van_bridge* b);
 
 int64_t van_kernel_entry(const struct van_bridge* b)
@@ -375,6 +402,7 @@ int64_t van_kernel_entry(const struct van_bridge* b)
     if (has_word(b->cmdline, "smp")) return smp(b);
     if (has_word(b->cmdline, "fill")) return fill(b);
     if (has_word(b->cmdline, "stop")) return stop(b);
+    if (has_word(b->cmdline, "stuck")) return stuck(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages

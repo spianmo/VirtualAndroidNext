@@ -49,7 +49,13 @@
 // first milliseconds on, must reach the image's hook all the same. Not in
 // a ThreadSanitizer build, whose own pthread_create() must start threads.
 //
-//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop]
+// runtime-kernel-host-stuck ("stuck"): a run of the image's stuck mode on 2
+// vCPUs, which never reach a stop point, asked to stop once both started:
+// it fails 30 s to 34 s after the request with the vCPUs left running (the
+// bound counts from the request for every vCPU), and another run in the
+// process is refused.
+//
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop|stuck]
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -59,6 +65,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -422,6 +429,44 @@ int stop_test(van_kernel_host_options o)
     return smp_test(o);
 }
 
+// A run whose two vCPUs never reach a stop point (the image's stuck mode),
+// asked to stop: van_kernel_host_run() returns -1 between 30 s and 34 s
+// after the request (vCPU 0's carrier and the others count from the
+// request), and the process runs no kernel again. The carriers still spin:
+// the process ends without its exit handlers.
+[[noreturn]] void stuck_test(van_kernel_host_options o)
+{
+    o.cmdline = "mem=4M stuck";
+    o.vcpus = 2;
+    o.stall_ms = UINT64_MAX;  // no stall reports of the spinning vCPUs
+    std::atomic<uint64_t> asked{0};
+    std::thread stopper([&] { stop_when_started(2, &asked); });
+    char error[512] = {};
+    const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+    const uint64_t done = now_ns();
+    stopper.join();
+    const uint64_t ms = asked.load() ? (done - asked.load()) / 1000000ull : 0;
+    std::fprintf(stderr, "stuck: result %lld (%s), ended %llu ms after the request\n", static_cast<long long>(got),
+                 error, static_cast<unsigned long long>(ms));
+    int rc = 0;
+    if (got != -1 || !std::strstr(error, "did not leave the kernel")) {
+        std::fprintf(stderr, "FAIL: the run did not fail on the vCPUs that did not leave\n");
+        rc = 1;
+    } else if (!asked.load() || ms < 30000 || ms > 34000) {
+        std::fprintf(stderr, "FAIL: the run did not give up 30 s after the stop request\n");
+        rc = 1;
+    } else {
+        char again[512] = {};
+        if (van_kernel_host_run(&o, again, sizeof(again)) != -1 || !std::strstr(again, "a kernel runs")) {
+            std::fprintf(stderr, "FAIL: another run was not refused: %s\n", again);
+            rc = 1;
+        }
+    }
+    if (!rc) std::fprintf(stderr, "ok\n");
+    std::fflush(stderr);
+    _exit(rc);
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -430,8 +475,10 @@ int main(int argc, char** argv)
     const bool smp = argc == 4 && std::strcmp(argv[3], "smp") == 0;
     const bool release = argc == 4 && std::strcmp(argv[3], "release") == 0;
     const bool stop = argc == 4 && std::strcmp(argv[3], "stop") == 0;
-    if (argc != 3 && !stall && !smp && !release && !stop) {
-        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp|release|stop]\n");
+    const bool stuck = argc == 4 && std::strcmp(argv[3], "stuck") == 0;
+    if (argc != 3 && !stall && !smp && !release && !stop && !stuck) {
+        std::fprintf(stderr,
+                     "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp|release|stop|stuck]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -447,6 +494,7 @@ int main(int argc, char** argv)
     if (stall) return stall_test(o);
     if (release) return release_test(o);
     if (stop) return stop_test(o);
+    if (stuck) stuck_test(o);
 #ifdef __linux__
     if (!platform_register_kept()) {
         std::fprintf(stderr, "FAIL: fault_write() changed the frame's platform register\n");
