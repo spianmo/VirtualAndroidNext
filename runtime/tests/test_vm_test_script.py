@@ -10,12 +10,19 @@ on a stand-in probe and guest with a simulated clock:
     SurfaceFlinger composited fail;
   - Guest.field_text(): the search field's text from the hierarchy, also
     when the text has a double quote (the dump then quotes it with single
-    quotes) or markup characters.
+    quotes) or markup characters;
+  - check_text_and_clipboard(): a failed attempt is tried again only when
+    logcat shows the search activity recreated meanwhile (WindowManager's
+    relaunch line), at most three times; any other failure fails at once.
+
+Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,6 +132,59 @@ class FakeTime:
         self.sleep = None
 
 
+RELAUNCH_LINE = ("11-22 13:13:45.333   562  1217 I WindowManager: finishDrawing of relaunch: Window{b56b25b u0 "
+                 "com.android.settings.intelligence/com.android.settings.intelligence.search.SearchActivity} 1405ms\n")
+OTHER_RELAUNCH = ("11-22 13:13:22.821   567   978 I WindowManager: finishDrawing of relaunch: Window{c60fab2 u0 "
+                  "com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher} 1717ms\n")
+
+
+def retries() -> None:
+    """check_text_and_clipboard()'s retry rule on a stand-in attempt that
+    appends to logcat.log"""
+    scratch = os.environ.get("VAN_TEST_SCRATCH") or tempfile.mkdtemp()
+    os.makedirs(scratch, exist_ok=True)
+    logcat = os.path.join(scratch, "logcat.log")
+
+    def run(outcomes: list[str]) -> tuple[str, int]:
+        """outcomes per attempt: "ok", "fail" or "relaunch" (a failure after
+        a recreated activity), "other" (a failure after another window's
+        relaunch); the verdict and the attempts made"""
+        with open(logcat, "w") as f:
+            f.write("11-22 13:00:00.000     1     1 I init: start\n")
+        calls = []
+
+        def once(probe, guest, logs) -> None:
+            what = outcomes[len(calls)]
+            calls.append(what)
+            if what == "ok":
+                return
+            if what in ("relaunch", "other"):
+                with open(os.path.join(logs, "logcat.log"), "a") as f:
+                    f.write(RELAUNCH_LINE if what == "relaunch" else OTHER_RELAUNCH)
+            raise vt.Failure(f"attempt {len(calls)} failed")
+
+        saved_once, saved_resumed = vt.text_and_clipboard_once, vt.Guest.resumed
+        vt.text_and_clipboard_once = once
+        vt.Guest.resumed = lambda self: "com.android.launcher3/.Launcher"
+        probe = FakeProbe(World((0, 0), (0, 0)))
+        probe.call = lambda line, timeout=60: "ok"
+        guest = FakeGuest(probe, World((0, 0), (0, 0)))
+        try:
+            vt.check_text_and_clipboard(probe, guest, scratch)
+            return "", len(calls)
+        except vt.Failure as e:
+            return str(e), len(calls)
+        finally:
+            vt.text_and_clipboard_once, vt.Guest.resumed = saved_once, saved_resumed
+
+    check(run(["ok"]) == ("", 1), "a passing attempt: once")
+    check(run(["fail", "ok"]) == ("attempt 1 failed", 1), "a failure without a recreated activity fails at once")
+    check(run(["other", "ok"]) == ("attempt 1 failed", 1), "another window's relaunch does not count")
+    check(run(["relaunch", "ok"]) == ("", 2), "after a recreated search activity: again")
+    check(run(["relaunch", "relaunch", "relaunch"]) == ("attempt 3 failed", 3), "three attempts at most")
+    check(run(["relaunch", "fail"]) == ("attempt 2 failed", 2), "a later failure without a relaunch fails")
+
+
 def main() -> int:
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
@@ -162,6 +222,7 @@ def main() -> int:
     check(guest.field_text() == "你好", "a CJK text")
     guest.hierarchy = "ERROR: could not get idle state.\n"
     check(guest.field_text().startswith("("), "no hierarchy")
+    retries()
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1

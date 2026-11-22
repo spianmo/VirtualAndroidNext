@@ -417,12 +417,13 @@ over the selection, CJK text through the paste, the host's clipboard
 pasted, the field's text copied back to the host's clipboard (Ctrl+A,
 `KEY_COPY`), the same copy again after a host text, a paste of that copy
 after the guest's clipboard held another text (in a fresh, focused search
-activity, again up to three times when the field lost its text, as the
-young system may recreate the activity); an in-process reboot and a second
+activity; up to three times, again only after a failure while logcat shows
+the activity's window relaunched: a configuration change of the young
+system recreates it); an in-process reboot and a second
 boot; a stop within its bound that gives the guest's RAM back (the
 probe's footprint falls by at least 512 MiB) and a start in the same
 process. `runtime-vm-test-script` (tooling) checks the script's frame
-windows and its reading of the search field on stand-ins.
+windows, its reading of the search field and its retry rule on stand-ins.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
 

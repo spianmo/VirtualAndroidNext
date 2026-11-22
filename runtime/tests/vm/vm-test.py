@@ -59,6 +59,9 @@ EMPTY = (360.0, 300.0)   # an empty spot of its home screen
 # every character the text path types as keys of the US layout (vm_input.h)
 KEY_TEXT = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) not in "`~")
 OVERRUN = "input event buffer overrun"  # InputReader's, after evdev's buffer overran
+# WindowManager's, when a configuration change of the young system recreated
+# the search activity (its field's text, selection and focus are gone)
+RELAUNCH = re.compile(r"relaunch: Window\{[^}]*/com\.android\.settings\.intelligence\.search\.SearchActivity\}")
 FREED_MIB = 512  # a stop gives back at least this much of a booted guest's RAM
 
 
@@ -409,12 +412,8 @@ def check_input(probe: Probe, guest: Guest) -> None:
     guest.wait("the launcher after KEY_HOME", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 
 
-class FieldMismatch(Failure):
-    pass
-
-
 def field_holds(guest: Guest, what: str, want: str, timeout: float) -> None:
-    """The search field holds want; a FieldMismatch with what it holds"""
+    """The search field holds want; a Failure with what it holds"""
     seen = [""]
 
     def check() -> bool:
@@ -424,16 +423,26 @@ def field_holds(guest: Guest, what: str, want: str, timeout: float) -> None:
     try:
         guest.wait(what, check, timeout, 5)
     except Failure as e:
-        raise FieldMismatch(f"{what}: the search field holds {seen[0]!r}, not {want!r}") from e
+        raise Failure(f"{what}: the search field holds {seen[0]!r}, not {want!r}") from e
+
+
+def logcat_lines(logs: str, pred) -> int:
+    """The lines of logcat.log for which pred holds"""
+    try:
+        with open(os.path.join(logs, "logcat.log"), encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if pred(line))
+    except OSError:
+        return 0
 
 
 def overruns(logs: str) -> int:
-    """InputReader's reports of an input buffer overrun in logcat.log"""
-    try:
-        with open(os.path.join(logs, "logcat.log"), encoding="utf-8", errors="replace") as f:
-            return sum(1 for line in f if OVERRUN in line)
-    except OSError:
-        return 0
+    """InputReader's reports of an input buffer overrun"""
+    return logcat_lines(logs, lambda line: OVERRUN in line)
+
+
+def relaunches(logs: str) -> int:
+    """The search activity recreated (RELAUNCH)"""
+    return logcat_lines(logs, lambda line: RELAUNCH.search(line) is not None)
 
 
 def select_all_and_copy(probe: Probe, want: str) -> None:
@@ -509,16 +518,18 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
 
 def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
     """Typed and pasted text, the clipboard both ways; again (up to three
-    times) when the field lost its text: the activity may be recreated by a
-    configuration change of the young system (its window relaunched)"""
+    times) when the attempt failed and the search activity was recreated
+    meanwhile: a configuration change of the young system relaunches its
+    window, which loses the field's text, selection and keys"""
     for attempt in range(1, 4):
+        before = relaunches(logs)
         try:
             text_and_clipboard_once(probe, guest, logs)
             break
-        except FieldMismatch as e:
-            if attempt == 3:
+        except Failure as e:
+            if attempt == 3 or relaunches(logs) == before:
                 raise
-            log(f"attempt {attempt}: {e}; again")
+            log(f"attempt {attempt}: {e}; the search activity was recreated meanwhile: again")
     probe.call(f"key {KEY_HOME}")
     guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 
