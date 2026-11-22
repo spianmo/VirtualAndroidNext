@@ -37,6 +37,7 @@ struct van_vm {
     van_vm_options options{};
     van_vm_callbacks callbacks{};
     std::string kernel, instance, logs, gfx, working_set;
+    uint64_t vcpus = 1;  // offered to every run
     std::vector<std::string> option_lines;
 
     std::mutex mu;  // the fields below
@@ -180,6 +181,7 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         o.image = vm->kernel.c_str();
         o.cmdline = cmdline.c_str();
         o.host_page_size = vm->options.host_page;
+        o.vcpus = vm->vcpus;
         o.log = kernel_log;
         o.log_opaque = vm;
         char error[512] = {};
@@ -309,6 +311,12 @@ VAN_VM_EXPORT int van_vm_create(const van_vm_options* options, const van_vm_call
     }
     auto* vm = new van_vm;
     vm->options = *options;
+    vm->vcpus = options->vcpus ? options->vcpus : van_kernel_host_default_vcpus();
+    if (vm->vcpus > VAN_BRIDGE_MAX_CPUS) {
+        delete vm;
+        set_error(error, error_size, "too many vCPUs");
+        return -1;
+    }
     if (callbacks) vm->callbacks = *callbacks;
     vm->kernel = van::runtime::absolute_path(options->kernel);
     vm->instance = options->instance;
@@ -437,6 +445,10 @@ VAN_VM_EXPORT int van_vm_get_info(van_vm* vm, van_vm_info* info)
         std::snprintf(info->error, sizeof(info->error), "%s", vm->error.c_str());
     }
     info->frames = vm->frames.load();
+    info->vcpus = static_cast<uint32_t>(vm->vcpus);
+    van_kernel_host_stats st{};
+    st.size = sizeof(st);
+    if (van_kernel_host_get_stats(&st) == 0) info->vcpus_started = static_cast<uint32_t>(st.vcpus_started);
     std::snprintf(info->renderer, sizeof(info->renderer), "%s", android::renderer_name().c_str());
     with_runtime([&](Runtime& rt) {
         info->adb_port = rt.adb_port();

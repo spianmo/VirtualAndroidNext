@@ -2063,6 +2063,8 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     return result;
 }
 
+extern "C" uint64_t van_kernel_host_default_vcpus(void) { return plat::performance_cores() >= 4 ? 4 : 1; }
+
 extern "C" int van_kernel_host_request_stop(void)
 {
     {

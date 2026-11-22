@@ -7,7 +7,7 @@
 // standard output; events (state changes, the guest's clipboard) are lines
 // of their own. Text travels hex-encoded.
 //
-//   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx>
+//   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N]
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
@@ -188,15 +188,18 @@ int touch(van_vm* vm, uint32_t id, bool down, float x, float y)
 int main(int argc, char** argv)
 {
     std::string kernel, instance, logs, gfx;
+    uint64_t vcpus = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         if (a == "--kernel") kernel = argv[i + 1];
         else if (a == "--instance") instance = argv[i + 1];
         else if (a == "--logs") logs = argv[i + 1];
         else if (a == "--gfx") gfx = argv[i + 1];
+        else if (a == "--vcpus") vcpus = std::strtoull(argv[i + 1], nullptr, 10);
     }
     if (kernel.empty() || instance.empty() || logs.empty()) {
-        std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>]\n");
+        std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>] "
+                     "[--vcpus N]\n");
         return 2;
     }
     van_vm_options o{};
@@ -206,6 +209,7 @@ int main(int argc, char** argv)
     o.logs = logs.c_str();
     o.gfx = gfx.empty() ? nullptr : gfx.c_str();
     o.working_set = "none";
+    o.vcpus = vcpus;  // 0: the default
     van_vm_callbacks cb{};
     cb.size = sizeof(cb);
     cb.state = on_state;
@@ -233,7 +237,9 @@ int main(int argc, char** argv)
             say("ok info state=" + std::to_string(info.state) + " boots=" + std::to_string(info.boots) +
                 " adb=" + std::to_string(info.adb_port) + " frames=" + std::to_string(info.frames) +
                 " display=" + std::to_string(info.display_width) + "x" + std::to_string(info.display_height) +
-                " exit=" + std::to_string(info.exit_status) + " renderer=" + hex(info.renderer, std::strlen(info.renderer)) +
+                " exit=" + std::to_string(info.exit_status) + " vcpus=" + std::to_string(info.vcpus) +
+                " started=" + std::to_string(info.vcpus_started) +
+                " renderer=" + hex(info.renderer, std::strlen(info.renderer)) +
                 " error=" + hex(info.error, std::strlen(info.error)));
         } else if (cmd == "frames") {
             std::string s;

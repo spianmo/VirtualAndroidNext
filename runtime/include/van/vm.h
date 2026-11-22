@@ -29,7 +29,7 @@
 extern "C" {
 #endif
 
-#define VAN_VM_ABI_VERSION 1u
+#define VAN_VM_ABI_VERSION 2u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -85,6 +85,10 @@ typedef struct van_vm_options {
 	const char *working_set;
 	/* NULL-terminated "<key>=<value>" lines added to the runtime's option file */
 	const char *const *options;
+	/* vCPUs offered to the kernel: 0 for the default, 4 where the host has
+	 * at least 4 performance cores, else 1 (van/kernel_host.h,
+	 * van_kernel_host_default_vcpus()) */
+	uint64_t vcpus;
 } van_vm_options;
 
 typedef struct van_vm_info {
@@ -99,6 +103,8 @@ typedef struct van_vm_info {
 	int64_t exit_status;	/* the last run's (van_kernel_host_run()) */
 	char error[256];	/* why it failed */
 	char renderer[256];	/* GL_RENDERER of the renderer */
+	uint32_t vcpus;		/* vCPUs the runs are offered */
+	uint32_t vcpus_started;	/* of the run in progress or the last one, vCPU 0 included */
 } van_vm_info;
 
 /* One finger: id 0..9; x, y in display pixels (0..width, 0..height);

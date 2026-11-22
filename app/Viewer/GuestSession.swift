@@ -63,6 +63,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var detail = "Not started"
     @Published private(set) var frames: UInt64 = 0
     @Published private(set) var renderer = ""
+    /// vCPUs of the guest's runs (van_vm_info), 0 before the first
+    @Published private(set) var vcpus = 0
     @Published var image: URL? {
         didSet { UserDefaults.standard.set(image?.path, forKey: "VANImage") }
     }
@@ -183,6 +185,9 @@ final class GuestSession: ObservableObject {
                             o.instance = i
                             o.logs = l
                             o.gfx = g
+                            // -VANVcpus N; 0 or none: the runtime's default
+                            // (4 with at least 4 performance cores, else 1)
+                            o.vcpus = UInt64(max(0, UserDefaults.standard.integer(forKey: "VANVcpus")))
                             var out: OpaquePointer?
                             let rc = van_vm_create(&o, &cb, &out, &error, error.count)
                             if rc == 0, let out { self.vm = VMHandle(pointer: out) }
@@ -245,6 +250,7 @@ final class GuestSession: ObservableObject {
         }
         if let i = info() {
             renderer = i.renderer
+            vcpus = i.vcpus
             displaySize = CGSize(width: max(1, i.width), height: max(1, i.height))
         }
         framesShown = 0
@@ -261,6 +267,7 @@ final class GuestSession: ObservableObject {
         var error: String
         var width: Int
         var height: Int
+        var vcpus: Int
     }
 
     func info() -> Info? {
@@ -270,7 +277,8 @@ final class GuestSession: ObservableObject {
         guard van_vm_get_info(vm.pointer, &i) == 0 else { return nil }
         let renderer = withUnsafeBytes(of: i.renderer) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         let error = withUnsafeBytes(of: i.error) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return Info(renderer: renderer, error: error, width: Int(i.display_width), height: Int(i.display_height))
+        return Info(renderer: renderer, error: error, width: Int(i.display_width), height: Int(i.display_height),
+                    vcpus: Int(i.vcpus))
     }
 
     // ---- frames: only when the guest posted one ----

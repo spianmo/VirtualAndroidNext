@@ -35,6 +35,11 @@ int64_t linux_errno(int host_errno);
 
 // The system's page size (16 KiB on Apple hosts)
 uint64_t system_page();
+// The host's performance cores: Darwin the cores of its highest
+// performance level (hw.perflevel0.physicalcpu; hw.physicalcpu where the
+// system has no levels), Linux the online CPUs of the highest capacity
+// (cpu_capacity; all online CPUs where the kernel gives none)
+unsigned performance_cores();
 
 // The image: the bytes parse_image() reads and place_writable() copies,
 // and what the read-only part is mapped from (Linux: the image file;

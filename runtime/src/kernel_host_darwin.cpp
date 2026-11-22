@@ -43,6 +43,7 @@
 #include <pthread.h>
 #include <sys/event.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 
@@ -207,6 +208,17 @@ int64_t linux_errno(int e)
 }
 
 uint64_t system_page() { return static_cast<uint64_t>(vm_page_size); }
+
+unsigned performance_cores()
+{
+    for (const char* name : {"hw.perflevel0.physicalcpu", "hw.physicalcpu"}) {
+        int n = 0;
+        size_t len = sizeof(n);
+        if (sysctlbyname(name, &n, &len, nullptr, 0) == 0 && len == sizeof(n) && n > 0)
+            return static_cast<unsigned>(n);
+    }
+    return 1;
+}
 
 bool open_image(const char* path, ImageData& out, std::string* why)
 {

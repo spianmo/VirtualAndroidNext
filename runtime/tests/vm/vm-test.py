@@ -29,10 +29,13 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB), and a start in
-    the same process boots once more.
+    the same process boots once more;
+  - every boot runs on all of the guest's vCPUs (--vcpus N, default the
+    runtime's: 4 where the host has at least 4 performance cores, else 1):
+    van_vm_info's vCPUs started equal its vCPUs.
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
-               --vanimg <vanimg> --gfx <libvan_gfx> [--scratch <dir>] [--timeout S]
+               --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -562,6 +565,7 @@ def main() -> int:
     ap.add_argument("--gfx", required=True)
     ap.add_argument("--scratch", default=os.environ.get("VAN_TEST_SCRATCH", ""))
     ap.add_argument("--timeout", type=float, default=1500, help="per boot")
+    ap.add_argument("--vcpus", type=int, default=0, help="0: the runtime's default")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -575,8 +579,16 @@ def main() -> int:
     if prep.returncode:
         print(prep.stdout, file=sys.stderr)
         return 1
-    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx],
-                  os.path.join(args.scratch, "probe.err"))
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+
+    def check_vcpus(when: str) -> None:
+        info = probe.info()
+        want = args.vcpus or int(info["vcpus"])
+        if int(info["vcpus"]) != want or int(info["started"]) != want:
+            raise Failure(f"{when}: {info['started']} of {info['vcpus']} vCPUs started, {want} wanted")
+        log(f"{when}: {info['started']} of {info['vcpus']} vCPUs started")
+
     guest = Guest(probe)
     try:
         if probe.replies.get(timeout=60) != "ready":
@@ -586,6 +598,7 @@ def main() -> int:
         probe.wait_state(3, args.timeout)
         log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
         guest.boot(600)
+        check_vcpus("first boot")
         info = probe.info()
         log(f"renderer {bytes.fromhex(info['renderer']).decode()}, display {info['display']}")
         n, number = probe.frames()
@@ -612,6 +625,7 @@ def main() -> int:
         guest.boot(600)
         if probe.frames()[0] <= frames_before:
             raise Failure("no frame after the reboot")
+        check_vcpus("in-process reboot")
         info = probe.info()
         log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
         check_surface(probe)
@@ -622,6 +636,7 @@ def main() -> int:
         probe.call("start")
         probe.wait_state(3, args.timeout, t2)
         guest.boot(600)
+        check_vcpus("start after the stop")
         frames_before, _ = probe.frames()
         probe.call(f"tap {PHONE[0]} {PHONE[1]}")
         guest.wait("a frame after the tap", lambda: probe.frames()[0] > frames_before, 60, 1)

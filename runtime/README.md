@@ -324,7 +324,11 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 ```
 
 - The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
-  (default 1) offers the kernel N vCPUs. boot.json
+  offers the kernel N vCPUs; the default is 4 where the host has at least 4
+  performance cores, else 1 (`van_kernel_host_default_vcpus()`: Darwin
+  counts the cores of its highest performance level,
+  `hw.perflevel0.physicalcpu`, Linux the online CPUs of the highest
+  `cpu_capacity`, or all of them). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
@@ -360,6 +364,10 @@ Support"): the initrd and the option file then go on the command line as
 symbolic links in `<temporary directory>/van-vm-<pid>` (van-run refuses
 such paths).
 
+- vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
+  where the host has at least 4 performance cores, else 1) for every run
+  of the guest; `van_vm_info` gives them and how many the run in progress
+  (or the last) started.
 - Reboots are in-process: the guest's reboot (`VAN_BRIDGE_REBOOT`) makes
   the boot thread run the kernel again in the same process (state
   `REBOOTING`, then `BOOTING` with the run number); the window and the
@@ -428,7 +436,8 @@ the activity's window relaunched: a configuration change of the young
 system recreates it); an in-process reboot and a second
 boot; a stop within its bound that gives the guest's RAM back (the
 probe's footprint falls by at least 512 MiB) and a start in the same
-process. `runtime-vm-test-script` (tooling) checks the script's frame
+process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
+the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
@@ -535,8 +544,9 @@ The bridge's errors are Linux errno values on both.
   totals (`van-kernel: window calls: N map, N unmap, N protect, N
   discard; N refused`); a kernel that keeps the bridge's rules makes no
   refused call.
-- vCPUs and threads: the bridge offers `--vcpus` vCPUs (default 1, at most
-  64; `van_kernel_host_options.vcpus`). Each runs on a carrier thread of
+- vCPUs and threads: the bridge offers `van_kernel_host_options.vcpus`
+  vCPUs (0 for 1, at most 64; van-kernel's `--vcpus`, default 1; van-run's
+  and the in-process guest's default is `van_kernel_host_default_vcpus()`). Each runs on a carrier thread of
   its own (8 MiB stack): vCPU 0's calls the kernel's entry, `vcpu_start`
   starts the others' (each once), which call the entry the kernel names
   and end when it returns; the host joins them after vCPU 0's entry

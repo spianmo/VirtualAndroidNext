@@ -11,6 +11,9 @@
 //           [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
 //           [--host-page N] [--vmalloc-mib N] [--vcpus N]
 //
+// --vcpus offers the kernel N vCPUs (default: 4 where the host has at least
+// 4 performance cores, else 1: van_kernel_host_default_vcpus()).
+//
 // The image is a kernel package on Darwin and the kernel ELF on Linux. The
 // instance's boot.json gives guest RAM (--mem overrides it), the command
 // line and the initrd. The runtime's option file is <file> as given with
@@ -193,7 +196,7 @@ int main(int argc, char** argv)
     std::string kernel, vm, logs, options, append, extensions, working_set;
     std::vector<std::string> ext_opts, rt_opts;
     unsigned long long mem = 0, timeout_s = 3600, adb_port = 0, max_reboots = 0, vmalloc_mib = 4096;
-    unsigned long long host_page = 0, vcpus = 1;
+    unsigned long long host_page = 0, vcpus = 0;
     bool use_stdin = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -236,6 +239,7 @@ int main(int argc, char** argv)
         }
     }
     if (kernel.empty() || vm.empty() || logs.empty()) return usage();
+    if (!vcpus) vcpus = van_kernel_host_default_vcpus();
     if (vcpus < 1 || vcpus > VAN_BRIDGE_MAX_CPUS) return usage("--vcpus takes 1 to 64");
     if (access(kernel.c_str(), R_OK) != 0) return usage(("no kernel at " + kernel).c_str());
     kernel = van::runtime::absolute_path(kernel);

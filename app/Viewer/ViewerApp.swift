@@ -5,7 +5,9 @@
 // display with input, the clipboard both ways and a log bundle export.
 // Ad hoc signed, no team. The image is the directory of an installed image
 // (vanimg install, or the iOS app's store); the -VANImage <dir> argument
-// picks one at launch, -VANAutoStart YES boots it.
+// picks one at launch, -VANAutoStart YES boots it, -VANVcpus N offers the
+// kernel N vCPUs (default: the runtime's, 4 with at least 4 performance
+// cores, else 1).
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -76,6 +78,7 @@ struct ViewerView: View {
                 .frame(minWidth: 240, minHeight: 400)
             HStack {
                 Text("Frames: \(session.frames)")
+                if session.vcpus > 0 { Text("vCPUs: \(session.vcpus)") }
                 Spacer()
                 Text(session.renderer).lineLimit(1).truncationMode(.middle)
             }

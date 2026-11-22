@@ -159,6 +159,9 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
 - Started from a terminal (`Contents/MacOS/VirtualAndroidNextViewer -VANImage
   <dir> -VANAutoStart YES`), it writes its state changes and the first
   frame shown after each (and every thousandth) to standard error.
+- vCPUs: `-VANVcpus N` (a user default) offers the kernel N vCPUs; without
+  it the runtime's default (4 where the Mac has at least 4 performance
+  cores, else 1); the window's status line shows the count.
 - File > Export Log Bundle (Shift-Command-E) writes a zip of the logs
   (`console.log`, `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`),
   the instance's boot.json and `versions.txt` (the viewer, macOS, the

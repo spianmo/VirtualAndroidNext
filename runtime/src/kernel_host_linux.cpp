@@ -96,6 +96,27 @@ int64_t linux_errno(int host_errno) { return host_errno; }
 
 uint64_t system_page() { return static_cast<uint64_t>(sysconf(_SC_PAGESIZE)); }
 
+unsigned performance_cores()
+{
+    // cpu_capacity: the scheduler's relative capacity of each CPU
+    // (asymmetric systems); absent on symmetric ones
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    unsigned best = 0, count = 0;
+    for (long cpu = 0; cpu < online; cpu++) {
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/cpu_capacity", cpu);
+        FILE* f = std::fopen(path, "r");
+        if (!f) return online > 0 ? static_cast<unsigned>(online) : 1;
+        unsigned cap = 0;
+        const bool ok = std::fscanf(f, "%u", &cap) == 1;
+        std::fclose(f);
+        if (!ok) return online > 0 ? static_cast<unsigned>(online) : 1;
+        if (cap > best) best = cap, count = 0;
+        if (cap == best) count++;
+    }
+    return count ? count : 1;
+}
+
 bool open_image(const char* path, ImageData& out, std::string* why)
 {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
