@@ -189,8 +189,12 @@ TEST(chaining_loop_stays_in_stream) {
     CHECK_EQ(g.st.x[1], 100000);
     const van_stats s = g.stats();
     CHECK(s.dispatches < 10);
-    CHECK(s.links_patched >= 2);
+    CHECK(s.links_patched + s.links_prepatched >= 2);
     CHECK(s.blocks_translated <= 4);
+    // The block at L is translated first: the loop's back edge to it is
+    // patched when the second block is published, without an exit.
+    CHECK(s.links_prepatched >= 1);
+    CHECK_EQ(s.resolve_exits, s.links_patched);
 }
 
 TEST(return_ring_and_indirect_table) {
@@ -240,6 +244,34 @@ TEST(return_ring_and_indirect_table) {
     CHECK_EQ(h.st.x[4], 1000 * (1 + 2 + 3 + 4));
     s = h.stats();
     CHECK_EQ(s.indirect_misses, 4);
+}
+
+TEST(indirect_table_targets_64k_apart) {
+    // BR to four alternating targets 64 KiB apart (they differ only in bits
+    // 16 and 17): each has its own table slot, so only the first branch to
+    // each misses.
+    constexpr uint64_t kTargets = kCode + 0x100000;
+    Guest h;
+    std::vector<uint32_t> d;
+    li(d, 0, 4000);
+    li(d, 5, kTargets);
+    const size_t top = d.size();
+    d.push_back(0x92400402u);              // and x2, x0, #3
+    d.push_back(addr(3, 5, 2) | (16u << 10));  // add x3, x5, x2, lsl #16
+    d.push_back(br(3));
+    const size_t back = d.size();
+    d.push_back(subsi(0, 0, 1));
+    d.push_back(bcond(NE, int32_t(top) - int32_t(d.size())));
+    d.push_back(svc(0));
+    h.load(kCode, d);
+    for (uint32_t k = 0; k < 4; ++k) {     // add x4, x4, #(k+1); b back
+        const uint64_t t = kTargets + uint64_t(k) * 0x10000;
+        const int64_t off = (int64_t(kCode + 4 * back) - int64_t(t + 4)) / 4;
+        h.load(t, {addi(4, 4, k + 1), b(int32_t(off))});
+    }
+    CHECK_EQ(h.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(h.st.x[4], 1000 * (1 + 2 + 3 + 4));
+    CHECK_EQ(h.stats().indirect_misses, 4);
 }
 
 TEST(pc_alignment_and_tagged_branch) {
@@ -301,9 +333,14 @@ TEST(sp_alignment_exit) {
     g.load(kCode + 0x400, {ldr_u(3, 1, SP, 0), ldr_u(3, 2, SP, 8), stp_x(1, 2, SP, -16) | (3u << 23),
                            subi(SP, SP, 32), ldr_u(3, 3, SP, 0), addi(SP, SP, 8), ldr_u(3, 4, SP, 0),
                            svc(0)});
-    int checks = 0;
-    for (const std::string& n : block_gadgets(g, kCode + 0x400)) checks += n == "sp_check";
+    int checks = 0, sp = 0;
+    for (const std::string& n : block_gadgets(g, kCode + 0x400)) {
+        const bool folded = n.size() > 5 && n.compare(n.size() - 5, 5, "_sp_c") == 0;
+        checks += n == "sp_check" || folded;
+        sp += folded || (n.size() > 3 && n.compare(n.size() - 3, 3, "_sp") == 0);
+    }
     CHECK_EQ(checks, 2);
+    CHECK_EQ(sp, 5);  // every access through SP has its SP gadget
     g.st.sp = kData + 0x800;
     CHECK_EQ(g.run(kCode + 0x400), VAN_EXIT_SP_ALIGNMENT);
     CHECK_EQ(g.ex.pc, kCode + 0x418);
@@ -405,6 +442,80 @@ TEST(fusion_adrp_add_ldr) {
     CHECK_EQ(g.ex.pc, kCode + 0x204);
     CHECK_EQ(g.ex.fault_addr, kCode + 0x9020);
     CHECK_EQ(g.st.x[4], kCode + 0x9000);
+}
+
+TEST(hints_and_prefetches_have_no_gadget) {
+    // NOP, BTI c, PACIASP, PRFM (immediate, register, literal) and PRFUM
+    // leave nothing in the stream; a fault after them reports its own PC
+    // and a single step over one returns the next PC.
+    Guest g;
+    const uint32_t bti_c = hint(34), paciasp = hint(25);
+    const uint32_t prfm_imm = 0xf9800020u, prfm_reg = 0xf8a26820u, prfm_lit = 0xd8000040u, prfum = 0xf8800020u;
+    g.load(kCode, {nop(), bti_c, movz(1, 7), paciasp, prfm_imm, prfm_reg, prfm_lit, prfum, addi(1, 1, 1),
+                   nop(), svc(0)});
+    std::vector<std::string> names;
+    for (const std::string& n : block_gadgets(g, kCode))
+        if (n != "?") names.push_back(n);  // not a data word
+    CHECK_EQ(names.size(), size_t(3));  // movc, add_imm_x, exit_insn
+    for (const std::string& n : names) CHECK(n != "nop");
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[1], 8);
+    CHECK_EQ(g.ex.pc, kCode + 4 * 11);
+    g.load(kCode + 0x100, {nop(), paciasp, ldr_u(3, 2, 0, 0), svc(0)});
+    g.st.x[0] = kData + 0x3000;  // unmapped
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 0x108);
+    g.st.pc = kCode + 0x100;
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_BUDGET);
+    CHECK_EQ(g.st.pc, kCode + 0x104);
+}
+
+TEST(result_forwarding) {
+    // An instruction whose first source is the register the one before it
+    // wrote takes it from x19 (its _f gadget); results are the
+    // architecture's, also when the producer's load misses the TLB (the
+    // slow path), and a block entered at the consumer reads the register file.
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, kData + 0x100);
+    g.wr64(kData + 0x100, 41);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));    // x2 = [x1]        producer
+    c.push_back(ldr_u(3, 3, 2, 0));    // x3 = [x2]        _f (base x2), producer
+    c.push_back(addi(4, 3, 1));        // x4 = x3 + 1      _f
+    c.push_back(addi(5, 4, 1, false)); // w5 = w4 + 1      _f
+    c.push_back(cbz(5, 3));            //                  _f
+    c.push_back(movz(6, 7));
+    c.push_back(svc(0));
+    c.push_back(movz(6, 9));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    const size_t first = c.size() - 9;  // the ldr x2
+    const auto names = block_gadgets(g, kCode + 4 * first);
+    CHECK(names.size() >= 5);
+    CHECK(names[0] == "ldrx_off");
+    CHECK(names[1] == "ldrx_off_f");
+    CHECK(names[2] == "add_imm_x_f");
+    CHECK(names[3] == "add_imm_w_f");
+    CHECK(names[4] == "cbz_x_f");
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // first run: every load misses the TLB
+    CHECK_EQ(g.st.x[3], 41);
+    CHECK_EQ(g.st.x[5], 43);
+    CHECK_EQ(g.st.x[6], 7);
+    g.wr64(kData + 0x100, 0xffffffffull);  // w5 wraps to 1, still not zero
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[4], 0x100000000ull);
+    CHECK_EQ(g.st.x[5], 1);
+    g.wr64(kData + 0x100, 0xfffffffeull);  // w5 = 0: taken
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[6], 9);
+    // entered at the add: its own block reads x3 from the register file
+    g.st.x[3] = 100;
+    g.st.pc = kCode + 4 * (first + 2);
+    CHECK_EQ(g.resume(), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[5], 102);
+    CHECK(block_gadgets(g, kCode + 4 * (first + 2))[0] == "add_imm_x");
 }
 
 TEST(budget_bounds_execution) {
@@ -545,6 +656,125 @@ TEST(translation_cache_budget) {
     CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
     CHECK_EQ(g.st.x[0], 200);
     CHECK(g.stats().blocks_invalidated > 50);
+}
+
+TEST(translation_cache_evicts_least_recent_space) {
+    // Over the budget, the translations of the address space used least
+    // recently go first: three spaces run the same 16-block chain (copied
+    // or translated); with room for 2.5 of them, the third drops only the
+    // first.
+    Guest g;
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* as[3] = {g.as, van_aspace_create(g.e, &ops, &g), van_aspace_create(g.e, &ops, &g)};
+    std::vector<uint32_t> c;
+    for (int i = 0; i < 16; ++i) {
+        c.push_back(addi(0, 0, 1));
+        c.push_back(b(1));
+    }
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    auto run_in = [&](int i) {
+        van_cpu_set_aspace(g.c, as[i]);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 16);
+        return g.stats().blocks_translated + g.stats().blocks_cloned;
+    };
+    const uint64_t t0 = run_in(0);
+    g.e->cfg.cache_bytes = g.e->live_bytes * 5 / 2;
+    const uint64_t t1 = run_in(1);
+    CHECK_EQ(t1 - t0, 17);
+    CHECK_EQ(g.stats().cache_evictions, 0);
+    const uint64_t t2 = run_in(2);
+    CHECK_EQ(t2 - t1, 17);
+    CHECK_EQ(g.stats().cache_evictions, 1);
+    CHECK_EQ(run_in(1), t2);       // kept
+    CHECK_EQ(run_in(0), t2 + 17);  // dropped
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_destroy(as[1]);
+    van_aspace_destroy(as[2]);
+}
+
+namespace {
+// An address space whose code page at kCode is another host page.
+struct OtherCode {
+    Guest* g;
+    uint8_t* page;
+    static int translate(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+        auto* o = static_cast<OtherCode*>(ctx);
+        if (va == kCode) {
+            out->host = o->page;
+            out->prot = VAN_PROT_READ | VAN_PROT_EXEC;
+            return 0;
+        }
+        return Guest::translate(o->g, va, access, out);
+    }
+};
+}  // namespace
+
+TEST(translation_copied_from_another_space) {
+    // A space that maps the same host code page at the same PC copies the
+    // other space's translations (its own links, the same results); one
+    // that maps another host page there translates; invalidating the host
+    // page drops both spaces' blocks and the next run translates again.
+    Guest g;
+    std::vector<uint32_t> c = {
+        movz(1, 3),
+        bl(4),                // -> f
+        subsi(1, 1, 1),       // loop: three calls of f
+        bcond(1, -2),         // b.ne -> bl
+        svc(0),
+        addi(0, 0, 5),        // f: x0 += 5
+        ret(),
+    };
+    g.load(kCode, c);
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* b = van_aspace_create(g.e, &ops, &g);
+    auto run_in = [&](van_aspace* as) {
+        van_cpu_set_aspace(g.c, as);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 15);
+    };
+    run_in(g.as);
+    const van_stats s0 = g.stats();
+    CHECK(s0.blocks_translated >= 3);
+    CHECK_EQ(s0.blocks_cloned, 0);
+    run_in(b);
+    const van_stats s1 = g.stats();
+    CHECK_EQ(s1.blocks_translated, s0.blocks_translated);
+    CHECK_EQ(s1.blocks_cloned, s0.blocks_translated);
+    CHECK(s1.links_patched + s1.links_prepatched > s0.links_patched + s0.links_prepatched);  // its own links
+    run_in(b);                                   // chained in b now
+    CHECK_EQ(g.stats().blocks_cloned, s1.blocks_cloned);
+
+    // another host page with the same code at the same PC: translated
+    alignas(VAN_GUEST_PAGE_SIZE) static uint8_t copy[VAN_GUEST_PAGE_SIZE];
+    std::memcpy(copy, g.host(kCode), VAN_GUEST_PAGE_SIZE);
+    OtherCode oc{&g, copy};
+    const van_mmu_ops ops2{&OtherCode::translate};
+    van_aspace* other = van_aspace_create(g.e, &ops2, &oc);
+    run_in(other);
+    const van_stats s2 = g.stats();
+    CHECK_EQ(s2.blocks_cloned, s1.blocks_cloned);
+    CHECK_EQ(s2.blocks_translated, 2 * s0.blocks_translated);
+
+    // the host page changes: f adds 7 now; both spaces translate again
+    const uint32_t add7 = addi(0, 0, 7);
+    std::memcpy(g.host(kCode + 4 * 5), &add7, 4);
+    van_engine_invalidate_code(g.e, g.host(kCode), VAN_GUEST_PAGE_SIZE);
+    for (van_aspace* as : {g.as, b}) {
+        van_cpu_set_aspace(g.c, as);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 21);
+    }
+    const van_stats s3 = g.stats();
+    CHECK_EQ(s3.blocks_translated, s2.blocks_translated + s0.blocks_translated);
+    CHECK_EQ(s3.blocks_cloned, s2.blocks_cloned + s0.blocks_translated);
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_destroy(b);
+    van_aspace_destroy(other);
 }
 
 TEST(guest_register_18) {

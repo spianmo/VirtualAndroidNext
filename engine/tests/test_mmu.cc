@@ -3,6 +3,7 @@
 // Software MMU: TLB hits and fills, page crossing, permission faults, TBI,
 // alignment, invalidation and address-space switches.
 #include <cstring>
+#include <memory>
 
 #include "check.h"
 #include "guest.h"
@@ -201,6 +202,129 @@ TEST(aspace_switch_flushes_tlb) {
     CHECK_EQ(g.st.x[2], 1);
     van_cpu_set_aspace(g.c, nullptr);
     van_aspace_destroy(as2);
+}
+
+TEST(tlb_banks_across_switches) {
+    // A vCPU keeps the TLBs of the last four address spaces it selected:
+    // switching back fills nothing; a fifth space takes the least recently
+    // used bank; a range flush of a space it is not running drops that
+    // space's entries; a flush of a whole space drops the other banks too.
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    Guest g;
+    std::unique_ptr<Guest> hosts[5];
+    van_aspace* as[5];
+    const van_mmu_ops ops{&Guest::translate};
+    for (int i = 0; i < 5; ++i) {
+        hosts[i] = std::make_unique<Guest>();
+        hosts[i]->load(kCode, c);
+        hosts[i]->map(kData);
+        hosts[i]->wr64(kData, uint64_t(10 + i));
+        as[i] = van_aspace_create(g.e, &ops, hosts[i].get());
+    }
+    auto run_in = [&](int i) {
+        van_cpu_set_aspace(g.c, as[i]);
+        g.run(kCode);
+        CHECK_EQ(g.st.x[2], uint64_t(10 + i));
+        return g.stats().tlb_fills;
+    };
+    uint64_t f = 0;
+    for (int i = 0; i < 4; ++i) f = run_in(i);
+    CHECK_EQ(f, 4);
+    for (int i = 0; i < 4; ++i) CHECK_EQ(run_in(i), f);  // kept
+    f = run_in(4);                                        // takes space 0's bank
+    CHECK_EQ(f, 5);
+    CHECK_EQ(run_in(0), f + 1);  // refilled, takes space 1's bank
+    f += 1;
+    CHECK_EQ(run_in(2), f);
+    // the data page of space 3 (not selected) changes: its flush drops it
+    hosts[3]->wr64(kData, 99);
+    uint8_t* fresh = hosts[3]->map(kData);
+    std::memset(fresh, 0, 4096);
+    hosts[3]->wr64(kData, 13);
+    van_aspace_flush_tlb(as[3], kData, 4096);
+    CHECK_EQ(run_in(3), f + 1);
+    f += 1;
+    // a whole-space flush of space 2 (selected) drops space 3's bank too
+    van_cpu_set_aspace(g.c, as[2]);
+    van_aspace_flush_tlb(as[2], 0, UINT64_MAX);
+    CHECK_EQ(run_in(2), f + 1);
+    CHECK_EQ(run_in(3), f + 2);
+    CHECK(g.stats().tlb_bank_misses >= 6);
+    van_cpu_set_aspace(g.c, nullptr);
+    for (van_aspace* a : as) van_aspace_destroy(a);
+}
+
+TEST(whole_space_flush_drops_the_selected_bank_of_another_space) {
+    // The kernel's device-memory rule: after the runtime unmaps device
+    // memory (no page table change) the next run flushes the whole space it
+    // is about to run while the vCPU still has the previous one selected,
+    // then selects it. The previous space's bank must not survive that
+    // flush: its entries point at the unmapped host memory.
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    Guest a;
+    a.load(kCode, c);
+    uint8_t* old_page = a.map(kData);
+    a.wr64(kData, 0x1111);
+    Guest bh;
+    bh.load(kCode, c);
+    bh.map(kData);
+    bh.wr64(kData, 0x2222);
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* b = van_aspace_create(a.e, &ops, &bh);
+    auto remap_a = [&](uint64_t v) {  // a.map() keeps the old page alive
+        uint8_t* fresh = a.map(kData);
+        std::memset(fresh, 0, 4096);
+        a.wr64(kData, v);
+        std::memset(old_page, 0xee, 8);
+        old_page = fresh;
+    };
+
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);  // A selected, its bank filled
+    CHECK_EQ(a.st.x[2], 0x1111);
+    remap_a(0x3333);
+    van_aspace_flush_tlb(b, 0, UINT64_MAX);  // A still selected
+    van_cpu_set_aspace(a.c, b);
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(a.st.x[2], 0x2222);
+    const uint64_t f = a.stats().tlb_fills;
+    van_cpu_set_aspace(a.c, a.as);
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(a.st.x[2], 0x3333);  // filled again, not the old host page
+    CHECK_EQ(a.stats().tlb_fills, f + 1);
+
+    // The same flush while A stays selected and runs again: dropped at the
+    // next run.
+    remap_a(0x4444);
+    van_aspace_flush_tlb(b, 0, UINT64_MAX);
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(a.st.x[2], 0x4444);
+    CHECK_EQ(a.stats().tlb_fills, f + 2);
+
+    // An invalidation of all of B does the same.
+    remap_a(0x5555);
+    van_aspace_invalidate_all(b);
+    van_cpu_set_aspace(a.c, b);
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(a.st.x[2], 0x2222);
+    van_cpu_set_aspace(a.c, a.as);
+    CHECK_EQ(a.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(a.st.x[2], 0x5555);
+
+    // Without a flush the bank is kept: switching back fills nothing.
+    const uint64_t g = a.stats().tlb_fills;
+    van_cpu_set_aspace(a.c, b);
+    a.run(kCode);
+    van_cpu_set_aspace(a.c, a.as);
+    a.run(kCode);
+    CHECK_EQ(a.stats().tlb_fills, g);
+    van_cpu_set_aspace(a.c, nullptr);
+    van_aspace_destroy(b);
 }
 
 TEST(dc_zva_zeroes_a_block) {

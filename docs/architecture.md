@@ -342,21 +342,24 @@ CPU reads of GPU buffers (`screencap`) work.
   Darwin and Linux.
 - Host registers: x20 CpuState, x21 stream cursor, x22 operand, x23/x24 read
   and write TLB, x25 vCPU block, x26 budget, x27 current block stream, x28
-  indirect-target table; x18 is never named anywhere (Darwin clears it;
+  indirect-target table, x19 the result an instruction forwards to the
+  next; x18 is never named anywhere (Darwin clears it;
   `repository-no-x18` and the engine's bank check enforce it), x29 stays a
   valid frame pointer.
 - The register file begins with Linux `struct user_pt_regs`; the kernel's
   `uml_pt_regs` and the engine's `van_cpu_state` are one layout, agreed in
   `engine/include/van/engine.h`.
-- Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries; a hit
-  is pointer arithmetic, a miss or a page-crossing access leaves the stream.
+- Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries,
+  kept for the last four address spaces a vCPU selected; a hit is pointer
+  arithmetic, a miss or a page-crossing access leaves the stream.
   Top-byte-ignore is always on (Android tags heap pointers).
 - Same ISA: guest FP/SIMD/crypto instructions execute as host instructions
   with the guest's FPCR/FPSR installed; atomics and exclusives map to host
   atomics of the same width and ordering.
 - Blocks chain through data-only links (no executable memory is written);
   indirect branches go through a return ring and per-address-space target
-  table.
+  table. An address space copies another's block of the same code page at
+  the same PC instead of translating it again.
 - Code identity for invalidation is the provider's host page. IC IVAU and
   `van_engine_invalidate_code()` drop translations in every address space and
   may run while vCPUs run; a killed block is freed only after every running

@@ -107,6 +107,14 @@ struct Config {
     // The boot's working set: read ahead at start when the file is there,
     // recorded when the guest reports its boot completed; empty: none.
     std::string working_set;
+    // The freestanding kernel's host profiles the engine (block entry
+    // counts, exits, time) and writes hot-set files into this directory at
+    // boot completion and when the kernel returns; empty: no profile.
+    std::string engine_profile;
+    // The freestanding kernel's host logs the engine's exits, times and
+    // counters at boot completion and when the kernel returns, without the
+    // block profile (engine_profile implies it).
+    bool engine_stats = false;
 };
 
 // Disk slot index of "vda".."vde", or -1.

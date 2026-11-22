@@ -13,8 +13,9 @@
 // Every vCPU has its own engine state (TLBs, return ring), engine stack and
 // device-model stack; translations are shared per address space. A TLB
 // flush is a shootdown: the flushing vCPU holds every other vCPU out of
-// engine runs of the address space, stops those inside one
-// (VAN_PENDING_STOP), flushes, and lets them go.
+// new engine runs, stops those inside a run of the address space
+// (VAN_PENDING_STOP), flushes the space's TLB banks of every vCPU, and
+// lets them go.
 //
 // The guest's monotonic clock leaves out the time the host process was
 // suspended (guest_clock.h; a heartbeat thread watches for gaps), the
@@ -32,10 +33,14 @@
 // section of a kernel package and RAM a memory entry
 // (kernel_host_darwin.cpp). With a host page size of 16 KiB every map,
 // unmap, protect and discard is refused unless it is in whole 16 KiB
-// pages, as an Apple host requires.
+// pages, as an Apple host requires. With engine_profile the engine
+// counts block entries and the host each vCPU's runs' exits and times,
+// logged (merged over the vCPUs) and written as hot-set files
+// (engine/tools/hotset.h) at boot completion and when the kernel returns.
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -56,6 +61,7 @@
 #include <vector>
 
 #include "guest_clock.h"
+#include "hotset.h"
 #include "kernel_host_platform.h"
 #include "kernel_image.h"
 #include "vcpu_qos.h"
@@ -170,7 +176,21 @@ struct alignas(128) Vcpu {
     std::atomic<uint64_t> qos_ns[kQosClasses]{};
     std::atomic<uint64_t> qos_since{0};
     std::atomic<int> qos_now{-1};
+
+    // the engine's profile or stats: the runs' exits by kind, the time in
+    // engine runs and in the idle wait, and the engine's counters as of the
+    // end of the last run (van_stats as words), written by this vCPU's
+    // thread and read by the report on any thread
+    struct Profile {
+        std::atomic<uint64_t> exits[16]{};
+        std::atomic<uint64_t> engine_ns{0}, idle_ns{0};
+        std::atomic<uint64_t> counters[sizeof(van_stats) / sizeof(uint64_t)]{};
+    } prof;
 };
+static_assert(sizeof(van_stats) % sizeof(uint64_t) == 0);
+
+// Adds to a counter only its owner writes
+void add_to(std::atomic<uint64_t>& c, uint64_t n) { c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
 
 // The process's one kernel host
 struct Host {
@@ -199,6 +219,15 @@ struct Host {
     van_engine* engine = nullptr;
     van_bridge_translate_fn translate = nullptr;
     std::atomic<uint64_t> shootdowns{0}, shootdown_stops{0};
+
+    // the engine's profile (engine_profile) or stats (engine_stats): the
+    // directory of its hot-set files, and the report asked for at boot
+    // completion, made at the next run of any vCPU; the counts are each
+    // vCPU's (Vcpu::prof), merged in the report
+    std::string profile_dir;
+    bool stats = false;  // engine_stats, or engine_profile
+    uint64_t profile_start = 0;
+    std::atomic<bool> profile_due{false};
 
     std::atomic<van_bridge_fault_fn> fault_hook{nullptr};
 
@@ -477,7 +506,13 @@ void idle_wait(uint64_t cpu, uint64_t deadline)
     }
     std::atomic<uint64_t>& word = pending_of(static_cast<unsigned>(cpu));
     if (word.load(std::memory_order_acquire)) return;
+    if (!g_host.stats) {
+        plat::wait_word(&word, wait);
+        return;
+    }
+    const uint64_t t0 = plat::monotonic_ns();
     plat::wait_word(&word, wait);
+    add_to(g_host.vcpus[cpu].prof.idle_ns, plat::monotonic_ns() - t0);
 }
 
 // ---- log, entropy, the end ----
@@ -536,7 +571,9 @@ int64_t engine_init(van_bridge_translate_fn translate)
 {
     if (g_host.engine || !translate) return -plat::kEINVAL;
     g_host.translate = translate;
-    g_host.engine = van_engine_create(nullptr);
+    van_engine_config cfg{};
+    if (!g_host.profile_dir.empty()) cfg.flags |= VAN_ENGINE_F_PROFILE;
+    g_host.engine = van_engine_create(&cfg);
     if (!g_host.engine) return -plat::kENOMEM;
     for (unsigned i = 0; i < g_host.ncpus; i++) {
         Vcpu& v = g_host.vcpus[i];
@@ -594,14 +631,16 @@ void wait_for(const char* what, unsigned other, Cond cond)
     }
 }
 
-// A TLB shootdown, on vCPU cpu: every other vCPU is held out of engine
-// runs while it may hold entries of as (it has as selected), and stopped
-// if it is in a run, before the engine drops the entries of every vCPU
-// that has as selected. A vCPU that selects as after it was held, or
-// whose hold was let go because another address space was selected, has
-// no entries of as and walks the page tables as they are now: selecting
-// an address space drops the vCPU's entries, and its selection is stored
-// before its run state (which the hold's read-modify-write orders).
+// A TLB shootdown, on vCPU cpu: every other vCPU is held out of new
+// engine runs until the engine has dropped the entries of as, and a vCPU
+// in a run of as (it has as selected) is stopped first. The engine drops
+// them in every vCPU's TLB bank of as, the selected one and those a vCPU
+// keeps for when it selects as again (engine/README.md), so no vCPU may
+// enter a run of as before that is done, whatever it had selected when it
+// was held; a vCPU in a run of another address space keeps running (its
+// bank of as is not in use). Its selection is stored before its run state
+// (which the hold's read-modify-write orders), so a vCPU that was in a run
+// when it was held is seen with the address space of that run.
 void engine_flush_tlb(uint64_t cpu, void* aspace, uint64_t va, uint64_t len)
 {
     auto* as = static_cast<van_aspace*>(aspace);
@@ -613,12 +652,8 @@ void engine_flush_tlb(uint64_t cpu, void* aspace, uint64_t va, uint64_t len)
         if (i == cpu) continue;
         Vcpu& v = g_host.vcpus[i];
         const uint64_t old = v.run_state.fetch_add(kHold, std::memory_order_acq_rel);
-        if (v.selected.load(std::memory_order_acquire) != as) {
-            v.run_state.fetch_sub(kHold, std::memory_order_release);
-            continue;
-        }
         held[i] = true;
-        if ((old & kRunning) && v.cpu) {
+        if ((old & kRunning) && v.cpu && v.selected.load(std::memory_order_acquire) == as) {
             van_cpu_post(v.cpu, VAN_PENDING_STOP);
             stopped[i] = true;
         }
@@ -657,6 +692,99 @@ void run_on_engine_stack(void* p)
     a->kind = a->step ? van_run_step(a->cpu, a->st, &a->ex) : van_run(a->cpu, a->st, a->budget, &a->ex);
 }
 
+// The profile's log line and hot-set file (on a vCPU between its runs, or
+// after the carriers ended): "<when>.<n>.hotset" in the profile directory,
+// n the first number not taken. The counts are the engine's since it
+// started, summed over the vCPUs: the calling vCPU's as they are, another
+// vCPU's as of the end of its last run, or as they are once its carrier
+// ended (ended: every carrier was joined)
+void profile_report(const char* when, bool ended)
+{
+    constexpr size_t kWords = sizeof(van_stats) / sizeof(uint64_t);
+    uint64_t sum[kWords] = {};
+    uint64_t x[16] = {};
+    uint64_t engine_ns = 0, idle_ns = 0;
+    std::string per_vcpu;
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        Vcpu& v = g_host.vcpus[i];
+        if (!v.cpu) continue;
+        uint64_t w[kWords];
+        if (static_cast<int>(i) == t_vcpu || (ended && !v.alive.load(std::memory_order_acquire))) {
+            van_stats s{};
+            van_cpu_get_stats(v.cpu, &s);
+            std::memcpy(w, &s, sizeof(w));
+        } else {
+            for (size_t k = 0; k < kWords; k++) w[k] = v.prof.counters[k].load(std::memory_order_relaxed);
+        }
+        for (size_t k = 0; k < kWords; k++) sum[k] += w[k];
+        for (int k = 0; k < 16; k++) x[k] += v.prof.exits[k].load(std::memory_order_relaxed);
+        const uint64_t ns = v.prof.engine_ns.load(std::memory_order_relaxed);
+        engine_ns += ns;
+        idle_ns += v.prof.idle_ns.load(std::memory_order_relaxed);
+        char one[32];
+        const int n = std::snprintf(one, sizeof(one), "%s%.3f", per_vcpu.empty() ? "" : "/", ns / 1e9);
+        if (n > 0) per_vcpu.append(one, std::min<size_t>(static_cast<size_t>(n), sizeof(one) - 1));
+    }
+    van_stats s{};
+    std::memcpy(&s, sum, sizeof(s));
+    uint64_t runs = 0, other = 0;
+    for (int i = 0; i < 16; i++) runs += x[i];
+    for (int i = 0; i < 16; i++)
+        if (i != VAN_EXIT_SYSCALL && i != VAN_EXIT_PAGE_FAULT && i != VAN_EXIT_IRQ && i != VAN_EXIT_BUDGET)
+            other += x[i];
+    const auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+    char line[1792];
+    int len = std::snprintf(
+        line, sizeof(line),
+        "van-kernel: engine %s at %s: %.3f s since the start, %.3f s in the engine, %.3f s idle; "
+        "%llu runs: %llu syscall, %llu page fault, %llu irq, %llu budget, %llu other; %llu guest instructions "
+        "entered, %llu dispatches, %llu blocks translated (%llu instructions, %.3f s), %llu links patched, "
+        "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated, "
+        "%llu cache evictions, %llu blocks cloned, %llu links prepatched, %llu resolve exits, %llu address "
+        "space switches (%llu without a TLB bank), %llu indirect misses to cached blocks; %u vCPUs, %s s in "
+        "the engine\n",
+        g_host.profile_dir.empty() ? "stats" : "profile", when, (plat::monotonic_ns() - g_host.profile_start) / 1e9,
+        engine_ns / 1e9, idle_ns / 1e9,
+        u(runs), u(x[VAN_EXIT_SYSCALL]), u(x[VAN_EXIT_PAGE_FAULT]), u(x[VAN_EXIT_IRQ]), u(x[VAN_EXIT_BUDGET]),
+        u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
+        s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
+        u(s.slow_accesses), u(s.blocks_invalidated), u(s.cache_evictions), u(s.blocks_cloned), u(s.links_prepatched),
+        u(s.resolve_exits), u(s.aspace_switches), u(s.tlb_bank_misses), u(s.indirect_cached), g_host.ncpus,
+        per_vcpu.c_str());
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    if (g_host.profile_dir.empty()) return;
+
+    const std::string text = van::hotset::text(g_host.engine, {});
+    for (int n = 1; n < 10000; n++) {
+        const std::string path = g_host.profile_dir + "/" + when + "." + std::to_string(n) + ".hotset";
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0 && errno == EEXIST) continue;
+        if (fd < 0) {
+            len = std::snprintf(line, sizeof(line), "van-kernel: engine profile: cannot create %s: %s\n",
+                                path.c_str(), std::strerror(errno));
+        } else {
+            write_all(fd, text.data(), text.size());
+            ::close(fd);
+            len = std::snprintf(line, sizeof(line), "van-kernel: engine profile: wrote %s\n", path.c_str());
+        }
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+        break;
+    }
+}
+
+// The end of a run, for the profile: its exit, its time and the engine's
+// counters as they are now (this vCPU's thread)
+void profile_run_end(Vcpu& v, uint32_t kind, uint64_t ns)
+{
+    add_to(v.prof.exits[kind & 15], 1);
+    add_to(v.prof.engine_ns, ns);
+    van_stats s{};
+    van_cpu_get_stats(v.cpu, &s);
+    uint64_t w[sizeof(van_stats) / sizeof(uint64_t)];
+    std::memcpy(w, &s, sizeof(w));
+    for (size_t k = 0; k < sizeof(w) / sizeof(w[0]); k++) v.prof.counters[k].store(w[k], std::memory_order_relaxed);
+}
+
 // Enters the run state: waits while another vCPU's shootdown holds this one
 void run_enter(Vcpu& v, unsigned cpu)
 {
@@ -676,6 +804,14 @@ uint64_t engine_run(uint64_t cpu, void* aspace, void* regs, uint64_t budget, uin
     if (!valid_cpu(cpu)) return VAN_BRIDGE_EXIT_IRQ;
     Vcpu& v = g_host.vcpus[cpu];
     auto* as = static_cast<van_aspace*>(aspace);
+    const bool profile = g_host.stats;
+    // the profile's report at boot completion, outside the run state (a
+    // shootdown need not wait for it)
+    if (profile && g_host.profile_due.exchange(false, std::memory_order_acquire)) {
+        static const char kBoot[] = "boot";
+        van_call_on_stack(const_cast<char*>(kBoot),
+                          [](void* w) { profile_report(static_cast<const char*>(w), false); }, v.engine_stack);
+    }
     // the selection before the run state (engine_flush_tlb() reads them in
     // the other order)
     if (v.selected.load(std::memory_order_relaxed) != as) {
@@ -688,13 +824,16 @@ uint64_t engine_run(uint64_t cpu, void* aspace, void* regs, uint64_t budget, uin
     v.in_guest.store(true, std::memory_order_release);
     // an interrupt raised before the run ends it at once
     if (pending_of(static_cast<unsigned>(cpu)).load(std::memory_order_acquire)) van_cpu_post(v.cpu, VAN_PENDING_IRQ);
+    const uint64_t t0 = profile ? plat::monotonic_ns() : 0;
     van_call_on_stack(&a, run_on_engine_stack, v.engine_stack);
+    const uint64_t ns = profile ? plat::monotonic_ns() - t0 : 0;
     v.in_guest.store(false, std::memory_order_release);
     v.run_state.fetch_and(~kRunning, std::memory_order_release);
     beat(v);
     // the pending word stays the record of what is pending; a stop posted
     // for this run is done with it
     van_cpu_clear(v.cpu, VAN_PENDING_IRQ | VAN_PENDING_STOP);
+    if (profile) profile_run_end(v, a.kind, ns);
     *out = van_bridge_exit{a.kind, a.ex.flags, a.ex.pc,     a.ex.fault_addr, a.ex.esr,
                            a.ex.access, a.ex.fault, a.ex.insn, a.ex.imm};
     return a.kind;
@@ -929,6 +1068,8 @@ public:
 
     void report(const char* when) override
     {
+        // the engine's profile, at the vCPU's next run
+        if (g_host.stats) g_host.profile_due.store(true, std::memory_order_release);
         const std::string q = qos_summary();
         log_line("van-kernel: %s: %s; TLB shootdowns %llu (%llu runs stopped); suspended %llu times, the system "
                  "slept %llu times, %llu ms in all\n",
@@ -1414,6 +1555,9 @@ bool load(const van_kernel_host_options& o, std::string* why)
     const std::string options = cmdline_value(g_host.cmdline, "vanrt=");
     if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
     g_host.qos_map = cfg.vcpu_qos;
+    g_host.profile_dir = cfg.engine_profile;
+    g_host.stats = cfg.engine_stats || !cfg.engine_profile.empty();
+    g_host.profile_start = plat::monotonic_ns();
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
     g_host.files_end = ram + files;
     g_host.files_next = ram;
@@ -1619,6 +1763,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     pthread_attr_destroy(&attr);
     platform::timer_stop();
     heartbeat_stop();
+    if (g_host.stats && g_host.engine) profile_report("exit", true);
 
     log_line("van-kernel: window calls: %llu map, %llu unmap, %llu protect, %llu discard; %llu refused\n",
              static_cast<unsigned long long>(g_host.maps.load()), static_cast<unsigned long long>(g_host.unmaps.load()),

@@ -148,7 +148,9 @@ typedef struct van_engine_config {
     void (*code_invalidated)(void* ctx, uint64_t va, const void* host_page);
     void* hook_ctx;
     /* Translation cache budget in bytes over all address spaces; 0 selects
-       256 MiB. Translating past it first drops every translation. */
+       256 MiB. Translating past it first drops every translation of the
+       address spaces used least recently (the translating vCPU's own last)
+       until the cache is at most three quarters of the budget. */
     size_t cache_bytes;
     /* VAN_ENGINE_F_*; 0 for none. */
     uint32_t flags;
@@ -175,6 +177,16 @@ typedef struct van_stats {
     uint64_t slow_accesses;     /* loads/stores completed by the slow path */
     uint64_t blocks_invalidated;/* in this vCPU's current address space */
     uint64_t blocks_precompiled;/* translations by this vCPU that enter precompiled code */
+    uint64_t insns_entered;     /* guest instructions of the blocks entered (charged to the budget) */
+    uint64_t translate_ns;      /* time spent translating (profiling engines only), host monotonic clock */
+    uint64_t cache_evictions;   /* address spaces whose translations this vCPU dropped for the budget */
+    uint64_t blocks_cloned;     /* blocks copied from another address space's translation (not counted
+                                   in blocks_translated) */
+    uint64_t links_prepatched;  /* exits patched when their block was published (not in links_patched) */
+    uint64_t resolve_exits;     /* unresolved links taken (each a trip through the dispatcher) */
+    uint64_t aspace_switches;   /* van_cpu_set_aspace() calls that changed the address space */
+    uint64_t indirect_cached;   /* indirect misses whose target was translated already */
+    uint64_t tlb_bank_misses;   /* address spaces selected without a TLB bank of their own */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
@@ -188,8 +200,10 @@ void van_aspace_destroy(van_aspace* as);
 /* Guest VA ranges: va may be tagged (the tag is ignored); a range that runs
    past the top of the 56-bit address space is cut there, so len = UINT64_MAX
    from va = 0 means everything. */
-/* Mappings of [va, va+len) changed: drops TLB entries of every vCPU that has
-   the address space selected and the translations of code in the range. */
+/* Mappings of [va, va+len) changed: drops TLB entries of every vCPU that
+   keeps a TLB bank of the address space (selected or not) and the
+   translations of code in the range. No vCPU that has the space selected
+   may be inside van_run(). */
 void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len);
 void van_aspace_invalidate_all(van_aspace* as);
 /* Mappings or permissions of [va, va+len) changed but code stays identified
@@ -206,12 +220,15 @@ void van_engine_invalidate_code(van_engine* e, const void* host, size_t len);
 /* Virtual CPU. */
 van_cpu* van_cpu_create(van_engine* e);
 void van_cpu_destroy(van_cpu* c);
-/* Selects the address space for the next van_run (NULL deselects); flushes
-   the vCPU's TLBs and return ring when it changes. */
+/* Selects the address space for the next van_run (NULL deselects). When it
+   changes, the vCPU's return ring is cleared and its TLBs become the
+   space's bank: the one it kept for the space, with its entries, or the
+   least recently used of its four banks, emptied (engine/README.md). */
 void van_cpu_set_aspace(van_cpu* c, van_aspace* as);
-/* Drops the vCPU's TLB entries, keeping the translations of its address
-   space; only while the vCPU is not inside van_run() (on its own thread
-   between runs, or stopped). Other vCPUs' entries stay. */
+/* Drops the vCPU's TLB entries of every address space it keeps a TLB bank
+   of (the selected one and the others), keeping the translations; only
+   while the vCPU is not inside van_run() (on its own thread between runs,
+   or stopped). Other vCPUs' entries stay. */
 void van_cpu_flush_tlb(van_cpu* c);
 /* Async-signal-safe: atomically sets pending bits. */
 void van_cpu_post(van_cpu* c, uint32_t bits);

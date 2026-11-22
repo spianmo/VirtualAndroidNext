@@ -206,6 +206,21 @@ void block_head(van_engine* e, const van_aspace* as, uint64_t pc, const uint32_t
                 BlockHead* out);
 
 // ---- translated blocks ------------------------------------------------------------
+// What a copy of a block (clone_block) rewrites: its records, and the stream
+// words that hold a record's address (shifted, with low bits kept).
+struct RelRec {
+    uint32_t off;      // offset in the records
+    uint32_t ret_off;  // Bl/Blr: offset of the return link record
+    uint8_t kind;      // Tx::RecKind
+};
+struct RelFix {
+    uint32_t word;     // stream word
+    uint32_t rec_off;  // offset of the record it holds
+    uint8_t shift;
+};
+
+// One allocation per block: [Block][pad][Block*][stream][records][exits]
+// [slot_start][relocations].
 struct Block {
     uint64_t pc = 0;
     uint64_t key = 0;            // cache key: pc | mode (1 = single-step block)
@@ -216,14 +231,19 @@ struct Block {
     uintptr_t host_page = 0;     // host address of the code page (frame identity)
     uint64_t code_gen = 0;       // van_engine::code_gen of host_page when the code was read
     uint64_t retire_gen = 0;     // van_engine::gen when it died
-    size_t bytes = 0;            // memory it accounts for in the translation cache
-    void* mem = nullptr;         // [pad][Block*][stream...][records...]
+    size_t bytes = 0;            // memory it accounts for in the translation cache (the allocation)
     uint64_t* stream = nullptr;  // pairs {gadget, op} and data words
     size_t nwords = 0;
     Link self{};                 // canonical entry (ring, table and resolve use it)
-    std::vector<Link*> exits;    // links owned by this block
+    Link** exits = nullptr;      // links owned by this block
+    uint32_t nexits = 0;
+    uint32_t nslots = 0;
     Link* in_head = nullptr;     // incoming direct links
-    std::vector<uint16_t> slot_start;  // per instruction: first stream word
+    const uint16_t* slot_start = nullptr;  // per instruction: first stream word
+    uint8_t* recs = nullptr;               // the records
+    const RelRec* rel_recs = nullptr;
+    const RelFix* rel_fixes = nullptr;
+    uint32_t nrecs = 0, nfixes = 0;
     const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
 };
@@ -295,6 +315,21 @@ struct Tx {
 
     uint64_t pc = 0;   // current instruction
     uint32_t idx = 0;  // its index in the block
+    Gid last_gid = G_COUNT;  // the gadget appended last, at word last_at
+    size_t last_at = 0;
+    Gid first_gid = G_COUNT;  // the first gadget appended since first_at was reset
+    size_t first_at = SIZE_MAX;
+    uint32_t nemit = 0;       // gadgets appended
+    // Records the gadget about to be appended at w.size().
+    void note(Gid g) {
+        if (first_at == SIZE_MAX) {
+            first_at = w.size();
+            first_gid = g;
+        }
+        last_gid = g;
+        last_at = w.size();
+        nemit++;
+    }
     bool ended = false;
     const FormDesc* form = nullptr;  // form of the instruction being emitted
 
@@ -311,6 +346,7 @@ struct Tx {
         uint64_t pc;    // link target / call return pc
         uint64_t a;     // Bl: target pc; Blr: rn slot
         uint32_t ret;   // Bl/Blr: index of the return link record
+        uint32_t off = 0;  // offset in the records (finalization)
     };
     std::vector<Rec> recs;
     struct Fix {
@@ -350,7 +386,12 @@ struct Tx {
 // (every block but single-step ones) starts with the profile counter and the
 // precompiled-code call when the engine has them for its words.
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns = 0, bool head = true);
+                       uint32_t max_insns = 0, bool head = true, const van_page* code = nullptr);
+// A copy of the live block src for the address space as, whose PC maps the
+// same host code page (engine mutex held): the same stream with its own
+// records, unresolved links, no head of its own (src's counter and
+// precompiled entry) and code generation code_gen.
+Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_gen);
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
@@ -424,11 +465,16 @@ struct van_engine {
     std::vector<van_aspace*> spaces;
     van::Link sentinel{};  // unresolved link with pc ~0 for empty ring/table entries
     uint64_t next_asid = 1;
+    uint64_t use_clock = 0;                // stamps of address spaces selected or left
     uint64_t gen = 0;                      // retire generation
     std::vector<van::Block*> dead;         // retired, in retire order, not yet freed
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
     std::atomic<uint64_t> code_gen[van::kCodeGenBuckets]{};
+    // One live block per (cache key, host code page), which another address
+    // space mapping that page at that PC copies instead of translating
+    // (clone_block); the first one published stays until it is killed.
+    std::unordered_map<uint64_t, van::Block*> templates;
 
     // Profile, precompiled registrations and the address spaces' file maps.
     // Translation reads them without mu; lock order mu before aux_mu.
@@ -454,21 +500,43 @@ struct van_aspace {
     van::PcLink* itab = nullptr;                      // VAN_ITAB_ENTRIES
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
     uint64_t live_blocks = 0;
+    uint64_t last_used = 0;                           // use_clock when last selected or left (mutex)
     std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
 };
 
 struct van_cpu {
     van::VcpuAsm a{};  // first: x25 points here
+    // translate_block's buffers, kept between translations (owner only)
+    std::vector<uint64_t> tx_w;
+    std::vector<uint16_t> tx_slot_start;
+    std::vector<van::Tx::Rec> tx_recs;
+    std::vector<van::Tx::Fix> tx_fixes;
     van_engine* e = nullptr;
     van_aspace* as = nullptr;
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER
     van_stats stats{};  // written by the owner only
     van_precompiled_env pre_env{};  // TLBs and pending word for precompiled code
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
+    std::atomic<uint64_t> tlb_flushes{0};         // written by whoever empties a bank of it
     std::atomic<bool> running{false};  // inside van_run past its first quiescent point
     uint64_t qgen = 0;                 // engine gen at the last quiescent point (mutex)
-    std::vector<uint32_t> tlb_log;  // filled TLB indices since the last flush
-    bool tlb_log_overflow = false;
+    // TLB banks: the read and write TLBs of the address spaces this vCPU
+    // selected last (the selected one's are a.rtlb/a.wtlb); written under
+    // the engine mutex, the filled indices by the owner.
+    struct TlbBank {
+        van::TlbEntry* r = nullptr;
+        van::TlbEntry* w = nullptr;
+        van_aspace* as = nullptr;  // null: holds nothing
+        uint64_t used = 0;         // van_engine::use_clock when last selected
+        std::vector<uint32_t> log; // filled indices since its last flush
+        bool overflow = false;
+        // dropped at the owner's next run or selection (set by a flush of
+        // another address space while this one is selected)
+        std::atomic<bool> stale{false};
+    };
+    static constexpr int kTlbBanks = 4;
+    TlbBank banks[kTlbBanks];
+    TlbBank* bank = nullptr;  // the selected address space's bank
     // Page-crossing structure accesses (van_h_addr / van_h_commit).
     alignas(16) uint8_t bounce[64]{};
     uint8_t* bounce_dst[2]{};

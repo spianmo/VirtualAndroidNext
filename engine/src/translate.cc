@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <new>
+#include <type_traits>
 
 #include "internal.h"
 
@@ -70,6 +72,7 @@ void Tx::next_insn() {
 }
 
 void Tx::emit(Gid g, uint64_t op) {
+    note(g);
     w.push_back(gaddr(g));
     w.push_back(op);
 }
@@ -97,6 +100,7 @@ uint32_t Tx::blr_rec(uint64_t ret_pc, uint32_t rn_slot) {
 }
 
 void Tx::emit_rec(Gid g, uint32_t rec, uint32_t shift, uint64_t low) {
+    note(g);
     w.push_back(gaddr(g));
     fixes.push_back({uint32_t(w.size()), rec, shift, low});
     w.push_back(0);
@@ -153,6 +157,7 @@ enum FusedKind {
 void emit_fused_cmp(Tx& t, FusedKind kind, uint64_t op, uint64_t mask, uint32_t cond,
                     uint64_t target) {
     const uint32_t l = t.link(target);
+    t.note(kFusedCmpBr[kind][cond]);
     t.w.push_back(gaddr(kFusedCmpBr[kind][cond]));
     t.w.push_back(op);
     t.data_rec(l, mask);
@@ -224,6 +229,7 @@ bool emit_adr(Tx& t, uint32_t insn) {
             const uint32_t rt = bits(n, 4, 0);
             const int64_t off = int64_t(bits(n, 21, 10)) << sz;
             const uint64_t addr = value + uint64_t(off);
+            t.note(kAdrpLdr[sz == 3 ? 1 : 0]);
             t.w.push_back(gaddr(kAdrpLdr[sz == 3 ? 1 : 0]));
             t.w.push_back(op3(rd, ws(rt)));
             t.data(addr, value);
@@ -537,10 +543,9 @@ bool emit_br(Tx& t, uint32_t insn) {
 
 // ---- system -----------------------------------------------------------------------
 
-bool emit_hint(Tx& t, uint32_t) {
-    t.emit(G_nop, 0);
-    return true;
-}
+// Hints (NOP, the PAC and BTI hints, YIELD, WFE, ...) and prefetches have
+// no effect: they get no gadget, and their PC maps to the next entry.
+bool emit_hint(Tx&, uint32_t) { return true; }
 bool emit_clrex(Tx& t, uint32_t) {
     t.emit(G_clrex, 0);
     return true;
@@ -618,10 +623,7 @@ bool emit_ldst_uimm(Tx& t, uint32_t insn) {
     const uint32_t size = bits(insn, 31, 30), opc = bits(insn, 23, 22);
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {  // PRFM
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return true;  // PRFM: no gadget
     const int64_t off = int64_t(bits(insn, 21, 10)) << size;
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -633,11 +635,7 @@ bool emit_ldst_imm9(Tx& t, uint32_t insn) {
     const uint32_t size = bits(insn, 31, 30), opc = bits(insn, 23, 22), mode = bits(insn, 11, 10);
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {
-        if (mode != 0) return false;  // only PRFUM
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return mode == 0;  // only PRFUM, no gadget
     const int64_t off = sext(bits(insn, 20, 12), 9);
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -652,10 +650,7 @@ bool emit_ldst_reg(Tx& t, uint32_t insn) {
     if (!(option & 2)) return false;
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return true;  // PRFM (register): no gadget
     const uint32_t mode = option == 2 ? 3 : option == 3 ? 4 : option == 6 ? 5 : 6;
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5), rm = bits(insn, 20, 16);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -665,10 +660,7 @@ bool emit_ldst_reg(Tx& t, uint32_t insn) {
 
 bool emit_ld_lit(Tx& t, uint32_t insn) {
     const uint32_t opc = bits(insn, 31, 30);
-    if (opc == 3) {  // PRFM (literal)
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (opc == 3) return true;  // PRFM (literal): no gadget
     const uint64_t addr = t.pc + uint64_t(sext(bits(insn, 23, 5), 19) * 4);
     t.emit(kLdLit[opc], ws(bits(insn, 4, 0)));
     t.data(addr);
@@ -793,6 +785,7 @@ bool fuse_casloop(Tx& t, uint32_t insn) {
     if (rt == 31 || rt == re || rt == rv || rt == rn || s == rn || s == rv) return false;
     const uint32_t acq = bits(insn, 15, 15), rel = bits(stx, 15, 15);
     const uint32_t l = t.link(fail);
+    t.note(kCasLoop[acq][rel][sf]);
     t.w.push_back(gaddr(kCasLoop[acq][rel][sf]));
     t.w.push_back(op3(ws(rt), rsp(rn), rs(re), rs(rv)) | (uint64_t(ws(s)) << 32));
     t.data_rec(l, 0);
@@ -1027,21 +1020,102 @@ bool emit_vstruct(Tx& t, uint32_t insn) {  // LD1-LD4/ST1-ST4, LD1R-LD4R
 
 namespace {
 
+// What the SP alignment rules need of a form, worked out once from the
+// table (names and fields) so that a translation compares no strings.
+struct SpInfo {
+    enum Kind : uint8_t { kNone, kAddSubImm, kSpDst };
+    bool access = false;  // a load, store, exclusive or atomic (not a prefetch)
+    bool ldst = false;    // class ldst or fpldst
+    bool fp = false;      // class fpldst
+    bool wb = false;      // a pre- or post-index form
+    Kind dst = kNone;     // how a write of register 31 by rd is SP
+    int8_t rn = -1, rd = -1, imm9 = -1, imm7 = -1, imm12 = -1, sh = -1;  // field lsbs
+};
+
+const SpInfo& sp_info(const FormDesc* f) {
+    static const std::vector<SpInfo> table = [] {
+        std::vector<SpInfo> t(F_COUNT);
+        for (uint32_t i = 0; i < F_COUNT; ++i) {
+            const FormDesc& d = kForms[i];
+            SpInfo& x = t[i];
+            for (uint16_t k = 0; k < d.nfields; ++k) {
+                const FieldDesc& fd = kFormFields[d.field0 + k];
+                const auto is = [&](const char* n, unsigned w) { return !std::strcmp(fd.name, n) && fd.width == w; };
+                if (is("rn", 5)) x.rn = int8_t(fd.lsb);
+                if (is("rd", 5)) x.rd = int8_t(fd.lsb);
+                if (is("imm9", 9)) x.imm9 = int8_t(fd.lsb);
+                if (is("imm7", 7)) x.imm7 = int8_t(fd.lsb);
+                if (is("imm12", 12)) x.imm12 = int8_t(fd.lsb);
+                if (is("sh", 1)) x.sh = int8_t(fd.lsb);
+            }
+            x.ldst = !std::strcmp(d.cls, "ldst") || !std::strcmp(d.cls, "fpldst");
+            x.fp = !std::strcmp(d.cls, "fpldst");
+            x.access = (x.ldst || !std::strcmp(d.cls, "atomic")) && std::strncmp(d.name, "PRF", 3) != 0;
+            const size_t n = std::strlen(d.name);
+            x.wb = (n > 4 && !std::strcmp(d.name + n - 4, "_pre")) || (n > 5 && !std::strcmp(d.name + n - 5, "_post"));
+            if (!std::strcmp(d.name, "ADD_imm") || !std::strcmp(d.name, "SUB_imm"))
+                x.dst = SpInfo::kAddSubImm;
+            else if (!std::strcmp(d.name, "AND_imm") || !std::strcmp(d.name, "ORR_imm") ||
+                     !std::strcmp(d.name, "EOR_imm") || !std::strcmp(d.name, "ADD_ext") ||
+                     !std::strcmp(d.name, "SUB_ext"))
+                x.dst = SpInfo::kSpDst;
+        }
+        return t;
+    }();
+    return table[form_id(f)];
+}
+
+inline uint32_t field_at(uint32_t insn, int lsb, unsigned width) { return (insn >> lsb) & ((1u << width) - 1); }
+inline int64_t sext_at(uint32_t insn, int lsb, unsigned width) {
+    const uint64_t v = field_at(insn, lsb, width), m = 1ull << (width - 1);
+    return int64_t((v ^ m) - m);
+}
+
+// The gadget of a load or store with SP as its base (immediate offset,
+// pre- or post-index): SP's displacement baked in, with SP's alignment check
+// folded in (check) or not; G_COUNT for gadgets without such a variant.
+Gid sp_variant(Gid g, bool check) {
+    static const std::vector<std::pair<Gid, Gid>> table = [] {
+        std::vector<std::pair<Gid, Gid>> t(G_COUNT, {G_COUNT, G_COUNT});
+        for (size_t k = 0; k < std::size(kLdSt); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kLdSt[k][m][0]] = {kLdStSp[k][m], kLdStSpC[k][m]};
+        for (size_t k = 0; k < std::size(kLdStPair); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kLdStPair[k][m]] = {kLdStPairSp[k][m], kLdStPairSpC[k][m]};
+        for (size_t k = 0; k < std::size(kVLdSt); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kVLdSt[k][m][0]] = {kVLdStSp[k][m], kVLdStSpC[k][m]};
+        for (size_t k = 0; k < std::size(kVLdStPair); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kVLdStPair[k][m]] = {kVLdStPairSp[k][m], kVLdStPairSpC[k][m]};
+        return t;
+    }();
+    return check ? table[g].second : table[g].first;
+}
+
+// Result forwarding (gen/gen_gadgets.py): which gadgets leave their result
+// in x19, and the variant of a gadget that takes the source in operand byte
+// fwd_byte from x19.
+struct FwdInfo {
+    bool producer[G_COUNT] = {};
+    Gid variant[G_COUNT];
+    uint8_t byte[G_COUNT] = {};
+    FwdInfo() {
+        for (Gid& g : variant) g = G_COUNT;
+        for (Gid g : kFwdProducers) producer[g] = true;
+        for (const auto& v : kFwdVariants) {
+            variant[v.g] = v.f;
+            byte[v.g] = v.byte;
+        }
+    }
+};
+const FwdInfo& fwd_info() {
+    static const FwdInfo info;
+    return info;
+}
+
 // A load, store, exclusive or atomic with SP as its base checks SP's
 // alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
 bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
-    if (std::strcmp(f->cls, "ldst") != 0 && std::strcmp(f->cls, "atomic") != 0 &&
-        std::strcmp(f->cls, "fpldst") != 0)
-        return false;
-    if (std::strncmp(f->name, "PRF", 3) == 0) return false;
-    bool found = false;
-    return form_field(f, insn, "rn", &found) == 31 && found;
-}
-
-int64_t sext_field(const FormDesc* f, uint32_t insn, const char* name, unsigned width) {
-    const uint64_t v = form_field(f, insn, name, nullptr);
-    const uint64_t m = 1ull << (width - 1);
-    return int64_t((v ^ m) - m);
+    const SpInfo& x = sp_info(f);
+    return x.access && x.rn >= 0 && field_at(insn, x.rn, 5) == 31;
 }
 
 // Whether insn may leave SP misaligned when it was 16-byte aligned: a write
@@ -1049,40 +1123,31 @@ int64_t sext_field(const FormDesc* f, uint32_t insn, const char* name, unsigned 
 // once per block then covers the accesses that follow).
 bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
     if (!f) return true;
-    bool found = false;
-    const bool ldst = !std::strcmp(f->cls, "ldst") || !std::strcmp(f->cls, "fpldst");
-    if (ldst) {
+    const SpInfo& x = sp_info(f);
+    if (x.ldst) {
         // writeback to SP by an immediate: pre- and post-index forms
-        const size_t n = std::strlen(f->name);
-        const bool wb = (n > 4 && !std::strcmp(f->name + n - 4, "_pre")) ||
-                        (n > 5 && !std::strcmp(f->name + n - 5, "_post"));
-        if (!wb || form_field(f, insn, "rn", &found) != 31 || !found) return false;
-        form_field(f, insn, "imm9", &found);
-        if (found) return (sext_field(f, insn, "imm9", 9) & 15) != 0;
-        form_field(f, insn, "imm7", &found);
-        if (found) {
+        if (!x.wb || x.rn < 0 || field_at(insn, x.rn, 5) != 31) return false;
+        if (x.imm9 >= 0) return (sext_at(insn, x.imm9, 9) & 15) != 0;
+        if (x.imm7 >= 0) {
             const uint32_t opc = insn >> 30;
-            const int64_t scale = !std::strcmp(f->cls, "fpldst") ? (4 << opc) : (opc == 2 ? 8 : 4);
-            return ((sext_field(f, insn, "imm7", 7) * scale) & 15) != 0;
+            const int64_t scale = x.fp ? (4 << opc) : (opc == 2 ? 8 : 4);
+            return ((sext_at(insn, x.imm7, 7) * scale) & 15) != 0;
         }
         return true;  // structure post-index
     }
-    if (form_field(f, insn, "rd", &found) != 31 || !found) return false;
+    if (x.rd < 0 || field_at(insn, x.rd, 5) != 31) return false;
     // Forms whose register 31 destination is SP; the others write XZR.
-    if (!std::strcmp(f->name, "ADD_imm") || !std::strcmp(f->name, "SUB_imm")) {
-        const uint64_t imm = uint64_t(form_field(f, insn, "imm12", nullptr))
-                             << (form_field(f, insn, "sh", nullptr) * 12);
-        return !((insn >> 31) && form_field(f, insn, "rn", nullptr) == 31 && (imm & 15) == 0);
+    if (x.dst == SpInfo::kAddSubImm) {
+        const uint64_t imm = uint64_t(field_at(insn, x.imm12, 12)) << (field_at(insn, x.sh, 1) * 12);
+        return !((insn >> 31) && field_at(insn, x.rn, 5) == 31 && (imm & 15) == 0);
     }
-    return !std::strcmp(f->name, "AND_imm") || !std::strcmp(f->name, "ORR_imm") ||
-           !std::strcmp(f->name, "EOR_imm") || !std::strcmp(f->name, "ADD_ext") ||
-           !std::strcmp(f->name, "SUB_ext");
+    return x.dst == SpInfo::kSpDst;
 }
 
 }  // namespace
 
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns, bool head) {
+                       uint32_t max_insns, bool head, const van_page* code) {
     *exit = {};
     if (pc & 3) {
         exit->kind = VAN_EXIT_PC_ALIGNMENT;
@@ -1094,7 +1159,9 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     const uint64_t pagebase = pc & kPageMask;
     van_page pg{};
     uint32_t fault = 0;
-    if (!as || as->ops.translate(as->ctx, pagebase, VAN_ACCESS_EXEC, &pg) != 0 || !pg.host) {
+    if (code) {
+        pg = *code;
+    } else if (!as || as->ops.translate(as->ctx, pagebase, VAN_ACCESS_EXEC, &pg) != 0 || !pg.host) {
         fault = VAN_FAULT_TRANSLATION;
     } else if (!(pg.prot & VAN_PROT_EXEC)) {
         fault = VAN_FAULT_PERMISSION;
@@ -1120,8 +1187,22 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     t.page = static_cast<const uint8_t*>(pg.host);
     t.max_insns = max_insns ? max_insns : e->cfg.max_block_insns;
     t.pc = pc;
+    // The vCPU's buffers, with the capacity of earlier translations: a
+    // translation allocates only its block
+    if (c) {
+        t.w.swap(c->tx_w);
+        t.slot_start.swap(c->tx_slot_start);
+        t.recs.swap(c->tx_recs);
+        t.fixes.swap(c->tx_fixes);
+        t.w.clear();
+        t.slot_start.clear();
+        t.recs.clear();
+        t.fixes.clear();
+    }
     t.w.reserve(64);
     bool sp_checked = false;  // SP checked in this block and kept aligned since
+    const FwdInfo& fwd = fwd_info();
+    int prev_dst = -1;  // the slot (x0-x30) the previous instruction's gadget left in x19, or -1
     while (!t.ended && t.idx < t.max_insns) {
         if (t.idx > 0 && (t.pc & ~kPageMask) == 0) break;  // next page
         const uint32_t insn = t.fetch(t.pc);
@@ -1132,11 +1213,50 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         const uint32_t idx0 = t.idx;
         const size_t s0 = t.slot_start.size();
         t.form = f;
-        if (f && f->status == FormStatus::Impl && !sp_checked && checks_sp_alignment(f, insn)) {
+        const bool sp_access = f && f->status == FormStatus::Impl && checks_sp_alignment(f, insn);
+        const bool sp_check = sp_access && !sp_checked;
+        if (sp_check) {
             t.emit(G_sp_check, t.pc);
             sp_checked = true;
         }
-        if (!f || !f->emit(t, insn)) {
+        const size_t at = t.w.size();  // the instruction's own first word
+        const uint32_t nemit0 = t.nemit;
+        t.first_at = SIZE_MAX;
+        const bool emitted = f && f->emit(t, insn);
+        // the instruction's one gadget (data words may follow it), if it has one
+        Gid one = emitted && t.idx == idx0 && t.nemit == nemit0 + 1 && t.last_at == at ? t.last_gid : G_COUNT;
+        size_t one_at = at;
+        if (one != G_COUNT && sp_access && t.w.size() == at + 2 && t.fixes.size() == x0) {
+            // one plain load or store through SP: its SP gadget, which
+            // takes over the alignment check
+            const Gid v = sp_variant(one, sp_check);
+            if (v != G_COUNT) {
+                t.w[w0] = gaddr(v);
+                t.w[w0 + 1] = t.w[at + 1];
+                t.w.resize(w0 + 2);
+                one = v;
+                one_at = w0;
+            }
+        }
+        // Its first gadget takes its source from x19 when that source is
+        // what the instruction before left there; then its own result
+        if (emitted && prev_dst >= 0 && t.first_at == at && one_at == at) {
+            const Gid g = t.first_gid;
+            // the operand, or the low bits of one a record's address fills in
+            uint64_t op = t.w[at + 1];
+            for (size_t k = x0; k < t.fixes.size(); ++k)
+                if (t.fixes[k].word == at + 1) op = t.fixes[k].low;
+            if (fwd.variant[g] != G_COUNT && ((op >> (8 * fwd.byte[g])) & 0xff) == uint64_t(prev_dst)) {
+                t.w[at] = gaddr(fwd.variant[g]);
+                if (one == g) one = fwd.variant[g];
+            }
+        }
+        prev_dst = -1;
+        if (one != G_COUNT && fwd.producer[one]) {
+            const uint32_t d = uint32_t(t.w[one_at + 1] & 0xff);
+            if (d < 31) prev_dst = int(d);
+        }
+        if (!emitted) {
             t.w.resize(w0);
             t.recs.resize(r0);
             t.fixes.resize(x0);
@@ -1148,8 +1268,8 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
         // every instruction the emitter consumed (fusions take several)
         for (uint64_t p = pc0; sp_checked && p <= t.pc; p += 4) {
-            const uint32_t w = t.fetch(p);
-            if (may_misalign_sp(decode(w), w)) sp_checked = false;
+            const uint32_t w = p == pc0 ? insn : t.fetch(p);
+            if (may_misalign_sp(p == pc0 ? f : decode(w), w)) sp_checked = false;
         }
         t.pc += 4;
         t.idx += 1;
@@ -1180,36 +1300,39 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
     }
 
-    // Layout: [pad][Block*][stream][records]
+    // One allocation: [Block][pad][Block*][stream][records][exits][slot_start]
     size_t rec_bytes = 0;
-    std::vector<size_t> rec_off(t.recs.size());
-    for (size_t i = 0; i < t.recs.size(); ++i) {
-        rec_off[i] = rec_bytes;
-        rec_bytes += t.recs[i].kind == Tx::kLink ? kRecLinkSize
-                     : t.recs[i].kind == Tx::kBl ? kRecBlSize : kRecBlrSize;
+    uint32_t nexits = 0;
+    for (Tx::Rec& r : t.recs) {
+        r.off = uint32_t(rec_bytes);
+        rec_bytes += r.kind == Tx::kLink ? kRecLinkSize : r.kind == Tx::kBl ? kRecBlSize : kRecBlrSize;
+        nexits += r.kind != Tx::kBlr;
     }
+    const size_t head_bytes = (sizeof(Block) + 15) & ~size_t(15);
     const size_t stream_bytes = (t.w.size() * 8 + 15) & ~size_t(15);
-    size_t total = 16 + stream_bytes + rec_bytes;
-    total = (total + 63) & ~size_t(63);
+    const size_t recs_at = head_bytes + 16 + stream_bytes;
+    const size_t exits_at = recs_at + rec_bytes;
+    const size_t slots_at = exits_at + nexits * sizeof(Link*);
+    const size_t rrecs_at = (slots_at + t.slot_start.size() * sizeof(uint16_t) + 7) & ~size_t(7);
+    const size_t rfix_at = rrecs_at + t.recs.size() * sizeof(RelRec);
+    const size_t total = (rfix_at + t.fixes.size() * sizeof(RelFix) + 63) & ~size_t(63);
     auto* mem = static_cast<uint8_t*>(std::aligned_alloc(64, total));
     if (!mem) out_of_memory("translated block");
-    std::memset(mem, 0, total);
-    auto* b = new (std::nothrow) Block;
-    if (!b) out_of_memory("block descriptor");
+    std::memset(mem + recs_at, 0, rec_bytes);
+    auto* b = new (mem) Block;
     b->pc = pc;
     b->key = pc;
     b->ninsn = t.idx;
     b->as = as;
     b->host_page = reinterpret_cast<uintptr_t>(pg.host);
     b->code_gen = code_gen;
-    b->bytes = total + sizeof(Block) + t.slot_start.size() * sizeof(uint16_t) +
-               t.recs.size() * sizeof(Link*);
-    b->mem = mem;
-    b->stream = reinterpret_cast<uint64_t*>(mem + 16);
+    b->bytes = total;
+    b->stream = reinterpret_cast<uint64_t*>(mem + head_bytes + 16);
     b->nwords = t.w.size();
-    reinterpret_cast<Block**>(mem)[1] = b;
+    b->stream[-1] = reinterpret_cast<uint64_t>(b);
     std::memcpy(b->stream, t.w.data(), t.w.size() * 8);
-    uint8_t* recs = mem + 16 + stream_bytes;
+    uint8_t* recs = mem + recs_at;
+    b->exits = reinterpret_cast<Link**>(mem + exits_at);
     auto init_link = [&](Link* l, uint64_t target) {
         l->gadget = kGadgetAddr[G_unresolved];
         l->op = reinterpret_cast<const uint64_t*>(&l->self);
@@ -1217,30 +1340,45 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         l->self = l;
         l->ninsn = 0;
         l->owner = b;
-        b->exits.push_back(l);
+        b->exits[b->nexits++] = l;
     };
-    for (size_t i = 0; i < t.recs.size(); ++i) {
-        const Tx::Rec& r = t.recs[i];
-        uint8_t* p = recs + rec_off[i];
+    for (const Tx::Rec& r : t.recs) {
+        uint8_t* p = recs + r.off;
         if (r.kind == Tx::kLink) {
             init_link(reinterpret_cast<Link*>(p), r.pc);
         } else if (r.kind == Tx::kBl) {
             auto* bl = reinterpret_cast<BlRec*>(p);
             bl->ret_pc = r.pc;
-            bl->ret_link = reinterpret_cast<Link*>(recs + rec_off[r.ret]);
+            bl->ret_link = reinterpret_cast<Link*>(recs + t.recs[r.ret].off);
             init_link(&bl->target, r.a);
         } else {
             auto* blr = reinterpret_cast<BlrRec*>(p);
             blr->ret_pc = r.pc;
-            blr->ret_link = reinterpret_cast<Link*>(recs + rec_off[r.ret]);
+            blr->ret_link = reinterpret_cast<Link*>(recs + t.recs[r.ret].off);
             blr->rn = r.a;
         }
     }
     for (const Tx::Fix& f : t.fixes) {
-        const uint64_t addr = reinterpret_cast<uint64_t>(recs + rec_off[f.rec]);
+        const uint64_t addr = reinterpret_cast<uint64_t>(recs + t.recs[f.rec].off);
         b->stream[f.word] = (addr << f.shift) | f.low;
     }
-    b->slot_start = std::move(t.slot_start);
+    auto* slots = reinterpret_cast<uint16_t*>(mem + slots_at);
+    std::memcpy(slots, t.slot_start.data(), t.slot_start.size() * sizeof(uint16_t));
+    b->slot_start = slots;
+    b->nslots = uint32_t(t.slot_start.size());
+    b->recs = recs;
+    auto* rrecs = reinterpret_cast<RelRec*>(mem + rrecs_at);
+    for (size_t i = 0; i < t.recs.size(); ++i) {
+        const Tx::Rec& r = t.recs[i];
+        rrecs[i] = {r.off, r.kind == Tx::kLink ? 0 : t.recs[r.ret].off, uint8_t(r.kind)};
+    }
+    auto* rfix = reinterpret_cast<RelFix*>(mem + rfix_at);
+    for (size_t i = 0; i < t.fixes.size(); ++i)
+        rfix[i] = {t.fixes[i].word, t.recs[t.fixes[i].rec].off, uint8_t(t.fixes[i].shift)};
+    b->rel_recs = rrecs;
+    b->rel_fixes = rfix;
+    b->nrecs = uint32_t(t.recs.size());
+    b->nfixes = uint32_t(t.fixes.size());
     if (bh.fn) {
         b->pre = bh.pre;
         b->pre_gen = bh.pre_gen;
@@ -1257,19 +1395,88 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         c->stats.blocks_translated++;
         c->stats.insns_translated += b->ninsn;
         if (b->pre) c->stats.blocks_precompiled++;
+        t.w.swap(c->tx_w);
+        t.slot_start.swap(c->tx_slot_start);
+        t.recs.swap(c->tx_recs);
+        t.fixes.swap(c->tx_fixes);
+    }
+    return b;
+}
+
+Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_gen) {
+    auto* mem = static_cast<uint8_t*>(std::aligned_alloc(64, src->bytes));
+    if (!mem) out_of_memory("translated block");
+    std::memcpy(mem, src, src->bytes);
+    const auto* base = reinterpret_cast<const uint8_t*>(src);
+    auto rel = [&](const void* p) { return mem + (static_cast<const uint8_t*>(p) - base); };
+    auto* b = reinterpret_cast<Block*>(mem);
+    b->dead = false;
+    b->verify = false;
+    b->retire_gen = 0;
+    b->as = as;
+    b->code_gen = code_gen;
+    b->in_head = nullptr;
+    b->stream = reinterpret_cast<uint64_t*>(rel(src->stream));
+    b->stream[-1] = reinterpret_cast<uint64_t>(b);
+    b->exits = reinterpret_cast<Link**>(rel(src->exits));
+    b->slot_start = reinterpret_cast<const uint16_t*>(rel(src->slot_start));
+    b->recs = rel(src->recs);
+    b->rel_recs = reinterpret_cast<const RelRec*>(rel(src->rel_recs));
+    b->rel_fixes = reinterpret_cast<const RelFix*>(rel(src->rel_fixes));
+    b->nexits = 0;
+    auto init_link = [&](Link* l) {
+        const uint64_t target = l->target_pc;
+        std::memset(static_cast<void*>(l), 0, sizeof(Link));
+        l->gadget = kGadgetAddr[G_unresolved];
+        l->op = reinterpret_cast<const uint64_t*>(&l->self);
+        l->target_pc = target;
+        l->self = l;
+        l->owner = b;
+        b->exits[b->nexits++] = l;
+    };
+    for (uint32_t i = 0; i < b->nrecs; ++i) {
+        const RelRec& r = b->rel_recs[i];
+        uint8_t* p = b->recs + r.off;
+        if (r.kind == Tx::kLink) {
+            init_link(reinterpret_cast<Link*>(p));
+        } else if (r.kind == Tx::kBl) {
+            auto* bl = reinterpret_cast<BlRec*>(p);
+            bl->ret_link = reinterpret_cast<Link*>(b->recs + r.ret_off);
+            init_link(&bl->target);
+        } else {
+            reinterpret_cast<BlrRec*>(p)->ret_link = reinterpret_cast<Link*>(b->recs + r.ret_off);
+        }
+    }
+    for (uint32_t i = 0; i < b->nfixes; ++i) {
+        const RelFix& f = b->rel_fixes[i];
+        const uint64_t low = f.shift ? b->stream[f.word] & ((uint64_t(1) << f.shift) - 1) : 0;
+        b->stream[f.word] = (reinterpret_cast<uint64_t>(b->recs + f.rec_off) << f.shift) | low;
+    }
+    Link& s = b->self;
+    std::memset(static_cast<void*>(&s), 0, sizeof(Link));
+    s.gadget = reinterpret_cast<const void*>(b->stream[0]);
+    s.op = &b->stream[1];
+    s.target_pc = b->pc;
+    s.self = &s;
+    s.ninsn = b->ninsn;
+    s.owner = b;
+    s.target = b;
+    if (c) {
+        c->stats.blocks_cloned++;
+        if (b->pre) c->stats.blocks_precompiled++;
     }
     return b;
 }
 
 void free_block(Block* b) {
-    std::free(b->mem);
-    delete b;
+    static_assert(std::is_trivially_destructible_v<Block>);
+    std::free(b);
 }
 
 uint64_t pc_of(const uint64_t* block_stream, const uint64_t* cursor) {
     const Block* b = block_of_stream(block_stream);
     const size_t word = size_t((cursor - 2) - block_stream);
-    size_t lo = 0, hi = b->slot_start.size();
+    size_t lo = 0, hi = b->nslots;
     while (hi - lo > 1) {  // last instruction whose first word <= word
         const size_t mid = (lo + hi) / 2;
         if (b->slot_start[mid] <= word) lo = mid;

@@ -52,6 +52,8 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `host_windows` | boolean (default true): read-only disks in host windows when the kernel's host offers them (Host windows) |
 | `working_set` | path of the boot's working set file, or `none` (default): read ahead at start, recorded at boot completion (Working set) |
 | `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
+| `engine_profile` | a directory, or `none` (default): the freestanding kernel's host profiles the engine and writes hot-set files there (The freestanding kernel, Engine profile) |
+| `engine_stats` | boolean (default false): the same log lines of the engine's exits, times and counters without the block profile |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
 
@@ -409,16 +411,21 @@ The bridge's errors are Linux errno values on both.
   translations are the address space's, shared. A timer thread, the
   watchdog thread and the device runtime's threads block every signal.
 - TLB shootdowns: `engine_flush_tlb` on a vCPU holds every other vCPU
-  out of engine runs while it has the address space selected (a run
-  waits for the hold to end), posts `VAN_PENDING_STOP` to those inside a
-  run of it and waits until they have left it (spinning, then yielding;
-  a wait of 5 s on the guest's clock is logged, one of 120 s ends the
-  process), then the engine drops the TLB entries of every vCPU that has
-  it selected (`van_aspace_flush_tlb()`), and the holds end. A vCPU stores
-  its selection before it enters a run, so a hold that finds another
-  selection can end at once: selecting the address space later drops the
-  vCPU's entries first. `engine_flush_cpu_tlb` drops one vCPU's own
-  entries between its runs (`van_cpu_flush_tlb()`). The counts of
+  out of new engine runs (a run waits for the hold to end), posts
+  `VAN_PENDING_STOP` to those inside a run of the address space and waits
+  until they have left it (spinning, then yielding; a wait of 5 s on the
+  guest's clock is logged, one of 120 s ends the process), then the
+  engine drops the space's TLB entries in every vCPU's banks, the
+  selected one and those kept for a later selection
+  (`van_aspace_flush_tlb()`, `engine/README.md`), and the holds end. A
+  vCPU inside a run of another address space keeps running; one that was
+  not in a run cannot enter one, of this space through a kept bank or of
+  any other, before the flush is done. A vCPU stores its selection before
+  it enters a run, so the hold sees the address space of a run in
+  progress. `engine_flush_cpu_tlb` drops one vCPU's own entries, of every
+  address space it keeps a bank of, between its runs
+  (`van_cpu_flush_tlb()`; the kernel calls it when the device memory
+  changed). The counts of
   shootdowns and of the runs they stopped are in
   `van_kernel_host_get_stats()` and in the host's last lines (`van-kernel:
   vCPUs: N of M started; TLB shootdowns N, N runs stopped`).
@@ -507,6 +514,25 @@ The bridge's errors are Linux errno values on both.
   address ..., code ..., on vCPU 0x<n>|on a host thread`, the kernel
   text's range, then on Linux `/proc/self/maps` to map the pc to its
   module).
+- Engine profile (`engine_profile = <dir>`): the engine is created with
+  `VAN_ENGINE_F_PROFILE` (block entry counts by content hash,
+  `engine/README.md`), and the host counts each vCPU's runs' exits by kind
+  and times its engine runs and idle waits. At boot completion
+  (`KernelServices::report()`, before the next engine run of any vCPU,
+  outside its run state) and when the kernel returns it logs `van-kernel:
+  engine profile at boot|exit: ...` (seconds since the start, in the
+  engine and idle, summed over the vCPUs; runs by exit kind: syscall,
+  page fault, irq, budget, other; the engine's counters, `van_stats`,
+  summed over the vCPUs: the reporting vCPU's as they are, another's as of
+  the end of its last run, every one's final counts at the return; then
+  `<n> vCPUs, <s>/<s>/... s in the engine`, each vCPU's engine time) and
+  writes the profile as a hot-set file
+  `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
+  not taken; counts since the start; file ids 0, as the kernel passes no
+  file identity yet), logged as `van-kernel: engine profile: wrote <path>`.
+  `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
+  logs the same line (`van-kernel: engine stats at ...`) with an engine
+  that does not profile, and writes no file.
 - The rest of the table: the log (standard error), entropy (`getrandom`;
   Darwin: `arc4random_buf`), the engine (`engine/`; the page provider is
   called with the vCPU whose run asks), the device runtime (this
@@ -669,7 +695,9 @@ kernel's first line that it added a suspension to its boot and real-time
 clocks, S to S + 30 s, with its timestamp (monotonic) less than 30 s
 after the kernel log's last one before the stop; the guest's boot time
 (`/proc/uptime`) grown by at least S, and its real time within 10 s of
-the host's.
+the host's. `--engine-profile <dir>` boots with `engine_profile = <dir>`
+and requires the host's profile line at boot completion and the boot's
+hot-set file there, which `engine/tools/van_hotset.py check` accepts.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
