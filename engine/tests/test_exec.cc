@@ -442,6 +442,54 @@ TEST(hints_and_prefetches_have_no_gadget) {
     CHECK_EQ(g.st.pc, kCode + 0x104);
 }
 
+TEST(result_forwarding) {
+    // An instruction whose first source is the register the one before it
+    // wrote takes it from x19 (its _f gadget); results are the
+    // architecture's, also when the producer's load misses the TLB (the
+    // slow path), and a block entered at the consumer reads the register file.
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, kData + 0x100);
+    g.wr64(kData + 0x100, 41);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));    // x2 = [x1]        producer
+    c.push_back(ldr_u(3, 3, 2, 0));    // x3 = [x2]        _f (base x2), producer
+    c.push_back(addi(4, 3, 1));        // x4 = x3 + 1      _f
+    c.push_back(addi(5, 4, 1, false)); // w5 = w4 + 1      _f
+    c.push_back(cbz(5, 3));            //                  _f
+    c.push_back(movz(6, 7));
+    c.push_back(svc(0));
+    c.push_back(movz(6, 9));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    const size_t first = c.size() - 9;  // the ldr x2
+    const auto names = block_gadgets(g, kCode + 4 * first);
+    CHECK(names.size() >= 5);
+    CHECK(names[0] == "ldrx_off");
+    CHECK(names[1] == "ldrx_off_f");
+    CHECK(names[2] == "add_imm_x_f");
+    CHECK(names[3] == "add_imm_w_f");
+    CHECK(names[4] == "cbz_x_f");
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // first run: every load misses the TLB
+    CHECK_EQ(g.st.x[3], 41);
+    CHECK_EQ(g.st.x[5], 43);
+    CHECK_EQ(g.st.x[6], 7);
+    g.wr64(kData + 0x100, 0xffffffffull);  // w5 wraps to 1, still not zero
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[4], 0x100000000ull);
+    CHECK_EQ(g.st.x[5], 1);
+    g.wr64(kData + 0x100, 0xfffffffeull);  // w5 = 0: taken
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[6], 9);
+    // entered at the add: its own block reads x3 from the register file
+    g.st.x[3] = 100;
+    g.st.pc = kCode + 4 * (first + 2);
+    CHECK_EQ(g.resume(), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[5], 102);
+    CHECK(block_gadgets(g, kCode + 4 * (first + 2))[0] == "add_imm_x");
+}
+
 TEST(budget_bounds_execution) {
     Guest g;
     g.load(kCode, {addi(0, 0, 1), b(-1)});  // infinite loop

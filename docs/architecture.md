@@ -331,7 +331,8 @@ CPU reads of GPU buffers (`screencap`) work.
   Darwin and Linux.
 - Host registers: x20 CpuState, x21 stream cursor, x22 operand, x23/x24 read
   and write TLB, x25 vCPU block, x26 budget, x27 current block stream, x28
-  indirect-target table; x18 is never named anywhere (Darwin clears it;
+  indirect-target table, x19 the result an instruction forwards to the
+  next; x18 is never named anywhere (Darwin clears it;
   `repository-no-x18` and the engine's bank check enforce it), x29 stays a
   valid frame pointer.
 - The register file begins with Linux `struct user_pt_regs`; the kernel's

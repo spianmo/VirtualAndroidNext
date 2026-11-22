@@ -315,8 +315,21 @@ struct Tx {
 
     uint64_t pc = 0;   // current instruction
     uint32_t idx = 0;  // its index in the block
-    Gid last_gid = G_COUNT;  // the gadget emit() appended last, at word last_at
+    Gid last_gid = G_COUNT;  // the gadget appended last, at word last_at
     size_t last_at = 0;
+    Gid first_gid = G_COUNT;  // the first gadget appended since first_at was reset
+    size_t first_at = SIZE_MAX;
+    uint32_t nemit = 0;       // gadgets appended
+    // Records the gadget about to be appended at w.size().
+    void note(Gid g) {
+        if (first_at == SIZE_MAX) {
+            first_at = w.size();
+            first_gid = g;
+        }
+        last_gid = g;
+        last_at = w.size();
+        nemit++;
+    }
     bool ended = false;
     const FormDesc* form = nullptr;  // form of the instruction being emitted
 

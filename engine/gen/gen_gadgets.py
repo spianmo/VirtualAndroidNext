@@ -19,6 +19,10 @@ Register plan (pinned, identical on both hosts):
   x26 budget          x27 block stream base         x28 indirect table
   x29 frame pointer of van_enter (never written by gadgets)
   x16 next gadget; x0-x15, x17, x19, x30 scratch. x18 is never named.
+  x19 also carries a result forward: a producer gadget (Bank.producers)
+  leaves its result in x19 on every path, and a forward variant (_f,
+  Bank.forwards) of a consumer takes its first source from x19; the
+  translator chains them only between adjacent instructions.
 Guest NZCV lives in the host NZCV while the stream runs: a gadget that is not
 declared flag-setting contains no flag-setting instruction (checked here).
 
@@ -117,6 +121,9 @@ class Bank:
         self.gadgets: list[tuple[str, list[str], bool]] = []
         self.names: set[str] = set()
         self.tables: list[tuple[str, str]] = []  # (C++ decl, initializer)
+        self.producers: list[str] = []  # gadgets that leave their result in x19
+        self.pending_fwd: list = []
+        self.forwards: list[tuple[str, str, int]] = []  # (gadget, forward variant, source byte)
 
     def add(self, name: str, lines: list[str], sets_flags: bool = False) -> str:
         if name in self.names:
@@ -124,6 +131,29 @@ class Bank:
         self.names.add(name)
         self.gadgets.append((name, lines, sets_flags))
         return name
+
+    def producer(self, name: str, lines: list[str], sets_flags: bool = False,
+                 fwd: tuple[str, int] | None = None) -> str:
+        """A gadget that leaves its result in x19; with fwd = (register,
+        operand byte lsb), also its forward variant name_f."""
+        self.add(name, lines, sets_flags)
+        self.producers.append(name)
+        if fwd:
+            self.forward(name, lines, sets_flags, fwd, producer=True)
+        return name
+
+    def forward(self, name: str, lines: list[str], sets_flags: bool, fwd: tuple[str, int],
+                producer: bool = False) -> None:
+        """Queue the forward variant of name (added at the end of the bank)."""
+        self.pending_fwd.append((name, forward_src(lines, fwd[0], fwd[1]), sets_flags, fwd[1], producer))
+
+    def add_forwards(self) -> None:
+        for name, lines, sets_flags, lsb, producer in self.pending_fwd:
+            self.add(f"{name}_f", lines, sets_flags)
+            if producer:
+                self.producers.append(f"{name}_f")
+            self.forwards.append((name, f"{name}_f", lsb // 8))
+        self.pending_fwd = []
 
     def table(self, cname: str, dims: list[int], names) -> None:
         def init(x):
@@ -147,18 +177,44 @@ def stslot(src: str, tmp: str, lsb: int) -> list[str]:
     return [f"ubfx {tmp}, x22, #{lsb}, #8", f"str {src}, [x20, {tmp}, lsl #3]"]
 
 
-def call_helper(fn: str, setup: list[str]) -> list[str]:
+def call_helper(fn: str, setup: list[str], after: list[str] | None = None) -> list[str]:
     """Call an AAPCS helper fn(vcpu, x1, x2, x3, cursor, block) -> w0.
 
-    w0 == 0 continues with the next entry; anything else is an exit code
-    handed to van_leave. The cursor must be at the end of the current entry.
+    w0 == 0 continues with the next entry (after running `after`); anything
+    else is an exit code handed to van_leave. The cursor must be at the end
+    of the current entry.
     """
     return (["mrs x17, nzcv", f"str x17, [x25, #{VC['VC_NZCV_SPILL']}]"]
             + setup
             + ["mov x0, x25", "mov x4, x21", "mov x5, x27", f"bl S({fn})",
                f"ldr x17, [x25, #{VC['VC_NZCV_SPILL']}]",
                "msr nzcv, x17 // nzcv-restore",
-               "cbz w0, 9f", "b S(van_leave)", "9:"] + NEXT)
+               "cbz w0, 9f", "b S(van_leave)", "9:"] + (after or []) + NEXT)
+
+
+# A producer's slow path: the helper wrote the result slot (operand byte 0).
+RELOAD19 = ["and x2, x22, #0xff", "ldr x19, [x20, x2, lsl #3]"]
+
+
+def produce(lines: list[str], reg: str) -> list[str]:
+    """Insert `mov x19, reg` before the store of the result register reg to
+    slot byte 0 (the first `str reg, [x20, x2, lsl #3]`)."""
+    store = f"str {reg}, [x20, x2, lsl #3]"
+    i = lines.index(store)
+    return lines[:i] + [f"mov x19, {reg}"] + lines[i:]
+
+
+def forward_src(lines: list[str], dst: str, lsb: int) -> list[str]:
+    """The forward variant of a gadget body: its load of the operand-byte
+    slot at lsb into dst becomes a copy of x19."""
+    sel = f"and {{t}}, x22, #0xff" if lsb == 0 else f"ubfx {{t}}, x22, #{lsb}, #8"
+    for i in range(len(lines) - 1):
+        m = lines[i + 1]
+        if m.startswith(f"ldr {dst}, [x20, ") and m.endswith(", lsl #3]"):
+            t = m[len(f"ldr {dst}, [x20, "):-len(", lsl #3]")]
+            if lines[i] == sel.format(t=t):
+                return lines[:i] + [f"mov {dst}, x19"] + lines[i + 2:]
+    raise SystemExit(f"forward_src: no load of {dst} from byte {lsb}")
 
 
 def probe(tlb: str, size: int, miss: str) -> list[str]:
@@ -274,28 +330,32 @@ def gen_core(b: Bank) -> None:
     # CBZ/CBNZ: op = (Link* << 8) | rt.
     for sf in (0, 1):
         for name, insn in (("cbz", "cbz"), ("cbnz", "cbnz")):
-            b.add(f"{name}_{'x' if sf else 'w'}", ldslot("x9", "x2", 0) + [
+            body = ldslot("x9", "x2", 0) + [
                 f"{insn} {r(sf, 9)}, 1f"] + NEXT + [
-                "1:", "lsr x22, x22, #8", "b S(van_follow)"])
+                "1:", "lsr x22, x22, #8", "b S(van_follow)"]
+            b.add(f"{name}_{'x' if sf else 'w'}", body)
+            b.forward(f"{name}_{'x' if sf else 'w'}", body, False, ("x9", 0))
     # TBZ/TBNZ: op = (Link* << 16) | (bit << 8) | rt.
     for name in ("tbz", "tbnz"):
-        b.add(name, ldslot("x9", "x2", 0) + [
+        body = ldslot("x9", "x2", 0) + [
             "ubfx x10, x22, #8, #8", "lsr x9, x9, x10",
             f"{name} x9, #0, 1f"] + NEXT + [
-            "1:", "lsr x22, x22, #16", "b S(van_follow)"])
+            "1:", "lsr x22, x22, #16", "b S(van_follow)"]
+        b.add(name, body)
+        b.forward(name, body, False, ("x9", 0))
 
 
 def gen_moves(b: Bank) -> None:
     # movc: op = rd | (value << 8), value sign-extended from 56 bits.
-    b.add("movc", ["asr x9, x22, #8"] + stslot("x9", "x2", 0) + NEXT)
+    b.producer("movc", produce(["asr x9, x22, #8"] + stslot("x9", "x2", 0) + NEXT, "x9"))
     # movc64: op = rd; extra = value.
     b.add("movc64", ["ldr x9, [x21], #16"] + stslot("x9", "x2", 0) + NEXT)
     # movc2: op = rd1 | rd2 << 8; extra = {v1, v2}.
     b.add("movc2", ["ldp x9, x10, [x21], #16"] + stslot("x9", "x2", 0)
           + stslot("x10", "x3", 8) + NEXT)
-    b.add("mov_x", ldslot("x9", "x3", 8) + stslot("x9", "x2", 0) + NEXT)
-    b.add("mov_w", ldslot("x9", "x3", 8) + ["mov w9, w9"]
-          + stslot("x9", "x2", 0) + NEXT)
+    b.producer("mov_x", produce(ldslot("x9", "x3", 8) + stslot("x9", "x2", 0) + NEXT, "x9"), fwd=("x9", 8))
+    b.producer("mov_w", produce(ldslot("x9", "x3", 8) + ["mov w9, w9"]
+                                + stslot("x9", "x2", 0) + NEXT, "x9"), fwd=("x9", 8))
     movk = []
     for sf, hws in ((0, 2), (1, 4)):
         row = []
@@ -334,7 +394,8 @@ def gen_alu(b: Bank) -> None:
             body = (ldslot("x9", "x3", 8) + ["lsr x10, x22, #32",
                     f"{op} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 10)}"]
                     + stslot("x9", "x2", 0) + NEXT)
-            row.append(b.add(f"{op}_imm_{'x' if sf else 'w'}", body, flags_of(op)))
+            name = f"{op}_imm_{'x' if sf else 'w'}"
+            row.append(b.producer(name, produce(body, "x9"), flags_of(op), fwd=("x9", 8)))
         t.append(row)
     b.table("kAddSubImm", [4, 2], t)
 
@@ -350,7 +411,8 @@ def gen_alu(b: Bank) -> None:
                 body = (ldslot("x9", "x3", 8) + ldslot("x10", "x4", 16) + pre
                         + [f"{op} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 10)}"]
                         + stslot("x9", "x2", 0) + NEXT)
-                row.append(b.add(f"{op}_{sh}_{'x' if sf else 'w'}", body, flags_of(op)))
+                row.append(b.producer(f"{op}_{sh}_{'x' if sf else 'w'}", produce(body, "x9"), flags_of(op),
+                                      fwd=("x9", 8)))
             rows.append(row)
         t.append(rows)
     b.table("kAddSubShift", [4, 4, 2], t)
@@ -394,7 +456,8 @@ def gen_alu(b: Bank) -> None:
                 body = (ldslot("x9", "x3", 8) + ldslot("x10", "x4", 16) + pre
                         + [f"{op} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 10)}"]
                         + stslot("x9", "x2", 0) + NEXT)
-                row.append(b.add(f"{op}_{sh}_{'x' if sf else 'w'}", body, flags_of(op)))
+                row.append(b.producer(f"{op}_{sh}_{'x' if sf else 'w'}", produce(body, "x9"), flags_of(op),
+                                      fwd=("x9", 8)))
             rows.append(row)
         t.append(rows)
     b.table("kLogicShift", [8, 5, 2], t)
@@ -408,7 +471,8 @@ def gen_alu(b: Bank) -> None:
             body = (src + ldslot("x9", "x3", 8)
                     + [f"{op} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 10)}"]
                     + stslot("x9", "x2", 0) + NEXT)
-            row.append(b.add(f"{op}_imm_{'x' if sf else 'w'}", body, flags_of(op)))
+            row.append(b.producer(f"{op}_imm_{'x' if sf else 'w'}", produce(body, "x9"), flags_of(op),
+                                  fwd=("x9", 8)))
         t.append(row)
     b.table("kLogicImm", [4, 2], t)
 
@@ -448,11 +512,11 @@ def gen_alu(b: Bank) -> None:
     for sh in SHIFTS:
         row = []
         for sf in (0, 1):
-            row.append(b.add(f"{sh}_amt_{'x' if sf else 'w'}",
-                             ldslot("x9", "x3", 8)
-                             + ["ubfx x4, x22, #16, #8",
-                                f"{sh} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 4)}"]
-                             + stslot("x9", "x2", 0) + NEXT))
+            row.append(b.producer(f"{sh}_amt_{'x' if sf else 'w'}",
+                                  produce(ldslot("x9", "x3", 8)
+                                          + ["ubfx x4, x22, #16, #8",
+                                             f"{sh} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 4)}"]
+                                          + stslot("x9", "x2", 0) + NEXT, "x9"), fwd=("x9", 8)))
         t.append(row)
     b.table("kShiftAmt", [4, 2], t)
 
@@ -554,7 +618,7 @@ def gen_alu(b: Bank) -> None:
                 body = (ldslot("x9", "x3", 8) + ldslot("x10", "x4", 16)
                         + [f"{op} {r(sf, 9)}, {r(sf, 9)}, {r(sf, 10)}, {c}"]
                         + stslot("x9", "x2", 0) + NEXT)
-                conds.append(b.add(f"{op}_{'x' if sf else 'w'}_{c}", body))
+                conds.append(b.producer(f"{op}_{'x' if sf else 'w'}_{c}", produce(body, "x9")))
             rows.append(conds)
         t.append(rows)
     b.table("kCsel", [4, 2, 14], t)
@@ -644,10 +708,13 @@ def gen_ldst(b: Bank) -> None:
                 body += probe("x24" if store else "x23", 1 << size, "1f")
                 body += [insn] + writeback(mode)
                 if not store:
-                    body += stslot("x15", "x2", 0)
+                    body += ["mov x19, x15"] + stslot("x15", "x2", 0)
                 body += NEXT + ["1:"] + call_helper("van_h_mem", [
-                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
-                variants.append(b.add(gname, body))
+                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"], None if store else RELOAD19)
+                if store:
+                    variants.append(b.add(gname, body))
+                else:
+                    variants.append(b.producer(gname, body, fwd=("x9", 8) if mode == "off" else None))
             rows.append(variants)
         t.append(rows)
     b.table("kLdSt", [len(LDST), len(MODES), 2], t)
@@ -789,6 +856,7 @@ def gen_fused(b: Bank) -> None:
             body += [f"{insn} {r(sf, 9)}, {r(sf, 10)}", f"b.{c} 1f"] + NEXT + [
                 "1:", "mov x22, x13", "b S(van_follow)"]
             row.append(b.add(f"fcb_{kname}_{c}", body, True))
+            b.forward(f"fcb_{kname}_{c}", body, True, ("x9", 8))
         t.append(row)
     b.table("kFusedCmpBr", [len(kinds), 14], t)
 
@@ -1514,12 +1582,15 @@ def gen_sp_access(b: Bank) -> None:
                 body += probe("x24" if store else "x23", 1 << size, "1f")
                 body += [insn] + writeback_sp(mode)
                 if not store:
-                    body += stslot("x15", "x2", 0)
+                    body += ["mov x19, x15"] + stslot("x15", "x2", 0)
                 body += NEXT + ["1:"] + call_helper("van_h_mem", [
-                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
+                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"], None if store else RELOAD19)
                 if check:
                     body += SP_FAIL
-                row.append(b.add(f"{name}_{mode}_sp{sfx}", body))
+                if store:
+                    row.append(b.add(f"{name}_{mode}_sp{sfx}", body))
+                else:
+                    row.append(b.producer(f"{name}_{mode}_sp{sfx}", body))
             t.append(row)
         b.table(f"kLdStSp{'C' if check else ''}", [len(LDST), 3], t)
 
@@ -1651,6 +1722,7 @@ def build() -> tuple[Bank, list[str]]:
     gen_cache_va(b)
     gen_block_head(b)
     gen_sp_access(b)
+    b.add_forwards()
     return b, tails()
 
 
@@ -1685,6 +1757,11 @@ def write_outputs(b: Bank, tail: list[str], out: Path, stubs: "Stubs") -> None:
     tab = ["// SPDX-License-Identifier: GPL-2.0-or-later",
            "// Generated by engine/gen/gen_gadgets.py. Do not edit."]
     tab += [f"{decl} = {init};" for decl, init in b.tables]
+    tab += ["// Gadgets that leave their result in x19 (result forwarding).",
+            "inline constexpr Gid kFwdProducers[] = {" + ", ".join(f"G_{n}" for n in b.producers) + "};",
+            "// {gadget, its forward variant, operand byte of the source it takes from x19}",
+            "inline constexpr struct { Gid g, f; uint8_t byte; } kFwdVariants[] = {"
+            + ", ".join(f"{{G_{g}, G_{f}, {byte}}}" for g, f, byte in b.forwards) + "};"]
     (out / "gadget_tables.inc").write_text("\n".join(tab) + "\n")
 
 

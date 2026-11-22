@@ -72,8 +72,7 @@ void Tx::next_insn() {
 }
 
 void Tx::emit(Gid g, uint64_t op) {
-    last_gid = g;
-    last_at = w.size();
+    note(g);
     w.push_back(gaddr(g));
     w.push_back(op);
 }
@@ -101,6 +100,7 @@ uint32_t Tx::blr_rec(uint64_t ret_pc, uint32_t rn_slot) {
 }
 
 void Tx::emit_rec(Gid g, uint32_t rec, uint32_t shift, uint64_t low) {
+    note(g);
     w.push_back(gaddr(g));
     fixes.push_back({uint32_t(w.size()), rec, shift, low});
     w.push_back(0);
@@ -157,6 +157,7 @@ enum FusedKind {
 void emit_fused_cmp(Tx& t, FusedKind kind, uint64_t op, uint64_t mask, uint32_t cond,
                     uint64_t target) {
     const uint32_t l = t.link(target);
+    t.note(kFusedCmpBr[kind][cond]);
     t.w.push_back(gaddr(kFusedCmpBr[kind][cond]));
     t.w.push_back(op);
     t.data_rec(l, mask);
@@ -228,6 +229,7 @@ bool emit_adr(Tx& t, uint32_t insn) {
             const uint32_t rt = bits(n, 4, 0);
             const int64_t off = int64_t(bits(n, 21, 10)) << sz;
             const uint64_t addr = value + uint64_t(off);
+            t.note(kAdrpLdr[sz == 3 ? 1 : 0]);
             t.w.push_back(gaddr(kAdrpLdr[sz == 3 ? 1 : 0]));
             t.w.push_back(op3(rd, ws(rt)));
             t.data(addr, value);
@@ -783,6 +785,7 @@ bool fuse_casloop(Tx& t, uint32_t insn) {
     if (rt == 31 || rt == re || rt == rv || rt == rn || s == rn || s == rv) return false;
     const uint32_t acq = bits(insn, 15, 15), rel = bits(stx, 15, 15);
     const uint32_t l = t.link(fail);
+    t.note(kCasLoop[acq][rel][sf]);
     t.w.push_back(gaddr(kCasLoop[acq][rel][sf]));
     t.w.push_back(op3(ws(rt), rsp(rn), rs(re), rs(rv)) | (uint64_t(ws(s)) << 32));
     t.data_rec(l, 0);
@@ -1087,6 +1090,27 @@ Gid sp_variant(Gid g, bool check) {
     return check ? table[g].second : table[g].first;
 }
 
+// Result forwarding (gen/gen_gadgets.py): which gadgets leave their result
+// in x19, and the variant of a gadget that takes the source in operand byte
+// fwd_byte from x19.
+struct FwdInfo {
+    bool producer[G_COUNT] = {};
+    Gid variant[G_COUNT];
+    uint8_t byte[G_COUNT] = {};
+    FwdInfo() {
+        for (Gid& g : variant) g = G_COUNT;
+        for (Gid g : kFwdProducers) producer[g] = true;
+        for (const auto& v : kFwdVariants) {
+            variant[v.g] = v.f;
+            byte[v.g] = v.byte;
+        }
+    }
+};
+const FwdInfo& fwd_info() {
+    static const FwdInfo info;
+    return info;
+}
+
 // A load, store, exclusive or atomic with SP as its base checks SP's
 // alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
 bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
@@ -1177,6 +1201,8 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     }
     t.w.reserve(64);
     bool sp_checked = false;  // SP checked in this block and kept aligned since
+    const FwdInfo& fwd = fwd_info();
+    int prev_dst = -1;  // the slot (x0-x30) the previous instruction's gadget left in x19, or -1
     while (!t.ended && t.idx < t.max_insns) {
         if (t.idx > 0 && (t.pc & ~kPageMask) == 0) break;  // next page
         const uint32_t insn = t.fetch(t.pc);
@@ -1194,17 +1220,41 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
             sp_checked = true;
         }
         const size_t at = t.w.size();  // the instruction's own first word
+        const uint32_t nemit0 = t.nemit;
+        t.first_at = SIZE_MAX;
         const bool emitted = f && f->emit(t, insn);
-        if (emitted && sp_access && t.idx == idx0 && t.w.size() == at + 2 && t.last_at == at &&
-            t.fixes.size() == x0) {
+        // the instruction's one gadget (data words may follow it), if it has one
+        Gid one = emitted && t.idx == idx0 && t.nemit == nemit0 + 1 && t.last_at == at ? t.last_gid : G_COUNT;
+        size_t one_at = at;
+        if (one != G_COUNT && sp_access && t.w.size() == at + 2 && t.fixes.size() == x0) {
             // one plain load or store through SP: its SP gadget, which
             // takes over the alignment check
-            const Gid v = sp_variant(t.last_gid, sp_check);
+            const Gid v = sp_variant(one, sp_check);
             if (v != G_COUNT) {
                 t.w[w0] = gaddr(v);
                 t.w[w0 + 1] = t.w[at + 1];
                 t.w.resize(w0 + 2);
+                one = v;
+                one_at = w0;
             }
+        }
+        // Its first gadget takes its source from x19 when that source is
+        // what the instruction before left there; then its own result
+        if (emitted && prev_dst >= 0 && t.first_at == at && one_at == at) {
+            const Gid g = t.first_gid;
+            // the operand, or the low bits of one a record's address fills in
+            uint64_t op = t.w[at + 1];
+            for (size_t k = x0; k < t.fixes.size(); ++k)
+                if (t.fixes[k].word == at + 1) op = t.fixes[k].low;
+            if (fwd.variant[g] != G_COUNT && ((op >> (8 * fwd.byte[g])) & 0xff) == uint64_t(prev_dst)) {
+                t.w[at] = gaddr(fwd.variant[g]);
+                if (one == g) one = fwd.variant[g];
+            }
+        }
+        prev_dst = -1;
+        if (one != G_COUNT && fwd.producer[one]) {
+            const uint32_t d = uint32_t(t.w[one_at + 1] & 0xff);
+            if (d < 31) prev_dst = int(d);
         }
         if (!emitted) {
             t.w.resize(w0);
