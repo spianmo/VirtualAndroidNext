@@ -978,6 +978,15 @@ void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len) {
         for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
 }
 
+void van_aspace_flush_tlb_deferred(van_aspace* as, uint64_t va, uint64_t len) {
+    if (!as || len == 0) return;
+    van_engine* e = as->e;
+    const PageRange r = page_range(va, len);
+    std::lock_guard<std::mutex> lock(e->mu);
+    as->map_gen.fetch_add(1, std::memory_order_release);
+    for (Block* b : blocks_in(as, r)) mark_verify(b);
+}
+
 void van_engine_invalidate_code(van_engine* e, const void* host, size_t len) {
     if (!e) return;
     std::lock_guard<std::mutex> lock(e->mu);
@@ -1089,6 +1098,17 @@ void van_cpu_flush_tlb(van_cpu* c) {
     // change)
     for (van_cpu::TlbBank& b : c->banks)
         if (b.as) bank_flush(c, b);
+}
+
+void van_cpu_flush_tlb_range(van_cpu* c, van_aspace* as, uint64_t va, uint64_t len) {
+    if (!c || !as || len == 0) return;
+    const PageRange r = page_range(va, len);
+    std::lock_guard<std::mutex> lock(c->e->mu);
+    for (van_cpu::TlbBank& b : c->banks) {
+        if (b.as != as) continue;
+        if (r.all) bank_flush(c, b);
+        else bank_flush_range(c, b, r.lo, r.hi - r.lo);
+    }
 }
 
 void van_cpu_post(van_cpu* c, uint32_t bits) {

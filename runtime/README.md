@@ -569,25 +569,31 @@ The bridge's errors are Linux errno values on both.
   by `van_call_on_stack()`, never on a task's 16 KiB kernel stack;
   translations are the address space's, shared. A timer thread, the
   watchdog thread and the device runtime's threads block every signal.
-- TLB shootdowns: `engine_flush_tlb` on a vCPU holds every other vCPU
-  out of new engine runs (a run waits for the hold to end), posts
-  `VAN_PENDING_STOP` to those inside a run of the address space and waits
-  until they have left it (spinning, then yielding; a wait of 5 s on the
-  guest's clock is logged, one of 120 s ends the process), then the
-  engine drops the space's TLB entries in every vCPU's banks, the
-  selected one and those kept for a later selection
-  (`van_aspace_flush_tlb()`, `engine/README.md`), and the holds end. A
-  vCPU inside a run of another address space keeps running; one that was
-  not in a run cannot enter one, of this space through a kept bank or of
-  any other, before the flush is done. A vCPU stores its selection before
-  it enters a run, so the hold sees the address space of a run in
-  progress. `engine_flush_cpu_tlb` drops one vCPU's own entries, of every
-  address space it keeps a bank of, between its runs
-  (`van_cpu_flush_tlb()`; the kernel calls it when the device memory
-  changed). The counts of
-  shootdowns and of the runs they stopped are in
-  `van_kernel_host_get_stats()` and in the host's last lines (`van-kernel:
-  vCPUs: N of M started; TLB shootdowns N, N runs stopped`).
+- TLB shootdowns concern one address space: `engine_flush_tlb` on a vCPU
+  marks a flush of the space in progress (no run of it starts meanwhile:
+  a run waits for it), posts `VAN_PENDING_STOP` to the vCPUs inside a run
+  of the space and waits until they have left it (spinning, then
+  yielding; a wait of 5 s on the guest's clock is logged, one of 120 s
+  ends the process), has the engine check the range's translations again
+  before their next use (`van_aspace_flush_tlb_deferred()`), and records
+  the range in the space's flush log (its last 16 ranges) under a new
+  generation. Each vCPU knows the generation its TLB bank of a space has
+  seen (for the last eight spaces it ran) and, before a run of the space,
+  drops the ranges logged since from that bank (`van_cpu_flush_tlb_range()`;
+  everything of the space when it is further behind or does not know).
+  A vCPU running another address space, or one that keeps a bank of the
+  space without running it, is neither stopped nor held. The flush's mark
+  and its reads of the vCPUs' run states, and a run's store of its run
+  state and its reads of the mark and the generation, are sequentially
+  consistent, so a vCPU entering a run either sees the flush or is seen
+  in its run. A vCPU stores its selection before it enters a run.
+  `engine_flush_cpu_tlb` drops one vCPU's own entries, of every address
+  space it keeps a bank of, between its runs (`van_cpu_flush_tlb()`; the
+  kernel calls it when the device memory changed). The counts of
+  shootdowns, of the runs they stopped and of the logged ranges vCPUs
+  dropped before runs are in `van_kernel_host_get_stats()` (the first
+  two) and in the host's last lines (`van-kernel: vCPUs: N of M started;
+  TLB shootdowns N, N runs stopped, N ranges dropped before a run`).
 - Clocks and the timer: the host clock is Linux's `CLOCK_MONOTONIC` and
   Darwin's mach absolute time (neither counts system sleep), in ns. The
   guest's monotonic clock (`time_monotonic`, `src/guest_clock.h`) is the
@@ -629,7 +635,8 @@ The bridge's errors are Linux errno values on both.
   default class. At boot completion the host logs `van-kernel: boot
   completed: N of M vCPUs started; vCPU QoS: N changes; s in
   user-interactive ... (summed over the vCPUs); TLB shootdowns N (N runs
-  stopped); suspended N times, the system slept N times, M ms in all`
+  stopped, N ranges dropped before a run); suspended N times, the system
+  slept N times, M ms in all`
   (`KernelServices::report()`).
 - Interrupts: each vCPU's pending word (`pending[n * 16]`, 128 bytes
   apart). The timer thread sets the timer bit at a vCPU's armed deadline
@@ -755,8 +762,11 @@ kick, each one's own timer, and 200 TLB shootdowns from vCPU 0 while
 vCPU 1 runs a guest loop on the engine that loads from a page whose
 mapping each shootdown changes (the page it mapped before is
 overwritten at once): after every shootdown the loop's next stores hold
-the new page's value, its runs ended with `STOP`, and every carrier
-returned; the host counts 200 shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
+the new page's value, its runs ended with `STOP`, vCPU 2, which runs the
+same space for a load after each shootdown and then another space (so its
+bank of the first is kept, not in use, at the next shootdown), loads the
+new value every time, and every carrier returned; the host counts 200
+shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current

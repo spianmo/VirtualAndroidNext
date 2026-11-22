@@ -326,11 +326,13 @@ struct van_bridge {
 	/*
 	 * The mappings of [va, va + len) of aspace changed (len ~0: all of
 	 * them); called on vCPU cpu and synchronous on every vCPU, as a TLB
-	 * shootdown: the host stops the other vCPUs that run aspace (their
-	 * runs end at the next block boundary, VAN_BRIDGE_EXIT_STOP), drops
-	 * the entries of every vCPU that holds some of aspace and only then
-	 * lets them run aspace again. On return no vCPU uses a TLB entry of
-	 * the range made before the call.
+	 * shootdown: the host stops the other vCPUs in a run of aspace (their
+	 * runs end at the next block boundary, VAN_BRIDGE_EXIT_STOP) and
+	 * waits until they left it; no run of aspace starts while it flushes,
+	 * and every vCPU drops the range's entries from its TLB bank of
+	 * aspace before its next run of aspace (a vCPU that does not run
+	 * aspace is neither stopped nor held). On return no vCPU uses a TLB
+	 * entry of the range made before the call.
 	 */
 	void (*engine_flush_tlb)(uint64_t cpu, void *aspace, uint64_t va, uint64_t len);
 	/*

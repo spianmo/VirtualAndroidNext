@@ -453,7 +453,8 @@ stay uniprocessor (`NR_CPUS` 1, `SMP` off).
 - TLB: a flush of a user mm (`flush_tlb_page()`, `flush_tlb_range()`,
   `flush_tlb_mm()`) is synchronous on every vCPU (`um_flush_tlb_user()`):
   the host's shootdown (`engine_flush_tlb`: the engines that run the mm
-  stopped, their entries dropped) and then a wait until no other CPU is
+  stopped, and every vCPU's entries of the range dropped before its next
+  run of the mm, `runtime/README.md`) and then a wait until no other CPU is
   inside a user access of the mm (a warning after 5 s, a panic naming
   both CPUs after 120 s, as the host's shootdown ends the process;
   `uaccess_wait_selftest` on the command line, with several CPUs online,

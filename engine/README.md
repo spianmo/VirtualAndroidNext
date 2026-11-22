@@ -216,11 +216,17 @@ the generators, never their output.
     vCPU out of new ones, like a TLB shootdown: a kept bank's entries are
     used again as soon as its vCPU selects the space); a vCPU inside
     `van_run` of another space keeps running, since its kept banks are not
-    in use. `van_cpu_flush_tlb()` drops one vCPU's entries of every space
-    it keeps a bank of (device memory unmapped without a page table
-    change), while it is not inside `van_run` (its own thread between
-    runs). The count of full flushes, which other threads make too, is
-    atomic.
+    in use. `van_aspace_flush_tlb_deferred()` is the space's part of
+    `van_aspace_flush_tlb()` alone (the translations in the range are
+    verified again; no bank is written), under the same rule; the
+    embedder then drops the range from each vCPU's bank of the space with
+    `van_cpu_flush_tlb_range()`, on that vCPU's thread outside `van_run`,
+    before it runs the space again (the freestanding kernel's host keeps a
+    flush log per space for that, `runtime/README.md`).
+    `van_cpu_flush_tlb()` drops one vCPU's entries of every space it keeps
+    a bank of (device memory unmapped without a page table change), while
+    it is not inside `van_run` (its own thread between runs). The count of
+    full flushes, which other threads make too, is atomic.
 - Reclamation: a killed block is retired and freed once every vCPU inside
   `van_run` has passed a quiescent point since; a vCPU passes one (under
   the mutex) whenever it selects a block to enter, and then clears its own
