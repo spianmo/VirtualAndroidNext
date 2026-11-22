@@ -111,6 +111,10 @@ struct Config {
     // counts, exits, time) and writes hot-set files into this directory at
     // boot completion and when the kernel returns; empty: no profile.
     std::string engine_profile;
+    // The freestanding kernel's host logs the engine's exits, times and
+    // counters at boot completion and when the kernel returns, without the
+    // block profile (engine_profile implies it).
+    bool engine_stats = false;
 };
 
 // Disk slot index of "vda".."vde", or -1.

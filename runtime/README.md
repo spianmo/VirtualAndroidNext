@@ -53,6 +53,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `working_set` | path of the boot's working set file, or `none` (default): read ahead at start, recorded at boot completion (Working set) |
 | `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
 | `engine_profile` | a directory, or `none` (default): the freestanding kernel's host profiles the engine and writes hot-set files there (The freestanding kernel, Engine profile) |
+| `engine_stats` | boolean (default false): the same log lines of the engine's exits, times and counters without the block profile |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
 
@@ -488,7 +489,9 @@ The bridge's errors are Linux errno values on both.
   `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
   not taken; counts since the start; file ids 0, as the kernel passes no
   file identity yet), logged as `van-kernel: engine profile: wrote <path>`.
-  `engine/tools/van_hotset.py` merges and shows them.
+  `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
+  logs the same line (`van-kernel: engine stats at ...`) with an engine
+  that does not profile, and writes no file.
 - The rest of the table: the log (standard error), entropy (`getrandom`;
   Darwin: `arc4random_buf`), the engine (`engine/`), the device runtime
   (this directory's C ABI, in engine mode, with physical memory the

@@ -143,6 +143,7 @@ struct Host {
     // idle wait (written on the vCPU; read there, or after it ended), and
     // the report asked for at boot completion, made at the next run
     std::string profile_dir;
+    bool stats = false;  // engine_stats, or engine_profile
     uint64_t profile_start = 0;
     uint64_t exits[16] = {};
     uint64_t engine_ns = 0, idle_ns = 0;
@@ -388,7 +389,7 @@ void idle_wait(uint64_t deadline)
         wait = std::min(wait, deadline - now);
     }
     if (g_host.pending.load(std::memory_order_acquire)) return;
-    if (g_host.profile_dir.empty()) {
+    if (!g_host.stats) {
         plat::wait_word(&g_host.pending, wait);
         return;
     }
@@ -501,19 +502,21 @@ void profile_report(const char* when)
     char line[1536];
     int len = std::snprintf(
         line, sizeof(line),
-        "van-kernel: engine profile at %s: %.3f s since the start, %.3f s in the engine, %.3f s idle; "
+        "van-kernel: engine %s at %s: %.3f s since the start, %.3f s in the engine, %.3f s idle; "
         "%llu runs: %llu syscall, %llu page fault, %llu irq, %llu budget, %llu other; %llu guest instructions "
         "entered, %llu dispatches, %llu blocks translated (%llu instructions, %.3f s), %llu links patched, "
         "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated, "
         "%llu cache evictions, %llu blocks cloned, %llu links prepatched, %llu resolve exits, %llu address "
         "space switches\n",
-        when, (plat::monotonic_ns() - g_host.profile_start) / 1e9, g_host.engine_ns / 1e9, g_host.idle_ns / 1e9,
+        g_host.profile_dir.empty() ? "stats" : "profile", when, (plat::monotonic_ns() - g_host.profile_start) / 1e9,
+        g_host.engine_ns / 1e9, g_host.idle_ns / 1e9,
         u(runs), u(x[VAN_EXIT_SYSCALL]), u(x[VAN_EXIT_PAGE_FAULT]), u(x[VAN_EXIT_IRQ]), u(x[VAN_EXIT_BUDGET]),
         u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
         s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
         u(s.slow_accesses), u(s.blocks_invalidated), u(s.cache_evictions), u(s.blocks_cloned), u(s.links_prepatched),
         u(s.resolve_exits), u(s.aspace_switches));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    if (g_host.profile_dir.empty()) return;
 
     const std::string text = van::hotset::text(g_host.engine, {});
     for (int n = 1; n < 10000; n++) {
@@ -541,7 +544,7 @@ uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, va
         g_host.selected = as;
     }
     RunArgs a{static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
-    const bool profile = !g_host.profile_dir.empty();
+    const bool profile = g_host.stats;
     if (profile && g_host.profile_due.exchange(false, std::memory_order_acquire)) {
         static const char kBoot[] = "boot";
         van_call_on_stack(const_cast<char*>(kBoot), [](void* w) { profile_report(static_cast<const char*>(w)); },
@@ -741,7 +744,7 @@ public:
     void report(const char* when) override
     {
         // the engine's profile, at the vCPU's next run
-        if (!g_host.profile_dir.empty()) g_host.profile_due.store(true, std::memory_order_release);
+        if (g_host.stats) g_host.profile_due.store(true, std::memory_order_release);
         const std::string q = qos_summary();
         char line[512];
         const int len = std::snprintf(line, sizeof(line),
@@ -1201,6 +1204,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
     g_host.qos_map = cfg.vcpu_qos;
     g_host.profile_dir = cfg.engine_profile;
+    g_host.stats = cfg.engine_stats || !cfg.engine_profile.empty();
     g_host.profile_start = plat::monotonic_ns();
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
     g_host.files_end = ram + files;
@@ -1351,7 +1355,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     pthread_attr_destroy(&attr);
     platform::timer_stop();
     heartbeat_stop();
-    if (!g_host.profile_dir.empty() && g_host.cpu) profile_report("exit");
+    if (g_host.stats && g_host.cpu) profile_report("exit");
 
     char line[256];
     const int len = std::snprintf(
