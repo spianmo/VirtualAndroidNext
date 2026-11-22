@@ -529,6 +529,9 @@ struct van_cpu {
         uint64_t used = 0;         // van_engine::use_clock when last selected
         std::vector<uint32_t> log; // filled indices since its last flush
         bool overflow = false;
+        // dropped at the owner's next run or selection (set by a flush of
+        // another address space while this one is selected)
+        std::atomic<bool> stale{false};
     };
     static constexpr int kTlbBanks = 4;
     TlbBank banks[kTlbBanks];

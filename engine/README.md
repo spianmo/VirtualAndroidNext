@@ -118,9 +118,10 @@ the generators, never their output.
   the entries filled in it. Invalidations and TLB flushes of an address
   space drop its entries in every vCPU's banks; a flush of a whole address
   space (`van_aspace_flush_tlb()` or `van_aspace_invalidate()` of everything)
-  also drops every other bank except those other vCPUs have selected, so an
-  embedder that relies on a switch dropping a space's entries (device memory
-  unmapped without a page table change) flushes the whole space it runs. A
+  also drops every other bank, a bank a vCPU has selected for another space
+  at that vCPU's next run or selection, so an embedder that relies on a
+  switch dropping a space's entries (device memory unmapped without a page
+  table change) flushes the whole space it runs. A
   flush of more than 64 pages drops the entries the bank filled in the
   range (it logs up to 2048 filled entries; past that, all of them).
 - Plain loads and stores (general and FP/SIMD) may be unaligned. LDAR, STLR,

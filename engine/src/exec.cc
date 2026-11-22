@@ -296,6 +296,7 @@ void bank_flush(van_cpu* c, van_cpu::TlbBank& b) {
     }
     b.log.clear();
     b.overflow = false;
+    b.stale.store(false, std::memory_order_relaxed);
 }
 
 void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len) {
@@ -338,14 +339,18 @@ void for_banks_of(van_engine* e, const van_aspace* as, F&& f) {
             if (b.as == as) f(c, b);
 }
 
-// A flush of all of as (mutex held) drops the entries of every bank but
-// those other vCPUs have selected (they may be running): the embedder may
-// count on a switch dropping a space's entries, as for device memory
-// unmapped without a page table change.
+// A flush of all of as (mutex held) drops the entries of every bank: the
+// embedder may count on a switch dropping a space's entries, as for device
+// memory unmapped without a page table change. A bank a vCPU has selected
+// for another space (it may be running) is dropped by its owner at its next
+// run or selection.
 void flush_banks_for_all_of(van_engine* e, const van_aspace* as) {
     for (van_cpu* c : e->cpus)
-        for (van_cpu::TlbBank& b : c->banks)
-            if (b.as && (c->as == as || &b != c->bank)) bank_flush(c, b);
+        for (van_cpu::TlbBank& b : c->banks) {
+            if (!b.as) continue;
+            if (&b == c->bank && c->as != as) b.stale.store(true, std::memory_order_release);
+            else bank_flush(c, b);
+        }
 }
 
 uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
@@ -1053,6 +1058,7 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     van_cpu::TlbBank* nb = nullptr;
     for (van_cpu::TlbBank& b : c->banks)
         if (b.as == as) nb = &b;
+    if (nb && nb->stale.load(std::memory_order_relaxed)) bank_flush(c, *nb);
     if (!nb) {
         nb = &c->banks[0];
         for (van_cpu::TlbBank& b : c->banks)
@@ -1102,6 +1108,10 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
         ex.fault = VAN_FAULT_TRANSLATION;
         ex.esr = esr_ec(kEcIabt) | kFscTranslationL3;
         return make_exit(out, ex);
+    }
+    if (c->bank->stale.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(e->mu);
+        if (c->bank->stale.load(std::memory_order_relaxed)) bank_flush(c, *c->bank);
     }
     VcpuAsm& a = c->a;
     a.state = st;
