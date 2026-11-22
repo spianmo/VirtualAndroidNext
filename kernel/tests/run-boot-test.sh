@@ -59,8 +59,9 @@
 # must find every unusable bridge table refused; every boot runs the
 # kernel's host-page emulation self-test (host_page_selftest), which must
 # pass (with a host page of 4 KiB it is skipped), in the common suite on
-# several vCPUs also its SMP part (host_page_smp_selftest), and its
-# interrupt polling self-test (irq_poll_selftest: cond_resched() lets a
+# several vCPUs also its SMP part (host_page_smp_selftest) and the
+# deadline of a TLB flush's wait for user accesses (uaccess_wait_selftest),
+# and its interrupt polling self-test (irq_poll_selftest: cond_resched() lets a
 # sleeping task run),
 # which must pass, and passes only if the
 # host refused no window call and the kernel made at most
@@ -180,11 +181,11 @@ k4-input k4-battery k4-rtc k4-adb k4-dmesg"
 # ... in a freestanding boot with several vCPUs (k1vcpus=)
 [ "${vcpus:-1}" -le 1 ] || MARKERS=${MARKERS/smptest/smptest cpu-hotplug suspend}
 MARKERS="$MARKERS all-passed poweroff"
-# the kernel's SMP self-test in the common suite (the others make more
+# the kernel's SMP self-tests in the common suite (the others make more
 # window calls of their own)
 smp_selftest=
 if [ "$suite" = common ]; then
-	smp_selftest=host_page_smp_selftest
+	smp_selftest="host_page_smp_selftest uaccess_wait_selftest"
 fi
 
 if [ -n "$work" ]; then
@@ -310,6 +311,13 @@ check_log() {
 			grep -q 'host page emulation SMP self-test: [0-9]* CPUs, [0-9]* rounds each: ok' "$log" || {
 				grep 'host page emulation SMP self-test' "$log" >&2 ||
 					echo "run-boot-test: the host-page emulation SMP self-test did not run" >&2
+				return 1
+			}
+		fi
+		if [ -n "$smp_selftest" ] && [ "${vcpus:-1}" -gt 1 ]; then
+			grep -q 'user access wait self-test: ok' "$log" || {
+				grep 'user access wait self-test' "$log" >&2 ||
+					echo "run-boot-test: the user access wait self-test did not run" >&2
 				return 1
 			}
 		fi

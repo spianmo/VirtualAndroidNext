@@ -436,11 +436,16 @@ uniprocessor (`NR_CPUS` 1, `SMP` off).
   `flush_tlb_mm()`) is synchronous on every vCPU (`um_flush_tlb_user()`):
   the host's shootdown (`engine_flush_tlb`: the engines that run the mm
   stopped, their entries dropped) and then a wait until no other CPU is
-  inside a user access of the mm. A user access (`skas/uaccess.c`) is a
-  critical section from the walk of the page tables to the end of the
-  access (the CPU's `uaccess_mm`, with full barriers, as an access
-  through a hardware TLB), so the pages and page tables the flushing CPU
-  frees next are reached no more; it uses a snapshot of the entry and
+  inside a user access of the mm (a warning after 5 s, a panic naming
+  both CPUs after 120 s, as the host's shootdown ends the process;
+  `uaccess_wait_selftest` on the command line, with several CPUs online,
+  checks at boot that a wait for another CPU held in an access gives up
+  at its deadline and ends once the access does: `user access wait
+  self-test: ok ...`). A user access (`skas/uaccess.c`) is a critical
+  section from the walk of the page tables to the end of the access (the
+  CPU's `uaccess_mm`, with full barriers, as an access through a
+  hardware TLB), so the pages and page tables the flushing CPU frees
+  next are reached no more; it uses a snapshot of the entry and
   faults until the entry allows the access, of RAM or the files area
   (device memory gives `-EFAULT`). User mms need no lazy sync (their
   entries are never marked); init_mm's host-page sync runs under a
@@ -510,11 +515,13 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   host-file disks or consoles every suite boots as the board suite does
   (an option file per run, the rootfs on `vda`, `console=hvc0`,
   `host_page_selftest`, `irq_poll_selftest`; in the common suite also
-  `host_page_smp_selftest`); the test extension's services and the adb
+  `host_page_smp_selftest` and `uaccess_wait_selftest`); the test
+  extension's services and the adb
   forward are configured in the board suite only. A run passes on the same
   markers as the suite's, with the runtime's `van-rt: stopped`, the
   host-page emulation self-test passed (skipped at `--host-page 4096`; in
-  the common suite on several vCPUs also its SMP part), the
+  the common suite on several vCPUs also its SMP part), in the common
+  suite on several vCPUs the user access wait self-test, the
   interrupt polling self-test passed (`irq_poll_selftest`), no
   window call refused and at most
   10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
