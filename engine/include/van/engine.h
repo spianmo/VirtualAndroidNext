@@ -185,6 +185,7 @@ typedef struct van_stats {
     uint64_t links_prepatched;  /* exits patched when their block was published (not in links_patched) */
     uint64_t resolve_exits;     /* unresolved links taken (each a trip through the dispatcher) */
     uint64_t aspace_switches;   /* van_cpu_set_aspace() calls that changed the address space */
+    uint64_t indirect_cached;   /* indirect misses whose target was translated already */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */

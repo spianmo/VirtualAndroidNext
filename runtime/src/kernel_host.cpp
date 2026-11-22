@@ -507,14 +507,14 @@ void profile_report(const char* when)
         "entered, %llu dispatches, %llu blocks translated (%llu instructions, %.3f s), %llu links patched, "
         "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated, "
         "%llu cache evictions, %llu blocks cloned, %llu links prepatched, %llu resolve exits, %llu address "
-        "space switches\n",
+        "space switches, %llu indirect misses to cached blocks\n",
         g_host.profile_dir.empty() ? "stats" : "profile", when, (plat::monotonic_ns() - g_host.profile_start) / 1e9,
         g_host.engine_ns / 1e9, g_host.idle_ns / 1e9,
         u(runs), u(x[VAN_EXIT_SYSCALL]), u(x[VAN_EXIT_PAGE_FAULT]), u(x[VAN_EXIT_IRQ]), u(x[VAN_EXIT_BUDGET]),
         u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
         s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
         u(s.slow_accesses), u(s.blocks_invalidated), u(s.cache_evictions), u(s.blocks_cloned), u(s.links_prepatched),
-        u(s.resolve_exits), u(s.aspace_switches));
+        u(s.resolve_exits), u(s.aspace_switches), u(s.indirect_cached));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     if (g_host.profile_dir.empty()) return;
 

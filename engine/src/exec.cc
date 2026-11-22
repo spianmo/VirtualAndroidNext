@@ -1114,7 +1114,9 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             c->stats.indirect_misses++;
             if (step) break;
             van_exit fx{};
+            const uint64_t made = c->stats.blocks_translated + c->stats.blocks_cloned;
             Block* t = select_block(c, st->pc, mode, &fx, nullptr, true);
+            if (t && c->stats.blocks_translated + c->stats.blocks_cloned == made) c->stats.indirect_cached++;
             if (!t) {
                 ex = fx;
                 done = true;

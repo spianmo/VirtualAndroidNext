@@ -83,7 +83,8 @@ the generators, never their output.
   instructions, links patched, indirect misses, TLB fills and flushes, slow
   accesses, blocks invalidated, cache evictions, blocks copied from another
   address space (`blocks_cloned`), links patched at publication, unresolved
-  links taken, address space switches and precompiled translations; profiling
+  links taken, address space switches, indirect misses whose target was
+  translated already and precompiled translations; profiling
   engines also count the time spent translating (`translate_ns`).
 
 ### Address spaces and memory
