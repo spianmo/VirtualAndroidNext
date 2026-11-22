@@ -538,10 +538,9 @@ bool emit_br(Tx& t, uint32_t insn) {
 
 // ---- system -----------------------------------------------------------------------
 
-bool emit_hint(Tx& t, uint32_t) {
-    t.emit(G_nop, 0);
-    return true;
-}
+// Hints (NOP, the PAC and BTI hints, YIELD, WFE, ...) and prefetches have
+// no effect: they get no gadget, and their PC maps to the next entry.
+bool emit_hint(Tx&, uint32_t) { return true; }
 bool emit_clrex(Tx& t, uint32_t) {
     t.emit(G_clrex, 0);
     return true;
@@ -619,10 +618,7 @@ bool emit_ldst_uimm(Tx& t, uint32_t insn) {
     const uint32_t size = bits(insn, 31, 30), opc = bits(insn, 23, 22);
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {  // PRFM
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return true;  // PRFM: no gadget
     const int64_t off = int64_t(bits(insn, 21, 10)) << size;
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -634,11 +630,7 @@ bool emit_ldst_imm9(Tx& t, uint32_t insn) {
     const uint32_t size = bits(insn, 31, 30), opc = bits(insn, 23, 22), mode = bits(insn, 11, 10);
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {
-        if (mode != 0) return false;  // only PRFUM
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return mode == 0;  // only PRFUM, no gadget
     const int64_t off = sext(bits(insn, 20, 12), 9);
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -653,10 +645,7 @@ bool emit_ldst_reg(Tx& t, uint32_t insn) {
     if (!(option & 2)) return false;
     const int kind = ldst_kind(size, opc);
     if (kind == -1) return false;
-    if (kind == -2) {
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (kind == -2) return true;  // PRFM (register): no gadget
     const uint32_t mode = option == 2 ? 3 : option == 3 ? 4 : option == 6 ? 5 : 6;
     const uint32_t rt = bits(insn, 4, 0), rn = bits(insn, 9, 5), rm = bits(insn, 20, 16);
     const uint32_t rts = ldst_is_store(kind) ? rs(rt) : ws(rt);
@@ -666,10 +655,7 @@ bool emit_ldst_reg(Tx& t, uint32_t insn) {
 
 bool emit_ld_lit(Tx& t, uint32_t insn) {
     const uint32_t opc = bits(insn, 31, 30);
-    if (opc == 3) {  // PRFM (literal)
-        t.emit(G_nop, 0);
-        return true;
-    }
+    if (opc == 3) return true;  // PRFM (literal): no gadget
     const uint64_t addr = t.pc + uint64_t(sext(bits(insn, 23, 5), 19) * 4);
     t.emit(kLdLit[opc], ws(bits(insn, 4, 0)));
     t.data(addr);

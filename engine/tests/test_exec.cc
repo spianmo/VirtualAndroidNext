@@ -407,6 +407,32 @@ TEST(fusion_adrp_add_ldr) {
     CHECK_EQ(g.st.x[4], kCode + 0x9000);
 }
 
+TEST(hints_and_prefetches_have_no_gadget) {
+    // NOP, BTI c, PACIASP, PRFM (immediate, register, literal) and PRFUM
+    // leave nothing in the stream; a fault after them reports its own PC
+    // and a single step over one returns the next PC.
+    Guest g;
+    const uint32_t bti_c = hint(34), paciasp = hint(25);
+    const uint32_t prfm_imm = 0xf9800020u, prfm_reg = 0xf8a26820u, prfm_lit = 0xd8000040u, prfum = 0xf8800020u;
+    g.load(kCode, {nop(), bti_c, movz(1, 7), paciasp, prfm_imm, prfm_reg, prfm_lit, prfum, addi(1, 1, 1),
+                   nop(), svc(0)});
+    std::vector<std::string> names;
+    for (const std::string& n : block_gadgets(g, kCode))
+        if (n != "?") names.push_back(n);  // not a data word
+    CHECK_EQ(names.size(), size_t(3));  // movc, add_imm_x, exit_insn
+    for (const std::string& n : names) CHECK(n != "nop");
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[1], 8);
+    CHECK_EQ(g.ex.pc, kCode + 4 * 11);
+    g.load(kCode + 0x100, {nop(), paciasp, ldr_u(3, 2, 0, 0), svc(0)});
+    g.st.x[0] = kData + 0x3000;  // unmapped
+    CHECK_EQ(g.run(kCode + 0x100), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.ex.pc, kCode + 0x108);
+    g.st.pc = kCode + 0x100;
+    CHECK_EQ(van_run_step(g.c, &g.st, &g.ex), VAN_EXIT_BUDGET);
+    CHECK_EQ(g.st.pc, kCode + 0x104);
+}
+
 TEST(budget_bounds_execution) {
     Guest g;
     g.load(kCode, {addi(0, 0, 1), b(-1)});  // infinite loop

@@ -390,12 +390,12 @@ processing including flags, bitfield moves, CCMP/CCMN, the CSEL family,
 multiplies, divides (by zero gives zero), CLZ/CLS/RBIT/REV*, CRC32/CRC32C;
 every integer load and store (all sizes, signed, unscaled, unprivileged as
 normal, pre/post-index, register offset, literal, pairs including LDPSW and
-LDNP/STNP, LDAR/STLR/LDAPR, LDAPUR/STLUR, PRFM as a no-op); exclusives
+LDNP/STNP, LDAR/STLR/LDAPR, LDAPUR/STLUR, PRFM as a no-op without a gadget); exclusives
 (LDXR/STXR/LDXP/STXP and their acquire/release forms), CLREX and every LSE
 atomic; FP and Advanced SIMD (scalar and vector data processing, FP16,
 conversions, compares, FCCMP/FCSEL, every load/store form), DotProd, RDM,
 JSCVT, AES, PMULL/PMULL2 (8 and 64 bits), SHA1, SHA256, SHA512 and SHA3;
-all branches; hints (including the PAC hint space and BTI) as no-ops;
+all branches; hints (including the PAC hint space and BTI) as no-ops without a gadget;
 barriers; DC ZVA/CVAU/CVAC/CIVAC; IC IVAU; SVC, BRK, HLT and UDF exits.
 Guest register 18 is an ordinary register (`guest_register_18` covers it as
 a writeback, pair and atomic base and in ALU and FP/SIMD moves; the
