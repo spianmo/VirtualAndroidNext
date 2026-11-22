@@ -16,7 +16,7 @@ no host signal on that path. Interrupts are pending bits per virtual CPU,
 raised by host devices and polled by the kernel and the engine.
 
 ```text
-app (SwiftUI, Metal display, host bridges)
+app (SwiftUI, IOSurface display, host bridges; the macOS viewer)
   -> runtime (kernel loader, host bridge, vCPU carriers, run lifecycle)
        -> kernel   UML/arm64 Linux 6.18.y, native code, linked into the process
        -> engine   A64 EL0 execution: gadget interpreter, software MMU, (JIT later)
@@ -245,6 +245,12 @@ the iPhone run is pending.
   and read again; the boot's working set (disk ranges and resident RAM)
   is recorded at boot completion and read ahead (`F_RDADVISE`) and
   faulted in on the next launch (`runtime/README.md`, Working set).
+- In-process guest (`runtime/include/van/vm.h`): an application runs the
+  kernel in its own process (iOS can neither fork nor exec): a guest
+  reboot runs the kernel again in the same process (the window and the
+  renderer stay, the device runtime is made anew), a stop leaves the
+  kernel at a safe point of the vCPU (runtime/README.md, The in-process
+  guest).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and
@@ -318,7 +324,7 @@ Graphics is the gfxstream host renderer over that pipe, built from the pinned
 commit with our patches (`gfx/patches/`: every guest DMA access is bounded by
 the guest memory behind it); on the build server it runs on Mesa llvmpipe
 with host composition off (the standalone gfxstream does not post composed
-frames), on Apple hosts it draws with ANGLE on Metal (frames by readback; an IOSurface present comes with G1). The
+frames), on Apple hosts it draws with ANGLE on Metal and hands out every guest post as an IOSurface it blitted on the GPU, only after posts (gfx/README.md, Frames). The
 renderer reads and writes gralloc's CPU copies in goldfish_address_space
 memory in place (read color buffer DMA over the shared-slots allocator), so
 CPU reads of GPU buffers (`screencap`) work.
