@@ -1,0 +1,666 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um, arm64/um: SMP: the kernel's host pages while another CPU
+ syncs them
+
+
+On the SMP freestanding kernel one CPU's sync of init_mm's host pages
+may take the range another CPU just marked. That CPU's flush returned at
+once (no range pending), and its next access to the new mapping faulted
+before the other sync had mapped the host page; the fault hook saw a
+range pending, skipped the emulation, and segv() found the range gone:
+"Segfault with no mm" in an EROFS decompression worker, once in about
+ten API 37 boots on 4 vCPUs.
+
+A flush of a kernel range now takes the sync's lock also with no range
+pending, so it returns after any sync in flight. A kernel fault in the
+virtual area syncs a pending range under the lock, or with none runs
+the access again once if the entries make its host page one the host
+maps; otherwise the access is emulated, as before.
+
+The emulation itself was uniprocessor: an aligned access of 1, 2, 4 or
+8 bytes is now one access of the linear map (single-copy atomic), a
+load-exclusive records its address and value on its CPU, and the
+store-exclusive is a compare-and-exchange against that value, which
+fails when the memory changed or the CPU holds no record.
+
+host_page_smp_selftest[=rounds] (default 500) checks both with several
+CPUs online: a thread on every CPU maps four frames with vm_map_ram()
+in each round, in order (a host page the host maps) and scattered (one
+it cannot map), checks a word of each through the mapping and the
+linear map, unmaps them, and increments a counter on a host page the
+host cannot map. Without the fault change the kernel panics there; with
+store-exclusives that always succeed increments are lost.
+---
+ arch/arm64/um/freestanding.c   |  37 +++-
+ arch/arm64/um/host_page_emul.c | 319 +++++++++++++++++++++++++++++++--
+ arch/um/include/asm/pgtable.h  |   1 +
+ arch/um/kernel/tlb.c           | 130 +++++++++++---
+ 4 files changed, 448 insertions(+), 39 deletions(-)
+
+diff --git a/arch/arm64/um/freestanding.c b/arch/arm64/um/freestanding.c
+index 796d182268f587f0882a409b0ec8f2363e93d490..f8ed85217e8db6af11ad5663917fa3c2f82a6321 100644
+--- a/arch/arm64/um/freestanding.c
++++ b/arch/arm64/um/freestanding.c
+@@ -21,6 +21,7 @@
+ #include <linux/kthread.h>
+ #include <linux/ktime.h>
+ #include <linux/mm.h>
++#include <linux/percpu.h>
+ #include <linux/printk.h>
+ #include <linux/stddef.h>
+ #include <linux/string.h>
+@@ -167,6 +168,32 @@ void mc_set_rip(void *mc, void *target)
+ #define ESR_EC_IABT_LOW		0x20
+ #define ESR_EC_IABT_CUR		0x21
+ 
++#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++/* The access this CPU ran again last after a fault in the virtual area */
++struct kfault_again {
++	unsigned long pc, addr;
++};
++static DEFINE_PER_CPU(struct kfault_again, kfault_again);
++
++/*
++ * Whether to run the faulting access again (um_kern_fault_sync()), once:
++ * the same access faulting again right after is emulated.
++ */
++static bool kernel_fault_again(struct van_bridge_fault *f)
++{
++	struct kfault_again *last = this_cpu_ptr(&kfault_again);
++	bool again = um_kern_fault_sync(f->addr);
++
++	if (again && (last->pc != f->pc || last->addr != f->addr)) {
++		last->pc = f->pc;
++		last->addr = f->addr;
++		return true;
++	}
++	last->pc = last->addr = 0;
++	return false;
++}
++#endif
++
+ /*
+  * A synchronous fault of kernel code, from the host's handler: segv() does
+  * what it does for a host SIGSEGV of the Linux-host build (a pending
+@@ -198,7 +225,15 @@ int64_t um_kernel_fault(struct van_bridge_fault *f)
+ 		return 1;
+ 	}
+ 	regs.faultinfo = fi;
+-#ifdef CONFIG_UML_HOST_PAGE_16K
++#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++	/*
++	 * the virtual area: another CPU may be syncing it (a pending range seen
++	 * here may be gone in segv()); a page the host cannot map is emulated
++	 */
++	if (f->addr >= VMALLOC_START && f->addr < VMALLOC_END &&
++	    (kernel_fault_again(f) || !um_emulate_kernel_access(f)))
++		return 0;
++#elif defined(CONFIG_UML_HOST_PAGE_16K)
+ 	/* a page of the virtual area the host cannot map: emulate the access */
+ 	if (!init_mm.context.sync_tlb_range_to && !um_emulate_kernel_access(f))
+ 		return 0;
+diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
+index a00027135c4cb8df6c2b59219b9808cb46e52f42..d5fcaa2d529c8e065702142b3358ae16b641abb8 100644
+--- a/arch/arm64/um/host_page_emul.c
++++ b/arch/arm64/um/host_page_emul.c
+@@ -15,24 +15,36 @@
+  * no-allocate; general, LDPSW and SIMD&FP), the exclusive and
+  * acquire/release single-register forms, and the AdvSIMD load/store
+  * multiple structures and single structure classes (LD1-LD4, ST1-ST4,
+- * LD1R-LD4R, with post-index). The kernel is uniprocessor and no host
+- * thread touches such memory (it is never a DMA target), so an exclusive
+- * load is a load and an exclusive store a store that succeeds, and both
+- * are atomic with respect to every other access. An access that is not
+- * entirely in present pages (with write permission for a store) is not
+- * emulated, and nothing of it is done.
++ * LD1R-LD4R, with post-index). Other CPUs reach the same memory at once
++ * (no host thread does: it is never a DMA target): an aligned access of
++ * 1, 2, 4 or 8 bytes is one access of the linear map, single-copy atomic
++ * as the hardware's; an exclusive load records the address and value on
++ * its CPU, and the exclusive store that follows is a compare-and-exchange
++ * against that value, which fails (and the kernel's loop tries again)
++ * when the memory changed or the CPU has no such record. An access that
++ * is not entirely in present pages (with write permission for a store) is
++ * not emulated, and nothing of it is done.
+  *
+  * host_page_selftest on the command line runs a self-test at boot
+  * (late_initcall): every class above, on a host page the host cannot map,
+  * against the same instruction on ordinary memory (skipped when the
+- * host's pages are the kernel's, which leaves no page unmappable).
++ * host's pages are the kernel's, which leaves no page unmappable); with
++ * more than one CPU online, threads on every CPU also map, access and
++ * unmap host pages the host maps and ones it cannot, and count on one
++ * the host cannot map with atomic increments.
+  */
++#include <linux/completion.h>
++#include <linux/cpumask.h>
+ #include <linux/gfp.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
++#include <linux/kthread.h>
+ #include <linux/mm.h>
++#include <linux/percpu.h>
+ #include <linux/pgtable.h>
+ #include <linux/printk.h>
++#include <linux/sched.h>
++#include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/uaccess.h>
+ #include <linux/vmalloc.h>
+@@ -89,6 +101,59 @@ static int kern_span_ok(unsigned long va, unsigned long len, int write)
+ 	return 1;
+ }
+ 
++/* One access of size 1, 2, 4 or 8 bytes at p (aligned): single-copy atomic */
++static u64 linear_load(const void *p, unsigned int size)
++{
++	switch (size) {
++	case 1:
++		return READ_ONCE(*(const u8 *)p);
++	case 2:
++		return READ_ONCE(*(const u16 *)p);
++	case 4:
++		return READ_ONCE(*(const u32 *)p);
++	default:
++		return READ_ONCE(*(const u64 *)p);
++	}
++}
++
++static void linear_store(void *p, unsigned int size, u64 v)
++{
++	switch (size) {
++	case 1:
++		WRITE_ONCE(*(u8 *)p, v);
++		break;
++	case 2:
++		WRITE_ONCE(*(u16 *)p, v);
++		break;
++	case 4:
++		WRITE_ONCE(*(u32 *)p, v);
++		break;
++	default:
++		WRITE_ONCE(*(u64 *)p, v);
++		break;
++	}
++}
++
++/* Whether p held old (and now holds new): one compare-and-exchange */
++static bool linear_cmpxchg(void *p, unsigned int size, u64 old, u64 new)
++{
++	switch (size) {
++	case 1:
++		return cmpxchg((u8 *)p, (u8)old, (u8)new) == (u8)old;
++	case 2:
++		return cmpxchg((u16 *)p, (u16)old, (u16)new) == (u16)old;
++	case 4:
++		return cmpxchg((u32 *)p, (u32)old, (u32)new) == (u32)old;
++	default:
++		return cmpxchg((u64 *)p, old, new) == old;
++	}
++}
++
++static bool aligned_access(unsigned long va, unsigned long len)
++{
++	return (len == 1 || len == 2 || len == 4 || len == 8) && !(va & (len - 1));
++}
++
+ /*
+  * Copies len bytes between buf and kernel virtual va, page by page; -1,
+  * and nothing copied, unless every page is present (and writable for a
+@@ -98,6 +163,19 @@ static int kern_copy(unsigned long va, void *buf, unsigned long len, int write)
+ {
+ 	if (!kern_span_ok(va, len, write))
+ 		return -1;
++	if (aligned_access(va, len)) {
++		void *p = kern_linear(va, write);
++		u64 v = 0;
++
++		if (write) {
++			memcpy(&v, buf, len);
++			linear_store(p, len, v);
++		} else {
++			v = linear_load(p, len);
++			memcpy(buf, &v, len);
++		}
++		return 0;
++	}
+ 	while (len) {
+ 		unsigned long n = min(len, PAGE_SIZE - (va & ~PAGE_MASK));
+ 		void *p = kern_linear(va, write);
+@@ -304,6 +382,49 @@ static int simd_structures(struct van_bridge_fault *f, u32 insn, u64 base)
+ 	return 0;
+ }
+ 
++/* The last exclusive load emulated on a CPU (size 0: none) */
++struct emul_monitor {
++	unsigned long va;
++	u64 value;
++	unsigned int size;
++};
++static DEFINE_PER_CPU(struct emul_monitor, emul_monitor);
++
++/*
++ * An exclusive load (record the address and value) or store (a
++ * compare-and-exchange against the recorded value; status 0 when it
++ * stored, 1 when not) of size bytes at va; unaligned is not emulated (the
++ * hardware's alignment fault)
++ */
++static int exclusive(struct van_bridge_fault *f, unsigned long va, unsigned int rt,
++		     unsigned int rs, unsigned int size, int load)
++{
++	struct emul_monitor *mon = this_cpu_ptr(&emul_monitor);
++	u64 mask = size == 8 ? ~0ULL : (1ULL << (size * 8)) - 1;
++	void *p;
++	bool stored;
++
++	if (va & (size - 1))
++		return -1;
++	p = kern_linear(va, !load);
++	if (!p)
++		return -1;
++	if (load) {
++		u64 v = linear_load(p, size);
++
++		mon->va = va;
++		mon->value = v;
++		mon->size = size;
++		set_x(f, rt, v);
++		return 0;
++	}
++	stored = mon->size == size && mon->va == va &&
++		 linear_cmpxchg(p, size, mon->value, xval(f, rt) & mask);
++	mon->size = 0;
++	set_x(f, rs, stored ? 0 : 1);
++	return 0;
++}
++
+ /* Emulates insn of the fault; 0 when it did (and pc moved on) */
+ static int emulate(struct van_bridge_fault *f, u32 insn)
+ {
+@@ -444,11 +565,12 @@ static int emulate(struct van_bridge_fault *f, u32 insn)
+ 
+ 		if (o1)
+ 			return -1;
+-		if (transfer(f, base, rt, size, load, 0, 0))
++		if (o2) {
++			if (transfer(f, base, rt, size, load, 0, 0))
++				return -1;
++		} else if (exclusive(f, base, rt, rs, size, load)) {
+ 			return -1;
+-		/* a store-exclusive succeeds: nothing else touches the memory */
+-		if (!o2 && !load)
+-			set_x(f, rs, 0);
++		}
+ 		/* the barriers of acquire and release */
+ 		smp_mb();
+ 		f->pc += 4;
+@@ -712,9 +834,17 @@ static int __init emul_run_case(const struct emul_case *c, unsigned long vbase,
+ 	unsigned int off;
+ 	int tries;
+ 
+-	emul_fill(ref, block, order, seed);
+-	emul_regs_init(&rv, vbase + c->off, c->index, seed);
+-	c->fn(&rv);
++	/*
++	 * a store-exclusive fails when the task moved to another CPU after
++	 * its load-exclusive (an exclusive monitor is a CPU's)
++	 */
++	for (tries = 0; tries < 100; tries++) {
++		emul_fill(ref, block, order, seed);
++		emul_regs_init(&rv, vbase + c->off, c->index, seed);
++		c->fn(&rv);
++		if (!(c->flags & EMUL_EXCLUSIVE) || !rv.x5)
++			break;
++	}
+ 	if (atomic_long_read(&emulated_count) == before) {
+ 		pr_err("host page emulation self-test: FAIL: %s: no access was emulated\n", c->name);
+ 		return 1;
+@@ -825,3 +955,164 @@ static int __init emul_selftest_run(void)
+ 	return 0;
+ }
+ late_initcall(emul_selftest_run);
++
++/*
++ * host_page_smp_selftest[=<rounds>] (default 500), with more than one CPU
++ * online: a thread bound to every CPU maps the four frames of its block
++ * with vm_map_ram() in each round, in order (a host page the host maps) or
++ * scattered (one it cannot map), writes and reads a word of each frame
++ * through the mapping and checks it through the linear map, unmaps them,
++ * and increments a counter on a host page the host cannot map (exclusive
++ * loads and stores, emulated): every check holds and no increment is lost
++ * while the other CPUs map, sync and unmap at the same time.
++ */
++static unsigned int emul_smp_rounds __initdata;
++
++static int __init emul_smp_selftest_setup(char *str)
++{
++	emul_smp_rounds = 500;
++	if (*str == '=' && (kstrtouint(str + 1, 0, &emul_smp_rounds) || !emul_smp_rounds))
++		emul_smp_rounds = 500;
++	return 1;
++}
++__setup("host_page_smp_selftest", emul_smp_selftest_setup);
++
++struct emul_smp {
++	atomic_t *counter;	/* on a host page the host cannot map */
++	unsigned int rounds;
++	atomic_t failed, running;
++	struct completion done;
++};
++
++struct emul_smp_cpu {
++	struct emul_smp *s;
++	struct page *block;
++	unsigned int cpu;
++};
++
++/* Not __init: a thread may still return after the self-test timed out */
++static int emul_smp_thread(void *data)
++{
++	static const unsigned int scattered[4] = { 1, 0, 3, 2 };
++	const unsigned long words = PAGE_SIZE / sizeof(u64);
++	struct emul_smp_cpu *c = data;
++	struct emul_smp *s = c->s;
++	unsigned int round, i;
++	bool failed = false;
++
++	for (round = 0; round < s->rounds && !failed; round++) {
++		unsigned long slot = round % words;
++		u64 want = ((u64)c->cpu << 32) | round;
++		struct page *pages[4];
++		u64 *a;
++
++		for (i = 0; i < 4; i++)
++			pages[i] = c->block + ((round & 1) ? scattered[i] : i);
++		a = vm_map_ram(pages, 4, NUMA_NO_NODE);
++		if (!a) {
++			failed = true;
++			break;
++		}
++		for (i = 0; i < 4; i++)
++			WRITE_ONCE(a[i * words + slot], want + i);
++		for (i = 0; i < 4; i++) {
++			const u64 *frame = page_address(pages[i]);
++
++			if (READ_ONCE(a[i * words + slot]) != want + i ||
++			    READ_ONCE(frame[slot]) != want + i)
++				failed = true;
++		}
++		vm_unmap_ram(a, 4);
++		atomic_inc(s->counter);
++		cond_resched();
++	}
++	if (failed) {
++		pr_err("host page emulation SMP self-test: FAIL: CPU %u, round %u: a word read back differs or vm_map_ram() failed\n",
++		       c->cpu, round);
++		atomic_inc(&s->failed);
++	}
++	if (atomic_dec_and_test(&s->running))
++		complete(&s->done);
++	return 0;
++}
++
++static int __init emul_smp_selftest_run(void)
++{
++	static const unsigned int scattered[4] = { 1, 0, 3, 2 };
++	unsigned int ncpus = num_online_cpus(), cpu, started = 0, i;
++	struct emul_smp_cpu *cpus;
++	struct page *cblock, *pages[4];
++	struct emul_smp *s;
++	void *area = NULL;
++	int count;
++
++	if (!emul_smp_rounds)
++		return 0;
++	if (um_host_page_size <= PAGE_SIZE || ncpus < 2) {
++		pr_info("host page emulation SMP self-test: skipped, %s\n",
++			ncpus < 2 ? "one CPU online" : "the host's pages are the kernel's");
++		return 0;
++	}
++	s = kzalloc(sizeof(*s), GFP_KERNEL);
++	cpus = kcalloc(nr_cpu_ids, sizeof(*cpus), GFP_KERNEL);
++	cblock = alloc_pages(GFP_KERNEL | __GFP_ZERO, 2);
++	if (s && cblock) {
++		for (i = 0; i < 4; i++)
++			pages[i] = cblock + scattered[i];
++		area = vmap(pages, 4, VM_MAP, PAGE_KERNEL);
++	}
++	if (!s || !cpus || !area) {
++		pr_err("host page emulation SMP self-test: FAIL: no memory\n");
++		goto out;
++	}
++	s->counter = area + PAGE_SIZE + 64;
++	s->rounds = emul_smp_rounds;
++	init_completion(&s->done);
++	/* one count for the starter: no thread completes before all started */
++	atomic_set(&s->running, 1);
++	for_each_online_cpu(cpu) {
++		struct task_struct *t;
++
++		cpus[cpu].s = s;
++		cpus[cpu].cpu = cpu;
++		cpus[cpu].block = alloc_pages(GFP_KERNEL, 2);
++		if (!cpus[cpu].block) {
++			atomic_inc(&s->failed);
++			continue;
++		}
++		t = kthread_create(emul_smp_thread, &cpus[cpu], "hpe_smp/%u", cpu);
++		if (IS_ERR(t)) {
++			atomic_inc(&s->failed);
++			continue;
++		}
++		kthread_bind(t, cpu);
++		atomic_inc(&s->running);
++		wake_up_process(t);
++		started++;
++	}
++	if (!atomic_dec_and_test(&s->running) &&
++	    !wait_for_completion_timeout(&s->done, 120 * HZ)) {
++		/* the threads still use the memory: it stays allocated */
++		pr_err("host page emulation SMP self-test: FAIL: the threads did not finish in 120 s\n");
++		return 0;
++	}
++	count = atomic_read(s->counter);
++	if (atomic_read(&s->failed) || started != ncpus || count != started * s->rounds)
++		pr_err("host page emulation SMP self-test: FAIL: %u of %u CPUs ran, %d failed, counter %d (want %u)\n",
++		       started, ncpus, atomic_read(&s->failed), count, started * s->rounds);
++	else
++		pr_info("host page emulation SMP self-test: %u CPUs, %u rounds each: ok\n", ncpus,
++			s->rounds);
++	for (cpu = 0; cpu < nr_cpu_ids; cpu++)
++		if (cpus[cpu].block)
++			__free_pages(cpus[cpu].block, 2);
++out:
++	if (area)
++		vunmap(area);
++	if (cblock)
++		__free_pages(cblock, 2);
++	kfree(cpus);
++	kfree(s);
++	return 0;
++}
++late_initcall(emul_smp_selftest_run);
+diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
+index 3b60951eed203ff4a29380924f752f93f6734a48..b83bd4672a1e625bb5dcedeeedff032208e46a86 100644
+--- a/arch/um/include/asm/pgtable.h
++++ b/arch/um/include/asm/pgtable.h
+@@ -251,6 +251,7 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
+  * tlbflush.h); init_mm's range is marked under the sync's lock
+  */
+ extern void um_kern_mark_sync(unsigned long start, unsigned long end);
++extern bool um_kern_fault_sync(unsigned long addr);
+ #endif
+ 
+ static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index 4ef1a9e55d047a6f5c6493dfb8d82246025d0074..865a2821c6a0a53b0bcae875cea4b322405ecf00 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -206,12 +206,45 @@ static int host_run_add(struct host_run *r, unsigned long addr, unsigned long le
+ 	return ret;
+ }
+ 
++/*
++ * Of the entries seen of one host page: the number present, and in *ram
++ * whether the host maps it, as one host page of RAM (*block) with one
++ * protection (*prot): every entry present (a host page never shows frames
++ * its PTEs do not name), only RAM (the host maps no view of the files area)
++ */
++static unsigned long kern_host_page_ram(const pte_t *seen, unsigned long *block, int *prot,
++					bool *ram)
++{
++	unsigned long size = um_host_page_size, n = size / PAGE_SIZE, i, present = 0;
++	bool mappable = true;
++
++	for (i = 0; i < n; i++) {
++		if (pte_present(seen[i])) {
++			unsigned long start = (pte_val(seen[i]) & PAGE_MASK) - i * PAGE_SIZE;
++			/* kernel entries: present is readable (no _PAGE_USER) */
++			int p = UM_PROT_READ | (pte_write(seen[i]) ? UM_PROT_WRITE : 0);
++
++			if (!present) {
++				*block = start;
++				*prot = p;
++			} else if (start != *block || p != *prot) {
++				mappable = false;
++			}
++			present++;
++		}
++	}
++	*ram = present == n && mappable && !(*block & (size - 1)) && *block >= um_mem_start &&
++	       *block + size <= um_ram_end;
++	return present;
++}
++
+ /* The host page at hpage, whose PTEs start at pte */
+ static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t *pte)
+ {
+ 	unsigned long size = um_host_page_size, n = size / PAGE_SIZE, i, block = 0;
+-	int present = 0, prot = 0, mappable = 1, changed = 0;
++	int prot = 0, changed = 0;
+ 	pte_t seen[4];
++	bool ram;
+ 
+ 	BUILD_BUG_ON(ARRAY_SIZE(seen) < 16384 / PAGE_SIZE);
+ 	for (i = 0; i < n; i++) {
+@@ -220,31 +253,12 @@ static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t
+ 	}
+ 	if (!changed)
+ 		return 0;
+-	for (i = 0; i < n; i++) {
+-		if (pte_present(seen[i])) {
+-			unsigned long start = (pte_val(seen[i]) & PAGE_MASK) - i * PAGE_SIZE;
+-			/* kernel entries: present is readable (no _PAGE_USER) */
+-			int p = UM_PROT_READ | (pte_write(seen[i]) ? UM_PROT_WRITE : 0);
+-
+-			if (!present) {
+-				block = start;
+-				prot = p;
+-			} else if (start != block || p != prot) {
+-				mappable = 0;
+-			}
+-			present++;
+-		}
++	for (i = 0; i < n; i++)
+ 		if (pte_needsync(seen[i]))
+ 			KERN_MARK_SYNCED(pte_val(pte[i]), pte_val(seen[i]));
+-	}
+-	if (!present)
++	if (!kern_host_page_ram(seen, &block, &prot, &ram))
+ 		return host_run_add(run, hpage, size, 0, -1);
+-	/*
+-	 * every entry present: a host page never shows frames its PTEs do not
+-	 * name; only RAM is mapped (the host maps no view of the files area)
+-	 */
+-	if (present == n && mappable && !(block & (size - 1)) && block >= um_mem_start &&
+-	    block + size <= um_ram_end)
++	if (ram)
+ 		return host_run_add(run, hpage, size, block, prot);
+ 	kern_unmappable++;
+ 	pr_warn_ratelimited("host page 0x%lx: its pages are not one host page of RAM; not mapped (%lu so far)\n",
+@@ -382,6 +396,67 @@ static int kern_sync_host_pages(struct mm_struct *mm)
+ 	return kern_sync_host_pages_locked(mm);
+ #endif
+ }
++
++#ifdef CONFIG_SMP
++/* Whether the host maps the host page at hpage, from its entries now */
++static bool kern_host_page_mapped(unsigned long hpage)
++{
++	unsigned long n = um_host_page_size / PAGE_SIZE, i, block = 0;
++	pgd_t *pgd = pgd_offset_k(hpage);
++	p4d_t *p4d;
++	pud_t *pud;
++	pmd_t *pmd;
++	pte_t *pte, seen[4];
++	int prot = 0;
++	bool ram;
++
++	if (!pgd_present(*pgd))
++		return false;
++	p4d = p4d_offset(pgd, hpage);
++	if (!p4d_present(*p4d))
++		return false;
++	pud = pud_offset(p4d, hpage);
++	if (!pud_present(*pud))
++		return false;
++	pmd = pmd_offset(pud, hpage);
++	if (!pmd_present(*pmd))
++		return false;
++	pte = pte_offset_kernel(pmd, hpage);
++	for (i = 0; i < n; i++)
++		seen[i] = READ_ONCE(pte[i]);
++	kern_host_page_ram(seen, &block, &prot, &ram);
++	return ram;
++}
++
++/*
++ * A fault of kernel code at addr in the kernel's virtual area (SMP): another
++ * CPU's sync may have taken the range that held this CPU's change and not
++ * have mapped its host page yet. Under the lock, after any sync in flight,
++ * a pending range is synced. Returns whether to run the access again: a
++ * sync ran, or the host page is one the host maps; otherwise the access is
++ * to be emulated.
++ */
++bool um_kern_fault_sync(unsigned long addr)
++{
++	unsigned long flags;
++	bool again;
++	int err = 0;
++
++	raw_spin_lock_irqsave(&kern_sync_lock, flags);
++	if (init_mm.context.sync_tlb_range_to) {
++		err = kern_sync_host_pages_locked(&init_mm);
++		again = true;
++	} else {
++		again = kern_host_page_mapped(ALIGN_DOWN(addr, um_host_page_size));
++	}
++	raw_spin_unlock_irqrestore(&kern_sync_lock, flags);
++	if (err == -ENOMEM)
++		report_enomem();
++	if (err)
++		panic("Failed to sync kernel TLBs: %d", err);
++	return again;
++}
++#endif
+ #endif
+ 
+ void report_enomem(void)
+@@ -508,7 +583,14 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	unsigned long addr = mm->context.sync_tlb_range_from, next;
+ 	int ret = 0;
+ 
+-#ifdef CONFIG_UML_HOST_PAGE_16K
++#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++	/*
++	 * under the lock also with no range pending: another CPU's sync may
++	 * have taken this CPU's change and not be done with it
++	 */
++	if (mm == &init_mm)
++		return kern_sync_host_pages(mm);
++#elif defined(CONFIG_UML_HOST_PAGE_16K)
+ 	if (mm == &init_mm)
+ 		return READ_ONCE(mm->context.sync_tlb_range_to) ? kern_sync_host_pages(mm) : 0;
+ #endif

@@ -353,7 +353,13 @@ kernel_bridge.h`).
   against the same instruction on ordinary memory, and checks that a
   partly present host page stays unmapped (`host page emulation
   self-test: N checks ok`; skipped with 4 KiB host pages, where every
-  present entry is mapped). Users seen: the double mapping of BPF ring
+  present entry is mapped). `host_page_smp_selftest[=rounds]` (default
+  500), with several CPUs online: a thread on every CPU maps four frames
+  with `vm_map_ram()` per round, in order and scattered, checks a word of
+  each through the mapping and the linear map, unmaps them, and
+  increments a counter on a host page the host cannot map (`host page
+  emulation SMP self-test: N CPUs, R rounds each: ok`: no increment
+  lost). Users seen: the double mapping of BPF ring
   buffers (bpfloader) and EROFS LZ4 decompression into `vm_map_ram()`
   pages (API 37's first-stage mounts: 2^17 to 2^19 accesses, varying from
   boot to boot, within the first 2 s of uptime). Kernel stacks come from the linear map and
@@ -437,7 +443,17 @@ uniprocessor (`NR_CPUS` 1, `SMP` off).
   (device memory gives `-EFAULT`). User mms need no lazy sync (their
   entries are never marked); init_mm's host-page sync runs under a
   lock, any CPU marks its ranges under it, and an entry's sync mark is
-  cleared only if the entry did not change meanwhile.
+  cleared only if the entry did not change meanwhile. A flush of a
+  kernel range takes the lock also with no range pending (another CPU's
+  sync may hold this CPU's change), and a kernel fault in the virtual
+  area syncs a pending range under it or, with none, runs the access
+  again once if the entries make its host page one the host maps;
+  otherwise the access is emulated.
+- Emulated kernel accesses (`host_page_emul.c`): an aligned access of 1,
+  2, 4 or 8 bytes is one access of the linear map; a load-exclusive
+  records its address and value on its CPU, and the store-exclusive is a
+  compare-and-exchange against that value, failing when the memory
+  changed or the CPU holds no record (the kernel's loop tries again).
 - Page table entries: engines of other vCPUs set the accessed and dirty
   bits of present user entries with a compare-and-exchange, so every
   read-modify-write of a user entry is atomic and keeps the bits it does
@@ -491,10 +507,12 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   the launcher) must find every unusable bridge table refused. With no
   host-file disks or consoles every suite boots as the board suite does
   (an option file per run, the rootfs on `vda`, `console=hvc0`,
-  `host_page_selftest`, `irq_poll_selftest`); the test extension's services and the adb
+  `host_page_selftest`, `irq_poll_selftest`; in the common suite also
+  `host_page_smp_selftest`); the test extension's services and the adb
   forward are configured in the board suite only. A run passes on the same
   markers as the suite's, with the runtime's `van-rt: stopped`, the
-  host-page emulation self-test passed (skipped at `--host-page 4096`), the
+  host-page emulation self-test passed (skipped at `--host-page 4096`; in
+  the common suite on several vCPUs also its SMP part), the
   interrupt polling self-test passed (`irq_poll_selftest`), no
   window call refused and at most
   10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
