@@ -37,8 +37,8 @@ int64_t linux_errno(int host_errno);
 uint64_t system_page();
 // The host's performance cores: Darwin the cores of its highest
 // performance level (hw.perflevel0.physicalcpu; hw.physicalcpu where the
-// system has no levels), Linux the online CPUs of the highest capacity
-// (cpu_capacity; all online CPUs where the kernel gives none)
+// system has no levels), Linux the online CPUs of the core type of the one
+// with the highest capacity (cpu_classes.h)
 unsigned performance_cores();
 
 // The image: the bytes parse_image() reads and place_writable() copies,

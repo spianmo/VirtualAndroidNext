@@ -55,8 +55,10 @@ struct van_kernel_host_options {
 /*
  * The vCPU count a launcher offers by default: 4 where the host has at
  * least 4 performance cores (Darwin: the cores of the highest performance
- * level, hw.perflevel0.physicalcpu; Linux: the online CPUs of the highest
- * cpu_capacity, or all online CPUs), else 1
+ * level, hw.perflevel0.physicalcpu; Linux: the online CPUs of the core
+ * type, MIDR_EL1's part, of the one with the highest cpu_capacity, those
+ * within a tenth of that capacity where the core types are not known, or
+ * all online CPUs where the capacities are not), else 1
  */
 uint64_t van_kernel_host_default_vcpus(void);
 

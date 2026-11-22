@@ -21,11 +21,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
+#include <vector>
 
+#include "cpu_classes.h"
 #include "van/runtime/runtime.h"
 
 namespace van::runtime::kernel::platform {
@@ -96,25 +99,61 @@ int64_t linux_errno(int host_errno) { return host_errno; }
 
 uint64_t system_page() { return static_cast<uint64_t>(sysconf(_SC_PAGESIZE)); }
 
+namespace {
+
+// A number from a sysfs file (base 0: decimal or 0x), or -1
+int64_t sysfs_number(const char* path)
+{
+    FILE* f = std::fopen(path, "r");
+    if (!f) return -1;
+    char text[64] = {};
+    const bool ok = std::fgets(text, sizeof(text), f) != nullptr;
+    std::fclose(f);
+    if (!ok) return -1;
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long v = std::strtoull(text, &end, 0);
+    return end == text || errno ? -1 : static_cast<int64_t>(v);
+}
+
+// The online CPUs' numbers (/sys/devices/system/cpu/online: "0-3,8-11";
+// 0.. the online count where it cannot be read)
+std::vector<long> online_cpus()
+{
+    std::vector<long> cpus;
+    if (FILE* f = std::fopen("/sys/devices/system/cpu/online", "r")) {
+        char text[1024] = {};
+        const bool ok = std::fgets(text, sizeof(text), f) != nullptr;
+        std::fclose(f);
+        for (const char* p = ok ? text : ""; *p >= '0' && *p <= '9';) {
+            char* end = nullptr;
+            const long lo = std::strtol(p, &end, 10);
+            long hi = lo;
+            if (*end == '-') hi = std::strtol(end + 1, &end, 10);
+            for (long c = lo; c <= hi && cpus.size() < 4096; c++) cpus.push_back(c);
+            p = *end == ',' ? end + 1 : end;
+        }
+    }
+    if (cpus.empty())
+        for (long c = 0; c < sysconf(_SC_NPROCESSORS_ONLN); c++) cpus.push_back(c);
+    return cpus;
+}
+
+}  // namespace
+
 unsigned performance_cores()
 {
-    // cpu_capacity: the scheduler's relative capacity of each CPU
-    // (asymmetric systems); absent on symmetric ones
-    const long online = sysconf(_SC_NPROCESSORS_ONLN);
-    unsigned best = 0, count = 0;
-    for (long cpu = 0; cpu < online; cpu++) {
-        char path[96];
+    std::vector<CpuDesc> cpus;
+    for (long cpu : online_cpus()) {
+        char path[128];
+        CpuDesc d;
         std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/cpu_capacity", cpu);
-        FILE* f = std::fopen(path, "r");
-        if (!f) return online > 0 ? static_cast<unsigned>(online) : 1;
-        unsigned cap = 0;
-        const bool ok = std::fscanf(f, "%u", &cap) == 1;
-        std::fclose(f);
-        if (!ok) return online > 0 ? static_cast<unsigned>(online) : 1;
-        if (cap > best) best = cap, count = 0;
-        if (cap == best) count++;
+        d.capacity = sysfs_number(path);
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%ld/regs/identification/midr_el1", cpu);
+        d.midr = sysfs_number(path);
+        cpus.push_back(d);
     }
-    return count ? count : 1;
+    return performance_cores_of(cpus);
 }
 
 bool open_image(const char* path, ImageData& out, std::string* why)

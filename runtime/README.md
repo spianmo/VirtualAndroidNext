@@ -327,8 +327,12 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
   offers the kernel N vCPUs; the default is 4 where the host has at least 4
   performance cores, else 1 (`van_kernel_host_default_vcpus()`: Darwin
   counts the cores of its highest performance level,
-  `hw.perflevel0.physicalcpu`, Linux the online CPUs of the highest
-  `cpu_capacity`, or all of them). boot.json
+  `hw.perflevel0.physicalcpu`, Linux the online CPUs of the core type
+  (MIDR_EL1's implementer and part) of the one with the highest
+  `cpu_capacity`: cores of one type report capacities a few percent
+  apart; within a tenth of the highest capacity where the types are not
+  known, all online CPUs where the capacities are not;
+  `src/cpu_classes.h`). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
