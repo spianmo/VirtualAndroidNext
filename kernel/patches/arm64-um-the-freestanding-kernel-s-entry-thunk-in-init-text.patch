@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arm64/um: the freestanding kernel's entry thunk in init text
+
+
+van_kernel_entry, the image's entry point, calls the __init
+um_kernel_entry() once; in .text it was a reference from text to init
+text, which modpost reported as a section mismatch in every build of the
+freestanding kernel. The thunk is init text again, as the entry was
+before it became a thunk (UML frees no init memory).
+---
+ arch/arm64/um/bridge_entry.S | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/um/bridge_entry.S b/arch/arm64/um/bridge_entry.S
+index 47bcaed10013e4d8fead67c13a08e2ee110c6b2b..b349e7179b81f5054f84ee5f96b5f5426cbefef3 100644
+--- a/arch/arm64/um/bridge_entry.S
++++ b/arch/arm64/um/bridge_entry.S
+@@ -33,7 +33,11 @@
+ 	ret
+ .endm
+ 
+-/* int64_t van_kernel_entry(const struct van_bridge *b): vCPU 0 */
++/*
++ * int64_t van_kernel_entry(const struct van_bridge *b): vCPU 0, once; init
++ * text, as the __init um_kernel_entry() it calls (UML frees no init memory)
++ */
++	.section .init.text, "ax"
+ 	.globl	van_kernel_entry
+ 	.type	van_kernel_entry, %function
+ 	.balign	4
+@@ -43,6 +47,8 @@ van_kernel_entry:
+ 	leave
+ 	.size	van_kernel_entry, . - van_kernel_entry
+ 
++	.text
++
+ /* void um_secondary_entry(uint64_t cpu) */
+ 	.globl	um_secondary_entry
+ 	.type	um_secondary_entry, %function

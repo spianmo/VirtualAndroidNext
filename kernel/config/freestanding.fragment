@@ -31,3 +31,6 @@ CONFIG_EXT4_RO_DAX_MAP=y
 # thread each; the kernel runs on up to NR_CPUS of them
 CONFIG_SMP=y
 CONFIG_NR_CPUS=8
+
+# A reference from text to init text or data fails the build
+# CONFIG_SECTION_MISMATCH_WARN_ONLY is not set
