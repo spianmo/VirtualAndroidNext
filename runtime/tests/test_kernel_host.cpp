@@ -21,7 +21,9 @@
 // vCPU 1 runs guest code on the engine) three times in the process; after
 // the first run the process's mapped memory (Linux: VmSize; Darwin: the
 // virtual size) grows by less than 1 MiB over the other two (the host
-// keeps each vCPU's stacks for later runs).
+// keeps each vCPU's stacks for later runs; not checked in a
+// ThreadSanitizer build, whose runtime maps state of its own for every new
+// thread).
 //
 // runtime-kernel-host-release ("release"): the image writes half of its
 // 64 MiB of RAM; once the run returned, the process's resident memory
@@ -297,12 +299,15 @@ int smp_runs_test(van_kernel_host_options& o)
         const uint64_t now = mapped();
         std::fprintf(stderr, "run %d: mapped memory %llu KiB\n", run, static_cast<unsigned long long>(now >> 10));
         if (run == 1) first = now;
+#ifndef VAN_TEST_TSAN  // ThreadSanitizer maps state of its own for every new thread
         else if (now > first + (1ull << 20)) {
             std::fprintf(stderr, "FAIL: the runs after the first mapped %lld KiB more\n",
                          static_cast<long long>((static_cast<int64_t>(now) - static_cast<int64_t>(first)) >> 10));
             return 1;
         }
+#endif
     }
+    (void)first;
     return 0;
 }
 
