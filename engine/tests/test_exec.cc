@@ -547,6 +547,42 @@ TEST(translation_cache_budget) {
     CHECK(g.stats().blocks_invalidated > 50);
 }
 
+TEST(translation_cache_evicts_least_recent_space) {
+    // Over the budget, the translations of the address space used least
+    // recently go first: three spaces run the same 16-block chain; with
+    // room for 2.5 of them, translating in the third drops only the first.
+    Guest g;
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* as[3] = {g.as, van_aspace_create(g.e, &ops, &g), van_aspace_create(g.e, &ops, &g)};
+    std::vector<uint32_t> c;
+    for (int i = 0; i < 16; ++i) {
+        c.push_back(addi(0, 0, 1));
+        c.push_back(b(1));
+    }
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    auto run_in = [&](int i) {
+        van_cpu_set_aspace(g.c, as[i]);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 16);
+        return g.stats().blocks_translated;
+    };
+    const uint64_t t0 = run_in(0);
+    g.e->cfg.cache_bytes = g.e->live_bytes * 5 / 2;
+    const uint64_t t1 = run_in(1);
+    CHECK_EQ(t1 - t0, 17);
+    CHECK_EQ(g.stats().cache_evictions, 0);
+    const uint64_t t2 = run_in(2);
+    CHECK_EQ(t2 - t1, 17);
+    CHECK_EQ(g.stats().cache_evictions, 1);
+    CHECK_EQ(run_in(1), t2);       // kept
+    CHECK_EQ(run_in(0), t2 + 17);  // dropped
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_destroy(as[1]);
+    van_aspace_destroy(as[2]);
+}
+
 TEST(guest_register_18) {
     // Register 18 (the platform register on Darwin hosts) is an ordinary
     // guest register: base with writeback, pair and atomic base, ALU and

@@ -424,6 +424,7 @@ struct van_engine {
     std::vector<van_aspace*> spaces;
     van::Link sentinel{};  // unresolved link with pc ~0 for empty ring/table entries
     uint64_t next_asid = 1;
+    uint64_t use_clock = 0;                // stamps of address spaces selected or left
     uint64_t gen = 0;                      // retire generation
     std::vector<van::Block*> dead;         // retired, in retire order, not yet freed
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
@@ -454,6 +455,7 @@ struct van_aspace {
     van::PcLink* itab = nullptr;                      // VAN_ITAB_ENTRIES
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
     uint64_t live_blocks = 0;
+    uint64_t last_used = 0;                           // use_clock when last selected or left (mutex)
     std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
 };
 

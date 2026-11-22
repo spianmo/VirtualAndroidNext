@@ -185,11 +185,31 @@ void kill_all(van_engine* e, van_aspace* as) {
     for (Block* b : all) kill_block(e, b);
 }
 
-// Publishes a new block (mutex held). A cache over its budget is emptied
-// first, in every address space.
-void publish(van_engine* e, van_aspace* as, Block* b) {
-    if (e->live_bytes + b->bytes > e->cfg.cache_bytes)
-        for (van_aspace* s : e->spaces) kill_all(e, s);
+// Publishes c's new block (mutex held). A cache over its budget first drops
+// every translation of the address spaces used least recently, those no
+// vCPU has selected first and c's own last, until the cache with the new
+// block is at most three quarters of the budget.
+void publish(van_cpu* c, van_aspace* as, Block* b) {
+    van_engine* e = c->e;
+    if (e->live_bytes + b->bytes > e->cfg.cache_bytes) {
+        const size_t target = e->cfg.cache_bytes - e->cfg.cache_bytes / 4;
+        auto selected = [e](const van_aspace* s) {
+            for (const van_cpu* x : e->cpus)
+                if (x->as == s) return true;
+            return false;
+        };
+        std::vector<van_aspace*> order(e->spaces.begin(), e->spaces.end());
+        std::stable_sort(order.begin(), order.end(), [&](const van_aspace* x, const van_aspace* y) {
+            const int kx = (x == as) * 2 + selected(x), ky = (y == as) * 2 + selected(y);
+            return kx != ky ? kx < ky : x->last_used < y->last_used;
+        });
+        for (van_aspace* s : order) {
+            if (e->live_bytes + b->bytes <= target) break;
+            if (!s->live_blocks) continue;
+            kill_all(e, s);
+            c->stats.cache_evictions++;
+        }
+    }
     as->blocks.emplace(b->key, b);
     e->frames[b->host_page].push_back(b);
     as->pages[page_of(b->pc)].push_back(b);
@@ -439,7 +459,7 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
             *transient = true;
             return nb;
         }
-        publish(e, as, nb);
+        publish(c, as, nb);
         return nb;
     }
 }
@@ -888,6 +908,8 @@ void van_cpu_destroy(van_cpu* c) {
 void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     if (!c || c->as == as) return;
     std::lock_guard<std::mutex> lock(c->e->mu);
+    if (c->as) c->as->last_used = ++c->e->use_clock;
+    if (as) as->last_used = ++c->e->use_clock;
     c->as = as;
     c->a.itab = as ? as->itab : nullptr;
     if (c->tlb_log_overflow) {

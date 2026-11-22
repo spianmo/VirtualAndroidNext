@@ -504,12 +504,13 @@ void profile_report(const char* when)
         "van-kernel: engine profile at %s: %.3f s since the start, %.3f s in the engine, %.3f s idle; "
         "%llu runs: %llu syscall, %llu page fault, %llu irq, %llu budget, %llu other; %llu guest instructions "
         "entered, %llu dispatches, %llu blocks translated (%llu instructions, %.3f s), %llu links patched, "
-        "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated\n",
+        "%llu indirect misses, %llu TLB fills, %llu TLB flushes, %llu slow accesses, %llu blocks invalidated, "
+        "%llu cache evictions\n",
         when, (plat::monotonic_ns() - g_host.profile_start) / 1e9, g_host.engine_ns / 1e9, g_host.idle_ns / 1e9,
         u(runs), u(x[VAN_EXIT_SYSCALL]), u(x[VAN_EXIT_PAGE_FAULT]), u(x[VAN_EXIT_IRQ]), u(x[VAN_EXIT_BUDGET]),
         u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
         s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
-        u(s.slow_accesses), u(s.blocks_invalidated));
+        u(s.slow_accesses), u(s.blocks_invalidated), u(s.cache_evictions));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
 
     const std::string text = van::hotset::text(g_host.engine, {});

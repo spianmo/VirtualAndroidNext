@@ -148,7 +148,9 @@ typedef struct van_engine_config {
     void (*code_invalidated)(void* ctx, uint64_t va, const void* host_page);
     void* hook_ctx;
     /* Translation cache budget in bytes over all address spaces; 0 selects
-       256 MiB. Translating past it first drops every translation. */
+       256 MiB. Translating past it first drops every translation of the
+       address spaces used least recently (the translating vCPU's own last)
+       until the cache is at most three quarters of the budget. */
     size_t cache_bytes;
     /* VAN_ENGINE_F_*; 0 for none. */
     uint32_t flags;
@@ -177,6 +179,7 @@ typedef struct van_stats {
     uint64_t blocks_precompiled;/* translations by this vCPU that enter precompiled code */
     uint64_t insns_entered;     /* guest instructions of the blocks entered (charged to the budget) */
     uint64_t translate_ns;      /* time spent translating (profiling engines only), host monotonic clock */
+    uint64_t cache_evictions;   /* address spaces whose translations this vCPU dropped for the budget */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
