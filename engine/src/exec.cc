@@ -71,9 +71,9 @@ constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
 inline uint64_t block_key(uint64_t pc, uint64_t mode) { return pc | mode; }
 inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
 // The indirect table's slot of a target (van_indirect computes the same):
-// bits 2.. of the PC with the bits from 16 up folded in, so targets 64 KiB
-// apart do not collide.
-inline uint32_t itab_index(uint64_t pc) { return uint32_t((pc ^ (pc >> 16)) >> 2) & (VAN_ITAB_ENTRIES - 1); }
+// bits 2.. of the PC xor its bits 16.., so targets 64 KiB apart do not
+// collide.
+inline uint32_t itab_index(uint64_t pc) { return uint32_t((pc ^ (pc >> 14)) >> 2) & (VAN_ITAB_ENTRIES - 1); }
 inline uint64_t template_key(uint64_t key, uintptr_t host_page) {
     return key ^ (uint64_t(host_page) * 0x9e3779b97f4a7c15ull);
 }

@@ -189,8 +189,8 @@ the generators, never their output.
   with one 16-byte store when its target is first reached; BL pushes
   `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
   pops; BR/BLR/RET misses go through a 16384-entry per-address-space target
-  table (direct-mapped by bits 2 and up of the target with its bits from 16
-  up folded in), then the dispatcher. A new block's links to blocks its address
+  table (direct-mapped by the target's bits 2 and up xor its bits 16 and
+  up), then the dispatcher. A new block's links to blocks its address
   space has already are patched when it is published. Killing a block
   resets its own and its incoming links and its table entry. The return ring, pending word and
   TLBs are per vCPU; the register file is per task.

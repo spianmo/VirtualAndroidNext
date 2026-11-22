@@ -1449,7 +1449,7 @@ def tails() -> list[str]:
     out += ["VFUNC S(van_indirect)",
             "// x9 = branch target (canonical): alignment, then the per-mm table.",
             "and x10, x9, #3", "cbnz x10, 2f",
-            "eor x10, x9, x9, lsr #16",
+            "eor x10, x9, x9, lsr #14",  # slot: target bits 2.. xor bits 16..
             f"ubfx x10, x10, #2, #{GEOM['ITAB_BITS']}",
             "add x10, x28, x10, lsl #4",
             "ldp x11, x12, [x10]",

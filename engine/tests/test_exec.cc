@@ -246,6 +246,34 @@ TEST(return_ring_and_indirect_table) {
     CHECK_EQ(s.indirect_misses, 4);
 }
 
+TEST(indirect_table_targets_64k_apart) {
+    // BR to four alternating targets 64 KiB apart (they differ only in bits
+    // 16 and 17): each has its own table slot, so only the first branch to
+    // each misses.
+    constexpr uint64_t kTargets = kCode + 0x100000;
+    Guest h;
+    std::vector<uint32_t> d;
+    li(d, 0, 4000);
+    li(d, 5, kTargets);
+    const size_t top = d.size();
+    d.push_back(0x92400402u);              // and x2, x0, #3
+    d.push_back(addr(3, 5, 2) | (16u << 10));  // add x3, x5, x2, lsl #16
+    d.push_back(br(3));
+    const size_t back = d.size();
+    d.push_back(subsi(0, 0, 1));
+    d.push_back(bcond(NE, int32_t(top) - int32_t(d.size())));
+    d.push_back(svc(0));
+    h.load(kCode, d);
+    for (uint32_t k = 0; k < 4; ++k) {     // add x4, x4, #(k+1); b back
+        const uint64_t t = kTargets + uint64_t(k) * 0x10000;
+        const int64_t off = (int64_t(kCode + 4 * back) - int64_t(t + 4)) / 4;
+        h.load(t, {addi(4, 4, k + 1), b(int32_t(off))});
+    }
+    CHECK_EQ(h.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(h.st.x[4], 1000 * (1 + 2 + 3 + 4));
+    CHECK_EQ(h.stats().indirect_misses, 4);
+}
+
 TEST(pc_alignment_and_tagged_branch) {
     Guest g;
     g.load(kCode, {br(0)});
