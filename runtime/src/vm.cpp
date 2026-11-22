@@ -67,23 +67,6 @@ namespace vmi = van::runtime::vm;
 std::shared_mutex g_vm_mu;
 van_vm* g_vm = nullptr;
 
-// The process's temporary directory (Darwin: the user's, as
-// NSTemporaryDirectory() gives it), without its trailing slash
-std::string temporary_dir()
-{
-    std::string dir;
-#ifdef __APPLE__
-    char buf[1024];
-    if (confstr(_CS_DARWIN_USER_TEMP_DIR, buf, sizeof(buf)) > 0) dir = buf;
-#endif
-    if (dir.empty()) {
-        const char* env = std::getenv("TMPDIR");
-        dir = env && *env ? env : "/tmp";
-    }
-    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-    return dir;
-}
-
 void set_error(char* error, size_t size, const std::string& what)
 {
     if (error && size) std::snprintf(error, size, "%s", what.c_str());
@@ -353,10 +336,6 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     }
     io.working_set = vm->working_set;
     io.option = vm->option_lines;
-    // the kernel's command line splits at whitespace, and an application's
-    // data ("Application Support") has some: links in the temporary
-    // directory, which has none
-    io.link_dir = temporary_dir() + "/van-vm-" + std::to_string(getpid());
     van::runtime::InstancePlan plan;
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) {

@@ -201,7 +201,13 @@ kernel_bridge.h`).
   empty, no virtual area, a window that is not host-page aligned, not
   where the image lies, below 2^39 (the end of the user address space) or
   beyond 2^48 (the reach of the kernel's page tables)). The command line
-  is the table's.
+  is the table's, split into UML's arguments as Linux's `next_arg()`
+  delimits words (whitespace inside double quotes belongs to the word)
+  and without the quotes `next_arg()` leaves out of a parameter, so
+  `vanrt="/a b/c"` gives the setup of `vanrt=` the path `/a b/c`; UML's
+  `add_arg()` puts a word with whitespace on the kernel's own command
+  line with its value in double quotes again (also in the Linux-host
+  builds, whose arguments a shell split).
 - Layout: `arch/arm64/um` and `arch/um/os-bridge/` replace `os-Linux/` and
   the host objects (`USER_OBJS` refuse to build). The host's window is
   physical memory: guest-physical 0 is the image's first byte
@@ -582,7 +588,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   the console, hvc1 to a file, `battery.capacity = 77`,
   `adb.forward = 127.0.0.1:0`, `extensions = test`) and boots `linux
   umlmode=<mode> mem=<mem> vanrt=<file> root=/dev/vda rw init=/init
-  console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 <--append>`; a host
+  console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 "k4words=two words"
+  <--append>` (the last one argument with a space); a host
   client reads the forwarded port from the runtime's log line
   (`van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555`)
   and exchanges `ping`/`pong` with the guest's listener, giving up when
@@ -599,7 +606,7 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-pipe k4-sync k4-aspace
+  android-bionic`, in the board suite `board k4-cmdline k4-pipe k4-sync k4-aspace
   k4-aspace-shared k4-aspace-renderer k4-vsock k4-input k4-battery k4-rtc
   k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
@@ -724,7 +731,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
-  from `van-intc`. `k4test` then checks: `pipe` (256 KiB through the
+  from `van-intc`; `k4words` reached init's environment as `two words`
+  and `/proc/cmdline` has it quoted (`k4-cmdline`). `k4test` then checks: `pipe` (256 KiB through the
   `echo` service of the goldfish pipe, an unknown service refused, two
   connections at once); `sync` (64 host waits, each on a timeline of its
   own, so 64 timeline increments arrive at once, more than the driver's

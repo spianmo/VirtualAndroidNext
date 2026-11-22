@@ -73,6 +73,7 @@
 
 #include "guest_clock.h"
 #include "hotset.h"
+#include "kernel_cmdline.h"
 #include "kernel_host_platform.h"
 #include "kernel_image.h"
 #include "vcpu_qos.h"
@@ -1605,21 +1606,6 @@ uint64_t parse_size(const std::string& s)
     return v;
 }
 
-// The value of the last word "<key>..." of the command line
-std::string cmdline_value(const std::string& cmdline, const std::string& key)
-{
-    std::string value;
-    size_t p = 0;
-    while (p < cmdline.size()) {
-        while (p < cmdline.size() && cmdline[p] == ' ') p++;
-        size_t e = cmdline.find(' ', p);
-        if (e == std::string::npos) e = cmdline.size();
-        if (cmdline.compare(p, key.size(), key) == 0) value = cmdline.substr(p + key.size(), e - p - key.size());
-        p = e;
-    }
-    return value;
-}
-
 // The files area for the option file's read-only disks: each file's size
 // in whole host pages (none when the runtime puts no disk in a host
 // window, or the file cannot be read: the runtime then reports it)
@@ -1688,11 +1674,11 @@ bool load(const van_kernel_host_options& o, std::string* why)
                        false);
 
     // RAM: mem= (UML's default 64 MiB), the image included, in host pages
-    const std::string mem = cmdline_value(g_host.cmdline, "mem=");
+    const std::string mem = van::runtime::cmdline_value(g_host.cmdline, "mem=");
     uint64_t ram = mem.empty() ? (64ull << 20) : parse_size(mem);
     ram = (ram + page - 1) & ~(page - 1);
     if (ram <= image.image_end) return why && (*why = "mem= leaves no RAM after the image", false);
-    const std::string initrd = cmdline_value(g_host.cmdline, "initrd=");
+    const std::string initrd = van::runtime::cmdline_value(g_host.cmdline, "initrd=");
     if (!initrd.empty() && !read_file(initrd, g_host.initrd, why)) return false;
 
     const uint64_t vmalloc = o.vmalloc_size ? (o.vmalloc_size + page - 1) & ~(page - 1) : kDefaultVmalloc;
@@ -1702,7 +1688,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     // the option file's settings of the host (the runtime reads it again,
     // and reports what is wrong with it)
     van::runtime::Config cfg;
-    const std::string options = cmdline_value(g_host.cmdline, "vanrt=");
+    const std::string options = van::runtime::cmdline_value(g_host.cmdline, "vanrt=");
     if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
     g_host.qos_map = cfg.vcpu_qos;
     g_host.profile_dir = cfg.engine_profile;

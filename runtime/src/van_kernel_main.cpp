@@ -7,9 +7,11 @@
 //
 // The image is the kernel ELF on Linux and a kernel package on Darwin
 // (van/kernel_package.h). The kernel arguments form its command line
-// (mem=, initrd= and vanrt= as for the Linux-host kernel). --host-page 16384 makes the bridge refuse
-// every mapping that is not in whole 16 KiB pages, as an Apple host does;
-// --vcpus N offers the kernel N vCPUs (default 1).
+// (mem=, initrd= and vanrt= as for the Linux-host kernel), each one word:
+// one with whitespace in double quotes (src/kernel_cmdline.h).
+// --host-page 16384 makes the bridge refuse every mapping that is not in
+// whole 16 KiB pages, as an Apple host does; --vcpus N offers the kernel N
+// vCPUs (default 1).
 // The exit status is the kernel's; when the guest asks for a reboot the
 // launcher executes itself again with the same arguments, as the
 // Linux-host kernel does.
@@ -21,6 +23,7 @@
 #include <cstring>
 #include <string>
 
+#include "kernel_cmdline.h"
 #include "kernel_host_platform.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
@@ -66,10 +69,12 @@ int main(int argc, char** argv)
     }
     if (i >= argc) return usage();
     o.image = argv[i++];
-    std::string cmdline;
+    // an argument with whitespace is one word (in double quotes); one with a
+    // double quote is taken as written
+    std::string cmdline, word;
     for (; i < argc; i++) {
         if (!cmdline.empty()) cmdline += ' ';
-        cmdline += argv[i];
+        cmdline += van::runtime::cmdline_word(argv[i], &word) ? word : std::string(argv[i]);
     }
     o.cmdline = cmdline.c_str();
 

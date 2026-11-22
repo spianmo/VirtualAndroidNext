@@ -23,11 +23,6 @@ struct InstanceOptions {
     std::vector<std::string> option; // "<key>=<value>": further option lines
     std::string working_set;         // empty: <vm>/working-set; "none": none
     std::string append;              // more kernel arguments
-    // The kernel splits its command line at whitespace: when the initrd's
-    // or the option file's path has some, symbolic links to them in this
-    // directory (made if missing; none of its own) go on the command line
-    // instead. Empty: such a path is refused.
-    std::string link_dir;
 };
 
 struct InstancePlan {
@@ -35,7 +30,9 @@ struct InstancePlan {
     std::string option_file;         // absolute
     unsigned long long mem_mib = 0;
     // initrd=<path> umlmode=engine mem=<MiB>M vanrt=<option file>
-    // console=hvc0 <boot.json's command line> <append>
+    // console=hvc0 <boot.json's command line> <append>, words of the
+    // kernel's command line (a path with whitespace in double quotes,
+    // kernel_cmdline.h)
     std::vector<std::string> kernel_args;
     std::string cmdline() const;
 };

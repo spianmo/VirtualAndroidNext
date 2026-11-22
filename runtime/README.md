@@ -24,7 +24,7 @@ the fault hook).
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
@@ -335,7 +335,10 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
   `src/cpu_classes.h`). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
-  vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
+  vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`,
+  a path with whitespace in double quotes (`vanrt="<path>"`), as Linux's
+  parameter parsing reads them (`src/kernel_cmdline.h`; a path with a
+  double quote or a control character other than a tab is refused).
 - The option file is `--options <file>` as given, or `<logs>/vanrt.conf`
   written as `run-android.sh` writes it (boot.json, hvc0 to
   `console.log`, hvc1 to `logcat.log`, `runtime.log`, the adb forward on
@@ -362,11 +365,9 @@ own process: `libvan_vm` (a dylib on macOS, exporting only `van_vm_*`)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
 file with the logs, the Android extension with the renderer and
 `HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
-thread of its own. One guest per process. The kernel splits its command
-line at whitespace and an application's data has some ("Application
-Support"): the initrd and the option file then go on the command line as
-symbolic links in `<temporary directory>/van-vm-<pid>` (van-run refuses
-such paths).
+thread of its own. One guest per process. Its paths may have whitespace
+(an application's "Application Support"): the initrd and the option file
+go on the kernel's command line quoted, as van-run's.
 
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 performance cores, else 1) for every run
@@ -494,7 +495,11 @@ kernel's state is discarded.
 image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
 packages, below). The kernel arguments are the command line (`mem=`,
 `initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its
-host-file options). `src/kernel_host.cpp` is what both hosts share;
+host-file options), each one word: van-kernel puts an argument with
+whitespace in double quotes (`vanrt="/a b/c"`; one with a double quote
+goes as written), and the host reads `mem=`, `initrd=` and `vanrt=` as
+the kernel does, as Linux's `next_arg()` splits a command line
+(`src/kernel_cmdline.h`). `src/kernel_host.cpp` is what both hosts share;
 `src/kernel_host_platform.h` names what differs, which
 `src/kernel_host_linux.cpp` and `src/kernel_host_darwin.cpp` implement.
 The bridge's errors are Linux errno values on both.
