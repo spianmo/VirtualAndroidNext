@@ -1,6 +1,7 @@
 # app
 
-The iOS application (SwiftUI, iOS 17+, iPhone and iPad). Today it is the
+The iOS application (SwiftUI, iOS 17+, iPhone and iPad) and the macOS
+development viewer (The macOS viewer). The iOS application today is the
 image library: browse every stock Android emulator image of Google's SDK
 repository, any API level, with Android 17 (API 37.0, `default`) selected by
 default; accept the licence; download, verify and install; prepare the boot
@@ -17,12 +18,16 @@ A64 engine are not part of the app, and the Device screen says so.
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, a scroll as a drag, a pinch and a rotation as two fingers), `LogBundle.swift` (the log bundle zip) |
+| `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, start and stop, log export), `GuestSession.swift` (the guest through `van/vm.h`), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework` |
 | `scripts/test.sh` | the build and test entry point |
 | `scripts/make-test-image.py` | synthetic image archive for the model tests (from `images/tests/pylib/synthimage.py`) |
+| `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
+| `scripts/check-key-table.py` | `app-key-table`: `GuestKeys.stock` is the virtio keyboard's list |
 
 The app depends on `images` only, through its C API
 (`images/include/van/images.h`, module `VanImages` from the xcframework).
@@ -69,7 +74,12 @@ warning.
 xcodebuild and xcodegen found), both on one build directory below the CMake
 binary dir: `app-build-and-model-tests` (`--no-simulator`) and
 `app-simulator-tests` (`--simulator-only`, reported as skipped without an
-iPhone Simulator).
+iPhone Simulator); `app-viewer-build` (integration, macOS, a build with
+`van_vm`, the kernel package and the renderer) runs `build-viewer.sh` on
+the same build directory; `app-key-table` (tooling) compares the key
+lists. The model tests include `GuestInputTests` (the key maps against the
+stock keys, the display geometry, the scroll, pinch and rotation fingers,
+the log bundle's zip).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -82,6 +92,73 @@ TEST_RUNNER_VAN_APP_LIVE_REPOSITORY=https://dl.google.com/android/repository/ \
 
 They read the live catalog and transfer a few MB of the default archive
 (pause, resume, cancel); nothing is installed.
+
+## The macOS viewer
+
+`VirtualAndroidNextViewer` (macOS application, scheme of the same name):
+boots an installed image in its own process through the runtime's
+in-process guest (`runtime/include/van/vm.h`, module `VanVM`;
+runtime/README.md, The in-process guest), the path the iOS app takes with
+P2. Ad hoc signed (`CODE_SIGN_IDENTITY = -`), no team, no sandbox, no
+hardened runtime; it runs locally.
+
+```sh
+cmake --preset host-release -B <build> -DVAN_KERNEL_IMAGE=<freestanding kernel ELF> \
+    -DVAN_GFXSTREAM_PREFIX=<gfxstream prefix with ANGLE>
+cmake --build <build> --target van_vm van_kernel_package van_gfx
+app/scripts/build-viewer.sh --build <build>
+open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.app \
+    --args -VANImage <installed image directory> -VANAutoStart YES
+```
+
+- `build-viewer.sh` stages `libvan_vm`, the kernel package
+  (`libvan_kernel.dylib`), `libvan_gfx` (with an `@loader_path` run path),
+  `libgfxstream_backend` and ANGLE's `libGLESv2` into
+  `<viewer>/lib` and `van/vm.h` with its module map into
+  `<viewer>/include` (`VAN_VIEWER_DIR`, default `.build/app-viewer`), then
+  builds the scheme for the macOS the libraries were built for; a build
+  phase copies the libraries into `Contents/Frameworks` and signs them ad
+  hoc.
+- The image is the directory of an installed image (`vanimg install`, or
+  the iOS app's store); `-VANImage <dir>` or the Image button chooses it.
+  Start prepares its instance in `~/Library/Application Support/
+  VirtualAndroidNextViewer/instances/<image>` (the images library, 720 x
+  1280 at 320 dpi, no boot animation, the debug ramdisk's timeout
+  multiplier 20; the data is kept across starts) and boots it; the logs
+  are in `.../logs/<image>`. Stop stops the guest (a power cut for its
+  file systems); Start boots it again in the same process. A guest reboot
+  stays in the process. While a guest runs the viewer holds a
+  user-initiated activity, so App Nap does not throttle the guest's
+  threads when its window is hidden.
+- Display: a layer whose contents are the IOSurface of the frame the guest
+  last posted, set only when a frame comes (no redraw timer; the guest's
+  vsync stays 60 Hz), aspect-fit on black; the shown surface's use count
+  is held so the renderer writes another one.
+- Pointer: the mouse is one finger (a drag that leaves the display stays on
+  its edge); a scroll (two fingers on a trackpad, or a wheel notch) a
+  one-finger drag from the pointer; a pinch and a rotation two fingers
+  about the pointer; the right button Back.
+- Keys: keys that are not text (Return, Backspace, Delete, arrows, Tab,
+  Escape, F1-F4, F10, Home, End, volume) and Control combinations go to the
+  virtio keyboard as the stock layout's keys (Shift around a key that has
+  it; Control is held as the host holds it). Text comes from the input
+  method through `NSTextInputClient`: marked text (a composition, such as
+  a Chinese or Japanese input method's) is shown at the bottom of the view
+  and the candidate window beside it; committed text goes to the guest
+  with `van_vm_text()` (US-layout keys, everything else pasted: the stock
+  image's input method has no key path for it). Command-V pastes the
+  host's clipboard, Command-C and Command-X copy and cut in the guest,
+  Command-A selects all.
+- Clipboard: the guest's copies go to the host's pasteboard; the host's
+  pasteboard goes to the guest when the viewer becomes active and on
+  Command-V.
+- Started from a terminal (`Contents/MacOS/VirtualAndroidNextViewer -VANImage
+  <dir> -VANAutoStart YES`), it writes its state changes and the first
+  frame shown after each (and every thousandth) to standard error.
+- File > Export Log Bundle (Shift-Command-E) writes a zip of the logs
+  (`console.log`, `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`),
+  the instance's boot.json and `versions.txt` (the viewer, macOS, the
+  renderer, the image).
 
 ## Signing
 
@@ -229,7 +306,8 @@ and install; installed list with delete; storage usage; boot plan from
 `prepare` (boot.json format 2); settings for repository, RAM, userdata size
 and the launch options.
 
-Not yet: booting (no kernel or engine in the app), display, input and the
-host bridges. Downloads run in a foreground URLSession: leaving the app for
+Not yet in the iOS app: booting (the in-process guest runs in the macOS
+viewer; the iOS build of the runtime and the renderer is P2), display,
+input and the host bridges. Downloads run in a foreground URLSession: leaving the app for
 long can interrupt a transfer, which then resumes from its saved data where
 the server allowed it. There is no app icon.

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# XcodeGen manifest of the iOS app; `xcodegen generate` writes
-# VirtualAndroidNext.xcodeproj (not tracked). The native libraries come from
-# scripts/build-core.sh: $(VAN_CORE_DIR)/VanImages.xcframework, by default
-# .build/app-core (scripts/test.sh passes its own VAN_CORE_DIR).
+# XcodeGen manifest of the iOS app and the macOS viewer; `xcodegen generate`
+# writes VirtualAndroidNext.xcodeproj (not tracked). The native libraries
+# come from scripts/build-core.sh: $(VAN_CORE_DIR)/VanImages.xcframework, by
+# default .build/app-core (scripts/test.sh passes its own VAN_CORE_DIR); the
+# viewer's from scripts/build-viewer.sh: $(VAN_VIEWER_DIR) (lib/, include/),
+# by default .build/app-viewer.
 name: VirtualAndroidNext
 options:
   deploymentTarget:
@@ -32,6 +34,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     VAN_CORE_DIR: $(SRCROOT)/../.build/app-core
+    VAN_VIEWER_DIR: $(SRCROOT)/../.build/app-viewer
   configs:
     Debug:
       ONLY_ACTIVE_ARCH: YES
@@ -54,6 +57,7 @@ targetTemplates:
       - path: Tests/Unit
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Model
+      - path: VirtualAndroidNext/Guest
       - path: ../images/profiles
         type: folder
         buildPhase: resources
@@ -96,6 +100,51 @@ targets:
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         # Device builds only; the Simulator needs no entitlement.
         CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
+
+  # The macOS development viewer (README.md, The macOS viewer): the guest
+  # in this process through the runtime's C API (module VanVM over van/vm.h
+  # in $(VAN_VIEWER_DIR)/include), the kernel package, the renderer and its
+  # libraries embedded in Contents/Frameworks; ad hoc signed, no team.
+  VirtualAndroidNextViewer:
+    type: application
+    platform: macOS
+    templates: [Core]
+    sources:
+      - path: Viewer
+      - path: VirtualAndroidNext/Core
+      - path: VirtualAndroidNext/Guest
+      - path: ../images/profiles
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: VirtualAndroidNextViewer
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).viewer
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: VirtualAndroidNext Viewer
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_INCLUDE_PATHS: $(VAN_VIEWER_DIR)/include
+        LIBRARY_SEARCH_PATHS: $(VAN_VIEWER_DIR)/lib
+        OTHER_LDFLAGS: -lvan_vm
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+    postBuildScripts:
+      - name: Embed the guest's libraries
+        script: |
+          set -e
+          dest="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "$dest"
+          for lib in "${VAN_VIEWER_DIR}"/lib/*.dylib; do
+            cp -f "$lib" "$dest/"
+            codesign --force --sign - --timestamp=none "$dest/$(basename "$lib")"
+          done
+        inputFiles:
+          - $(VAN_VIEWER_DIR)/lib/libvan_vm.dylib
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libvan_vm.dylib
 
   VirtualAndroidNextTests:
     templates: [ModelTests]
@@ -143,6 +192,12 @@ schemes:
       targets:
         - VirtualAndroidNextTests
         - VirtualAndroidNextUITests
+  VirtualAndroidNextViewer:
+    build:
+      targets:
+        VirtualAndroidNextViewer: all
+    run:
+      config: Release
   VirtualAndroidNextMacTests:
     build:
       targets:
