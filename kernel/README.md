@@ -423,7 +423,9 @@ uniprocessor (`NR_CPUS` 1, `SMP` off).
 - CPU hotplug (`HOTPLUG_CPU`, which suspend to RAM needs): every CPU but
   CPU 0 can go offline (`/sys/devices/system/cpu/cpuN/online`); a dead
   CPU waits on its carrier (its pending word emptied, an idle wait at a
-  time) until `__cpu_up()` sends it into its idle task again.
+  time) until `__cpu_up()` sends it into its idle task again, which
+  starts afresh (no task switch to finish; `new_thread_handler()` warns
+  if an idle task arrives with one).
 - Per-CPU memory from the page allocator (`NEED_PER_CPU_KM` on the
   freestanding SMP kernel: vmalloc'ed chunks would be scattered pages,
   which 16 KiB host pages cannot map), the first chunk embedded; queued
