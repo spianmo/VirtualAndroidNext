@@ -70,11 +70,21 @@ void ClipboardService::from_guest(std::string_view text)
 void ClipboardService::from_host(std::string_view text)
 {
     if (text.size() > kMaxText) text = text.substr(0, kMaxText);
-    if (host_valid_ && text == host_text_) return;
+    const bool unchanged = host_valid_ && text == host_text_;
     host_text_ = text;
     host_valid_ = true;
-    if (guest_valid_ && text == guest_text_) return;  // the host took the guest's text
+    if (guest_valid_ && text == guest_text_) return;  // the guest has it (or the host took the guest's)
+    // the same text again: sent already, unless the guest copied another since
+    if (unchanged && !guest_valid_) return;
     for (Pipe* p : pipes_) p->send_text(host_text_);
+}
+
+bool ClipboardService::delivered() const
+{
+    if (pipes_.empty()) return false;
+    for (const Pipe* p : pipes_)
+        if (p->pending()) return false;
+    return true;
 }
 
 }  // namespace van::services

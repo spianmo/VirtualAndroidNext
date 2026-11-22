@@ -87,6 +87,39 @@ TEST(no_echoes_either_way)
     CHECK(rig.host.get(&RecordingHost::clipboard) == std::vector<std::string>{"from guest"});
 }
 
+TEST(host_text_delivered)
+{
+    Rig rig;
+    CHECK(!rig.services.clipboard_delivered());  // no monitor
+    auto p = rig.clip();
+    REQUIRE(p);
+    CHECK(rig.services.clipboard_delivered());  // nothing queued
+    rig.services.clipboard_from_host("\xe4\xbd\xa0\xe5\xa5\xbd");
+    CHECK(!rig.services.clipboard_delivered());  // not read yet
+    CHECK(messages(*p) == std::vector<std::string>{"\xe4\xbd\xa0\xe5\xa5\xbd"});
+    CHECK(rig.services.clipboard_delivered());  // the monitor read it
+    p.reset();
+    CHECK(!rig.services.clipboard_delivered());
+}
+
+TEST(host_text_again_after_a_guest_copy)
+{
+    // the host sets T, the guest copies X, the host sets T again (a paste of
+    // the same text): the guest gets T again
+    Rig rig;
+    auto p = rig.clip();
+    REQUIRE(p);
+    rig.services.clipboard_from_host("T");
+    CHECK(messages(*p) == std::vector<std::string>{"T"});
+    p->write(protocol::le32_message("T"));  // the guest took it
+    rig.services.clipboard_from_host("T");
+    CHECK(messages(*p).empty());  // it has it
+    p->write(protocol::le32_message("X"));
+    rig.services.clipboard_from_host("T");
+    CHECK(messages(*p) == std::vector<std::string>{"T"});
+    CHECK(rig.host.get(&RecordingHost::clipboard) == std::vector<std::string>{"X"});
+}
+
 TEST(oversized_guest_text_is_dropped)
 {
     Rig rig;

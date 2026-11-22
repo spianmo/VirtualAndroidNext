@@ -134,6 +134,10 @@ public:
     void sensor_event(int sensor, const float* values, int count);  // a VanSensor
     void location_update(const VanLocation& location);
     void clipboard_from_host(std::string_view utf8);
+    // The guest's clipboard monitor is connected and has read every host
+    // text queued for it (it sets the guest's clip right after the read;
+    // it sends no echo of a host text)
+    bool clipboard_delivered() const;
     void fingerprint_touch(int finger_id);
     bool set_boot_property(std::string_view name, const char* value);
     bool set_display(uint32_t id, const DisplayConfig& display);  // width 0 removes
