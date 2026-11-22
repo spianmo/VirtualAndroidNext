@@ -23,6 +23,11 @@ final class GuestInputTests: XCTestCase {
         XCTAssertEqual(GuestKeys.fromMac(0x3B), 29)   // kVK_Control -> KEY_LEFTCTRL
         XCTAssertEqual(GuestKeys.fromMac(0x38), 42)   // kVK_Shift -> KEY_LEFTSHIFT
         XCTAssertEqual(GuestKeys.fromMac(0x2A), 43)   // kVK_ANSI_Backslash -> KEY_BACKSLASH
+        // Home and End move the caret, never the Home button or End Call
+        XCTAssertEqual(GuestKeys.fromMac(0x73), GuestKeys.moveHome)  // kVK_Home -> MOVE_HOME
+        XCTAssertEqual(GuestKeys.fromMac(0x77), GuestKeys.moveEnd)   // kVK_End -> MOVE_END
+        XCTAssertFalse(GuestKeys.macTable.values.contains(GuestKeys.home))
+        XCTAssertFalse(GuestKeys.macTable.values.contains(GuestKeys.endCall))
         // keys qwerty2.kl does not have: none
         XCTAssertNil(GuestKeys.fromMac(0x32))  // kVK_ANSI_Grave (KEY_GRAVE)
         XCTAssertNil(GuestKeys.fromMac(0x37))  // kVK_Command
@@ -46,6 +51,10 @@ final class GuestInputTests: XCTestCase {
         XCTAssertEqual(GuestKeys.fromHID(0x2A), 14)  // Backspace
         XCTAssertEqual(GuestKeys.fromHID(0x7D), 135) // Paste
         XCTAssertEqual(GuestKeys.fromHID(0xE1), 42)  // Left Shift
+        XCTAssertEqual(GuestKeys.fromHID(0x4A), GuestKeys.moveHome)  // Home
+        XCTAssertEqual(GuestKeys.fromHID(0x4D), GuestKeys.moveEnd)   // End
+        XCTAssertFalse(GuestKeys.hidTable.values.contains(GuestKeys.home))
+        XCTAssertFalse(GuestKeys.hidTable.values.contains(GuestKeys.endCall))
         XCTAssertNil(GuestKeys.fromHID(0x35))        // Grave
         XCTAssertNil(GuestKeys.fromHID(0x3E))        // F5
         // the same keys from both hosts

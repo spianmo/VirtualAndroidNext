@@ -27,7 +27,7 @@ A64 engine are not part of the app, and the Device screen says so.
 | `scripts/test.sh` | the build and test entry point |
 | `scripts/make-test-image.py` | synthetic image archive for the model tests (from `images/tests/pylib/synthimage.py`) |
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
-| `scripts/check-key-table.py` | `app-key-table`: `GuestKeys.stock` is the virtio keyboard's list |
+| `scripts/check-key-table.py` | `app-key-table`: `GuestKeys.stock` is the virtio keyboard's list, and the host keys that are not text reach the Android keys qwerty2.kl gives their codes (only F4 reaches End Call, none the Home button) |
 
 The app depends on `images` only, through its C API
 (`images/include/van/images.h`, module `VanImages` from the xcframework).
@@ -141,7 +141,11 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
 - Keys: keys that are not text (Return, Backspace, Delete, arrows, Tab,
   Escape, F1-F4, F10, Home, End, volume) and Control combinations go to the
   virtio keyboard as the stock layout's keys (Shift around a key that has
-  it; Control is held as the host holds it). Text comes from the input
+  it; Control is held as the host holds it): Escape is Back, F1 and F10
+  Menu, F2 Soft Left, F3 Call, F4 End Call (the display off, as the
+  emulator's), Home and End move the caret (MOVE_HOME, MOVE_END; the
+  layout's Home button and End Call are other codes). `app-key-table`
+  checks these against qwerty2.kl. Text comes from the input
   method through `NSTextInputClient`: marked text (a composition, such as
   a Chinese or Japanese input method's) is shown at the bottom of the view
   and the candidate window beside it; committed text goes to the guest

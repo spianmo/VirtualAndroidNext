@@ -6,7 +6,10 @@
 // app-key-table check compares the two lists). macOS virtual key codes
 // (Carbon's kVK_*) and the USB HID usages of iOS hardware keyboards
 // (UIKeyboardHIDUsage, page 7) map to them; keys the layout lacks map to
-// nothing. Foundation only: the iOS app and the macOS viewer share it.
+// nothing. Home and End move the caret (MOVE_HOME, MOVE_END), as on a
+// hardware keyboard: the layout's 102 and 107 are the Home button and End
+// Call (the display off). Foundation only: the iOS app and the macOS viewer
+// share it.
 import Foundation
 
 enum GuestKeys {
@@ -23,11 +26,11 @@ enum GuestKeys {
     static let capsLock: UInt16 = 58
     static let rightCtrl: UInt16 = 97
     static let rightAlt: UInt16 = 100
-    static let home: UInt16 = 102
+    static let home: UInt16 = 102  // qwerty2.kl: HOME, the Home button
     static let up: UInt16 = 103
     static let left: UInt16 = 105
     static let right: UInt16 = 106
-    static let end: UInt16 = 107
+    static let endCall: UInt16 = 107  // qwerty2.kl: ENDCALL, the display off
     static let down: UInt16 = 108
     static let delete: UInt16 = 111
     static let volumeDown: UInt16 = 114
@@ -38,6 +41,8 @@ enum GuestKeys {
     static let cut: UInt16 = 137
     static let menu: UInt16 = 139
     static let back: UInt16 = 158
+    static let moveHome: UInt16 = 452  // qwerty2.kl: MOVE_HOME
+    static let moveEnd: UInt16 = 453  // qwerty2.kl: MOVE_END
     static let a: UInt16 = 30
 
     /// The keys of qwerty2.kl (API 33-37), as VirtioKeyboard::stock_keys()
@@ -75,7 +80,7 @@ enum GuestKeys {
         0x24: 28, 0x4C: 28, 0x30: 15, 0x31: 57, 0x33: 14, 0x35: 1, 0x75: 111,  // Return, Enter, Tab, Space, Delete, Esc, Fwd Delete
         0x38: 42, 0x3C: 54, 0x3B: 29, 0x3E: 97, 0x3A: 56, 0x3D: 100, 0x39: 58,  // Shift, Ctrl, Option, Caps Lock
         0x7B: 105, 0x7C: 106, 0x7D: 108, 0x7E: 103,  // arrows
-        0x73: 102, 0x77: 107,  // Home, End
+        0x73: 452, 0x77: 453,  // Home, End: MOVE_HOME, MOVE_END
         0x7A: 59, 0x78: 60, 0x63: 61, 0x76: 62, 0x6D: 68,  // F1 F2 F3 F4 F10
         0x48: 115, 0x49: 114,  // Volume Up, Down
     ]
@@ -91,7 +96,7 @@ enum GuestKeys {
         let rest: [Int: UInt16] = [
             0x28: 28, 0x29: 1, 0x2A: 14, 0x2B: 15, 0x2C: 57, 0x2D: 12, 0x2E: 13, 0x2F: 26, 0x30: 27, 0x31: 43,
             0x33: 39, 0x34: 40, 0x36: 51, 0x37: 52, 0x38: 53, 0x39: 58, 0x3A: 59, 0x3B: 60, 0x3C: 61, 0x3D: 62,
-            0x43: 68, 0x4A: 102, 0x4C: 111, 0x4D: 107, 0x4F: 106, 0x50: 105, 0x51: 108, 0x52: 103, 0x58: 28,
+            0x43: 68, 0x4A: 452, 0x4C: 111, 0x4D: 453, 0x4F: 106, 0x50: 105, 0x51: 108, 0x52: 103, 0x58: 28,
             0x76: 139, 0x7B: 137, 0x7C: 133, 0x7D: 135, 0x80: 115, 0x81: 114,
             0xE0: 29, 0xE1: 42, 0xE2: 56, 0xE4: 97, 0xE5: 54, 0xE6: 100,
         ]
