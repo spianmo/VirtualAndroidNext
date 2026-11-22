@@ -308,7 +308,10 @@ bool decode_bit_masks(uint32_t n, uint32_t imms, uint32_t immr, bool immediate,
 // records) are laid out after the stream when the block is finalized.
 struct Tx {
     van_engine* e = nullptr;
-    van_aspace* as = nullptr;
+    // the selected address space: written under the engine mutex (by the
+    // owner, or by a destroy of the space on another thread while the
+    // owner is outside van_run), read by the owner without it
+    std::atomic<van_aspace*> as{nullptr};
     uint64_t start_pc = 0;
     const uint8_t* page = nullptr;  // host address of the code page
     uint32_t max_insns = 0;
@@ -512,7 +515,10 @@ struct van_cpu {
     std::vector<van::Tx::Rec> tx_recs;
     std::vector<van::Tx::Fix> tx_fixes;
     van_engine* e = nullptr;
-    van_aspace* as = nullptr;
+    // the selected address space: written under the engine mutex (by the
+    // owner, or by a destroy of the space on another thread while the
+    // owner is outside van_run), read by the owner without it
+    std::atomic<van_aspace*> as{nullptr};
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER
     van_stats stats{};  // written by the owner only
     van_precompiled_env pre_env{};  // TLBs and pending word for precompiled code

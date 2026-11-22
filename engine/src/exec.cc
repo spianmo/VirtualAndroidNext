@@ -201,7 +201,7 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
         const size_t target = e->cfg.cache_bytes - e->cfg.cache_bytes / 4;
         auto selected = [e](const van_aspace* s) {
             for (const van_cpu* x : e->cpus)
-                if (x->as == s) return true;
+                if (x->as.load(std::memory_order_relaxed) == s) return true;
             return false;
         };
         std::vector<van_aspace*> order(e->spaces.begin(), e->spaces.end());
@@ -249,7 +249,7 @@ void mark_verify(Block* b) {
 // execute permission; keeps the page's blocks that match and kills the
 // others. Drops the mutex around the call.
 void verify_page(van_cpu* c, std::unique_lock<std::mutex>& lk, Block* b) {
-    van_aspace* as = c->as;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t page = page_of(b->pc);
     const uint64_t fetch = b->pc & kPageMask;
     const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
@@ -348,7 +348,7 @@ void flush_banks_for_all_of(van_engine* e, const van_aspace* as) {
     for (van_cpu* c : e->cpus)
         for (van_cpu::TlbBank& b : c->banks) {
             if (!b.as) continue;
-            if (&b == c->bank && c->as != as) b.stale.store(true, std::memory_order_release);
+            if (&b == c->bank && c->as.load(std::memory_order_relaxed) != as) b.stale.store(true, std::memory_order_release);
             else bank_flush(c, b);
         }
 }
@@ -357,7 +357,7 @@ uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
     const uint32_t i = uint32_t(page >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
     TlbEntry* t = (access & VAN_ACCESS_WRITE) ? c->a.wtlb : c->a.rtlb;
     if (t[i].tag == page) return reinterpret_cast<uint8_t*>(page + t[i].addend);
-    van_aspace* as = c->as;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
     van_page pg{};
     if (!as || as->ops.translate(as->ctx, page, access, &pg) != 0 || !pg.host) {
         *fault = VAN_FAULT_TRANSLATION;
@@ -411,7 +411,7 @@ bool kill_block(van_engine* e, Block* b) {
     as->live_blocks--;
     e->live_bytes -= b->bytes;
     for (van_cpu* c : e->cpus)
-        if (c->as == as) c->blocks_invalidated.fetch_add(1, std::memory_order_relaxed);
+        if (c->as.load(std::memory_order_relaxed) == as) c->blocks_invalidated.fetch_add(1, std::memory_order_relaxed);
     retire(e, b);
     return true;
 }
@@ -501,7 +501,7 @@ bool no_files(van_engine* e, const van_aspace* a, const van_aspace* b) {
 Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64_t mode,
                van_exit* fx, bool* transient) {
     van_engine* e = c->e;
-    van_aspace* as = c->as;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t key = block_key(pc, mode);
     for (;;) {
         auto it = as->blocks.find(key);
@@ -579,7 +579,8 @@ Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* 
             c->stats.links_patched++;
         }
         if (table)
-            store_pair(&c->as->itab[itab_index(pc)], pc, reinterpret_cast<uint64_t>(&b->self));
+            store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
+                       reinterpret_cast<uint64_t>(&b->self));
     }
     quiesce(c);
     if (b && transient) retire(e, b);  // after quiesce: freed only after the next one
@@ -908,8 +909,8 @@ void van_aspace_destroy(van_aspace* as) {
     {
         std::lock_guard<std::mutex> lock(e->mu);
         for (van_cpu* c : e->cpus)
-            if (c->as == as) {
-                c->as = nullptr;
+            if (c->as.load(std::memory_order_relaxed) == as) {
+                c->as.store(nullptr, std::memory_order_relaxed);
                 c->a.itab = nullptr;
                 ring_clear(e, &c->a);
             }
@@ -1042,12 +1043,14 @@ void van_cpu_destroy(van_cpu* c) {
 }
 
 void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
-    if (!c || c->as == as) return;
+    // the early check without the mutex: a destroy on another thread may
+    // deselect the space meanwhile (it then holds neither value)
+    if (!c || c->as.load(std::memory_order_relaxed) == as) return;
     std::lock_guard<std::mutex> lock(c->e->mu);
-    if (c->as) c->as->last_used = ++c->e->use_clock;
+    if (van_aspace* old = c->as.load(std::memory_order_relaxed)) old->last_used = ++c->e->use_clock;
     if (as) as->last_used = ++c->e->use_clock;
     c->stats.aspace_switches++;
-    c->as = as;
+    c->as.store(as, std::memory_order_relaxed);
     c->a.itab = as ? as->itab : nullptr;
     if (!as) {  // the banks stay
         ring_clear(c->e, &c->a);
@@ -1109,7 +1112,7 @@ namespace {
 
 uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool step) {
     van_exit ex{};
-    van_aspace* as = c->as;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
     van_engine* e = c->e;
     c->stats.runs++;
     if (!as) {

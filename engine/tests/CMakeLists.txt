@@ -10,6 +10,8 @@
 #                          space run and a writer rewrites their code (unit)
 #   engine-code-stress-jitter  the same with random delays at the engine's interleaving
 #                          points (unit, van_engine_hooked)
+#   engine-aspace-churn    address spaces destroyed, as the kernel host does, while
+#                          vCPUs that may still have them selected run others (unit)
 #   engine-code-race       fixed orderings of translation and invalidation forced through
 #                          those points (unit, van_engine_hooked)
 #   engine-tsan-scope      the built-in ThreadSanitizer suppressions hide guest-memory races
@@ -58,6 +60,12 @@ target_link_libraries(engine_code_stress PRIVATE van_engine Threads::Threads)
 van_target_defaults(engine_code_stress)
 van_add_test(NAME engine-code-stress SUITE unit
     COMMAND engine_code_stress --runners 4 --sync-runners 2 --iters 200000 --seconds 90)
+
+add_executable(engine_aspace_churn aspace_churn.cc tsan_suppressions.cc)
+target_link_libraries(engine_aspace_churn PRIVATE van_engine Threads::Threads)
+van_target_defaults(engine_aspace_churn)
+van_add_test(NAME engine-aspace-churn SUITE unit
+    COMMAND engine_aspace_churn --vcpus 4 --spaces 6 --runs 20000 --seconds 60 --cache 8192)
 
 # The engine with its interleaving points live (VAN_ENGINE_TEST_HOOKS, see
 # src/internal.h), for the race tests only; nothing else links it.

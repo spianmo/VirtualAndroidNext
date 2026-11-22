@@ -30,6 +30,10 @@
  *     has the space selected is inside van_run() and none selects it and
  *     enters van_run() before they return (the embedder stops and holds
  *     them, as a TLB shootdown would); vCPUs running other spaces may run.
+ *   - van_aspace_destroy() may run on any thread while other vCPUs run
+ *     other spaces, and while a vCPU that still has the space selected is
+ *     outside van_run() (between runs, or in van_cpu_set_aspace() or
+ *     van_cpu_flush_tlb() on its own thread): it deselects the space there.
  * Callbacks (van_mmu_ops.translate, van_engine_config.code_invalidated) run
  * on a vCPU's thread inside van_run(), without engine locks, under the
  * guest's FPCR and FPSR; they must not call van_* functions and should not
@@ -197,7 +201,10 @@ void van_engine_destroy(van_engine* e);
 
 /* Address space. 'ops' is copied; 'ctx' is passed to ops->translate. */
 van_aspace* van_aspace_create(van_engine* e, const van_mmu_ops* ops, void* ctx);
-/* No vCPU may still have the address space selected. */
+/* No vCPU that has the address space selected may be inside van_run() or
+   enter it with the space still selected; a vCPU that has it selected is
+   deselected (as by van_cpu_set_aspace(c, NULL); its bank of the space is
+   dropped), also from another thread (see Threading above). */
 void van_aspace_destroy(van_aspace* as);
 /* Guest VA ranges: va may be tagged (the tag is ignored); a range that runs
    past the top of the 56-bit address space is cut there, so len = UINT64_MAX
