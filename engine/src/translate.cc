@@ -1326,9 +1326,9 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     b->as = as;
     b->host_page = reinterpret_cast<uintptr_t>(pg.host);
     b->code_gen = code_gen;
-    b->bytes = total;
+    b->bytes = uint32_t(total);
     b->stream = reinterpret_cast<uint64_t*>(mem + head_bytes + 16);
-    b->nwords = t.w.size();
+    b->nwords = uint32_t(t.w.size());
     b->stream[-1] = reinterpret_cast<uint64_t>(b);
     std::memcpy(b->stream, t.w.data(), t.w.size() * 8);
     uint8_t* recs = mem + recs_at;
@@ -1412,6 +1412,7 @@ Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_g
     auto* b = reinterpret_cast<Block*>(mem);
     b->dead = false;
     b->verify = false;
+    b->tmpl = false;
     b->retire_gen = 0;
     b->as = as;
     b->code_gen = code_gen;

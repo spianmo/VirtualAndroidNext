@@ -227,13 +227,17 @@ struct Block {
     uint32_t ninsn = 0;
     bool dead = false;           // killed (or never cached); freed after a grace period
     bool verify = false;         // TLB flushed: check the page's mapping before entering
+    bool tmpl = false;           // the copy source of its key and host page (van_engine::templates)
     van_aspace* as = nullptr;
     uintptr_t host_page = 0;     // host address of the code page (frame identity)
     uint64_t code_gen = 0;       // van_engine::code_gen of host_page when the code was read
     uint64_t retire_gen = 0;     // van_engine::gen when it died
-    size_t bytes = 0;            // memory it accounts for in the translation cache (the allocation)
+    uint32_t bytes = 0;          // memory it accounts for in the translation cache (the allocation)
+    uint32_t nwords = 0;
     uint64_t* stream = nullptr;  // pairs {gadget, op} and data words
-    size_t nwords = 0;
+    // its index in van_engine::frames[host_page] and van_aspace::pages[its
+    // page] while it is published (O(1) removal)
+    uint32_t frame_idx = 0, page_idx = 0;
     Link self{};                 // canonical entry (ring, table and resolve use it)
     Link** exits = nullptr;      // links owned by this block
     uint32_t nexits = 0;
@@ -246,6 +250,88 @@ struct Block {
     uint32_t nrecs = 0, nfixes = 0;
     const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
+};
+
+// A map from a 64-bit key to a block: open addressing with linear probing
+// in a power-of-two table at most half full, deletion by backward shift
+// (no tombstones), no allocation per entry. Under the engine mutex.
+class BlockMap {
+public:
+    Block* find(uint64_t key) const {
+        if (slots_.empty()) return nullptr;
+        for (size_t i = home(key);; i = (i + 1) & mask()) {
+            const Slot& s = slots_[i];
+            if (!s.b) return nullptr;
+            if (s.key == key) return s.b;
+        }
+    }
+    // Adds key -> b unless key is there; returns whether it added it.
+    bool insert(uint64_t key, Block* b) {
+        if (2 * (n_ + 1) > slots_.size()) grow();
+        size_t i = home(key);
+        for (; slots_[i].b; i = (i + 1) & mask())
+            if (slots_[i].key == key) return false;
+        slots_[i] = {key, b};
+        n_++;
+        return true;
+    }
+    bool erase(uint64_t key) {
+        if (slots_.empty()) return false;
+        size_t i = home(key);
+        for (;; i = (i + 1) & mask()) {
+            if (!slots_[i].b) return false;
+            if (slots_[i].key == key) break;
+        }
+        // backward shift: move up every later entry of the run whose home
+        // is not cyclically in (i, j]
+        for (size_t j = i;;) {
+            j = (j + 1) & mask();
+            if (!slots_[j].b) break;
+            const size_t k = home(slots_[j].key);
+            if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
+            slots_[i] = slots_[j];
+            i = j;
+        }
+        slots_[i] = {};
+        n_--;
+        return true;
+    }
+    // Empties the map and releases its table.
+    void clear() {
+        std::vector<Slot>().swap(slots_);
+        n_ = 0;
+    }
+    size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    template <class F>
+    void for_each(F&& f) const {
+        for (const Slot& s : slots_)
+            if (s.b) f(s.key, s.b);
+    }
+
+private:
+    struct Slot {
+        uint64_t key = 0;
+        Block* b = nullptr;  // null: empty
+    };
+    size_t mask() const { return slots_.size() - 1; }
+    size_t home(uint64_t key) const {
+        return size_t((key * 0x9e3779b97f4a7c15ull) >> (64 - bits_)) & mask();
+    }
+    void grow() {
+        std::vector<Slot> old;
+        old.swap(slots_);
+        const size_t cap = old.empty() ? 64 : 2 * old.size();
+        slots_.assign(cap, Slot{});
+        bits_ = 0;
+        while ((size_t(1) << bits_) < cap) bits_++;
+        n_ = 0;
+        for (const Slot& s : old)
+            if (s.b) insert(s.key, s.b);
+    }
+    std::vector<Slot> slots_;
+    size_t n_ = 0;
+    unsigned bits_ = 0;
 };
 
 inline Block* block_of_stream(const uint64_t* stream) {
@@ -515,7 +601,7 @@ struct van_engine {
     // One live block per (cache key, host code page), which another address
     // space mapping that page at that PC copies instead of translating
     // (clone_block); the first one published stays until it is killed.
-    std::unordered_map<uint64_t, van::Block*> templates;
+    van::BlockMap templates;
 
     // Profile, precompiled registrations and the address spaces' file maps.
     // Translation reads them without mu; lock order mu before aux_mu.
@@ -536,7 +622,7 @@ struct van_aspace {
     van_mmu_ops ops{};
     void* ctx = nullptr;
     uint64_t asid = 0;
-    std::unordered_map<uint64_t, van::Block*> blocks;  // key: pc (mode bits above 56)
+    van::BlockMap blocks;  // key: pc | mode
     std::unordered_map<uint64_t, std::vector<van::Block*>> pages;  // untagged guest page -> blocks
     van::PcLink* itab = nullptr;                      // VAN_ITAB_ENTRIES
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
@@ -597,7 +683,9 @@ void tlb_flush_all(van_cpu* c);
 void tlb_flush_range(van_cpu* c, uint64_t va, uint64_t len);
 // Kills one block (engine mutex held): unpublishes it, resets its links and
 // its indirect-table entry, and retires it. Returns true if it was live.
-bool kill_block(van_engine* e, Block* b);
+// whole_space: the caller kills every block of the space and empties the
+// space's block map and page index itself (kill_all).
+bool kill_block(van_engine* e, Block* b, bool whole_space = false);
 // Kills every block read from host pages overlapping [host, host+len) and
 // bumps their code generations (mutex held).
 void kill_code_host(van_engine* e, uintptr_t host, size_t len);

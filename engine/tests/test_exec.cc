@@ -2,9 +2,12 @@
 //
 // Run loop: exits, translation cache, chaining, return ring, indirect table,
 // fusions, block limits, budget and pending polling.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <map>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -847,4 +850,57 @@ TEST(guest_register_18) {
     CHECK_EQ(g.st.x[24], kData + 0x100 + 13);
     CHECK_EQ(g.st.x[18], 0);
     CHECK_EQ(g.st.x[25], 1);
+}
+
+// The translation cache's block maps (open addressing, deletion by backward
+// shift) against a std::map, with keys crowded into few home slots and
+// runs that wrap around the end of the table.
+TEST(block_map_against_a_reference) {
+    van::BlockMap m;
+    std::map<uint64_t, van::Block*> ref;
+    std::mt19937_64 rng(7);
+    auto fake = [](uint64_t k) { return reinterpret_cast<van::Block*>(uintptr_t(0x1000 + 16 * (k & 0xffff))); };
+    for (int round = 0; round < 6; ++round) {
+        const uint64_t span = round < 3 ? 300 : 40000;  // dense keys: long probe runs
+        for (int i = 0; i < 20000; ++i) {
+            const uint64_t k = (rng() % span) * (round & 1 ? 4 : 1) | (round == 5 ? (uint64_t(1) << 63) : 0);
+            const int op = int(rng() % 3);
+            if (op == 0) {
+                const bool added = m.insert(k, fake(k));
+                CHECK_EQ(added, ref.emplace(k, fake(k)).second);
+            } else if (op == 1) {
+                CHECK_EQ(m.erase(k), ref.erase(k) == 1);
+            } else {
+                auto it = ref.find(k);
+                CHECK(m.find(k) == (it == ref.end() ? nullptr : it->second));
+            }
+        }
+        CHECK_EQ(m.size(), ref.size());
+        size_t seen = 0;
+        bool all = true;
+        m.for_each([&](uint64_t k, van::Block* b) {
+            seen++;
+            auto it = ref.find(k);
+            all = all && it != ref.end() && it->second == b;
+        });
+        CHECK(all);
+        CHECK_EQ(seen, ref.size());
+        for (const auto& [k, b] : ref) CHECK(m.find(k) == b);
+        if (round == 2) {
+            m.clear();
+            ref.clear();
+            CHECK(m.empty());
+            CHECK(m.find(1) == nullptr);
+            CHECK(!m.erase(1));
+        }
+    }
+    // every key erased, in a shuffled order
+    std::vector<uint64_t> keys;
+    for (const auto& [k, b] : ref) keys.push_back(k);
+    std::shuffle(keys.begin(), keys.end(), rng);
+    for (uint64_t k : keys) {
+        CHECK(m.erase(k));
+        CHECK(m.find(k) == nullptr);
+    }
+    CHECK(m.empty());
 }

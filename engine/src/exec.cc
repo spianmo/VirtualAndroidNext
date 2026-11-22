@@ -117,18 +117,24 @@ void tlb_init(TlbEntry* t) {
     for (uint32_t i = 0; i < VAN_TLB_ENTRIES; ++i) tlb_set(&t[i], kInvalidTag, 0);
 }
 
+// The blocks of a host page (van_engine::frames) and of a guest page
+// (van_aspace::pages) are vectors in which each block knows its index.
 template <class K>
-void erase_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b) {
+void insert_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b, uint32_t Block::*idx) {
+    auto& v = m[key];
+    b->*idx = uint32_t(v.size());
+    v.push_back(b);
+}
+template <class K>
+void erase_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b, uint32_t Block::*idx) {
     auto it = m.find(key);
     if (it == m.end()) return;
     auto& v = it->second;
-    for (size_t i = 0; i < v.size(); ++i) {
-        if (v[i] == b) {
-            v[i] = v.back();
-            v.pop_back();
-            break;
-        }
-    }
+    const uint32_t i = b->*idx;
+    if (i >= v.size() || v[i] != b) std::abort();  // not where it was published
+    v[i] = v.back();
+    v[i]->*idx = i;
+    v.pop_back();
     if (v.empty()) m.erase(it);
 }
 
@@ -184,11 +190,12 @@ void quiesce(van_cpu* c) {
     if (!e->dead.empty()) free_dead(e);
 }
 
+// Every block of as (mutex held): the space's own indexes are emptied once
+// instead of block by block.
 void kill_all(van_engine* e, van_aspace* as) {
-    std::vector<Block*> all;
-    all.reserve(as->blocks.size());
-    for (auto& [k, b] : as->blocks) all.push_back(b);
-    for (Block* b : all) kill_block(e, b);
+    as->blocks.for_each([e](uint64_t, Block* b) { kill_block(e, b, true); });
+    as->blocks.clear();
+    as->pages.clear();
 }
 
 // Publishes c's new block (mutex held). A cache over its budget first drops
@@ -216,10 +223,10 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
             c->stats.cache_evictions++;
         }
     }
-    as->blocks.emplace(b->key, b);
-    if (b->key == b->pc) e->templates.try_emplace(template_key(b->key, b->host_page), b);
-    e->frames[b->host_page].push_back(b);
-    as->pages[page_of(b->pc)].push_back(b);
+    as->blocks.insert(b->key, b);
+    if (b->key == b->pc) b->tmpl = e->templates.insert(template_key(b->key, b->host_page), b);
+    insert_block(e->frames, b->host_page, b, &Block::frame_idx);
+    insert_block(as->pages, page_of(b->pc), b, &Block::page_idx);
     as->live_blocks++;
     e->live_bytes += b->bytes;
     // Exits to blocks the space has already are patched now rather than
@@ -227,9 +234,9 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
     if (b->key != b->pc) return;
     for (uint32_t i = 0; i < b->nexits; ++i) {
         Link* l = b->exits[i];
-        auto it = as->blocks.find(l->target_pc);
-        if (it == as->blocks.end() || it->second->verify || it->second->dead) continue;
-        link_patch(l, it->second);
+        Block* t = as->blocks.find(l->target_pc);
+        if (!t || t->verify || t->dead) continue;
+        link_patch(l, t);
         c->stats.links_prepatched++;
     }
 }
@@ -392,14 +399,18 @@ void itab_clear(van_engine* e, PcLink* itab) {
         store_pair(&itab[i], 1, reinterpret_cast<uint64_t>(&e->sentinel));
 }
 
-bool kill_block(van_engine* e, Block* b) {
+bool kill_block(van_engine* e, Block* b, bool whole_space) {
     if (b->dead) return false;
     van_aspace* as = b->as;
-    as->blocks.erase(b->key);
-    if (auto it = e->templates.find(template_key(b->key, b->host_page)); it != e->templates.end() && it->second == b)
-        e->templates.erase(it);
-    erase_block(e->frames, b->host_page, b);
-    erase_block(as->pages, page_of(b->pc), b);
+    if (!whole_space) {
+        as->blocks.erase(b->key);
+        erase_block(as->pages, page_of(b->pc), b, &Block::page_idx);
+    }
+    if (b->tmpl) {
+        e->templates.erase(template_key(b->key, b->host_page));
+        b->tmpl = false;
+    }
+    erase_block(e->frames, b->host_page, b, &Block::frame_idx);
     for (uint32_t i = 0; i < b->nexits; ++i) link_reset(b->exits[i]);
     while (b->in_head) link_reset(b->in_head);
     b->self.ninsn = 0;
@@ -472,8 +483,9 @@ void drop_precompiled(van_engine* e, const PreReg* r) {
     std::lock_guard<EngineMutex> lock(e->mu);
     std::vector<Block*> victims;
     for (van_aspace* as : e->spaces)
-        for (auto& [k, b] : as->blocks)
+        as->blocks.for_each([&](uint64_t, Block* b) {
             if (b->pre == r) victims.push_back(b);
+        });
     for (Block* b : victims) kill_block(e, b);
     free_dead(e);
 }
@@ -505,9 +517,7 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
     van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t key = block_key(pc, mode);
     for (;;) {
-        auto it = as->blocks.find(key);
-        if (it != as->blocks.end()) {
-            Block* b = it->second;
+        if (Block* b = as->blocks.find(key)) {
             if (!b->verify) return b;
             verify_page(c, lk, b);
             continue;
@@ -525,10 +535,9 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
                                code.host && (code.prot & VAN_PROT_EXEC);
         if (have_code) {
             lk.lock();
-            if (as->blocks.count(key)) continue;  // published meanwhile
+            if (as->blocks.find(key)) continue;  // published meanwhile
             const uintptr_t host = reinterpret_cast<uintptr_t>(code.host);
-            auto tt = e->templates.find(template_key(key, host));
-            Block* src = tt == e->templates.end() ? nullptr : tt->second;
+            Block* src = e->templates.find(template_key(key, host));
             if (src && src->key == key && src->host_page == host && !src->dead &&
                 as->map_gen.load(std::memory_order_relaxed) == mg && (!e->profile || no_files(e, as, src->as))) {
                 Block* nb = clone_block(as, c, src, e->code_gen[code_bucket(host)].load(std::memory_order_relaxed));
@@ -549,7 +558,7 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         lk.lock();
         if (!nb) return nullptr;
         nb->key = key;
-        if (as->blocks.count(key)) {  // another vCPU published it meanwhile
+        if (as->blocks.find(key)) {  // another vCPU published it meanwhile
             free_block(nb);
             continue;
         }
