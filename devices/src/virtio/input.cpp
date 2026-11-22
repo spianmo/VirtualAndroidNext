@@ -137,6 +137,26 @@ size_t VirtioInput::queued_events() const
     return n;
 }
 
+void VirtioInput::count_returns(VirtioTransport& t) const
+{
+    const SplitVirtqueue* q = t.driver_ok() ? t.queue(input::kQueueEvent) : nullptr;
+    if (!q || !q->valid()) return;
+    const uint16_t avail = q->avail_idx();
+    const uint16_t added = static_cast<uint16_t>(avail - seen_avail_);
+    seen_avail_ = avail;
+    in_driver_ -= std::min<uint64_t>(in_driver_, added);
+}
+
+size_t VirtioInput::undelivered_events() const
+{
+    size_t n = 0;
+    locked([&](VirtioTransport& t) {
+        count_returns(t);
+        n = fifo_.size() + static_cast<size_t>(in_driver_);
+    });
+    return n;
+}
+
 uint64_t VirtioInput::dropped_frames() const
 {
     uint64_t n = 0;
@@ -179,6 +199,7 @@ void VirtioInput::flush_events(VirtioTransport& t)
     if (!t.driver_ok() || fifo_.empty()) return;
     SplitVirtqueue* q = t.queue(input::kQueueEvent);
     if (!q) return;
+    count_returns(t);
     DescriptorChain chain;
     bool pushed = false;
     while (!fifo_.empty()) {
@@ -196,6 +217,7 @@ void VirtioInput::flush_events(VirtioTransport& t)
         const bool ok = chain.writable_bytes >= sizeof(raw) &&
                         chain.write(t.memory(), 0, raw, sizeof(raw)) == sizeof(raw);
         q->push(chain.head, ok ? sizeof(raw) : 0);
+        in_driver_++;
         pushed = true;
         if (ok) {
             fifo_.pop_front();
@@ -250,6 +272,8 @@ void VirtioInput::queue_notify(VirtioTransport& t, unsigned index)
 void VirtioInput::reset()
 {
     fifo_.clear();
+    in_driver_ = 0;
+    seen_avail_ = 0;
     select_ = 0;
     subsel_ = 0;
     reset_state();

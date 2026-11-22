@@ -220,8 +220,10 @@ memory the device does not own); the device calls it with its lock held.
   hvc backend registers first. A device reset drops buffered host data.
 - **virtio-input**: the config selectors (ID_NAME, ID_SERIAL, ID_DEVIDS,
   PROP_BITS, EV_BITS, ABS_INFO), the event queue (bounded FIFO, whole
-  frames dropped when full or when the driver is not live) and the status
-  queue. `VirtioTouchscreen`: `virtio_input_multi_touch_<N>` (QEMU's
+  frames dropped when full or when the driver is not live;
+  `undelivered_events()`: queued, or in used buffers the driver has not
+  made available again, which Linux's driver does after passing the event
+  on) and the status queue. `VirtioTouchscreen`: `virtio_input_multi_touch_<N>` (QEMU's
   0627:0003), INPUT_PROP_DIRECT, BTN_TOUCH, ABS_MT_SLOT (10 slots),
   TRACKING_ID (0..0xffff), POSITION_X/Y (0..0x7fff), PRESSURE (0..0x400; a
   contact always reports pressure > 0, which Android otherwise reads as
