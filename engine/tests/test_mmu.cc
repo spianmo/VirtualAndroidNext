@@ -2,8 +2,10 @@
 //
 // Software MMU: TLB hits and fills, page crossing, permission faults, TBI,
 // alignment, invalidation and address-space switches.
+#include <atomic>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 #include "check.h"
 #include "guest.h"
@@ -465,6 +467,126 @@ TEST(cpu_flush_tlb_drops_one_vcpus_entries) {
     CHECK_EQ(van_run(c2, &st2, 0, nullptr), VAN_EXIT_SYSCALL);
     CHECK_EQ(st2.x[2], 8);
     van_cpu_destroy(c2);
+}
+
+TEST(tlb_banks_compose_with_shootdowns_and_per_vcpu_flushes) {
+    // The SMP kernel's use of TLB banks: three vCPUs of one engine, three
+    // address spaces, every vCPU keeping a bank of every space. Flushes of
+    // a space while other vCPUs run other spaces (the shootdown stops only
+    // the vCPUs running the flushed space) must drop that space's entries
+    // in every bank, kept or selected; a vCPU's own flush for device memory
+    // (van_cpu_flush_tlb) must drop its entries of every space it keeps a
+    // bank of. Afterwards every vCPU runs every space and must see the
+    // mappings as they are now.
+    constexpr int kN = 3;
+    std::vector<uint32_t> code;
+    li(code, 1, kData);
+    code.push_back(ldr_u(3, 2, 1, 0));
+    code.push_back(svc(0));
+    Guest g;
+    std::unique_ptr<Guest> hosts[kN];
+    van_aspace* as[kN];
+    van_cpu* cpu[kN];
+    uint8_t* page[kN];
+    const van_mmu_ops ops{&Guest::translate};
+    for (int i = 0; i < kN; ++i) {
+        hosts[i] = std::make_unique<Guest>();
+        hosts[i]->load(kCode, code);
+        page[i] = hosts[i]->map(kData);
+        hosts[i]->wr64(kData, uint64_t(10 + i));
+        as[i] = van_aspace_create(g.e, &ops, hosts[i].get());
+        cpu[i] = i == 0 ? g.c : van_cpu_create(g.e);
+    }
+    // the value space j's data page holds now
+    uint64_t want[kN] = {10, 11, 12};
+    // a new host page for space j's data, the old one overwritten (as a
+    // freed page would be)
+    auto remap = [&](int j, uint64_t v) {
+        uint8_t* fresh = hosts[j]->map(kData);
+        std::memset(page[j], 0xee, 8);
+        page[j] = fresh;
+        hosts[j]->wr64(kData, v);
+        want[j] = v;
+    };
+    van_cpu_state st[kN];
+    auto run = [&](int i, int j) {
+        van_cpu_set_aspace(cpu[i], as[j]);
+        van_cpu_state_init(&st[i]);
+        st[i].pc = kCode;
+        return van_run(cpu[i], &st[i], 0, nullptr) == VAN_EXIT_SYSCALL ? st[i].x[2] : ~0ull;
+    };
+    auto check_all = [&] {
+        for (int i = 0; i < kN; ++i)
+            for (int j = 0; j < kN; ++j) CHECK_EQ(run(i, j), want[j]);
+    };
+    check_all();  // every vCPU keeps a filled bank of every space
+
+    // vCPU i runs space i on its own thread until stop[i]; every load must
+    // read the value space i holds
+    std::atomic<bool> stop[kN] = {};
+    std::atomic<uint64_t> runs[kN] = {}, bad[kN] = {};
+    auto runner = [&](int i) {
+        van_cpu_set_aspace(cpu[i], as[i]);
+        van_cpu_state s{};
+        const uint64_t expect = want[i];
+        while (!stop[i].load(std::memory_order_acquire)) {
+            van_cpu_state_init(&s);
+            s.pc = kCode;
+            if (van_run(cpu[i], &s, 0, nullptr) != VAN_EXIT_SYSCALL || s.x[2] != expect)
+                bad[i].fetch_add(1, std::memory_order_relaxed);
+            runs[i].fetch_add(1, std::memory_order_release);
+        }
+    };
+    auto wait_runs = [&](int i, uint64_t above) {
+        for (int k = 0; k < 20000 && runs[i].load(std::memory_order_acquire) <= above; ++k)
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        CHECK(runs[i].load(std::memory_order_acquire) > above);
+    };
+
+    // Space 2 is selected by vCPU 2 only, which is stopped; vCPUs 0 and 1
+    // run spaces 0 and 1 and keep banks of space 2. A range flush and then
+    // a flush of all of space 2 while they run.
+    std::thread t0(runner, 0), t1(runner, 1);
+    van_cpu_set_aspace(cpu[2], as[2]);
+    wait_runs(0, 0);
+    wait_runs(1, 0);
+    remap(2, 52);
+    van_aspace_flush_tlb(as[2], kData, 4096);
+    wait_runs(0, runs[0].load());
+    remap(2, 62);
+    van_aspace_flush_tlb(as[2], 0, UINT64_MAX);
+    wait_runs(0, runs[0].load());
+    wait_runs(1, runs[1].load());
+
+    // vCPU 1 stops and selects space 2; space 1 is now selected by no vCPU
+    // and kept by all three; it is flushed whole while vCPU 0 runs space 0
+    stop[1].store(true, std::memory_order_release);
+    t1.join();
+    van_cpu_set_aspace(cpu[1], as[2]);
+    remap(1, 51);
+    van_aspace_flush_tlb(as[1], 0, UINT64_MAX);
+    const uint64_t r0 = runs[0].load();
+    wait_runs(0, r0);
+    stop[0].store(true, std::memory_order_release);
+    t0.join();
+    for (int i = 0; i < 2; ++i) CHECK_EQ(bad[i].load(), 0);
+    check_all();
+
+    // Device memory unmapped without a page table change: no space is
+    // flushed, each vCPU drops its own entries (between its runs) and must
+    // see the new pages in every space, not only the one it has selected.
+    for (int j = 0; j < kN; ++j) {
+        van_cpu_set_aspace(cpu[j], as[j]);
+        remap(j, uint64_t(70 + j));
+    }
+    for (int i = 0; i < kN; ++i) van_cpu_flush_tlb(cpu[i]);
+    check_all();
+
+    for (int i = 0; i < kN; ++i) {
+        van_cpu_set_aspace(cpu[i], nullptr);
+        if (i) van_cpu_destroy(cpu[i]);
+    }
+    for (van_aspace* a : as) van_aspace_destroy(a);
 }
 
 TEST(flush_tlb_resets_links_into_the_page) {
