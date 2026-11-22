@@ -35,6 +35,7 @@ add_library(van_runtime STATIC
     src/json.cpp
     src/runtime.cpp
     src/um_host.cpp
+    src/vm_input.cpp
     src/working_set.cpp
 )
 add_library(van::runtime ALIAS van_runtime)
@@ -122,6 +123,24 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     endif()
     van_target_defaults(van-run)
+
+    # libvan_vm: the in-process guest of an application (include/van/vm.h;
+    # README.md, The in-process guest), exporting only van_vm_*; macOS
+    if(TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "macos")
+        add_library(van_vm SHARED src/vm.cpp)
+        target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
+        target_link_libraries(van_vm PRIVATE van_kernel_host
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        target_link_options(van_vm PRIVATE
+            "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
+        set_target_properties(van_vm PROPERTIES
+            CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+            INSTALL_NAME_DIR "@rpath"
+            LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
+        van_target_defaults(van_vm NO_EXCEPTIONS)
+        target_compile_options(van_vm PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+    endif()
 
     add_executable(van-kernel-test src/van_kernel_main.cpp)
     target_link_libraries(van-kernel-test PRIVATE van_kernel_host
@@ -246,6 +265,13 @@ target_include_directories(van-runtime-test-kernel-image PRIVATE "${CMAKE_CURREN
 van_target_defaults(van-runtime-test-kernel-image)
 van_add_test(NAME runtime-kernel-image SUITE unit COMMAND van-runtime-test-kernel-image)
 
+# The in-process guest's input mapping (src/vm_input.h)
+add_executable(van-runtime-test-vm-input tests/test_vm_input.cpp)
+target_link_libraries(van-runtime-test-vm-input PRIVATE van_runtime)
+target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-vm-input)
+van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
+
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
 van_target_defaults(van-runtime-test-runtime)
@@ -343,6 +369,22 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --selinux enforcing --timeout 3200 --suspend 600
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+endif()
+# The in-process guest (include/van/vm.h): the same image booted inside
+# van-vm-probe through the C API with a headless present sink, the guest's
+# input, clipboard, frames, an in-process reboot, a stop and a start again
+# (tests/vm/vm-test.py)
+if(TARGET van_vm)
+    add_executable(van-vm-probe tests/vm/vm_probe.cpp)
+    target_link_libraries(van-vm-probe PRIVATE van_vm "-framework IOSurface" "-framework CoreFoundation")
+    van_target_defaults(van-vm-probe)
+endif()
+if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_gfx AND VAN_ANDROID_IMAGE)
+    van_add_python_test(NAME runtime-vm-darwin SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

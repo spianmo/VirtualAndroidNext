@@ -23,6 +23,11 @@ struct InstanceOptions {
     std::vector<std::string> option; // "<key>=<value>": further option lines
     std::string working_set;         // empty: <vm>/working-set; "none": none
     std::string append;              // more kernel arguments
+    // The kernel splits its command line at whitespace: when the initrd's
+    // or the option file's path has some, symbolic links to them in this
+    // directory (made if missing; none of its own) go on the command line
+    // instead. Empty: such a path is refused.
+    std::string link_dir;
 };
 
 struct InstancePlan {

@@ -18,6 +18,14 @@
 //   screenshot_period    seconds between checks for a new frame (default 30)
 //   sensors_min_period   fastest sensor report period in ms (default 10)
 //
+// Runs: the pipe services belong to one run (a Runtime: from init to its
+// stop; destroyed at the next init, when that run's board is gone). The
+// renderer belongs to the process (one per process): without an embedder
+// (android_host.h) it is torn down when the run stops, as the process
+// ends after it; with one (the in-process guest of van/vm.h, which runs
+// the kernel again in the process) it is kept and serves the next run's
+// board. Its callbacks reach the run in progress, or nothing between runs.
+//
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
 // thread the renderer starts inherits the mask of the thread that starts
@@ -30,6 +38,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -38,10 +47,12 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "android_host.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
@@ -144,20 +155,48 @@ struct Gfx {
     VanGfxTeardownFn teardown = nullptr;
     VanGfxWritePngFn write_png = nullptr;
     bool up = false;
+    bool down = false;  // torn down: the process cannot have another
 };
 
+// The process's: the renderer and the run it serves. Never freed (the
+// renderer's threads and the board's pipes may outlive every run).
+struct Process {
+    // the run whose board the renderer's callbacks reach: from the run's
+    // start to its stop; held shared by every callback that uses it
+    std::shared_mutex rt_mu;
+    Runtime* rt = nullptr;
+    Gfx gfx;
+    std::string gfx_path;            // the renderer's library
+    uint32_t width = 0, height = 0;  // its display
+    std::string renderer_name;
+    // gfxstream's goldfish_sync handler, registered on each run's device
+    std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
+    const van::runtime::android::Embedder* embedder = nullptr;
+    // the pipe services of the last run (until the next init), and the
+    // host's clipboard for every run's
+    std::mutex services_mu;
+    std::unique_ptr<svc::Services> services;
+    bool host_clip_set = false;
+    std::string host_clip;
+};
+
+Process& proc()
+{
+    static auto* p = new Process;
+    return *p;
+}
+
+// One run's: its options and its screenshot thread
 struct State {
     Runtime* rt = nullptr;
-    std::unique_ptr<svc::Services> services;
     std::string gfx_path;
     std::string gfx_features;
     int gfx_log = VAN_GFX_LOG_WARNING;
-    Gfx gfx;
-    VanGfxTriggerWaitFn trigger_wait = nullptr;
     uint32_t width = 720;  // display 0
     uint32_t height = 1280;
     std::string screenshot;
     unsigned screenshot_period_s = 30;
+    VanServicesHost services_host{};  // the services copy it
 
     std::mutex mu;
     std::condition_variable cv;
@@ -187,7 +226,8 @@ bool parse_unsigned(const std::string& s, unsigned lo, unsigned hi, unsigned& ou
     return true;
 }
 
-// ---- services host ----
+// ---- services host (opaque: the run's Runtime, which outlives the
+// services' transports) ----
 
 void guest_event(void* opaque, VanGuestEvent event)
 {
@@ -202,8 +242,14 @@ void guest_event(void* opaque, VanGuestEvent event)
     case VAN_GUEST_EVENT_BOOT_COMPLETED:
         rt->log("android: guest boot completed");
         rt->guest_boot_completed();
+        if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
         break;
     }
+}
+
+void clipboard_from_guest(void*, const char* utf8, size_t len)
+{
+    if (const auto* e = proc().embedder; e && e->clipboard) e->clipboard(e->opaque, utf8, len);
 }
 
 // Into one allocation of the area (services/README.md): the area's blocks
@@ -227,10 +273,11 @@ VanServicesHost services_host(Runtime& rt)
     h.opaque = &rt;
     h.guest_event = guest_event;
     h.address_space_write = address_space_write;
+    h.clipboard_from_guest = clipboard_from_guest;
     return h;
 }
 
-// ---- renderer host ----
+// ---- renderer host (opaque: the Process; the run in progress, if any) ----
 
 void gfx_add_type(void* opaque, const char* name, void* service_opaque, const AndroidPipeFuncs* funcs)
 {
@@ -243,60 +290,105 @@ void gfx_add_type(void* opaque, const char* name, void* service_opaque, const An
 void gfx_lock(void* opaque) { static_cast<gf::PipeCore*>(opaque)->lock(); }
 void gfx_unlock(void* opaque) { static_cast<gf::PipeCore*>(opaque)->unlock(); }
 
-gf::GoldfishSync* sync_of(void* opaque) { return static_cast<Runtime*>(opaque)->board().sync(); }
-uint64_t sync_create_timeline(void* opaque) { return sync_of(opaque)->create_timeline(); }
-int sync_create_fence(void* opaque, uint64_t timeline, uint32_t point)
+// The run's board for a renderer callback, under rt_mu held shared
+template <typename Fn, typename R>
+R with_board(R none, Fn&& fn)
 {
-    return sync_of(opaque)->create_fence(timeline, point);
+    Process& p = proc();
+    std::shared_lock lock(p.rt_mu);
+    return p.rt ? fn(p.rt->board()) : none;
 }
-void sync_timeline_inc(void* opaque, uint64_t timeline, uint32_t count)
+
+uint64_t sync_create_timeline(void*)
 {
-    sync_of(opaque)->timeline_inc(timeline, count);
+    return with_board(uint64_t{0}, [](auto& b) { return b.sync() ? b.sync()->create_timeline() : uint64_t{0}; });
 }
-void sync_destroy_timeline(void* opaque, uint64_t timeline) { sync_of(opaque)->destroy_timeline(timeline); }
-void sync_register_trigger_wait(void* opaque, VanGfxTriggerWaitFn fn)
+int sync_create_fence(void*, uint64_t timeline, uint32_t point)
+{
+    return with_board(-1, [&](auto& b) { return b.sync() ? b.sync()->create_fence(timeline, point) : -1; });
+}
+void sync_timeline_inc(void*, uint64_t timeline, uint32_t count)
+{
+    with_board(0, [&](auto& b) {
+        if (b.sync()) b.sync()->timeline_inc(timeline, count);
+        return 0;
+    });
+}
+void sync_destroy_timeline(void*, uint64_t timeline)
+{
+    with_board(0, [&](auto& b) {
+        if (b.sync()) b.sync()->destroy_timeline(timeline);
+        return 0;
+    });
+}
+
+// gfxstream's handler on a run's device, called with every signal blocked
+void register_trigger_wait(gf::GoldfishSync& sync, VanGfxTriggerWaitFn fn)
 {
     if (!fn) {
-        sync_of(opaque)->register_trigger_wait(nullptr);
+        sync.register_trigger_wait(nullptr);
         return;
     }
-    sync_of(opaque)->register_trigger_wait([fn](uint64_t glsync, uint64_t thread, uint64_t timeline) {
+    sync.register_trigger_wait([fn](uint64_t glsync, uint64_t thread, uint64_t timeline) {
         SignalsBlocked blocked;
         fn(glsync, thread, timeline);
     });
+}
+
+void sync_register_trigger_wait(void*, VanGfxTriggerWaitFn fn)
+{
+    Process& p = proc();
+    std::shared_lock lock(p.rt_mu);
+    p.trigger_wait.store(fn);
+    if (p.rt && p.rt->board().sync()) register_trigger_wait(*p.rt->board().sync(), fn);
 }
 
 // goldfish_address_space memory for the renderer: allocator blocks, shared
 // slots and its own memory are host memory the guest maps (the engine and
 // the ptrace-mode stubs alike): the renderer reads and writes them in place,
 // never more than the one allocation that holds [gpa, gpa + size).
-void* dma_host_addr(void* opaque, uint64_t gpa, uint64_t size)
+void* dma_host_addr(void*, uint64_t gpa, uint64_t size)
 {
-    gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space();
-    return as ? as->host_range(gpa, size) : nullptr;
+    return with_board(static_cast<void*>(nullptr), [&](auto& b) {
+        return b.address_space() ? b.address_space()->host_range(gpa, size) : nullptr;
+    });
 }
 
-int map_user_memory(void* opaque, uint64_t gpa, void* host, uint64_t size)
+int map_user_memory(void*, uint64_t gpa, void* host, uint64_t size)
 {
-    gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space();
-    return as && as->map_user_memory(gpa, host, size) ? 0 : -1;
+    return with_board(-1, [&](auto& b) {
+        return b.address_space() && b.address_space()->map_user_memory(gpa, host, size) ? 0 : -1;
+    });
 }
 
-void unmap_user_memory(void* opaque, uint64_t gpa, uint64_t)
+void unmap_user_memory(void*, uint64_t gpa, uint64_t)
 {
-    if (gf::GoldfishAddressSpace* as = static_cast<Runtime*>(opaque)->board().address_space()) {
-        as->unmap_user_memory(gpa);
-    }
+    with_board(0, [&](auto& b) {
+        if (b.address_space()) b.address_space()->unmap_user_memory(gpa);
+        return 0;
+    });
 }
 
-void gfx_log(void* opaque, int level, const char* message)
+void gfx_log(void*, int level, const char* message)
 {
-    auto* rt = static_cast<Runtime*>(opaque);
     const char* what = level <= VAN_GFX_LOG_ERROR     ? "error"
                        : level == VAN_GFX_LOG_WARNING ? "warning"
                        : level == VAN_GFX_LOG_INFO    ? "info"
                                                       : "debug";
-    rt->log("gfx: %s: %s", what, message);
+    Process& p = proc();
+    std::shared_lock lock(p.rt_mu);
+    if (p.rt) p.rt->log("gfx: %s: %s", what, message);
+    else std::fprintf(stderr, "van-rt: gfx: %s: %s\n", what, message);
+}
+
+void present_surface(void*, const VanGfxSurfaceFrame* frame)
+{
+    if (const auto* e = proc().embedder; e && e->surface) e->surface(e->opaque, frame);
+}
+
+void present(void*, const VanGfxFrame* frame)
+{
+    if (const auto* e = proc().embedder; e && e->frame) e->frame(e->opaque, frame);
 }
 
 template <typename Fn>
@@ -315,7 +407,8 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
 bool start_renderer(State& s, std::string* error)
 {
     Runtime& rt = *s.rt;
-    Gfx& x = s.gfx;
+    Process& p = proc();
+    Gfx& x = p.gfx;
 #ifdef __linux__
     // Mesa's llvmpipe JIT resolves the math functions its shaders call
     // (powf, exp2f, ...) with dlsym(RTLD_DEFAULT): the C library's libm must
@@ -357,7 +450,7 @@ bool start_renderer(State& s, std::string* error)
     c.pipe.lock = gfx_lock;
     c.pipe.unlock = gfx_unlock;
     if (rt.board().sync()) {
-        c.sync.opaque = &rt;
+        c.sync.opaque = &p;
         c.sync.create_timeline = sync_create_timeline;
         c.sync.create_fence = sync_create_fence;
         c.sync.timeline_inc = sync_timeline_inc;
@@ -366,14 +459,16 @@ bool start_renderer(State& s, std::string* error)
     }
     if (rt.board().address_space()) {
         c.dma_host_addr = dma_host_addr;
-        c.dma_opaque = &rt;
+        c.dma_opaque = &p;
         c.shared_slots = 1;
         c.map_user_memory = map_user_memory;
         c.unmap_user_memory = unmap_user_memory;
-        c.memory_opaque = &rt;
+        c.memory_opaque = &p;
     }
+    if (p.embedder && p.embedder->surface) c.present_surface = present_surface;
+    if (p.embedder && p.embedder->frame) c.present = present;
     c.log = gfx_log;
-    c.log_opaque = &rt;
+    c.log_opaque = &p;
     c.min_log_level = s.gfx_log;
     if (x.init(&c) != 0) {
         if (error) *error = "android: the renderer did not start (van_gfx_init)";
@@ -386,16 +481,21 @@ bool start_renderer(State& s, std::string* error)
     VanGfxInfo info{};
     info.struct_size = sizeof(info);
     if (x.get_info(&info) == 0) {
+        p.renderer_name = info.renderer;
         rt.log("android: renderer %s (%s), GLES %d.%d, display %ux%u at %u dpi, read color buffer DMA %s",
                info.renderer, info.vendor, info.gles_major, info.gles_minor, c.display_width, c.display_height,
                c.display_dpi, info.read_color_buffer_dma ? "on" : "off");
     }
+    p.gfx_path = s.gfx_path;
+    p.width = s.width;
+    p.height = s.height;
     x.up = true;
     return true;
 }
 
 void screenshot_loop(State* s)
 {
+    Gfx& x = proc().gfx;
     std::vector<uint8_t> rgba;
     uint64_t last_sum = 0;
     bool have_last = false;
@@ -406,12 +506,12 @@ void screenshot_loop(State* s)
         lock.unlock();
         uint32_t w = 0, h = 0;
         rgba.resize(static_cast<size_t>(s->width) * s->height * 4);
-        if (s->gfx.read_screen(rgba.data(), rgba.size(), &w, &h) == 0) {
+        if (x.read_screen(rgba.data(), rgba.size(), &w, &h) == 0) {
             uint64_t sum = 1469598103934665603ull;  // FNV-1a over the frame
             for (size_t i = 0; i < static_cast<size_t>(w) * h * 4; i += 61) sum = (sum ^ rgba[i]) * 1099511628211ull;
             if (!have_last || sum != last_sum) {
                 const std::string tmp = s->screenshot + ".tmp";
-                if (s->gfx.write_png(tmp.c_str(), rgba.data(), w, h, w * 4) == 0 &&
+                if (x.write_png(tmp.c_str(), rgba.data(), w, h, w * 4) == 0 &&
                     std::rename(tmp.c_str(), s->screenshot.c_str()) == 0) {
                     s->rt->log("android: screenshot %s (%ux%u)", s->screenshot.c_str(), w, h);
                 }
@@ -427,6 +527,9 @@ void screenshot_loop(State* s)
 
 bool android_init(Runtime& rt, std::string* error)
 {
+    Process& p = proc();
+    // the last run's: stopped, its board gone
+    delete g;
     g = new State;
     g->rt = &rt;
     if (const auto* v = option(rt, "gfx"); v && *v != "none") g->gfx_path = *v;
@@ -466,9 +569,9 @@ bool android_init(Runtime& rt, std::string* error)
     sc.boot_properties = svc::default_boot_properties();
     for (const auto& [name, value] : cfg.qemud_props) {
         bool replaced = false;
-        for (auto& p : sc.boot_properties) {
-            if (p.name == name) {
-                p.value = value;
+        for (auto& bp : sc.boot_properties) {
+            if (bp.name == name) {
+                bp.value = value;
                 replaced = true;
             }
         }
@@ -476,8 +579,8 @@ bool android_init(Runtime& rt, std::string* error)
     }
     sc.use_default_boot_properties = false;
     if (cfg.display.density) {
-        for (auto& p : sc.boot_properties) {
-            if (p.name == "qemu.sf.lcd_density") p.value = std::to_string(cfg.display.density);
+        for (auto& bp : sc.boot_properties) {
+            if (bp.name == "qemu.sf.lcd_density") bp.value = std::to_string(cfg.display.density);
         }
     }
     if (auto it = cfg.androidboot.find("androidboot.timezone"); it != cfg.androidboot.end()) {
@@ -491,17 +594,22 @@ bool android_init(Runtime& rt, std::string* error)
         sc.primary_display.height = cfg.display.height;
         sc.primary_display.dpi = cfg.display.density ? cfg.display.density : sc.primary_display.dpi;
     }
-    static VanServicesHost host;  // Services copies it; kept for the process
-    host = services_host(rt);
-    g->services = std::make_unique<svc::Services>(gf::PipeCore::global(), &host, sc, &rt.loop());
-    if (!g->services->install(svc::kTransportVsock | svc::kTransportGoldfishPipe)) {
-        if (error) *error = "android: the pipe services did not install";
-        return false;
+    g->services_host = services_host(rt);
+    {
+        std::lock_guard lock(p.services_mu);
+        // the last run's services first (their names stubbed), then this run's
+        p.services.reset();
+        p.services = std::make_unique<svc::Services>(gf::PipeCore::global(), &g->services_host, sc, &rt.loop());
+        if (!p.services->install(svc::kTransportVsock | svc::kTransportGoldfishPipe)) {
+            if (error) *error = "android: the pipe services did not install";
+            return false;
+        }
+        if (p.host_clip_set) p.services->clipboard_from_host(p.host_clip);
+        std::string names;
+        for (const auto& n : p.services->installed()) names += (names.empty() ? "" : " ") + n;
+        rt.log("android: pipe services %s", names.c_str());
     }
-    std::string names;
-    for (const auto& n : g->services->installed()) names += (names.empty() ? "" : " ") + n;
-    rt.log("android: pipe services %s", names.c_str());
-    if (!g->gfx_path.empty()) {
+    if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);
         setenv("EGL_PLATFORM", "surfaceless", 0);
@@ -511,16 +619,41 @@ bool android_init(Runtime& rt, std::string* error)
 
 bool android_start(Runtime& rt, std::string* error)
 {
+    Process& p = proc();
+    {
+        std::unique_lock lock(p.rt_mu);
+        p.rt = &rt;
+    }
     if (g->gfx_path.empty()) {
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
         return true;
     }
-    bool ok = false;
-    std::string why;
-    van::runtime::start_host_thread([&] { ok = start_renderer(*g, &why); }).join();
-    if (!ok) {
-        if (error) *error = why;
+    if (p.gfx.down) {
+        if (error) *error = "android: this process's renderer was torn down";
         return false;
+    }
+    if (p.gfx.up) {
+        // an earlier run's renderer serves this run's board
+        if (p.width != g->width || p.height != g->height || p.gfx_path != g->gfx_path) {
+            if (error)
+                *error = "android: the renderer of this process is " + p.gfx_path + " with a " +
+                         std::to_string(p.width) + "x" + std::to_string(p.height) + " display";
+            return false;
+        }
+        {
+            std::shared_lock lock(p.rt_mu);
+            if (const VanGfxTriggerWaitFn fn = p.trigger_wait.load(); fn && rt.board().sync())
+                register_trigger_wait(*rt.board().sync(), fn);
+        }
+        rt.log("android: renderer %s of an earlier run, display %ux%u", p.renderer_name.c_str(), p.width, p.height);
+    } else {
+        bool ok = false;
+        std::string why;
+        van::runtime::start_host_thread([&] { ok = start_renderer(*g, &why); }).join();
+        if (!ok) {
+            if (error) *error = why;
+            return false;
+        }
     }
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
     return true;
@@ -529,6 +662,7 @@ bool android_start(Runtime& rt, std::string* error)
 void android_stop(Runtime& rt)
 {
     if (!g) return;
+    Process& p = proc();
     if (g->screenshot_thread.joinable()) {
         {
             std::lock_guard lock(g->mu);
@@ -537,17 +671,24 @@ void android_stop(Runtime& rt)
         g->cv.notify_all();
         g->screenshot_thread.join();
     }
-    if (g->gfx.up) {
+    {
+        // the renderer's callbacks reach no run from here on
+        std::unique_lock lock(p.rt_mu);
+        if (p.rt == &rt && rt.board().sync()) rt.board().sync()->register_trigger_wait(nullptr);
+        p.rt = nullptr;
+    }
+    if (p.gfx.up && !p.embedder) {
         // On a thread with every signal blocked: the renderer may start
         // threads to stop itself (gfx/README.md), which inherit that mask.
         int rc = 0;
-        van::runtime::start_host_thread([&] { rc = g->gfx.teardown(5000); }).join();
+        van::runtime::start_host_thread([&] { rc = p.gfx.teardown(5000); }).join();
         if (rc != 0) rt.log("android: the renderer did not stop within 5 s");
-        g->gfx.up = false;
+        p.gfx.up = false;
+        p.gfx.down = true;
     }
-    // The services stay: the board, destroyed after the extensions stop,
-    // may still hold guest pipes on them (services/README.md).
-    (void)g->services.release();
+    // The services stay until the next init: the board, destroyed after
+    // the extensions stop, may still hold guest pipes on them
+    // (services/README.md).
 }
 
 const van::runtime::Extension kAndroid = {"android", android_init, android_start, android_stop};
@@ -556,3 +697,33 @@ const van::runtime::Extension* const kList[] = {&kAndroid, nullptr};
 }  // namespace
 
 extern "C" const van::runtime::Extension* const* van_runtime_extensions(void) { return kList; }
+
+namespace van::runtime::android {
+
+void set_embedder(const Embedder* embedder) { proc().embedder = embedder; }
+
+void clipboard_to_guest(std::string_view utf8)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.services_mu);
+    p.host_clip.assign(utf8);
+    p.host_clip_set = true;
+    if (p.services) p.services->clipboard_from_host(utf8);
+}
+
+bool clipboard_delivered()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.services_mu);
+    return p.services && p.services->clipboard_delivered();
+}
+
+int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
+{
+    Gfx& x = proc().gfx;
+    return x.up && x.read_screen ? x.read_screen(rgba, size, width, height) : -1;
+}
+
+std::string renderer_name() { return proc().renderer_name; }
+
+}  // namespace van::runtime::android
