@@ -324,6 +324,12 @@ van_add_python_test(NAME runtime-boot-test-script SUITE tooling TIMEOUT 300 SKIP
 van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_suspension_check.py")
 
+# runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
+# guest: the frame windows (a static screen, the display off) and the
+# search field's text from the window hierarchy.
+van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
+
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
 # on the engine and in the ptrace and seccomp modes. Linux aarch64 with a

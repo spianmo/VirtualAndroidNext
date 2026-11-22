@@ -389,7 +389,10 @@ such paths).
   non-ASCII text), so the paste is the input-method-safe way; the guest's
   clipboard keeps the text.
 - The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
-  later runs), the guest's copies to the clipboard callback.
+  later runs), the guest's copies to the clipboard callback; each side's
+  text is compared with what that side holds (services/README.md), so a
+  host text the guest copied earlier is sent again once another replaced
+  it, and the guest's copy reaches the host again after a host text.
 - The kernel's log goes to `<logs>/kernel.log` (`van_kernel_host_options.log`);
   the other logs are van-run's.
 
@@ -400,18 +403,26 @@ through it and checks, with the guest's tools over the adb forward: the
 boot and the launcher; the last frame's IOSurface equal to the renderer's
 readback pixel for pixel; frames only after posts (in 10 s windows no
 more frames than SurfaceFlinger presented, from its TimeStats' total
-frames, and none in a window in which it presented none: a static screen,
-or with the display off when the guest never stayed still for four
-windows; frames again after it); a tap on an empty spot of the home
+frames, but two of posts at a window's edges; none in a window of a
+static screen, in which neither count moved, or, when the guest never
+stayed still for four windows, none with the display off, where
+SurfaceFlinger's count is not checked: TimeStats count frames that reach
+no display; frames again after it); a tap on an empty spot of the home
 screen in `getevent` with the mapped units and BTN_TOUCH and in the
 dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
-icon opening an activity; KEY_HOME from the keyboard; text
-typed into the Settings search field by key presses, CJK text through the
-paste, the host's clipboard pasted, the field's text copied back to the
-host's clipboard (Ctrl+A, `KEY_COPY`; in a fresh, focused search
+icon opening an activity; KEY_HOME from the keyboard; every key
+character of the US layout typed at once into the Settings search field
+(all of them in the field, no input buffer overrun in logcat), text typed
+over the selection, CJK text through the paste, the host's clipboard
+pasted, the field's text copied back to the host's clipboard (Ctrl+A,
+`KEY_COPY`), the same copy again after a host text, a paste of that copy
+after the guest's clipboard held another text (in a fresh, focused search
 activity, again up to three times when the field lost its text, as the
 young system may recreate the activity); an in-process reboot and a second
-boot; a stop within its bound and a start in the same process.
+boot; a stop within its bound that gives the guest's RAM back (the
+probe's footprint falls by at least 512 MiB) and a start in the same
+process. `runtime-vm-test-script` (tooling) checks the script's frame
+windows and its reading of the search field on stand-ins.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
 

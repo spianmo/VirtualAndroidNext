@@ -11,19 +11,25 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     resumed, frames arrive as IOSurfaces, and the last one equals the
     renderer's readback pixel for pixel;
   - frames come only after guest posts: in 10 s windows never more than
-    SurfaceFlinger presented (its TimeStats), none in a window of a static
-    screen (or with the display off), and again afterwards;
+    SurfaceFlinger presented (its TimeStats; but two of posts at a window's
+    edges), none in a window of a static screen (or, without one, with the
+    display off: the host's count only), and again afterwards;
   - a tap on an empty spot of the home screen reaches the touchscreen with
     the units of the mapping (getevent) and the dispatcher at the tap's
     pixels from the virtio device (dumpsys input); a tap on the launcher's
     Phone icon opens an activity; KEY_HOME from the keyboard returns to
     the launcher;
-  - text typed into the Settings search field (key presses), CJK text
-    (the clipboard and the paste key), the host clipboard pasted, and the
-    field's text copied back to the host's clipboard (Ctrl+A, KEY_COPY);
+  - text typed into the Settings search field (key presses: every
+    character the US layout has, at once, with no input buffer overrun in
+    the guest's log), CJK text (the clipboard and the paste key), the host
+    clipboard pasted, and the field's text copied back to the host's
+    clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
+    the host again, and a paste of that earlier copy pastes it (not the
+    host text the guest's clipboard held);
   - a guest reboot runs the kernel again in the same process and the guest
-    boots again; a stop ends the run within its bound and a start in the
-    same process boots once more.
+    boots again; a stop ends the run within its bound and gives the guest's
+    RAM back (the footprint falls by at least FREED_MIB), and a start in
+    the same process boots once more.
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--scratch <dir>] [--timeout S]
@@ -34,7 +40,6 @@ usage.
 from __future__ import annotations
 
 import argparse
-import html
 import os
 import queue
 import re
@@ -42,6 +47,7 @@ import subprocess
 import sys
 import threading
 import time
+from xml.etree import ElementTree
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
 import adb  # noqa: E402  (runtime/scripts/adb.py)
@@ -50,6 +56,10 @@ TOUCH_MAX = 0x7FFF
 KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
 PHONE = (102.0, 1019.0)  # the launcher's hotseat Phone icon, 720x1280
 EMPTY = (360.0, 300.0)   # an empty spot of its home screen
+# every character the text path types as keys of the US layout (vm_input.h)
+KEY_TEXT = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) not in "`~")
+OVERRUN = "input event buffer overrun"  # InputReader's, after evdev's buffer overran
+FREED_MIB = 512  # a stop gives back at least this much of a booted guest's RAM
 
 
 class Failure(Exception):
@@ -150,6 +160,12 @@ class Probe:
     def clip(self, s: str) -> None:
         self.call("clip " + s.encode().hex())
 
+    def paste(self, s: str) -> None:
+        self.call("paste " + s.encode().hex(), timeout=60)
+
+    def footprint_mib(self) -> int:
+        return int(self.call("footprint").split()[2]) >> 20
+
     def close(self) -> None:
         try:
             if self.p.poll() is None and self.p.stdin:
@@ -204,6 +220,10 @@ class Guest:
         out = self.sh("dumpsys activity activities | grep -m1 topResumedActivity")
         return out.strip()
 
+    def focus(self) -> str:
+        """The window with input focus"""
+        return self.sh("dumpsys window | grep -m1 mCurrentFocus").strip()
+
     def boot(self, timeout: float) -> None:
         self.wait("sys.boot_completed", lambda: self.sh("getprop sys.boot_completed").strip() == "1", timeout, 5)
         self.wait("the launcher resumed", lambda: "com.android.launcher3/" in self.resumed(), timeout, 5)
@@ -221,10 +241,18 @@ class Guest:
         return devs
 
     def field_text(self) -> str:
+        """The search field's text from the window's hierarchy (an XML
+        document: a text with a double quote is in single quotes)"""
         out = self.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; cat /data/local/tmp/vm-ui.xml",
                       timeout=120)
-        m = re.search(r'<node [^>]*text="([^"]*)"[^>]*resource-id="android:id/search_src_text"', out)
-        return html.unescape(m.group(1)) if m else "(no search field)"
+        try:
+            root = ElementTree.fromstring(out[out.find("<?xml"):] if "<?xml" in out else out)
+        except ElementTree.ParseError:
+            return "(no hierarchy)"
+        for node in root.iter("node"):
+            if node.get("resource-id") == "android:id/search_src_text":
+                return node.get("text", "")
+        return "(no search field)"
 
 
 def getevent(guest: Guest, device: str, seconds: int, count: int, out: list[str]) -> threading.Thread:
@@ -279,18 +307,24 @@ def flips(guest: Guest) -> int | None:
     return int(m.group(1)) if m else None
 
 
+EDGE_FRAMES = 2  # frames of posts at a window's edges (the two counts are read apart)
+
+
 def check_idle(probe: Probe, guest: Guest) -> None:
     """Frames only after guest posts: never more frames than SurfaceFlinger
-    composited, and none in a 10 s window in which it composited nothing
-    (a static screen); without one in four windows, the screen turned off
-    (SurfaceFlinger composites nothing then) gives that window"""
+    composited (up to EDGE_FRAMES more, also in a window in which it
+    composited nothing), and none in a 10 s window of a static screen
+    (neither count moved); without one in four windows, a
+    window with the display off (HWC posts nothing then) gives no frame: its
+    TimeStats may count frames that never reach a display, so only the
+    host's count"""
     def window(label: str) -> tuple[int, int | None]:
         f0, s0 = probe.frames()[0], flips(guest)
         time.sleep(10)
         f1, s1 = probe.frames()[0], flips(guest)
         d = None if s0 is None or s1 is None else s1 - s0
         log(f"{label}: {f1 - f0} frames, {d if d is not None else '?'} SurfaceFlinger frames in 10 s")
-        if d is not None and f1 - f0 > d + 2:  # posts at the window's edges
+        if d is not None and f1 - f0 > d + EDGE_FRAMES:
             raise Failure(f"{f1 - f0} frames for {d} composited frames")
         return f1 - f0, d
 
@@ -300,20 +334,22 @@ def check_idle(probe: Probe, guest: Guest) -> None:
         if n == 0 and (d is None or d == 0):
             log("a static screen gave no frame")
             return
-        if d == 0 and n:
-            raise Failure(f"{n} frames while SurfaceFlinger composited nothing")
     guest.sh("input keyevent KEYCODE_SLEEP")
     guest.wait("the display off", lambda: "mWakefulness=Asleep" in guest.sh("dumpsys power | grep mWakefulness="),
                60, 2)
     time.sleep(3)
     n, d = window("display off")
     guest.sh("input keyevent KEYCODE_WAKEUP")
-    if n or d:
-        raise Failure(f"{n} frames ({d} flips) with the display off")
+    if n:
+        raise Failure(f"{n} frames with the display off ({d} SurfaceFlinger frames)")
     before = probe.frames()[0]
     guest.wait("frames after the display is on", lambda: probe.frames()[0] > before, 60, 1)
     guest.sh("wm dismiss-keyguard")
     log("the display off gave no frame; frames came again when it was on")
+    # the launcher may relaunch after the wake-up: its window takes input
+    # again once it has the focus and is drawn
+    guest.wait("the launcher focused after the wake-up", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
+    wait_quiet(probe, 3, 180)
 
 
 def check_input(probe: Probe, guest: Guest) -> None:
@@ -345,7 +381,9 @@ def check_input(probe: Probe, guest: Guest) -> None:
     if not m or abs(float(m.group(2)) - EMPTY[0]) > 0.5 or abs(float(m.group(3)) - EMPTY[1]) > 0.5:
         raise Failure(f"dumpsys input: no touchscreen DOWN at {EMPTY} from a device:\n{recent}")
     log(f"dispatcher: DOWN from device {m.group(1)} at ({m.group(2)}, {m.group(3)})")
-    # the launcher's Phone icon opens the dialer
+    # the launcher's Phone icon opens the dialer (its window focused, so
+    # that the tap has a window to touch)
+    guest.wait("the launcher focused", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
     frames0, _ = probe.frames()
     probe.call(f"tap {PHONE[0]} {PHONE[1]}")
     guest.wait("an activity over the launcher after the tap",
@@ -389,7 +427,35 @@ def field_holds(guest: Guest, what: str, want: str, timeout: float) -> None:
         raise FieldMismatch(f"{what}: the search field holds {seen[0]!r}, not {want!r}") from e
 
 
-def text_and_clipboard_once(probe: Probe, guest: Guest) -> None:
+def overruns(logs: str) -> int:
+    """InputReader's reports of an input buffer overrun in logcat.log"""
+    try:
+        with open(os.path.join(logs, "logcat.log"), encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if OVERRUN in line)
+    except OSError:
+        return 0
+
+
+def select_all_and_copy(probe: Probe, want: str) -> None:
+    """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
+    with probe.lock:
+        clips_before = len(probe.clips)
+    probe.call(f"keydown {KEY_LEFTCTRL}")
+    probe.call(f"key {KEY_A}")
+    probe.call(f"keyup {KEY_LEFTCTRL}")
+    time.sleep(2)
+    probe.call(f"key {KEY_COPY}")
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        with probe.lock:
+            if want in probe.clips[clips_before:]:
+                return
+        time.sleep(1)
+    with probe.lock:
+        raise Failure(f"the guest's copy of {want!r} did not reach the host (since: {probe.clips[clips_before:]})")
+
+
+def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     # a fresh search activity, focused, before any key
     guest.sh("am force-stop com.android.settings.intelligence")
     guest.sh("am start -a com.android.settings.action.SETTINGS_SEARCH")
@@ -399,6 +465,20 @@ def text_and_clipboard_once(probe: Probe, guest: Guest) -> None:
                lambda: focused.search(guest.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; "
                                                "cat /data/local/tmp/vm-ui.xml", timeout=120)), 180, 5)
     time.sleep(3)
+    # every key character at once: paced, none lost
+    before = overruns(logs)
+    t0 = time.monotonic()
+    probe.text(KEY_TEXT)
+    took = time.monotonic() - t0
+    field_holds(guest, "a long typed text", KEY_TEXT, 120)
+    if overruns(logs) != before:
+        raise Failure(f"the guest's input buffer overran while {len(KEY_TEXT)} characters were typed")
+    log(f"key presses: {len(KEY_TEXT)} characters in {took:.1f} s, all in the field, no overrun")
+    # over the selection: the field then holds only what follows
+    probe.call(f"keydown {KEY_LEFTCTRL}")
+    probe.call(f"key {KEY_A}")
+    probe.call(f"keyup {KEY_LEFTCTRL}")
+    time.sleep(2)
     probe.text("Van1")
     field_holds(guest, "typed text", "Van1", 120)
     log("key presses: the search field holds 'Van1'")
@@ -411,29 +491,29 @@ def text_and_clipboard_once(probe: Probe, guest: Guest) -> None:
     want = "Van1你好Zq-7"
     field_holds(guest, "the host clipboard pasted", want, 120)
     log(f"host to guest: the host clipboard pasted: {want!r}")
-    with probe.lock:
-        clips_before = len(probe.clips)
-    probe.call(f"keydown {KEY_LEFTCTRL}")
-    probe.call(f"key {KEY_A}")
-    probe.call(f"keyup {KEY_LEFTCTRL}")
-    time.sleep(2)
-    probe.call(f"key {KEY_COPY}")
-
-    def copied() -> str:
-        with probe.lock:
-            return want if want in probe.clips[clips_before:] else ""
-
-    guest.wait("the guest's copy on the host", copied, 120, 1)
+    select_all_and_copy(probe, want)
     log(f"guest to host: the copied text reached the host: {want!r}")
+    # the host sets another text; the same copy again reaches the host
+    probe.clip("Host-M")
+    time.sleep(2)
+    select_all_and_copy(probe, want)
+    log("guest to host: the same copy again after a host text")
+    # text over the selection (its clipboard then holds 世), then a paste of
+    # the earlier copy: that copy, not 世
+    probe.text("世")
+    field_holds(guest, "composed text over the selection", "世", 120)
+    probe.paste(want)
+    field_holds(guest, "a paste of the guest's earlier copy", "世" + want, 120)
+    log(f"host to guest: a paste of the guest's earlier copy: {'世' + want!r}")
 
 
-def check_text_and_clipboard(probe: Probe, guest: Guest) -> None:
+def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
     """Typed and pasted text, the clipboard both ways; again (up to three
     times) when the field lost its text: the activity may be recreated by a
     configuration change of the young system (its window relaunched)"""
     for attempt in range(1, 4):
         try:
-            text_and_clipboard_once(probe, guest)
+            text_and_clipboard_once(probe, guest, logs)
             break
         except FieldMismatch as e:
             if attempt == 3:
@@ -441,6 +521,19 @@ def check_text_and_clipboard(probe: Probe, guest: Guest) -> None:
             log(f"attempt {attempt}: {e}; again")
     probe.call(f"key {KEY_HOME}")
     guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
+
+
+def stop_and_check_footprint(probe: Probe) -> None:
+    """A stop of a booted guest: stopped, and its RAM out of the footprint"""
+    running = probe.footprint_mib()
+    reply = probe.call("stop 60000", timeout=90)
+    if probe.info()["state"] != "0":
+        raise Failure(f"not stopped: {probe.info()}")
+    time.sleep(1)
+    stopped = probe.footprint_mib()
+    log(f"stop: {reply}; footprint {running} MiB running, {stopped} MiB stopped")
+    if running - stopped < FREED_MIB:
+        raise Failure(f"the stop gave back {running - stopped} MiB, not {FREED_MIB}: the guest's RAM stayed")
 
 
 def main() -> int:
@@ -485,7 +578,7 @@ def main() -> int:
         check_surface(probe)
         check_idle(probe, guest)
         check_input(probe, guest)
-        check_text_and_clipboard(probe, guest)
+        check_text_and_clipboard(probe, guest, logs)
 
         # a guest reboot: the kernel runs again in this process
         t1 = time.monotonic()
@@ -507,10 +600,7 @@ def main() -> int:
         check_surface(probe)
 
         # a stop, then a start in the same process
-        reply = probe.call("stop 60000", timeout=90)
-        log(f"stop: {reply}")
-        if probe.info()["state"] != "0":
-            raise Failure(f"not stopped: {probe.info()}")
+        stop_and_check_footprint(probe)
         t2 = time.monotonic()
         probe.call("start")
         probe.wait_state(3, args.timeout, t2)
@@ -519,8 +609,7 @@ def main() -> int:
         probe.call(f"tap {PHONE[0]} {PHONE[1]}")
         guest.wait("a frame after the tap", lambda: probe.frames()[0] > frames_before, 60, 1)
         log(f"start after the stop: booted again in {time.monotonic() - t2:.0f} s, frames after a tap")
-        reply = probe.call("stop 60000", timeout=90)
-        log(f"stop: {reply}")
+        stop_and_check_footprint(probe)
         log("PASS")
         return 0
     except Failure as e:

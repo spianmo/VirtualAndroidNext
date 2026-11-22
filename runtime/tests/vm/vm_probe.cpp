@@ -12,7 +12,8 @@
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
-// keyup CODE | text HEX | clip HEX | stop MS | quit
+// keyup CODE | text HEX | paste HEX | clip HEX | footprint | stop MS | quit
+// (footprint: the process's physical footprint in bytes)
 #include <unistd.h>
 
 #include <atomic>
@@ -30,6 +31,7 @@
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <mach/mach.h>
 #endif
 
 #include "van/vm.h"
@@ -155,6 +157,26 @@ std::string compare(van_vm* vm)
 #endif
 }
 
+// The process's physical footprint (what the system's memory limits
+// count): Darwin's task_vm_info; the resident set elsewhere
+uint64_t footprint()
+{
+#ifdef __APPLE__
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return 0;
+    return info.phys_footprint;
+#else
+    long pages = 0, resident = 0;
+    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+        if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
+        std::fclose(f);
+    }
+    return static_cast<uint64_t>(resident) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
+}
+
 int touch(van_vm* vm, uint32_t id, bool down, float x, float y)
 {
     const van_vm_touch_point p{id, down ? 1 : 0, x, y, 0};
@@ -258,16 +280,19 @@ int main(int argc, char** argv)
             if (cmd == "key") std::this_thread::sleep_for(std::chrono::milliseconds(50));
             if (cmd != "keydown") rc |= van_vm_key(vm, code, 0);
             say(rc ? "err key" : "ok");
-        } else if (cmd == "text" || cmd == "clip") {
+        } else if (cmd == "text" || cmd == "paste" || cmd == "clip") {
             std::string h, text;
             in >> h;
             if (!unhex(h, &text)) {
                 say("err hex");
                 continue;
             }
-            const int rc = cmd == "text" ? van_vm_text(vm, text.data(), text.size(), 10000)
-                                         : van_vm_clipboard_set(vm, text.data(), text.size());
+            const int rc = cmd == "text"    ? van_vm_text(vm, text.data(), text.size(), 10000)
+                           : cmd == "paste" ? van_vm_paste(vm, text.data(), text.size(), 10000)
+                                            : van_vm_clipboard_set(vm, text.data(), text.size());
             say(rc ? "err " + cmd : "ok");
+        } else if (cmd == "footprint") {
+            say("ok footprint " + std::to_string(footprint()));
         } else if (cmd == "stop") {
             uint32_t ms = 30000;
             in >> ms;
