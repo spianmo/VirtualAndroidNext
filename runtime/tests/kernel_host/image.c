@@ -11,6 +11,10 @@
 // that never enables interrupts, for the host's stall watchdog), then
 // takes it, and returns STALL_RAN, STALL_TAKEN when the timer's bit was
 // pending, and spin()'s offset in the image in the low 32 bits.
+//
+// With the word "fill" it writes every 4 KiB of RAM's upper half (the
+// image lies in the lower) and returns FILL_DONE and the MiB written in
+// the low 32 bits.
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -26,6 +30,7 @@
 
 #define STALL_RAN (1ull << 40)
 #define STALL_TAKEN (1ull << 41)
+#define FILL_DONE (1ull << 42)
 
 static const char message[] = "kernel-host test image\n";
 // R_AARCH64_RELATIVE: the host relocates it when it loads the image
@@ -83,6 +88,14 @@ static int64_t stall(const struct van_bridge* b)
     return (int64_t)(STALL_RAN | ((pending & VAN_BRIDGE_PENDING_TIMER) ? STALL_TAKEN : 0) | (offset & 0xffffffffu));
 }
 
+static int64_t fill(const struct van_bridge* b)
+{
+    const uint64_t page = b->host_page_size;
+    const uint64_t lo = b->window_base + ((b->ram_end / 2) & ~(page - 1)), hi = b->window_base + b->ram_end;
+    for (uint64_t p = lo; p < hi; p += 4096) *(volatile uint64_t*)p = p | 1;
+    return (int64_t)(FILL_DONE | ((hi - lo) >> 20));
+}
+
 int64_t van_kernel_entry(const struct van_bridge* b);
 
 int64_t van_kernel_entry(const struct van_bridge* b)
@@ -90,6 +103,7 @@ int64_t van_kernel_entry(const struct van_bridge* b)
     if (b->magic != VAN_BRIDGE_MAGIC || b->abi_version != VAN_BRIDGE_ABI_VERSION || b->size < sizeof(*b))
         return -1;
     if (has_word(b->cmdline, "stall")) return stall(b);
+    if (has_word(b->cmdline, "fill")) return fill(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages

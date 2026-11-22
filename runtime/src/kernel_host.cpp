@@ -27,11 +27,12 @@
 // unmap, protect and discard is refused unless it is in whole 16 KiB
 // pages, as an Apple host requires.
 //
-// A run ends with the device runtime stopped and destroyed, so the kernel
-// may run again in the process (an in-process reboot, a boot after a
-// stop): the window is reused when the layout is the same, with RAM zeroed
-// and the image's writable segments placed again; the engine and its vCPU
-// stay, the kernel's address spaces go. A stop request makes the vCPU leave
+// A run ends with the device runtime stopped and destroyed and the
+// window's RAM freed, so the kernel may run again in the process (an
+// in-process reboot, a boot after a stop): the window is reused when the
+// layout is the same, with RAM made anew and the image's writable segments
+// placed again; the engine and its vCPU stay, the kernel's address spaces
+// go. A stop request makes the vCPU leave
 // the kernel at its next idle wait, engine run or timer change (a jump back
 // to the vCPU thread's start: none of those holds a host lock).
 #include "van/kernel_host.h"
@@ -180,8 +181,10 @@ struct Host {
     std::mutex timer_lock;
     uint64_t timer_deadline = 0, timer_period = 0;
 
-    // the window's layout beyond RAM, for a later run in the process
+    // the window's layout beyond RAM, for a later run in the process, and
+    // whether its RAM exists (from a load to the end of the run)
     uint64_t layout_files = 0, layout_vmalloc = 0;
+    bool ram_live = false;
     // the kernel's address spaces (only the vCPU changes the list; the
     // ones left are destroyed when its run ends)
     std::vector<van_aspace*> aspaces;
@@ -1145,15 +1148,16 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string* 
     return ok || (why && (*why = path + ": read error", false));
 }
 
-// The window of an earlier run, whose kernel is gone: RAM writable again
-// (the kernel protects parts of it) and zero in every view, the files area
-// and the virtual area reserved again
-void reset_window()
+// The window of a run whose kernel is gone (at the end of the run): the
+// files area and the virtual area (the kernel's other views of RAM)
+// reserved again, and RAM's memory object freed with its linear mapping, so
+// none of its pages stays in the process's footprint; a later run creates
+// RAM anew
+void release_window()
 {
-    const uint64_t ram_len = g_host.ram_end - g_host.mem_start;
-    plat::protect(addr_of(g_host.mem_start), ram_len, VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE);
-    plat::discard(addr_of(g_host.mem_start), 0, ram_len);
     plat::unmap(addr_of(g_host.ram_end), g_host.window_size - g_host.ram_end);
+    plat::release_ram(g_host.base + g_host.mem_start, g_host.ram_end - g_host.mem_start);
+    g_host.ram_live = false;
 }
 
 bool load(const van_kernel_host_options& o, std::string* why)
@@ -1197,12 +1201,13 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.qos_map = cfg.vcpu_qos;
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
 
-    // An earlier run's window: the same one for the same layout, else its
-    // RAM given back and a new one (the old stays reserved)
+    // An earlier run's window: the same one for the same layout, else a
+    // new one (the old stays reserved); its RAM went at the end of that run
+    // (here only after a load that failed)
     const bool reuse = g_host.base && previous_page == page && g_host.text_end == image.text_end &&
                        g_host.mem_start == image.mem_start && g_host.ram_end == ram && g_host.layout_files == files &&
                        g_host.layout_vmalloc == vmalloc;
-    if (g_host.base) reset_window();
+    if (g_host.base && g_host.ram_live) release_window();
     g_host.host_page = page;
     g_host.text_end = image.text_end;
     g_host.entry = image.entry;
@@ -1220,9 +1225,10 @@ bool load(const van_kernel_host_options& o, std::string* why)
     van::runtime::set_kernel_services(&g_services);
 
     // the text, read-only and executable, in place; RAM from the first
-    // writable page, one memory object (zeroed above when reused)
+    // writable page, one memory object, new for each run
     if (!plat::map_text(g_host.image, g_host.base, image.text_end, why)) return false;
-    if (!reuse && !plat::create_ram(g_host.base + image.mem_start, ram - image.mem_start, why)) return false;
+    if (!plat::create_ram(g_host.base + image.mem_start, ram - image.mem_start, why)) return false;
+    g_host.ram_live = true;
     place_writable(image, g_host.image.data, g_host.base);
     // the read-only part and the writable bytes are in the window now
     g_host.image.owned.clear();
@@ -1406,6 +1412,16 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     heartbeat_stop();
     // the kernel's address spaces it left (the engine and its vCPU stay)
     engine_end_run();
+    // the kernel and the devices are gone: its RAM given back now, not at
+    // a later run's load (a stopped guest would keep it)
+    if (g_host.base && g_host.ram_live) {
+        const uint64_t t0 = plat::monotonic_ns();
+        release_window();
+        char ram[128];
+        const int n = std::snprintf(ram, sizeof(ram), "van-kernel: the window's RAM given back in %llu ms\n",
+                                    static_cast<unsigned long long>((plat::monotonic_ns() - t0) / 1000000ull));
+        if (n > 0) log_text(ram, std::min<uint64_t>(static_cast<uint64_t>(n), sizeof(ram) - 1));
+    }
 
     char line[256];
     const int len = std::snprintf(

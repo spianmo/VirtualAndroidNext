@@ -165,6 +165,13 @@ bool create_ram(uint8_t* at, uint64_t size, std::string* why)
     return true;
 }
 
+void release_ram(uint8_t* at, uint64_t size)
+{
+    unmap(reinterpret_cast<uint64_t>(at), size);
+    if (g_ram_fd >= 0) close(g_ram_fd);
+    g_ram_fd = -1;
+}
+
 int64_t map_ram(uint64_t addr, uint64_t offset, uint64_t len, uint64_t prot)
 {
     void* p = mmap(reinterpret_cast<void*>(addr), len, prot_of(prot), MAP_SHARED | MAP_FIXED, g_ram_fd,

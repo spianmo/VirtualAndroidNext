@@ -9,8 +9,9 @@
  * One guest per process. A guest reboot runs the kernel again in this
  * process (an in-process reboot: the renderer stays, the device runtime is
  * made anew); a stop leaves the kernel at a safe point (the guest gets no
- * shutdown: a power cut for its file systems; the host flushes the disks)
- * and a later van_vm_start() boots again in the same process.
+ * shutdown: a power cut for its file systems; the host flushes the disks),
+ * the guest's RAM leaves the process's footprint (the renderer and the
+ * engine stay), and a later van_vm_start() boots again in the same process.
  *
  * Threads: the functions may be called from any thread. The callbacks run
  * on the guest's threads (the boot thread, the renderer's frame thread,
@@ -120,7 +121,7 @@ int van_vm_start(van_vm *vm, char *error, size_t error_size);
  * stopped, -1 when it still runs (it stops later) */
 int van_vm_stop(van_vm *vm, uint32_t timeout_ms);
 /* Stops it (up to 30 s) and frees it; a guest that did not stop is left
- * to end on its own (the memory stays) */
+ * to end on its own (its RAM goes when its run ends) */
 void van_vm_destroy(van_vm *vm);
 int van_vm_get_info(van_vm *vm, van_vm_info *info);
 

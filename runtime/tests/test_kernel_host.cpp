@@ -16,6 +16,12 @@
 // process dies of SIGSEGV, and the host's report of the fault (its pc,
 // address and thread) is on standard error first.
 //
+// runtime-kernel-host-release ("release"): the image writes half of its
+// 64 MiB of RAM; once the run returned, the process's resident memory
+// (Linux: VmRSS; Darwin: the physical footprint) is back to within a
+// quarter of that of what it was before the run (the host gave RAM back),
+// and a second run in the process gives the same.
+//
 // On Linux it also checks that the platform's fault_write() leaves the
 // frame's platform register as it was (a synthetic frame).
 //
@@ -24,7 +30,7 @@
 // only after the thread may already run): the vCPU's faults, from its
 // first milliseconds on, must reach the image's hook all the same.
 //
-//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall]
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|release]
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -44,6 +50,10 @@
 #include <ucontext.h>
 
 #include "kernel_host_platform.h"
+#endif
+
+#ifdef __APPLE__
+#include <mach/mach.h>
 #endif
 
 #ifdef __GLIBC__
@@ -180,12 +190,66 @@ int stall_test(van_kernel_host_options& o)
     return 0;
 }
 
+// The process's resident memory: VmRSS (Linux), the physical footprint
+// (Darwin)
+uint64_t resident()
+{
+#ifdef __APPLE__
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return 0;
+    return info.phys_footprint;
+#else
+    uint64_t kib = 0;
+    if (FILE* f = std::fopen("/proc/self/status", "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof(line), f))
+            if (std::sscanf(line, "VmRSS: %llu kB", reinterpret_cast<unsigned long long*>(&kib)) == 1) break;
+        std::fclose(f);
+    }
+    return kib << 10;
+#endif
+}
+
+constexpr int64_t kFillDone = 1ll << 42;
+
+int release_test(van_kernel_host_options o)
+{
+    o.cmdline = "mem=64M fill";
+    for (int run = 1; run <= 2; run++) {
+        const uint64_t before = resident();
+        char error[512] = {};
+        const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+        const uint64_t after = resident();
+        if (got < 0 || !(got & kFillDone)) {
+            std::fprintf(stderr, "FAIL: run %d: %s (0x%llx)\n", run, got < 0 ? error : "the image did not fill RAM",
+                         static_cast<unsigned long long>(got));
+            return 1;
+        }
+        const uint64_t filled = static_cast<uint64_t>(got & 0xffffffff) << 20;
+        const int64_t grew = static_cast<int64_t>(after) - static_cast<int64_t>(before);
+        std::fprintf(stderr, "run %d: RAM written %llu MiB; resident before the run %llu KiB, after %llu KiB\n", run,
+                     static_cast<unsigned long long>(filled >> 20), static_cast<unsigned long long>(before >> 10),
+                     static_cast<unsigned long long>(after >> 10));
+        if (filled < (16ull << 20) || grew > static_cast<int64_t>(filled / 4)) {
+            std::fprintf(stderr, "FAIL: run %d: the run's RAM stayed resident (%lld KiB more)\n", run,
+                         static_cast<long long>(grew >> 10));
+            return 1;
+        }
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 && !(argc == 4 && std::strcmp(argv[3], "stall") == 0)) {
-        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall]\n");
+    const bool stall = argc == 4 && std::strcmp(argv[3], "stall") == 0;
+    const bool release = argc == 4 && std::strcmp(argv[3], "release") == 0;
+    if (argc != 3 && !stall && !release) {
+        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall|release]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -196,8 +260,9 @@ int main(int argc, char** argv)
     o.vmalloc_size = 64ull << 20;
     // the stall watchdog: 200 ms for the stall mode's 1.5 s loop; 1 s,
     // which nothing of the normal run comes near, otherwise
-    o.stall_ms = argc == 4 ? 200 : 1000;
-    if (argc == 4) return stall_test(o);
+    o.stall_ms = stall ? 200 : 1000;
+    if (stall) return stall_test(o);
+    if (release) return release_test(o);
 #ifdef __linux__
     if (!platform_register_kept()) {
         std::fprintf(stderr, "FAIL: fault_write() changed the frame's platform register\n");

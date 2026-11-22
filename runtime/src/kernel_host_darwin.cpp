@@ -20,7 +20,9 @@
 //   faulting pages in, whatever the kernel's views allow: MADV_ZERO
 //   refuses a range that is not writable) and MADV_FREE_REUSABLE on the
 //   linear mapping (the footprint no longer counts them; page by page
-//   where part of it is read-only, which it refuses).
+//   where part of it is read-only, which it refuses). At the end of a run
+//   the views and the entry go, and with the object its compressed pages,
+//   which neither of the two drops.
 // - Clocks: mach absolute time (uptime; stops in system sleep, as Linux's
 //   CLOCK_MONOTONIC) in ns, and mach continuous time (counts the sleep,
 //   as CLOCK_BOOTTIME); the timer is a kqueue thread with an absolute
@@ -284,6 +286,17 @@ bool create_ram(uint8_t* at, uint64_t size, std::string* why)
     if (kr != KERN_SUCCESS) return why && (*why = std::string("RAM's host view: ") + mach_error_string(kr), false);
     g_ram_host = reinterpret_cast<uint8_t*>(host);
     return true;
+}
+
+void release_ram(uint8_t* at, uint64_t size)
+{
+    // the linear mapping, the host's view and the entry's right: the last
+    // references of the object
+    reserve(reinterpret_cast<uint64_t>(at), size);
+    if (g_ram_host) vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(g_ram_host), size);
+    g_ram_host = nullptr;
+    if (g_ram_entry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), g_ram_entry);
+    g_ram_entry = MACH_PORT_NULL;
 }
 
 int64_t map_ram(uint64_t addr, uint64_t offset, uint64_t len, uint64_t prot)

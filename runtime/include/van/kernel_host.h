@@ -57,13 +57,14 @@ struct van_kernel_host_options {
  * status (0..255), VAN_BRIDGE_REBOOT (256) when the guest asked for a
  * reboot, or VAN_KERNEL_HOST_STOPPED (257) after a stop request; -1 with a
  * reason in error when the image cannot run. When it returns, the device
- * runtime has stopped and is gone, so it may be called again in the same
- * process (an in-process reboot, another boot after a stop), one run at a
- * time: the window is reused when the image and the memory layout (RAM,
- * files area, virtual area) are the same, RAM is zeroed, the files area
- * and the virtual area are reserved again and the image's writable
+ * runtime has stopped and is gone and the window's RAM is freed (none of
+ * it in the process's footprint; the files area and the virtual area
+ * reserved again), so it may be called again in the same process (an
+ * in-process reboot, another boot after a stop), one run at a time: the
+ * window is reused when the image and the memory layout (RAM, files area,
+ * virtual area) are the same, RAM made anew and the image's writable
  * segments placed again; a run of another layout reserves a new window
- * (the old one stays reserved, its RAM given back).
+ * (the old one stays reserved).
  */
 int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);

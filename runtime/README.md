@@ -364,8 +364,9 @@ such paths).
   (`van_kernel_host_request_stop()`): the vCPU leaves the kernel at its
   next idle wait, engine run or timer change and the host stops the device
   runtime and flushes the disks; the guest gets no shutdown (a power cut
-  for its file systems). `van_vm_start()` then boots again in the same
-  process.
+  for its file systems). The guest's RAM then leaves the process's
+  footprint; the renderer and the engine stay. `van_vm_start()` then boots
+  again in the same process.
 - Callbacks: the state (`STOPPED`, `STARTING`, `BOOTING`, `RUNNING` when
   QemuMiscPipe reports the boot completed, `REBOOTING`, `STOPPING`,
   `FAILED`), frames (on Apple hosts the IOSurface of the renderer's ring:
@@ -430,11 +431,15 @@ kernel process) then execute themselves again with the same arguments, as
 the Linux-host kernel does; the in-process guest runs it again in the same
 process. A run ends with the device runtime stopped and deleted
 (`destroy_current()`), the kernel's address spaces destroyed (the engine
-and its vCPU stay) and the timer and heartbeat threads joined; the next
-run reuses the window when the image and the layout (RAM, files area,
-virtual area, host page) are the same (RAM made writable and zeroed with
-`discard`, the files area and the virtual area reserved again, the
-writable segments placed again), else reserves another (the old one stays
+and its vCPU stay), the timer and heartbeat threads joined, and the
+window's RAM given back: the files area and the virtual area reserved
+again and RAM's memory object freed with its linear mapping (Linux: the
+shared memory file closed; Darwin: the memory entry and the host's view
+of it, so that its compressed pages go too), logged as `van-kernel: the
+window's RAM given back in N ms`; a stopped guest holds none of it. The
+next run reuses the window when the image and the layout (RAM, files
+area, virtual area, host page) are the same (RAM made anew, the writable
+segments placed again), else reserves another (the old one stays
 reserved). The guest's clock goes on across runs: the time between them
 and the system's sleep then are not suspended time (`GuestClock::resume()`).
 A stop request makes the vCPU leave the kernel at its next idle wait,
