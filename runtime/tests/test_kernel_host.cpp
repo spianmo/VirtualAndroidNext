@@ -28,8 +28,10 @@
 // another spins for it and then for a third one's answer without any
 // bridge call (what a naive leave at the first stop point would leave
 // spinning forever); each run must end with VAN_KERNEL_HOST_STOPPED within
-// 5 s of the request and give its RAM back as in "release", and a run of
-// the smp mode on 4 vCPUs follows in the same process and passes.
+// 5 s of the request and give its RAM back (it wrote 128 MiB; the resident
+// memory grows by at most a quarter of that), while another thread reads
+// the host's statistics throughout, and a run of the smp mode on 4 vCPUs
+// follows in the same process and passes.
 //
 // On Linux it also checks that the platform's fault_write() leaves the
 // frame's platform register as it was (a synthetic frame).
@@ -325,7 +327,9 @@ uint64_t stop_when_started(uint64_t vcpus, std::atomic<uint64_t>* asked)
 
 int stop_test(van_kernel_host_options o)
 {
-    o.cmdline = "mem=64M stop";
+    // 128 MiB written per run: far above what the run's threads leave (a
+    // ThreadSanitizer build's own state included)
+    o.cmdline = "mem=256M stop";
     for (uint64_t vcpus : {4u, 2u}) {
         o.vcpus = vcpus;
         const uint64_t before = resident();
@@ -355,7 +359,7 @@ int stop_test(van_kernel_host_options o)
             std::fprintf(stderr, "FAIL: no stop request with every vCPU started, or a slow stop\n");
             return 1;
         }
-        if (grew > static_cast<int64_t>(8ull << 20)) {
+        if (grew > static_cast<int64_t>(32ull << 20)) {
             std::fprintf(stderr, "FAIL: the run's RAM stayed resident (%lld KiB more)\n",
                          static_cast<long long>(grew >> 10));
             return 1;

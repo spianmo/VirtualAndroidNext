@@ -163,8 +163,9 @@ struct alignas(128) Vcpu {
     sigjmp_buf leave;
     bool can_leave = false;
 
-    // the engine
-    van_cpu* cpu = nullptr;
+    // the engine (made by vCPU 0's engine_init, gone at the end of the run;
+    // read by the threads that wake the vCPU)
+    std::atomic<van_cpu*> cpu{nullptr};
     char* engine_stack = nullptr;
     std::atomic<van_aspace*> selected{nullptr};
     std::atomic<uint64_t> run_state{0};
@@ -228,7 +229,8 @@ struct Host {
     std::string cmdline;
     std::vector<uint8_t> initrd;
 
-    unsigned ncpus = 1;
+    // set by each run's load; read by van_kernel_host_get_stats() on any thread
+    std::atomic<unsigned> ncpus{1};
     Vcpu vcpus[kMaxVcpus];
 
     // the engine
@@ -870,7 +872,7 @@ void profile_report(const char* when, bool ended)
         u(other), u(s.insns_entered), u(s.dispatches), u(s.blocks_translated), u(s.insns_translated),
         s.translate_ns / 1e9, u(s.links_patched), u(s.indirect_misses), u(s.tlb_fills), u(s.tlb_flushes),
         u(s.slow_accesses), u(s.blocks_invalidated), u(s.cache_evictions), u(s.blocks_cloned), u(s.links_prepatched),
-        u(s.resolve_exits), u(s.aspace_switches), u(s.tlb_bank_misses), u(s.indirect_cached), g_host.ncpus,
+        u(s.resolve_exits), u(s.aspace_switches), u(s.tlb_bank_misses), u(s.indirect_cached), g_host.ncpus.load(),
         per_vcpu.c_str());
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
     if (g_host.profile_dir.empty()) return;
@@ -1154,7 +1156,7 @@ unsigned vcpus_started()
 std::string qos_summary()
 {
     char head[64];
-    std::snprintf(head, sizeof(head), "%u of %u vCPUs started; ", vcpus_started(), g_host.ncpus);
+    std::snprintf(head, sizeof(head), "%u of %u vCPUs started; ", vcpus_started(), g_host.ncpus.load());
     if (!g_host.qos_map) return std::string(head) + "vCPU QoS: fixed (vcpu_qos off)";
     uint64_t ns[kQosClasses] = {};
     const uint64_t now_ns = g_clock.now();
@@ -2049,7 +2051,7 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
              static_cast<unsigned long long>(g_host.discards.load()),
              static_cast<unsigned long long>(g_host.refused.load()));
     log_line("van-kernel: vCPUs: %u of %u started; TLB shootdowns %llu, %llu runs stopped\n", vcpus_started(),
-             g_host.ncpus, static_cast<unsigned long long>(g_host.shootdowns.load()),
+             g_host.ncpus.load(), static_cast<unsigned long long>(g_host.shootdowns.load()),
              static_cast<unsigned long long>(g_host.shootdown_stops.load()));
     if (g_clock.suspensions() || g_clock.sleeps())
         log_line("van-kernel: the host was suspended %llu times and its system slept %llu times, %llu ms in all\n",
