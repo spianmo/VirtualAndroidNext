@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: the freestanding kernel is always SMP
+
+
+UML_FREESTANDING no longer depended on !SMP, and SMP is an option of
+its own, so a freestanding configuration without SMP was offered, but
+it did not link: the entry thunks reach um_secondary_start(), which is
+built with SMP only. UML_FREESTANDING now selects SMP (the same image
+runs on one vCPU), os-bridge/smp.o is always built, and the
+uniprocessor branches of freestanding-only code that no build compiled
+any more are gone: um_this_cpu() of CPU 0, the plain sync mark clear
+and the unlocked host-page sync, and the kernel TLB sync and fault paths
+of a uniprocessor freestanding kernel. The Linux-host builds stay
+uniprocessor.
+---
+ arch/arm64/um/freestanding.c |  8 ++------
+ arch/um/Kconfig              |  9 ++++++---
+ arch/um/include/asm/um_cpu.h | 22 ++++++++--------------
+ arch/um/kernel/tlb.c         | 24 ++++++------------------
+ arch/um/os-bridge/Makefile   |  3 +--
+ arch/um/os-bridge/signal.c   |  4 ----
+ 6 files changed, 23 insertions(+), 47 deletions(-)
+
+diff --git a/arch/arm64/um/freestanding.c b/arch/arm64/um/freestanding.c
+index f8ed85217e8db6af11ad5663917fa3c2f82a6321..0a4f00dab7e6e9f4a6140be40da5fba92821d5a2 100644
+--- a/arch/arm64/um/freestanding.c
++++ b/arch/arm64/um/freestanding.c
+@@ -168,7 +168,7 @@ void mc_set_rip(void *mc, void *target)
+ #define ESR_EC_IABT_LOW		0x20
+ #define ESR_EC_IABT_CUR		0x21
+ 
+-#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++#ifdef CONFIG_UML_HOST_PAGE_16K
+ /* The access this CPU ran again last after a fault in the virtual area */
+ struct kfault_again {
+ 	unsigned long pc, addr;
+@@ -225,7 +225,7 @@ int64_t um_kernel_fault(struct van_bridge_fault *f)
+ 		return 1;
+ 	}
+ 	regs.faultinfo = fi;
+-#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++#ifdef CONFIG_UML_HOST_PAGE_16K
+ 	/*
+ 	 * the virtual area: another CPU may be syncing it (a pending range seen
+ 	 * here may be gone in segv()); a page the host cannot map is emulated
+@@ -233,10 +233,6 @@ int64_t um_kernel_fault(struct van_bridge_fault *f)
+ 	if (f->addr >= VMALLOC_START && f->addr < VMALLOC_END &&
+ 	    (kernel_fault_again(f) || !um_emulate_kernel_access(f)))
+ 		return 0;
+-#elif defined(CONFIG_UML_HOST_PAGE_16K)
+-	/* a page of the virtual area the host cannot map: emulate the access */
+-	if (!init_mm.context.sync_tlb_range_to && !um_emulate_kernel_access(f))
+-		return 0;
+ #endif
+ 	segv(fi, f->pc, 0, &regs, &mc);
+ 	if (!mc.pc_set)
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 9b2923b7e380fde78ac99a37f29feb16b658469c..51ed8f98b4cc83500da7d8e8cb04131eee605eba 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -96,7 +96,8 @@ config SMP
+ 	  the freestanding kernel's host: kernel code and userspace on the
+ 	  engine run on all of them at once, threads of one process
+ 	  included. Interrupts between CPUs are pending bits the kernel
+-	  sets in the target's pending word, polled like the host's.
++	  sets in the target's pending word, polled like the host's. The
++	  freestanding kernel selects it; the other builds are uniprocessor.
+ 
+ # CPUs go offline (suspend to RAM takes the secondary ones down): a dead
+ # vCPU waits on its carrier until it is brought up again
+@@ -162,6 +163,7 @@ config UML_VAN_HOST
+ config UML_FREESTANDING
+ 	bool "Freestanding kernel image for an in-process host (bridge table)"
+ 	depends on UML_ENGINE && UML_VAN_HOST && 64BIT
++	select SMP
+ 	select UML_HOST_PAGE_16K
+ 	help
+ 	  Build the kernel as a position-independent image without the C
+@@ -172,8 +174,9 @@ config UML_FREESTANDING
+ 	  the device runtime. The host (the runtime's loader) maps the
+ 	  image's text read-only from the image, copies and relocates the
+ 	  rest, and calls the entry; interrupts are bits it sets, which the
+-	  kernel polls. Userspace runs on the engine only. The build needs
+-	  the runtime's headers: make UML_RUNTIME_INCLUDE=<include dir>.
++	  kernel polls. Userspace runs on the engine only, on every vCPU the
++	  host offers (SMP, also with one vCPU). The build needs the
++	  runtime's headers: make UML_RUNTIME_INCLUDE=<include dir>.
+ 
+ # The host maps the kernel's virtual area in pages of up to 16 KiB (Apple
+ # hosts): vmalloc allocates 16 KiB-aligned blocks of four physically
+diff --git a/arch/um/include/asm/um_cpu.h b/arch/um/include/asm/um_cpu.h
+index fb115ad55caef9315a3a8d7322a6409bcfe636e8..28bce827f0b12805494cf9195b2736521f147ed5 100644
+--- a/arch/um/include/asm/um_cpu.h
++++ b/arch/um/include/asm/um_cpu.h
+@@ -1,12 +1,13 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ /*
+- * The freestanding kernel's vCPUs (CONFIG_UML_FREESTANDING): what each one
+- * keeps of its own. With SMP, x28 holds the running vCPU's struct um_cpu:
+- * the kernel is built with -ffixed-x28, its entry points from the host
+- * (arch/arm64/um/bridge_entry.S) set x28 and give the host's back, and
+- * kernel_setjmp()/kernel_longjmp() leave it alone, because a task that
+- * switches out on one vCPU may resume on another. The current task, the
+- * vCPU's number and its interrupt state are then one load away.
++ * The freestanding kernel's vCPUs (CONFIG_UML_FREESTANDING, which selects
++ * SMP): what each one keeps of its own. x28 holds the running vCPU's
++ * struct um_cpu: the kernel is built with -ffixed-x28, its entry points
++ * from the host (arch/arm64/um/bridge_entry.S) set x28 and give the
++ * host's back, and kernel_setjmp()/kernel_longjmp() leave it alone,
++ * because a task that switches out on one vCPU may resume on another. The
++ * current task, the vCPU's number and its interrupt state are then one
++ * load away.
+  */
+ #ifndef __UM_CPU_H
+ #define __UM_CPU_H
+@@ -41,7 +42,6 @@ struct um_cpu {
+ 
+ extern struct um_cpu um_cpus[NR_CPUS];
+ 
+-#ifdef CONFIG_SMP
+ register unsigned long um_stack_pointer asm ("sp");
+ 
+ /*
+@@ -56,12 +56,6 @@ static __always_inline struct um_cpu *um_this_cpu(void)
+ 	asm("mov %0, x28" : "=r" (c) : "Q" (*(const unsigned long *)um_stack_pointer));
+ 	return c;
+ }
+-#else
+-static __always_inline struct um_cpu *um_this_cpu(void)
+-{
+-	return &um_cpus[0];
+-}
+-#endif
+ 
+ #endif /* __ASSEMBLER__ */
+ 
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index 865a2821c6a0a53b0bcae875cea4b322405ecf00..bde5e39f74159050ba9974a7da4a56dd25c01711 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -122,12 +122,12 @@ static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
+  */
+ static unsigned long kern_unmappable, kern_sync_errors;
+ 
+-#ifdef CONFIG_SMP
+ /*
+- * SMP: any CPU marks ranges of init_mm and syncs them; the lock keeps the
+- * range and the syncs in order. Another CPU may write entries while a
+- * sync looks at them: their sync mark is cleared only if they did not
+- * change (that CPU's own sync handles them again).
++ * The freestanding kernel is SMP: any CPU marks ranges of init_mm and
++ * syncs them; the lock keeps the range and the syncs in order. Another
++ * CPU may write entries while a sync looks at them: their sync mark is
++ * cleared only if they did not change (that CPU's own sync handles them
++ * again).
+  */
+ static DEFINE_RAW_SPINLOCK(kern_sync_lock);
+ 
+@@ -154,9 +154,6 @@ static inline void kern_mark_synced(unsigned long *entry, unsigned long seen)
+ 	cmpxchg(entry, seen, seen & ~_PAGE_NEEDSYNC);
+ }
+ #define KERN_MARK_SYNCED(entry, seen) kern_mark_synced(&(entry), (seen))
+-#else
+-#define KERN_MARK_SYNCED(entry, seen) ((entry) = (seen) & ~_PAGE_NEEDSYNC)
+-#endif
+ 
+ /* A run of host pages for one host call: an unmap, or a map of contiguous RAM */
+ struct host_run {
+@@ -384,7 +381,6 @@ static int kern_sync_host_pages_locked(struct mm_struct *mm)
+ 
+ static int kern_sync_host_pages(struct mm_struct *mm)
+ {
+-#ifdef CONFIG_SMP
+ 	unsigned long flags;
+ 	int ret;
+ 
+@@ -392,12 +388,8 @@ static int kern_sync_host_pages(struct mm_struct *mm)
+ 	ret = kern_sync_host_pages_locked(mm);
+ 	raw_spin_unlock_irqrestore(&kern_sync_lock, flags);
+ 	return ret;
+-#else
+-	return kern_sync_host_pages_locked(mm);
+-#endif
+ }
+ 
+-#ifdef CONFIG_SMP
+ /* Whether the host maps the host page at hpage, from its entries now */
+ static bool kern_host_page_mapped(unsigned long hpage)
+ {
+@@ -457,7 +449,6 @@ bool um_kern_fault_sync(unsigned long addr)
+ 	return again;
+ }
+ #endif
+-#endif
+ 
+ void report_enomem(void)
+ {
+@@ -583,16 +574,13 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	unsigned long addr = mm->context.sync_tlb_range_from, next;
+ 	int ret = 0;
+ 
+-#if defined(CONFIG_UML_HOST_PAGE_16K) && defined(CONFIG_SMP)
++#ifdef CONFIG_UML_HOST_PAGE_16K
+ 	/*
+ 	 * under the lock also with no range pending: another CPU's sync may
+ 	 * have taken this CPU's change and not be done with it
+ 	 */
+ 	if (mm == &init_mm)
+ 		return kern_sync_host_pages(mm);
+-#elif defined(CONFIG_UML_HOST_PAGE_16K)
+-	if (mm == &init_mm)
+-		return READ_ONCE(mm->context.sync_tlb_range_to) ? kern_sync_host_pages(mm) : 0;
+ #endif
+ 	if (mm->context.sync_tlb_range_to == 0)
+ 		return 0;
+diff --git a/arch/um/os-bridge/Makefile b/arch/um/os-bridge/Makefile
+index 0bdcb0f5bddb92cf584c9ef7e99acf9e4b2334bd..74d0e27c6ba2df2da2b53801ddb3e57c1ab8e9bd 100644
+--- a/arch/um/os-bridge/Makefile
++++ b/arch/um/os-bridge/Makefile
+@@ -5,8 +5,7 @@
+ # Kernel objects: nothing here sees the C library.
+ 
+ obj-y := console.o engine.o entry.o hint.o irq.o mem.o process.o sections.o \
+-	 signal.o time.o util.o van-host.o
+-obj-$(CONFIG_SMP) += smp.o
++	 signal.o smp.o time.o util.o van-host.o
+ 
+ # The bridge table (van/kernel_bridge.h of the project's runtime)
+ ccflags-y += -I$(UML_RUNTIME_INCLUDE)
+diff --git a/arch/um/os-bridge/signal.c b/arch/um/os-bridge/signal.c
+index 1bb9541c83adbcb6a01792ae9bf43187e9be740b..04460ed72ed046a0bfe4809b8f13561130bc2555 100644
+--- a/arch/um/os-bridge/signal.c
++++ b/arch/um/os-bridge/signal.c
+@@ -73,7 +73,6 @@ static void device_interrupt(void)
+ 	do_IRQ(device_irq, &regs);
+ }
+ 
+-#ifdef CONFIG_SMP
+ /* The interrupts other vCPUs raised (smp.c's vectors), in vector order */
+ static void ipi_interrupts(unsigned long pending)
+ {
+@@ -86,7 +85,6 @@ static void ipi_interrupts(unsigned long pending)
+ 		uml_ipi_handler(vector);
+ 	}
+ }
+-#endif
+ 
+ void block_signals(void)
+ {
+@@ -123,10 +121,8 @@ void unblock_signals(void)
+ 		/* devices first: the timer's handler may schedule */
+ 		if (pending & VAN_BRIDGE_PENDING_DEVICE)
+ 			device_interrupt();
+-#ifdef CONFIG_SMP
+ 		if (pending & VAN_BRIDGE_PENDING_KERNEL)
+ 			ipi_interrupts(pending);
+-#endif
+ 		if (pending & VAN_BRIDGE_PENDING_TIMER) {
+ 			if (c->timer_active) {
+ 				/* a tick inside the tick: run it afterwards */

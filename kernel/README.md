@@ -180,7 +180,7 @@ modules on for the module sink and SYSVIPC off.
 
 ## The freestanding image (`freestanding.fragment`)
 
-`CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`; with
+`CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`, selects
 `SMP`, see SMP of the freestanding kernel) builds the kernel as an image
 for a host that runs it in its own process:
 the runtime's loader (`runtime/README.md`, The freestanding kernel) on
@@ -371,9 +371,10 @@ kernel_bridge.h`).
 
 The freestanding image runs on every vCPU its host offers, up to
 `CONFIG_NR_CPUS` (8; the bridge allows 64): `van-kernel` and `van-run`
-take `--vcpus N` (default 1), and the same image runs with one vCPU. The
-Linux-host builds (the engine, ptrace and seccomp references) stay
-uniprocessor (`NR_CPUS` 1, `SMP` off).
+take `--vcpus N` (default 1), and the same image runs with one vCPU.
+`UML_FREESTANDING` selects `SMP`: there is no uniprocessor freestanding
+kernel. The Linux-host builds (the engine, ptrace and seccomp references)
+stay uniprocessor (`NR_CPUS` 1, `SMP` off).
 
 - Decision: an SMP implementation of our own for the freestanding
   kernel, not a backport of Linux 6.19's UML SMP (`arch/um/kernel/smp.c`

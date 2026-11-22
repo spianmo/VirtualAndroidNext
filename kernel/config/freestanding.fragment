@@ -28,8 +28,8 @@ CONFIG_VIRTIO_BLK_HOST_WINDOW=y
 CONFIG_EXT4_RO_DAX_MAP=y
 
 # vCPUs: the host offers them (van-kernel and van-run --vcpus), one carrier
-# thread each; the kernel runs on up to NR_CPUS of them
-CONFIG_SMP=y
+# thread each; the kernel (UML_FREESTANDING selects SMP) runs on up to
+# NR_CPUS of them
 CONFIG_NR_CPUS=8
 
 # A reference from text to init text or data fails the build
