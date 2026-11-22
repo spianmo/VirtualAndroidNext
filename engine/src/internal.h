@@ -586,9 +586,13 @@ inline void monitor_clear(van_cpu_state* st) { monitor(st)->size = 0; }
 // every vCPU inside van_run has passed a quiescent point since (qgen >= its
 // retire_gen). A vCPU passes one, with the mutex held, each time it selects a
 // block to enter; at that point it refers only to live blocks and clears its
-// own return ring if anything was retired since its previous one. Only the
-// owner writes a vCPU's ring; a vCPU outside van_run refers to nothing (its
-// ring is cleared before it runs again).
+// own return ring if anything was retired since its previous one. A run that
+// enters its first block through the indirect table passes one without the
+// mutex: it marks itself running, then reads gen (both sequentially
+// consistent, so a concurrent free either saw it running with its old qgen
+// or retired nothing it can still reach) and clears its ring if gen moved.
+// Only the owner writes a vCPU's ring; a vCPU outside van_run refers to
+// nothing (its ring is cleared before it runs again).
 struct van_engine {
     van_engine_config cfg{};
     van::EngineMutex mu;  // translation caches, links, lists, generations
@@ -598,7 +602,7 @@ struct van_engine {
     van::Link sentinel{};  // unresolved link with pc ~0 for empty ring/table entries
     uint64_t next_asid = 1;
     uint64_t use_clock = 0;                // stamps of address spaces selected or left
-    uint64_t gen = 0;                      // retire generation
+    std::atomic<uint64_t> gen{0};          // retire generation (written under the mutex)
     std::vector<van::Block*> dead;         // retired, in retire order, not yet freed
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
@@ -659,7 +663,8 @@ struct van_cpu {
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
     std::atomic<uint64_t> tlb_flushes{0};         // written by whoever empties a bank of it
     std::atomic<bool> running{false};  // inside van_run past its first quiescent point
-    uint64_t qgen = 0;                 // engine gen at the last quiescent point (mutex)
+    std::atomic<uint64_t> qgen{0};     // engine gen at the last quiescent point (written by the owner)
+    std::vector<van::Block*> freeable;  // retired blocks this vCPU frees after it drops the mutex
     // TLB banks: the read and write TLBs of the address spaces this vCPU
     // selected last (the selected one's are a.rtlb/a.wtlb); written under
     // the engine mutex, the filled indices by the owner.
@@ -698,8 +703,9 @@ bool kill_block(van_engine* e, Block* b, bool whole_space = false);
 // Kills every block read from host pages overlapping [host, host+len) and
 // bumps their code generations (mutex held).
 void kill_code_host(van_engine* e, uintptr_t host, size_t len);
-// Frees the retired blocks no running vCPU can still refer to (mutex held).
-void free_dead(van_engine* e);
+// Frees the retired blocks no running vCPU can still refer to (mutex held),
+// or moves them to *out for the caller to free after it drops the mutex.
+void free_dead(van_engine* e, std::vector<Block*>* out = nullptr);
 void ring_clear(van_engine* e, VcpuAsm* a);  // the owner's ring, or one that is not running
 void itab_clear(van_engine* e, PcLink* itab);
 // Drops the translations whose PC is in the untagged [va, va+len) and makes

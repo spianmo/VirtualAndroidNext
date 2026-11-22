@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <future>
 #include <map>
 #include <random>
 #include <string>
@@ -156,6 +157,44 @@ TEST(translation_cache_reuses_blocks) {
     h.load(kCode, {addi(0, 0, 2), svc(0)});
     h.run(kCode);
     CHECK_EQ(h.st.x[0], 2);
+}
+
+// A run whose PC has been entered before (as after a system call) enters its
+// first block through the indirect table without the engine mutex; a killed
+// block is never entered that way.
+TEST(run_entry_through_the_table) {
+    Guest g;
+    g.load(kCode, {addi(0, 0, 1), svc(0)});
+    // with the engine mutex held by another thread: the run must not need it
+    auto run_while_locked = [&g] {
+        g.e->mu.lock();
+        auto done = std::async(std::launch::async, [&g] { return g.run(kCode); });
+        const bool in_time = done.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        g.e->mu.unlock();
+        const uint32_t kind = done.get();
+        return in_time && kind == VAN_EXIT_SYSCALL;
+    };
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // translated
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // cached: entered in the table
+    CHECK(run_while_locked());
+    CHECK(run_while_locked());
+    CHECK_EQ(g.st.x[0], 4);
+    CHECK_EQ(g.stats().blocks_translated, 1);
+    // A new version of the code: the old block dies with its table entry.
+    g.load(kCode, {addi(0, 0, 10), svc(0)});
+    van_aspace_invalidate(g.as, kCode, VAN_GUEST_PAGE_SIZE);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 14);
+    CHECK_EQ(g.stats().blocks_translated, 2);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK(run_while_locked());
+    CHECK_EQ(g.st.x[0], 34);
+    CHECK_EQ(g.stats().blocks_translated, 2);
+    // Pending bits at the entry: reported before anything runs.
+    van_cpu_post(g.c, VAN_PENDING_KICK);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_IRQ);
+    CHECK_EQ(g.st.x[0], 34);
+    van_cpu_clear(g.c, VAN_PENDING_KICK);
 }
 
 TEST(two_aspaces_one_engine) {

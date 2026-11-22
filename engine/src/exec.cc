@@ -173,21 +173,61 @@ std::vector<Block*> blocks_in(van_aspace* as, const PageRange& r) {
 
 void retire(van_engine* e, Block* b) {
     b->dead = true;
-    b->retire_gen = ++e->gen;
+    b->retire_gen = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
     e->dead.push_back(b);
     e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
 }
 
 // Quiescent point of c (mutex held): c refers to no retired block from here
-// on, except one retired after this call.
+// on, except one retired after this call. The blocks it may free go to
+// c->freeable, freed once the mutex is dropped.
 void quiesce(van_cpu* c) {
     van_engine* e = c->e;
-    c->running.store(true, std::memory_order_relaxed);
-    if (c->qgen != e->gen) {
+    c->running.store(true, std::memory_order_seq_cst);
+    const uint64_t g = e->gen.load(std::memory_order_relaxed);
+    if (c->qgen.load(std::memory_order_relaxed) != g) {
         ring_clear(e, &c->a);
-        c->qgen = e->gen;
+        c->qgen.store(g, std::memory_order_seq_cst);
     }
-    if (!e->dead.empty()) free_dead(e);
+    if (!e->dead.empty()) free_dead(e, &c->freeable);
+}
+
+// 16-byte single-copy-atomic load (FEAT_LSE2), the gadgets' read of a ring,
+// table or link entry.
+inline void load_pair(const void* p, uint64_t* a, uint64_t* b) {
+    uint64_t x, y;
+    __asm__ volatile("ldp %0, %1, [%2]" : "=r"(x), "=r"(y) : "r"(p) : "memory");
+    *a = x;
+    *b = y;
+}
+
+// The first block of a run without the mutex: c passes a quiescent point
+// of its own (it marks itself running, then reads the retire generation,
+// both sequentially consistent: a free that did not see it running freed
+// only blocks retired before that read, which nothing it reaches from here
+// refers to, and it drops its ring if the generation moved), then looks up
+// the indirect table and the self link it holds as the gadgets do (their
+// loads, not the mutex, order it after the block's publication). Fills
+// *out and returns true for a live block at pc; false: enter through the
+// dispatcher. The block stays allocated until c's next quiescent point.
+struct FastEntry {
+    uint64_t gadget, op, ninsn;
+};
+bool enter_cached(van_cpu* c, van_aspace* as, uint64_t pc, FastEntry* out) {
+    van_engine* e = c->e;
+    c->running.store(true, std::memory_order_seq_cst);
+    const uint64_t g = e->gen.load(std::memory_order_seq_cst);
+    if (c->qgen.load(std::memory_order_relaxed) != g) {
+        ring_clear(e, &c->a);
+        c->qgen.store(g, std::memory_order_seq_cst);
+    }
+    uint64_t tpc, tl;
+    load_pair(&as->itab[itab_index(pc)], &tpc, &tl);
+    if (tpc != pc) return false;
+    // {gadget, op} and ninsn: the unresolved gadget and 0 once the block dies
+    load_pair(reinterpret_cast<const void*>(tl), &out->gadget, &out->op);
+    __asm__ volatile("ldr %0, [%1, #%c2]" : "=r"(out->ninsn) : "r"(tl), "i"(VAN_LK_NINSN) : "memory");
+    return out->gadget != reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]) && out->ninsn != 0;
 }
 
 // Every block of as (mutex held): the space's own indexes are emptied once
@@ -428,12 +468,16 @@ bool kill_block(van_engine* e, Block* b, bool whole_space) {
     return true;
 }
 
-void free_dead(van_engine* e) {
+void free_dead(van_engine* e, std::vector<Block*>* out) {
     uint64_t safe = UINT64_MAX;
     for (van_cpu* c : e->cpus)
-        if (c->running.load(std::memory_order_seq_cst)) safe = std::min(safe, c->qgen);
+        if (c->running.load(std::memory_order_seq_cst))
+            safe = std::min(safe, c->qgen.load(std::memory_order_seq_cst));
     size_t n = 0;
-    while (n < e->dead.size() && e->dead[n]->retire_gen <= safe) free_block(e->dead[n++]);
+    for (; n < e->dead.size() && e->dead[n]->retire_gen <= safe; ++n) {
+        if (out) out->push_back(e->dead[n]);
+        else free_block(e->dead[n]);
+    }
     if (n) e->dead.erase(e->dead.begin(), e->dead.begin() + long(n));
     e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
 }
@@ -573,13 +617,20 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
     }
 }
 
+// Whether select_block enters the block in the indirect table: never, always
+// (an indirect branch's target), or when it was cached already (a run's
+// first block: a PC entered again, such as the one after a system call).
+enum class Table { kNo, kYes, kIfCached };
+
 // Selects the block to enter at pc and passes a quiescent point. 'via' (the
-// link that led here) is patched to it and 'table' enters it in the indirect
-// table. Null with *fx filled on an instruction-fetch fault.
-Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* via, bool table) {
+// link that led here) is patched to it and 'table' may enter it in the
+// indirect table. Null with *fx filled on an instruction-fetch fault. The
+// retired blocks it may free are freed after the mutex is dropped.
+Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* via, Table table) {
     van_engine* e = c->e;
     EngineLock lk(e->mu);
     bool transient = false;
+    const uint64_t made = c->stats.blocks_translated + c->stats.blocks_cloned;
     Block* b = acquire(c, lk, pc, mode, fx, &transient);
     if (b && !transient) {
         // Links owned by live blocks; self links and the sentinel only
@@ -588,12 +639,16 @@ Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* 
             link_patch(via, b);
             c->stats.links_patched++;
         }
-        if (table)
+        if (table == Table::kYes ||
+            (table == Table::kIfCached && c->stats.blocks_translated + c->stats.blocks_cloned == made))
             store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
                        reinterpret_cast<uint64_t>(&b->self));
     }
     quiesce(c);
     if (b && transient) retire(e, b);  // after quiesce: freed only after the next one
+    lk.unlock();
+    for (Block* x : c->freeable) free_block(x);
+    c->freeable.clear();
     return b;
 }
 
@@ -1160,6 +1215,9 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
     const uint64_t mode = step ? kModeStep : 0;
     bool first = true;
     Block* next = nullptr;  // block to enter without a lookup (selected by an exit below)
+    // the first block through the indirect table, without the mutex
+    FastEntry fe{};
+    bool fast = !step && !van_cpu_pending(c) && enter_cached(c, as, st->pc, &fe);
     for (;;) {
         if (step && !first) {  // the one instruction has run
             ex = {};
@@ -1178,30 +1236,42 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
         // retired after it): it stays allocated until the next one.
         Block* b = next;
         next = nullptr;
-        if (!b) {
-            van_exit fx{};
-            b = select_block(c, st->pc, mode, &fx, nullptr, false);
+        const void* gadget = nullptr;
+        const uint64_t* op = nullptr;
+        uint64_t ninsn = 0;
+        if (fast) {  // through its self link, as a table hit in a gadget enters it
+            gadget = reinterpret_cast<const void*>(fe.gadget);
+            op = reinterpret_cast<const uint64_t*>(fe.op);
+            ninsn = fe.ninsn;
+            fast = false;
+        } else {
             if (!b) {
-                ex = fx;
-                break;
+                van_exit fx{};
+                b = select_block(c, st->pc, mode, &fx, nullptr, first && !step ? Table::kIfCached : Table::kNo);
+                if (!b) {
+                    ex = fx;
+                    break;
+                }
             }
+            gadget = reinterpret_cast<const void*>(b->stream[0]);
+            op = &b->stream[1];
+            ninsn = b->ninsn;
         }
-        if (!first && a.budget < int64_t(b->ninsn)) {
+        if (!first && a.budget < int64_t(ninsn)) {
             ex.kind = VAN_EXIT_BUDGET;
             ex.pc = st->pc;
             break;
         }
-        a.budget -= b->ninsn;
+        a.budget -= int64_t(ninsn);
         if (a.budget < 0) a.budget = 0;
         first = false;
         c->stats.dispatches++;
 
         // Enter the stream itself: b->self is reset once b is killed.
         const int64_t budget_in = a.budget;
-        const uint32_t code =
-            van_enter(&a, st, reinterpret_cast<const void*>(b->stream[0]), &b->stream[1]);
+        const uint32_t code = van_enter(&a, st, gadget, op);
         st->zero_slot = 0;
-        c->stats.insns_entered += b->ninsn + uint64_t(budget_in - a.budget);
+        c->stats.insns_entered += ninsn + uint64_t(budget_in - a.budget);
 
         bool done = false;
         switch (code) {
@@ -1238,7 +1308,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             Link* l = a.exit_link;
             if (step) break;
             van_exit fx{};
-            Block* t = select_block(c, st->pc, mode, &fx, l, false);
+            Block* t = select_block(c, st->pc, mode, &fx, l, Table::kNo);
             if (!t) {
                 ex = fx;
                 done = true;
@@ -1252,7 +1322,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             if (step) break;
             van_exit fx{};
             const uint64_t made = c->stats.blocks_translated + c->stats.blocks_cloned;
-            Block* t = select_block(c, st->pc, mode, &fx, nullptr, true);
+            Block* t = select_block(c, st->pc, mode, &fx, nullptr, Table::kYes);
             if (t && c->stats.blocks_translated + c->stats.blocks_cloned == made) c->stats.indirect_cached++;
             if (!t) {
                 ex = fx;
