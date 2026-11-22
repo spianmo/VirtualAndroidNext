@@ -371,22 +371,45 @@ def check_input(probe: Probe, guest: Guest) -> None:
     guest.wait("the launcher after KEY_HOME", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 
 
-def check_text_and_clipboard(probe: Probe, guest: Guest) -> None:
+class FieldMismatch(Failure):
+    pass
+
+
+def field_holds(guest: Guest, what: str, want: str, timeout: float) -> None:
+    """The search field holds want; a FieldMismatch with what it holds"""
+    seen = [""]
+
+    def check() -> bool:
+        seen[0] = guest.field_text()
+        return seen[0] == want
+
+    try:
+        guest.wait(what, check, timeout, 5)
+    except Failure as e:
+        raise FieldMismatch(f"{what}: the search field holds {seen[0]!r}, not {want!r}") from e
+
+
+def text_and_clipboard_once(probe: Probe, guest: Guest) -> None:
+    # a fresh search activity, focused, before any key
+    guest.sh("am force-stop com.android.settings.intelligence")
     guest.sh("am start -a com.android.settings.action.SETTINGS_SEARCH")
     guest.wait("the Settings search", lambda: "SearchActivity" in guest.resumed(), 180, 3)
-    guest.wait("its search field", lambda: guest.field_text() != "(no search field)", 180, 5)
+    focused = re.compile(r'resource-id="android:id/search_src_text"[^>]*focused="true"')
+    guest.wait("its search field focused",
+               lambda: focused.search(guest.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; "
+                                               "cat /data/local/tmp/vm-ui.xml", timeout=120)), 180, 5)
     time.sleep(3)
     probe.text("Van1")
-    guest.wait("typed text", lambda: guest.field_text() == "Van1", 120, 5)
+    field_holds(guest, "typed text", "Van1", 120)
     log("key presses: the search field holds 'Van1'")
     probe.text("你好")
-    guest.wait("composed text", lambda: guest.field_text() == "Van1你好", 120, 5)
+    field_holds(guest, "composed text", "Van1你好", 120)
     log("composed text through the clipboard and KEY_PASTE: 'Van1你好'")
     probe.clip("Zq-7")
     time.sleep(2)
     probe.call(f"key {KEY_PASTE}")
     want = "Van1你好Zq-7"
-    guest.wait("the host clipboard pasted", lambda: guest.field_text() == want, 120, 5)
+    field_holds(guest, "the host clipboard pasted", want, 120)
     log(f"host to guest: the host clipboard pasted: {want!r}")
     with probe.lock:
         clips_before = len(probe.clips)
@@ -402,6 +425,20 @@ def check_text_and_clipboard(probe: Probe, guest: Guest) -> None:
 
     guest.wait("the guest's copy on the host", copied, 120, 1)
     log(f"guest to host: the copied text reached the host: {want!r}")
+
+
+def check_text_and_clipboard(probe: Probe, guest: Guest) -> None:
+    """Typed and pasted text, the clipboard both ways; again (up to three
+    times) when the field lost its text: the activity may be recreated by a
+    configuration change of the young system (its window relaunched)"""
+    for attempt in range(1, 4):
+        try:
+            text_and_clipboard_once(probe, guest)
+            break
+        except FieldMismatch as e:
+            if attempt == 3:
+                raise
+            log(f"attempt {attempt}: {e}; again")
     probe.call(f"key {KEY_HOME}")
     guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 

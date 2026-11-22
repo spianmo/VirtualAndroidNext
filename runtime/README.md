@@ -404,7 +404,9 @@ dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
 icon opening an activity; KEY_HOME from the keyboard; text
 typed into the Settings search field by key presses, CJK text through the
 paste, the host's clipboard pasted, the field's text copied back to the
-host's clipboard (Ctrl+A, `KEY_COPY`); an in-process reboot and a second
+host's clipboard (Ctrl+A, `KEY_COPY`; in a fresh, focused search
+activity, again up to three times when the field lost its text, as the
+young system may recreate the activity); an in-process reboot and a second
 boot; a stop within its bound and a start in the same process.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
