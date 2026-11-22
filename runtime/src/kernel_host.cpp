@@ -174,6 +174,9 @@ struct alignas(128) Vcpu {
     // the device models' stack (only this vCPU's thread uses it)
     char* device_stack = nullptr;
     bool on_device_stack = false;
+    // the carrier's signal stack (the fault handler's), kept for the
+    // carriers of later runs like the stacks above
+    char* signal_stack = nullptr;
 
     // the timer's deadline and period on the guest's clock (0: disarmed),
     // under Host::timer_lock
@@ -1304,14 +1307,15 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
     signal(sig, SIG_DFL);
 }
 
-// The calling carrier's signal stack (each thread has its own)
-bool install_signal_stack(std::string* why)
+// The calling carrier's signal stack (each thread has its own: its vCPU's,
+// made by the first run that needed it)
+bool install_signal_stack(Vcpu& v, std::string* why)
 {
+    if (!v.signal_stack) v.signal_stack = plat::make_stack(kSignalStack);
+    if (!v.signal_stack) return why && (*why = "no signal stack", false);
     stack_t ss{};
     ss.ss_size = kSignalStack;
-    ss.ss_sp = plat::make_stack(kSignalStack);
-    if (!ss.ss_sp) return why && (*why = "no signal stack", false);
-    ss.ss_sp = static_cast<char*>(ss.ss_sp) - kSignalStack;
+    ss.ss_sp = v.signal_stack - kSignalStack;
     if (sigaltstack(&ss, nullptr) != 0) return why && (*why = "sigaltstack failed", false);
     return true;
 }
@@ -1843,12 +1847,12 @@ void* carrier_main(void* p)
     pthread_sigmask(SIG_SETMASK, &set, nullptr);
     bool ready = true;
     if (cpu == 0) {
-        ready = install_signal_stack(&g_entry.error) && install_fault_handler(&g_entry.error) &&
+        ready = install_signal_stack(v, &g_entry.error) && install_fault_handler(&g_entry.error) &&
                 watchdog_start(&g_entry.error);
         if (!ready) g_entry.result = -1;
     } else {
         std::string why;
-        ready = install_signal_stack(&why);
+        ready = install_signal_stack(v, &why);
         if (!ready) log_line("van-kernel: vCPU %u: %s\n", cpu, why.c_str());
     }
     if (ready) {

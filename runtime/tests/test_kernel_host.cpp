@@ -16,6 +16,13 @@
 // process dies of SIGSEGV, and the host's report of the fault (its pc,
 // address and thread) is on standard error first.
 //
+// runtime-kernel-host-smp ("smp"): the image's smp mode on 4 vCPUs (other
+// vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
+// vCPU 1 runs guest code on the engine) three times in the process; after
+// the first run the process's mapped memory (Linux: VmSize; Darwin: the
+// virtual size) grows by less than 1 MiB over the other two (the host
+// keeps each vCPU's stacks for later runs).
+//
 // runtime-kernel-host-release ("release"): the image writes half of its
 // 64 MiB of RAM; once the run returned, the process's resident memory
 // (Linux: VmRSS; Darwin: the physical footprint) is back to within a
@@ -218,6 +225,28 @@ int stall_test(van_kernel_host_options& o)
 // The image's SMP_* bits (tests/kernel_host/image.c)
 constexpr int64_t kSmpAll = 0x7f;
 
+// The process's mapped memory: VmSize (Linux), the task's virtual size
+// (Darwin)
+uint64_t mapped()
+{
+#ifdef __APPLE__
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+        return 0;
+    return info.virtual_size;
+#else
+    uint64_t kib = 0;
+    if (FILE* f = std::fopen("/proc/self/status", "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof(line), f))
+            if (std::sscanf(line, "VmSize: %llu kB", reinterpret_cast<unsigned long long*>(&kib)) == 1) break;
+        std::fclose(f);
+    }
+    return kib << 10;
+#endif
+}
+
 int smp_test(van_kernel_host_options& o)
 {
     o.cmdline = "mem=4M smp";
@@ -246,6 +275,27 @@ int smp_test(van_kernel_host_options& o)
         return 1;
     }
     std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
+// The smp mode three times in the process: after the first run, the
+// process's mapped memory grows by less than 1 MiB over the next two (the
+// host keeps each vCPU's stacks for later runs; a carrier's signal stack
+// made anew in each run is 4 x 320 KiB a run)
+int smp_runs_test(van_kernel_host_options& o)
+{
+    uint64_t first = 0;
+    for (int run = 1; run <= 3; run++) {
+        if (smp_test(o)) return 1;
+        const uint64_t now = mapped();
+        std::fprintf(stderr, "run %d: mapped memory %llu KiB\n", run, static_cast<unsigned long long>(now >> 10));
+        if (run == 1) first = now;
+        else if (now > first + (1ull << 20)) {
+            std::fprintf(stderr, "FAIL: the runs after the first mapped %lld KiB more\n",
+                         static_cast<long long>((static_cast<int64_t>(now) - static_cast<int64_t>(first)) >> 10));
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -393,7 +443,7 @@ int main(int argc, char** argv)
     // the stall watchdog: 200 ms for the stall mode's 1.5 s loop; 1 s,
     // which nothing of the normal run comes near, otherwise
     o.stall_ms = stall ? 200 : 1000;
-    if (smp) return smp_test(o);
+    if (smp) return smp_runs_test(o);
     if (stall) return stall_test(o);
     if (release) return release_test(o);
     if (stop) return stop_test(o);
