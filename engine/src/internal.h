@@ -506,8 +506,20 @@ struct van_cpu {
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
     std::atomic<bool> running{false};  // inside van_run past its first quiescent point
     uint64_t qgen = 0;                 // engine gen at the last quiescent point (mutex)
-    std::vector<uint32_t> tlb_log;  // filled TLB indices since the last flush
-    bool tlb_log_overflow = false;
+    // TLB banks: the read and write TLBs of the address spaces this vCPU
+    // selected last (the selected one's are a.rtlb/a.wtlb); written under
+    // the engine mutex, the filled indices by the owner.
+    struct TlbBank {
+        van::TlbEntry* r = nullptr;
+        van::TlbEntry* w = nullptr;
+        van_aspace* as = nullptr;  // null: holds nothing
+        uint64_t used = 0;         // van_engine::use_clock when last selected
+        std::vector<uint32_t> log; // filled indices since its last flush
+        bool overflow = false;
+    };
+    static constexpr int kTlbBanks = 4;
+    TlbBank banks[kTlbBanks];
+    TlbBank* bank = nullptr;  // the selected address space's bank
     // Page-crossing structure accesses (van_h_addr / van_h_commit).
     alignas(16) uint8_t bounce[64]{};
     uint8_t* bounce_dst[2]{};

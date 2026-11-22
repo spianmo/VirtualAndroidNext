@@ -337,8 +337,9 @@ CPU reads of GPU buffers (`screencap`) work.
 - The register file begins with Linux `struct user_pt_regs`; the kernel's
   `uml_pt_regs` and the engine's `van_cpu_state` are one layout, agreed in
   `engine/include/van/engine.h`.
-- Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries; a hit
-  is pointer arithmetic, a miss or a page-crossing access leaves the stream.
+- Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries,
+  kept for the last four address spaces a vCPU selected; a hit is pointer
+  arithmetic, a miss or a page-crossing access leaves the stream.
   Top-byte-ignore is always on (Android tags heap pointers).
 - Same ISA: guest FP/SIMD/crypto instructions execute as host instructions
   with the guest's FPCR/FPSR installed; atomics and exclusives map to host

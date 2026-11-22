@@ -278,28 +278,63 @@ void verify_page(van_cpu* c, std::unique_lock<std::mutex>& lk, Block* b) {
 
 namespace van {
 
-void tlb_flush_all(van_cpu* c) {
-    tlb_init(c->a.rtlb);
-    tlb_init(c->a.wtlb);
-    c->tlb_log.clear();
-    c->tlb_log_overflow = false;
-    c->stats.tlb_flushes++;
+// Empties a bank: the entries it filled, or all of them after its log
+// overflowed.
+void bank_flush(van_cpu* c, van_cpu::TlbBank& b) {
+    if (b.overflow) {
+        tlb_init(b.r);
+        tlb_init(b.w);
+        c->stats.tlb_flushes++;
+    } else {
+        for (uint32_t i : b.log) {
+            tlb_set(&b.r[i], kInvalidTag, 0);
+            tlb_set(&b.w[i], kInvalidTag, 0);
+        }
+    }
+    b.log.clear();
+    b.overflow = false;
 }
 
-void tlb_flush_range(van_cpu* c, uint64_t va, uint64_t len) {
+void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len) {
     if (len == 0) return;
     const uint64_t first = va & kPageMask;
     const uint64_t last = (va + len - 1) & kPageMask;
     if (last < first || ((last - first) >> VAN_GUEST_PAGE_SHIFT) >= 64) {
-        tlb_flush_all(c);
+        bank_flush(c, b);
         return;
     }
     for (uint64_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
         const uint32_t i = uint32_t(p >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
-        if (c->a.rtlb[i].tag == p) tlb_set(&c->a.rtlb[i], kInvalidTag, 0);
-        if (c->a.wtlb[i].tag == p) tlb_set(&c->a.wtlb[i], kInvalidTag, 0);
+        if (b.r[i].tag == p) tlb_set(&b.r[i], kInvalidTag, 0);
+        if (b.w[i].tag == p) tlb_set(&b.w[i], kInvalidTag, 0);
         if (p == last) break;
     }
+}
+
+void tlb_flush_all(van_cpu* c) {
+    if (c->bank) bank_flush(c, *c->bank);
+}
+
+void tlb_flush_range(van_cpu* c, uint64_t va, uint64_t len) {
+    if (c->bank) bank_flush_range(c, *c->bank, va, len);
+}
+
+// Every vCPU's bank of as, through f (mutex held).
+template <class F>
+void for_banks_of(van_engine* e, const van_aspace* as, F&& f) {
+    for (van_cpu* c : e->cpus)
+        for (van_cpu::TlbBank& b : c->banks)
+            if (b.as == as) f(c, b);
+}
+
+// A flush of all of as (mutex held) drops the entries of every bank but
+// those other vCPUs have selected (they may be running): the embedder may
+// count on a switch dropping a space's entries, as for device memory
+// unmapped without a page table change.
+void flush_banks_for_all_of(van_engine* e, const van_aspace* as) {
+    for (van_cpu* c : e->cpus)
+        for (van_cpu::TlbBank& b : c->banks)
+            if (b.as && (c->as == as || &b != c->bank)) bank_flush(c, b);
 }
 
 uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
@@ -320,8 +355,9 @@ uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
     const uint64_t addend = reinterpret_cast<uint64_t>(pg.host) - page;
     if (pg.prot & VAN_PROT_READ) tlb_set(&c->a.rtlb[i], page, addend);
     if (pg.prot & VAN_PROT_WRITE) tlb_set(&c->a.wtlb[i], page, addend);
-    if (c->tlb_log.size() < kTlbLogMax) c->tlb_log.push_back(i);
-    else c->tlb_log_overflow = true;
+    van_cpu::TlbBank& b = *c->bank;
+    if (b.log.size() < kTlbLogMax) b.log.push_back(i);
+    else b.overflow = true;
     c->stats.tlb_fills++;
     return static_cast<uint8_t*>(pg.host);
 }
@@ -838,6 +874,10 @@ void van_aspace_destroy(van_aspace* as) {
                 c->a.itab = nullptr;
                 ring_clear(e, &c->a);
             }
+        for_banks_of(e, as, [](van_cpu* c, van_cpu::TlbBank& b) {
+            bank_flush(c, b);
+            b.as = nullptr;
+        });
         kill_all(e, as);
         // No vCPU has the space selected, and switching away cleared their
         // rings: its retired blocks are unreachable now.
@@ -869,8 +909,7 @@ void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len) {
     std::lock_guard<std::mutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     for (Block* b : blocks_in(as, r)) kill_block(e, b);
-    for (van_cpu* c : e->cpus)
-        if (c->as == as) tlb_flush_range(c, r.lo, r.hi - r.lo);
+    for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
     free_dead(e);
 }
 
@@ -880,8 +919,7 @@ void van_aspace_invalidate_all(van_aspace* as) {
     std::lock_guard<std::mutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     kill_all(e, as);
-    for (van_cpu* c : e->cpus)
-        if (c->as == as) tlb_flush_all(c);
+    flush_banks_for_all_of(e, as);
     free_dead(e);
 }
 
@@ -892,11 +930,10 @@ void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len) {
     std::lock_guard<std::mutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     for (Block* b : blocks_in(as, r)) mark_verify(b);
-    for (van_cpu* c : e->cpus) {
-        if (c->as != as) continue;
-        if (r.all) tlb_flush_all(c);
-        else tlb_flush_range(c, r.lo, r.hi - r.lo);
-    }
+    if (r.all)
+        flush_banks_for_all_of(e, as);
+    else
+        for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
 }
 
 void van_engine_invalidate_code(van_engine* e, const void* host, size_t len) {
@@ -911,16 +948,28 @@ van_cpu* van_cpu_create(van_engine* e) {
     auto* c = new (std::nothrow) van_cpu;
     if (!c) return nullptr;
     c->e = e;
-    c->a.rtlb = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
-    c->a.wtlb = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
-    if (!c->a.rtlb || !c->a.wtlb) {
-        std::free(c->a.rtlb);
-        std::free(c->a.wtlb);
+    bool ok = true;
+    for (van_cpu::TlbBank& b : c->banks) {
+        b.r = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
+        b.w = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
+        ok = ok && b.r && b.w;
+    }
+    c->bank = &c->banks[0];
+    c->a.rtlb = c->bank->r;
+    c->a.wtlb = c->bank->w;
+    if (!ok) {
+        for (van_cpu::TlbBank& b : c->banks) {
+            std::free(b.r);
+            std::free(b.w);
+        }
         delete c;
         return nullptr;
     }
-    tlb_init(c->a.rtlb);
-    tlb_init(c->a.wtlb);
+    for (van_cpu::TlbBank& b : c->banks) {
+        tlb_init(b.r);
+        tlb_init(b.w);
+        b.log.reserve(kTlbLogMax);
+    }
     static_assert(sizeof(van_tlb_entry) == sizeof(TlbEntry) && offsetof(van_tlb_entry, tag) == 0 &&
                   offsetof(van_tlb_entry, addend) == 8);
     c->pre_env.rtlb = reinterpret_cast<const van_tlb_entry*>(c->a.rtlb);
@@ -928,7 +977,6 @@ van_cpu* van_cpu_create(van_engine* e) {
     c->pre_env.pending = &c->a.pending;
     c->pre_env.tlb_mask = VAN_TLB_ENTRIES - 1;
     c->a.pre_env = &c->pre_env;
-    c->tlb_log.reserve(kTlbLogMax);
     ring_clear(e, &c->a);
     std::lock_guard<std::mutex> lock(e->mu);
     e->cpus.push_back(c);
@@ -947,8 +995,10 @@ void van_cpu_destroy(van_cpu* c) {
             }
         free_dead(e);
     }
-    std::free(c->a.rtlb);
-    std::free(c->a.wtlb);
+    for (van_cpu::TlbBank& b : c->banks) {
+        std::free(b.r);
+        std::free(b.w);
+    }
     delete c;
 }
 
@@ -960,15 +1010,29 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     c->stats.aspace_switches++;
     c->as = as;
     c->a.itab = as ? as->itab : nullptr;
-    if (c->tlb_log_overflow) {
-        tlb_flush_all(c);
-    } else {
-        for (uint32_t i : c->tlb_log) {
-            tlb_set(&c->a.rtlb[i], kInvalidTag, 0);
-            tlb_set(&c->a.wtlb[i], kInvalidTag, 0);
-        }
-        c->tlb_log.clear();
+    if (!as) {  // the banks stay
+        ring_clear(c->e, &c->a);
+        return;
     }
+    // The space's bank if this vCPU kept one, else the least recently used
+    // bank, emptied
+    van_cpu::TlbBank* nb = nullptr;
+    for (van_cpu::TlbBank& b : c->banks)
+        if (b.as == as) nb = &b;
+    if (!nb) {
+        nb = &c->banks[0];
+        for (van_cpu::TlbBank& b : c->banks)
+            if (!b.as || (nb->as && b.used < nb->used)) nb = &b;
+        bank_flush(c, *nb);
+        nb->as = as;
+        c->stats.tlb_bank_misses++;
+    }
+    nb->used = c->e->use_clock;
+    c->bank = nb;
+    c->a.rtlb = nb->r;
+    c->a.wtlb = nb->w;
+    c->pre_env.rtlb = reinterpret_cast<const van_tlb_entry*>(nb->r);
+    c->pre_env.wtlb = reinterpret_cast<const van_tlb_entry*>(nb->w);
     ring_clear(c->e, &c->a);
 }
 
