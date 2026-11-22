@@ -203,7 +203,8 @@ the generators, never their output.
 - Threading: a vCPU runs on one thread at a time; several vCPUs may run the
   same address space at once. Block lookup, publication and link patching
   hold the engine mutex; translation and provider calls run without it; a
-  link that several vCPUs resolve is patched once.
+  link that several vCPUs resolve is patched once. A contended engine
+  mutex spins a bounded while (128 tries) before its thread sleeps.
   - IC IVAU on any vCPU and `van_engine_invalidate_code()` from any thread
     may run while vCPUs run; those stop using the dropped translations at
     their next block transition (an ISB always ends a block).
@@ -226,7 +227,9 @@ the generators, never their output.
   the mutex) whenever it selects a block to enter, and then clears its own
   return ring if anything was retired. Only the owner writes a vCPU's ring.
   A vCPU that runs chained blocks without returning to the dispatcher
-  delays freeing, not correctness.
+  delays freeing, not correctness. At the end of a run a vCPU frees what it
+  held back only if the mutex is free (else the next quiescent point of
+  any vCPU does).
 - Interleaving points (`VAN_TEST_POINT` in `src/internal.h`): around a
   translation's read of the code and its publication, and around IC IVAU's
   kill. Only `van_engine_hooked`, a test library built from the same sources

@@ -398,6 +398,41 @@ Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_g
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
+// The engine mutex. Its critical sections are short (a lookup, a link, a
+// publication) and taken several times per block transition through the
+// dispatcher, so a contended lock first spins a bounded while (reading a
+// hint of whether it is held, then trying it) before it sleeps in the
+// std::mutex underneath: a sleep and its wake-up cost more than most holds.
+class EngineMutex {
+public:
+    void lock() {
+        for (unsigned i = 0; i < kSpins; ++i) {
+            if (!held_.load(std::memory_order_relaxed) && m_.try_lock()) {
+                held_.store(true, std::memory_order_relaxed);
+                return;
+            }
+            __asm__ volatile("isb" ::: "memory");  // spin hint; no access to the lock's line
+        }
+        m_.lock();
+        held_.store(true, std::memory_order_relaxed);
+    }
+    bool try_lock() {
+        if (!m_.try_lock()) return false;
+        held_.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    void unlock() {
+        held_.store(false, std::memory_order_relaxed);
+        m_.unlock();
+    }
+
+private:
+    static constexpr unsigned kSpins = 128;
+    std::mutex m_;
+    std::atomic<bool> held_{false};  // a hint for spinners only
+};
+using EngineLock = std::unique_lock<EngineMutex>;
+
 // Interleaving points for the race tests. Only van_engine_hooked, a test
 // target built from these sources with VAN_ENGINE_TEST_HOOKS, has the hook
 // and calls it; in van_engine VAN_TEST_POINT expands to nothing. The hook
@@ -462,7 +497,7 @@ inline void monitor_clear(van_cpu_state* st) { monitor(st)->size = 0; }
 // ring is cleared before it runs again).
 struct van_engine {
     van_engine_config cfg{};
-    std::mutex mu;  // translation caches, links, lists, generations
+    van::EngineMutex mu;  // translation caches, links, lists, generations
     std::unordered_map<uintptr_t, std::vector<van::Block*>> frames;  // host code page -> blocks
     std::vector<van_cpu*> cpus;
     std::vector<van_aspace*> spaces;
