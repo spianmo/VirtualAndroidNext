@@ -359,7 +359,14 @@ uint64_t realtime_ns() { return clock_gettime_nsec_np(CLOCK_REALTIME); }
 
 bool timer_start(void (*expired)(), std::string* why)
 {
-    g_timer.expired = expired;
+    {
+        std::lock_guard<std::mutex> lock(g_timer.lock);
+        g_timer.expired = expired;
+        g_timer.stop = false;  // a run before this one stopped it
+        g_timer.deadline = 0;
+        g_timer.period = 0;
+    }
+    if (g_timer.kq >= 0) close(g_timer.kq);
     g_timer.kq = kqueue();
     if (g_timer.kq < 0) return why && (*why = std::string("kqueue: ") + std::strerror(errno), false);
     struct kevent64_s ev{};

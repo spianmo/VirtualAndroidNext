@@ -112,6 +112,47 @@ TEST(clock_ignores_gaps_before_start)
     CHECK(c.suspensions() == 0);
 }
 
+TEST(clock_resumed_for_another_run)
+{
+    // a run, its heartbeat stopped, a pause with no kernel (a stop and a
+    // start of the in-process guest) and a sleep of the system in it: the
+    // next run's resume() counts neither, later ones as before
+    g_host = 7000 * kS;
+    g_sleep = 0;
+    g_suspended_calls = g_slept_calls = 0;
+    GuestClock c(host_now, on_suspended, host_continuous);
+    c.resume();  // the first: start()
+    g_host += 50 * kMs;
+    c.watch();
+    g_sleep += 2 * kS;
+    g_host += 50 * kMs;
+    c.watch();
+    CHECK(c.sleeps() == 1 && c.slept() == 2 * kS);
+    const uint64_t total = c.suspended();
+    // the pause between the runs
+    g_host += 30 * kS;
+    g_sleep += 3600 * kS;
+    c.resume();
+    g_host += 50 * kMs;
+    const uint64_t t = c.now();
+    c.watch();
+    CHECK(c.suspensions() == 0);
+    CHECK(c.sleeps() == 1);
+    CHECK(c.suspended() == total);
+    CHECK(g_suspended_calls == 1);
+    // the guest's clock went on (the next boot starts from it)
+    CHECK(t >= 7000 * kS + 30 * kS);
+    // in the next run a sleep and a stop count again
+    g_sleep += 5 * kS;
+    g_host += 50 * kMs;
+    c.watch();
+    CHECK(c.sleeps() == 2 && c.slept() == 7 * kS);
+    g_host += 10 * kS;
+    c.now();
+    CHECK(c.suspensions() == 1);
+    CHECK(c.suspended() == total + 5 * kS + 10 * kS - GuestClock::kHeartbeat);
+}
+
 TEST(clock_never_goes_backwards)
 {
     // threads that read the host clock before a suspension was accounted

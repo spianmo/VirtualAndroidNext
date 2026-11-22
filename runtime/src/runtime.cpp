@@ -339,6 +339,8 @@ void Runtime::kick_now()
     }
 }
 
+uint16_t Runtime::adb_port() const { return adb_ ? adb_->port() : 0; }
+
 void Runtime::irq_drain()
 {
     // Drain first, clear second: clearing first would let a kick between

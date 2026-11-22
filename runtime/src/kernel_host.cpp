@@ -26,10 +26,19 @@
 // (kernel_host_darwin.cpp). With a host page size of 16 KiB every map,
 // unmap, protect and discard is refused unless it is in whole 16 KiB
 // pages, as an Apple host requires.
+//
+// A run ends with the device runtime stopped and destroyed, so the kernel
+// may run again in the process (an in-process reboot, a boot after a
+// stop): the window is reused when the layout is the same, with RAM zeroed
+// and the image's writable segments placed again; the engine and its vCPU
+// stay, the kernel's address spaces go. A stop request makes the vCPU leave
+// the kernel at its next idle wait, engine run or timer change (a jump back
+// to the vCPU thread's start: none of those holds a host lock).
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -170,6 +179,23 @@ struct Host {
     // the timer's deadline and period on the guest's clock (0: disarmed)
     std::mutex timer_lock;
     uint64_t timer_deadline = 0, timer_period = 0;
+
+    // the window's layout beyond RAM, for a later run in the process
+    uint64_t layout_files = 0, layout_vmalloc = 0;
+    // the kernel's address spaces (only the vCPU changes the list; the
+    // ones left are destroyed when its run ends)
+    std::vector<van_aspace*> aspaces;
+    // the log sink (options): null for standard error
+    void (*log)(void*, const char*, uint64_t) = nullptr;
+    void* log_opaque = nullptr;
+    // a run in progress, a stop asked for, and where the vCPU leaves the
+    // kernel to (vcpu_main's; only the vCPU reads it)
+    std::atomic<bool> running{false};
+    std::atomic<bool> stop_requested{false};
+    sigjmp_buf leave;
+    bool can_leave = false;
+    // the timer and heartbeat threads, started by the first run
+    bool threads_started = false;
 };
 
 Host g_host;
@@ -200,6 +226,7 @@ void raise(uint64_t bits)
 void kick_from_devices(void*) { raise(VAN_BRIDGE_PENDING_DEVICE); }
 
 void log_text(const char* text, uint64_t len);
+void leave_if_stopping();
 
 // ---- the guest's clock ----
 
@@ -230,7 +257,12 @@ Heartbeat g_heartbeat;
 
 void heartbeat_start()
 {
-    g_clock.start();
+    // a run before this one: its stop to this start is no suspension
+    g_clock.resume();
+    {
+        std::lock_guard<std::mutex> lock(g_heartbeat.lock);
+        g_heartbeat.stop = false;
+    }
     g_heartbeat.thread = van::runtime::start_host_thread([] {
         // ahead of the guest's work: a late look would be a suspension
         plat::set_thread_qos(VcpuQos::UserInitiated);
@@ -356,6 +388,7 @@ uint64_t time_suspended() { return g_clock.suspended(); }
 
 void timer_set(uint64_t deadline, uint64_t period)
 {
+    leave_if_stopping();
     beat();
     std::lock_guard<std::mutex> lock(g_host.timer_lock);
     g_host.timer_deadline = deadline;
@@ -365,6 +398,7 @@ void timer_set(uint64_t deadline, uint64_t period)
 
 void idle_wait(uint64_t deadline)
 {
+    leave_if_stopping();
     beat();
     uint64_t wait = 1000000000ull;
     if (deadline) {
@@ -374,6 +408,7 @@ void idle_wait(uint64_t deadline)
     }
     if (g_host.pending.load(std::memory_order_acquire)) return;
     plat::wait_word(&g_host.pending, wait);
+    leave_if_stopping();
 }
 
 // ---- log, entropy, the end ----
@@ -389,7 +424,18 @@ void write_all(int fd, const char* text, uint64_t len)
     }
 }
 
-void log_text(const char* text, uint64_t len) { write_all(2, text, len); }
+void log_text(const char* text, uint64_t len)
+{
+    if (g_host.log) g_host.log(g_host.log_opaque, text, len);
+    else write_all(2, text, len);
+}
+
+// A stop request: the vCPU leaves the kernel here (the callers hold no
+// host lock and are never in the fault handler), back to vcpu_main
+void leave_if_stopping()
+{
+    if (g_host.can_leave && g_host.stop_requested.load(std::memory_order_acquire)) siglongjmp(g_host.leave, 1);
+}
 
 int64_t random_bytes(void* buf, uint64_t len) { return plat::random_bytes(buf, len); }
 
@@ -415,19 +461,26 @@ int page_translate(void* ctx, uint64_t va, uint32_t access, van_page* page)
 
 const van_mmu_ops kMmuOps = {page_translate};
 
+// Once per run; the engine and its vCPU of an earlier run in the process
+// stay (the run left no address space)
 int64_t engine_init(van_bridge_translate_fn translate)
 {
-    if (g_host.engine || !translate) return -plat::kEINVAL;
+    if (g_host.translate || !translate) return -plat::kEINVAL;
     g_host.translate = translate;
-    g_host.engine = van_engine_create(nullptr);
+    if (!g_host.engine) g_host.engine = van_engine_create(nullptr);
     if (!g_host.engine) return -plat::kENOMEM;
-    g_host.cpu = van_cpu_create(g_host.engine);
-    g_host.engine_stack = plat::make_stack(kEngineStack);
+    if (!g_host.cpu) g_host.cpu = van_cpu_create(g_host.engine);
+    if (!g_host.engine_stack) g_host.engine_stack = plat::make_stack(kEngineStack);
     if (!g_host.cpu || !g_host.engine_stack) return -plat::kENOMEM;
     return 0;
 }
 
-void* engine_aspace_create(void* mm) { return van_aspace_create(g_host.engine, &kMmuOps, mm); }
+void* engine_aspace_create(void* mm)
+{
+    van_aspace* as = van_aspace_create(g_host.engine, &kMmuOps, mm);
+    if (as) g_host.aspaces.push_back(as);
+    return as;
+}
 
 void engine_aspace_destroy(void* aspace)
 {
@@ -437,7 +490,18 @@ void engine_aspace_destroy(void* aspace)
         van_cpu_set_aspace(g_host.cpu, nullptr);
         g_host.selected = nullptr;
     }
+    std::erase(g_host.aspaces, as);
     van_aspace_destroy(as);
+}
+
+// The end of a run: the kernel's address spaces it did not destroy
+void engine_end_run()
+{
+    if (g_host.cpu) van_cpu_set_aspace(g_host.cpu, nullptr);
+    g_host.selected = nullptr;
+    for (van_aspace* as : g_host.aspaces) van_aspace_destroy(as);
+    g_host.aspaces.clear();
+    g_host.translate = nullptr;
 }
 
 void engine_flush_tlb(void* aspace, uint64_t va, uint64_t len)
@@ -463,6 +527,7 @@ void run_on_engine_stack(void* p)
 
 uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, van_bridge_exit* out)
 {
+    leave_if_stopping();
     auto* as = static_cast<van_aspace*>(aspace);
     if (g_host.selected != as) {
         van_cpu_set_aspace(g_host.cpu, as);
@@ -503,7 +568,7 @@ int64_t dev_init(const char* options, uint64_t page_size, char* error, uint64_t 
         set_error(error, error_size, "the runtime's device ABI does not match");
         return -plat::kEPROTO;
     }
-    g_host.device_stack = plat::make_stack(kDeviceStack);
+    if (!g_host.device_stack) g_host.device_stack = plat::make_stack(kDeviceStack);
     if (!g_host.device_stack) {
         set_error(error, error_size, "no stack for the device runtime");
         return -plat::kENOMEM;
@@ -1001,6 +1066,10 @@ bool watchdog_start(std::string* why)
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
     sigemptyset(&sa.sa_mask);
     if (sigaction(kSampleSignal, &sa, nullptr) != 0) return why && (*why = "sigaction failed", false);
+    {
+        std::lock_guard<std::mutex> lock(g_watch.lock);
+        g_watch.stop = false;  // a run before this one stopped it
+    }
     g_watch.thread = van::runtime::start_host_thread(watchdog_loop);
     return true;
 }
@@ -1076,14 +1145,27 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out, std::string* 
     return ok || (why && (*why = path + ": read error", false));
 }
 
+// The window of an earlier run, whose kernel is gone: RAM writable again
+// (the kernel protects parts of it) and zero in every view, the files area
+// and the virtual area reserved again
+void reset_window()
+{
+    const uint64_t ram_len = g_host.ram_end - g_host.mem_start;
+    plat::protect(addr_of(g_host.mem_start), ram_len, VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE);
+    plat::discard(addr_of(g_host.mem_start), 0, ram_len);
+    plat::unmap(addr_of(g_host.ram_end), g_host.window_size - g_host.ram_end);
+}
+
 bool load(const van_kernel_host_options& o, std::string* why)
 {
     const uint64_t system_page = plat::system_page();
     uint64_t page = o.host_page_size ? o.host_page_size : system_page;
     if (page < system_page || (page & (page - 1)))
         return why && (*why = "the host page size must be a power of two of at least the system's", false);
-    g_host.host_page = page;
+    const uint64_t previous_page = g_host.host_page;
     g_host.cmdline = o.cmdline ? o.cmdline : "";
+    g_host.log = o.log;
+    g_host.log_opaque = o.log_opaque;
 
     if (!o.image || !plat::open_image(o.image, g_host.image, why)) return false;
     Image image;
@@ -1107,10 +1189,6 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.stall_ns = o.stall_ms == UINT64_MAX ? 0
                       : o.stall_ms         ? std::min<uint64_t>(o.stall_ms, 1ull << 40) * 1000000ull
                                            : kDefaultStallMs * 1000000ull;
-    g_host.text_end = image.text_end;
-    g_host.entry = image.entry;
-    g_host.mem_start = image.mem_start;
-    g_host.ram_end = ram;
     // the option file's settings of the host (the runtime reads it again,
     // and reports what is wrong with it)
     van::runtime::Config cfg;
@@ -1118,17 +1196,33 @@ bool load(const van_kernel_host_options& o, std::string* why)
     if (options.empty() || !van::runtime::load_config(options, cfg, nullptr)) cfg = van::runtime::Config{};
     g_host.qos_map = cfg.vcpu_qos;
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
+
+    // An earlier run's window: the same one for the same layout, else its
+    // RAM given back and a new one (the old stays reserved)
+    const bool reuse = g_host.base && previous_page == page && g_host.text_end == image.text_end &&
+                       g_host.mem_start == image.mem_start && g_host.ram_end == ram && g_host.layout_files == files &&
+                       g_host.layout_vmalloc == vmalloc;
+    if (g_host.base) reset_window();
+    g_host.host_page = page;
+    g_host.text_end = image.text_end;
+    g_host.entry = image.entry;
+    g_host.mem_start = image.mem_start;
+    g_host.ram_end = ram;
+    g_host.layout_files = files;
+    g_host.layout_vmalloc = vmalloc;
     g_host.files_end = ram + files;
     g_host.files_next = ram;
     g_host.window_size = ram + files + vmalloc;
-    g_host.base = plat::reserve_window(g_host.window_size, page, kUserTop, kWindowTop, why);
-    if (!g_host.base) return false;
+    if (!reuse) {
+        g_host.base = plat::reserve_window(g_host.window_size, page, kUserTop, kWindowTop, why);
+        if (!g_host.base) return false;
+    }
     van::runtime::set_kernel_services(&g_services);
 
     // the text, read-only and executable, in place; RAM from the first
-    // writable page, one memory object
+    // writable page, one memory object (zeroed above when reused)
     if (!plat::map_text(g_host.image, g_host.base, image.text_end, why)) return false;
-    if (!plat::create_ram(g_host.base + image.mem_start, ram - image.mem_start, why)) return false;
+    if (!reuse && !plat::create_ram(g_host.base + image.mem_start, ram - image.mem_start, why)) return false;
     place_writable(image, g_host.image.data, g_host.base);
     // the read-only part and the writable bytes are in the window now
     g_host.image.owned.clear();
@@ -1219,10 +1313,52 @@ void* vcpu_main(void* p)
         return nullptr;
     }
     g_host.entered.store(true, std::memory_order_release);
-    a->result = a->entry(&g_host.bridge);
+    if (sigsetjmp(g_host.leave, 0) == 0) {
+        g_host.can_leave = true;
+        a->result = a->entry(&g_host.bridge);
+    } else {
+        // left the kernel on a stop request (leave_if_stopping())
+        a->result = VAN_KERNEL_HOST_STOPPED;
+    }
+    g_host.can_leave = false;
+    g_host.entered.store(false, std::memory_order_release);
+    // The device runtime, which the kernel stops when it halts or reboots:
+    // stopped and gone, so a later run makes its own
+    van::runtime::destroy_current();
     // while this thread lives: the watchdog signals it
     watchdog_stop();
     return nullptr;
+}
+
+// What a run starts from (the fields an earlier run of the process left)
+void reset_run()
+{
+    g_host.stop_requested.store(false, std::memory_order_release);
+    g_host.pending.store(0, std::memory_order_release);
+    g_host.raises.store(0);
+    g_host.beats.store(0);
+    g_host.run_pc.store(0);
+    g_host.entered.store(false);
+    g_host.in_guest.store(false);
+    g_host.vcpu_known.store(false, std::memory_order_release);
+    g_host.fault_hook.store(nullptr, std::memory_order_release);
+    g_host.maps.store(0);
+    g_host.unmaps.store(0);
+    g_host.protects.store(0);
+    g_host.discards.store(0);
+    g_host.refused.store(0);
+    g_host.stalls.store(0);
+    g_host.stall_pc.store(~0ull);
+    g_host.hint.store(~0ull);
+    g_host.qos_changes.store(0);
+    g_host.qos = -1;
+    g_host.qos_now.store(-1);
+    for (auto& ns : g_host.qos_ns) ns.store(0);
+    g_host.qos_since.store(0);
+    g_host.on_device_stack = false;
+    std::lock_guard<std::mutex> lock(g_host.timer_lock);
+    g_host.timer_deadline = 0;
+    g_host.timer_period = 0;
 }
 
 }  // namespace
@@ -1238,12 +1374,14 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         set_error(error, error_size, "bad options");
         return -1;
     }
-    if (g_host.base) {
-        set_error(error, error_size, "a kernel ran in this process already");
+    if (g_host.running.exchange(true)) {
+        set_error(error, error_size, "a kernel runs in this process");
         return -1;
     }
+    reset_run();
     if (!load(*options, &why) || !platform::timer_start(timer_expired, &why)) {
         set_error(error, error_size, why.c_str());
+        g_host.running.store(false);
         return -1;
     }
     heartbeat_start();
@@ -1266,6 +1404,8 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     pthread_attr_destroy(&attr);
     platform::timer_stop();
     heartbeat_stop();
+    // the kernel's address spaces it left (the engine and its vCPU stay)
+    engine_end_run();
 
     char line[256];
     const int len = std::snprintf(
@@ -1284,7 +1424,21 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
                                     static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
         if (n > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(n), sizeof(line) - 1));
     }
+    if (result == VAN_KERNEL_HOST_STOPPED) {
+        static const char stopped[] = "van-kernel: the kernel left on a stop request\n";
+        log_text(stopped, sizeof(stopped) - 1);
+    }
+    g_host.running.store(false, std::memory_order_release);
     return result;
+}
+
+extern "C" int van_kernel_host_request_stop(void)
+{
+    if (!g_host.running.load(std::memory_order_acquire)) return -1;
+    g_host.stop_requested.store(true, std::memory_order_release);
+    // out of an idle wait or an engine run, to where it leaves
+    wake_vcpu();
+    return 0;
 }
 
 extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)

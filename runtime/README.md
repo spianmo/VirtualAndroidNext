@@ -18,7 +18,7 @@ the fault hook).
 |---|---|
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
-| `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`) |
+| `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
@@ -71,6 +71,12 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   the extensions' `start`.
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
   `stop`, forwards, the loops, then the board, then disk flushes.
+- `destroy_current()` (the freestanding kernel's host, when a run ended):
+  stops the runtime if the kernel did not and deletes it, so the next run
+  of the process makes a new one. `current_lock()` guards `current()`
+  for callers outside the kernel's thread (the in-process guest's input
+  and clipboard): shared while they use it, exclusive while it is made
+  and deleted.
 - Every runtime thread runs with every signal blocked
   (`start_host_thread()`): the kernel's host signals reach only its own
   thread.
@@ -329,11 +335,27 @@ van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
 ```
 
 `van_kernel_host_run()` (`include/van/kernel_host.h`; Linux and macOS)
-runs a freestanding kernel image once in this process and returns its halt
-status, or 256 when the guest asks for a reboot; the launcher
+runs a freestanding kernel image in this process and returns its halt
+status, 256 when the guest asks for a reboot, or 257 when it left on a
+stop request (`van_kernel_host_request_stop()`); the launchers
 (`van-kernel`, with the Android extension when `services/` is built;
-`van-kernel-test`, with the test extension, a test target) then executes
-itself again with the same arguments, as the Linux-host kernel does. The
+`van-kernel-test`, with the test extension, a test target; van-run's
+kernel process) then execute themselves again with the same arguments, as
+the Linux-host kernel does; the in-process guest runs it again in the same
+process. A run ends with the device runtime stopped and deleted
+(`destroy_current()`), the kernel's address spaces destroyed (the engine
+and its vCPU stay) and the timer and heartbeat threads joined; the next
+run reuses the window when the image and the layout (RAM, files area,
+virtual area, host page) are the same (RAM made writable and zeroed with
+`discard`, the files area and the virtual area reserved again, the
+writable segments placed again), else reserves another (the old one stays
+reserved). The guest's clock goes on across runs: the time between them
+and the system's sleep then are not suspended time (`GuestClock::resume()`).
+A stop request makes the vCPU leave the kernel at its next idle wait,
+engine run or timer change (`siglongjmp` back to the vCPU thread's start:
+none of them holds a host lock); the kernel's state is discarded.
+`van_kernel_host_options.log` takes the host's and the kernel's log lines
+(else standard error). The
 image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
 packages, below). The kernel arguments are the command line (`mem=`,
 `initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its

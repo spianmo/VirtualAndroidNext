@@ -220,7 +220,13 @@ uint64_t realtime_ns() { return now_ns(CLOCK_REALTIME); }
 
 bool timer_start(void (*expired)(), std::string*)
 {
-    g_timer.expired = expired;
+    {
+        std::lock_guard<std::mutex> lock(g_timer.lock);
+        g_timer.expired = expired;
+        g_timer.stop = false;  // a run before this one stopped it
+        g_timer.deadline = 0;
+        g_timer.period = 0;
+    }
     g_timer.thread = van::runtime::start_host_thread(timer_loop);
     return true;
 }

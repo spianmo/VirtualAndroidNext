@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -92,6 +93,10 @@ public:
     // destroys the board and closes the backends.
     void stop();
     bool started() const { return started_; }
+    // stop() began: the board may be gone (read under current_lock())
+    bool stopped() const { return stopped_; }
+    // The adb forward's port (option adb.forward), 0 without one
+    uint16_t adb_port() const;
 
     const Config& config() const { return config_; }
     UserMode mode() const { return mode_; }
@@ -178,6 +183,16 @@ std::thread start_host_thread(std::function<void()> fn);
 
 // The process's runtime (set by the C ABI's van_um_host_init), or null.
 Runtime* current();
+// Stops (if the kernel did not) and destroys the process's runtime, so
+// that a later van_um_host_init() makes a new one: the freestanding
+// kernel's host when a run ended (a reboot or another boot in the same
+// process). Not while the kernel runs.
+void destroy_current();
+// Serializes the users of current() outside the kernel's thread (an
+// embedder's input and clipboard calls) with its creation and destruction:
+// held shared while using it, exclusively by van_um_host_init() and
+// destroy_current().
+std::shared_mutex& current_lock();
 
 }  // namespace van::runtime
 

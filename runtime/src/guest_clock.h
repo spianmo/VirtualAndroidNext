@@ -65,6 +65,21 @@ public:
         started_.store(true, std::memory_order_release);
     }
 
+    // The heartbeat starts again after a pause in which no kernel ran (the
+    // next run of the process): neither the time since the last look nor
+    // the system's sleep since is suspended time. start() the first time.
+    void resume()
+    {
+        if (!started_.load(std::memory_order_acquire)) return start();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (continuous_) {
+            const uint64_t s = sleep_now();
+            const uint64_t slept = slept_.load(std::memory_order_relaxed);
+            sleep_base_ = s > slept ? s - slept : 0;
+        }
+        last_.store(host_(), std::memory_order_release);
+    }
+
     // The guest's time in ns (any thread)
     uint64_t now()
     {

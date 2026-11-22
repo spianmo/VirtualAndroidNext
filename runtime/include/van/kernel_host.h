@@ -4,8 +4,8 @@
  * freestanding kernel"): loads the image into a window it reserves, fills
  * the bridge table (van/kernel_bridge.h) with the runtime's implementation
  * (memory, time, the engine, the device runtime) and runs the kernel on a
- * vCPU thread of its own. A C ABI, for the launcher (van-kernel) and,
- * later, the application.
+ * vCPU thread of its own. A C ABI, for the launchers (van-kernel, van-run)
+ * and the in-process guest of an application (van/vm.h).
  */
 #ifndef VAN_KERNEL_HOST_H
 #define VAN_KERNEL_HOST_H
@@ -38,17 +38,45 @@ struct van_kernel_host_options {
 	 * frame chain, again every minute while it lasts.
 	 */
 	uint64_t stall_ms;
+	/*
+	 * The host's and the kernel's log lines (the bridge's log, the host's
+	 * "van-kernel: " lines), whole lines with their newline, from any
+	 * thread, also from the vCPU's signal handler (the kernel's fault
+	 * hook may log): write them at once (write(2)), take no lock. NULL:
+	 * standard error.
+	 */
+	void (*log)(void *opaque, const char *text, uint64_t len);
+	void *log_opaque;
 };
 
+/* van_kernel_host_run() of a kernel that left on van_kernel_host_request_stop() */
+#define VAN_KERNEL_HOST_STOPPED 257ll
+
 /*
- * Runs the kernel once, in this process: returns the kernel's halt status
- * (0..255) or VAN_BRIDGE_REBOOT (256) when the guest asked for a reboot,
- * which needs a fresh process (the launcher executes itself again); -1
- * with a reason in error when the image cannot run. Called once per
- * process.
+ * Runs the kernel in this process until it ends: returns the kernel's halt
+ * status (0..255), VAN_BRIDGE_REBOOT (256) when the guest asked for a
+ * reboot, or VAN_KERNEL_HOST_STOPPED (257) after a stop request; -1 with a
+ * reason in error when the image cannot run. When it returns, the device
+ * runtime has stopped and is gone, so it may be called again in the same
+ * process (an in-process reboot, another boot after a stop), one run at a
+ * time: the window is reused when the image and the memory layout (RAM,
+ * files area, virtual area) are the same, RAM is zeroed, the files area
+ * and the virtual area are reserved again and the image's writable
+ * segments placed again; a run of another layout reserves a new window
+ * (the old one stays reserved, its RAM given back).
  */
 int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);
+
+/*
+ * Asks the running kernel to stop (any thread): the vCPU leaves the kernel
+ * at its next idle wait, engine run or timer change, where it holds no
+ * host lock, and the host stops the device runtime (Runtime::stop(): the
+ * extensions, the device threads, the board, disk flushes); the guest gets
+ * no shutdown (a power cut for its file systems). 0, or -1 when no kernel
+ * runs. The kernel's state is discarded.
+ */
+int van_kernel_host_request_stop(void);
 
 /*
  * The window calls of the kernel (the bridge's mem_map, mem_unmap,
@@ -96,7 +124,11 @@ struct van_kernel_host_stats {
 	uint64_t slept_ns;
 };
 
-/* Fills out with the counts so far (any thread); 0, or -1 for a bad size */
+/*
+ * Fills out with the counts of the run in progress or the last one (the
+ * suspensions and the system's sleep: of the process) (any thread); 0, or
+ * -1 for a bad size
+ */
 int van_kernel_host_get_stats(struct van_kernel_host_stats *out);
 
 #ifdef __cplusplus
