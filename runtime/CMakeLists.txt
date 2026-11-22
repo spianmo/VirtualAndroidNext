@@ -6,6 +6,9 @@
 #                               interrupt kick and the C ABI of
 #                               include/van/um_host.h; linked into the Linux
 #                               kernel's host bundle by kernel/scripts/build.sh
+#   van_runtime_instance        an instance's boot planned (src/instance.h)
+#                               for van-run and libvan_vm; not in the
+#                               kernel's host bundle (no streams there)
 #   van_runtime_android         the Android extension: pipe services and the
 #                               host renderer (with services/)
 #   van_runtime_test_extension  test pipe services for the kernel's board
@@ -31,7 +34,6 @@ add_library(van_runtime STATIC
     src/config.cpp
     src/device_memory.cpp
     src/host_io.cpp
-    src/instance.cpp
     src/json.cpp
     src/runtime.cpp
     src/um_host.cpp
@@ -45,6 +47,12 @@ target_link_libraries(van_runtime PUBLIC van::devices)
 # exception runtime); RTTI as the devices library it extends.
 van_target_defaults(van_runtime NO_EXCEPTIONS)
 target_compile_options(van_runtime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+
+# An instance's boot planned (src/instance.h) for van-run and the in-process
+# guest; not in the kernel's host bundle, whose C++ runtime has no streams.
+add_library(van_runtime_instance STATIC src/instance.cpp)
+target_link_libraries(van_runtime_instance PUBLIC van_runtime)
+van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 
 # The Android extension ("android"): the pipe services of services/ and the
 # host renderer of gfx/ (loaded with dlopen(); only its C header is used
@@ -117,7 +125,7 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
     # van-run: an instance (boot.json) booted in a child process, with its
     # logs, timeout and reboots (README.md, Running Android with van-run)
     add_executable(van-run src/van_run_main.cpp)
-    target_link_libraries(van-run PRIVATE van_kernel_host)
+    target_link_libraries(van-run PRIVATE van_kernel_host van_runtime_instance)
     if(TARGET van_runtime_android)
         target_link_libraries(van-run PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
@@ -130,7 +138,7 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
         add_library(van_vm SHARED src/vm.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
-        target_link_libraries(van_vm PRIVATE van_kernel_host
+        target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
         target_link_options(van_vm PRIVATE
             "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
@@ -255,7 +263,7 @@ if(NOT VAN_HOST_RUNNABLE)
 endif()
 
 add_executable(van-runtime-test-config tests/test_config.cpp)
-target_link_libraries(van-runtime-test-config PRIVATE van_runtime)
+target_link_libraries(van-runtime-test-config PRIVATE van_runtime_instance)
 target_include_directories(van-runtime-test-config PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(TARGET van_images)
     target_link_libraries(van-runtime-test-config PRIVATE van_images)
