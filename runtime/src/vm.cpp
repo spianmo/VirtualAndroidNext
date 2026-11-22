@@ -239,6 +239,37 @@ int key_press(const vmi::KeyStroke& k)
     return rc ? -1 : 0;
 }
 
+// The key strokes of a text go one at a time: the next once the guest's
+// driver passed the last one's events on to evdev and kKeyGap later (for
+// Android's InputReader to read them). A burst overruns evdev's buffer for
+// qwerty2 before the reader reads it, and the reader then drops keys.
+constexpr auto kKeyGap = std::chrono::milliseconds(16);
+
+// Every keyboard event passed on by the guest's driver; false at the
+// deadline or without a run
+bool keys_delivered(std::chrono::steady_clock::time_point deadline)
+{
+    for (;;) {
+        const int n = with_runtime([](Runtime& rt) {
+            const auto* kb = rt.board().keyboard();
+            return kb ? (kb->undelivered_events() ? 1 : 0) : -1;
+        });
+        if (n == 0) return true;
+        if (n < 0 || std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+int type_keys(const std::vector<vmi::KeyStroke>& keys, uint32_t timeout_ms)
+{
+    for (const vmi::KeyStroke& k : keys) {
+        if (key_press(k) != 0) return -1;
+        if (!keys_delivered(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms))) return -1;
+        std::this_thread::sleep_for(kKeyGap);
+    }
+    return 0;
+}
+
 // The guest's clipboard monitor sets the clip right after it read the
 // host's text (it sends no echo): the paste key waits this much more
 constexpr auto kClipSettle = std::chrono::milliseconds(300);
@@ -456,15 +487,11 @@ VAN_VM_EXPORT int van_vm_key(van_vm* vm, uint32_t code, int down)
 VAN_VM_EXPORT int van_vm_text(van_vm* vm, const char* utf8, size_t len, uint32_t timeout_ms)
 {
     if (!vm || (!utf8 && len)) return -1;
-    int rc = 0;
     for (const vmi::TextStep& step : vmi::plan_text(std::string_view(utf8 ? utf8 : "", len))) {
-        if (!step.paste.empty()) {
-            if (paste(step.paste, timeout_ms) != 0) return -1;
-            continue;
-        }
-        for (const vmi::KeyStroke& k : step.keys) rc |= key_press(k);
+        if (step.paste.empty() ? type_keys(step.keys, timeout_ms) != 0 : paste(step.paste, timeout_ms) != 0)
+            return -1;
     }
-    return rc ? -1 : 0;
+    return 0;
 }
 
 VAN_VM_EXPORT int van_vm_paste(van_vm* vm, const char* utf8, size_t len, uint32_t timeout_ms)

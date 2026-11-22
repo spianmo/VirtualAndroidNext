@@ -132,10 +132,13 @@ int van_vm_release_touches(van_vm *vm);
 /* A Linux key code (KEY_*: the stock qwerty2.kl's) down (1) or up (0) */
 int van_vm_key(van_vm *vm, uint32_t code, int down);
 /* Committed text (an input method's): characters of the US layout as key
- * presses, the rest through the guest's clipboard and the paste key once
- * the guest's clipboard monitor read the text (up to timeout_ms each,
- * then 300 ms for it to set the clip); 0 when all of it went out, -1
- * otherwise. The guest's clipboard keeps the pasted text. */
+ * presses, one stroke at a time (the next once the guest's driver passed
+ * the last one on, up to timeout_ms, and 16 ms later), the rest through
+ * the guest's clipboard and the paste key once the guest's clipboard
+ * monitor read the text (up to timeout_ms each, then 300 ms for it to set
+ * the clip); 0 when all of it went out, -1 otherwise (a key the device
+ * dropped, a wait that timed out: what came before it went out). The
+ * guest's clipboard keeps the pasted text. */
 int van_vm_text(van_vm *vm, const char *utf8, size_t len, uint32_t timeout_ms);
 
 /* Text into the guest's focused field at once: the guest's clipboard set

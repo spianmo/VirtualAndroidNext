@@ -374,7 +374,10 @@ such paths).
   (`vm_input.h`: the nearest unit whose pixel in Android's mapping is the
   point), Linux key codes of the stock qwerty2.kl to the virtio keyboard.
   Committed text (`van_vm_text()`, an input method's): ASCII characters of
-  the US layout as key presses (Shift around the shifted ones), everything
+  the US layout as key presses (Shift around the shifted ones; one stroke
+  at a time, the next once the guest's driver passed the last one's events
+  on to evdev and 16 ms later: a burst overruns evdev's buffer of 64
+  events for qwerty2 before Android's InputReader reads it), everything
   else (CJK, accented letters, emoji) through the guest's clipboard and
   the paste key (`KEY_PASTE`, a TextView's paste): the guest's clipboard
   service is set, and once the guest's clipboard monitor read the text,
