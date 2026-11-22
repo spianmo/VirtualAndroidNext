@@ -609,3 +609,53 @@ TEST(flush_tlb_resets_links_into_the_page) {
     CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
     CHECK_EQ(g.st.x[0], 2);
 }
+
+TEST(blocks_invalidated_counted_once_by_the_engine) {
+    // A block killed in a space that several vCPUs have selected counts on
+    // each of them (van_stats) and once for the engine; one killed in a
+    // space no vCPU has selected only for the engine; those of a destroyed
+    // space not at all.
+    std::vector<uint32_t> code;
+    for (int i = 0; i < 8; ++i) code.push_back(addi(2, 2, 1));
+    code.push_back(svc(0));
+    van_engine_config cfg{};
+    cfg.max_block_insns = 4;  // three blocks
+    Guest g(&cfg);
+    g.load(kCode, code);
+    const van_mmu_ops ops{&Guest::translate};
+    van_cpu* others[2] = {van_cpu_create(g.e), van_cpu_create(g.e)};
+    for (van_cpu* c : others) van_cpu_set_aspace(c, g.as);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    const uint64_t blocks = g.stats().blocks_translated;
+    CHECK(blocks >= 2);
+    auto summed = [&] {
+        uint64_t n = g.stats().blocks_invalidated;
+        for (van_cpu* c : others) {
+            van_stats s;
+            van_cpu_get_stats(c, &s);
+            n += s.blocks_invalidated;
+        }
+        return n;
+    };
+    CHECK_EQ(van_engine_blocks_invalidated(g.e), 0);
+    van_aspace_invalidate_all(g.as);
+    CHECK_EQ(van_engine_blocks_invalidated(g.e), blocks);
+    CHECK_EQ(summed(), 3 * blocks);
+
+    // a second space, its blocks translated by vCPU 0, then left
+    van_aspace* other = van_aspace_create(g.e, &ops, &g);
+    van_cpu_set_aspace(g.c, other);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_invalidate_all(other);
+    CHECK_EQ(van_engine_blocks_invalidated(g.e), 2 * blocks);
+    CHECK_EQ(summed(), 3 * blocks);
+
+    // translated again and destroyed: no invalidation
+    van_cpu_set_aspace(g.c, other);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    van_aspace_destroy(other);
+    CHECK_EQ(van_engine_blocks_invalidated(g.e), 2 * blocks);
+    van_cpu_set_aspace(g.c, g.as);
+    for (van_cpu* c : others) van_cpu_destroy(c);
+}

@@ -45,7 +45,7 @@ int van_test_c_api(void) {
     const van_precompiled_block none = {0, NULL, 0, 0, NULL, NULL};
     const int ok = kind == VAN_EXIT_SYSCALL && st.x[0] == 42 && ex.pc == 0x200008 &&
                    VAN_PROFILE_HWCAP == 0x32BFFFull && n == 1 && pe.count == 1 && pe.nwords == 2 &&
-                   pe.hash == van_code_hash(c_page, 2) &&
+                   pe.hash == van_code_hash(c_page, 2) && van_engine_blocks_invalidated(e) == 0 &&
                    van_engine_register_precompiled(e, &none) == 0;
     van_engine_destroy(e);
     return ok;

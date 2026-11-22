@@ -823,7 +823,8 @@ void run_on_engine_stack(void* p)
 // n the first number not taken. The counts are the engine's since it
 // started, summed over the vCPUs: the calling vCPU's as they are, another
 // vCPU's as of the end of its last run, or as they are once its carrier
-// ended (ended: every carrier was joined)
+// ended (ended: every carrier was joined); the blocks invalidated are the
+// engine's own count
 void profile_report(const char* when, bool ended)
 {
     constexpr size_t kWords = sizeof(van_stats) / sizeof(uint64_t);
@@ -853,6 +854,8 @@ void profile_report(const char* when, bool ended)
     }
     van_stats s{};
     std::memcpy(&s, sum, sizeof(s));
+    // each block once, not once for every vCPU that had its space selected
+    s.blocks_invalidated = van_engine_blocks_invalidated(g_host.engine);
     uint64_t runs = 0, other = 0;
     for (int i = 0; i < 16; i++) runs += x[i];
     for (int i = 0; i < 16; i++)

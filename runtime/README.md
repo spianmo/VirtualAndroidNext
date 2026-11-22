@@ -678,7 +678,9 @@ The bridge's errors are Linux errno values on both.
   engine and idle, summed over the vCPUs; runs by exit kind: syscall,
   page fault, irq, budget, other; the engine's counters, `van_stats`,
   summed over the vCPUs: the reporting vCPU's as they are, another's as of
-  the end of its last run, every one's final counts at the return; then
+  the end of its last run, every one's final counts at the return, but
+  the blocks invalidated counted once each by the engine,
+  `van_engine_blocks_invalidated()`; then
   `<n> vCPUs, <s>/<s>/... s in the engine`, each vCPU's engine time) and
   writes the profile as a hot-set file
   `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number

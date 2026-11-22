@@ -410,6 +410,7 @@ bool kill_block(van_engine* e, Block* b) {
     if (t.link == &b->self) store_pair(&t, 1, reinterpret_cast<uint64_t>(&e->sentinel));
     as->live_blocks--;
     e->live_bytes -= b->bytes;
+    if (!as->destroying) e->blocks_invalidated.fetch_add(1, std::memory_order_relaxed);
     for (van_cpu* c : e->cpus)
         if (c->as.load(std::memory_order_relaxed) == as) c->blocks_invalidated.fetch_add(1, std::memory_order_relaxed);
     retire(e, b);
@@ -918,6 +919,7 @@ void van_aspace_destroy(van_aspace* as) {
             bank_flush(c, b);
             b.as = nullptr;
         });
+        as->destroying = true;
         kill_all(e, as);
         // No vCPU has the space selected, and switching away cleared their
         // rings: its retired blocks are unreachable now.
@@ -1102,6 +1104,10 @@ void van_cpu_get_stats(const van_cpu* c, van_stats* out) {
     *out = c->stats;
     out->blocks_invalidated = c->blocks_invalidated.load(std::memory_order_relaxed);
     out->tlb_flushes = c->tlb_flushes.load(std::memory_order_relaxed);
+}
+
+uint64_t van_engine_blocks_invalidated(const van_engine* e) {
+    return e ? e->blocks_invalidated.load(std::memory_order_relaxed) : 0;
 }
 
 void van_cpu_state_init(van_cpu_state* st) { std::memset(st, 0, sizeof(*st)); }

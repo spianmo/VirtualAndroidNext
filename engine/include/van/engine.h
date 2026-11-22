@@ -181,7 +181,9 @@ typedef struct van_stats {
     uint64_t tlb_fills;
     uint64_t tlb_flushes;       /* full flushes */
     uint64_t slow_accesses;     /* loads/stores completed by the slow path */
-    uint64_t blocks_invalidated;/* in this vCPU's current address space */
+    uint64_t blocks_invalidated;/* in this vCPU's current address space (a block of a space that
+                                   several vCPUs have selected counts on each of them; the engine's
+                                   own count is van_engine_blocks_invalidated()) */
     uint64_t blocks_precompiled;/* translations by this vCPU that enter precompiled code */
     uint64_t insns_entered;     /* guest instructions of the blocks entered (charged to the budget) */
     uint64_t translate_ns;      /* time spent translating (profiling engines only), host monotonic clock */
@@ -244,6 +246,11 @@ void van_cpu_post(van_cpu* c, uint32_t bits);
 void van_cpu_clear(van_cpu* c, uint32_t bits);
 uint32_t van_cpu_pending(const van_cpu* c);
 void van_cpu_get_stats(const van_cpu* c, van_stats* out);
+/* Translations dropped from address spaces that stay (invalidations of
+   their code or mappings, evictions for the cache budget), each counted
+   once whichever vCPUs have the space selected; not those of destroyed
+   spaces. Monotonic; any thread. */
+uint64_t van_engine_blocks_invalidated(const van_engine* e);
 
 /* Zeroes the register file (pc 0, NZCV clear, FPCR/FPSR 0). */
 void van_cpu_state_init(van_cpu_state* st);

@@ -473,6 +473,9 @@ struct van_engine {
     std::vector<van::Block*> dead;         // retired, in retire order, not yet freed
     std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
+    // blocks killed in spaces that stay (van_engine_blocks_invalidated();
+    // written under the mutex, read on any thread)
+    std::atomic<uint64_t> blocks_invalidated{0};
     std::atomic<uint64_t> code_gen[van::kCodeGenBuckets]{};
     // One live block per (cache key, host code page), which another address
     // space mapping that page at that PC copies instead of translating
@@ -504,6 +507,7 @@ struct van_aspace {
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
     uint64_t live_blocks = 0;
     uint64_t last_used = 0;                           // use_clock when last selected or left (mutex)
+    bool destroying = false;                          // its blocks go with it (mutex)
     std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
 };
 
