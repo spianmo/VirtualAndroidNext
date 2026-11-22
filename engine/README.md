@@ -363,8 +363,12 @@ under a guest root, file-backed blocks whose words differ from the files. `van-u
   translated (slot 31 SP, slot 34 reads zero, slot 35 absorbs writes).
   Operand words use byte-wide register fields (`rd[7:0] rn[15:8] rm[23:16]
   a[31:24]`) with immediates at bit 24 (loads/stores) or bit 32. Gadget
-  families are generic (registers decoded from the operand); there are no
-  baked-register specializations yet.
+  families are generic (registers decoded from the operand), except the
+  loads and stores with SP as their base (immediate offset, pre- and
+  post-index; integer, pair and FP/SIMD): their gadgets read SP at its
+  fixed displacement, and the block's first such access folds in the SP
+  alignment check (a `_sp_c` gadget instead of `sp_check` and the access;
+  a misaligned SP leaves with the PC of the entry before the cursor).
 - Gadget names exist only in the tests (`tests/gadget_names.h`); the library
   carries the gadget addresses.
 - `pre_call` is the only gadget that calls code outside the engine: it

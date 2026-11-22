@@ -1133,6 +1133,9 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             ex = c->hexit;
             done = true;
             break;
+        case VAN_VC_EXIT_SPALIGN_AT:
+            st->pc = pc_of(a.exit_block, a.exit_cursor);
+            [[fallthrough]];
         case VAN_VC_EXIT_SPALIGN:
             ex = {};
             ex.kind = VAN_EXIT_SP_ALIGNMENT;

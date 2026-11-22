@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <new>
 #include <type_traits>
 
@@ -71,6 +72,8 @@ void Tx::next_insn() {
 }
 
 void Tx::emit(Gid g, uint64_t op) {
+    last_gid = g;
+    last_at = w.size();
     w.push_back(gaddr(g));
     w.push_back(op);
 }
@@ -1065,6 +1068,25 @@ inline int64_t sext_at(uint32_t insn, int lsb, unsigned width) {
     return int64_t((v ^ m) - m);
 }
 
+// The gadget of a load or store with SP as its base (immediate offset,
+// pre- or post-index): SP's displacement baked in, with SP's alignment check
+// folded in (check) or not; G_COUNT for gadgets without such a variant.
+Gid sp_variant(Gid g, bool check) {
+    static const std::vector<std::pair<Gid, Gid>> table = [] {
+        std::vector<std::pair<Gid, Gid>> t(G_COUNT, {G_COUNT, G_COUNT});
+        for (size_t k = 0; k < std::size(kLdSt); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kLdSt[k][m][0]] = {kLdStSp[k][m], kLdStSpC[k][m]};
+        for (size_t k = 0; k < std::size(kLdStPair); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kLdStPair[k][m]] = {kLdStPairSp[k][m], kLdStPairSpC[k][m]};
+        for (size_t k = 0; k < std::size(kVLdSt); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kVLdSt[k][m][0]] = {kVLdStSp[k][m], kVLdStSpC[k][m]};
+        for (size_t k = 0; k < std::size(kVLdStPair); ++k)
+            for (size_t m = 0; m < 3; ++m) t[kVLdStPair[k][m]] = {kVLdStPairSp[k][m], kVLdStPairSpC[k][m]};
+        return t;
+    }();
+    return check ? table[g].second : table[g].first;
+}
+
 // A load, store, exclusive or atomic with SP as its base checks SP's
 // alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
 bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
@@ -1165,11 +1187,26 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         const uint32_t idx0 = t.idx;
         const size_t s0 = t.slot_start.size();
         t.form = f;
-        if (f && f->status == FormStatus::Impl && !sp_checked && checks_sp_alignment(f, insn)) {
+        const bool sp_access = f && f->status == FormStatus::Impl && checks_sp_alignment(f, insn);
+        const bool sp_check = sp_access && !sp_checked;
+        if (sp_check) {
             t.emit(G_sp_check, t.pc);
             sp_checked = true;
         }
-        if (!f || !f->emit(t, insn)) {
+        const size_t at = t.w.size();  // the instruction's own first word
+        const bool emitted = f && f->emit(t, insn);
+        if (emitted && sp_access && t.idx == idx0 && t.w.size() == at + 2 && t.last_at == at &&
+            t.fixes.size() == x0) {
+            // one plain load or store through SP: its SP gadget, which
+            // takes over the alignment check
+            const Gid v = sp_variant(t.last_gid, sp_check);
+            if (v != G_COUNT) {
+                t.w[w0] = gaddr(v);
+                t.w[w0 + 1] = t.w[at + 1];
+                t.w.resize(w0 + 2);
+            }
+        }
+        if (!emitted) {
             t.w.resize(w0);
             t.recs.resize(r0);
             t.fixes.resize(x0);

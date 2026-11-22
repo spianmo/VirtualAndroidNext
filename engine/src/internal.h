@@ -315,6 +315,8 @@ struct Tx {
 
     uint64_t pc = 0;   // current instruction
     uint32_t idx = 0;  // its index in the block
+    Gid last_gid = G_COUNT;  // the gadget emit() appended last, at word last_at
+    size_t last_at = 0;
     bool ended = false;
     const FormDesc* form = nullptr;  // form of the instruction being emitted
 

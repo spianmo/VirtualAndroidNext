@@ -301,9 +301,14 @@ TEST(sp_alignment_exit) {
     g.load(kCode + 0x400, {ldr_u(3, 1, SP, 0), ldr_u(3, 2, SP, 8), stp_x(1, 2, SP, -16) | (3u << 23),
                            subi(SP, SP, 32), ldr_u(3, 3, SP, 0), addi(SP, SP, 8), ldr_u(3, 4, SP, 0),
                            svc(0)});
-    int checks = 0;
-    for (const std::string& n : block_gadgets(g, kCode + 0x400)) checks += n == "sp_check";
+    int checks = 0, sp = 0;
+    for (const std::string& n : block_gadgets(g, kCode + 0x400)) {
+        const bool folded = n.size() > 5 && n.compare(n.size() - 5, 5, "_sp_c") == 0;
+        checks += n == "sp_check" || folded;
+        sp += folded || (n.size() > 3 && n.compare(n.size() - 3, 3, "_sp") == 0);
+    }
     CHECK_EQ(checks, 2);
+    CHECK_EQ(sp, 5);  // every access through SP has its SP gadget
     g.st.sp = kData + 0x800;
     CHECK_EQ(g.run(kCode + 0x400), VAN_EXIT_SP_ALIGNMENT);
     CHECK_EQ(g.ex.pc, kCode + 0x418);

@@ -89,6 +89,7 @@ CODE = {  # values returned in w0 to van_enter's caller
     "VC_EXIT_PCALIGN": 22, # state->pc is a misaligned branch target
     "VC_EXIT_HELPER": 23,  # a helper filled vcpu's exit record
     "VC_EXIT_SPALIGN": 24, # state->pc is a load/store whose SP base is misaligned
+    "VC_EXIT_SPALIGN_AT": 25,  # the entry before the cursor is such a load/store
 }
 DESC = {  # slow-path access descriptors (van_h_mem)
     "D_SIZE_MASK": 0x7, "D_SIGNED": 0x8, "D_DEST64": 0x10, "D_STORE": 0x20,
@@ -1470,6 +1471,136 @@ def gen_cache_va(b: Bank) -> None:
           + NEXT + ["1:"] + call_helper("van_h_dc_va", ["mov x1, x9", "mov x2, x22", "mov w3, #0"]))
 
 
+def address_sp(mode: str, check: bool) -> list[str]:
+    """Tagged address into x9 for a base of SP (its displacement baked in),
+    after the SP alignment check when check is set (fails to label 7)."""
+    out = [f"ldr x9, [x20, #{ST['ST_SP']}]"]
+    if check:
+        out += ["and x11, x9, #15", "cbnz x11, 7f"]
+    if mode in ("off", "pre"):
+        out += ["add x9, x9, x22, asr #24"]
+    return out
+
+
+def writeback_sp(mode: str) -> list[str]:
+    if mode == "pre":
+        return [f"str x9, [x20, #{ST['ST_SP']}]"]
+    if mode == "post":
+        return ["add x11, x9, x22, asr #24", f"str x11, [x20, #{ST['ST_SP']}]"]
+    return []
+
+
+SP_FAIL = ["7:", f"mov w0, #{CODE['VC_EXIT_SPALIGN_AT']}", "b S(van_leave)"]
+
+
+def gen_sp_access(b: Bank) -> None:
+    """Loads and stores with SP as their base (immediate offset, pre- and
+    post-index): SP's displacement baked in, and with SP's alignment check
+    folded in for the first such access of a block (_c). Same operands and
+    slow paths as the generic gadgets; a misaligned SP leaves with
+    VC_EXIT_SPALIGN_AT, the PC from the cursor."""
+    sp_modes = ("off", "pre", "post")
+    for check in (False, True):
+        sfx = "_c" if check else ""
+        t = []
+        for name, size, insn, store, signed, dest64 in LDST:
+            row = []
+            for mode in sp_modes:
+                desc = desc_of(size, store, signed, dest64, wb=None if mode == "off" else mode)
+                body = address_sp(mode, check)
+                if store:
+                    body += ldslot("x15", "x2", 0)
+                body += ["and x10, x9, " + UNTAG]
+                body += probe("x24" if store else "x23", 1 << size, "1f")
+                body += [insn] + writeback_sp(mode)
+                if not store:
+                    body += stslot("x15", "x2", 0)
+                body += NEXT + ["1:"] + call_helper("van_h_mem", [
+                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
+                if check:
+                    body += SP_FAIL
+                row.append(b.add(f"{name}_{mode}_sp{sfx}", body))
+            t.append(row)
+        b.table(f"kLdStSp{'C' if check else ''}", [len(LDST), 3], t)
+
+        pairs = [
+            ("stpw", 2, "stp w6, w7, [x12]", True, False, False),
+            ("ldpw", 2, "ldp w6, w7, [x12]", False, False, False),
+            ("ldpsw", 2, "ldpsw x6, x7, [x12]", False, True, True),
+            ("stpx", 3, "stp x6, x7, [x12]", True, False, False),
+            ("ldpx", 3, "ldp x6, x7, [x12]", False, False, False),
+        ]
+        t = []
+        for name, size, insn, store, signed, dest64 in pairs:
+            row = []
+            for mode in sp_modes:
+                desc = desc_of(size, store, signed, dest64, pair=True, wb=None if mode == "off" else mode)
+                body = address_sp(mode, check)
+                if store:
+                    body += ldslot("x6", "x2", 0) + ldslot("x7", "x4", 16)
+                body += ["and x10, x9, " + UNTAG]
+                body += probe("x24" if store else "x23", 2 << size, "1f")
+                body += ["add x12, x10, x14", insn] + writeback_sp(mode)
+                if not store:
+                    body += stslot("x6", "x2", 0) + stslot("x7", "x4", 16)
+                body += NEXT + ["1:"] + call_helper("van_h_mem", [
+                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
+                if check:
+                    body += SP_FAIL
+                row.append(b.add(f"{name}_{mode}_sp{sfx}", body))
+            t.append(row)
+        b.table(f"kLdStPairSp{'C' if check else ''}", [len(pairs), 3], t)
+
+        t = []
+        for name, size, store in VLDST:
+            vinsn = f"{'str' if store else 'ldr'} {VREG[size]}15, [x10, x14]"
+            row = []
+            for mode in sp_modes:
+                desc = desc_of(size, store, False, False, wb=None if mode == "off" else mode) | DESC["D_VREG"]
+                body = address_sp(mode, check)
+                if store:
+                    body += vaddr("x2", 0) + [f"ldr q15, [x2, #{VOFF}]"]
+                body += ["and x10, x9, " + UNTAG]
+                body += probe("x24" if store else "x23", 1 << size, "1f")
+                body += [vinsn] + writeback_sp(mode)
+                if not store:
+                    body += vaddr("x2", 0) + [f"str q15, [x2, #{VOFF}]"]
+                body += NEXT + ["1:"] + call_helper("van_h_mem", [
+                    "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
+                if check:
+                    body += SP_FAIL
+                row.append(b.add(f"{name}_{mode}_sp{sfx}", body))
+            t.append(row)
+        b.table(f"kVLdStSp{'C' if check else ''}", [len(VLDST), 3], t)
+
+        t = []
+        for size in (2, 3, 4):
+            for store in (True, False):
+                row = []
+                for mode in sp_modes:
+                    desc = desc_of(size, store, False, False, pair=True,
+                                   wb=None if mode == "off" else mode) | DESC["D_VREG"]
+                    r = VREG[size]
+                    insn = f"{'stp' if store else 'ldp'} {r}14, {r}15, [x12]"
+                    body = address_sp(mode, check)
+                    if store:
+                        body += (vaddr("x2", 0) + [f"ldr q14, [x2, #{VOFF}]"]
+                                 + vaddr("x4", 16) + [f"ldr q15, [x4, #{VOFF}]"])
+                    body += ["and x10, x9, " + UNTAG]
+                    body += probe("x24" if store else "x23", 2 << size, "1f")
+                    body += ["add x12, x10, x14", insn] + writeback_sp(mode)
+                    if not store:
+                        body += (vaddr("x2", 0) + [f"str q14, [x2, #{VOFF}]"]
+                                 + vaddr("x4", 16) + [f"str q15, [x4, #{VOFF}]"])
+                    body += NEXT + ["1:"] + call_helper("van_h_mem", [
+                        "mov x1, x9", "mov x2, x22", f"mov w3, #{desc}"])
+                    if check:
+                        body += SP_FAIL
+                    row.append(b.add(f"{'stp' if store else 'ldp'}{r}_v_{mode}_sp{sfx}", body))
+                t.append(row)
+        b.table(f"kVLdStPairSp{'C' if check else ''}", [6, 3], t)
+
+
 def gen_block_head(b: Bank) -> None:
     # Block entry counter (profiling engines): op = &counter. A plain
     # increment; blocks that several vCPUs enter at once may lose counts.
@@ -1519,6 +1650,7 @@ def build() -> tuple[Bank, list[str]]:
     gen_ordered_off(b)
     gen_cache_va(b)
     gen_block_head(b)
+    gen_sp_access(b)
     return b, tails()
 
 
