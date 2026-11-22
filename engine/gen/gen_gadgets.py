@@ -109,6 +109,21 @@ UNTAG = "#0x00ffffffffffffff"
 PAGE_MASK = "#0xfffffffffffff000"
 
 NEXT = ["ldp x16, x22, [x21], #16", "br x16"]
+
+
+def follow() -> list[str]:
+    """Enter the target of the link in x22: poll the pending word, charge the
+    budget, branch to the target's first gadget. Inlined into every gadget
+    that takes a direct link, so that each has its own indirect branch;
+    uses local label 4."""
+    return [f"ldr w9, [x25, #{VC['VC_PENDING']}]",
+            f"ldr x10, [x22, #{LK['LK_NINSN']}]",
+            "cbnz w9, S(van_follow_pending)",
+            "sub x26, x26, x10",
+            "tbnz x26, #63, 4f",
+            f"ldp x16, x21, [x22, #{LK['LK_GADGET']}]",
+            "sub x27, x21, #8", "ldr x22, [x21], #8", "br x16",
+            "4:", "b S(van_follow_budget)"]
 FLAG_SETTERS = re.compile(
     r"^\s*(adds|subs|adcs|sbcs|ands|bics|negs|ngcs|cmp|cmn|tst|ccmp|ccmn|"
     r"fcmp|fcmpe|fccmp|fccmpe|setf8|setf16|rmif|cfinv|axflag|xaflag)\b|"
@@ -283,8 +298,8 @@ def gen_core(b: Bank) -> None:
         f"mov w0, #{CODE['VC_EXIT_SPALIGN']}",
         "b S(van_leave)"])
     # Direct branch / block-end goto: op = Link*.
-    b.add("b", ["b S(van_follow)"])
-    bcc = [b.add(f"bcc_{c}", [f"b.{c} S(van_follow)"] + NEXT) for c in CONDS]
+    b.add("b", follow())
+    bcc = [b.add(f"bcc_{c}", [f"b.{c} 1f"] + NEXT + ["1:"] + follow()) for c in CONDS]
     b.table("kBcc", [14], bcc)
 
     ring_push = [  # push {x10 ret_pc, x11 ret_link}
@@ -299,8 +314,7 @@ def gen_core(b: Bank) -> None:
     b.add("bl", [
         f"ldp x10, x11, [x22, #{REC['BL_RET_PC']}]",
         f"str x10, [x20, #{8 * 30}]"] + ring_push + [
-        f"add x22, x22, #{REC['BL_LINK']}",
-        "b S(van_follow)"])
+        f"add x22, x22, #{REC['BL_LINK']}"] + follow())
     # BR: op = rn slot.  BranchAddr: sign-extend from bit 55 (TBI).
     b.add("br", ldslot("x9", "x2", 0) + [
         "lsl x9, x9, #8", "asr x9, x9, #8", "b S(van_indirect)"])
@@ -323,8 +337,7 @@ def gen_core(b: Bank) -> None:
         f"str w11, [x25, #{VC['VC_RING_TOP']}]",
         "eor x13, x13, x9",
         "cbnz x13, 1f",
-        "mov x22, x14",
-        "b S(van_follow)",
+        "mov x22, x14"] + follow() + [
         "1:",
         "b S(van_indirect)"])
     # CBZ/CBNZ: op = (Link* << 8) | rt.
@@ -332,7 +345,7 @@ def gen_core(b: Bank) -> None:
         for name, insn in (("cbz", "cbz"), ("cbnz", "cbnz")):
             body = ldslot("x9", "x2", 0) + [
                 f"{insn} {r(sf, 9)}, 1f"] + NEXT + [
-                "1:", "lsr x22, x22, #8", "b S(van_follow)"]
+                "1:", "lsr x22, x22, #8"] + follow()
             b.add(f"{name}_{'x' if sf else 'w'}", body)
             b.forward(f"{name}_{'x' if sf else 'w'}", body, False, ("x9", 0))
     # TBZ/TBNZ: op = (Link* << 16) | (bit << 8) | rt.
@@ -340,7 +353,7 @@ def gen_core(b: Bank) -> None:
         body = ldslot("x9", "x2", 0) + [
             "ubfx x10, x22, #8, #8", "lsr x9, x9, x10",
             f"{name} x9, #0, 1f"] + NEXT + [
-            "1:", "lsr x22, x22, #16", "b S(van_follow)"]
+            "1:", "lsr x22, x22, #16"] + follow()
         b.add(name, body)
         b.forward(name, body, False, ("x9", 0))
 
@@ -854,7 +867,7 @@ def gen_fused(b: Bank) -> None:
             elif src != "mask":
                 body += [src]
             body += [f"{insn} {r(sf, 9)}, {r(sf, 10)}", f"b.{c} 1f"] + NEXT + [
-                "1:", "mov x22, x13", "b S(van_follow)"]
+                "1:", "mov x22, x13"] + follow()
             row.append(b.add(f"fcb_{kname}_{c}", body, True))
             b.forward(f"fcb_{kname}_{c}", body, True, ("x9", 8))
         t.append(row)
@@ -1440,12 +1453,20 @@ def tails() -> list[str]:
             "tbnz x26, #63, 2f",
             f"ldp x16, x21, [x22, #{lk['LK_GADGET']}]",
             "sub x27, x21, #8", "ldr x22, [x21], #8", "br x16",
-            "1:", f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
+            "1:", "b S(van_follow_pending)",
+            "2:", "b S(van_follow_budget)",
+            "VEND S(van_follow)", ""]
+    out += ["VFUNC S(van_follow_pending)",
+            "// x22 = Link*: pending bits at a transition; state->pc = its target.",
+            f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_PENDING']}", "b S(van_leave)",
-            "2:", "add x26, x26, x10",
+            "VEND S(van_follow_pending)", ""]
+    out += ["VFUNC S(van_follow_budget)",
+            "// x22 = Link*, x10 = its charge: the budget ran out at a transition.",
+            "add x26, x26, x10",
             f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_BUDGET']}", "b S(van_leave)",
-            "VEND S(van_follow)", ""]
+            "VEND S(van_follow_budget)", ""]
     out += ["VFUNC S(van_indirect)",
             "// x9 = branch target (canonical): alignment, then the per-mm table.",
             "and x10, x9, #3", "cbnz x10, 2f",
@@ -1454,7 +1475,7 @@ def tails() -> list[str]:
             "add x10, x28, x10, lsl #4",
             "ldp x11, x12, [x10]",
             "eor x11, x11, x9", "cbnz x11, 1f",
-            "mov x22, x12", "b S(van_follow)",
+            "mov x22, x12"] + follow() + [
             "1:", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_INDIRECT']}", "b S(van_leave)",
             "2:", f"str x9, [x20, #{st['ST_PC']}]",

@@ -381,7 +381,13 @@ under a guest root, file-backed blocks whose words differ from the files. `van-u
 - The bank is AArch64 assembly from `gen/gen_gadgets.py`, one source for
   Mach-O and ELF. A translated block is a stream of `{gadget, operand}`
   pairs (plus data words); every gadget ends with
-  `ldp x16, x22, [x21], #16; br x16` or a branch to a shared tail.
+  `ldp x16, x22, [x21], #16; br x16` or a branch to a shared tail. A
+  gadget that takes a direct link (B, B.cond, BL, CBZ/CBNZ, TBZ/TBNZ, the
+  fused compare-and-branch heads, a return-ring or indirect-table hit)
+  carries its own copy of the link-follow sequence (poll the pending word,
+  charge the budget, `br` to the target's first gadget), so each has its
+  own indirect branch for the host's predictor; only the pending and
+  budget exits are shared.
 - Pinned: x20 `van_cpu_state*`, x21 stream cursor, x22 operand, x23/x24 read
   and write TLB, x25 the vCPU block (pending word, ring, exit record), x26
   remaining budget, x27 current block stream, x28 indirect table, x29 the
