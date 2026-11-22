@@ -623,6 +623,16 @@ inline void copy_n(void* dst, const void* src, size_t n) {
     }
 }
 
+// A general register's bytes (esize 1, 2, 4 or 8)
+inline void copy_gpr(void* dst, const void* src, size_t esize) {
+    switch (esize) {
+    case 1: std::memcpy(dst, src, 1); return;
+    case 2: std::memcpy(dst, src, 2); return;
+    case 4: std::memcpy(dst, src, 4); return;
+    default: std::memcpy(dst, src, 8); return;
+    }
+}
+
 VAN_GUEST_ACCESS void van_guest_copy(void* dst, const void* src, size_t n) {
     copy_n(dst, src, n);
 }
@@ -684,18 +694,18 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
     uint8_t* host = h0 + (ua - p0);
 
     if (vreg) {
-        uint8_t buf[32] = {};
+        uint8_t buf[64] = {};  // room for a fixed-size second copy (page crossing)
         if (store) {
-            copy_n(buf, st->v[rt], esize);
-            if (pair) copy_n(buf + esize, st->v[rt2], esize);
+            std::memcpy(buf, st->v[rt], esize);
+            if (pair) std::memcpy(buf + esize, st->v[rt2], esize);
             van_guest_copy(host, buf, in0);
             if (in0 < bytes) van_guest_copy(h1, buf + in0, bytes - in0);
         } else {
             van_guest_copy(buf, host, in0);
             if (in0 < bytes) van_guest_copy(buf + in0, h1, bytes - in0);
             uint64_t r1[2] = {0, 0}, r2[2] = {0, 0};
-            copy_n(r1, buf, esize);
-            if (pair) copy_n(r2, buf + esize, esize);
+            std::memcpy(r1, buf, esize);
+            if (pair) std::memcpy(r2, buf + esize, esize);
             if (desc & VAN_D_WB_PRE) slot(st, rn) = va;
             if (desc & VAN_D_WB_POST) slot(st, rn) = va + uint64_t(off);
             std::memcpy(st->v[rt], r1, 16);
@@ -703,12 +713,12 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
             return 0;
         }
     } else if (store) {
-        uint8_t buf[16];
+        uint8_t buf[32];  // room for a fixed-size second copy (page crossing)
         const uint64_t v1 = slot(st, rt);
-        copy_n(buf, &v1, esize);
+        copy_gpr(buf, &v1, esize);
         if (pair) {
             const uint64_t v2 = slot(st, rt2);
-            copy_n(buf + esize, &v2, esize);
+            copy_gpr(buf + esize, &v2, esize);
         }
         if (desc & VAN_D_ORDERED) {
             switch (size_log2) {
@@ -722,7 +732,7 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
             if (in0 < bytes) van_guest_copy(h1, buf + in0, bytes - in0);
         }
     } else {
-        uint8_t buf[16] = {};
+        uint8_t buf[32] = {};  // room for a fixed-size second copy (page crossing)
         if (desc & VAN_D_ORDERED) {
             uint64_t v = 0;
             switch (size_log2) {
@@ -738,7 +748,7 @@ extern "C" uint32_t van::van_h_mem(VcpuAsm* a, uint64_t va, uint64_t op, uint32_
         }
         auto value = [&](uint32_t k) {
             uint64_t v = 0;
-            copy_n(&v, buf + k * esize, esize);
+            copy_gpr(&v, buf + k * esize, esize);
             if (desc & VAN_D_SIGNED) {
                 const unsigned sh = 64 - 8 * esize;
                 v = uint64_t(int64_t(v << sh) >> sh);
