@@ -395,10 +395,10 @@ uniprocessor (`NR_CPUS` 1, `SMP` off).
   fault's `cpu`) set x28 and give the host's back; `kernel_setjmp()` and
   `kernel_longjmp()` leave x28 alone, since a task that switched out on
   one vCPU may go on on another. Only those four thunks write x28 (the
-  image's disassembly shows it). Measured against the alternatives
-  (a per-CPU block at the base of the 16 KiB kernel stack, or the
-  host's TLS): none needs a memory load to find the vCPU; x28 is free
-  in the kernel because the engine, which uses it, saves it.
+  image's disassembly shows it). The alternatives, a block at the base
+  of the 16 KiB kernel stack or the host's thread pointer, each need a
+  load more and were slower (`docs/optimization-history.md`); x28 is
+  free in the kernel because the engine, which uses it, saves it.
 - Interrupts between CPUs: bits 16..31 of the target's pending word
   (`VAN_BRIDGE_PENDING_KERNEL`), set with an atomic OR followed by
   `vcpu_kick` (`os_send_ipi()`), taken where the host's bits are (when
