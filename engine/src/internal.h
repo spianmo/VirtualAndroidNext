@@ -206,6 +206,7 @@ void block_head(van_engine* e, const van_aspace* as, uint64_t pc, const uint32_t
                 BlockHead* out);
 
 // ---- translated blocks ------------------------------------------------------------
+// One allocation per block: [Block][pad][Block*][stream][records][exits][slot_start].
 struct Block {
     uint64_t pc = 0;
     uint64_t key = 0;            // cache key: pc | mode (1 = single-step block)
@@ -216,14 +217,15 @@ struct Block {
     uintptr_t host_page = 0;     // host address of the code page (frame identity)
     uint64_t code_gen = 0;       // van_engine::code_gen of host_page when the code was read
     uint64_t retire_gen = 0;     // van_engine::gen when it died
-    size_t bytes = 0;            // memory it accounts for in the translation cache
-    void* mem = nullptr;         // [pad][Block*][stream...][records...]
+    size_t bytes = 0;            // memory it accounts for in the translation cache (the allocation)
     uint64_t* stream = nullptr;  // pairs {gadget, op} and data words
     size_t nwords = 0;
     Link self{};                 // canonical entry (ring, table and resolve use it)
-    std::vector<Link*> exits;    // links owned by this block
+    Link** exits = nullptr;      // links owned by this block
+    uint32_t nexits = 0;
+    uint32_t nslots = 0;
     Link* in_head = nullptr;     // incoming direct links
-    std::vector<uint16_t> slot_start;  // per instruction: first stream word
+    const uint16_t* slot_start = nullptr;  // per instruction: first stream word
     const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
 };
@@ -311,6 +313,7 @@ struct Tx {
         uint64_t pc;    // link target / call return pc
         uint64_t a;     // Bl: target pc; Blr: rn slot
         uint32_t ret;   // Bl/Blr: index of the return link record
+        uint32_t off = 0;  // offset in the records (finalization)
     };
     std::vector<Rec> recs;
     struct Fix {
@@ -461,6 +464,11 @@ struct van_aspace {
 
 struct van_cpu {
     van::VcpuAsm a{};  // first: x25 points here
+    // translate_block's buffers, kept between translations (owner only)
+    std::vector<uint64_t> tx_w;
+    std::vector<uint16_t> tx_slot_start;
+    std::vector<van::Tx::Rec> tx_recs;
+    std::vector<van::Tx::Fix> tx_fixes;
     van_engine* e = nullptr;
     van_aspace* as = nullptr;
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER

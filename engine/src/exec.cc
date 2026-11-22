@@ -332,7 +332,7 @@ bool kill_block(van_engine* e, Block* b) {
     as->blocks.erase(b->key);
     erase_block(e->frames, b->host_page, b);
     erase_block(as->pages, page_of(b->pc), b);
-    for (Link* l : b->exits) link_reset(l);
+    for (uint32_t i = 0; i < b->nexits; ++i) link_reset(b->exits[i]);
     while (b->in_head) link_reset(b->in_head);
     b->self.ninsn = 0;
     store_pair(&b->self, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),

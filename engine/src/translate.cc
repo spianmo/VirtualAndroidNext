@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 #include "internal.h"
 
@@ -1027,21 +1028,62 @@ bool emit_vstruct(Tx& t, uint32_t insn) {  // LD1-LD4/ST1-ST4, LD1R-LD4R
 
 namespace {
 
+// What the SP alignment rules need of a form, worked out once from the
+// table (names and fields) so that a translation compares no strings.
+struct SpInfo {
+    enum Kind : uint8_t { kNone, kAddSubImm, kSpDst };
+    bool access = false;  // a load, store, exclusive or atomic (not a prefetch)
+    bool ldst = false;    // class ldst or fpldst
+    bool fp = false;      // class fpldst
+    bool wb = false;      // a pre- or post-index form
+    Kind dst = kNone;     // how a write of register 31 by rd is SP
+    int8_t rn = -1, rd = -1, imm9 = -1, imm7 = -1, imm12 = -1, sh = -1;  // field lsbs
+};
+
+const SpInfo& sp_info(const FormDesc* f) {
+    static const std::vector<SpInfo> table = [] {
+        std::vector<SpInfo> t(F_COUNT);
+        for (uint32_t i = 0; i < F_COUNT; ++i) {
+            const FormDesc& d = kForms[i];
+            SpInfo& x = t[i];
+            for (uint16_t k = 0; k < d.nfields; ++k) {
+                const FieldDesc& fd = kFormFields[d.field0 + k];
+                const auto is = [&](const char* n, unsigned w) { return !std::strcmp(fd.name, n) && fd.width == w; };
+                if (is("rn", 5)) x.rn = int8_t(fd.lsb);
+                if (is("rd", 5)) x.rd = int8_t(fd.lsb);
+                if (is("imm9", 9)) x.imm9 = int8_t(fd.lsb);
+                if (is("imm7", 7)) x.imm7 = int8_t(fd.lsb);
+                if (is("imm12", 12)) x.imm12 = int8_t(fd.lsb);
+                if (is("sh", 1)) x.sh = int8_t(fd.lsb);
+            }
+            x.ldst = !std::strcmp(d.cls, "ldst") || !std::strcmp(d.cls, "fpldst");
+            x.fp = !std::strcmp(d.cls, "fpldst");
+            x.access = (x.ldst || !std::strcmp(d.cls, "atomic")) && std::strncmp(d.name, "PRF", 3) != 0;
+            const size_t n = std::strlen(d.name);
+            x.wb = (n > 4 && !std::strcmp(d.name + n - 4, "_pre")) || (n > 5 && !std::strcmp(d.name + n - 5, "_post"));
+            if (!std::strcmp(d.name, "ADD_imm") || !std::strcmp(d.name, "SUB_imm"))
+                x.dst = SpInfo::kAddSubImm;
+            else if (!std::strcmp(d.name, "AND_imm") || !std::strcmp(d.name, "ORR_imm") ||
+                     !std::strcmp(d.name, "EOR_imm") || !std::strcmp(d.name, "ADD_ext") ||
+                     !std::strcmp(d.name, "SUB_ext"))
+                x.dst = SpInfo::kSpDst;
+        }
+        return t;
+    }();
+    return table[form_id(f)];
+}
+
+inline uint32_t field_at(uint32_t insn, int lsb, unsigned width) { return (insn >> lsb) & ((1u << width) - 1); }
+inline int64_t sext_at(uint32_t insn, int lsb, unsigned width) {
+    const uint64_t v = field_at(insn, lsb, width), m = 1ull << (width - 1);
+    return int64_t((v ^ m) - m);
+}
+
 // A load, store, exclusive or atomic with SP as its base checks SP's
 // alignment first (SCTLR_EL1.SA0, which Linux sets); prefetches do not.
 bool checks_sp_alignment(const FormDesc* f, uint32_t insn) {
-    if (std::strcmp(f->cls, "ldst") != 0 && std::strcmp(f->cls, "atomic") != 0 &&
-        std::strcmp(f->cls, "fpldst") != 0)
-        return false;
-    if (std::strncmp(f->name, "PRF", 3) == 0) return false;
-    bool found = false;
-    return form_field(f, insn, "rn", &found) == 31 && found;
-}
-
-int64_t sext_field(const FormDesc* f, uint32_t insn, const char* name, unsigned width) {
-    const uint64_t v = form_field(f, insn, name, nullptr);
-    const uint64_t m = 1ull << (width - 1);
-    return int64_t((v ^ m) - m);
+    const SpInfo& x = sp_info(f);
+    return x.access && x.rn >= 0 && field_at(insn, x.rn, 5) == 31;
 }
 
 // Whether insn may leave SP misaligned when it was 16-byte aligned: a write
@@ -1049,34 +1091,25 @@ int64_t sext_field(const FormDesc* f, uint32_t insn, const char* name, unsigned 
 // once per block then covers the accesses that follow).
 bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
     if (!f) return true;
-    bool found = false;
-    const bool ldst = !std::strcmp(f->cls, "ldst") || !std::strcmp(f->cls, "fpldst");
-    if (ldst) {
+    const SpInfo& x = sp_info(f);
+    if (x.ldst) {
         // writeback to SP by an immediate: pre- and post-index forms
-        const size_t n = std::strlen(f->name);
-        const bool wb = (n > 4 && !std::strcmp(f->name + n - 4, "_pre")) ||
-                        (n > 5 && !std::strcmp(f->name + n - 5, "_post"));
-        if (!wb || form_field(f, insn, "rn", &found) != 31 || !found) return false;
-        form_field(f, insn, "imm9", &found);
-        if (found) return (sext_field(f, insn, "imm9", 9) & 15) != 0;
-        form_field(f, insn, "imm7", &found);
-        if (found) {
+        if (!x.wb || x.rn < 0 || field_at(insn, x.rn, 5) != 31) return false;
+        if (x.imm9 >= 0) return (sext_at(insn, x.imm9, 9) & 15) != 0;
+        if (x.imm7 >= 0) {
             const uint32_t opc = insn >> 30;
-            const int64_t scale = !std::strcmp(f->cls, "fpldst") ? (4 << opc) : (opc == 2 ? 8 : 4);
-            return ((sext_field(f, insn, "imm7", 7) * scale) & 15) != 0;
+            const int64_t scale = x.fp ? (4 << opc) : (opc == 2 ? 8 : 4);
+            return ((sext_at(insn, x.imm7, 7) * scale) & 15) != 0;
         }
         return true;  // structure post-index
     }
-    if (form_field(f, insn, "rd", &found) != 31 || !found) return false;
+    if (x.rd < 0 || field_at(insn, x.rd, 5) != 31) return false;
     // Forms whose register 31 destination is SP; the others write XZR.
-    if (!std::strcmp(f->name, "ADD_imm") || !std::strcmp(f->name, "SUB_imm")) {
-        const uint64_t imm = uint64_t(form_field(f, insn, "imm12", nullptr))
-                             << (form_field(f, insn, "sh", nullptr) * 12);
-        return !((insn >> 31) && form_field(f, insn, "rn", nullptr) == 31 && (imm & 15) == 0);
+    if (x.dst == SpInfo::kAddSubImm) {
+        const uint64_t imm = uint64_t(field_at(insn, x.imm12, 12)) << (field_at(insn, x.sh, 1) * 12);
+        return !((insn >> 31) && field_at(insn, x.rn, 5) == 31 && (imm & 15) == 0);
     }
-    return !std::strcmp(f->name, "AND_imm") || !std::strcmp(f->name, "ORR_imm") ||
-           !std::strcmp(f->name, "EOR_imm") || !std::strcmp(f->name, "ADD_ext") ||
-           !std::strcmp(f->name, "SUB_ext");
+    return x.dst == SpInfo::kSpDst;
 }
 
 }  // namespace
@@ -1120,6 +1153,18 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     t.page = static_cast<const uint8_t*>(pg.host);
     t.max_insns = max_insns ? max_insns : e->cfg.max_block_insns;
     t.pc = pc;
+    // The vCPU's buffers, with the capacity of earlier translations: a
+    // translation allocates only its block
+    if (c) {
+        t.w.swap(c->tx_w);
+        t.slot_start.swap(c->tx_slot_start);
+        t.recs.swap(c->tx_recs);
+        t.fixes.swap(c->tx_fixes);
+        t.w.clear();
+        t.slot_start.clear();
+        t.recs.clear();
+        t.fixes.clear();
+    }
     t.w.reserve(64);
     bool sp_checked = false;  // SP checked in this block and kept aligned since
     while (!t.ended && t.idx < t.max_insns) {
@@ -1148,8 +1193,8 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
         // every instruction the emitter consumed (fusions take several)
         for (uint64_t p = pc0; sp_checked && p <= t.pc; p += 4) {
-            const uint32_t w = t.fetch(p);
-            if (may_misalign_sp(decode(w), w)) sp_checked = false;
+            const uint32_t w = p == pc0 ? insn : t.fetch(p);
+            if (may_misalign_sp(p == pc0 ? f : decode(w), w)) sp_checked = false;
         }
         t.pc += 4;
         t.idx += 1;
@@ -1180,36 +1225,37 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         }
     }
 
-    // Layout: [pad][Block*][stream][records]
+    // One allocation: [Block][pad][Block*][stream][records][exits][slot_start]
     size_t rec_bytes = 0;
-    std::vector<size_t> rec_off(t.recs.size());
-    for (size_t i = 0; i < t.recs.size(); ++i) {
-        rec_off[i] = rec_bytes;
-        rec_bytes += t.recs[i].kind == Tx::kLink ? kRecLinkSize
-                     : t.recs[i].kind == Tx::kBl ? kRecBlSize : kRecBlrSize;
+    uint32_t nexits = 0;
+    for (Tx::Rec& r : t.recs) {
+        r.off = uint32_t(rec_bytes);
+        rec_bytes += r.kind == Tx::kLink ? kRecLinkSize : r.kind == Tx::kBl ? kRecBlSize : kRecBlrSize;
+        nexits += r.kind != Tx::kBlr;
     }
+    const size_t head_bytes = (sizeof(Block) + 15) & ~size_t(15);
     const size_t stream_bytes = (t.w.size() * 8 + 15) & ~size_t(15);
-    size_t total = 16 + stream_bytes + rec_bytes;
-    total = (total + 63) & ~size_t(63);
+    const size_t recs_at = head_bytes + 16 + stream_bytes;
+    const size_t exits_at = recs_at + rec_bytes;
+    const size_t slots_at = exits_at + nexits * sizeof(Link*);
+    const size_t total = (slots_at + t.slot_start.size() * sizeof(uint16_t) + 63) & ~size_t(63);
     auto* mem = static_cast<uint8_t*>(std::aligned_alloc(64, total));
     if (!mem) out_of_memory("translated block");
-    std::memset(mem, 0, total);
-    auto* b = new (std::nothrow) Block;
-    if (!b) out_of_memory("block descriptor");
+    std::memset(mem + recs_at, 0, rec_bytes);
+    auto* b = new (mem) Block;
     b->pc = pc;
     b->key = pc;
     b->ninsn = t.idx;
     b->as = as;
     b->host_page = reinterpret_cast<uintptr_t>(pg.host);
     b->code_gen = code_gen;
-    b->bytes = total + sizeof(Block) + t.slot_start.size() * sizeof(uint16_t) +
-               t.recs.size() * sizeof(Link*);
-    b->mem = mem;
-    b->stream = reinterpret_cast<uint64_t*>(mem + 16);
+    b->bytes = total;
+    b->stream = reinterpret_cast<uint64_t*>(mem + head_bytes + 16);
     b->nwords = t.w.size();
-    reinterpret_cast<Block**>(mem)[1] = b;
+    b->stream[-1] = reinterpret_cast<uint64_t>(b);
     std::memcpy(b->stream, t.w.data(), t.w.size() * 8);
-    uint8_t* recs = mem + 16 + stream_bytes;
+    uint8_t* recs = mem + recs_at;
+    b->exits = reinterpret_cast<Link**>(mem + exits_at);
     auto init_link = [&](Link* l, uint64_t target) {
         l->gadget = kGadgetAddr[G_unresolved];
         l->op = reinterpret_cast<const uint64_t*>(&l->self);
@@ -1217,30 +1263,32 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         l->self = l;
         l->ninsn = 0;
         l->owner = b;
-        b->exits.push_back(l);
+        b->exits[b->nexits++] = l;
     };
-    for (size_t i = 0; i < t.recs.size(); ++i) {
-        const Tx::Rec& r = t.recs[i];
-        uint8_t* p = recs + rec_off[i];
+    for (const Tx::Rec& r : t.recs) {
+        uint8_t* p = recs + r.off;
         if (r.kind == Tx::kLink) {
             init_link(reinterpret_cast<Link*>(p), r.pc);
         } else if (r.kind == Tx::kBl) {
             auto* bl = reinterpret_cast<BlRec*>(p);
             bl->ret_pc = r.pc;
-            bl->ret_link = reinterpret_cast<Link*>(recs + rec_off[r.ret]);
+            bl->ret_link = reinterpret_cast<Link*>(recs + t.recs[r.ret].off);
             init_link(&bl->target, r.a);
         } else {
             auto* blr = reinterpret_cast<BlrRec*>(p);
             blr->ret_pc = r.pc;
-            blr->ret_link = reinterpret_cast<Link*>(recs + rec_off[r.ret]);
+            blr->ret_link = reinterpret_cast<Link*>(recs + t.recs[r.ret].off);
             blr->rn = r.a;
         }
     }
     for (const Tx::Fix& f : t.fixes) {
-        const uint64_t addr = reinterpret_cast<uint64_t>(recs + rec_off[f.rec]);
+        const uint64_t addr = reinterpret_cast<uint64_t>(recs + t.recs[f.rec].off);
         b->stream[f.word] = (addr << f.shift) | f.low;
     }
-    b->slot_start = std::move(t.slot_start);
+    auto* slots = reinterpret_cast<uint16_t*>(mem + slots_at);
+    std::memcpy(slots, t.slot_start.data(), t.slot_start.size() * sizeof(uint16_t));
+    b->slot_start = slots;
+    b->nslots = uint32_t(t.slot_start.size());
     if (bh.fn) {
         b->pre = bh.pre;
         b->pre_gen = bh.pre_gen;
@@ -1257,19 +1305,23 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         c->stats.blocks_translated++;
         c->stats.insns_translated += b->ninsn;
         if (b->pre) c->stats.blocks_precompiled++;
+        t.w.swap(c->tx_w);
+        t.slot_start.swap(c->tx_slot_start);
+        t.recs.swap(c->tx_recs);
+        t.fixes.swap(c->tx_fixes);
     }
     return b;
 }
 
 void free_block(Block* b) {
-    std::free(b->mem);
-    delete b;
+    static_assert(std::is_trivially_destructible_v<Block>);
+    std::free(b);
 }
 
 uint64_t pc_of(const uint64_t* block_stream, const uint64_t* cursor) {
     const Block* b = block_of_stream(block_stream);
     const size_t word = size_t((cursor - 2) - block_stream);
-    size_t lo = 0, hi = b->slot_start.size();
+    size_t lo = 0, hi = b->nslots;
     while (hi - lo > 1) {  // last instruction whose first word <= word
         const size_t mid = (lo + hi) / 2;
         if (b->slot_start[mid] <= word) lo = mid;
