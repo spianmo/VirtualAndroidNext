@@ -248,9 +248,9 @@ the iPhone run is pending.
 - In-process guest (`runtime/include/van/vm.h`): an application runs the
   kernel in its own process (iOS can neither fork nor exec): a guest
   reboot runs the kernel again in the same process (the window and the
-  renderer stay, the device runtime is made anew), a stop leaves the
-  kernel at a safe point of the vCPU (runtime/README.md, The in-process
-  guest).
+  renderer stay, the device runtime and RAM are made anew), a stop leaves
+  the kernel at a safe point of the vCPU; every run gives its RAM back
+  when it ends (runtime/README.md, The in-process guest).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and
