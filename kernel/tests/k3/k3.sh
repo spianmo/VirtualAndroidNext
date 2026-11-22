@@ -43,11 +43,14 @@ k3_android_ok() {
 	a=/android
 	mount -t proc proc $a/proc && mount -t sysfs sysfs $a/sys && mount -t tmpfs tmpfs $a/tmp &&
 		mount -o rbind /dev $a/dev || return 1
-	: >/tmp/k3-android.err
+	rm -rf /tmp/k3-android.err && mkdir /tmp/k3-android.err || return 1
+	# each program's standard error in a file of its own: the two sides of a
+	# pipeline run at once on several CPUs, and linker64 writes a line in
+	# more than one write
 	k3_run() {
 		env -i PATH=/system/bin TZ=UTC ANDROID_ROOT=/system \
 			LD_LIBRARY_PATH=/apex/com.android.runtime/lib64/bionic:/system/lib64:/apex/com.android.runtime/lib64 \
-			chroot $a "$@" 2>>/tmp/k3-android.err
+			chroot $a "$@" 2>"$(mktemp /tmp/k3-android.err/XXXXXX)"
 	}
 	r=0
 	out=$(k3_run /system/bin/toybox uname -m)
@@ -69,10 +72,10 @@ k3_android_ok() {
 	[ "$out" = "character device" ] || { echo "toybox stat /dev/ashmem: '$out'"; r=1; }
 	# linker64 has no /linkerconfig/ld.config.txt here and says so; nothing
 	# else may reach stderr
-	if grep -v 'failed to find generated linker configuration' /tmp/k3-android.err |
+	if cat /tmp/k3-android.err/* | grep -v 'failed to find generated linker configuration' |
 	   grep -q .; then
 		echo "android stderr:"
-		cat /tmp/k3-android.err
+		cat /tmp/k3-android.err/*
 		r=1
 	fi
 	umount -l $a/dev

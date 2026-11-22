@@ -266,8 +266,8 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
 - The freestanding kernel: build it with `freestanding.fragment` in place
   of `renderer.fragment` (and `--android-extension`, which builds
   `van-kernel` with the Android extension beside it) and pass
-  `--launcher <out>/van-kernel [--host-page 16384]`; the script then runs
-  `van-kernel --host-page <n> <image> ...` without the host-file console
+  `--launcher <out>/van-kernel [--host-page 16384] [--vcpus N]`; the script then runs
+  `van-kernel --host-page <n> --vcpus <N> <image> ...` without the host-file console
   arguments (engine mode only), and `kernel.log` is the kernel's hostlog
   console.
 - Host composition is turned off (`HostComposition:disabled`): the
@@ -297,9 +297,11 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
         [--timeout S] [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
         [--option <key>=<value>]... [--working-set <file>|none]
         [--append "<kernel arguments>"] [--max-reboots N] [--stdin] [--host-page N] [--vmalloc-mib N]
+        [--vcpus N]
 ```
 
-- The image is a kernel package on Darwin and the ELF on Linux. boot.json
+- The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
+  (default 1) offers the kernel N vCPUs. boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
@@ -632,7 +634,9 @@ freestanding image with `van-kernel` and 16 KiB host pages. The Android
 boot test (`runtime-android-boot-{engine,ptrace,freestanding}`,
 `tests/android-boot-test.sh`; `--freestanding`: the freestanding image of
 common, android, board and freestanding fragments with `van-kernel` and
-`--host-page 16384`, through `run-android.sh --launcher`)
+`--host-page 16384`, through `run-android.sh --launcher`; `--vcpus N`,
+default 1 or `VAN_TEST_VCPUS`, the vCPUs of a freestanding boot, which
+must all have started at boot completion)
 needs `VAN_KERNEL_WORK`, an installed image (`-DVAN_ANDROID_IMAGE=<store
 directory of the image>`), `vanimg` and `libvan_gfx.so` in the same build,
 and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance

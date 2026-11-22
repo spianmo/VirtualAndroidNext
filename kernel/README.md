@@ -47,6 +47,7 @@ The freestanding image); the Linux-host builds stay as references.
 | `tests/rootfs.env` | the pinned busybox package (version, sha256) |
 | `tests/init.sh`, `tests/k1test.c` | the boot test's `/init` and its user-ABI checks |
 | `tests/k2test.c` | execute permission, code invalidation, preemption, user time, single steps, ID registers |
+| `tests/smptest.c` | the threads of one process on several CPUs at once |
 | `tests/applets.sh` | busybox applet cases, compared with their output on the build host |
 | `tests/k3/` | the android suite: `k3.sh` (its part of `/init`) and the checks of the Android kernel features (`k3binder.c`, `k3ashmem.c`, `k3bpf.c` with `k3bpf_android.c`, `k3module.c`, `k3tagged.c`, `k3dm.c`, `k3misc.c`, `k3common.h`) |
 | `tests/k4/` | the board suite: `k4.sh` (its part of `/init`) and `k4test.c`, the checks of the board's devices against the runtime's test extension |
@@ -179,8 +180,9 @@ modules on for the module sink and SYSVIPC off.
 
 ## The freestanding image (`freestanding.fragment`)
 
-`CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`, not SMP)
-builds the kernel as an image for a host that runs it in its own process:
+`CONFIG_UML_FREESTANDING` (needs `UML_ENGINE` and `UML_VAN_HOST`; with
+`SMP`, see SMP of the freestanding kernel) builds the kernel as an image
+for a host that runs it in its own process:
 the runtime's loader (`runtime/README.md`, The freestanding kernel) on
 Linux and on macOS, where the same ELF runs from a kernel package (a
 signed dylib section, `runtime/README.md`, Kernel packages), and iOS (P2)
@@ -263,7 +265,7 @@ kernel_bridge.h`).
   `PM_SLEEP` and `RTC_HCTOSYS_DEVICE`: "host suspended for N s: the boot
   and real-time clocks gained it").
 - vCPU hints: `__switch_to()` passes the next task's hint to the table's
-  `vcpu_hint` when it differs from the last one
+  `vcpu_hint` of its vCPU when it differs from that vCPU's last one
   (`arch/um/os-bridge/hint.c`): nice value, scheduling policy (normal,
   batch, idle, real time), kernel thread, and the class of its cpuset by
   Android's names (`cpuset_task_class()`: top-app, foreground and
@@ -355,9 +357,101 @@ kernel_bridge.h`).
   buffers (bpfloader) and EROFS LZ4 decompression into `vm_map_ram()`
   pages (API 37's first-stage mounts: 2^17 to 2^19 accesses, varying from
   boot to boot, within the first 2 s of uptime). Kernel stacks come from the linear map and
-  per-CPU memory from the page allocator (percpu-km on the uniprocessor
+  per-CPU memory from the page allocator (percpu-km, also on the SMP
   kernel). No kernel user discards RAM (no balloon or page reporting); the
   bridge refuses a discard that is not in whole host pages.
+
+## SMP of the freestanding kernel (`CONFIG_SMP`, `freestanding.fragment`)
+
+The freestanding image runs on every vCPU its host offers, up to
+`CONFIG_NR_CPUS` (8; the bridge allows 64): `van-kernel` and `van-run`
+take `--vcpus N` (default 1), and the same image runs with one vCPU. The
+Linux-host builds (the engine, ptrace and seccomp references) stay
+uniprocessor (`NR_CPUS` 1, `SMP` off).
+
+- Decision: an SMP implementation of our own for the freestanding
+  kernel, not a backport of Linux 6.19's UML SMP (`arch/um/kernel/smp.c`
+  of Tiwei Bie): that one signals host threads for interrupts between
+  CPUs, keeps each process's userspace in its single-threaded stub and
+  serializes a process's threads there (a turnstile), where Android
+  needs the threads of one process in parallel. Its structure is used
+  where it fits (`arch/um/kernel/smp.c` derives from it: the interrupt
+  vectors, the bring-up through `__cpu_up()`, a clock event device per
+  CPU with a per-CPU timer interrupt).
+- vCPUs: each runs on a carrier thread of the host (`vcpu_start`, once
+  per vCPU). Every possible CPU is present at boot (`prefill_possible_map()`
+  in `setup_arch()`, the host's `ncpus`); `__cpu_up()` sets up the CPU's
+  idle task and starts its carrier, which switches into it
+  (`os-bridge/smp.c`). The boot CPU's carrier is the entry's thread.
+- The running vCPU: the kernel is built with `-ffixed-x28`, and x28
+  holds the vCPU's `struct um_cpu` (`asm/um_cpu.h`: its task, number,
+  pending word, interrupt flag, bits taken but not handled, timer
+  nesting, last hint, device-memory generation, user access in
+  progress, the way back to its carrier). `current` is one load
+  (`ldr [x28]`), `raw_smp_processor_id()` and the interrupt flag two;
+  the per-CPU offset is `__per_cpu_offset[cpu]`. The host's ways in
+  (`arch/arm64/um/bridge_entry.S`: the entry, a carrier, the page
+  provider with the bridge's cpu argument, the fault hook with the
+  fault's `cpu`) set x28 and give the host's back; `kernel_setjmp()` and
+  `kernel_longjmp()` leave x28 alone, since a task that switched out on
+  one vCPU may go on on another. Only those four thunks write x28 (the
+  image's disassembly shows it). Measured against the alternatives
+  (a per-CPU block at the base of the 16 KiB kernel stack, or the
+  host's TLS): none needs a memory load to find the vCPU; x28 is free
+  in the kernel because the engine, which uses it, saves it.
+- Interrupts between CPUs: bits 16..31 of the target's pending word
+  (`VAN_BRIDGE_PENDING_KERNEL`), set with an atomic OR followed by
+  `vcpu_kick` (`os_send_ipi()`), taken where the host's bits are (when
+  interrupts are enabled, in `cpu_relax()`, at voluntary preemption
+  points, after an engine run and the idle wait): reschedule, function
+  call (single and mask), stop. Nested in the timer's softirqs they run
+  too (only a tick waits for the outer one). Device interrupts and the
+  resume after a suspension go to CPU 0, each CPU's timer interrupt to
+  that CPU (`handle_percpu_irq`).
+- Stop, halt and reboot: `machine_power_off()` and `machine_restart()`
+  (which `kernel_power_off()` and `kernel_restart()` run on CPU 0) stop
+  the other CPUs (each goes back to its carrier, which returns to the
+  host), run the exit calls and end the entry. On another CPU (an
+  emergency restart) CPU 0 ends the entry once that CPU ran the exit
+  calls; on a panic the host's `fatal` ends the process.
+- CPU hotplug (`HOTPLUG_CPU`, which suspend to RAM needs): every CPU but
+  CPU 0 can go offline (`/sys/devices/system/cpu/cpuN/online`); a dead
+  CPU waits on its carrier (its pending word emptied, an idle wait at a
+  time) until `__cpu_up()` sends it into its idle task again.
+- Per-CPU memory from the page allocator (`NEED_PER_CPU_KM` on the
+  freestanding SMP kernel: vmalloc'ed chunks would be scattered pages,
+  which 16 KiB host pages cannot map), the first chunk embedded; queued
+  spinlocks and rwlocks, the generic `rqspinlock` (arm64's waits with
+  WFE). irq_work raised on a CPU runs before it returns to userspace
+  (per CPU); for another CPU it arrives with a function call interrupt.
+- TLB: a flush of a user mm (`flush_tlb_page()`, `flush_tlb_range()`,
+  `flush_tlb_mm()`) is synchronous on every vCPU (`um_flush_tlb_user()`):
+  the host's shootdown (`engine_flush_tlb`: the engines that run the mm
+  stopped, their entries dropped) and then a wait until no other CPU is
+  inside a user access of the mm. A user access (`skas/uaccess.c`) is a
+  critical section from the walk of the page tables to the end of the
+  access (the CPU's `uaccess_mm`, with full barriers, as an access
+  through a hardware TLB), so the pages and page tables the flushing CPU
+  frees next are reached no more; it uses a snapshot of the entry and
+  faults until the entry allows the access, of RAM or the files area
+  (device memory gives `-EFAULT`). User mms need no lazy sync (their
+  entries are never marked); init_mm's host-page sync runs under a
+  lock, any CPU marks its ranges under it, and an entry's sync mark is
+  cleared only if the entry did not change meanwhile.
+- Page table entries: engines of other vCPUs set the accessed and dirty
+  bits of present user entries with a compare-and-exchange, so every
+  read-modify-write of a user entry is atomic and keeps the bits it does
+  not change (`ptep_get_and_clear()` an exchange, `ptep_set_wrprotect()`,
+  `ptep_test_and_clear_young()` and `ptep_set_access_flags()` a
+  compare-and-exchange loop); the page provider tries an update that
+  lost a race up to eight times before the access faults. Clearing the
+  accessed bit flushes nothing (`ptep_clear_flush_young()`, as on x86:
+  the bit is a hint, and an unmap flushes before the page is freed), nor
+  does a spurious fault (the engine caches entries only with the
+  permissions they had and asks again on a miss).
+- Futex operations on user words are atomic (a compare-and-exchange loop),
+  and `futex_atomic_cmpxchg_inatomic()` reports the value it compared.
+- `/proc/cpuinfo` has a record per online CPU.
 
 ## Test
 
@@ -373,7 +467,8 @@ tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refr
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --freestanding'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --freestanding'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding'
-kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--host-page N] [--scratch <dir>]
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding --vcpus 4'
+kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--host-page N] [--vcpus N] [--scratch <dir>]
 python3 -I -B kernel/tests/test_kernel_scripts.py      # any host with git
 python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 ```
@@ -403,7 +498,11 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   interrupt polling self-test passed (`irq_poll_selftest`), no
   window call refused and at most
   10000 maps and unmaps (`van-kernel: window calls: ...`; about 5000 in
-  the android suite).
+  the android suite). `--vcpus N` (1 to 8; default 1) has the launcher
+  offer N vCPUs and passes `k1vcpus=N` to `/init`; a run then also needs
+  the kernel's `smp: Brought up 1 node, N CPUs`; every freestanding run
+  the host's `van-kernel: vCPUs: N of N started` (N 1 without
+  `--vcpus`), no vCPU whose carrier did not return and no stall report.
 - `--work` takes a directory of its own (the server's work root holds
   development trees). Every run makes the inputs there from the tracked
   files: `kernel-src` from the tarball and the series when it is missing,
@@ -418,8 +517,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `kernel-build/board-rootfs.img` (`make-test-rootfs.sh --suite board`).
 - `make-test-rootfs.sh` takes busybox from the `busybox-static` package
   that `tests/rootfs.env` pins by version and sha256 (`apt-get download`,
-  `dpkg -x`, no root) unless `--busybox` names one, builds `tests/k1test.c`
-  and `tests/k2test.c` statically with the host compiler, installs
+  `dpkg -x`, no root) unless `--busybox` names one, builds `tests/k1test.c`,
+  `tests/k2test.c` and `tests/smptest.c` statically with the host compiler, installs
   `tests/init.sh` as `/init`, runs `tests/applets.sh` with that busybox on
   the host into `/etc/applets.expected`, and checks the image with
   `e2fsck -fn`. With `--android-sysroot` it copies the image's
@@ -455,7 +554,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
   ls-root fork-exec-loop pipeline-sort pipeline-md5 signal-trap
   signal-kill-child pipe-throughput pipe-fifo awk-fp rootfs-write k1test
-  k2test timeout-busyloop busybox-applets`, with the Android programs
+  k2test timeout-busyloop smptest busybox-applets` (with `--vcpus` above
+  1 `cpu-hotplug suspend` after `smptest`), with the Android programs
   (`--android`, implied by `--android-sysroot` and the android suite) also
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
@@ -467,7 +567,7 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   is shut down, so instead of `reboot: Power down` it requires the
   runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
   unless every run passes. `/init` prints `K1-TIME: <step> <seconds>` for
-  the fork/exec loop, k1test, k2test, the busy loop, the android suite and
+  the fork/exec loop, k1test, k2test, the busy loop, smptest, the android suite and
   boot to `all-passed`; the script repeats them for the last run, with the
   summary lines of the android suite's programs.
 - `timeout-busyloop`: `timeout 1 k2test --busyloop` (a loop without system
@@ -479,6 +579,26 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `toybox ls -l system/bin` and `toybox sha256sum` equal the host run, and
   mksh forks and execs toybox applets in a pipeline with the expected
   output.
+- `smptest` (with `--expect-cpus` from `k1vcpus=`) runs twice as many
+  threads as the process may use CPUs (at least 4, at most 16) through
+  cases that hold on a native arm64 Linux host (where it passes
+  unchanged, also limited to one CPU) and on one CPU: as many spinning
+  threads as CPUs seen on that many CPUs; LSE, LDAXR/STLXR and mutex
+  counters exact; futex ping-pong in pairs without a lost wake-up;
+  signals to threads that spin in user code, each handled; a page moved
+  with `mremap` over the one readers load from, and a code page over the
+  one they call: after they saw a generation they never load or run an
+  older page; a page made `PROT_NONE`: after they saw that generation
+  their loads fault; code rewritten in place (and with W^X `mprotect`
+  toggles) with DC CVAU, DSB, IC IVAU, DSB and ISB before a generation is
+  published: a caller that saw it and executed ISB runs that version or
+  a newer one; threads mapping, writing, protecting, checking,
+  discarding and unmapping memory (also 3 MiB regions over several page
+  tables) at once; forks while threads write: the child's copy never
+  changes and every write reads back. With several vCPUs `cpu-hotplug`
+  takes CPU 1 down (one CPU fewer in `/proc/cpuinfo`, `taskset -c 1`
+  refused) and up again (a task runs on it), and `suspend` writes `mem`
+  to `/sys/power/state` (the secondary CPUs go down and come up again).
 - `k1test` checks the user ABI against native behaviour: it passes
   unchanged on a native arm64 Linux host (only `--expect-hwcap` is
   guest-specific). It covers register preservation across a syscall and
@@ -727,10 +847,12 @@ side) and `arch/arm64/um/os-Linux/engine-host.c` (host side, the only
 object that includes `van/engine.h`) the backend. The interface between
 them is `arch/um/include/shared/um_engine.h`.
 
-- One engine and one vCPU per kernel (UML 6.18 is uniprocessor), one
-  engine address space per mm, made by `init_new_context()` (also for a
-  forked mm, which starts with no translations) and destroyed by
-  `destroy_context()`. No host child process exists.
+- One engine and one vCPU per Linux-host kernel (uniprocessor); the
+  freestanding kernel's host has an engine state per vCPU (SMP of the
+  freestanding kernel). One engine address space per mm, made by
+  `init_new_context()` (also for a forked mm, which starts with no
+  translations) and destroyed by `destroy_context()`. No host child
+  process exists.
 - `userspace()`: with signals disabled, sync the TLB of `current->mm`, run
   `van_run()` on the task's registers in place (budget 2^20 instructions,
   `van_run_step()` when `TIF_SINGLESTEP`), enable signals (pending ones run
@@ -746,7 +868,8 @@ them is `arch/um/include/shared/um_engine.h`.
   last fault {0, ESR}; a completed single step -> `SIGTRAP` `TRAP_TRACE`;
   IRQ and budget -> nothing (signals and the scheduler ran).
 - Page provider (`um_engine_translate`, on the vCPU's thread inside
-  `van_run`, with signals disabled; no sleeping, no locks): a present,
+  `van_run`, with signals disabled; no sleeping, no locks; with SMP an
+  update that lost a race to another vCPU is tried again): a present,
   user, readable PTE maps to its physmem frame (host address
   `uml_to_virt(phys)`), readable, writable only when writable and dirty,
   executable unless `_PAGE_NX`. It sets the accessed bit, and the dirty bit
@@ -763,7 +886,8 @@ them is `arch/um/include/shared/um_engine.h`.
   (at most 8 runs, merged beyond) and calls `van_aspace_flush_tlb()` for
   them before the next run: TLB entries go, translations stay and are
   checked against `translate(EXEC)` before reuse, so a remap to another
-  frame or a lost execute permission drops them.
+  frame or a lost execute permission drops them. The SMP kernel flushes
+  at once instead, on every vCPU (SMP of the freestanding kernel).
 - Code identity is the frame: a bitmap marks the frames code was
   translated from; `arch_free_page()` (frame freed), `flush_dcache_page()`
   and `flush_dcache_folio()` (the kernel wrote a page cache page:
@@ -899,12 +1023,10 @@ them is `arch/um/include/shared/um_engine.h`.
   allocation), and so are accesses to a `vmap()` of files-area pages
   (the host maps no view of a file in the virtual area); the bridge runs
   on Linux and Darwin hosts.
-- Engine mode is uniprocessor: one engine context (vCPU, selected address
-  space, stack, pending-signal deferral, TLB-sync ranges) and a TLB sync
-  at user entry. SMP needs a per-vCPU engine context, per-thread signal
-  deferral, a page walk under GUP-fast rules and a TLB shootdown that
-  stops (`VAN_PENDING_STOP`) every vCPU running the mm before
-  `van_aspace_flush_tlb()`.
+- The Linux-host engine mode is uniprocessor: one engine context (vCPU,
+  selected address space, stack, pending-signal deferral, TLB-sync
+  ranges) and a TLB sync at user entry; only the freestanding kernel is
+  SMP.
 - Single-stepping on from the pseudo-step at the exit of a stepped system
   call: native arm64 stops once more at the same pc (`TRAP_TRACE`, the
   hardware step of the SVC completing); this kernel runs the next
@@ -931,4 +1053,5 @@ them is `arch/um/include/shared/um_engine.h`.
   way), but a guest tracer or seccomp filter sees the changed value.
 - Not tested: core dumps. `PTRACE_SINGLESTEP` is tested in engine and
   ptrace mode and unsupported in seccomp mode.
-- UML 6.18 is uniprocessor.
+- The Linux-host builds (UML 6.18's own SMP is absent, Linux 6.19's not
+  ported) are uniprocessor.

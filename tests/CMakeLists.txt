@@ -50,6 +50,12 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
             --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-k1-boot-freestanding"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
+    # the same image on 4 vCPUs (SMP)
+    van_add_test(NAME kernel-k1-boot-freestanding-smp SUITE integration TIMEOUT 1800
+        COMMAND ${kernel_boot} --freestanding --host-page 16384 --vcpus 4
+            --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-k1-boot-freestanding-smp"
+        REQUIRES "${VAN_KERNEL_WORK}"
+        RESOURCE_LOCK van-kernel-work)
     if(VAN_HARNESS_ANDROID_SYSROOT)
         set(android_root --android-sysroot "${VAN_HARNESS_ANDROID_SYSROOT}")
         set(android_inputs "${VAN_KERNEL_WORK}" "${VAN_HARNESS_ANDROID_SYSROOT}/system/bin/toybox"
@@ -75,6 +81,12 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
         van_add_test(NAME kernel-android-boot-freestanding SUITE integration TIMEOUT 1800
             COMMAND ${kernel_boot} --suite android --freestanding --host-page 16384 ${android_root}
                 --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-freestanding"
+            REQUIRES ${android_inputs}
+            RESOURCE_LOCK van-kernel-work)
+        van_add_test(NAME kernel-android-boot-freestanding-smp SUITE integration TIMEOUT 1800
+            COMMAND ${kernel_boot} --suite android --freestanding --host-page 16384 --vcpus 4
+                ${android_root}
+                --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-freestanding-smp"
             REQUIRES ${android_inputs}
             RESOURCE_LOCK van-kernel-work)
     else()

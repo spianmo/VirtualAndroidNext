@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Create the ext4 rootfs image of the K1 boot test on an aarch64 Linux host:
-# a static busybox with its applet links, /bin/k1test and /bin/k2test
-# (kernel/tests/k1test.c and k2test.c, built static with the host
+# a static busybox with its applet links, /bin/k1test, /bin/k2test and
+# /bin/smptest (kernel/tests/k1test.c, k2test.c and smptest.c, built static with the host
 # compiler), kernel/tests/init.sh as /init, and the busybox applet cases
 # (kernel/tests/applets.sh) with their output on this host.
 #
@@ -111,7 +111,7 @@ for applet in $("$root/bin/busybox" --list); do
 	[ "$applet" = busybox ] || ln -sf busybox "$root/bin/$applet"
 done
 
-for t in k1test k2test; do
+for t in k1test k2test smptest; do
 	timeout 300 ${CC:-gcc} -static -O2 -Wall -Wextra -Werror -pthread \
 		-o "$root/bin/$t" "$kroot/tests/$t.c" </dev/null
 done
