@@ -413,7 +413,8 @@ dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
 icon opening an activity; KEY_HOME from the keyboard; every key
 character of the US layout typed at once into the Settings search field
 (all of them in the field, no input buffer overrun in logcat), text typed
-over the selection, CJK text through the paste, the host's clipboard
+over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
+through the paste, the host's clipboard
 pasted, the field's text copied back to the host's clipboard (Ctrl+A,
 `KEY_COPY`), the same copy again after a host text, a paste of that copy
 after the guest's clipboard held another text (in a fresh, focused search

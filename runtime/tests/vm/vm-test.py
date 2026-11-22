@@ -21,7 +21,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     the launcher;
   - text typed into the Settings search field (key presses: every
     character the US layout has, at once, with no input buffer overrun in
-    the guest's log), CJK text (the clipboard and the paste key), the host
+    the guest's log; MOVE_HOME and MOVE_END move the caret), CJK text (the clipboard and the paste key), the host
     clipboard pasted, and the field's text copied back to the host's
     clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
     the host again, and a paste of that earlier copy pastes it (not the
@@ -54,6 +54,7 @@ import adb  # noqa: E402  (runtime/scripts/adb.py)
 
 TOUCH_MAX = 0x7FFF
 KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
+MOVE_HOME, MOVE_END = 452, 453  # qwerty2.kl's caret keys (the host's Home and End)
 PHONE = (102.0, 1019.0)  # the launcher's hotseat Phone icon, 720x1280
 EMPTY = (360.0, 300.0)   # an empty spot of its home screen
 # every character the text path types as keys of the US layout (vm_input.h)
@@ -488,9 +489,14 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     probe.call(f"key {KEY_A}")
     probe.call(f"keyup {KEY_LEFTCTRL}")
     time.sleep(2)
-    probe.text("Van1")
-    field_holds(guest, "typed text", "Van1", 120)
-    log("key presses: the search field holds 'Van1'")
+    # with the caret keys: "an", to the start, "V", to the end, "1"
+    probe.text("an")
+    probe.call(f"key {MOVE_HOME}")
+    probe.text("V")
+    probe.call(f"key {MOVE_END}")
+    probe.text("1")
+    field_holds(guest, "typed text with MOVE_HOME and MOVE_END", "Van1", 120)
+    log("key presses and the caret keys: the search field holds 'Van1'")
     probe.text("你好")
     field_holds(guest, "composed text", "Van1你好", 120)
     log("composed text through the clipboard and KEY_PASTE: 'Van1你好'")
