@@ -22,7 +22,8 @@
 // pthread_create() is replaced here by one that stores the new thread's
 // identity 300 ms after the thread started (Darwin's libpthread stores it
 // only after the thread may already run): the vCPU's faults, from its
-// first milliseconds on, must reach the image's hook all the same.
+// first milliseconds on, must reach the image's hook all the same. Not in
+// a ThreadSanitizer build, whose own pthread_create() must start threads.
 //
 //   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall]
 #include <dlfcn.h>
@@ -52,6 +53,16 @@
 #define VAN_TEST_NOEXCEPT
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define VAN_TEST_TSAN 1
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__)
+#define VAN_TEST_TSAN 1
+#endif
+
+#ifndef VAN_TEST_TSAN
 extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*fn)(void*),
                               void* arg) VAN_TEST_NOEXCEPT
 {
@@ -66,6 +77,7 @@ extern "C" int pthread_create(pthread_t* thread, const pthread_attr_t* attr, voi
     }
     return rc;
 }
+#endif
 
 namespace {
 

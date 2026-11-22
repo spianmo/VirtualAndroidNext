@@ -37,8 +37,9 @@ uint64_t host_now() { return g_host.load(); }
 std::atomic<uint64_t> g_sleep{0};
 uint64_t host_continuous() { return g_host.load() + g_sleep.load(); }
 
-uint64_t g_suspended_ns = 0, g_suspended_total = 0;
-int g_suspended_calls = 0, g_slept_calls = 0;
+// set by whichever thread found the suspension (readers on several threads)
+std::atomic<uint64_t> g_suspended_ns{0}, g_suspended_total{0};
+std::atomic<int> g_suspended_calls{0}, g_slept_calls{0};
 void on_suspended(uint64_t ns, uint64_t total, bool slept)
 {
     g_suspended_ns = ns;

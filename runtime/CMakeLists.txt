@@ -196,7 +196,9 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             -fPIE -fno-stack-protector -mgeneral-regs-only -mno-outline-atomics
             -mbranch-protection=none -fno-asynchronous-unwind-tables -fno-unwind-tables)
         set(image_lds "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/image.lds")
-        target_link_options(van_kernel_test_image PRIVATE
+        # freestanding even in a ThreadSanitizer build of the host
+        # (CMAKE_EXE_LINKER_FLAGS=-fsanitize=thread)
+        target_link_options(van_kernel_test_image PRIVATE -fno-sanitize=all
             -nostdlib -pie -Wl,--no-dynamic-linker -Wl,-z,text -Wl,-z,norelro
             -Wl,-z,max-page-size=0x4000 -Wl,-z,noexecstack -Wl,--no-undefined
             -Wl,--build-id=none "-Wl,-T,${image_lds}")
