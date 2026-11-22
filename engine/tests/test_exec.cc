@@ -189,8 +189,12 @@ TEST(chaining_loop_stays_in_stream) {
     CHECK_EQ(g.st.x[1], 100000);
     const van_stats s = g.stats();
     CHECK(s.dispatches < 10);
-    CHECK(s.links_patched >= 2);
+    CHECK(s.links_patched + s.links_prepatched >= 2);
     CHECK(s.blocks_translated <= 4);
+    // The block at L is translated first: the loop's back edge to it is
+    // patched when the second block is published, without an exit.
+    CHECK(s.links_prepatched >= 1);
+    CHECK_EQ(s.resolve_exits, s.links_patched);
 }
 
 TEST(return_ring_and_indirect_table) {
@@ -664,7 +668,7 @@ TEST(translation_copied_from_another_space) {
     const van_stats s1 = g.stats();
     CHECK_EQ(s1.blocks_translated, s0.blocks_translated);
     CHECK_EQ(s1.blocks_cloned, s0.blocks_translated);
-    CHECK(s1.links_patched > s0.links_patched);  // its own links, resolved in b
+    CHECK(s1.links_patched + s1.links_prepatched > s0.links_patched + s0.links_prepatched);  // its own links
     run_in(b);                                   // chained in b now
     CHECK_EQ(g.stats().blocks_cloned, s1.blocks_cloned);
 

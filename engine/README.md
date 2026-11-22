@@ -82,7 +82,8 @@ the generators, never their output.
   them: a block's whole length at its entry), translations and their
   instructions, links patched, indirect misses, TLB fills and flushes, slow
   accesses, blocks invalidated, cache evictions, blocks copied from another
-  address space (`blocks_cloned`) and precompiled translations; profiling
+  address space (`blocks_cloned`), links patched at publication, unresolved
+  links taken, address space switches and precompiled translations; profiling
   engines also count the time spent translating (`translate_ns`).
 
 ### Address spaces and memory
@@ -176,8 +177,9 @@ the generators, never their output.
   with one 16-byte store when its target is first reached; BL pushes
   `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
   pops; BR/BLR/RET misses go through a 4096-entry per-address-space target
-  table, then the dispatcher. Killing a block resets its own and its
-  incoming links and its table entry. The return ring, pending word and
+  table, then the dispatcher. A new block's links to blocks its address
+  space has already are patched when it is published. Killing a block
+  resets its own and its incoming links and its table entry. The return ring, pending word and
   TLBs are per vCPU; the register file is per task.
 - The fault PC comes from a per-block map from instruction to stream word,
   so fused and multi-word entries need no special cases.

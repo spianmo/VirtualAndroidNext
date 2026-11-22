@@ -182,6 +182,9 @@ typedef struct van_stats {
     uint64_t cache_evictions;   /* address spaces whose translations this vCPU dropped for the budget */
     uint64_t blocks_cloned;     /* blocks copied from another address space's translation (not counted
                                    in blocks_translated) */
+    uint64_t links_prepatched;  /* exits patched when their block was published (not in links_patched) */
+    uint64_t resolve_exits;     /* unresolved links taken (each a trip through the dispatcher) */
+    uint64_t aspace_switches;   /* van_cpu_set_aspace() calls that changed the address space */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */

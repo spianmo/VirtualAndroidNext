@@ -219,6 +219,16 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
     as->pages[page_of(b->pc)].push_back(b);
     as->live_blocks++;
     e->live_bytes += b->bytes;
+    // Exits to blocks the space has already are patched now rather than
+    // when first taken (each of those is a trip through the dispatcher).
+    if (b->key != b->pc) return;
+    for (uint32_t i = 0; i < b->nexits; ++i) {
+        Link* l = b->exits[i];
+        auto it = as->blocks.find(l->target_pc);
+        if (it == as->blocks.end() || it->second->verify || it->second->dead) continue;
+        link_patch(l, it->second);
+        c->stats.links_prepatched++;
+    }
 }
 
 // A flushed page: until its blocks are verified, every way into them goes
@@ -947,6 +957,7 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     std::lock_guard<std::mutex> lock(c->e->mu);
     if (c->as) c->as->last_used = ++c->e->use_clock;
     if (as) as->last_used = ++c->e->use_clock;
+    c->stats.aspace_switches++;
     c->as = as;
     c->a.itab = as ? as->itab : nullptr;
     if (c->tlb_log_overflow) {
@@ -1082,6 +1093,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             break;
         }
         case VAN_VC_EXIT_RESOLVE: {
+            c->stats.resolve_exits++;
             // The gadget set st->pc to the link's target. The link may
             // belong to a block killed meanwhile; it is not freed before
             // this vCPU's next quiescent point, and select_block reads it
