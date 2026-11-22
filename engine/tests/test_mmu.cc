@@ -303,6 +303,46 @@ TEST(flush_tlb_keeps_translations_of_the_same_page) {
     CHECK_EQ(g.ex.fault, VAN_FAULT_PERMISSION);
 }
 
+TEST(cpu_flush_tlb_drops_one_vcpus_entries) {
+    // Two vCPUs on one address space: van_cpu_flush_tlb() of one drops its
+    // own entries (its next access sees the new page) and keeps the
+    // other's and the translations.
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 7);
+    std::vector<uint32_t> c = {movz(0, 1)};
+    li(c, 1, kData);
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    van_cpu* c2 = van_cpu_create(g.e);
+    van_cpu_set_aspace(c2, g.as);
+    van_cpu_state st2{};
+    van_cpu_state_init(&st2);
+    st2.pc = kCode;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(van_run(c2, &st2, 0, nullptr), VAN_EXIT_SYSCALL);
+    CHECK_EQ(st2.x[2], 7);
+    const uint64_t translated = g.stats().blocks_translated;
+    uint8_t* d2 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(d2, 0, 4096);
+    d2[0] = 8;
+    g.owned.push_back(d2);
+    g.pages[kData] = {d2, VAN_PROT_READ | VAN_PROT_WRITE};
+    van_cpu_flush_tlb(g.c);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 8);
+    st2.pc = kCode;
+    CHECK_EQ(van_run(c2, &st2, 0, nullptr), VAN_EXIT_SYSCALL);
+    CHECK_EQ(st2.x[2], 7);  // the other vCPU's entry stays
+    CHECK_EQ(g.stats().blocks_translated, translated);
+    van_cpu_flush_tlb(c2);
+    st2.pc = kCode;
+    CHECK_EQ(van_run(c2, &st2, 0, nullptr), VAN_EXIT_SYSCALL);
+    CHECK_EQ(st2.x[2], 8);
+    van_cpu_destroy(c2);
+}
+
 TEST(flush_tlb_resets_links_into_the_page) {
     // A block on another page links into the flushed one; the link must go
     // through verification too.

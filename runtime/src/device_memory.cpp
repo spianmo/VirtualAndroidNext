@@ -200,10 +200,7 @@ bool DeviceMemory::remove_external(uint64_t gpa)
     run_waiters_.fetch_add(1, std::memory_order_seq_cst);
     {
         std::unique_lock lock(run_mu_);
-        const bool done = run_cv_.wait_for(lock, kRunWait, [&] {
-            return !in_run_.load(std::memory_order_seq_cst) ||
-                   run_generation_.load(std::memory_order_seq_cst) >= gen;
-        });
+        const bool done = run_cv_.wait_for(lock, kRunWait, [&] { return runs_saw(gen); });
         if (!done) {
             std::fprintf(stderr, "van-rt: device memory: an engine run outlived %lld ms after a removal\n",
                          static_cast<long long>(kRunWait.count()));
@@ -213,17 +210,27 @@ bool DeviceMemory::remove_external(uint64_t gpa)
     return true;
 }
 
-uint64_t DeviceMemory::enter_run()
+bool DeviceMemory::runs_saw(uint64_t gen) const
 {
-    in_run_.store(true, std::memory_order_seq_cst);
+    for (const RunSlot& r : runs_)
+        if (r.in_run.load(std::memory_order_seq_cst) && r.generation.load(std::memory_order_seq_cst) < gen)
+            return false;
+    return true;
+}
+
+uint64_t DeviceMemory::enter_run(unsigned cpu)
+{
+    RunSlot& r = runs_[cpu % kRunSlots];
+    r.generation.store(0, std::memory_order_seq_cst);
+    r.in_run.store(true, std::memory_order_seq_cst);
     const uint64_t gen = generation_.load(std::memory_order_seq_cst);
-    run_generation_.store(gen, std::memory_order_seq_cst);
+    r.generation.store(gen, std::memory_order_seq_cst);
     return gen;
 }
 
-void DeviceMemory::leave_run()
+void DeviceMemory::leave_run(unsigned cpu)
 {
-    in_run_.store(false, std::memory_order_seq_cst);
+    runs_[cpu % kRunSlots].in_run.store(false, std::memory_order_seq_cst);
     if (run_waiters_.load(std::memory_order_seq_cst)) {
         std::lock_guard lock(run_mu_);
         run_cv_.notify_all();

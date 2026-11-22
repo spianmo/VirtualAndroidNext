@@ -52,23 +52,31 @@ Kernel).
   program calls `bpf_for_each_map_elem`, and stops the boot if it fails.
 - Module sink: `init_module`/`finit_module` answer `-EEXIST`, so first-stage
   init, `dlkm_loader` and `modprobe` accept the stock `.ko` lists unchanged.
-- SMP comes later (S1). The uniprocessor kernel has cpusets (the series
-  drops their SMP dependency; every cpuset holds CPU 0), which Android's init
-  mounts; UCLAMP needs cpufreq's schedutil and is absent, so those
+- SMP: the freestanding kernel runs on every vCPU its host offers (up to
+  8; `--vcpus`), each on a carrier thread of the host; its own SMP, not
+  Linux 6.19's UML SMP, which serializes a process's threads in their
+  stub (`kernel/README.md`, SMP of the freestanding kernel). The
+  Linux-host builds stay uniprocessor; they have cpusets (the series
+  drops their SMP dependency; every cpuset holds CPU 0), which Android's
+  init mounts. UCLAMP needs cpufreq's schedutil and is absent, so those
   `task_profiles.json` actions fail without effect.
 - Tracepoint BPF programs load (perf events without a PMU, `BPF_EVENTS` on
   UML); raised irq_work runs before the return to userspace.
-  UML 6.18 is uniprocessor and the engine mode is built on that: one engine
-  context per kernel (vCPU, selected address space, stack, the
-  pending-signal deferral, the TLB-sync ranges) and a TLB sync at user
-  entry. Before S1: the base gains SMP (the upstream UML SMP series, by
-  backport or a newer base), the engine context becomes per vCPU and the
-  signal deferral per thread, the page provider walks page tables under
-  the rules of GUP-fast (interrupts off, shootdown semantics; it already
-  updates the access and dirty bits with a compare-and-exchange), and a
-  TLB shootdown posts `VAN_PENDING_STOP` to every vCPU that has the mm
-  selected, waits (bounded) until none is inside `van_run()`, flushes and
-  resumes them.
+  The SMP kernel keeps the running vCPU's `struct um_cpu` in x28
+  (`-ffixed-x28`; the host's ways in set it): its task, number, pending
+  word, interrupt flag and deferred bits. Interrupts between vCPUs are
+  the kernel's bits of the target's pending word and a kick, taken where
+  the host's are. The engine state (TLBs, return ring, stacks) is per
+  vCPU, translations per address space. A TLB flush of a user mm is
+  synchronous: the host's shootdown holds every other vCPU that has the
+  address space selected out of engine runs, stops those in one
+  (`VAN_PENDING_STOP`), waits (bounded) until they have left it, flushes
+  and lets them go; then the kernel waits until no CPU is inside a user
+  access of the mm (the walk and the access are one critical section,
+  as through a hardware TLB). The page provider walks page tables only
+  inside an engine run, which the shootdown waits for, and sets the
+  access and dirty bits with a compare-and-exchange, so every
+  read-modify-write of a user entry is atomic.
 - The arm64 tagged-address ABI (`PR_SET/GET_TAGGED_ADDR_CTRL`, untagging in
   uaccess, untagged `si_addr`) is implemented. Fault addresses are
   `untagged_addr(FAR)` in every mode (the top byte is cleared only when bit 55
@@ -81,16 +89,19 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 2, also
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 3, also
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
   idle wait, the log, entropy, the engine (init with the kernel's page
   provider, address spaces, TLB flush, code invalidation, run with budget and single step,
-  kick), the device runtime (`um_host.h`'s calls), vCPU start (later, for
-  S1) and hints of what a vCPU runs, the fault hook and the fatal end. Every slot takes and returns 64-bit scalars and pointers
+  kick), the device runtime (`um_host.h`'s calls), vCPU start and hints
+  of what a vCPU runs, the fault hook and the fatal end; every slot that
+  acts on a vCPU (pending word, timer, idle wait, engine run, TLB flush,
+  device-memory run) names it, each vCPU runs on a host carrier thread of
+  its own, and a TLB flush is a synchronous shootdown in the host. Every slot takes and returns 64-bit scalars and pointers
   only and nothing variadic (Darwin's calling convention differs from
-  AAPCS64 for both). Interrupts are bits the host sets in the table's
+  AAPCS64 for both). Interrupts are bits the host sets in a vCPU's
   pending word and the kernel polls (when it enables interrupts, in
   `cpu_relax()`, at every voluntary preemption point, after an engine run
   and the idle wait); no host signal reaches the kernel except a

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: SMP: a CPU brought online again starts its idle task
+ afresh
+
+
+__cpu_up() sends a CPU's idle task through new_thread_handler() again
+when the CPU comes back online (CPU hotplug, and every resume from
+suspend to RAM, which takes the secondary CPUs down). The idle task's
+prev_sched still named the task that switched to it last before the CPU
+went offline (the CPU's stopper thread), so new_thread_handler() ran
+schedule_tail() for that task: finish_task_switch() of a parked task,
+which unlocked a runqueue lock this CPU never took and enabled
+interrupts before the CPU was set up.
+
+__cpu_up() now clears prev_sched, as copy_thread() does for a new task;
+new_thread_handler() warns (once) and finishes no switch when an idle
+task arrives with it set.
+---
+ arch/um/kernel/process.c | 10 ++++++++++
+ arch/um/kernel/smp.c     |  6 ++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/arch/um/kernel/process.c b/arch/um/kernel/process.c
+index fe115d8329ab1dcd51ba0c15676994b70e9a0c26..4725a1f7172a25e7a4162503c6dc03f7ac169b97 100644
+--- a/arch/um/kernel/process.c
++++ b/arch/um/kernel/process.c
+@@ -151,6 +151,16 @@ void new_thread_handler(void)
+ 	int (*fn)(void *);
+ 	void *arg;
+ 
++	/*
++	 * An idle task starts with no switch to finish, also when its CPU
++	 * comes online again (__cpu_up() reuses it)
++	 */
++	if (WARN_ONCE(is_idle_task(current) && current->thread.prev_sched,
++		      "%s/%d enters new_thread_handler with prev_sched %s/%d\n",
++		      current->comm, task_pid_nr(current),
++		      current->thread.prev_sched->comm,
++		      task_pid_nr(current->thread.prev_sched)))
++		current->thread.prev_sched = NULL;
+ 	if (current->thread.prev_sched != NULL)
+ 		schedule_tail(current->thread.prev_sched);
+ 	current->thread.prev_sched = NULL;
+diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
+index 28bbd3e402cdfe179452a59e0fdb4fc7ee66211e..75b758bdfb9df934c22c797a5519f621c9385343 100644
+--- a/arch/um/kernel/smp.c
++++ b/arch/um/kernel/smp.c
+@@ -185,6 +185,12 @@ int __cpu_up(unsigned int cpu, struct task_struct *tidle)
+ 
+ 	tidle->thread.request.thread.proc = start_secondary;
+ 	tidle->thread.request.thread.arg = NULL;
++	/*
++	 * A CPU brought online again reuses its idle task, whose prev_sched
++	 * still names the task that switched to it last: it starts afresh,
++	 * with no switch to finish (new_thread_handler(), schedule_tail())
++	 */
++	tidle->thread.prev_sched = NULL;
+ 	new_thread(task_stack_page(tidle), &tidle->thread.switch_buf,
+ 		   new_thread_handler);
+ 	um_cpus[cpu].task = tidle;

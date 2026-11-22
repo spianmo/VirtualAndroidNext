@@ -55,7 +55,7 @@ for f in console.log logcat.log; do : >"$logs/$f"; done
 echo "van-kernel: stall: interrupts 0x1 pending, not taken for 10000 ms" >"$logs/kernel.log"
 : >"$logs/vanrt.conf"
 (exec -a /proc/self/exe bash -c 'trap "exit 0" TERM; while :; do sleep 1; done' \
-	--kernel-process 16384 4096 kernel "vanrt=$logs/vanrt.conf") &
+	--kernel-process 16384 4096 1 kernel "vanrt=$logs/vanrt.conf") &
 echo $! >"$STUB_DIR/kernel.pid"
 {
 	echo "van-rt: adb: listening on 127.0.0.1:$STUB_ADB_PORT -> vsock:5555"

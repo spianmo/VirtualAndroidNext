@@ -5,7 +5,7 @@
  * runtime's loader, runtime/README.md) maps the image into a window it
  * reserved, fills a struct van_bridge and calls the image's single entry
  * point, van_kernel_entry(), on the thread that becomes the kernel's vCPU
- * 0. The kernel links no C library and makes no system call; everything it
+ * 0, which starts the other vCPUs through the table. The kernel links no C library and makes no system call; everything it
  * gets from the host goes through this table. The kernel side includes
  * this header too (arch/um/os-bridge/), so it uses no type but the
  * fixed-width integers.
@@ -24,14 +24,18 @@
  * another version or a smaller size, and the host refuses an image whose
  * van_bridge_abi note names another version.
  *
- * Threads: the kernel calls every slot on its own thread (vCPU 0; the
- * kernel is uniprocessor until S1) unless a slot says otherwise. The host
- * calls into the kernel only through the callbacks the kernel registers
- * (the engine's page provider, inside engine_run(), and the fault hook,
- * from the host's handler of a synchronous fault in kernel code) and never
- * asynchronously: interrupts are bits the host sets in *pending, which the
- * kernel polls (when it enables interrupts, in cpu_relax(), at voluntary
- * preemption points, after an engine run, after idle_wait()).
+ * Threads: the kernel runs on the host's vCPU threads (carriers), one per
+ * vCPU: van_kernel_entry() on vCPU 0's, vcpu_start() starts the others.
+ * It calls every slot on one of them; a slot that takes a vCPU number cpu
+ * acts on that vCPU and is called on its thread, unless the slot says
+ * otherwise. The host calls into the kernel only through the callbacks
+ * the kernel registers (the engine's page provider, inside engine_run(),
+ * and the fault hook, from the host's handler of a synchronous fault in
+ * kernel code), each on the thread of the vCPU it concerns and with that
+ * vCPU's number, and never asynchronously: interrupts are bits the host
+ * (or the kernel, for another vCPU) sets in the vCPU's pending word, which
+ * the kernel polls (when it enables interrupts, in cpu_relax(), at
+ * voluntary preemption points, after an engine run, after idle_wait()).
  */
 #ifndef VAN_KERNEL_BRIDGE_H
 #define VAN_KERNEL_BRIDGE_H
@@ -46,7 +50,7 @@
 extern "C" {
 #endif
 
-#define VAN_BRIDGE_ABI_VERSION	2ull
+#define VAN_BRIDGE_ABI_VERSION	3ull
 #define VAN_BRIDGE_MAGIC	0x4744495242524156ull	/* "VANBRIDG" */
 
 /*
@@ -62,12 +66,28 @@ extern "C" {
 /* 0..255: the guest halted or powered off with this exit status */
 /* negative: the kernel refused the table (-errno) */
 
-/* *pending bits (host threads set them; the kernel takes them) */
+/*
+ * Pending bits (host threads set them; the kernel takes them). The device
+ * interrupt and the resume after a suspension go to vCPU 0, the timer bits
+ * to the vCPU whose timer expired. Bits 16..31 belong to the kernel
+ * (VAN_BRIDGE_PENDING_KERNEL): it raises its own interrupts between vCPUs
+ * there and kicks the target; the host never sets or clears those bits and
+ * treats them as its own (a nonzero word wakes the vCPU).
+ */
 #define VAN_BRIDGE_PENDING_TIMER	0x1ull	/* the timer expired */
 #define VAN_BRIDGE_PENDING_TIMER_USER	0x2ull	/* ... while the vCPU ran guest code */
 #define VAN_BRIDGE_PENDING_DEVICE	0x4ull	/* a device interrupt line became pending */
 /* the host was suspended: time_suspended() grew */
 #define VAN_BRIDGE_PENDING_RESUMED	0x8ull
+#define VAN_BRIDGE_PENDING_KERNEL	0x00000000ffff0000ull	/* the low 32 bits hold every bit */
+
+/*
+ * vCPUs: the host offers ncpus of them (1 to VAN_BRIDGE_MAX_CPUS); vCPU n's
+ * pending word is pending[n * VAN_BRIDGE_PENDING_STRIDE], a cache line of
+ * an Apple core (128 bytes) apart from the next one's
+ */
+#define VAN_BRIDGE_MAX_CPUS		64ull
+#define VAN_BRIDGE_PENDING_STRIDE	16ull
 
 /*
  * vcpu_hint(): what the vCPU runs, for the host's scheduling of its thread
@@ -145,10 +165,12 @@ struct van_bridge_exit {
  * The engine's page provider (the kernel's): the host page that holds the
  * guest page of va in the address space whose context is mm, and the
  * VAN_BRIDGE_PROT_* the engine may use until the next TLB flush of it.
- * 0, or nonzero for a fault. Called on the vCPU's thread inside
- * engine_run(), on the host's engine stack; it does not sleep.
+ * 0, or nonzero for a fault. Called on the thread of vCPU cpu inside its
+ * engine_run(), on that vCPU's engine stack; it does not sleep. Other
+ * vCPUs may change the page tables it walks meanwhile: a TLB flush
+ * (engine_flush_tlb()) waits until the walk has ended.
  */
-typedef int64_t (*van_bridge_translate_fn)(void *mm, uint64_t va, uint64_t access,
+typedef int64_t (*van_bridge_translate_fn)(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
 					   void **host, uint64_t *prot);
 
 /*
@@ -165,14 +187,15 @@ struct van_bridge_fault {
 	uint64_t v[32][2];	/* V0-V31, little-endian halves */
 	uint64_t fpsr;
 	uint64_t fpcr;
+	uint64_t cpu;		/* the vCPU whose thread faulted; the hook does not change it */
 };
 
 /*
  * The kernel's fault hook: 0 when the kernel handled the fault and the
  * thread resumes at f->pc with f->x (written by the hook: a fixup, an
  * emulated access, or the same pc to retry after mapping); nonzero when it
- * did not, and the host treats it as its own crash. Runs on the host's
- * signal stack with the kernel's interrupts as they were.
+ * did not, and the host treats it as its own crash. Runs on the faulting
+ * vCPU's signal stack with the kernel's interrupts as they were.
  */
 typedef int64_t (*van_bridge_fault_fn)(struct van_bridge_fault *f);
 
@@ -230,10 +253,13 @@ struct van_bridge {
 	uint64_t initrd_size;
 
 	/*
-	 * Pending interrupts of vCPU 0 (VAN_BRIDGE_PENDING_*): host threads
-	 * set bits with an atomic OR and then wake the vCPU (its idle_wait()
-	 * returns, its engine run ends at the next block boundary); the
-	 * kernel takes them with an atomic exchange.
+	 * The pending interrupts (VAN_BRIDGE_PENDING_*) of vCPU n at
+	 * pending[n * VAN_BRIDGE_PENDING_STRIDE], for n below ncpus: host
+	 * threads set bits with an atomic OR and then wake the vCPU (its
+	 * idle_wait() returns, its engine run ends at the next block
+	 * boundary); the kernel sets its own bits for another vCPU the same
+	 * way and then calls vcpu_kick(); the vCPU takes them with an atomic
+	 * exchange.
 	 */
 	uint64_t *pending;
 
@@ -259,18 +285,19 @@ struct van_bridge {
 	uint64_t (*time_monotonic)(void);	/* ns, any thread */
 	uint64_t (*time_realtime)(void);	/* ns since 1970-01-01 UTC */
 	/*
-	 * Arm the timer: at monotonic time deadline (ns) the host sets
-	 * VAN_BRIDGE_PENDING_TIMER (and VAN_BRIDGE_PENDING_TIMER_USER when the
-	 * vCPU was running guest code); with a period it fires again every
-	 * period ns. deadline 0 disarms it.
+	 * Arm vCPU cpu's timer (each vCPU has its own): at monotonic time
+	 * deadline (ns) the host sets VAN_BRIDGE_PENDING_TIMER in the vCPU's
+	 * pending word (and VAN_BRIDGE_PENDING_TIMER_USER when the vCPU was
+	 * running guest code); with a period it fires again every period
+	 * ns. deadline 0 disarms it.
 	 */
-	void (*timer_set)(uint64_t deadline, uint64_t period);
+	void (*timer_set)(uint64_t cpu, uint64_t deadline, uint64_t period);
 	/*
-	 * Wait until *pending is nonzero or monotonic time reaches deadline
-	 * (0: no deadline; the host still returns within a second). Returns
-	 * at once when *pending is nonzero.
+	 * Wait until vCPU cpu's pending word is nonzero or monotonic time
+	 * reaches deadline (0: no deadline; the host still returns within a
+	 * second). Returns at once when the word is nonzero.
 	 */
-	void (*idle_wait)(uint64_t deadline);
+	void (*idle_wait)(uint64_t cpu, uint64_t deadline);
 	/*
 	 * Time that time_monotonic() leaves out (ns, any thread): the host
 	 * process suspended (stopped, or not run by its system, as an iOS
@@ -290,23 +317,42 @@ struct van_bridge {
 
 	/* ---- the engine (engine/include/van/engine.h) ---- */
 
-	/* Creates the engine and vCPU 0's state; 0 or -errno */
+	/* Creates the engine and every vCPU's engine state; 0 or -errno */
 	int64_t (*engine_init)(van_bridge_translate_fn translate);
 	/* An address space whose page provider context is mm, or NULL */
 	void *(*engine_aspace_create)(void *mm);
+	/* An address space no vCPU runs any more */
 	void (*engine_aspace_destroy)(void *aspace);
-	/* The mappings of [va, va + len) changed (len ~0: all of them) */
-	void (*engine_flush_tlb)(void *aspace, uint64_t va, uint64_t len);
-	/* The kernel freed or wrote host memory that may hold translated code */
+	/*
+	 * The mappings of [va, va + len) of aspace changed (len ~0: all of
+	 * them); called on vCPU cpu and synchronous on every vCPU, as a TLB
+	 * shootdown: the host stops the other vCPUs that run aspace (their
+	 * runs end at the next block boundary, VAN_BRIDGE_EXIT_STOP), drops
+	 * the entries of every vCPU that holds some of aspace and only then
+	 * lets them run aspace again. On return no vCPU uses a TLB entry of
+	 * the range made before the call.
+	 */
+	void (*engine_flush_tlb)(uint64_t cpu, void *aspace, uint64_t va, uint64_t len);
+	/*
+	 * The kernel freed or wrote host memory that may hold translated code;
+	 * other vCPUs may run meanwhile
+	 */
 	void (*engine_invalidate_code)(void *host, uint64_t len);
 	/*
-	 * Runs the registers at regs (VAN_BRIDGE_CPU_* layout) in aspace for
-	 * at most budget instructions (step nonzero: exactly one), on the
-	 * host's engine stack, until an exit; returns the exit kind. A
-	 * pending bit set before or during the run ends it at the next block
-	 * boundary (VAN_BRIDGE_EXIT_IRQ).
+	 * Drops vCPU cpu's own TLB entries (translations stay), between its
+	 * runs: device memory changed under the address space it runs
 	 */
-	uint64_t (*engine_run)(void *aspace, void *regs, uint64_t budget, uint64_t step,
+	void (*engine_flush_cpu_tlb)(uint64_t cpu);
+	/*
+	 * Runs the registers at regs (VAN_BRIDGE_CPU_* layout) in aspace on
+	 * vCPU cpu for at most budget instructions (step nonzero: exactly
+	 * one), on the vCPU's engine stack, until an exit; returns the exit
+	 * kind. A pending bit set before or during the run ends it at the
+	 * next block boundary (VAN_BRIDGE_EXIT_IRQ), another vCPU's TLB
+	 * shootdown ends it with VAN_BRIDGE_EXIT_STOP. While a shootdown of
+	 * aspace is in progress a run starts only after it.
+	 */
+	uint64_t (*engine_run)(uint64_t cpu, void *aspace, void *regs, uint64_t budget, uint64_t step,
 			       struct van_bridge_exit *exit);
 
 	/* ---- the runtime's devices (runtime/include/van/um_host.h) ---- */
@@ -341,14 +387,23 @@ struct van_bridge {
 	int64_t (*dev_irq_set_trigger)(uint64_t line, uint64_t trigger);
 	int64_t (*dev_devmem_lookup)(uint64_t phys, struct van_bridge_devmem *out);
 	uint64_t (*dev_devmem_generation)(void);
-	uint64_t (*dev_devmem_enter)(void);
-	void (*dev_devmem_leave)(void);
+	/*
+	 * The start and end of vCPU cpu's engine run: the generation the run
+	 * sees; memory the runtime takes back stays valid until every run
+	 * that started before has ended
+	 */
+	uint64_t (*dev_devmem_enter)(uint64_t cpu);
+	void (*dev_devmem_leave)(uint64_t cpu);
 
 	/* ---- vCPUs ---- */
 
-	uint64_t ncpus;			/* 1 until S1 */
-	/* Starts vCPU cpu at entry(cpu) on stack_top: -ENOSYS until S1 */
-	int64_t (*vcpu_start)(uint64_t cpu, void (*entry)(uint64_t cpu), void *stack_top);
+	uint64_t ncpus;			/* the vCPUs the host offers: 1..VAN_BRIDGE_MAX_CPUS */
+	/*
+	 * Starts vCPU cpu (1..ncpus-1, once): the host's carrier thread for
+	 * it calls entry(cpu) on a stack of its own and ends when entry
+	 * returns (the guest halts); 0, or -errno
+	 */
+	int64_t (*vcpu_start)(uint64_t cpu, void (*entry)(uint64_t cpu));
 	/* Ends cpu's engine run at its next block boundary and its idle wait; any thread */
 	void (*vcpu_kick)(uint64_t cpu);
 	/*
@@ -370,12 +425,14 @@ struct van_bridge {
 
 /*
  * The image's entry point (ELF e_entry): boots the kernel on the calling
- * thread and returns once the guest halts (its exit status, 0..255) or
- * asks for a reboot (VAN_BRIDGE_REBOOT); -EPROTO, before it calls any
- * slot, when it refuses the table (another magic or ABI version, a smaller
- * size, no pending word, a host page or window the comments above rule
- * out, RAM off host pages or empty, no virtual area, or a window_base that
- * is not where the image lies). Called once per process.
+ * thread (vCPU 0) and returns once the guest halts (its exit status,
+ * 0..255) or asks for a reboot (VAN_BRIDGE_REBOOT), after the entries of
+ * the other vCPUs it started returned; -EPROTO, before it calls any slot,
+ * when it refuses the table (another magic or ABI version, a smaller
+ * size, no pending word, no vCPU or more than VAN_BRIDGE_MAX_CPUS, a host
+ * page or window the comments above rule out, RAM off host pages or
+ * empty, no virtual area, or a window_base that is not where the image
+ * lies). Called once per process.
  */
 typedef int64_t (*van_kernel_entry_fn)(const struct van_bridge *bridge);
 

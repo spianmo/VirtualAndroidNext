@@ -169,6 +169,9 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-stall SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stall
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-smp SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 smp
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
     endif()
 endif()
 
@@ -193,7 +196,9 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             -fPIE -fno-stack-protector -mgeneral-regs-only -mno-outline-atomics
             -mbranch-protection=none -fno-asynchronous-unwind-tables -fno-unwind-tables)
         set(image_lds "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/image.lds")
-        target_link_options(van_kernel_test_image PRIVATE
+        # freestanding even in a ThreadSanitizer build of the host
+        # (CMAKE_EXE_LINKER_FLAGS=-fsanitize=thread)
+        target_link_options(van_kernel_test_image PRIVATE -fno-sanitize=all
             -nostdlib -pie -Wl,--no-dynamic-linker -Wl,-z,text -Wl,-z,norelro
             -Wl,-z,max-page-size=0x4000 -Wl,-z,noexecstack -Wl,--no-undefined
             -Wl,--build-id=none "-Wl,-T,${image_lds}")
@@ -210,6 +215,8 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384)
         van_add_test(NAME runtime-kernel-host-stall SUITE unit
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 0 stall)
+        van_add_test(NAME runtime-kernel-host-smp SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 smp)
     endif()
 endif()
 
@@ -315,6 +322,14 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
             --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
+    # on 4 vCPUs (SMP)
+    van_add_test(NAME runtime-board-boot-freestanding-smp SUITE integration TIMEOUT 1800
+        COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
+            --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --freestanding
+            --host-page 16384 --vcpus 4
+            --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding-smp"
+        REQUIRES "${VAN_KERNEL_WORK}"
+        RESOURCE_LOCK van-kernel-work)
 endif()
 
 # The Android boot test (tests/android-boot-test.sh; runtime/README.md,
@@ -334,6 +349,13 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --selinux enforcing --timeout 2400
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # on 4 vCPUs (SMP)
+    van_add_test(NAME runtime-android-boot-darwin-smp SUITE integration TIMEOUT 3600
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+            --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --selinux enforcing --timeout 2400 --vcpus 4
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # The same boot, then the kernel process stopped for 10 minutes (an
     # application in the background): no watchdog reset, no ANR of the
     # system process, the guest's clocks as after a suspend to RAM
@@ -347,9 +369,11 @@ endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
    AND TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "linux"
    AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-    foreach(mode engine ptrace freestanding)
+    foreach(mode engine ptrace freestanding freestanding-smp)
         if(mode STREQUAL "freestanding")
             set(boot_mode --mode engine --freestanding --host-page 16384)
+        elseif(mode STREQUAL "freestanding-smp")
+            set(boot_mode --mode engine --freestanding --host-page 16384 --vcpus 4)
         else()
             set(boot_mode --mode ${mode})
         endif()

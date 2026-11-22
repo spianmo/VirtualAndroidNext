@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: bridge ABI 3: the freestanding kernel's slots per vCPU
+
+
+Version 3 of the bridge table names the vCPU in every slot that acts on
+one: each vCPU has its own pending word (pending[n * 16], a cache line of
+an Apple core apart), timer, idle wait, engine run and device-memory run,
+and the engine's page provider is told which vCPU's run asks. The host
+offers ncpus vCPUs; the kernel refuses a table without one or with more
+than 64. A TLB flush (engine_flush_tlb) is synchronous on every vCPU.
+
+The kernel still runs on vCPU 0 only (os_bridge_cpu()).
+---
+ arch/um/os-bridge/engine.c   | 10 +++++-----
+ arch/um/os-bridge/entry.c    |  4 +++-
+ arch/um/os-bridge/hint.c     |  2 +-
+ arch/um/os-bridge/internal.h | 18 ++++++++++++++++--
+ arch/um/os-bridge/signal.c   |  4 ++--
+ arch/um/os-bridge/time.c     |  8 ++++----
+ arch/um/os-bridge/van-host.c |  4 ++--
+ 7 files changed, 33 insertions(+), 17 deletions(-)
+
+diff --git a/arch/um/os-bridge/engine.c b/arch/um/os-bridge/engine.c
+index f96405a14808d03daf7b214831235636efb4c016..f71ab4955750641208b54f1901dd6f9c9924b705 100644
+--- a/arch/um/os-bridge/engine.c
++++ b/arch/um/os-bridge/engine.c
+@@ -13,7 +13,7 @@
+ #include <um_engine.h>
+ #include "internal.h"
+ 
+-static int64_t bridge_translate(void *mm, uint64_t va, uint64_t access,
++static int64_t bridge_translate(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
+ 				void **host, uint64_t *prot)
+ {
+ 	unsigned int p = 0;
+@@ -43,7 +43,7 @@ void os_engine_aspace_destroy(void *as)
+ void os_engine_flush_tlb(void *as, unsigned long va, unsigned long len)
+ {
+ 	if (as)
+-		um_bridge->engine_flush_tlb(as, va, len);
++		um_bridge->engine_flush_tlb(os_bridge_cpu(), as, va, len);
+ }
+ 
+ void os_engine_invalidate_code(void *host, unsigned long len)
+@@ -53,7 +53,7 @@ void os_engine_invalidate_code(void *host, unsigned long len)
+ 
+ void os_engine_kick(void)
+ {
+-	um_bridge->vcpu_kick(0);
++	um_bridge->vcpu_kick(os_bridge_cpu());
+ }
+ 
+ unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
+@@ -65,8 +65,8 @@ unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
+ 
+ 	/* interrupts recorded before the run end it at once */
+ 	if (os_signals_pending())
+-		um_bridge->vcpu_kick(0);
+-	kind = um_bridge->engine_run(as, regs, budget, step, &ex);
++		um_bridge->vcpu_kick(os_bridge_cpu());
++	kind = um_bridge->engine_run(os_bridge_cpu(), as, regs, budget, step, &ex);
+ 	out->kind = kind;
+ 	out->flags = ex.flags;
+ 	out->pc = ex.pc;
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index f689aee01eb7a7b3202797851291d65b2244c07e..4c1746f9067aaf4e76e05531be2bae6970ac519d 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -72,6 +72,8 @@ static int __init bridge_usable(const struct van_bridge *b)
+ 	    b->abi_version != VAN_BRIDGE_ABI_VERSION || b->size < sizeof(*b))
+ 		return 0;
+ 	page = b->host_page_size;
++	if (!b->ncpus || b->ncpus > VAN_BRIDGE_MAX_CPUS)
++		return 0;
+ 	if (page < PAGE_SIZE || (page & (page - 1)) || !b->pending ||
+ 	    (b->window_base & (page - 1)) || (b->mem_start & (page - 1)) ||
+ 	    (b->ram_end & (page - 1)) || b->mem_start >= b->ram_end ||
+@@ -114,6 +116,6 @@ int64_t __init van_kernel_entry(const struct van_bridge *b)
+ 	/* Halted or rebooting: no more timer interrupts, nothing pending */
+ 	os_timer_disable();
+ 	b->set_fault_hook(NULL);
+-	__atomic_store_n(b->pending, 0, __ATOMIC_SEQ_CST);
++	__atomic_store_n(os_bridge_pending(), 0, __ATOMIC_SEQ_CST);
+ 	return ret ? VAN_BRIDGE_REBOOT : (uml_exitcode & 0xff);
+ }
+diff --git a/arch/um/os-bridge/hint.c b/arch/um/os-bridge/hint.c
+index a27f2954472edb1a44c8cd2eff0a1ec68f59b94f..a9724231fb62a698baf789d798a76e00f578f509 100644
+--- a/arch/um/os-bridge/hint.c
++++ b/arch/um/os-bridge/hint.c
+@@ -62,5 +62,5 @@ void os_bridge_vcpu_hint(struct task_struct *next)
+ 	if (hint == vcpu_hint)
+ 		return;
+ 	vcpu_hint = hint;
+-	um_bridge->vcpu_hint(0, hint);
++	um_bridge->vcpu_hint(os_bridge_cpu(), hint);
+ }
+diff --git a/arch/um/os-bridge/internal.h b/arch/um/os-bridge/internal.h
+index 207677ed8501b0dd95006a1a734fb3635c9fbc26..27ffdbd7a63c0508048ab97e67f58a9adf8c8844 100644
+--- a/arch/um/os-bridge/internal.h
++++ b/arch/um/os-bridge/internal.h
+@@ -17,12 +17,26 @@ extern const struct van_bridge *um_bridge;
+ /* Text to the host's log */
+ void os_bridge_log(const char *text, unsigned long len);
+ 
++/* The number of the vCPU this runs on (the bridge's cpu arguments) */
++static inline uint64_t os_bridge_cpu(void)
++{
++	return 0;
++}
++
++/* This vCPU's pending word */
++static inline uint64_t *os_bridge_pending(void)
++{
++	return um_bridge->pending + os_bridge_cpu() * VAN_BRIDGE_PENDING_STRIDE;
++}
++
+ /* The pending-interrupt bits the host set, taken at once */
+ static inline unsigned long os_bridge_take_pending(void)
+ {
+-	if (!__atomic_load_n(um_bridge->pending, __ATOMIC_RELAXED))
++	uint64_t *word = os_bridge_pending();
++
++	if (!__atomic_load_n(word, __ATOMIC_RELAXED))
+ 		return 0;
+-	return __atomic_exchange_n(um_bridge->pending, 0, __ATOMIC_ACQ_REL);
++	return __atomic_exchange_n(word, 0, __ATOMIC_ACQ_REL);
+ }
+ 
+ /* Bits taken but not handled yet (signal.c) */
+diff --git a/arch/um/os-bridge/signal.c b/arch/um/os-bridge/signal.c
+index 86784c1e33eb0b9dcad6a7bcec80f70138cd7134..965f879e642419fae42649ed756caad3b63a5c5c 100644
+--- a/arch/um/os-bridge/signal.c
++++ b/arch/um/os-bridge/signal.c
+@@ -45,7 +45,7 @@ void os_bridge_defer_pending(unsigned long bits)
+ 
+ int os_signals_pending(void)
+ {
+-	return signals_pending != 0 || __atomic_load_n(um_bridge->pending, __ATOMIC_RELAXED);
++	return signals_pending != 0 || __atomic_load_n(os_bridge_pending(), __ATOMIC_RELAXED);
+ }
+ 
+ static void timer_tick(int user)
+@@ -115,7 +115,7 @@ void unblock_signals(void)
+ 		 * deferred tick once the handler is done.
+ 		 */
+ 		if (timer_active &&
+-		    !((signals_pending | __atomic_load_n(um_bridge->pending, __ATOMIC_RELAXED)) &
++		    !((signals_pending | __atomic_load_n(os_bridge_pending(), __ATOMIC_RELAXED)) &
+ 		      VAN_BRIDGE_PENDING_DEVICE))
+ 			return;
+ 
+diff --git a/arch/um/os-bridge/time.c b/arch/um/os-bridge/time.c
+index 231cd248dbee97de31b05b27ff57a2a2f167a0fd..acf1b289225e8d200ba7c346361c8de9eecbb6f6 100644
+--- a/arch/um/os-bridge/time.c
++++ b/arch/um/os-bridge/time.c
+@@ -85,26 +85,26 @@ int os_timer_create(void)
+ 
+ int os_timer_set_interval(unsigned long long nsecs)
+ {
+-	um_bridge->timer_set(um_bridge->time_monotonic() + nsecs, nsecs);
++	um_bridge->timer_set(os_bridge_cpu(), um_bridge->time_monotonic() + nsecs, nsecs);
+ 	return 0;
+ }
+ 
+ int os_timer_one_shot(unsigned long long nsecs)
+ {
+ 	/* a deadline of 0 disarms: the earliest deadline is 1 ns from now */
+-	um_bridge->timer_set(um_bridge->time_monotonic() + (nsecs ? nsecs : 1), 0);
++	um_bridge->timer_set(os_bridge_cpu(), um_bridge->time_monotonic() + (nsecs ? nsecs : 1), 0);
+ 	return 0;
+ }
+ 
+ void os_timer_disable(void)
+ {
+-	um_bridge->timer_set(0, 0);
++	um_bridge->timer_set(os_bridge_cpu(), 0, 0);
+ }
+ 
+ /* Called with interrupts disabled; they run once the caller enables them */
+ void os_idle_sleep(void)
+ {
+-	um_bridge->idle_wait(0);
++	um_bridge->idle_wait(os_bridge_cpu(), 0);
+ }
+ 
+ /*
+diff --git a/arch/um/os-bridge/van-host.c b/arch/um/os-bridge/van-host.c
+index 036faeeef8f71b4cf98079aaa815bcdc5a2860d2..5647d1ca9be82f83c6b2f1426392e6011aad29e9 100644
+--- a/arch/um/os-bridge/van-host.c
++++ b/arch/um/os-bridge/van-host.c
+@@ -158,12 +158,12 @@ unsigned long long os_van_host_devmem_generation(void)
+ 
+ unsigned long long os_van_host_devmem_enter(void)
+ {
+-	return um_bridge->dev_devmem_enter();
++	return um_bridge->dev_devmem_enter(os_bridge_cpu());
+ }
+ 
+ void os_van_host_devmem_leave(void)
+ {
+-	um_bridge->dev_devmem_leave();
++	um_bridge->dev_devmem_leave(os_bridge_cpu());
+ }
+ 
+ int os_van_host_devmem_fds(int *fds, int max)

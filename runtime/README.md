@@ -166,8 +166,8 @@ copied.
   userspace (`van_um_host_devmem_enter()` before it, which returns the
   generation the run sees, `van_um_host_devmem_leave()` after it);
   `remove_external()` returns only once no run that started before the
-  removal is in progress (bounded: 2 s, then it logs), so the owner may free
-  the memory after it. The arena needs no wait: a stale view of a block
+  removal is in progress on any vCPU (each vCPU's runs are tracked apart;
+  bounded: 2 s, then it logs), so the owner may free the memory after it. The arena needs no wait: a stale view of a block
   reads zero.
 
 ## Extensions
@@ -266,8 +266,8 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
 - The freestanding kernel: build it with `freestanding.fragment` in place
   of `renderer.fragment` (and `--android-extension`, which builds
   `van-kernel` with the Android extension beside it) and pass
-  `--launcher <out>/van-kernel [--host-page 16384]`; the script then runs
-  `van-kernel --host-page <n> <image> ...` without the host-file console
+  `--launcher <out>/van-kernel [--host-page 16384] [--vcpus N]`; the script then runs
+  `van-kernel --host-page <n> --vcpus <N> <image> ...` without the host-file console
   arguments (engine mode only), and `kernel.log` is the kernel's hostlog
   console.
 - Host composition is turned off (`HostComposition:disabled`): the
@@ -297,9 +297,11 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
         [--timeout S] [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
         [--option <key>=<value>]... [--working-set <file>|none]
         [--append "<kernel arguments>"] [--max-reboots N] [--stdin] [--host-page N] [--vmalloc-mib N]
+        [--vcpus N]
 ```
 
-- The image is a kernel package on Darwin and the ELF on Linux. boot.json
+- The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
+  (default 1) offers the kernel N vCPUs. boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
@@ -325,7 +327,7 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 ## The freestanding kernel (`van-kernel`)
 
 ```sh
-van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
+van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] <image> [kernel arguments...]
 ```
 
 `van_kernel_host_run()` (`include/van/kernel_host.h`; Linux and macOS)
@@ -391,17 +393,35 @@ The bridge's errors are Linux errno values on both.
   totals (`van-kernel: window calls: N map, N unmap, N protect, N
   discard; N refused`); a kernel that keeps the bridge's rules makes no
   refused call.
-- Threads: the kernel runs on a vCPU thread of its own (8 MiB stack) that
-  blocks every signal but the synchronous fault signals and the stall
-  watchdog's `SIGURG`, and records its own identity (for the fault
-  handler) before it installs its handlers; the stall watchdog's
-  thresholds are on the guest's clock (a suspension is no stall); the
-  engine runs on
-  a 512 KiB stack and the device models' entry points (init, start, stop,
-  register reads and writes) on a 1 MiB stack of the host's, switched to by
-  `van_call_on_stack()`, never on a task's 16 KiB kernel stack. A timer
-  thread, the watchdog thread and the device runtime's threads block every
-  signal.
+- vCPUs and threads: the bridge offers `--vcpus` vCPUs (default 1, at most
+  64; `van_kernel_host_options.vcpus`). Each runs on a carrier thread of
+  its own (8 MiB stack): vCPU 0's calls the kernel's entry, `vcpu_start`
+  starts the others' (each once), which call the entry the kernel names
+  and end when it returns; the host joins them after vCPU 0's entry
+  returned (waiting at most 10 s, then reporting one that did not end). A
+  carrier blocks every signal but the synchronous fault signals and the
+  stall watchdog's `SIGURG`, has a signal stack of its own, and records
+  its identity (for the fault handler) before the kernel runs on it. Every
+  vCPU has its own engine state (`van_cpu`: TLBs, return ring, pending
+  bits), a 512 KiB engine stack and a 1 MiB stack for the device models'
+  entry points (init, start, stop, register reads and writes), switched to
+  by `van_call_on_stack()`, never on a task's 16 KiB kernel stack;
+  translations are the address space's, shared. A timer thread, the
+  watchdog thread and the device runtime's threads block every signal.
+- TLB shootdowns: `engine_flush_tlb` on a vCPU holds every other vCPU
+  out of engine runs while it has the address space selected (a run
+  waits for the hold to end), posts `VAN_PENDING_STOP` to those inside a
+  run of it and waits until they have left it (spinning, then yielding;
+  a wait of 5 s on the guest's clock is logged, one of 120 s ends the
+  process), then the engine drops the TLB entries of every vCPU that has
+  it selected (`van_aspace_flush_tlb()`), and the holds end. A vCPU stores
+  its selection before it enters a run, so a hold that finds another
+  selection can end at once: selecting the address space later drops the
+  vCPU's entries first. `engine_flush_cpu_tlb` drops one vCPU's own
+  entries between its runs (`van_cpu_flush_tlb()`). The counts of
+  shootdowns and of the runs they stopped are in
+  `van_kernel_host_get_stats()` and in the host's last lines (`van-kernel:
+  vCPUs: N of M started; TLB shootdowns N, N runs stopped`).
 - Clocks and the timer: the host clock is Linux's `CLOCK_MONOTONIC` and
   Darwin's mach absolute time (neither counts system sleep), in ns. The
   guest's monotonic clock (`time_monotonic`, `src/guest_clock.h`) is the
@@ -419,16 +439,20 @@ The bridge's errors are Linux errno values on both.
   the system's sleep, logged (`van-kernel: the host's system slept for N
   ms (M ms in all)`), added to `time_suspended` and raised the same way
   (M is `time_suspended`). The time before the heartbeat starts
-  (loading) is not watched. The timer's deadlines and the idle wait are
-  on the guest's clock (a one-shot deadline armed
+  (loading) is not watched. Every vCPU has its own timer (`timer_set`
+  takes the vCPU); one platform timer is armed at the earliest deadline
+  of them all and, when it fires, raises the timer bit of every vCPU
+  whose deadline the guest's clock has reached (a period moves that
+  vCPU's deadline on by it, from the deadline) and is armed again. The
+  deadlines and the idle wait are on the guest's clock (a deadline armed
   before a suspension is armed again on the host time it has after it);
   the timer thread waits on a condition variable (Linux) or a kqueue
   with one absolute `EVFILT_TIMER` on mach absolute time without
-  coalescing (`NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL`, Darwin),
-  and a period re-arms it from the deadline.
-- The vCPU's scheduling class: the kernel's hint of what the vCPU runs
-  (`vcpu_hint`) sets the vCPU thread's class (`src/vcpu_qos.h`, Darwin
-  QoS; nothing on Linux) at a context switch, when the class changes:
+  coalescing (`NOTE_MACHTIME | NOTE_ABSOLUTE | NOTE_CRITICAL`, Darwin).
+- A vCPU's scheduling class: the kernel's hint of what a vCPU runs
+  (`vcpu_hint`, on that vCPU) sets its carrier's class (`src/vcpu_qos.h`,
+  Darwin QoS; nothing on Linux) at a context switch, when the class
+  changes:
   nothing to run, user-initiated; a real-time policy, user-interactive;
   `SCHED_IDLE` or nice 19, background; the background, system-background
   and restricted cpusets, utility (user-initiated from nice -4 down);
@@ -437,27 +461,34 @@ The bridge's errors are Linux errno values on both.
   utility; foreground or a negative nice value, user-initiated; the rest
   (nice 0 to 9, kernel threads), default. `vcpu_qos = false` keeps the
   default class. At boot completion the host logs `van-kernel: boot
-  completed: vCPU QoS: N changes; s in user-interactive ...; suspended N
-  times, the system slept N times, M ms in all` (`KernelServices::report()`).
-- Interrupts: the table's pending word. The timer thread sets the timer
-  bit at the armed deadline (with the guest-code bit while the vCPU is in
-  an engine run, so the tick counts as user time), the device runtime's
-  kick (`Runtime::set_kick_handler()`, at most once until the kernel's
-  drain) the device bit; each then wakes the vCPU: the engine's pending
-  IRQ bit ends a run at the next block boundary, and a wait on the pending
-  word (a futex; Darwin: `os_sync_wait_on_address`) ends its idle wait
-  (which returns at once when a bit is set, and after a second at the
-  latest). An engine run with a bit already set ends at once.
+  completed: N of M vCPUs started; vCPU QoS: N changes; s in
+  user-interactive ... (summed over the vCPUs); TLB shootdowns N (N runs
+  stopped); suspended N times, the system slept N times, M ms in all`
+  (`KernelServices::report()`).
+- Interrupts: each vCPU's pending word (`pending[n * 16]`, 128 bytes
+  apart). The timer thread sets the timer bit at a vCPU's armed deadline
+  (with the guest-code bit while the vCPU is in an engine run, so the
+  tick counts as user time), the device runtime's kick
+  (`Runtime::set_kick_handler()`, at most once until the kernel's drain)
+  the device bit and a resume the resumed bit, both of vCPU 0; the kernel
+  sets bits 16..31 of another vCPU's word itself and kicks it
+  (`vcpu_kick`). Each then wakes the vCPU: the engine's pending IRQ bit
+  ends a run at the next block boundary, and a wait on the pending word
+  (a futex on its low 32 bits, which hold every bit; Darwin:
+  `os_sync_wait_on_address`) ends its idle wait (which returns at once
+  when a bit is set, and after a second at the latest). An engine run
+  with a bit already set ends at once.
 - Stalls: interrupts are polled, so a kernel loop that never takes them,
-  an engine run that misses its bit or a lost wake-up stops the guest. A
-  watchdog thread looks at the pending word and the vCPU's beats (the
-  clock, the timer, the idle wait, the end of an engine run) every quarter
-  of its threshold (`stall_ms` of the options, default 10 s; at most every
-  second); from the kernel's entry on, when interrupts have stayed pending
-  without the word becoming empty, or the vCPU has not beaten, for the
-  threshold, it logs `van-kernel: stall: <what> for N ms` and five samples
-  of the vCPU 200 ms apart (`SIGURG` to the vCPU thread, whose handler
-  copies its registers): in the kernel or in an engine run (with the guest
+  an engine run that misses its bit or a lost wake-up stops a vCPU. A
+  watchdog thread looks at every running vCPU's pending word and beats
+  (the clock, the timer, the idle wait, the end of an engine run, a wait
+  for a shootdown) every quarter of its threshold (`stall_ms` of the
+  options, default 10 s; at most every second); from the kernel's entry
+  on, when a vCPU's interrupts have stayed pending without the word
+  becoming empty, or it has not beaten, for the threshold, it logs
+  `van-kernel: stall: vCPU N: <what> for N ms` and five samples of that
+  vCPU 200 ms apart (`SIGURG` to its carrier, whose handler copies its
+  registers): in the kernel or in an engine run (with the guest
   pc the run began at), the pc, lr and up to 12 return addresses of the
   frame chain (read without faulting: `process_vm_readv`, Darwin
   `vm_read_overwrite`), kernel addresses as offsets in the image
@@ -465,21 +496,23 @@ The bridge's errors are Linux errno values on both.
   module; again every minute while the stall lasts (ten reports at most).
   It only reports; `van_kernel_host_get_stats()` counts the stalls and
   gives the innermost kernel frame of the last one's first sample.
-- Faults: a `SIGSEGV` or `SIGBUS` handler on the vCPU thread's signal stack
+- Faults: a `SIGSEGV` or `SIGBUS` handler on a carrier's signal stack
   passes a fault whose pc lies in the kernel's text to the kernel's fault
   hook (pc, the fault address, the ESR of the signal frame, sp, x0-x30,
-  V0-V31, FPSR and FPCR; Darwin: the frame's exception, thread and NEON
-  states) and resumes at the pc, sp, general registers and V registers it
-  returns, the platform register left as the host's; any other fault takes
-  the default action, after the host wrote one report of it to standard
-  error (`van-kernel: fatal SIGSEGV at pc ..., address ..., code ..., on
-  the vCPU|on a host thread`, the kernel text's range, then on Linux
-  `/proc/self/maps` to map the pc to its module).
+  V0-V31, FPSR and FPCR, and the vCPU; Darwin: the frame's exception,
+  thread and NEON states) and resumes at the pc, sp, general registers
+  and V registers it returns, the platform register left as the host's;
+  any other fault takes the default action, after the host wrote one
+  report of it to standard error (`van-kernel: fatal SIGSEGV at pc ...,
+  address ..., code ..., on vCPU 0x<n>|on a host thread`, the kernel
+  text's range, then on Linux `/proc/self/maps` to map the pc to its
+  module).
 - The rest of the table: the log (standard error), entropy (`getrandom`;
-  Darwin: `arc4random_buf`), the engine (`engine/`), the device runtime
-  (this directory's C ABI, in engine mode, with physical memory the
-  window), `fatal` (the reason to the log, then `abort()`); `vcpu_start`
-  answers `-ENOSYS` (one vCPU until S1).
+  Darwin: `arc4random_buf`), the engine (`engine/`; the page provider is
+  called with the vCPU whose run asks), the device runtime (this
+  directory's C ABI, in engine mode, with physical memory the window; a
+  vCPU's engine runs are reported with its number), `fatal` (the reason
+  to the log, then `abort()`).
 
 ## Kernel packages (Darwin)
 
@@ -527,7 +560,16 @@ the same) and a stall threshold of 1 s that nothing reaches;
 that never takes the timer's pending bit), which the watchdog reports
 once, its first sample in that loop; before that a child process whose
 host thread faults while the image spins must die of SIGSEGV with the
-host's report of the fault. `runtime-kernel-host-darwin` (unit, macOS)
+host's report of the fault. `runtime-kernel-host-smp` (16 KiB host pages)
+runs the image's smp mode with four vCPUs: the other three started (a
+start of vCPU 0, of one beyond the count and a second start refused),
+each one's idle wait ended by a kernel bit in its pending word and a
+kick, each one's own timer, and 200 TLB shootdowns from vCPU 0 while
+vCPU 1 runs a guest loop on the engine that loads from a page whose
+mapping each shootdown changes (the page it mapped before is
+overwritten at once): after every shootdown the loop's next stores hold
+the new page's value, its runs ended with `STOP`, and every carrier
+returned; the host counts 200 shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
@@ -548,7 +590,8 @@ pages skipped, counted once); the thread's QoS class for each class.
 host on the stand-in image of `runtime-kernel-host`, built on Linux and
 named by `-DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image of a Linux
 build>`, packaged here, with the 16 KiB refusals, and
-`runtime-kernel-host-darwin-image-stall` its stall mode. `van-kernel-table-test` (a test target that
+`runtime-kernel-host-darwin-image-stall` and `-smp` its stall and smp
+modes. `van-kernel-table-test` (a test target that
 `kernel/scripts/build.sh --test-extension` installs beside the launcher
 and `kernel/tests/run-boot-test.sh --freestanding` runs on the real image)
 loads the image with a window from 2^41 and one below 2^39 and checks that
@@ -591,7 +634,9 @@ freestanding image with `van-kernel` and 16 KiB host pages. The Android
 boot test (`runtime-android-boot-{engine,ptrace,freestanding}`,
 `tests/android-boot-test.sh`; `--freestanding`: the freestanding image of
 common, android, board and freestanding fragments with `van-kernel` and
-`--host-page 16384`, through `run-android.sh --launcher`)
+`--host-page 16384`, through `run-android.sh --launcher`; `--vcpus N`,
+default 1 or `VAN_TEST_VCPUS`, the vCPUs of a freestanding boot, which
+must all have started at boot completion)
 needs `VAN_KERNEL_WORK`, an installed image (`-DVAN_ANDROID_IMAGE=<store
 directory of the image>`), `vanimg` and `libvan_gfx.so` in the same build,
 and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance

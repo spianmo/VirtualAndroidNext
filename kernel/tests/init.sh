@@ -104,6 +104,31 @@ echo "K1-TIME: timeout-busyloop $t"
 busy_killed() { [ "$status" -eq 143 ] && awk -v t="$t" 'BEGIN { exit !(t >= 0.9 && t < 3) }'; }
 check timeout-busyloop busy_killed
 
+# the threads of one process on every CPU at once (run-boot-test.sh names
+# the CPUs of a freestanding boot in k1vcpus=)
+t0=$(uptime_s)
+check smptest timeout 280 /bin/smptest ${k1vcpus:+--expect-cpus "$k1vcpus"}
+echo "K1-TIME: smptest $(seconds "$t0" "$(uptime_s)")"
+
+# a freestanding boot with several vCPUs: a CPU taken down and up again
+# (it then runs a task), and a suspend to RAM, which takes the secondary
+# CPUs down and up
+if [ "${k1vcpus:-1}" -gt 1 ]; then
+	online() { grep -c '^processor' /proc/cpuinfo; }
+	ran_on_cpu1() { [ "$(taskset -c 1 cat /proc/self/stat | awk '{ print $39 }')" = 1 ]; }
+	cpu_hotplug() {
+		echo 0 >/sys/devices/system/cpu/cpu1/online && [ "$(online)" -eq $((k1vcpus - 1)) ] &&
+			! taskset -c 1 true 2>/dev/null &&
+			echo 1 >/sys/devices/system/cpu/cpu1/online && [ "$(online)" -eq "$k1vcpus" ] &&
+			ran_on_cpu1
+	}
+	check cpu-hotplug cpu_hotplug
+	suspend_resume() {
+		echo mem >/sys/power/state && [ "$(online)" -eq "$k1vcpus" ] && ran_on_cpu1
+	}
+	check suspend suspend_resume
+fi
+
 # busybox applets against their output on the build host
 mkdir -p /tmp/applets
 busybox sh /etc/applets.sh /bin/busybox /tmp/applets >/tmp/applets.out 2>&1

@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: SMP: a TLB flush's wait for user accesses has a deadline
+
+
+um_uaccess_wait(), the kernel's half of a flush of a user mm, spun for
+as long as another CPU stayed in a user access of the mm, with one
+warning after 5 s; it read the host's clock on every turn, which also
+kept the host's stall watchdog from reporting the CPU. It now warns
+after 5 s and panics after 120 s, naming the CPU in the access and the
+flushing one, as the host's half of the shootdown ends the process.
+
+uaccess_wait_selftest on the command line (with more than one CPU
+online) checks the bounded wait at boot: a thread bound to another CPU
+stays in a user access of a token mm until it is released, the wait for
+it with a deadline of 100 ms gives up then and names that CPU, and the
+wait after the release ends ("user access wait self-test: ok ...").
+---
+ arch/um/kernel/skas/uaccess.c | 150 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 143 insertions(+), 7 deletions(-)
+
+diff --git a/arch/um/kernel/skas/uaccess.c b/arch/um/kernel/skas/uaccess.c
+index 359a6ae46e0e876cbb275fbac2de9555328b9d17..f490236916381b1921b139721038760d919903db 100644
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -14,6 +14,10 @@
+ #include <asm/futex.h>
+ #include <as-layout.h>
+ #ifdef CONFIG_SMP
++#include <linux/atomic.h>
++#include <linux/cpumask.h>
++#include <linux/init.h>
++#include <linux/kthread.h>
+ #include <asm/um_cpu.h>
+ #endif
+ #include <os.h>
+@@ -68,25 +72,157 @@ static inline void uaccess_end(void)
+ 	smp_store_release(&um_this_cpu()->uaccess_mm, NULL);
+ }
+ 
+-void um_uaccess_wait(struct mm_struct *mm)
++/*
++ * Waits until no other online CPU is in a user access of mm, until
++ * timeout ns after *t0 (0: set when the wait begins): the CPU still in one
++ * then, or -1
++ */
++static int uaccess_wait_until(struct mm_struct *mm, unsigned long long *t0,
++			      unsigned long long timeout)
+ {
+ 	int cpu, me = raw_smp_processor_id();
+-	unsigned long long t0 = 0;
+ 
+ 	smp_mb();
+ 	for_each_online_cpu(cpu) {
+ 		if (cpu == me)
+ 			continue;
+ 		while (READ_ONCE(um_cpus[cpu].uaccess_mm) == mm) {
+-			if (!t0)
+-				t0 = os_nsecs();
+-			else
+-				WARN_ONCE(os_nsecs() - t0 > 5 * NSEC_PER_SEC,
+-					  "CPU#%d has been in a user access for 5 s\n", cpu);
++			unsigned long long now = os_nsecs();
++
++			if (!*t0)
++				*t0 = now;
++			else if (now - *t0 > timeout)
++				return cpu;
+ 			cpu_relax();
+ 		}
+ 	}
++	return -1;
++}
++
++/*
++ * A TLB flush's wait for the user accesses of other CPUs: reported after
++ * 5 s, the end of the kernel after 120 s (as the host's shootdown)
++ */
++#define UACCESS_WAIT_REPORT_NS	(5 * NSEC_PER_SEC)
++#define UACCESS_WAIT_FATAL_NS	(120 * NSEC_PER_SEC)
++
++void um_uaccess_wait(struct mm_struct *mm)
++{
++	unsigned long long t0 = 0;
++	int cpu = uaccess_wait_until(mm, &t0, UACCESS_WAIT_REPORT_NS);
++
++	if (likely(cpu < 0))
++		return;
++	WARN_ONCE(1, "CPU#%d has been in a user access for 5 s\n", cpu);
++	cpu = uaccess_wait_until(mm, &t0, UACCESS_WAIT_FATAL_NS);
++	if (cpu >= 0)
++		panic("CPU#%d has been in a user access for %lu s: the TLB flush on CPU#%d cannot end\n",
++		      cpu, (unsigned long)(UACCESS_WAIT_FATAL_NS / NSEC_PER_SEC),
++		      raw_smp_processor_id());
++}
++
++/*
++ * uaccess_wait_selftest on the command line, with more than one CPU
++ * online: a thread bound to another CPU stays in a user access (of a
++ * token mm, never used) until it is released; the wait for it gives up
++ * at its deadline (100 ms) naming that CPU, and after the release it ends
++ * at once. Every wait of the self-test is bounded.
++ */
++static bool uaccess_wait_selftest __initdata;
++
++static int __init uaccess_wait_selftest_setup(char *str)
++{
++	uaccess_wait_selftest = true;
++	return 1;
++}
++__setup("uaccess_wait_selftest", uaccess_wait_selftest_setup);
++
++#define UACCESS_HOLD_IN		1	/* the holder is in its user access */
++#define UACCESS_HOLD_RELEASE	2	/* the self-test released it */
++#define UACCESS_HOLD_DONE	3	/* the holder left the access */
++
++/* Not __initdata, nor the thread __init: the thread may outlive the self-test */
++static atomic_t uaccess_hold_state;
++
++static int uaccess_hold_thread(void *mm)
++{
++	unsigned long long start = os_nsecs();
++
++	uaccess_begin(mm);
++	atomic_set_release(&uaccess_hold_state, UACCESS_HOLD_IN);
++	while (atomic_read_acquire(&uaccess_hold_state) == UACCESS_HOLD_IN &&
++	       os_nsecs() - start < 10 * NSEC_PER_SEC)
++		cpu_relax();
++	uaccess_end();
++	atomic_set_release(&uaccess_hold_state, UACCESS_HOLD_DONE);
++	return 0;
++}
++
++/* Spins until the holder's state is want, for 5 s at most */
++static bool __init uaccess_hold_wait(int want)
++{
++	unsigned long long start = os_nsecs();
++
++	while (atomic_read_acquire(&uaccess_hold_state) != want) {
++		if (os_nsecs() - start > 5 * NSEC_PER_SEC)
++			return false;
++		cpu_relax();
++	}
++	return true;
++}
++
++static int __init uaccess_wait_selftest_run(void)
++{
++	struct mm_struct *mm = (struct mm_struct *)&uaccess_hold_state;
++	unsigned long long t0 = 0, start, gave_up, ended;
++	struct task_struct *t;
++	int me, holder, at_deadline, after_release;
++
++	if (!uaccess_wait_selftest)
++		return 0;
++	if (num_online_cpus() < 2) {
++		pr_info("user access wait self-test: skipped, one CPU online\n");
++		return 0;
++	}
++	/* this CPU waits, another one holds the access */
++	migrate_disable();
++	me = raw_smp_processor_id();
++	holder = cpumask_any_but(cpu_online_mask, me);
++	t = kthread_create(uaccess_hold_thread, mm, "uaccess_hold/%d", holder);
++	if (IS_ERR(t)) {
++		migrate_enable();
++		pr_err("user access wait self-test: FAIL: no thread (%ld)\n", PTR_ERR(t));
++		return 0;
++	}
++	kthread_bind(t, holder);
++	wake_up_process(t);
++	if (!uaccess_hold_wait(UACCESS_HOLD_IN)) {
++		migrate_enable();
++		pr_err("user access wait self-test: FAIL: CPU#%d did not enter its access in 5 s\n",
++		       holder);
++		return 0;
++	}
++	start = os_nsecs();
++	at_deadline = uaccess_wait_until(mm, &t0, 100 * NSEC_PER_MSEC);
++	gave_up = os_nsecs() - start;
++	atomic_cmpxchg(&uaccess_hold_state, UACCESS_HOLD_IN, UACCESS_HOLD_RELEASE);
++	t0 = 0;
++	start = os_nsecs();
++	after_release = uaccess_wait_until(mm, &t0, 5 * NSEC_PER_SEC);
++	ended = os_nsecs() - start;
++	uaccess_hold_wait(UACCESS_HOLD_DONE);
++	migrate_enable();
++	if (at_deadline != holder || gave_up < 100 * NSEC_PER_MSEC ||
++	    gave_up > 2 * NSEC_PER_SEC || after_release >= 0)
++		pr_err("user access wait self-test: FAIL: the wait for CPU#%d returned %d after %llu ms (want %d after 100 ms), then %d after %llu ms (want -1)\n",
++		       holder, at_deadline, gave_up / NSEC_PER_MSEC, holder, after_release,
++		       ended / NSEC_PER_MSEC);
++	else
++		pr_info("user access wait self-test: ok (CPU#%d's access: gave up after %llu ms, ended %llu ms after its release)\n",
++			holder, gave_up / NSEC_PER_MSEC, ended / NSEC_PER_MSEC);
++	return 0;
+ }
++late_initcall(uaccess_wait_selftest_run);
+ #else
+ static inline void uaccess_begin(struct mm_struct *mm)
+ {

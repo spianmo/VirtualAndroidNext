@@ -209,6 +209,10 @@ void van_cpu_destroy(van_cpu* c);
 /* Selects the address space for the next van_run (NULL deselects); flushes
    the vCPU's TLBs and return ring when it changes. */
 void van_cpu_set_aspace(van_cpu* c, van_aspace* as);
+/* Drops the vCPU's TLB entries, keeping the translations of its address
+   space; only while the vCPU is not inside van_run() (on its own thread
+   between runs, or stopped). Other vCPUs' entries stay. */
+void van_cpu_flush_tlb(van_cpu* c);
 /* Async-signal-safe: atomically sets pending bits. */
 void van_cpu_post(van_cpu* c, uint32_t bits);
 void van_cpu_clear(van_cpu* c, uint32_t bits);

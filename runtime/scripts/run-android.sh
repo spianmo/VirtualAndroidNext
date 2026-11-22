@@ -8,13 +8,14 @@
 #                  [--mode engine|ptrace|seccomp] [--mem MiB] [--timeout S]
 #                  [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
 #                  [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
-#                  [--launcher <van-kernel> [--host-page N]]
+#                  [--launcher <van-kernel> [--host-page N] [--vcpus N]]
 #
 # --launcher runs a freestanding kernel image (kernel/config/
 # freestanding.fragment) with the runtime's launcher, which has the device
 # runtime and its Android extension linked in (engine mode only; the
 # kernel's log goes to its standard error, kernel.log); --host-page
-# (default 16384) is the launcher's host page size.
+# (default 16384) is the launcher's host page size, --vcpus (default 1)
+# the vCPUs it offers the kernel.
 #
 # The instance's boot.json gives the board, the command line and the
 # initrd; this script writes the runtime's option file (<logs>/vanrt.conf):
@@ -38,9 +39,10 @@ set -euo pipefail
 export LC_ALL=C
 usage="usage: run-android.sh --kernel <linux> --vm <dir> --logs <dir> [--mode engine|ptrace|seccomp]
        [--mem MiB] [--timeout S] [--adb-port N] [--extensions \"<names>\"] [--ext <name>.<key>=<value>]...
-       [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin] [--launcher <van-kernel> [--host-page N]]"
+       [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin]
+       [--launcher <van-kernel> [--host-page N] [--vcpus N]]"
 kernel= vm= logs= mode=engine mem= timeout_s=3600 adb_port=0 extensions= append= stdin=0 max_reboots=0
-launcher= host_page=16384
+launcher= host_page=16384 vcpus=1
 ext_opts=()
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -58,6 +60,7 @@ while [ $# -gt 0 ]; do
 	--stdin) stdin=1; shift ;;
 	--launcher) launcher=$2; shift 2 ;;
 	--host-page) host_page=$2; shift 2 ;;
+	--vcpus) vcpus=$2; shift 2 ;;
 	*) echo "run-android: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -67,6 +70,7 @@ case $timeout_s in ''|*[!0-9]*) echo "run-android: --timeout takes seconds" >&2;
 case $adb_port in ''|*[!0-9]*) echo "run-android: --adb-port takes a number" >&2; exit 2 ;; esac
 case $max_reboots in ''|*[!0-9]*) echo "run-android: --max-reboots takes a number" >&2; exit 2 ;; esac
 case $host_page in ''|*[!0-9]*) echo "run-android: --host-page takes a number" >&2; exit 2 ;; esac
+case $vcpus in ''|*[!0-9]*|0) echo "run-android: --vcpus takes a number of at least 1" >&2; exit 2 ;; esac
 if [ -n "$launcher" ]; then
 	[ "$mode" = engine ] || { echo "run-android: the freestanding kernel runs userspace on the engine only" >&2; exit 2; }
 	[ -x "$launcher" ] || { echo "run-android: no launcher at $launcher" >&2; exit 2; }
@@ -133,7 +137,7 @@ else
 fi
 [ -z "$initrd" ] || args=("initrd=$initrd" "${args[@]}")
 run=("$kernel")
-[ -z "$launcher" ] || run=("$launcher" --host-page "$host_page" "$kernel")
+[ -z "$launcher" ] || run=("$launcher" --host-page "$host_page" --vcpus "$vcpus" "$kernel")
 echo "run-android: timeout ${timeout_s}s: ${run[*]} ${args[*]}" | tee "$logs/command.txt"
 : >"$logs/console.log"
 : >"$logs/logcat.log"

@@ -3,21 +3,28 @@
 // The host of the freestanding kernel (van/kernel_host.h), the part every
 // host shares: the bridge table's slots (van/kernel_bridge.h) with their
 // host-page checks and counts, the engine, the device runtime, the vCPU
-// thread and the handler of synchronous faults in kernel code. The kernel
-// runs on a vCPU thread of its own; the timer and the device runtime's
-// threads raise interrupts as bits in the pending word and wake the vCPU
-// (its idle wait, the engine's pending bit for a run). A watchdog thread
-// reports a vCPU that stopped taking them (a stall).
+// carrier threads and the handler of synchronous faults in kernel code.
+// The kernel runs on one carrier thread per vCPU (vCPU 0's runs the entry
+// point, vcpu_start() starts the others); the timer and the device
+// runtime's threads raise interrupts as bits in a vCPU's pending word and
+// wake it (its idle wait, the engine's pending bit for a run). A watchdog
+// thread reports a vCPU that stopped taking them (a stall).
+//
+// Every vCPU has its own engine state (TLBs, return ring), engine stack and
+// device-model stack; translations are shared per address space. A TLB
+// flush is a shootdown: the flushing vCPU holds every other vCPU out of
+// engine runs of the address space, stops those inside one
+// (VAN_PENDING_STOP), flushes, and lets them go.
 //
 // The guest's monotonic clock leaves out the time the host process was
 // suspended (guest_clock.h; a heartbeat thread watches for gaps), the
-// timer's deadlines are on that clock, and the kernel learns what was left
+// timers' deadlines are on that clock, and the kernel learns what was left
 // out and how long the host's system slept, which the host's monotonic
-// clock leaves out (time_suspended, VAN_BRIDGE_PENDING_RESUMED). The vCPU's hints set
-// its thread's scheduling class (vcpu_qos.h). Read-only files (the disks
-// of the runtime's host windows) are mapped in the files area after RAM,
-// which the kernel reserves (KernelServices); its size is the option
-// file's read-only disks, found before the window is made.
+// clock leaves out (time_suspended, VAN_BRIDGE_PENDING_RESUMED). A vCPU's
+// hints set its thread's scheduling class (vcpu_qos.h). Read-only files
+// (the disks of the runtime's host windows) are mapped in the files area
+// after RAM, which the kernel reserves (KernelServices); its size is the
+// option file's read-only disks, found before the window is made.
 //
 // What differs between hosts is kernel_host_platform.h's: on Linux the
 // text is mapped from the image file and RAM is a shared memory file
@@ -37,6 +44,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstdarg>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -54,6 +62,7 @@
 #include "van/engine.h"
 #include "van/kernel_bridge.h"
 #include "van/runtime/config.h"
+#include "van/runtime/device_memory.h"
 #include "van/runtime/runtime.h"
 #include "van/um_host.h"
 
@@ -93,6 +102,7 @@ static_assert(VAN_UM_PROT_READ == VAN_BRIDGE_PROT_READ && VAN_UM_PROT_WRITE == V
 static_assert(std::atomic<uint64_t>::is_always_lock_free && sizeof(std::atomic<uint64_t>) == 8);
 // read by the fault handler
 static_assert(std::atomic<pthread_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+static_assert(VAN_BRIDGE_MAX_CPUS <= DeviceMemory::kRunSlots);
 
 constexpr uint64_t kDefaultVmalloc = 4ull << 30;
 // The kernel's user address space is [0, 2^39): its own addresses lie
@@ -103,6 +113,64 @@ constexpr size_t kVcpuStack = 8u << 20;
 constexpr size_t kEngineStack = 512u << 10;
 constexpr size_t kDeviceStack = 1u << 20;
 constexpr size_t kSignalStack = 256u << 10;
+constexpr unsigned kMaxVcpus = VAN_BRIDGE_MAX_CPUS;
+constexpr uint64_t kStride = VAN_BRIDGE_PENDING_STRIDE;
+constexpr int kQosClasses = 5;
+
+// A vCPU's run state for TLB shootdowns: kRunning while its thread is in an
+// engine run (or entering one), plus kHold for every other vCPU that holds
+// it out of runs while it flushes
+constexpr uint64_t kRunning = 1;
+constexpr uint64_t kHold = 2;
+// A shootdown or a run waits this long (guest time) before it reports
+// itself, and gives up the process after kShootdownFatalNs
+constexpr uint64_t kShootdownReportNs = 5'000'000'000ull;
+constexpr uint64_t kShootdownFatalNs = 120'000'000'000ull;
+
+// One vCPU: its carrier thread, its engine state, and what the shootdown,
+// the timer and the watchdog know of it
+struct alignas(128) Vcpu {
+    // the carrier thread: pthread_create()'s (for the join), and as it
+    // recorded itself before it installed handlers (pthread_create() may
+    // store its thread only after the thread runs: Darwin), which the
+    // fault handler reads
+    pthread_t thread{};
+    std::atomic<pthread_t> self{};
+    std::atomic<bool> known{false};
+    std::atomic<bool> started{false};  // vcpu_start() (or the entry) took it
+    std::atomic<bool> alive{false};    // the carrier runs the kernel's entry
+    void (*entry)(uint64_t) = nullptr;
+
+    // the engine
+    van_cpu* cpu = nullptr;
+    char* engine_stack = nullptr;
+    std::atomic<van_aspace*> selected{nullptr};
+    std::atomic<uint64_t> run_state{0};
+    std::atomic<bool> in_guest{false};
+
+    // the device models' stack (only this vCPU's thread uses it)
+    char* device_stack = nullptr;
+    bool on_device_stack = false;
+
+    // the timer's deadline and period on the guest's clock (0: disarmed),
+    // under Host::timer_lock
+    uint64_t timer_deadline = 0, timer_period = 0;
+
+    // what the stall watchdog watches: the times the pending word went
+    // from zero to nonzero, the vCPU's beats (the clock, the timer, the
+    // idle wait, the end of an engine run) and the guest pc of the run in
+    // progress
+    std::atomic<uint64_t> raises{0}, beats{0}, run_pc{0};
+
+    // the vCPU's hint and its thread's scheduling class (set from the
+    // hints unless qos_map is off); guest time in each class (VcpuQos
+    // order) up to the last change
+    std::atomic<uint64_t> hint{~0ull}, qos_changes{0};
+    int qos = -1;
+    std::atomic<uint64_t> qos_ns[kQosClasses]{};
+    std::atomic<uint64_t> qos_since{0};
+    std::atomic<int> qos_now{-1};
+};
 
 // The process's one kernel host
 struct Host {
@@ -121,61 +189,66 @@ struct Host {
     plat::ImageData image;
 
     van_bridge bridge{};
-    std::atomic<uint64_t> pending{0};
     std::string cmdline;
     std::vector<uint8_t> initrd;
 
+    unsigned ncpus = 1;
+    Vcpu vcpus[kMaxVcpus];
+
     // the engine
     van_engine* engine = nullptr;
-    van_cpu* cpu = nullptr;
-    van_aspace* selected = nullptr;
     van_bridge_translate_fn translate = nullptr;
-    char* engine_stack = nullptr;
-    std::atomic<bool> in_guest{false};
-
-    // the device models' stack
-    char* device_stack = nullptr;
-    bool on_device_stack = false;
+    std::atomic<uint64_t> shootdowns{0}, shootdown_stops{0};
 
     std::atomic<van_bridge_fault_fn> fault_hook{nullptr};
-    pthread_t vcpu_thread{};  // pthread_create()'s, for the join only
-    // The vCPU thread as it recorded itself before it installed the fault
-    // handler: pthread_create() may store its thread only after the thread
-    // runs (Darwin), so the handler never reads vcpu_thread
-    std::atomic<pthread_t> vcpu_self{};
-    std::atomic<bool> vcpu_known{false};
 
     // the window calls (mem_*) the kernel made, and how many were refused
     std::atomic<uint64_t> maps{0}, unmaps{0}, protects{0}, discards{0}, refused{0};
 
-    // what the stall watchdog watches: the times the pending word went
-    // from zero to nonzero, the vCPU's beats (the clock, the timer, the
-    // idle wait, the end of an engine run) and the guest pc of the run in
-    // progress; its threshold (0: no watchdog) and its findings
-    std::atomic<uint64_t> raises{0}, beats{0}, run_pc{0};
-    std::atomic<bool> entered{false};  // the vCPU called the kernel's entry
+    std::atomic<bool> entered{false};  // vCPU 0 called the kernel's entry
     uint64_t stall_ns = 0;
     std::atomic<uint64_t> stalls{0}, stall_pc{~0ull};
 
-    // the vCPU's hint and the scheduling class of its thread (set from the
-    // hints unless qos_map is off)
-    std::atomic<uint64_t> hint{~0ull}, qos_changes{0};
-    int qos = -1;
     bool qos_map = true;
-    // guest time in each class (VcpuQos order) up to the last change
-    std::atomic<uint64_t> qos_ns[5]{};
-    std::atomic<uint64_t> qos_since{0};
-    std::atomic<int> qos_now{-1};
 
-    // the timer's deadline and period on the guest's clock (0: disarmed)
+    // the platform timer serves every vCPU's timer: armed at the earliest
+    // deadline
     std::mutex timer_lock;
-    uint64_t timer_deadline = 0, timer_period = 0;
 };
 
 Host g_host;
 
-// A sign of life of the vCPU (only the vCPU thread calls it)
-void beat() { g_host.beats.store(g_host.beats.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+// The pending words of the vCPUs (the bridge's pending[], a cache line
+// apart)
+alignas(128) std::atomic<uint64_t> g_pending[kMaxVcpus * kStride];
+
+std::atomic<uint64_t>& pending_of(unsigned cpu) { return g_pending[cpu * kStride]; }
+
+// The vCPU this carrier thread runs (-1 on other threads); set before the
+// kernel runs on it. Not for signal handlers: they use vcpu_of_thread().
+thread_local int t_vcpu = -1;
+
+// The vCPU whose carrier the calling thread is, or -1 (async-signal-safe)
+int vcpu_of_thread()
+{
+    const pthread_t me = pthread_self();
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        const Vcpu& v = g_host.vcpus[i];
+        if (v.known.load(std::memory_order_acquire) && pthread_equal(me, v.self.load(std::memory_order_relaxed)))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+bool valid_cpu(uint64_t cpu) { return cpu < g_host.ncpus; }
+
+// A sign of life of a vCPU (only its own thread calls it)
+void beat(Vcpu& v) { v.beats.store(v.beats.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+
+void beat_self()
+{
+    if (t_vcpu >= 0) beat(g_host.vcpus[t_vcpu]);
+}
 
 void set_error(char* error, uint64_t size, const char* what)
 {
@@ -184,20 +257,21 @@ void set_error(char* error, uint64_t size, const char* what)
 
 // ---- interrupts ----
 
-void wake_vcpu()
+void wake_vcpu(unsigned cpu)
 {
-    if (g_host.cpu) van_cpu_post(g_host.cpu, VAN_PENDING_IRQ);
-    plat::wake_word(&g_host.pending);
+    Vcpu& v = g_host.vcpus[cpu];
+    if (v.cpu) van_cpu_post(v.cpu, VAN_PENDING_IRQ);
+    plat::wake_word(&pending_of(cpu));
 }
 
-void raise(uint64_t bits)
+void raise(unsigned cpu, uint64_t bits)
 {
-    if (g_host.pending.fetch_or(bits, std::memory_order_acq_rel) == 0)
-        g_host.raises.fetch_add(1, std::memory_order_relaxed);
-    wake_vcpu();
+    if (pending_of(cpu).fetch_or(bits, std::memory_order_acq_rel) == 0)
+        g_host.vcpus[cpu].raises.fetch_add(1, std::memory_order_relaxed);
+    wake_vcpu(cpu);
 }
 
-void kick_from_devices(void*) { raise(VAN_BRIDGE_PENDING_DEVICE); }
+void kick_from_devices(void*) { raise(0, VAN_BRIDGE_PENDING_DEVICE); }
 
 void log_text(const char* text, uint64_t len);
 
@@ -212,7 +286,7 @@ void on_suspended(uint64_t ns, uint64_t total, bool slept)
                                   static_cast<unsigned long long>(ns / 1000000ull),
                                   static_cast<unsigned long long>(total / 1000000ull));
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
-    raise(VAN_BRIDGE_PENDING_RESUMED);
+    raise(0, VAN_BRIDGE_PENDING_RESUMED);
 }
 
 GuestClock g_clock(plat::monotonic_ns, on_suspended, plat::continuous_ns);
@@ -252,24 +326,50 @@ void heartbeat_stop()
     if (g_heartbeat.thread.joinable()) g_heartbeat.thread.join();
 }
 
-// The platform timer's deadline passed (on its thread). A one-shot
-// deadline the guest's clock has not reached was armed before a
-// suspension: armed again on the host time it has now.
+// ---- the vCPUs' timers, on the one platform timer ----
+
+// Arms the platform timer at the earliest deadline of any vCPU (0: none);
+// timer_lock held
+void timer_rearm_locked()
+{
+    uint64_t next = 0;
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        const uint64_t d = g_host.vcpus[i].timer_deadline;
+        if (d && (!next || d < next)) next = d;
+    }
+    plat::timer_set(next ? g_clock.to_host(next) : 0, 0);
+}
+
+// The platform timer's deadline passed (on its thread): every vCPU whose
+// deadline the guest's clock has reached gets its timer bit; a periodic
+// timer moves on by its period. A deadline the guest's clock has not
+// reached (armed before a suspension) is armed again on the host time it
+// has now.
 void timer_expired()
 {
+    uint64_t fire = 0;  // a bit per vCPU
     {
         std::lock_guard<std::mutex> lock(g_host.timer_lock);
-        if (g_host.timer_deadline && !g_host.timer_period) {
-            if (g_clock.now() < g_host.timer_deadline) {
-                plat::timer_set(g_clock.to_host(g_host.timer_deadline), 0);
-                return;
+        const uint64_t now = g_clock.now();
+        for (unsigned i = 0; i < g_host.ncpus; i++) {
+            Vcpu& v = g_host.vcpus[i];
+            if (!v.timer_deadline || now < v.timer_deadline) continue;
+            fire |= 1ull << i;
+            if (v.timer_period) {
+                v.timer_deadline += v.timer_period;
+                if (v.timer_deadline <= now) v.timer_deadline = now + v.timer_period;
+            } else {
+                v.timer_deadline = 0;
             }
-            g_host.timer_deadline = 0;
         }
+        timer_rearm_locked();
     }
-    uint64_t bits = VAN_BRIDGE_PENDING_TIMER;
-    if (g_host.in_guest.load(std::memory_order_acquire)) bits |= VAN_BRIDGE_PENDING_TIMER_USER;
-    raise(bits);
+    for (unsigned i = 0; fire; i++, fire >>= 1) {
+        if (!(fire & 1)) continue;
+        uint64_t bits = VAN_BRIDGE_PENDING_TIMER;
+        if (g_host.vcpus[i].in_guest.load(std::memory_order_acquire)) bits |= VAN_BRIDGE_PENDING_TIMER_USER;
+        raise(i, bits);
+    }
 }
 
 // ---- window and memory ----
@@ -346,7 +446,7 @@ int64_t mem_discard(uint64_t phys, uint64_t len)
 
 uint64_t time_monotonic()
 {
-    beat();
+    beat_self();
     return g_clock.now();
 }
 
@@ -354,26 +454,30 @@ uint64_t time_realtime() { return plat::realtime_ns(); }
 
 uint64_t time_suspended() { return g_clock.suspended(); }
 
-void timer_set(uint64_t deadline, uint64_t period)
+void timer_set(uint64_t cpu, uint64_t deadline, uint64_t period)
 {
-    beat();
+    if (!valid_cpu(cpu)) return;
+    Vcpu& v = g_host.vcpus[cpu];
+    beat_self();
     std::lock_guard<std::mutex> lock(g_host.timer_lock);
-    g_host.timer_deadline = deadline;
-    g_host.timer_period = deadline ? period : 0;
-    plat::timer_set(deadline ? g_clock.to_host(deadline) : 0, g_host.timer_period);
+    v.timer_deadline = deadline;
+    v.timer_period = deadline ? period : 0;
+    timer_rearm_locked();
 }
 
-void idle_wait(uint64_t deadline)
+void idle_wait(uint64_t cpu, uint64_t deadline)
 {
-    beat();
+    if (!valid_cpu(cpu)) return;
+    beat(g_host.vcpus[cpu]);
     uint64_t wait = 1000000000ull;
     if (deadline) {
         const uint64_t now = g_clock.now();
         if (deadline <= now) return;
         wait = std::min(wait, deadline - now);
     }
-    if (g_host.pending.load(std::memory_order_acquire)) return;
-    plat::wait_word(&g_host.pending, wait);
+    std::atomic<uint64_t>& word = pending_of(static_cast<unsigned>(cpu));
+    if (word.load(std::memory_order_acquire)) return;
+    plat::wait_word(&word, wait);
 }
 
 // ---- log, entropy, the end ----
@@ -391,6 +495,17 @@ void write_all(int fd, const char* text, uint64_t len)
 
 void log_text(const char* text, uint64_t len) { write_all(2, text, len); }
 
+void log_line(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_line(const char* fmt, ...)
+{
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int len = std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+}
+
 int64_t random_bytes(void* buf, uint64_t len) { return plat::random_bytes(buf, len); }
 
 void fatal(const char* reason, uint64_t len)
@@ -403,11 +518,13 @@ void fatal(const char* reason, uint64_t len)
 
 // ---- the engine ----
 
+// The engine's page provider: the kernel's, with the calling vCPU (the
+// vCPU in whose run the engine asks)
 int page_translate(void* ctx, uint64_t va, uint32_t access, van_page* page)
 {
     void* host = nullptr;
     uint64_t prot = 0;
-    if (g_host.translate(ctx, va, access, &host, &prot)) return -1;
+    if (t_vcpu < 0 || g_host.translate(static_cast<uint64_t>(t_vcpu), ctx, va, access, &host, &prot)) return -1;
     page->host = host;
     page->prot = static_cast<uint32_t>(prot);
     return 0;
@@ -421,9 +538,12 @@ int64_t engine_init(van_bridge_translate_fn translate)
     g_host.translate = translate;
     g_host.engine = van_engine_create(nullptr);
     if (!g_host.engine) return -plat::kENOMEM;
-    g_host.cpu = van_cpu_create(g_host.engine);
-    g_host.engine_stack = plat::make_stack(kEngineStack);
-    if (!g_host.cpu || !g_host.engine_stack) return -plat::kENOMEM;
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        Vcpu& v = g_host.vcpus[i];
+        v.cpu = van_cpu_create(g_host.engine);
+        v.engine_stack = plat::make_stack(kEngineStack);
+        if (!v.cpu || !v.engine_stack) return -plat::kENOMEM;
+    }
     return 0;
 }
 
@@ -433,21 +553,97 @@ void engine_aspace_destroy(void* aspace)
 {
     auto* as = static_cast<van_aspace*>(aspace);
     if (!as) return;
-    if (g_host.selected == as) {
-        van_cpu_set_aspace(g_host.cpu, nullptr);
-        g_host.selected = nullptr;
+    // no vCPU runs it: forget it where it was the last one selected (the
+    // engine deselects it too)
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        van_aspace* expected = as;
+        g_host.vcpus[i].selected.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     }
     van_aspace_destroy(as);
 }
 
-void engine_flush_tlb(void* aspace, uint64_t va, uint64_t len)
+// Waits (on the calling vCPU's thread) until cond() holds: spins, then
+// yields; reports a wait of kShootdownReportNs and ends the process after
+// kShootdownFatalNs of the guest's clock (a vCPU that never leaves its run)
+template <typename Cond>
+void wait_for(const char* what, unsigned other, Cond cond)
 {
-    if (aspace) van_aspace_flush_tlb(static_cast<van_aspace*>(aspace), va, len);
+    for (int i = 0; i < 256; i++) {
+        if (cond()) return;
+#if defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+    const uint64_t t0 = g_clock.now();
+    bool reported = false;
+    while (!cond()) {
+        std::this_thread::yield();
+        beat_self();
+        const uint64_t waited = g_clock.now() - t0;
+        if (!reported && waited >= kShootdownReportNs) {
+            reported = true;
+            log_line("van-kernel: vCPU %d has waited %llu ms for vCPU %u (%s)\n", t_vcpu,
+                     static_cast<unsigned long long>(waited / 1000000ull), other, what);
+        }
+        if (waited >= kShootdownFatalNs) {
+            char reason[160];
+            const int n = std::snprintf(reason, sizeof(reason), "vCPU %d waited %llu s for vCPU %u (%s)\n", t_vcpu,
+                                        static_cast<unsigned long long>(waited / 1000000000ull), other, what);
+            fatal(reason, n > 0 ? static_cast<uint64_t>(n) : 0);
+        }
+    }
+}
+
+// A TLB shootdown, on vCPU cpu: every other vCPU is held out of engine
+// runs while it may hold entries of as (it has as selected), and stopped
+// if it is in a run, before the engine drops the entries of every vCPU
+// that has as selected. A vCPU that selects as after it was held, or
+// whose hold was let go because another address space was selected, has
+// no entries of as and walks the page tables as they are now: selecting
+// an address space drops the vCPU's entries, and its selection is stored
+// before its run state (which the hold's read-modify-write orders).
+void engine_flush_tlb(uint64_t cpu, void* aspace, uint64_t va, uint64_t len)
+{
+    auto* as = static_cast<van_aspace*>(aspace);
+    if (!as || !len) return;
+    g_host.shootdowns.fetch_add(1, std::memory_order_relaxed);
+    bool held[kMaxVcpus] = {};
+    bool stopped[kMaxVcpus] = {};
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        if (i == cpu) continue;
+        Vcpu& v = g_host.vcpus[i];
+        const uint64_t old = v.run_state.fetch_add(kHold, std::memory_order_acq_rel);
+        if (v.selected.load(std::memory_order_acquire) != as) {
+            v.run_state.fetch_sub(kHold, std::memory_order_release);
+            continue;
+        }
+        held[i] = true;
+        if ((old & kRunning) && v.cpu) {
+            van_cpu_post(v.cpu, VAN_PENDING_STOP);
+            stopped[i] = true;
+        }
+    }
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        if (!stopped[i]) continue;
+        Vcpu& v = g_host.vcpus[i];
+        wait_for("its engine run to end for a TLB shootdown", i,
+                 [&v] { return !(v.run_state.load(std::memory_order_acquire) & kRunning); });
+        g_host.shootdown_stops.fetch_add(1, std::memory_order_relaxed);
+    }
+    van_aspace_flush_tlb(as, va, len);
+    for (unsigned i = 0; i < g_host.ncpus; i++)
+        if (held[i]) g_host.vcpus[i].run_state.fetch_sub(kHold, std::memory_order_release);
+}
+
+void engine_flush_cpu_tlb(uint64_t cpu)
+{
+    if (valid_cpu(cpu)) van_cpu_flush_tlb(g_host.vcpus[cpu].cpu);
 }
 
 void engine_invalidate_code(void* host, uint64_t len) { van_engine_invalidate_code(g_host.engine, host, len); }
 
 struct RunArgs {
+    van_cpu* cpu;
     van_cpu_state* st;
     uint64_t budget;
     bool step;
@@ -458,43 +654,65 @@ struct RunArgs {
 void run_on_engine_stack(void* p)
 {
     auto* a = static_cast<RunArgs*>(p);
-    a->kind = a->step ? van_run_step(g_host.cpu, a->st, &a->ex) : van_run(g_host.cpu, a->st, a->budget, &a->ex);
+    a->kind = a->step ? van_run_step(a->cpu, a->st, &a->ex) : van_run(a->cpu, a->st, a->budget, &a->ex);
 }
 
-uint64_t engine_run(void* aspace, void* regs, uint64_t budget, uint64_t step, van_bridge_exit* out)
+// Enters the run state: waits while another vCPU's shootdown holds this one
+void run_enter(Vcpu& v, unsigned cpu)
 {
-    auto* as = static_cast<van_aspace*>(aspace);
-    if (g_host.selected != as) {
-        van_cpu_set_aspace(g_host.cpu, as);
-        g_host.selected = as;
+    uint64_t s = v.run_state.load(std::memory_order_acquire);
+    for (;;) {
+        if (s & ~kRunning) {
+            wait_for("a TLB shootdown", cpu, [&v] { return v.run_state.load(std::memory_order_acquire) < kHold; });
+            s = v.run_state.load(std::memory_order_acquire);
+            continue;
+        }
+        if (v.run_state.compare_exchange_weak(s, s | kRunning, std::memory_order_acq_rel)) return;
     }
-    RunArgs a{static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
-    g_host.run_pc.store(a.st->pc, std::memory_order_relaxed);
-    g_host.in_guest.store(true, std::memory_order_release);
+}
+
+uint64_t engine_run(uint64_t cpu, void* aspace, void* regs, uint64_t budget, uint64_t step, van_bridge_exit* out)
+{
+    if (!valid_cpu(cpu)) return VAN_BRIDGE_EXIT_IRQ;
+    Vcpu& v = g_host.vcpus[cpu];
+    auto* as = static_cast<van_aspace*>(aspace);
+    // the selection before the run state (engine_flush_tlb() reads them in
+    // the other order)
+    if (v.selected.load(std::memory_order_relaxed) != as) {
+        v.selected.store(as, std::memory_order_relaxed);
+        van_cpu_set_aspace(v.cpu, as);
+    }
+    run_enter(v, static_cast<unsigned>(cpu));
+    RunArgs a{v.cpu, static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
+    v.run_pc.store(a.st->pc, std::memory_order_relaxed);
+    v.in_guest.store(true, std::memory_order_release);
     // an interrupt raised before the run ends it at once
-    if (g_host.pending.load(std::memory_order_acquire)) van_cpu_post(g_host.cpu, VAN_PENDING_IRQ);
-    van_call_on_stack(&a, run_on_engine_stack, g_host.engine_stack);
-    g_host.in_guest.store(false, std::memory_order_release);
-    beat();
-    // the pending word stays the record of what is pending
-    van_cpu_clear(g_host.cpu, VAN_PENDING_IRQ);
+    if (pending_of(static_cast<unsigned>(cpu)).load(std::memory_order_acquire)) van_cpu_post(v.cpu, VAN_PENDING_IRQ);
+    van_call_on_stack(&a, run_on_engine_stack, v.engine_stack);
+    v.in_guest.store(false, std::memory_order_release);
+    v.run_state.fetch_and(~kRunning, std::memory_order_release);
+    beat(v);
+    // the pending word stays the record of what is pending; a stop posted
+    // for this run is done with it
+    van_cpu_clear(v.cpu, VAN_PENDING_IRQ | VAN_PENDING_STOP);
     *out = van_bridge_exit{a.kind, a.ex.flags, a.ex.pc,     a.ex.fault_addr, a.ex.esr,
                            a.ex.access, a.ex.fault, a.ex.insn, a.ex.imm};
     return a.kind;
 }
 
-// ---- the device runtime (on the device models' stack) ----
+// ---- the device runtime (on the calling vCPU's device-model stack) ----
 
 template <typename F>
 void on_device_stack(F&& fn)
 {
-    if (g_host.on_device_stack) {
+    Vcpu* v = t_vcpu >= 0 ? &g_host.vcpus[t_vcpu] : nullptr;
+    if (!v || !v->device_stack || v->on_device_stack) {
         fn();
         return;
     }
-    g_host.on_device_stack = true;
-    van_call_on_stack(&fn, [](void* p) { (*static_cast<F*>(p))(); }, g_host.device_stack);
-    g_host.on_device_stack = false;
+    v->on_device_stack = true;
+    van_call_on_stack(&fn, [](void* p) { (*static_cast<F*>(p))(); }, v->device_stack);
+    v->on_device_stack = false;
 }
 
 int64_t dev_init(const char* options, uint64_t page_size, char* error, uint64_t error_size)
@@ -503,10 +721,12 @@ int64_t dev_init(const char* options, uint64_t page_size, char* error, uint64_t 
         set_error(error, error_size, "the runtime's device ABI does not match");
         return -plat::kEPROTO;
     }
-    g_host.device_stack = plat::make_stack(kDeviceStack);
-    if (!g_host.device_stack) {
-        set_error(error, error_size, "no stack for the device runtime");
-        return -plat::kENOMEM;
+    for (unsigned i = 0; i < g_host.ncpus; i++) {
+        g_host.vcpus[i].device_stack = plat::make_stack(kDeviceStack);
+        if (!g_host.vcpus[i].device_stack) {
+            set_error(error, error_size, "no stack for the device runtime");
+            return -plat::kENOMEM;
+        }
     }
     const van_um_host_init_args args{VAN_UM_HOST_ABI_VERSION, sizeof(van_um_host_init_args), options,
                                      g_host.base, g_host.ram_end, static_cast<uint32_t>(page_size),
@@ -589,51 +809,101 @@ int64_t dev_devmem_lookup(uint64_t phys, van_bridge_devmem* out)
 }
 
 uint64_t dev_devmem_generation() { return van_um_host_devmem_generation(); }
-uint64_t dev_devmem_enter() { return van_um_host_devmem_enter(); }
-void dev_devmem_leave() { van_um_host_devmem_leave(); }
+
+uint64_t dev_devmem_enter(uint64_t cpu)
+{
+    Runtime* rt = current();
+    return rt ? rt->device_memory().enter_run(static_cast<unsigned>(cpu % DeviceMemory::kRunSlots)) : 0;
+}
+
+void dev_devmem_leave(uint64_t cpu)
+{
+    if (Runtime* rt = current()) rt->device_memory().leave_run(static_cast<unsigned>(cpu % DeviceMemory::kRunSlots));
+}
 
 // ---- vCPUs ----
 
-int64_t vcpu_start(uint64_t, void (*)(uint64_t), void*) { return -plat::kENOSYS; }
+void* carrier_main(void* p);
+
+int64_t vcpu_start(uint64_t cpu, void (*entry)(uint64_t))
+{
+    if (cpu == 0 || !valid_cpu(cpu) || !entry) return -plat::kEINVAL;
+    Vcpu& v = g_host.vcpus[cpu];
+    bool expected = false;
+    if (!v.started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return -plat::kEBUSY;
+    v.entry = entry;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kVcpuStack);
+    // the carrier's signal mask is its own (carrier_main sets it)
+    const int rc = pthread_create(&v.thread, &attr, carrier_main, reinterpret_cast<void*>(static_cast<uintptr_t>(cpu)));
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        v.started.store(false, std::memory_order_release);
+        return -plat::linux_errno(rc);
+    }
+    return 0;
+}
 
 void vcpu_kick(uint64_t cpu)
 {
-    if (cpu == 0) wake_vcpu();
+    if (valid_cpu(cpu)) wake_vcpu(static_cast<unsigned>(cpu));
 }
 
-// On the vCPU: its thread's scheduling class follows what it runs
+// On vCPU cpu: its thread's scheduling class follows what it runs
 void vcpu_hint(uint64_t cpu, uint64_t hint)
 {
-    if (cpu != 0) return;
-    g_host.hint.store(hint, std::memory_order_relaxed);
+    if (!valid_cpu(cpu)) return;
+    Vcpu& v = g_host.vcpus[cpu];
+    v.hint.store(hint, std::memory_order_relaxed);
     if (!g_host.qos_map) return;
     const int qos = static_cast<int>(vcpu_qos_for_hint(hint));
-    if (qos == g_host.qos) return;
+    if (qos == v.qos) return;
     const uint64_t now = g_clock.now();
-    if (g_host.qos >= 0)
-        g_host.qos_ns[g_host.qos].fetch_add(now - g_host.qos_since.load(std::memory_order_relaxed),
-                                            std::memory_order_relaxed);
-    g_host.qos_since.store(now, std::memory_order_relaxed);
-    g_host.qos = qos;
-    g_host.qos_now.store(qos, std::memory_order_relaxed);
+    if (v.qos >= 0)
+        v.qos_ns[v.qos].fetch_add(now - v.qos_since.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    v.qos_since.store(now, std::memory_order_relaxed);
+    v.qos = qos;
+    v.qos_now.store(qos, std::memory_order_relaxed);
     plat::set_thread_qos(static_cast<VcpuQos>(qos));
-    g_host.qos_changes.fetch_add(1, std::memory_order_relaxed);
+    v.qos_changes.fetch_add(1, std::memory_order_relaxed);
 }
 
-// The vCPU's scheduling classes so far, for the log (any thread)
+uint64_t qos_changes()
+{
+    uint64_t n = 0;
+    for (unsigned i = 0; i < g_host.ncpus; i++) n += g_host.vcpus[i].qos_changes.load(std::memory_order_relaxed);
+    return n;
+}
+
+unsigned vcpus_started()
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < g_host.ncpus; i++) n += g_host.vcpus[i].started.load(std::memory_order_relaxed);
+    return n;
+}
+
+// The vCPUs' scheduling classes so far, summed over the vCPUs, for the log
+// (any thread)
 std::string qos_summary()
 {
-    if (!g_host.qos_map) return "vCPU QoS: fixed (vcpu_qos off)";
-    uint64_t ns[5];
-    for (int i = 0; i < 5; i++) ns[i] = g_host.qos_ns[i].load(std::memory_order_relaxed);
-    const int now = g_host.qos_now.load(std::memory_order_relaxed);
-    if (now >= 0) ns[now] += g_clock.now() - g_host.qos_since.load(std::memory_order_relaxed);
+    char head[64];
+    std::snprintf(head, sizeof(head), "%u of %u vCPUs started; ", vcpus_started(), g_host.ncpus);
+    if (!g_host.qos_map) return std::string(head) + "vCPU QoS: fixed (vcpu_qos off)";
+    uint64_t ns[kQosClasses] = {};
+    const uint64_t now_ns = g_clock.now();
+    for (unsigned c = 0; c < g_host.ncpus; c++) {
+        const Vcpu& v = g_host.vcpus[c];
+        for (int i = 0; i < kQosClasses; i++) ns[i] += v.qos_ns[i].load(std::memory_order_relaxed);
+        const int now = v.qos_now.load(std::memory_order_relaxed);
+        if (now >= 0) ns[now] += now_ns - v.qos_since.load(std::memory_order_relaxed);
+    }
     char buf[256];
     std::snprintf(buf, sizeof(buf), "vCPU QoS: %llu changes; s in user-interactive %.1f, user-initiated %.1f, "
                   "default %.1f, utility %.1f, background %.1f",
-                  static_cast<unsigned long long>(g_host.qos_changes.load()), ns[0] / 1e9, ns[1] / 1e9, ns[2] / 1e9,
+                  static_cast<unsigned long long>(qos_changes()), ns[0] / 1e9, ns[1] / 1e9, ns[2] / 1e9,
                   ns[3] / 1e9, ns[4] / 1e9);
-    return buf;
+    return std::string(head) + buf;
 }
 
 // ---- what the runtime gets beyond the C ABI ----
@@ -660,14 +930,13 @@ public:
     void report(const char* when) override
     {
         const std::string q = qos_summary();
-        char line[512];
-        const int len = std::snprintf(line, sizeof(line),
-                                      "van-kernel: %s: %s; suspended %llu times, the system slept %llu times, "
-                                      "%llu ms in all\n",
-                                      when, q.c_str(), static_cast<unsigned long long>(g_clock.suspensions()),
-                                      static_cast<unsigned long long>(g_clock.sleeps()),
-                                      static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
-        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+        log_line("van-kernel: %s: %s; TLB shootdowns %llu (%llu runs stopped); suspended %llu times, the system "
+                 "slept %llu times, %llu ms in all\n",
+                 when, q.c_str(), static_cast<unsigned long long>(g_host.shootdowns.load()),
+                 static_cast<unsigned long long>(g_host.shootdown_stops.load()),
+                 static_cast<unsigned long long>(g_clock.suspensions()),
+                 static_cast<unsigned long long>(g_clock.sleeps()),
+                 static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
     }
 
     void prefault_ram(uint64_t offset, uint64_t length) override
@@ -688,13 +957,6 @@ HostServices g_services;
 // ---- faults of kernel code ----
 
 void set_fault_hook(van_bridge_fault_fn hook) { g_host.fault_hook.store(hook, std::memory_order_release); }
-
-// Whether this is the vCPU thread (async-signal-safe)
-bool on_vcpu()
-{
-    return g_host.vcpu_known.load(std::memory_order_acquire) &&
-           pthread_equal(pthread_self(), g_host.vcpu_self.load(std::memory_order_relaxed));
-}
 
 // Async-signal-safe text: a string, a number in hex
 struct FaultLine {
@@ -720,12 +982,13 @@ struct FaultLine {
 };
 
 // A fault that kills the process: its signal, pc, fault address, the
-// thread (the vCPU or another), the kernel's text, and the process's
+// thread (a vCPU or another), the kernel's text, and the process's
 // mappings (Linux), to kernel.log; once
 void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
 {
     static std::atomic<bool> reported{false};
     if (reported.exchange(true)) return;
+    const int cpu = vcpu_of_thread();
     FaultLine l;
     l.put(sig == SIGBUS ? "van-kernel: fatal SIGBUS" : "van-kernel: fatal SIGSEGV");
     l.put(" at pc ");
@@ -734,8 +997,13 @@ void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
     l.hex(reinterpret_cast<uint64_t>(si->si_addr));
     l.put(", code ");
     l.hex(static_cast<uint64_t>(si->si_code));
-    l.put(on_vcpu() ? ", on the vCPU" : ", on a host thread");
-    l.put(g_host.in_guest.load(std::memory_order_relaxed) ? " (in an engine run)" : "");
+    if (cpu >= 0) {
+        l.put(", on vCPU ");
+        l.hex(static_cast<uint64_t>(cpu));
+        l.put(g_host.vcpus[cpu].in_guest.load(std::memory_order_relaxed) ? " (in an engine run)" : "");
+    } else {
+        l.put(", on a host thread");
+    }
     l.put("; kernel text ");
     l.hex(reinterpret_cast<uint64_t>(g_host.base));
     l.put("+");
@@ -750,9 +1018,11 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
     const uint64_t pc = plat::fault_pc(ctx);
     const uint64_t text = reinterpret_cast<uint64_t>(g_host.base);
     const van_bridge_fault_fn hook = g_host.fault_hook.load(std::memory_order_acquire);
-    if (hook && on_vcpu() && pc >= text && pc - text < g_host.text_end) {
+    const int cpu = vcpu_of_thread();
+    if (hook && cpu >= 0 && pc >= text && pc - text < g_host.text_end) {
         van_bridge_fault f{};
         plat::fault_read(ctx, si, f);
+        f.cpu = static_cast<uint64_t>(cpu);
         if (hook(&f) == 0) {
             plat::fault_write(ctx, f);
             return;
@@ -764,7 +1034,8 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
     signal(sig, SIG_DFL);
 }
 
-bool install_fault_handler(std::string* why)
+// The calling carrier's signal stack (each thread has its own)
+bool install_signal_stack(std::string* why)
 {
     stack_t ss{};
     ss.ss_size = kSignalStack;
@@ -772,6 +1043,11 @@ bool install_fault_handler(std::string* why)
     if (!ss.ss_sp) return why && (*why = "no signal stack", false);
     ss.ss_sp = static_cast<char*>(ss.ss_sp) - kSignalStack;
     if (sigaltstack(&ss, nullptr) != 0) return why && (*why = "sigaltstack failed", false);
+    return true;
+}
+
+bool install_fault_handler(std::string* why)
+{
     struct sigaction sa{};
     sa.sa_sigaction = on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -783,20 +1059,21 @@ bool install_fault_handler(std::string* why)
 
 // ---- the stall watchdog ----
 //
-// Interrupts are polled (the kernel takes the pending word when it enables
+// Interrupts are polled (a vCPU takes its pending word when it enables
 // them, in cpu_relax() and after an engine run or an idle wait): kernel
 // code that loops without doing either, an engine run that misses its
-// pending bit or a lost wake-up stops the guest for good. The watchdog
-// thread looks at the pending word and the vCPU's beats every quarter of
-// its threshold (at most every second); when an interrupt has stayed
-// pending, or the vCPU has not beaten, for the threshold, it logs the stall
-// and samples of the vCPU's registers and frame chain (a signal to the vCPU
-// thread, whose handler copies them; the chain is read without faulting),
-// again every minute while it lasts. Kernel locations are offsets in the
-// image ("kernel+0x..."), host ones offsets in their module.
+// pending bit or a lost wake-up stops that vCPU for good. The watchdog
+// thread looks at every running vCPU's pending word and beats every
+// quarter of its threshold (at most every second); when an interrupt has
+// stayed pending, or the vCPU has not beaten, for the threshold, it logs
+// the stall and samples of the vCPU's registers and frame chain (a signal
+// to its thread, whose handler copies them; the chain is read without
+// faulting), again every minute while it lasts. Kernel locations are
+// offsets in the image ("kernel+0x..."), host ones offsets in their
+// module.
 
 constexpr uint64_t kDefaultStallMs = 10000;
-// ignored by default; only the vCPU thread leaves it unblocked
+// ignored by default; only the vCPU threads leave it unblocked
 constexpr int kSampleSignal = SIGURG;
 constexpr int kSampleFrames = 12;
 constexpr int kSamplesPerReport = 5;
@@ -810,25 +1087,29 @@ struct Watchdog {
     std::condition_variable cv;
     bool stop = false;
     std::thread thread;
-    // the last sample: the vCPU's handler stores the registers, then
-    // moves seq
+    // the vCPU the next sample is of, and the last sample: its handler
+    // stores the registers, then moves seq
+    std::atomic<int> target{-1};
     std::atomic<uint64_t> seq{0};
     std::atomic<uint64_t> pc{0}, lr{0}, fp{0}, sp{0};
     std::atomic<bool> in_guest{false};
+    // a carrier ends only outside a sample (it may be the target)
+    std::mutex sampling;
 };
 
 Watchdog g_watch;
 
 void on_sample(int, siginfo_t* si, void* ctx)
 {
-    if (!on_vcpu()) return;
+    const int cpu = vcpu_of_thread();
+    if (cpu < 0 || cpu != g_watch.target.load(std::memory_order_acquire)) return;
     van_bridge_fault f{};
     plat::fault_read(ctx, si, f);
     g_watch.pc.store(f.pc, std::memory_order_relaxed);
     g_watch.lr.store(f.x[30], std::memory_order_relaxed);
     g_watch.fp.store(f.x[29], std::memory_order_relaxed);
     g_watch.sp.store(f.sp, std::memory_order_relaxed);
-    g_watch.in_guest.store(g_host.in_guest.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_watch.in_guest.store(g_host.vcpus[cpu].in_guest.load(std::memory_order_relaxed), std::memory_order_relaxed);
     g_watch.seq.fetch_add(1, std::memory_order_release);
 }
 
@@ -837,12 +1118,15 @@ struct Sample {
     bool in_guest;
 };
 
-// Signals the vCPU and waits (bounded) for its handler's registers
-bool sample_vcpu(Sample& out)
+// Signals vCPU cpu and waits (bounded) for its handler's registers
+bool sample_vcpu(unsigned cpu, Sample& out)
 {
-    if (!g_host.vcpu_known.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> guard(g_watch.sampling);
+    const Vcpu& v = g_host.vcpus[cpu];
+    if (!v.known.load(std::memory_order_acquire) || !v.alive.load(std::memory_order_acquire)) return false;
+    g_watch.target.store(static_cast<int>(cpu), std::memory_order_release);
     const uint64_t seq = g_watch.seq.load(std::memory_order_acquire);
-    if (pthread_kill(g_host.vcpu_self.load(std::memory_order_relaxed), kSampleSignal) != 0) return false;
+    if (pthread_kill(v.self.load(std::memory_order_relaxed), kSampleSignal) != 0) return false;
     const uint64_t deadline = plat::monotonic_ns() + kSampleWaitNs;
     while (g_watch.seq.load(std::memory_order_acquire) == seq) {
         if (plat::monotonic_ns() >= deadline) return false;
@@ -901,17 +1185,14 @@ std::string frame_chain(uint64_t fp, uint64_t* kernel)
     return out;
 }
 
-void report_stall(const char* what, uint64_t ms, bool first)
+void report_stall(unsigned cpu, const char* what, uint64_t ms, bool first)
 {
-    char line[512];
-    int len = std::snprintf(line, sizeof(line), "van-kernel: stall: %s for %llu ms\n", what,
-                            static_cast<unsigned long long>(ms));
-    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    log_line("van-kernel: stall: vCPU %u: %s for %llu ms\n", cpu, what, static_cast<unsigned long long>(ms));
     for (int i = 0; i < kSamplesPerReport; i++) {
         if (i) usleep(static_cast<useconds_t>(kSampleGapNs / 1000));
         Sample sm{};
         std::string text;
-        if (!sample_vcpu(sm)) {
+        if (!sample_vcpu(cpu, sm)) {
             text = "the vCPU did not answer";
         } else {
             // the innermost kernel frame: the pc, a host leaf's return
@@ -922,7 +1203,8 @@ void report_stall(const char* what, uint64_t ms, bool first)
             char head[256];
             if (sm.in_guest)
                 std::snprintf(head, sizeof(head), "in an engine run from guest pc 0x%llx",
-                              static_cast<unsigned long long>(g_host.run_pc.load(std::memory_order_relaxed)));
+                              static_cast<unsigned long long>(
+                                  g_host.vcpus[cpu].run_pc.load(std::memory_order_relaxed)));
             else
                 std::snprintf(head, sizeof(head), "in the kernel");
             text = std::string(head) + ", pc " + where(pc) + ", lr " + where(lr) + ", frames" +
@@ -931,65 +1213,77 @@ void report_stall(const char* what, uint64_t ms, bool first)
                 g_host.stall_pc.store(kernel == ~0ull ? ~0ull : kernel - reinterpret_cast<uint64_t>(g_host.base),
                                       std::memory_order_relaxed);
         }
-        len = std::snprintf(line, sizeof(line), "van-kernel: stall: sample %d: %s\n", i + 1, text.c_str());
-        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+        log_line("van-kernel: stall: vCPU %u: sample %d: %s\n", cpu, i + 1, text.c_str());
     }
 }
+
+// What the watchdog tracks of one vCPU between looks
+struct StallTrack {
+    uint64_t last_raises = 0, last_beats = 0;
+    uint64_t pending_since = 0, quiet_since = 0, reported_at = 0;
+    bool stalled = false, watched = false;
+};
 
 void watchdog_loop()
 {
     const uint64_t threshold = g_host.stall_ns;
     const auto interval = std::chrono::nanoseconds(
         std::min<uint64_t>(1000000000ull, std::max<uint64_t>(threshold / 4, 10000000ull)));
-    uint64_t last_raises = g_host.raises.load(std::memory_order_relaxed);
-    uint64_t last_beats = g_host.beats.load(std::memory_order_relaxed);
     // on the guest's clock: a suspension of the process is no stall
-    uint64_t pending_since = 0, quiet_since = g_clock.now(), reported_at = 0;
-    bool stalled = false;
+    StallTrack track[kMaxVcpus];
     int reports = 0;
     std::unique_lock<std::mutex> lock(g_watch.lock);
     while (!g_watch.stop) {
         g_watch.cv.wait_for(lock, interval);
         if (g_watch.stop) break;
         const uint64_t now = g_clock.now();
-        if (!g_host.entered.load(std::memory_order_acquire)) {
-            quiet_since = now;
-            continue;
-        }
-        const uint64_t pending = g_host.pending.load(std::memory_order_acquire);
-        const uint64_t raises = g_host.raises.load(std::memory_order_relaxed);
-        const uint64_t beats = g_host.beats.load(std::memory_order_relaxed);
-        // nonzero since the last look without becoming zero (no new
-        // raise from zero): the same interrupts are still pending
-        if (!pending) pending_since = 0;
-        else if (raises != last_raises || !pending_since) pending_since = now;
-        last_raises = raises;
-        if (beats != last_beats) quiet_since = now;
-        last_beats = beats;
+        for (unsigned cpu = 0; cpu < g_host.ncpus; cpu++) {
+            Vcpu& v = g_host.vcpus[cpu];
+            StallTrack& t = track[cpu];
+            if (!g_host.entered.load(std::memory_order_acquire) || !v.alive.load(std::memory_order_acquire)) {
+                t.watched = false;
+                continue;
+            }
+            const uint64_t pending = pending_of(cpu).load(std::memory_order_acquire);
+            const uint64_t raises = v.raises.load(std::memory_order_relaxed);
+            const uint64_t beats = v.beats.load(std::memory_order_relaxed);
+            if (!t.watched) {
+                // the vCPU started since the last look
+                t = StallTrack{raises, beats, 0, now, 0, false, true};
+                continue;
+            }
+            // nonzero since the last look without becoming zero (no new
+            // raise from zero): the same interrupts are still pending
+            if (!pending) t.pending_since = 0;
+            else if (raises != t.last_raises || !t.pending_since) t.pending_since = now;
+            t.last_raises = raises;
+            if (beats != t.last_beats) t.quiet_since = now;
+            t.last_beats = beats;
 
-        const bool not_taken = pending_since && now - pending_since >= threshold;
-        const bool quiet = now - quiet_since >= threshold;
-        if (!not_taken && !quiet) {
-            stalled = false;
-            continue;
+            const bool not_taken = t.pending_since && now - t.pending_since >= threshold;
+            const bool quiet = now - t.quiet_since >= threshold;
+            if (!not_taken && !quiet) {
+                t.stalled = false;
+                continue;
+            }
+            const bool first = !t.stalled;
+            if ((first || now - t.reported_at >= kStallRepeatNs) && reports < kStallReportsMax) {
+                if (first) g_host.stalls.fetch_add(1, std::memory_order_relaxed);
+                char what[160];
+                if (not_taken)
+                    std::snprintf(what, sizeof(what), "interrupts 0x%llx pending, not taken",
+                                  static_cast<unsigned long long>(pending));
+                else
+                    std::snprintf(what, sizeof(what), "no clock, timer, idle wait or engine-run end on the vCPU");
+                const uint64_t ms = (now - (not_taken ? t.pending_since : t.quiet_since)) / 1000000ull;
+                lock.unlock();
+                report_stall(cpu, what, ms, first);
+                lock.lock();
+                t.reported_at = now;
+                reports++;
+            }
+            t.stalled = true;
         }
-        const bool first = !stalled;
-        if ((first || now - reported_at >= kStallRepeatNs) && reports < kStallReportsMax) {
-            if (first) g_host.stalls.fetch_add(1, std::memory_order_relaxed);
-            char what[160];
-            if (not_taken)
-                std::snprintf(what, sizeof(what), "interrupts 0x%llx pending, not taken",
-                              static_cast<unsigned long long>(pending));
-            else
-                std::snprintf(what, sizeof(what), "no clock, timer, idle wait or engine-run end on the vCPU");
-            const uint64_t ms = (now - (not_taken ? pending_since : quiet_since)) / 1000000ull;
-            lock.unlock();
-            report_stall(what, ms, first);
-            lock.lock();
-            reported_at = now;
-            reports++;
-        }
-        stalled = true;
     }
 }
 
@@ -1082,6 +1376,9 @@ bool load(const van_kernel_host_options& o, std::string* why)
     uint64_t page = o.host_page_size ? o.host_page_size : system_page;
     if (page < system_page || (page & (page - 1)))
         return why && (*why = "the host page size must be a power of two of at least the system's", false);
+    if (o.vcpus > kMaxVcpus)
+        return why && (*why = "at most " + std::to_string(kMaxVcpus) + " vCPUs", false);
+    g_host.ncpus = o.vcpus ? static_cast<unsigned>(o.vcpus) : 1;
     g_host.host_page = page;
     g_host.cmdline = o.cmdline ? o.cmdline : "";
 
@@ -1147,7 +1444,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.cmdline = g_host.cmdline.c_str();
     b.initrd = g_host.initrd.empty() ? nullptr : g_host.initrd.data();
     b.initrd_size = g_host.initrd.size();
-    b.pending = reinterpret_cast<uint64_t*>(&g_host.pending);
+    b.pending = reinterpret_cast<uint64_t*>(g_pending);
     b.mem_map = mem_map;
     b.mem_unmap = mem_unmap;
     b.mem_protect = mem_protect;
@@ -1164,6 +1461,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.engine_aspace_destroy = engine_aspace_destroy;
     b.engine_flush_tlb = engine_flush_tlb;
     b.engine_invalidate_code = engine_invalidate_code;
+    b.engine_flush_cpu_tlb = engine_flush_cpu_tlb;
     b.engine_run = engine_run;
     b.dev_init = dev_init;
     b.dev_dtb = dev_dtb;
@@ -1186,7 +1484,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.dev_devmem_generation = dev_devmem_generation;
     b.dev_devmem_enter = dev_devmem_enter;
     b.dev_devmem_leave = dev_devmem_leave;
-    b.ncpus = 1;
+    b.ncpus = g_host.ncpus;
     b.vcpu_start = vcpu_start;
     b.vcpu_kick = vcpu_kick;
     b.vcpu_hint = vcpu_hint;
@@ -1195,18 +1493,27 @@ bool load(const van_kernel_host_options& o, std::string* why)
     return true;
 }
 
-struct VcpuArgs {
+// ---- the carriers ----
+
+struct EntryArgs {
     van_kernel_entry_fn entry;
     int64_t result;
     std::string error;
 };
 
-void* vcpu_main(void* p)
+EntryArgs g_entry;
+
+// A vCPU's carrier thread: vCPU 0 runs the kernel's entry (and first sets
+// up what the process's signals need), the others the entry vcpu_start()
+// named
+void* carrier_main(void* p)
 {
-    auto* a = static_cast<VcpuArgs*>(p);
+    const unsigned cpu = static_cast<unsigned>(reinterpret_cast<uintptr_t>(p));
+    Vcpu& v = g_host.vcpus[cpu];
     // who the vCPU is, before any fault can reach the handler
-    g_host.vcpu_self.store(pthread_self(), std::memory_order_relaxed);
-    g_host.vcpu_known.store(true, std::memory_order_release);
+    t_vcpu = static_cast<int>(cpu);
+    v.self.store(pthread_self(), std::memory_order_relaxed);
+    v.known.store(true, std::memory_order_release);
     // only the synchronous fault signals reach the vCPU
     sigset_t set;
     sigfillset(&set);
@@ -1214,15 +1521,55 @@ void* vcpu_main(void* p)
     // and the watchdog's samples
     if (g_host.stall_ns) sigdelset(&set, kSampleSignal);
     pthread_sigmask(SIG_SETMASK, &set, nullptr);
-    if (!install_fault_handler(&a->error) || !watchdog_start(&a->error)) {
-        a->result = -1;
+    std::string why;
+    if (!install_signal_stack(&why)) {
+        if (cpu == 0) {
+            g_entry.error = why;
+            g_entry.result = -1;
+        } else {
+            log_line("van-kernel: vCPU %u: %s\n", cpu, why.c_str());
+        }
         return nullptr;
     }
-    g_host.entered.store(true, std::memory_order_release);
-    a->result = a->entry(&g_host.bridge);
-    // while this thread lives: the watchdog signals it
-    watchdog_stop();
+    if (cpu == 0) {
+        if (!install_fault_handler(&g_entry.error) || !watchdog_start(&g_entry.error)) {
+            g_entry.result = -1;
+            return nullptr;
+        }
+        v.alive.store(true, std::memory_order_release);
+        g_host.entered.store(true, std::memory_order_release);
+        g_entry.result = g_entry.entry(&g_host.bridge);
+    } else {
+        v.alive.store(true, std::memory_order_release);
+        v.entry(cpu);
+    }
+    // the watchdog no longer samples this thread
+    {
+        std::lock_guard<std::mutex> guard(g_watch.sampling);
+        v.alive.store(false, std::memory_order_release);
+    }
     return nullptr;
+}
+
+// Joins the carriers of vCPUs 1.. once their entries returned (the kernel
+// returns from its entry after them); one that has not after a while is
+// reported and left
+void join_secondaries()
+{
+    const uint64_t deadline = plat::monotonic_ns() + 10'000'000'000ull;
+    for (unsigned i = 1; i < g_host.ncpus; i++) {
+        Vcpu& v = g_host.vcpus[i];
+        if (!v.started.load(std::memory_order_acquire)) continue;
+        while (!v.known.load(std::memory_order_acquire) || v.alive.load(std::memory_order_acquire)) {
+            if (plat::monotonic_ns() >= deadline) break;
+            usleep(1000);
+        }
+        if (v.alive.load(std::memory_order_acquire) || !v.known.load(std::memory_order_acquire)) {
+            log_line("van-kernel: vCPU %u did not return from its entry\n", i);
+            continue;
+        }
+        pthread_join(v.thread, nullptr);
+    }
 }
 
 }  // namespace
@@ -1249,16 +1596,22 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     heartbeat_start();
 
     // the entry point, at its link address in the window
-    VcpuArgs a{reinterpret_cast<van_kernel_entry_fn>(reinterpret_cast<uint64_t>(g_host.base) + g_host.entry), 0,
-               {}};
+    g_entry.entry =
+        reinterpret_cast<van_kernel_entry_fn>(reinterpret_cast<uint64_t>(g_host.base) + g_host.entry);
+    g_entry.result = 0;
+    Vcpu& v0 = g_host.vcpus[0];
+    v0.started.store(true, std::memory_order_release);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, kVcpuStack);
     int64_t result = -1;
-    if (pthread_create(&g_host.vcpu_thread, &attr, vcpu_main, &a) == 0) {
-        pthread_join(g_host.vcpu_thread, nullptr);
-        result = a.result;
-        if (result < 0 && !a.error.empty()) set_error(error, error_size, a.error.c_str());
+    if (pthread_create(&v0.thread, &attr, carrier_main, nullptr) == 0) {
+        pthread_join(v0.thread, nullptr);
+        // while every carrier lives: the watchdog signals them
+        watchdog_stop();
+        join_secondaries();
+        result = g_entry.result;
+        if (result < 0 && !g_entry.error.empty()) set_error(error, error_size, g_entry.error.c_str());
         else if (result < 0) set_error(error, error_size, "the kernel refused the bridge table");
     } else {
         set_error(error, error_size, "cannot start the vCPU thread");
@@ -1267,23 +1620,19 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     platform::timer_stop();
     heartbeat_stop();
 
-    char line[256];
-    const int len = std::snprintf(
-        line, sizeof(line), "van-kernel: window calls: %llu map, %llu unmap, %llu protect, %llu discard; %llu refused\n",
-        static_cast<unsigned long long>(g_host.maps.load()), static_cast<unsigned long long>(g_host.unmaps.load()),
-        static_cast<unsigned long long>(g_host.protects.load()),
-        static_cast<unsigned long long>(g_host.discards.load()),
-        static_cast<unsigned long long>(g_host.refused.load()));
-    if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
-    if (g_clock.suspensions() || g_clock.sleeps()) {
-        const int n = std::snprintf(line, sizeof(line),
-                                    "van-kernel: the host was suspended %llu times and its system slept %llu times, "
-                                    "%llu ms in all\n",
-                                    static_cast<unsigned long long>(g_clock.suspensions()),
-                                    static_cast<unsigned long long>(g_clock.sleeps()),
-                                    static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
-        if (n > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(n), sizeof(line) - 1));
-    }
+    log_line("van-kernel: window calls: %llu map, %llu unmap, %llu protect, %llu discard; %llu refused\n",
+             static_cast<unsigned long long>(g_host.maps.load()), static_cast<unsigned long long>(g_host.unmaps.load()),
+             static_cast<unsigned long long>(g_host.protects.load()),
+             static_cast<unsigned long long>(g_host.discards.load()),
+             static_cast<unsigned long long>(g_host.refused.load()));
+    log_line("van-kernel: vCPUs: %u of %u started; TLB shootdowns %llu, %llu runs stopped\n", vcpus_started(),
+             g_host.ncpus, static_cast<unsigned long long>(g_host.shootdowns.load()),
+             static_cast<unsigned long long>(g_host.shootdown_stops.load()));
+    if (g_clock.suspensions() || g_clock.sleeps())
+        log_line("van-kernel: the host was suspended %llu times and its system slept %llu times, %llu ms in all\n",
+                 static_cast<unsigned long long>(g_clock.suspensions()),
+                 static_cast<unsigned long long>(g_clock.sleeps()),
+                 static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
     return result;
 }
 
@@ -1301,7 +1650,11 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     out->suspended_ns = g_clock.suspended();
     out->sleeps = g_clock.sleeps();
     out->slept_ns = g_clock.slept();
-    out->vcpu_hint = g_host.hint.load();
-    out->qos_changes = g_host.qos_changes.load();
+    out->vcpu_hint = g_host.vcpus[0].hint.load();
+    out->qos_changes = qos_changes();
+    out->vcpus = g_host.ncpus;
+    out->vcpus_started = vcpus_started();
+    out->shootdowns = g_host.shootdowns.load();
+    out->shootdown_stops = g_host.shootdown_stops.load();
     return 0;
 }

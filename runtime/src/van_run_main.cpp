@@ -9,7 +9,7 @@
 //           [--extensions "<names>"] [--ext <name>.<key>=<value>]...
 //           [--option <key>=<value>]... [--working-set <file>]
 //           [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
-//           [--host-page N] [--vmalloc-mib N]
+//           [--host-page N] [--vmalloc-mib N] [--vcpus N]
 //
 // The image is a kernel package on Darwin and the kernel ELF on Linux. The
 // instance's boot.json gives guest RAM (--mem overrides it), the command
@@ -64,7 +64,7 @@ const char kUsage[] =
     "               [--timeout S] [--adb-port N] [--extensions \"<names>\"] [--ext <name>.<key>=<value>]...\n"
     "               [--option <key>=<value>]... [--working-set <file>|none]\n"
     "               [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin] [--host-page N]\n"
-    "               [--vmalloc-mib N]\n";
+    "               [--vmalloc-mib N] [--vcpus N]\n";
 
 // The child's first argument: run the kernel in this process
 const char kKernelProcess[] = "--kernel-process";
@@ -118,14 +118,14 @@ std::string absolute(const std::string& path)
 
 // ---- the kernel process ----
 
-// van-run --kernel-process <host page> <vmalloc MiB> <image> <kernel arguments...>
+// van-run --kernel-process <host page> <vmalloc MiB> <vCPUs> <image> <kernel arguments...>
 int kernel_process(int argc, char** argv)
 {
-    if (argc < 5) return usage();
-    unsigned long long page = 0, vmalloc = 0;
-    if (!number(argv[2], page) || !number(argv[3], vmalloc)) return usage();
+    if (argc < 6) return usage();
+    unsigned long long page = 0, vmalloc = 0, vcpus = 0;
+    if (!number(argv[2], page) || !number(argv[3], vmalloc) || !number(argv[4], vcpus)) return usage();
     std::string cmdline;
-    for (int i = 5; i < argc; i++) {
+    for (int i = 6; i < argc; i++) {
         if (!cmdline.empty()) cmdline += ' ';
         cmdline += argv[i];
     }
@@ -133,10 +133,11 @@ int kernel_process(int argc, char** argv)
     signal(SIGPIPE, SIG_IGN);
     van_kernel_host_options o{};
     o.size = sizeof(o);
-    o.image = argv[4];
+    o.image = argv[5];
     o.cmdline = cmdline.c_str();
     o.host_page_size = page;
     o.vmalloc_size = vmalloc << 20;
+    o.vcpus = vcpus;
     char error[512] = {};
     const int64_t rc = van_kernel_host_run(&o, error, sizeof(error));
     if (rc < 0) {
@@ -216,7 +217,7 @@ int main(int argc, char** argv)
     std::string kernel, vm, logs, options, append, extensions, working_set;
     std::vector<std::string> ext_opts, rt_opts;
     unsigned long long mem = 0, timeout_s = 3600, adb_port = 0, max_reboots = 0, vmalloc_mib = 4096;
-    unsigned long long host_page = 0;
+    unsigned long long host_page = 0, vcpus = 1;
     bool use_stdin = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -244,7 +245,7 @@ int main(int argc, char** argv)
         } else if (a == "--working-set") {
             working_set = argv[++i];
         } else if (a == "--mem" || a == "--timeout" || a == "--adb-port" || a == "--max-reboots" ||
-                   a == "--host-page" || a == "--vmalloc-mib") {
+                   a == "--host-page" || a == "--vmalloc-mib" || a == "--vcpus") {
             unsigned long long v = 0;
             if (!number(argv[++i], v)) return usage((a + " takes a number").c_str());
             (a == "--mem"           ? mem
@@ -252,12 +253,14 @@ int main(int argc, char** argv)
              : a == "--adb-port"    ? adb_port
              : a == "--max-reboots" ? max_reboots
              : a == "--host-page"   ? host_page
+             : a == "--vcpus"       ? vcpus
                                     : vmalloc_mib) = v;
         } else {
             return usage(("unknown argument " + a).c_str());
         }
     }
     if (kernel.empty() || vm.empty() || logs.empty()) return usage();
+    if (vcpus < 1 || vcpus > VAN_BRIDGE_MAX_CPUS) return usage("--vcpus takes 1 to 64");
     if (access(kernel.c_str(), R_OK) != 0) return usage(("no kernel at " + kernel).c_str());
     kernel = absolute(kernel);
     vm = absolute(vm);
@@ -309,7 +312,8 @@ int main(int argc, char** argv)
 
     // the kernel's command line
     const std::string self = van::runtime::kernel::platform::self_executable();
-    std::vector<std::string> args = {self, kKernelProcess, std::to_string(host_page), std::to_string(vmalloc_mib), kernel};
+    std::vector<std::string> args = {self,   kKernelProcess, std::to_string(host_page), std::to_string(vmalloc_mib),
+                                     std::to_string(vcpus), kernel};
     if (!initrd.empty()) args.push_back("initrd=" + initrd);
     args.push_back("umlmode=engine");
     args.push_back("mem=" + std::to_string(mem) + "M");

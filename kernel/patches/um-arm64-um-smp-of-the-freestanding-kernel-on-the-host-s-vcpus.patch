@@ -1,0 +1,2496 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um, arm64/um: SMP of the freestanding kernel on the host's
+ vCPUs
+
+
+The freestanding kernel runs on every vCPU the host offers (up to
+NR_CPUS), each on a carrier thread the host makes for it. Userspace of
+one process runs on all of them at once on the engine: unlike the UML
+SMP support of Linux 6.19, which keeps the userspace of a process in its
+single-threaded stub, nothing here is serialized.
+
+The CPU: the kernel is built with -ffixed-x28, and x28 holds the running
+vCPU's struct um_cpu (asm/um_cpu.h: its task, number, pending word,
+interrupt flag and deferred bits, the last hint, its device-memory
+generation and user-access state). The host's ways in (the entry, a
+secondary's carrier, the page provider, the fault hook:
+arch/arm64/um/bridge_entry.S) set x28 and give the host its own back;
+kernel_setjmp()/kernel_longjmp() leave x28 alone, because a task may
+switch out on one vCPU and in on another. current, smp_processor_id()
+and the interrupt flag are one load away.
+
+Interrupts between CPUs are bits 16..31 of the target's pending word,
+set with an atomic OR and a kick, taken like the host's (when
+interrupts are enabled, in cpu_relax(), at voluntary preemption
+points, after an engine run and the idle wait): reschedule, function
+call (single and mask), stop. smp.c follows Linux 6.19's
+arch/um/kernel/smp.c: every possible CPU is present at boot,
+__cpu_up() gives a CPU its idle task and starts its carrier, which
+switches into it. A CPU taken offline (CPU hotplug, which suspend to
+RAM needs) waits on its carrier and is sent into its idle task again
+when brought up; a stopped CPU returns to the host, and CPU 0 ends the
+kernel's entry after the others stopped. Per-CPU memory comes from the
+page allocator (percpu-km: vmalloc'ed chunks would be scattered pages
+the 16 KiB host pages cannot map); spinlocks are queued.
+
+TLB: a flush of a user mm is synchronous on every vCPU
+(um_flush_tlb_user()): the host stops the engines that run the mm and
+drops their entries (engine_flush_tlb, a shootdown), and the flush
+waits until no CPU is inside a user access of the mm that walked its
+page tables before the change (skas/uaccess.c: the walk and the access
+are one critical section, as through a hardware TLB), so the pages and
+tables freed next are reached no more. User mms need no lazy sync;
+init_mm's host-page sync runs under a lock and clears an entry's sync
+mark only if it did not change. Engines of other vCPUs set the accessed
+and dirty bits with a compare-and-exchange, so every read-modify-write
+of a user entry is atomic (get and clear, write-protect, test and clear
+young, set access flags) and the engine tries a lost race again; the
+accessed bit's flush and the spurious-fault flush are not needed.
+
+User accesses take a snapshot of the entry and fault until it allows
+the access; futex operations on user words are atomic, and the
+compare-and-exchange reports the value it compared. The timer is a
+clock event device per CPU (the previous topic); /proc/cpuinfo has a
+record per online CPU.
+---
+ arch/arm64/Makefile.um             |   6 +
+ arch/arm64/um/Kconfig              |   4 +
+ arch/arm64/um/Makefile             |   4 +-
+ arch/arm64/um/bridge_entry.S       |  80 +++++++++
+ arch/arm64/um/cpuinfo.c            |   7 +-
+ arch/arm64/um/engine.c             |  59 +++++--
+ arch/arm64/um/host_page_emul.c     |  16 +-
+ arch/arm64/um/setjmp.S             |  12 +-
+ arch/um/Kconfig                    |  27 +++-
+ arch/um/include/asm/Kbuild         |   1 +
+ arch/um/include/asm/current.h      |  17 ++
+ arch/um/include/asm/irqflags.h     |  14 +-
+ arch/um/include/asm/pgtable.h      |  91 +++++++++++
+ arch/um/include/asm/smp.h          |  33 ++++
+ arch/um/include/asm/tlbflush.h     |  25 +++
+ arch/um/include/asm/um_cpu.h       |  68 ++++++++
+ arch/um/include/shared/kern_util.h |   6 +
+ arch/um/include/shared/longjmp.h   |  12 +-
+ arch/um/include/shared/os.h        |  15 ++
+ arch/um/include/shared/um_engine.h |   4 +
+ arch/um/kernel/Makefile            |   1 +
+ arch/um/kernel/ksyms.c             |   2 +
+ arch/um/kernel/process.c           |  22 ++-
+ arch/um/kernel/reboot.c            |   9 ++
+ arch/um/kernel/skas/uaccess.c      | 177 ++++++++++++++------
+ arch/um/kernel/smp.c               | 252 +++++++++++++++++++++++++++++
+ arch/um/kernel/tlb.c               | 118 +++++++++++---
+ arch/um/kernel/um_arch.c           |   6 +-
+ arch/um/os-bridge/Makefile         |   1 +
+ arch/um/os-bridge/engine.c         |  14 +-
+ arch/um/os-bridge/entry.c          |  24 ++-
+ arch/um/os-bridge/hint.c           |  17 +-
+ arch/um/os-bridge/internal.h       |  27 +++-
+ arch/um/os-bridge/signal.c         | 107 +++++++-----
+ arch/um/os-bridge/smp.c            | 108 +++++++++++++
+ mm/Kconfig                         |   2 +-
+ 36 files changed, 1225 insertions(+), 163 deletions(-)
+ create mode 100644 arch/arm64/um/bridge_entry.S
+ create mode 100644 arch/um/include/asm/um_cpu.h
+ create mode 100644 arch/um/kernel/smp.c
+ create mode 100644 arch/um/os-bridge/smp.c
+
+diff --git a/arch/arm64/Makefile.um b/arch/arm64/Makefile.um
+index fd84ae42d4aec3790302dc70589955397c869378..cdf06377f5f0e6a662913ac589085f9ffa7fae71 100644
+--- a/arch/arm64/Makefile.um
++++ b/arch/arm64/Makefile.um
+@@ -25,3 +25,9 @@ CFLAGS_NO_HARDENING_ARCH := -fno-jump-tables
+ 
+ # Darwin reserves x18; the kernel never allocates it on any host.
+ KBUILD_CFLAGS += -ffixed-x18
++
++# The SMP freestanding kernel keeps the running vCPU's struct um_cpu in x28
++# (arch/um/include/asm/um_cpu.h)
++ifdef CONFIG_SMP
++KBUILD_CFLAGS += -ffixed-x28
++endif
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index 080dc12b9d70fc0bffcf5b8ac946d77360cfc7ba..1bbff4b89e1a352d79c091b93031f48b2b58e0d9 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -4,6 +4,8 @@
+ 
+ config UML_ARM64
+ 	def_bool y
++	select ARCH_USE_QUEUED_RWLOCKS
++	select ARCH_USE_QUEUED_SPINLOCKS
+ 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+ 	# x29 is always a frame record, as the AAPCS64 hosts (Darwin) require
+ 	select ARCH_WANT_FRAME_POINTERS
+@@ -23,6 +25,8 @@ config UML_ARM64
+ 	# the device runtime (runtime/ of VirtualAndroidNext): UML_VAN_HOST
+ 	# links its libraries and runtime/include
+ 	select UML_HAVE_VAN_HOST
++	# vCPUs on the host's carrier threads (the freestanding kernel only)
++	select UML_SUBARCH_SUPPORTS_SMP if UML_FREESTANDING
+ 
+ config 64BIT
+ 	def_bool y
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index f210ec0fe49b5f044b661ad0c8ad00dab7162a91..9afc351bb6e8661024957fa20d7e28e79b11a80f 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -8,8 +8,8 @@
+ ifdef CONFIG_UML_FREESTANDING
+ # No host side: the host's parts are the bridge's (freestanding.o), and
+ # there is no stub
+-obj-y := cpuinfo.o delay.o freestanding.o ptrace.o setjmp.o signal.o \
+-	 sigpage.o sys_call_table.o syscalls.o sysrq.o tls.o
++obj-y := bridge_entry.o cpuinfo.o delay.o freestanding.o ptrace.o setjmp.o \
++	 signal.o sigpage.o sys_call_table.o syscalls.o sysrq.o tls.o
+ CFLAGS_freestanding.o += -I$(UML_RUNTIME_INCLUDE)
+ else
+ obj-y := bugs.o cpuinfo.o delay.o fault.o ptrace.o ptrace_user.o \
+diff --git a/arch/arm64/um/bridge_entry.S b/arch/arm64/um/bridge_entry.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..47bcaed10013e4d8fead67c13a08e2ee110c6b2b
+--- /dev/null
++++ b/arch/arm64/um/bridge_entry.S
+@@ -0,0 +1,80 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * The freestanding kernel's ways in from its host (arch/um/os-bridge/
++ * internal.h): the entry point, a secondary vCPU's carrier, the engine's
++ * page provider and the fault hook. The host calls them with its own x28
++ * (AAPCS64: callee-saved); each saves it, points x28 at the vCPU's
++ * struct um_cpu (asm/um_cpu.h), which the SMP kernel keeps there
++ * (-ffixed-x28), calls the kernel's C function and restores the host's
++ * x28. x18 is the host's throughout.
++ */
++#include <asm/um_cpu.h>
++
++	.text
++
++/* x28 = &um_cpus[\reg] */
++.macro	set_cpu reg
++	adrp	x28, um_cpus
++	add	x28, x28, :lo12:um_cpus
++	add	x28, x28, \reg, lsl #UM_CPU_SHIFT
++.endm
++
++/* A frame record, the host's x28 below it; then x28 is \reg's vCPU */
++.macro	enter reg
++	stp	x29, x30, [sp, #-32]!
++	mov	x29, sp
++	str	x28, [sp, #16]
++	set_cpu	\reg
++.endm
++
++.macro	leave
++	ldr	x28, [sp, #16]
++	ldp	x29, x30, [sp], #32
++	ret
++.endm
++
++/* int64_t van_kernel_entry(const struct van_bridge *b): vCPU 0 */
++	.globl	van_kernel_entry
++	.type	van_kernel_entry, %function
++	.balign	4
++van_kernel_entry:
++	enter	xzr
++	bl	um_kernel_entry
++	leave
++	.size	van_kernel_entry, . - van_kernel_entry
++
++/* void um_secondary_entry(uint64_t cpu) */
++	.globl	um_secondary_entry
++	.type	um_secondary_entry, %function
++	.balign	4
++um_secondary_entry:
++	enter	x0
++	bl	um_secondary_start
++	leave
++	.size	um_secondary_entry, . - um_secondary_entry
++
++/* int64_t um_translate_entry(uint64_t cpu, mm, va, access, host, prot) */
++	.globl	um_translate_entry
++	.type	um_translate_entry, %function
++	.balign	4
++um_translate_entry:
++	enter	x0
++	bl	bridge_translate
++	leave
++	.size	um_translate_entry, . - um_translate_entry
++
++/* int64_t um_kernel_fault_entry(struct van_bridge_fault *f) */
++	.globl	um_kernel_fault_entry
++	.type	um_kernel_fault_entry, %function
++	.balign	4
++um_kernel_fault_entry:
++	stp	x29, x30, [sp, #-32]!
++	mov	x29, sp
++	str	x28, [sp, #16]
++	ldr	x9, [x0, #UM_BRIDGE_FAULT_CPU]
++	set_cpu	x9
++	bl	um_kernel_fault
++	leave
++	.size	um_kernel_fault_entry, . - um_kernel_fault_entry
++
++	.section .note.GNU-stack, "", %progbits
+diff --git a/arch/arm64/um/cpuinfo.c b/arch/arm64/um/cpuinfo.c
+index dc437a97733b7b11d23be9cc666eed909f115dcc..81b0fdc830fc14134bb197359f2e1be71e248fd6 100644
+--- a/arch/arm64/um/cpuinfo.c
++++ b/arch/arm64/um/cpuinfo.c
+@@ -9,6 +9,7 @@
+  * The feature names and the format follow arch/arm64/kernel/cpuinfo.c:
+  * Copyright (C) 2014 ARM Ltd.
+  */
++#include <linux/cpumask.h>
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+@@ -62,9 +63,11 @@ core_initcall(um_arm64_cpu_init);
+ int subarch_show_cpuinfo(struct seq_file *m, void *v)
+ {
+ 	unsigned long midr = CONFIG_UML_ARM64_MIDR;
+-	int i;
++	int i, cpu = (uintptr_t)v - 1;
+ 
+-	seq_printf(m, "processor\t: %d\n", 0);
++	if (!cpu_online(cpu))
++		return 0;
++	seq_printf(m, "processor\t: %d\n", cpu);
+ 	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
+ 		   loops_per_jiffy / (500000UL / HZ),
+ 		   loops_per_jiffy / (5000UL / HZ) % 100);
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+index 998d39ca61acdb3f8e054dd79f6fbaf9b92e2206..e528ff1586c13e1647e49df06c5a31756ce9ef40 100644
+--- a/arch/arm64/um/engine.c
++++ b/arch/arm64/um/engine.c
+@@ -46,20 +46,25 @@ static unsigned long *code_frames;
+ static unsigned long code_frames_nr;
+ 
+ /*
+- * The page walk of the current run refused a present page that is not RAM
+- * and that no device backs (or not for the access): its fault becomes
+- * SIGBUS instead of a page fault the kernel would resolve again.
++ * The page walk of the CPU's current run refused a present page that is
++ * not RAM and that no device backs (or not for the access): its fault
++ * becomes SIGBUS instead of a page fault the kernel would resolve again.
+  */
+-static unsigned long unbacked_page = -1UL;
++static DEFINE_PER_CPU(unsigned long, unbacked_page) = -1UL;
+ 
+-#ifdef CONFIG_UML_VAN_HOST
++#if defined(CONFIG_UML_VAN_HOST) && !defined(CONFIG_UML_FREESTANDING)
+ /*
+  * The runtime's device-memory generation at the last run: when it has
+- * changed, TLB entries of device memory may be stale
++ * changed, TLB entries of device memory may be stale (the freestanding
++ * kernel keeps it per vCPU, in struct um_cpu)
+  */
+ static unsigned long long devmem_generation;
+ #endif
+ 
++#ifdef CONFIG_UML_FREESTANDING
++#include <asm/um_cpu.h>
++#endif
++
+ static int __init engine_frames_init(void)
+ {
+ 	if (!using_engine)
+@@ -180,11 +185,22 @@ static int engine_translate_devmem(pte_t *ptep, pte_t pte, unsigned long va,
+ 	*prot = p;
+ 	return 0;
+ bus:
+-	unbacked_page = va;
++	this_cpu_write(unbacked_page, va);
+ 	return -1;
+ }
+ #endif
+ 
++/*
++ * SMP: other vCPUs' engines set the bits of the same entry at the same
++ * time; an update that lost a race is tried again a few times before the
++ * access faults
++ */
++#ifdef CONFIG_SMP
++#define TRANSLATE_TRIES	8
++#else
++#define TRANSLATE_TRIES	1
++#endif
++
+ int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
+ 			void **host, unsigned int *prot)
+ {
+@@ -192,12 +208,14 @@ int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
+ 	unsigned long phys, pfn;
+ 	unsigned int p = UM_ENGINE_PROT_READ;
+ 	pte_t *ptep, pte;
++	int tries = 0;
+ 
+ 	if (va >= TASK_SIZE)
+ 		return -1;
+ 	ptep = virt_to_pte(mm, va);
+ 	if (!ptep)
+ 		return -1;
++again:
+ 	pte = ptep_get(ptep);
+ 	if (!(pte_val(pte) & _PAGE_PRESENT) || !pte_read(pte))
+ 		return -1;
+@@ -206,14 +224,17 @@ int um_engine_translate(void *ctx, unsigned long va, unsigned int access,
+ #ifdef CONFIG_UML_VAN_HOST
+ 		return engine_translate_devmem(ptep, pte, va, phys, access, host, prot);
+ #else
+-		unbacked_page = va;
++		this_cpu_write(unbacked_page, va);
+ 		return -1;
+ #endif
+ 	}
+ 	pfn = phys >> PAGE_SHIFT;
+ 
+-	if (engine_update_pte(ptep, &pte, access))
++	if (engine_update_pte(ptep, &pte, access)) {
++		if (++tries < TRANSLATE_TRIES)
++			goto again;
+ 		return -1;
++	}
+ 	if (pte_write(pte) && pte_dirty(pte))
+ 		p |= UM_ENGINE_PROT_WRITE;
+ 	if (pte_exec(pte)) {
+@@ -299,7 +320,8 @@ static void engine_signal(int sig, int code, unsigned long addr,
+ }
+ 
+ static void engine_page_fault(struct uml_pt_regs *regs,
+-			      const struct um_engine_exit *ex)
++			      const struct um_engine_exit *ex,
++			      unsigned long unbacked)
+ {
+ 	struct faultinfo fi;
+ 	/* FAR without its tag, as arm64's do_page_fault() */
+@@ -308,7 +330,7 @@ static void engine_page_fault(struct uml_pt_regs *regs,
+ 	fi.addr = addr;
+ 	fi.esr = engine_thread_esr(addr, ex->esr);
+ 
+-	if (unbacked_page != -1UL && (unbacked_page & PAGE_MASK) == (addr & PAGE_MASK)) {
++	if (unbacked != -1UL && (unbacked & PAGE_MASK) == (addr & PAGE_MASK)) {
+ 		engine_signal(SIGBUS, BUS_ADRERR, addr, fi.addr, fi.esr);
+ 		return;
+ 	}
+@@ -320,6 +342,7 @@ static void engine_page_fault(struct uml_pt_regs *regs,
+ void engine_userspace(struct uml_pt_regs *regs)
+ {
+ 	struct um_engine_exit ex;
++	unsigned long unbacked;
+ 	unsigned int kind;
+ 
+ 	interrupt_end();
+@@ -346,16 +369,26 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 		 */
+ 		if (uml_van_host_active) {
+ 			unsigned long long gen = os_van_host_devmem_enter();
++#ifdef CONFIG_UML_FREESTANDING
++			/* each vCPU's TLB, of the address space it runs */
++			struct um_cpu *c = um_this_cpu();
+ 
++			if (gen != c->devmem_generation) {
++				c->devmem_generation = gen;
++				os_engine_flush_cpu_tlb();
++			}
++#else
+ 			if (gen != devmem_generation) {
+ 				devmem_generation = gen;
+ 				os_engine_flush_tlb(mm->context.engine, 0, ~0UL);
+ 			}
++#endif
+ 		}
+ #endif
+-		unbacked_page = -1UL;
++		this_cpu_write(unbacked_page, -1UL);
+ 		kind = os_engine_run(mm->context.engine, regs, ENGINE_BUDGET,
+ 				     step, &ex);
++		unbacked = this_cpu_read(unbacked_page);
+ #ifdef CONFIG_UML_VAN_HOST
+ 		if (uml_van_host_active)
+ 			os_van_host_devmem_leave();
+@@ -370,7 +403,7 @@ void engine_userspace(struct uml_pt_regs *regs)
+ 			handle_syscall(regs);
+ 			break;
+ 		case UM_ENGINE_EXIT_PAGE_FAULT:
+-			engine_page_fault(regs, &ex);
++			engine_page_fault(regs, &ex, unbacked);
+ 			break;
+ 		case UM_ENGINE_EXIT_UNDEFINED:
+ 			if (ex.flags & UM_ENGINE_EXIT_F_UNIMPLEMENTED)
+diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
+index 041b1f3e806e1f9ddbf213db658c0776400a85b0..a00027135c4cb8df6c2b59219b9808cb46e52f42 100644
+--- a/arch/arm64/um/host_page_emul.c
++++ b/arch/arm64/um/host_page_emul.c
+@@ -43,7 +43,7 @@
+ #include <um_bridge.h>
+ #include <van/kernel_bridge.h>
+ 
+-static unsigned long emulated;
++static atomic_long_t emulated_count;
+ 
+ /* The linear-map address of kernel virtual address va, or 0 */
+ static void *kern_linear(unsigned long va, int write)
+@@ -459,6 +459,7 @@ static int emulate(struct van_bridge_fault *f, u32 insn)
+ 
+ int um_emulate_kernel_access(struct van_bridge_fault *f)
+ {
++	unsigned long emulated;
+ 	u32 insn;
+ 
+ 	if (f->addr < VMALLOC_START || f->addr >= VMALLOC_END)
+@@ -469,7 +470,7 @@ int um_emulate_kernel_access(struct van_bridge_fault *f)
+ 	insn = *(u32 *)f->pc;
+ 	if (emulate(f, insn))
+ 		return -1;
+-	emulated++;
++	emulated = atomic_long_inc_return(&emulated_count);
+ 	if (is_power_of_2(emulated))
+ 		pr_info("host pages: %lu kernel accesses emulated (the last: insn 0x%08x at 0x%llx, address 0x%llx)\n",
+ 			emulated, insn, f->pc - 4, f->addr);
+@@ -705,7 +706,7 @@ static int __init emul_run_case(const struct emul_case *c, unsigned long vbase,
+ 				struct page *block, const unsigned int *order, unsigned int seed)
+ {
+ 	struct emul_regs rv, rr;
+-	unsigned long before = emulated;
++	unsigned long before = atomic_long_read(&emulated_count);
+ 	unsigned int lo = c->off > EMUL_WINDOW ? c->off - EMUL_WINDOW : 0;
+ 	unsigned int hi = min_t(unsigned int, EMUL_AREA, c->off + EMUL_WINDOW);
+ 	unsigned int off;
+@@ -714,7 +715,7 @@ static int __init emul_run_case(const struct emul_case *c, unsigned long vbase,
+ 	emul_fill(ref, block, order, seed);
+ 	emul_regs_init(&rv, vbase + c->off, c->index, seed);
+ 	c->fn(&rv);
+-	if (emulated == before) {
++	if (atomic_long_read(&emulated_count) == before) {
+ 		pr_err("host page emulation self-test: FAIL: %s: no access was emulated\n", c->name);
+ 		return 1;
+ 	}
+@@ -755,7 +756,7 @@ static int __init emul_partial_page(struct page *block)
+ {
+ 	struct page *pages[2] = { block, block + 1 };
+ 	u64 v = 0, want = 0x1122334455667788ULL;
+-	unsigned long before = emulated;
++	unsigned long before = atomic_long_read(&emulated_count);
+ 	void *area;
+ 	int failed = 0;
+ 
+@@ -765,9 +766,10 @@ static int __init emul_partial_page(struct page *block)
+ 		pr_err("host page emulation self-test: FAIL: vmap() of two pages\n");
+ 		return 1;
+ 	}
+-	if (copy_from_kernel_nofault(&v, area, sizeof(v)) || v != want || emulated == before) {
++	if (copy_from_kernel_nofault(&v, area, sizeof(v)) || v != want ||
++	    atomic_long_read(&emulated_count) == before) {
+ 		pr_err("host page emulation self-test: FAIL: a present page of a partly present host page (read %llx, %lu emulated)\n",
+-		       v, emulated - before);
++		       v, atomic_long_read(&emulated_count) - before);
+ 		failed = 1;
+ 	}
+ 	if (!copy_from_kernel_nofault(&v, area + 2 * PAGE_SIZE, sizeof(v))) {
+diff --git a/arch/arm64/um/setjmp.S b/arch/arm64/um/setjmp.S
+index 5308e6badcf82a70bc0757139bf7d52ae8dee769..7898f63e8a5ec6715c14dbebc54bf9bf08717afc 100644
+--- a/arch/arm64/um/setjmp.S
++++ b/arch/arm64/um/setjmp.S
+@@ -2,7 +2,9 @@
+ /*
+  * kernel_setjmp/kernel_longjmp: switch between UML threads. The buffer is
+  * struct __jmp_buf of sysdep/archsetjmp.h: x19-x28, x29, sp, pc, d8-d15.
+- * Only callee-saved state is kept (AAPCS64).
++ * Only callee-saved state is kept (AAPCS64). The SMP kernel keeps the
++ * vCPU's struct um_cpu in x28 (asm/um_cpu.h): a thread that switched out
++ * on one vCPU may go on on another, so x28 is neither saved nor restored.
+  */
+ 
+ 	.text
+@@ -15,7 +17,11 @@ kernel_setjmp:
+ 	stp	x21, x22, [x0, #16]
+ 	stp	x23, x24, [x0, #32]
+ 	stp	x25, x26, [x0, #48]
++#ifdef CONFIG_SMP
++	str	x27, [x0, #64]
++#else
+ 	stp	x27, x28, [x0, #64]
++#endif
+ 	mov	x9, sp
+ 	stp	x29, x9, [x0, #80]
+ 	str	x30, [x0, #96]
+@@ -35,7 +41,11 @@ kernel_longjmp:
+ 	ldp	x21, x22, [x0, #16]
+ 	ldp	x23, x24, [x0, #32]
+ 	ldp	x25, x26, [x0, #48]
++#ifdef CONFIG_SMP
++	ldr	x27, [x0, #64]
++#else
+ 	ldp	x27, x28, [x0, #64]
++#endif
+ 	ldp	x29, x9, [x0, #80]
+ 	/*
+ 	 * A buffer made by new_thread() holds "top of stack - 8"; AArch64
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index d6f4e89279ac5f84cb92968c915c80a44afb71e8..9b2923b7e380fde78ac99a37f29feb16b658469c 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -29,6 +29,7 @@ config UML
+ 	select OF_EARLY_FLATTREE if OF
+ 	select GENERIC_IRQ_SHOW
+ 	select GENERIC_CPU_DEVICES
++	select GENERIC_SMP_IDLE_THREAD
+ 	select HAVE_GCC_PLUGINS
+ 	select ARCH_SUPPORTS_LTO_CLANG
+ 	select ARCH_SUPPORTS_LTO_CLANG_THIN
+@@ -83,9 +84,31 @@ config HZ
+ 	int
+ 	default 100
+ 
++# The subarchitecture runs several CPUs (the freestanding arm64 kernel)
++config UML_SUBARCH_SUPPORTS_SMP
++	bool
++
++config SMP
++	bool "Symmetric multi-processing support"
++	depends on UML_SUBARCH_SUPPORTS_SMP
++	help
++	  Run several virtual CPUs, each on a host thread (a carrier) of
++	  the freestanding kernel's host: kernel code and userspace on the
++	  engine run on all of them at once, threads of one process
++	  included. Interrupts between CPUs are pending bits the kernel
++	  sets in the target's pending word, polled like the host's.
++
++# CPUs go offline (suspend to RAM takes the secondary ones down): a dead
++# vCPU waits on its carrier until it is brought up again
++config HOTPLUG_CPU
++	def_bool y
++	depends on SMP
++
+ config NR_CPUS
+-	int
++	int "Maximum number of CPUs" if SMP
++	range 2 64 if SMP
+ 	range 1 1
++	default 8 if SMP
+ 	default 1
+ 
+ source "arch/$(HEADER_ARCH)/um/Kconfig"
+@@ -138,7 +161,7 @@ config UML_VAN_HOST
+ 
+ config UML_FREESTANDING
+ 	bool "Freestanding kernel image for an in-process host (bridge table)"
+-	depends on UML_ENGINE && UML_VAN_HOST && 64BIT && !SMP
++	depends on UML_ENGINE && UML_VAN_HOST && 64BIT
+ 	select UML_HOST_PAGE_16K
+ 	help
+ 	  Build the kernel as a position-independent image without the C
+diff --git a/arch/um/include/asm/Kbuild b/arch/um/include/asm/Kbuild
+index 9be3ee2e37013fc4b66f6c4214462e9dbb55fa84..b11b9e879367b1b3228df27be6b125efae98e1c2 100644
+--- a/arch/um/include/asm/Kbuild
++++ b/arch/um/include/asm/Kbuild
+@@ -12,6 +12,7 @@ generic-y += irq_regs.h
+ generic-y += irq_work.h
+ generic-y += kdebug.h
+ generic-y += mcs_spinlock.h
++generic-y += rqspinlock.h
+ generic-y += mmiowb.h
+ generic-y += module.h
+ generic-y += module.lds.h
+diff --git a/arch/um/include/asm/current.h b/arch/um/include/asm/current.h
+index 8accc6d6f50260ca33e5f5ba82641b22e12008a5..d2e54b91eae1f455c72e32eee64066077d8e0395 100644
+--- a/arch/um/include/asm/current.h
++++ b/arch/um/include/asm/current.h
+@@ -8,12 +8,29 @@
+ #ifndef __ASSEMBLER__
+ 
+ struct task_struct;
++
++#ifdef CONFIG_SMP
++/*
++ * The running vCPU's task (struct um_cpu begins with it, x28 points
++ * there): the same task wherever the calling code goes on, so the
++ * compiler may keep the value. __switch_to() does not read current
++ * between the switch of the vCPU's task and the switch of the stacks.
++ */
++static __always_inline struct task_struct *get_current(void)
++{
++	struct task_struct *t;
++
++	asm("ldr %0, [x28]" : "=r" (t));
++	return t;
++}
++#else
+ extern struct task_struct *cpu_tasks[NR_CPUS];
+ 
+ static __always_inline struct task_struct *get_current(void)
+ {
+ 	return cpu_tasks[0];
+ }
++#endif
+ 
+ 
+ #define current get_current()
+diff --git a/arch/um/include/asm/irqflags.h b/arch/um/include/asm/irqflags.h
+index 1e69ef5bc35e0021c55685e4856c93c94794eb82..d1eef2ab0919ff1b2c98fb07f1fce5e13a8d9778 100644
+--- a/arch/um/include/asm/irqflags.h
++++ b/arch/um/include/asm/irqflags.h
+@@ -2,16 +2,28 @@
+ #ifndef __UM_IRQFLAGS_H
+ #define __UM_IRQFLAGS_H
+ 
+-extern int signals_enabled;
+ int um_set_signals(int enable);
+ void block_signals(void);
+ void unblock_signals(void);
+ 
++#ifdef CONFIG_UML_FREESTANDING
++#include <asm/um_cpu.h>
++
++/* Each vCPU has its own interrupt flag */
++#define arch_local_save_flags arch_local_save_flags
++static inline unsigned long arch_local_save_flags(void)
++{
++	return um_this_cpu()->signals_enabled;
++}
++#else
++extern int signals_enabled;
++
+ #define arch_local_save_flags arch_local_save_flags
+ static inline unsigned long arch_local_save_flags(void)
+ {
+ 	return signals_enabled;
+ }
++#endif
+ 
+ #define arch_local_irq_restore arch_local_irq_restore
+ static inline void arch_local_irq_restore(unsigned long flags)
+diff --git a/arch/um/include/asm/pgtable.h b/arch/um/include/asm/pgtable.h
+index b461578523b07111b0f4cf04a32ae3385f702e75..3b60951eed203ff4a29380924f752f93f6734a48 100644
+--- a/arch/um/include/asm/pgtable.h
++++ b/arch/um/include/asm/pgtable.h
+@@ -245,9 +245,22 @@ static inline void set_pte(pte_t *pteptr, pte_t pteval)
+ 
+ #define PFN_PTE_SHIFT		PAGE_SHIFT
+ 
++#ifdef CONFIG_SMP
++/*
++ * SMP: user mms need no sync (their TLB flushes are synchronous,
++ * tlbflush.h); init_mm's range is marked under the sync's lock
++ */
++extern void um_kern_mark_sync(unsigned long start, unsigned long end);
++#endif
++
+ static inline void um_tlb_mark_sync(struct mm_struct *mm, unsigned long start,
+ 				    unsigned long end)
+ {
++#ifdef CONFIG_SMP
++	if (mm == &init_mm)
++		um_kern_mark_sync(start, end);
++	return;
++#endif
+ 	if (!mm->context.sync_tlb_range_to) {
+ 		mm->context.sync_tlb_range_from = start;
+ 		mm->context.sync_tlb_range_to = end;
+@@ -283,6 +296,84 @@ static inline int pte_same(pte_t pte_a, pte_t pte_b)
+ 	return !((pte_val(pte_a) ^ pte_val(pte_b)) & ~_PAGE_NEEDSYNC);
+ }
+ 
++#ifdef CONFIG_SMP
++/*
++ * SMP: the engine of another vCPU sets the accessed and dirty bits of a
++ * present user entry with a compare-and-exchange, as a hardware walker
++ * does (arch/arm64/um/engine.c), so every read-modify-write of an entry is
++ * atomic and keeps the bits it does not change.
++ */
++#define __HAVE_ARCH_PTEP_GET_AND_CLEAR
++static inline pte_t ptep_get_and_clear(struct mm_struct *mm, unsigned long addr,
++				       pte_t *ptep)
++{
++	pte_t old = __pte(xchg(&pte_val(*ptep), _PAGE_NEEDSYNC));
++
++	um_tlb_mark_sync(mm, addr, addr + PAGE_SIZE);
++	return old;
++}
++
++#define __HAVE_ARCH_PTEP_SET_WRPROTECT
++static inline void ptep_set_wrprotect(struct mm_struct *mm, unsigned long addr,
++				      pte_t *ptep)
++{
++	unsigned long old = READ_ONCE(pte_val(*ptep));
++
++	while (!try_cmpxchg(&pte_val(*ptep), &old,
++			    pte_val(pte_mkneedsync(pte_wrprotect(__pte(old))))))
++		;
++	um_tlb_mark_sync(mm, addr, addr + PAGE_SIZE);
++}
++
++#define __HAVE_ARCH_PTEP_TEST_AND_CLEAR_YOUNG
++static inline int ptep_test_and_clear_young(struct vm_area_struct *vma,
++					    unsigned long addr, pte_t *ptep)
++{
++	unsigned long old = READ_ONCE(pte_val(*ptep));
++
++	do {
++		if (!(old & _PAGE_ACCESSED))
++			return 0;
++	} while (!try_cmpxchg(&pte_val(*ptep), &old, old & ~_PAGE_ACCESSED));
++	return 1;
++}
++
++/*
++ * The accessed bit is a hint: the engine that cached the entry may not
++ * set it again until the next flush, as hardware with a TLB that is not
++ * flushed (x86 does the same), and an unmap flushes before the page goes
++ */
++#define __HAVE_ARCH_PTEP_CLEAR_YOUNG_FLUSH
++static inline int ptep_clear_flush_young(struct vm_area_struct *vma,
++					 unsigned long addr, pte_t *ptep)
++{
++	return ptep_test_and_clear_young(vma, addr, ptep);
++}
++
++/* Only adds the access flags and write permission of entry, atomically */
++#define __HAVE_ARCH_PTEP_SET_ACCESS_FLAGS
++static inline int ptep_set_access_flags(struct vm_area_struct *vma,
++					unsigned long addr, pte_t *ptep,
++					pte_t entry, int dirty)
++{
++	unsigned long add = pte_val(entry) & (_PAGE_ACCESSED | _PAGE_DIRTY | _PAGE_RW);
++	unsigned long old = READ_ONCE(pte_val(*ptep));
++
++	do {
++		if ((old | add) == old)
++			return 0;
++	} while (!try_cmpxchg(&pte_val(*ptep), &old, old | add | _PAGE_NEEDSYNC));
++	return 1;
++}
++
++/*
++ * The engine caches present entries with the permissions they had and
++ * asks again on a miss or an access they do not allow: an access fault
++ * never comes from a stale cached entry
++ */
++#define flush_tlb_fix_spurious_fault(vma, address, ptep) do { } while (0)
++#endif
++
+ #define __virt_to_page(virt) phys_to_page(__pa(virt))
+ #define virt_to_page(addr) __virt_to_page((const unsigned long) addr)
+ 
+diff --git a/arch/um/include/asm/smp.h b/arch/um/include/asm/smp.h
+index a8cc1d46ddcbda53947d667072db54167f018102..6d956614b922389f6adf4763581a6ab224a131a2 100644
+--- a/arch/um/include/asm/smp.h
++++ b/arch/um/include/asm/smp.h
+@@ -2,6 +2,39 @@
+ #ifndef __UM_SMP_H
+ #define __UM_SMP_H
+ 
++#ifdef CONFIG_SMP
++
++#include <asm/um_cpu.h>
++
++/* The vCPU the caller runs on (x28's block) */
++#define raw_smp_processor_id()		((int)um_this_cpu()->id)
++#define hard_smp_processor_id()		raw_smp_processor_id()
++
++struct cpumask;
++
++void arch_smp_send_reschedule(int cpu);
++void arch_send_call_function_single_ipi(int cpu);
++void arch_send_call_function_ipi_mask(const struct cpumask *mask);
++
++/* CPU offline (CONFIG_HOTPLUG_CPU) */
++int __cpu_disable(void);
++void __cpu_die(unsigned int cpu);
++
++/* The possible and present vCPUs: the host's offer (setup_arch()) */
++void prefill_possible_map(void);
++
++/* An interrupt from another vCPU (os-bridge/signal.c takes them) */
++void uml_ipi_handler(int vector);
++
++/* The end of the kernel on any CPU (reboot.c): UM_STOP_HALT or UM_STOP_REBOOT */
++#define UM_STOP_HALT	1
++#define UM_STOP_REBOOT	2
++void um_end_kernel(int how) __attribute__((noreturn));
++
++#else
++
+ #define hard_smp_processor_id()		0
+ 
+ #endif
++
++#endif
+diff --git a/arch/um/include/asm/tlbflush.h b/arch/um/include/asm/tlbflush.h
+index 13a3009942be6bf95b25727d0be34a0c81f4ee1b..8be5538e6251b6ce4a702e52c60e5a9a528746eb 100644
+--- a/arch/um/include/asm/tlbflush.h
++++ b/arch/um/include/asm/tlbflush.h
+@@ -35,6 +35,30 @@ extern int um_tlb_sync(struct mm_struct *mm);
+ extern void flush_tlb_all(void);
+ extern void flush_tlb_mm(struct mm_struct *mm);
+ 
++#ifdef CONFIG_SMP
++/*
++ * SMP (the freestanding kernel; userspace on the engine): a flush of a
++ * user mm is synchronous on every vCPU, as on a multiprocessor with a
++ * TLB shootdown. Every engine that runs the mm is stopped and drops its
++ * entries of the range, and no CPU is still inside a user access of the
++ * mm that walked the page tables before the change (skas/uaccess.c), so
++ * the pages and page tables the caller frees next are no longer reached.
++ */
++extern void um_flush_tlb_user(struct mm_struct *mm, unsigned long start,
++			      unsigned long end);
++
++static inline void flush_tlb_page(struct vm_area_struct *vma,
++				  unsigned long address)
++{
++	um_flush_tlb_user(vma->vm_mm, address, address + PAGE_SIZE);
++}
++
++static inline void flush_tlb_range(struct vm_area_struct *vma,
++				   unsigned long start, unsigned long end)
++{
++	um_flush_tlb_user(vma->vm_mm, start, end);
++}
++#else
+ static inline void flush_tlb_page(struct vm_area_struct *vma,
+ 				  unsigned long address)
+ {
+@@ -46,6 +70,7 @@ static inline void flush_tlb_range(struct vm_area_struct *vma,
+ {
+ 	um_tlb_mark_sync(vma->vm_mm, start, end);
+ }
++#endif
+ 
+ static inline void flush_tlb_kernel_range(unsigned long start,
+ 					  unsigned long end)
+diff --git a/arch/um/include/asm/um_cpu.h b/arch/um/include/asm/um_cpu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb115ad55caef9315a3a8d7322a6409bcfe636e8
+--- /dev/null
++++ b/arch/um/include/asm/um_cpu.h
+@@ -0,0 +1,68 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * The freestanding kernel's vCPUs (CONFIG_UML_FREESTANDING): what each one
++ * keeps of its own. With SMP, x28 holds the running vCPU's struct um_cpu:
++ * the kernel is built with -ffixed-x28, its entry points from the host
++ * (arch/arm64/um/bridge_entry.S) set x28 and give the host's back, and
++ * kernel_setjmp()/kernel_longjmp() leave it alone, because a task that
++ * switches out on one vCPU may resume on another. The current task, the
++ * vCPU's number and its interrupt state are then one load away.
++ */
++#ifndef __UM_CPU_H
++#define __UM_CPU_H
++
++/* log2 of sizeof(struct um_cpu): bridge_entry.S indexes um_cpus with it */
++#define UM_CPU_SHIFT		8
++/* offsetof(struct van_bridge_fault, cpu) (bridge_entry.S) */
++#define UM_BRIDGE_FAULT_CPU	0x328
++
++#ifndef __ASSEMBLER__
++#include <linux/threads.h>
++#include <linux/types.h>
++#include <sysdep/archsetjmp.h>
++
++struct task_struct;
++struct mm_struct;
++
++struct um_cpu {
++	struct task_struct *task;	/* the running task; first: get_current() loads it */
++	unsigned long id;		/* the vCPU's number */
++	u64 *pending;			/* its pending word in the host's table */
++	int signals_enabled;		/* the interrupt flag */
++	unsigned int timer_active;	/* in the timer interrupt's handler */
++	unsigned long signals_pending;	/* bits taken, their handlers not run yet */
++	u64 hint;			/* the last hint the host got (hint.c) */
++	struct mm_struct *uaccess_mm;	/* the mm of a user access in progress */
++	unsigned long long devmem_generation; /* the device memory the TLB has seen */
++	jmp_buf host_return;		/* a secondary vCPU's way back to its carrier */
++	int carrier;			/* its carrier runs (os_start_cpu() started it) */
++	int restart;			/* a parked vCPU is wanted again (os_start_cpu()) */
++} __aligned(1 << UM_CPU_SHIFT);
++
++extern struct um_cpu um_cpus[NR_CPUS];
++
++#ifdef CONFIG_SMP
++register unsigned long um_stack_pointer asm ("sp");
++
++/*
++ * The running vCPU's block. The stack memory input makes the compiler
++ * read x28 again after a call or a compiler barrier, where the task may
++ * have moved to another vCPU (as arm64's __kern_my_cpu_offset() does).
++ */
++static __always_inline struct um_cpu *um_this_cpu(void)
++{
++	struct um_cpu *c;
++
++	asm("mov %0, x28" : "=r" (c) : "Q" (*(const unsigned long *)um_stack_pointer));
++	return c;
++}
++#else
++static __always_inline struct um_cpu *um_this_cpu(void)
++{
++	return &um_cpus[0];
++}
++#endif
++
++#endif /* __ASSEMBLER__ */
++
++#endif /* __UM_CPU_H */
+diff --git a/arch/um/include/shared/kern_util.h b/arch/um/include/shared/kern_util.h
+index 6530d8ac50137c0cf23e3b3c7d743fc814ac6cc8..3c931a48623200f6b7b80d5b33764691f22960f2 100644
+--- a/arch/um/include/shared/kern_util.h
++++ b/arch/um/include/shared/kern_util.h
+@@ -30,6 +30,12 @@ extern void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,
+ extern unsigned long segv(struct faultinfo fi, unsigned long ip,
+ 			  int is_user, struct uml_pt_regs *regs,
+ 			  void *mc);
++#ifdef CONFIG_SMP
++/* Waits until no other CPU is inside a user access of mm (skas/uaccess.c) */
++struct mm_struct;
++extern void um_uaccess_wait(struct mm_struct *mm);
++#endif
++
+ extern int handle_page_fault(unsigned long address, unsigned long ip,
+ 			     int is_write, int is_exec, int is_user,
+ 			     int *code_out);
+diff --git a/arch/um/include/shared/longjmp.h b/arch/um/include/shared/longjmp.h
+index 8863319039f3def1c85b47358e207d88bed0583e..b8c4897806a60efa35499a90415b349ea73fe2e4 100644
+--- a/arch/um/include/shared/longjmp.h
++++ b/arch/um/include/shared/longjmp.h
+@@ -5,17 +5,25 @@
+ #include <sysdep/archsetjmp.h>
+ #include <os.h>
+ 
+-extern int signals_enabled;
+ extern int setjmp(jmp_buf);
+ extern void longjmp(jmp_buf, int);
+ 
++#ifdef CONFIG_UML_FREESTANDING
++/* The running vCPU's interrupt flag (os-bridge/signal.c) */
++extern int um_get_signals(void);
++#define UML_SIGNALS_ENABLED() um_get_signals()
++#else
++extern int signals_enabled;
++#define UML_SIGNALS_ENABLED() (*(volatile int *)&signals_enabled)
++#endif
++
+ #define UML_LONGJMP(buf, val) do { \
+ 	longjmp(*buf, val);	\
+ } while(0)
+ 
+ #define UML_SETJMP(buf) ({				\
+ 	int n, enable;					\
+-	enable = *(volatile int *)&signals_enabled;	\
++	enable = UML_SIGNALS_ENABLED();			\
+ 	n = setjmp(*buf);				\
+ 	if(n != 0)					\
+ 		um_set_signals_trace(enable);		\
+diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
+index 0d55c9fe1b1594f33716ee54fdd34058c2851c08..28dec002073011f3291299f980f2156ed31ec2f4 100644
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -267,6 +267,21 @@ extern void os_warn(const char *fmt, ...)
+ 
+ /* time.c */
+ extern void os_idle_sleep(void);
++#ifdef CONFIG_SMP
++/* The vCPUs the host offers (at most NR_CPUS) */
++extern unsigned int os_ncpus(void);
++/* Starts vCPU cpu: 0 or -errno */
++extern int os_start_cpu(int cpu);
++/* Raises interrupt vector on vCPU cpu (any vCPU) */
++extern void os_send_ipi(int cpu, int vector);
++/* Ends this secondary vCPU: back to its host carrier, which returns */
++extern void os_stop_cpu(void) __attribute__((noreturn));
++/* Parks this secondary vCPU (offline) on its carrier until os_start_cpu() */
++extern void os_park_cpu(void) __attribute__((noreturn));
++/* The kernel ends: parked vCPUs return to the host too */
++extern void os_stop_parked_cpus(void);
++#endif
++
+ extern int os_timer_create(void);
+ extern int os_timer_set_interval(int cpu, unsigned long long nsecs);
+ extern int os_timer_one_shot(int cpu, unsigned long long nsecs);
+diff --git a/arch/um/include/shared/um_engine.h b/arch/um/include/shared/um_engine.h
+index cd574f57a153fb5e5a20f81268f74cfc8fb35171..bb158355d6b8ff37c160930c7b5c76c943a521d7 100644
+--- a/arch/um/include/shared/um_engine.h
++++ b/arch/um/include/shared/um_engine.h
+@@ -64,6 +64,10 @@ extern void *os_engine_aspace_create(void *mm);
+ extern void os_engine_aspace_destroy(void *as);
+ extern void os_engine_flush_tlb(void *as, unsigned long va, unsigned long len);
+ extern void os_engine_invalidate_code(void *host, unsigned long len);
++#ifdef CONFIG_UML_FREESTANDING
++/* Drops this vCPU's TLB entries (translations stay), between its runs */
++extern void os_engine_flush_cpu_tlb(void);
++#endif
+ extern unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
+ 				  unsigned long budget, int step,
+ 				  struct um_engine_exit *exit);
+diff --git a/arch/um/kernel/Makefile b/arch/um/kernel/Makefile
+index 8ae090874034d8171c353a7ca02fc82d2dcde463..aad892aee45f42dccc875409f7254bd2ea155cc6 100644
+--- a/arch/um/kernel/Makefile
++++ b/arch/um/kernel/Makefile
+@@ -24,6 +24,7 @@ obj-y += load_file.o
+ obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
+ obj-$(CONFIG_GPROF)	+= gprof_syms.o
+ obj-$(CONFIG_OF) += dtb.o
++obj-$(CONFIG_SMP) += smp.o
+ obj-$(CONFIG_EARLY_PRINTK) += early_printk.o
+ obj-$(CONFIG_STACKTRACE) += stacktrace.o
+ 
+diff --git a/arch/um/kernel/ksyms.c b/arch/um/kernel/ksyms.c
+index 6c10382e0af17dc0f9aa039b414f33307f5cbaeb..0d7c0f46aaf2086b3051f8ea51b3f71a676517c1 100644
+--- a/arch/um/kernel/ksyms.c
++++ b/arch/um/kernel/ksyms.c
+@@ -7,7 +7,9 @@
+ #include <os.h>
+ 
+ EXPORT_SYMBOL(um_set_signals);
++#ifndef CONFIG_UML_FREESTANDING
+ EXPORT_SYMBOL(signals_enabled);
++#endif
+ 
+ /* Host files, sockets and helpers: not in the freestanding kernel */
+ #ifndef CONFIG_UML_FREESTANDING
+diff --git a/arch/um/kernel/process.c b/arch/um/kernel/process.c
+index b03904a3ef69980e1179dc47a8e4d6ae2e45c6d1..fe115d8329ab1dcd51ba0c15676994b70e9a0c26 100644
+--- a/arch/um/kernel/process.c
++++ b/arch/um/kernel/process.c
+@@ -40,6 +40,7 @@
+ #include <linux/time-internal.h>
+ #include <linux/elfcore.h>
+ 
++#ifndef CONFIG_SMP
+ /*
+  * This is a per-cpu array.  A processor only modifies its entry and it only
+  * cares about its entry, so it's OK if another processor is modifying its
+@@ -49,6 +50,7 @@ struct task_struct *cpu_tasks[NR_CPUS] = {
+ 	[0 ... NR_CPUS - 1] = &init_task,
+ };
+ EXPORT_SYMBOL(cpu_tasks);
++#endif
+ 
+ void free_stack(unsigned long stack, int order)
+ {
+@@ -69,7 +71,11 @@ unsigned long alloc_stack(int order, int atomic)
+ 
+ static inline void set_current(struct task_struct *task)
+ {
++#ifdef CONFIG_SMP
++	um_this_cpu()->task = task;
++#else
+ 	cpu_tasks[task_thread_info(task)->cpu] = task;
++#endif
+ }
+ 
+ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
+@@ -81,30 +87,32 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
+ #endif
+ 
+ 	switch_threads(&from->thread.switch_buf, &to->thread.switch_buf);
+-	arch_switch_to(current);
++	/* from runs again, on whichever CPU: current is from */
++	arch_switch_to(from);
+ 
+-	return current->thread.prev_sched;
++	return from->thread.prev_sched;
+ }
+ 
+ /*
+  * No self-interrupt: a raised irq_work runs before the task returns to
+- * userspace (interrupt_end()), or at the next tick when no task does.
++ * userspace (interrupt_end()), or at the next tick when no task does; a
++ * CPU's irq_work for another arrives with a function call interrupt.
+  */
+-static bool irq_work_raised;
++static DEFINE_PER_CPU(bool, irq_work_raised);
+ 
+ void arch_irq_work_raise(void)
+ {
+-	WRITE_ONCE(irq_work_raised, true);
++	this_cpu_write(irq_work_raised, true);
+ }
+ 
+ static void run_raised_irq_work(void)
+ {
+ 	unsigned long flags;
+ 
+-	if (likely(!READ_ONCE(irq_work_raised)))
++	if (likely(!this_cpu_read(irq_work_raised)))
+ 		return;
+ 	local_irq_save(flags);
+-	WRITE_ONCE(irq_work_raised, false);
++	__this_cpu_write(irq_work_raised, false);
+ 	irq_enter();
+ 	irq_work_run();
+ 	irq_exit();
+diff --git a/arch/um/kernel/reboot.c b/arch/um/kernel/reboot.c
+index 680bce4bd8fa7a8117a57700cb840d3fe43a9f3a..c766ec27249933d099e4e7412491452e1b57a4a4 100644
+--- a/arch/um/kernel/reboot.c
++++ b/arch/um/kernel/reboot.c
+@@ -10,6 +10,7 @@
+ #include <linux/slab.h>
+ #include <linux/oom.h>
+ #include <linux/reboot.h>
++#include <asm/smp.h>
+ #include <kern_util.h>
+ #include <os.h>
+ #include <skas.h>
+@@ -45,14 +46,22 @@ void uml_cleanup(void)
+ 
+ void machine_restart(char * __unused)
+ {
++#ifdef CONFIG_SMP
++	um_end_kernel(UM_STOP_REBOOT);
++#else
+ 	uml_cleanup();
+ 	reboot_skas();
++#endif
+ }
+ 
+ void machine_power_off(void)
+ {
++#ifdef CONFIG_SMP
++	um_end_kernel(UM_STOP_HALT);
++#else
+ 	uml_cleanup();
+ 	halt_skas();
++#endif
+ }
+ 
+ void machine_halt(void)
+diff --git a/arch/um/kernel/skas/uaccess.c b/arch/um/kernel/skas/uaccess.c
+index 2017737bb89616b7481ff5f112226fea3c5e7231..359a6ae46e0e876cbb275fbac2de9555328b9d17 100644
+--- a/arch/um/kernel/skas/uaccess.c
++++ b/arch/um/kernel/skas/uaccess.c
+@@ -12,6 +12,10 @@
+ #include <asm/page.h>
+ #include <kern_util.h>
+ #include <asm/futex.h>
++#include <as-layout.h>
++#ifdef CONFIG_SMP
++#include <asm/um_cpu.h>
++#endif
+ #include <os.h>
+ 
+ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
+@@ -43,40 +47,113 @@ pte_t *virt_to_pte(struct mm_struct *mm, unsigned long addr)
+ 	return pte_offset_kernel(pmd, addr);
+ }
+ 
+-static pte_t *maybe_map(unsigned long virt, int is_write)
++#ifdef CONFIG_SMP
++/*
++ * SMP: another CPU may unmap a user page, or free a page table, between
++ * the walk of the page tables and the access. As an access through a
++ * hardware TLB, the walk and the access form one critical section, which
++ * a TLB flush of the mm waits for (um_uaccess_wait(), after the PTE
++ * change and before the free): the CPU's uaccess_mm names the mm from
++ * before the walk until after the access; a walk that starts later sees
++ * the changed page tables.
++ */
++static inline void uaccess_begin(struct mm_struct *mm)
++{
++	WRITE_ONCE(um_this_cpu()->uaccess_mm, mm);
++	smp_mb();
++}
++
++static inline void uaccess_end(void)
+ {
++	smp_store_release(&um_this_cpu()->uaccess_mm, NULL);
++}
++
++void um_uaccess_wait(struct mm_struct *mm)
++{
++	int cpu, me = raw_smp_processor_id();
++	unsigned long long t0 = 0;
++
++	smp_mb();
++	for_each_online_cpu(cpu) {
++		if (cpu == me)
++			continue;
++		while (READ_ONCE(um_cpus[cpu].uaccess_mm) == mm) {
++			if (!t0)
++				t0 = os_nsecs();
++			else
++				WARN_ONCE(os_nsecs() - t0 > 5 * NSEC_PER_SEC,
++					  "CPU#%d has been in a user access for 5 s\n", cpu);
++			cpu_relax();
++		}
++	}
++}
++#else
++static inline void uaccess_begin(struct mm_struct *mm)
++{
++}
++
++static inline void uaccess_end(void)
++{
++}
++#endif
++
++/* An entry a user access may use: present, of RAM or the files area */
++static inline bool uaccess_ok(pte_t pte, int is_write)
++{
++	return pte_present(pte) && (!is_write || pte_write(pte)) &&
++	       (pte_val(pte) & PAGE_MASK) < physmem_size;
++}
++
++/*
++ * The entry of user address virt for an access (a write: writable),
++ * faulted in until it is (other CPUs may change it again meanwhile; a
++ * few times at most): true with *out a snapshot of it, inside the user
++ * access's critical section (uaccess_end() after the access); false
++ * (outside it) when it cannot be mapped
++ */
++#define MAYBE_MAP_FAULTS	16
++
++static bool maybe_map(unsigned long virt, int is_write, pte_t *out)
++{
++	struct mm_struct *mm = current->mm;
+ 	pte_t *pte;
+-	int err, dummy_code;
++	int err, dummy_code, faults;
+ 
+ 	/* The tag of a tagged user address is no part of the address. */
+ 	virt = untagged_addr(virt);
+-	pte = virt_to_pte(current->mm, virt);
+-
+-	if ((pte == NULL) || !pte_present(*pte) ||
+-	    (is_write && !pte_write(*pte))) {
++	for (faults = 0;; faults++) {
++		uaccess_begin(mm);
++		pte = virt_to_pte(mm, virt);
++		if (pte) {
++			*out = ptep_get(pte);
++			if (uaccess_ok(*out, is_write))
++				return true;
++			if (pte_present(*out) && (!is_write || pte_write(*out))) {
++				/* present, but no memory a user access reaches */
++				uaccess_end();
++				return false;
++			}
++		}
++		uaccess_end();
++		if (faults == MAYBE_MAP_FAULTS)
++			return false;
+ 		err = handle_page_fault(virt, 0, is_write, 0, 1, &dummy_code);
+ 		if (err)
+-			return NULL;
+-		pte = virt_to_pte(current->mm, virt);
++			return false;
+ 	}
+-	if (!pte_present(*pte))
+-		pte = NULL;
+-
+-	return pte;
+ }
+ 
+ static int do_op_one_page(unsigned long addr, int len, int is_write,
+ 		 int (*op)(unsigned long addr, int len, void *arg), void *arg)
+ {
+ 	struct page *page;
+-	pte_t *pte;
++	pte_t pte;
+ 	int n;
+ 
+-	pte = maybe_map(addr, is_write);
+-	if (pte == NULL)
++	if (!maybe_map(addr, is_write, &pte))
+ 		return -1;
+ 
+-	page = pte_page(*pte);
++	page = pte_page(pte);
+ #ifdef CONFIG_64BIT
+ 	pagefault_disable();
+ 	addr = (unsigned long) page_address(page) +
+@@ -92,6 +169,7 @@ static int do_op_one_page(unsigned long addr, int len, int is_write,
+ #else
+ 	kunmap_atomic((void *)addr);
+ #endif
++	uaccess_end();
+ 
+ 	return n;
+ }
+@@ -257,17 +335,17 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+ 	int oldval, ret;
+ 	struct page *page;
+ 	unsigned long addr = (unsigned long) uaddr;
+-	pte_t *pte;
++	pte_t pte;
++	u32 val;
+ 
+ 	ret = -EFAULT;
+ 	if (!access_ok(uaddr, sizeof(*uaddr)))
+ 		return -EFAULT;
+ 	preempt_disable();
+-	pte = maybe_map(addr, 1);
+-	if (pte == NULL)
++	if (!maybe_map(addr, 1, &pte))
+ 		goto out_inuser;
+ 
+-	page = pte_page(*pte);
++	page = pte_page(pte);
+ #ifdef CONFIG_64BIT
+ 	pagefault_disable();
+ 	addr = (unsigned long) page_address(page) +
+@@ -277,34 +355,38 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+ 		((unsigned long) addr & ~PAGE_MASK);
+ #endif
+ 	uaddr = (u32 *) addr;
+-	oldval = *uaddr;
+ 
++	/* atomic: other CPUs' userspace changes the word meanwhile */
+ 	ret = 0;
+-
+-	switch (op) {
+-	case FUTEX_OP_SET:
+-		*uaddr = oparg;
+-		break;
+-	case FUTEX_OP_ADD:
+-		*uaddr += oparg;
+-		break;
+-	case FUTEX_OP_OR:
+-		*uaddr |= oparg;
+-		break;
+-	case FUTEX_OP_ANDN:
+-		*uaddr &= ~oparg;
+-		break;
+-	case FUTEX_OP_XOR:
+-		*uaddr ^= oparg;
+-		break;
+-	default:
+-		ret = -ENOSYS;
+-	}
++	oldval = READ_ONCE(*uaddr);
++	do {
++		switch (op) {
++		case FUTEX_OP_SET:
++			val = oparg;
++			break;
++		case FUTEX_OP_ADD:
++			val = oldval + oparg;
++			break;
++		case FUTEX_OP_OR:
++			val = oldval | oparg;
++			break;
++		case FUTEX_OP_ANDN:
++			val = oldval & ~oparg;
++			break;
++		case FUTEX_OP_XOR:
++			val = oldval ^ oparg;
++			break;
++		default:
++			ret = -ENOSYS;
++			break;
++		}
++	} while (!ret && !try_cmpxchg(uaddr, &oldval, val));
+ #ifdef CONFIG_64BIT
+ 	pagefault_enable();
+ #else
+ 	kunmap_atomic((void *)addr);
+ #endif
++	uaccess_end();
+ 
+ out_inuser:
+ 	preempt_enable();
+@@ -335,18 +417,17 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+ 			      u32 oldval, u32 newval)
+ {
+ 	struct page *page;
+-	pte_t *pte;
++	pte_t pte;
+ 	int ret = -EFAULT;
+ 
+ 	if (!access_ok(uaddr, sizeof(*uaddr)))
+ 		return -EFAULT;
+ 
+ 	preempt_disable();
+-	pte = maybe_map((unsigned long) uaddr, 1);
+-	if (pte == NULL)
++	if (!maybe_map((unsigned long) uaddr, 1, &pte))
+ 		goto out_inatomic;
+ 
+-	page = pte_page(*pte);
++	page = pte_page(pte);
+ #ifdef CONFIG_64BIT
+ 	pagefault_disable();
+ 	uaddr = page_address(page) + (((unsigned long) uaddr) & ~PAGE_MASK);
+@@ -354,15 +435,15 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+ 	uaddr = kmap_atomic(page) + ((unsigned long) uaddr & ~PAGE_MASK);
+ #endif
+ 
+-	*uval = *uaddr;
+-
+-	ret = cmpxchg(uaddr, oldval, newval);
++	/* the value the exchange compared: other CPUs change the word too */
++	*uval = cmpxchg(uaddr, oldval, newval);
+ 
+ #ifdef CONFIG_64BIT
+ 	pagefault_enable();
+ #else
+ 	kunmap_atomic(uaddr);
+ #endif
++	uaccess_end();
+ 	ret = 0;
+ 
+ out_inatomic:
+diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..28bbd3e402cdfe179452a59e0fdb4fc7ee66211e
+--- /dev/null
++++ b/arch/um/kernel/smp.c
+@@ -0,0 +1,252 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * SMP of the freestanding kernel: every CPU is a vCPU of the host, on a
++ * carrier thread of its own (os-bridge/smp.c), and runs kernel code and
++ * userspace on the engine. Interrupts between CPUs are bits the sender
++ * sets in the target's pending word (os_send_ipi()), taken like the
++ * host's interrupts. The boot CPU makes every possible CPU present at
++ * boot; __cpu_up() gives a CPU its idle task and starts its carrier,
++ * which switches into it. A stopped CPU goes back to its carrier; CPU 0
++ * returns from the kernel's entry when the kernel halts or reboots.
++ *
++ * Derived from arch/um/kernel/smp.c of Linux 6.19:
++ * Copyright (C) 2025 Ant Group
++ * Author: Tiwei Bie <tiwei.btw@antgroup.com>
++ *
++ * Based on the previous implementation in TT mode
++ * Copyright (C) 2000 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
++ */
++#include <linux/cpu.h>
++#include <linux/cpumask.h>
++#include <linux/hardirq.h>
++#include <linux/init.h>
++#include <linux/irq.h>
++#include <linux/sched.h>
++#include <linux/sched/mm.h>
++#include <linux/sched/task_stack.h>
++#include <linux/smp.h>
++#include <linux/time-internal.h>
++#include <asm/irq_regs.h>
++#include <asm/smp.h>
++#include <asm/um_cpu.h>
++#include <kern_util.h>
++#include <os.h>
++#include <skas.h>
++
++enum {
++	UML_IPI_RES = 0,
++	UML_IPI_CALL_SINGLE,
++	UML_IPI_CALL,
++	UML_IPI_STOP,
++};
++
++void arch_smp_send_reschedule(int cpu)
++{
++	os_send_ipi(cpu, UML_IPI_RES);
++}
++
++void arch_send_call_function_single_ipi(int cpu)
++{
++	os_send_ipi(cpu, UML_IPI_CALL_SINGLE);
++}
++
++void arch_send_call_function_ipi_mask(const struct cpumask *mask)
++{
++	int cpu;
++
++	for_each_cpu(cpu, mask)
++		os_send_ipi(cpu, UML_IPI_CALL);
++}
++
++/* CPU 0's halt or reboot that another CPU asked for (machine_*()) */
++static int stop_request;
++
++static void __noreturn stop_this_cpu(void)
++{
++	int cpu = raw_smp_processor_id();
++	unsigned long long t0;
++
++	set_cpu_online(cpu, false);
++	os_timer_disable(cpu);
++	if (cpu != 0)
++		os_stop_cpu();
++	switch (READ_ONCE(stop_request)) {
++	case UM_STOP_HALT:
++		halt_skas();
++		break;
++	case UM_STOP_REBOOT:
++		reboot_skas();
++		break;
++	}
++	/* another CPU panics: it ends the kernel */
++	t0 = os_nsecs();
++	while (os_nsecs() - t0 < 60 * NSEC_PER_SEC)
++		os_idle_sleep();
++	os_warn("CPU 0 was stopped, and the kernel did not end\n");
++	os_dump_core();
++	for (;;)
++		;
++}
++
++/* Stops every other online CPU, waiting for them up to a second */
++static void stop_others(bool cpu0)
++{
++	int cpu, me = raw_smp_processor_id();
++	unsigned long long t0 = os_nsecs();
++
++	for_each_online_cpu(cpu)
++		if (cpu != me && (cpu != 0 || cpu0))
++			os_send_ipi(cpu, UML_IPI_STOP);
++	/* and the offline ones, which wait on their carriers */
++	os_stop_parked_cpus();
++	while (num_online_cpus() > (cpu0 || me == 0 ? 1 : 2) &&
++	       os_nsecs() - t0 < NSEC_PER_SEC)
++		cpu_relax();
++}
++
++void smp_send_stop(void)
++{
++	stop_others(true);
++}
++
++/*
++ * The end of the kernel on CPU me: the other CPUs stop first, then the
++ * exit calls run; CPU 0 then returns from the kernel's entry. On another
++ * CPU (an emergency restart: kernel_restart() and kernel_power_off() run
++ * on CPU 0) CPU 0 does that once the exit calls ran here.
++ */
++void um_end_kernel(int how)
++{
++	if (raw_smp_processor_id() == 0) {
++		stop_others(true);
++		uml_cleanup();
++		if (how == UM_STOP_REBOOT)
++			reboot_skas();
++		halt_skas();
++	}
++	stop_others(false);
++	uml_cleanup();
++	WRITE_ONCE(stop_request, how);
++	os_send_ipi(0, UML_IPI_STOP);
++	local_irq_disable();
++	stop_this_cpu();
++}
++
++void uml_ipi_handler(int vector)
++{
++	struct uml_pt_regs regs = { .is_user = 0 };
++	struct pt_regs *old_regs = set_irq_regs((struct pt_regs *)&regs);
++
++	irq_enter();
++	switch (vector) {
++	case UML_IPI_RES:
++		scheduler_ipi();
++		break;
++	case UML_IPI_CALL_SINGLE:
++		generic_smp_call_function_single_interrupt();
++		break;
++	case UML_IPI_CALL:
++		generic_smp_call_function_interrupt();
++		break;
++	case UML_IPI_STOP:
++		stop_this_cpu();
++	default:
++		pr_err("CPU#%d received unknown IPI (vector=%d)!\n",
++		       raw_smp_processor_id(), vector);
++		break;
++	}
++	irq_exit();
++	set_irq_regs(old_regs);
++}
++
++/* The new CPU's idle task, on its carrier (new_thread_handler()) */
++static int start_secondary(void *unused)
++{
++	int cpu = raw_smp_processor_id();
++
++	mmgrab(&init_mm);
++	current->active_mm = &init_mm;
++	notify_cpu_starting(cpu);
++	set_cpu_online(cpu, true);
++	um_setup_timer();
++	local_irq_enable();
++	cpu_startup_entry(CPUHP_AP_ONLINE_IDLE);
++	return 0;
++}
++
++void __init smp_prepare_cpus(unsigned int max_cpus)
++{
++}
++
++int __cpu_up(unsigned int cpu, struct task_struct *tidle)
++{
++	unsigned long long t0;
++	int err;
++
++	tidle->thread.request.thread.proc = start_secondary;
++	tidle->thread.request.thread.arg = NULL;
++	new_thread(task_stack_page(tidle), &tidle->thread.switch_buf,
++		   new_thread_handler);
++	um_cpus[cpu].task = tidle;
++	smp_wmb();
++	err = os_start_cpu(cpu);
++	if (err) {
++		pr_crit("CPU#%u: its vCPU did not start: %d\n", cpu, err);
++		return err;
++	}
++	t0 = os_nsecs();
++	while (!cpu_online(cpu)) {
++		if (os_nsecs() - t0 > 10 * NSEC_PER_SEC) {
++			pr_crit("CPU#%u did not come online in 10 s\n", cpu);
++			return -EIO;
++		}
++		cpu_relax();
++	}
++	return 0;
++}
++
++void __init smp_cpus_done(unsigned int max_cpus)
++{
++}
++
++#ifdef CONFIG_HOTPLUG_CPU
++/* Every CPU but the boot CPU, which takes the devices' interrupts */
++bool arch_cpu_is_hotpluggable(int cpu)
++{
++	return cpu != 0;
++}
++
++/* On the dying CPU (stop_machine()) */
++int __cpu_disable(void)
++{
++	int cpu = smp_processor_id();
++
++	if (cpu == 0)
++		return -EBUSY;
++	set_cpu_online(cpu, false);
++	return 0;
++}
++
++void __cpu_die(unsigned int cpu)
++{
++}
++
++/* The dead CPU's idle task: the vCPU waits on its carrier (os_park_cpu()) */
++void __noreturn arch_cpu_idle_dead(void)
++{
++	os_timer_disable(raw_smp_processor_id());
++	local_irq_disable();
++	os_park_cpu();
++}
++#endif
++
++/* Every CPU the host offers is possible and present */
++void __init prefill_possible_map(void)
++{
++	unsigned int cpu, n = os_ncpus();
++
++	for (cpu = 0; cpu < NR_CPUS; cpu++) {
++		set_cpu_possible(cpu, cpu < n);
++		set_cpu_present(cpu, cpu < n);
++	}
++}
+diff --git a/arch/um/kernel/tlb.c b/arch/um/kernel/tlb.c
+index 849ba55cedc35abc84b78faaaa020174a216a1d5..4ef1a9e55d047a6f5c6493dfb8d82246025d0074 100644
+--- a/arch/um/kernel/tlb.c
++++ b/arch/um/kernel/tlb.c
+@@ -122,6 +122,42 @@ static int engine_unmap(struct mm_id *mm_idp, unsigned long virt,
+  */
+ static unsigned long kern_unmappable, kern_sync_errors;
+ 
++#ifdef CONFIG_SMP
++/*
++ * SMP: any CPU marks ranges of init_mm and syncs them; the lock keeps the
++ * range and the syncs in order. Another CPU may write entries while a
++ * sync looks at them: their sync mark is cleared only if they did not
++ * change (that CPU's own sync handles them again).
++ */
++static DEFINE_RAW_SPINLOCK(kern_sync_lock);
++
++void um_kern_mark_sync(unsigned long start, unsigned long end)
++{
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&kern_sync_lock, flags);
++	if (!init_mm.context.sync_tlb_range_to) {
++		init_mm.context.sync_tlb_range_from = start;
++		init_mm.context.sync_tlb_range_to = end;
++	} else {
++		if (start < init_mm.context.sync_tlb_range_from)
++			init_mm.context.sync_tlb_range_from = start;
++		if (end > init_mm.context.sync_tlb_range_to)
++			init_mm.context.sync_tlb_range_to = end;
++	}
++	raw_spin_unlock_irqrestore(&kern_sync_lock, flags);
++}
++
++/* Clears the sync mark of an entry that still holds seen */
++static inline void kern_mark_synced(unsigned long *entry, unsigned long seen)
++{
++	cmpxchg(entry, seen, seen & ~_PAGE_NEEDSYNC);
++}
++#define KERN_MARK_SYNCED(entry, seen) kern_mark_synced(&(entry), (seen))
++#else
++#define KERN_MARK_SYNCED(entry, seen) ((entry) = (seen) & ~_PAGE_NEEDSYNC)
++#endif
++
+ /* A run of host pages for one host call: an unmap, or a map of contiguous RAM */
+ struct host_run {
+ 	unsigned long start, end, phys;
+@@ -175,16 +211,20 @@ static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t
+ {
+ 	unsigned long size = um_host_page_size, n = size / PAGE_SIZE, i, block = 0;
+ 	int present = 0, prot = 0, mappable = 1, changed = 0;
++	pte_t seen[4];
+ 
+-	for (i = 0; i < n; i++)
+-		changed |= pte_needsync(pte[i]);
++	BUILD_BUG_ON(ARRAY_SIZE(seen) < 16384 / PAGE_SIZE);
++	for (i = 0; i < n; i++) {
++		seen[i] = READ_ONCE(pte[i]);
++		changed |= pte_needsync(seen[i]);
++	}
+ 	if (!changed)
+ 		return 0;
+ 	for (i = 0; i < n; i++) {
+-		if (pte_present(pte[i])) {
+-			unsigned long start = (pte_val(pte[i]) & PAGE_MASK) - i * PAGE_SIZE;
++		if (pte_present(seen[i])) {
++			unsigned long start = (pte_val(seen[i]) & PAGE_MASK) - i * PAGE_SIZE;
+ 			/* kernel entries: present is readable (no _PAGE_USER) */
+-			int p = UM_PROT_READ | (pte_write(pte[i]) ? UM_PROT_WRITE : 0);
++			int p = UM_PROT_READ | (pte_write(seen[i]) ? UM_PROT_WRITE : 0);
+ 
+ 			if (!present) {
+ 				block = start;
+@@ -194,7 +234,8 @@ static int kern_sync_host_page(struct host_run *run, unsigned long hpage, pte_t
+ 			}
+ 			present++;
+ 		}
+-		pte[i] = pte_mkuptodate(pte[i]);
++		if (pte_needsync(seen[i]))
++			KERN_MARK_SYNCED(pte_val(pte[i]), pte_val(seen[i]));
+ 	}
+ 	if (!present)
+ 		return host_run_add(run, hpage, size, 0, -1);
+@@ -224,12 +265,14 @@ static int kern_sync_pmd(struct host_run *run, pud_t *pud, unsigned long addr, u
+ 	int ret = 0, err;
+ 
+ 	do {
++		pmd_t seen = READ_ONCE(*pmd);
++
+ 		next = pmd_addr_end(addr, end);
+-		if (!pmd_present(*pmd)) {
+-			if (pmd_needsync(*pmd)) {
++		if (!pmd_present(seen)) {
++			if (pmd_needsync(seen)) {
+ 				err = kern_sync_absent(run, addr, next);
+ 				ret = ret ?: err;
+-				pmd_mkuptodate(*pmd);
++				KERN_MARK_SYNCED(pmd_val(*pmd), pmd_val(seen));
+ 			}
+ 			continue;
+ 		}
+@@ -249,12 +292,14 @@ static int kern_sync_pud(struct host_run *run, p4d_t *p4d, unsigned long addr, u
+ 	int ret = 0, err;
+ 
+ 	do {
++		pud_t seen = READ_ONCE(*pud);
++
+ 		next = pud_addr_end(addr, end);
+-		if (!pud_present(*pud)) {
+-			if (pud_needsync(*pud)) {
++		if (!pud_present(seen)) {
++			if (pud_needsync(seen)) {
+ 				err = kern_sync_absent(run, addr, next);
+ 				ret = ret ?: err;
+-				pud_mkuptodate(*pud);
++				KERN_MARK_SYNCED(pud_val(*pud), pud_val(seen));
+ 			}
+ 			continue;
+ 		}
+@@ -271,12 +316,14 @@ static int kern_sync_p4d(struct host_run *run, pgd_t *pgd, unsigned long addr, u
+ 	int ret = 0, err;
+ 
+ 	do {
++		p4d_t seen = READ_ONCE(*p4d);
++
+ 		next = p4d_addr_end(addr, end);
+-		if (!p4d_present(*p4d)) {
+-			if (p4d_needsync(*p4d)) {
++		if (!p4d_present(seen)) {
++			if (p4d_needsync(seen)) {
+ 				err = kern_sync_absent(run, addr, next);
+ 				ret = ret ?: err;
+-				p4d_mkuptodate(*p4d);
++				KERN_MARK_SYNCED(p4d_val(*p4d), p4d_val(seen));
+ 			}
+ 			continue;
+ 		}
+@@ -286,7 +333,7 @@ static int kern_sync_p4d(struct host_run *run, pgd_t *pgd, unsigned long addr, u
+ 	return ret;
+ }
+ 
+-static int kern_sync_host_pages(struct mm_struct *mm)
++static int kern_sync_host_pages_locked(struct mm_struct *mm)
+ {
+ 	unsigned long size = um_host_page_size;
+ 	unsigned long addr = ALIGN_DOWN(mm->context.sync_tlb_range_from, size);
+@@ -320,6 +367,21 @@ static int kern_sync_host_pages(struct mm_struct *mm)
+ 	err = host_run_flush(&run);
+ 	return ret ?: err;
+ }
++
++static int kern_sync_host_pages(struct mm_struct *mm)
++{
++#ifdef CONFIG_SMP
++	unsigned long flags;
++	int ret;
++
++	raw_spin_lock_irqsave(&kern_sync_lock, flags);
++	ret = kern_sync_host_pages_locked(mm);
++	raw_spin_unlock_irqrestore(&kern_sync_lock, flags);
++	return ret;
++#else
++	return kern_sync_host_pages_locked(mm);
++#endif
++}
+ #endif
+ 
+ void report_enomem(void)
+@@ -446,13 +508,12 @@ int um_tlb_sync(struct mm_struct *mm)
+ 	unsigned long addr = mm->context.sync_tlb_range_from, next;
+ 	int ret = 0;
+ 
+-	if (mm->context.sync_tlb_range_to == 0)
+-		return 0;
+-
+ #ifdef CONFIG_UML_HOST_PAGE_16K
+ 	if (mm == &init_mm)
+-		return kern_sync_host_pages(mm);
++		return READ_ONCE(mm->context.sync_tlb_range_to) ? kern_sync_host_pages(mm) : 0;
+ #endif
++	if (mm->context.sync_tlb_range_to == 0)
++		return 0;
+ 
+ 	ops.mm_idp = &mm->context.id;
+ 	if (mm == &init_mm) {
+@@ -520,6 +581,23 @@ void flush_tlb_mm(struct mm_struct *mm)
+ 	struct vm_area_struct *vma;
+ 	VMA_ITERATOR(vmi, mm, 0);
+ 
++#ifdef CONFIG_SMP
++	um_flush_tlb_user(mm, 0, TASK_SIZE);
++	return;
++#endif
+ 	for_each_vma(vmi, vma)
+ 		um_tlb_mark_sync(mm, vma->vm_start, vma->vm_end);
+ }
++
++#ifdef CONFIG_SMP
++void um_flush_tlb_user(struct mm_struct *mm, unsigned long start,
++		       unsigned long end)
++{
++	if (mm == &init_mm || end <= start)
++		return;
++	/* the engines' TLBs (a host shootdown), then the user accesses */
++	if (mm->context.engine)
++		engine_flush_tlb(mm, start, end);
++	um_uaccess_wait(mm);
++}
++#endif
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index c4756f88fd32d2bd7ffd3d58fa391f7103e52ecd..d4be38164bc640c832cdebddeb232203c06dc993 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -107,9 +107,10 @@ extern int subarch_show_cpuinfo(struct seq_file *m, void *v);
+ #define show_cpuinfo subarch_show_cpuinfo
+ #endif
+ 
++/* The CPU of a record is v - 1 */
+ static void *c_start(struct seq_file *m, loff_t *pos)
+ {
+-	return *pos < nr_cpu_ids ? &boot_cpu_data + *pos : NULL;
++	return *pos < nr_cpu_ids ? (void *)(uintptr_t)(*pos + 1) : NULL;
+ }
+ 
+ static void *c_next(struct seq_file *m, void *v, loff_t *pos)
+@@ -484,6 +485,9 @@ void __init setup_arch(char **cmdline_p)
+ 	u8 rng_seed[32];
+ 
+ 	stack_protections((unsigned long) init_task.stack);
++#ifdef CONFIG_SMP
++	prefill_possible_map();
++#endif
+ 	setup_physmem(uml_physmem, uml_reserved, physmem_size);
+ #ifdef CONFIG_UML_VAN_HOST
+ 	/* the host runtime's board, with physical memory for its devices */
+diff --git a/arch/um/os-bridge/Makefile b/arch/um/os-bridge/Makefile
+index 9919d214c84a25568b2b38420ab09e8609f40505..0bdcb0f5bddb92cf584c9ef7e99acf9e4b2334bd 100644
+--- a/arch/um/os-bridge/Makefile
++++ b/arch/um/os-bridge/Makefile
+@@ -6,6 +6,7 @@
+ 
+ obj-y := console.o engine.o entry.o hint.o irq.o mem.o process.o sections.o \
+ 	 signal.o time.o util.o van-host.o
++obj-$(CONFIG_SMP) += smp.o
+ 
+ # The bridge table (van/kernel_bridge.h of the project's runtime)
+ ccflags-y += -I$(UML_RUNTIME_INCLUDE)
+diff --git a/arch/um/os-bridge/engine.c b/arch/um/os-bridge/engine.c
+index f71ab4955750641208b54f1901dd6f9c9924b705..3e57ff2491db752b62be576f22397b1fc3bcd866 100644
+--- a/arch/um/os-bridge/engine.c
++++ b/arch/um/os-bridge/engine.c
+@@ -13,8 +13,11 @@
+ #include <um_engine.h>
+ #include "internal.h"
+ 
+-static int64_t bridge_translate(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
+-				void **host, uint64_t *prot)
++/* Through um_translate_entry(), which made cpu this vCPU */
++int64_t bridge_translate(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
++			 void **host, uint64_t *prot);
++int64_t bridge_translate(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
++			 void **host, uint64_t *prot)
+ {
+ 	unsigned int p = 0;
+ 	int err;
+@@ -26,7 +29,7 @@ static int64_t bridge_translate(uint64_t cpu, void *mm, uint64_t va, uint64_t ac
+ 
+ int os_engine_init(void)
+ {
+-	return um_bridge->engine_init(bridge_translate) ? -1 : 0;
++	return um_bridge->engine_init(um_translate_entry) ? -1 : 0;
+ }
+ 
+ void *os_engine_aspace_create(void *mm)
+@@ -51,6 +54,11 @@ void os_engine_invalidate_code(void *host, unsigned long len)
+ 	um_bridge->engine_invalidate_code(host, len);
+ }
+ 
++void os_engine_flush_cpu_tlb(void)
++{
++	um_bridge->engine_flush_cpu_tlb(os_bridge_cpu());
++}
++
+ void os_engine_kick(void)
+ {
+ 	um_bridge->vcpu_kick(os_bridge_cpu());
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index e52ecc6a884514955adbf400c540f6e5f969c4f7..1a20f4c94f4522f89968fd7d90c961b5df7de22a 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -4,16 +4,19 @@
+  * into its window, fills a bridge table and calls van_kernel_entry() on
+  * the thread that becomes vCPU 0; it returns when the guest halts or asks
+  * for a reboot. The image's ABI version is also in an ELF note, which the
+- * host checks before it calls the entry.
++ * host checks before it calls the entry. Each vCPU has a struct um_cpu
++ * here (asm/um_cpu.h).
+  *
+  * Derived from arch/um/os-Linux/main.c:
+  * Copyright (C) 2015 Thomas Meyer (thomas@m3y3r.de)
+  * Copyright (C) 2000 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+  */
++#include <linux/build_bug.h>
+ #include <linux/elfnote.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
+ #include <linux/pgtable.h>
++#include <linux/sched/task.h>
+ #include <linux/string.h>
+ #include <asm/page.h>
+ #include <asm/sections.h>
+@@ -28,6 +31,10 @@
+ ELFNOTE32(VAN_BRIDGE_NOTE_NAME, VAN_BRIDGE_NOTE_ABI, (u32)VAN_BRIDGE_ABI_VERSION);
+ 
+ const struct van_bridge *um_bridge;
++
++struct um_cpu um_cpus[NR_CPUS] = {
++	[0 ... NR_CPUS - 1] = { .task = &init_task, .hint = ~0ULL },
++};
+ unsigned long um_host_page_size;
+ unsigned long um_mem_start;
+ unsigned long um_ram_end;
+@@ -96,20 +103,31 @@ static int __init bridge_usable(const struct van_bridge *b)
+ 	return b->window_base == (unsigned long)__binary_start;
+ }
+ 
+-int64_t __init van_kernel_entry(const struct van_bridge *b)
++static_assert(sizeof(struct um_cpu) == 1 << UM_CPU_SHIFT);
++static_assert(offsetof(struct van_bridge_fault, cpu) == UM_BRIDGE_FAULT_CPU);
++static_assert(offsetof(struct um_cpu, task) == 0);
++
++/* On vCPU 0 (van_kernel_entry() set x28) */
++int64_t __init um_kernel_entry(const struct van_bridge *b)
+ {
++	unsigned int cpu;
+ 	int argc, ret;
+ 
+ 	if (!bridge_usable(b))
+ 		return -EPROTO;
+ 	um_bridge = b;
++	for (cpu = 0; cpu < NR_CPUS; cpu++) {
++		um_cpus[cpu].id = cpu;
++		if (cpu < b->ncpus)
++			um_cpus[cpu].pending = b->pending + cpu * VAN_BRIDGE_PENDING_STRIDE;
++	}
+ 	um_host_page_size = b->host_page_size;
+ 	um_mem_start = b->mem_start;
+ 	um_ram_end = b->ram_end;
+ 	um_files_end = b->files_end;
+ 	um_window_end = b->window_base + b->window_size;
+ 
+-	b->set_fault_hook(um_kernel_fault);
++	b->set_fault_hook(um_kernel_fault_entry);
+ 	argc = split_cmdline(b->cmdline);
+ 	ret = linux_main(argc, argv, NULL);
+ 
+diff --git a/arch/um/os-bridge/hint.c b/arch/um/os-bridge/hint.c
+index a9724231fb62a698baf789d798a76e00f578f509..3104fd198c664a358518c606a96c227493d1029a 100644
+--- a/arch/um/os-bridge/hint.c
++++ b/arch/um/os-bridge/hint.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * What the vCPU runs, for the host's scheduling of its thread: at every
++ * What a vCPU runs, for the host's scheduling of its thread: at every
+  * context switch the next task's nice value, scheduling policy and the
+  * class of its cpuset (Android's cpusets, by name) form a hint, which the
+  * host gets when it changes (on Darwin it sets the vCPU thread's QoS class
+@@ -20,9 +20,6 @@ static_assert(CPUSET_CLASS_BACKGROUND == VAN_BRIDGE_HINT_CPUSET_BACKGROUND);
+ static_assert(CPUSET_CLASS_SYSTEM_BACKGROUND == VAN_BRIDGE_HINT_CPUSET_SYSTEM_BACKGROUND);
+ static_assert(CPUSET_CLASS_RESTRICTED == VAN_BRIDGE_HINT_CPUSET_RESTRICTED);
+ 
+-/* The hint the host has (none yet: every hint differs from it) */
+-static u64 vcpu_hint = ~0ULL;
+-
+ static u64 task_hint(struct task_struct *p)
+ {
+ 	u64 hint, policy;
+@@ -54,13 +51,17 @@ static u64 task_hint(struct task_struct *p)
+ 	return hint;
+ }
+ 
+-/* Called by __switch_to() with interrupts disabled */
++/*
++ * Called by __switch_to() with interrupts disabled; the host has the
++ * vCPU's last hint (none at first: every hint differs from it)
++ */
+ void os_bridge_vcpu_hint(struct task_struct *next)
+ {
++	struct um_cpu *c = um_this_cpu();
+ 	u64 hint = task_hint(next);
+ 
+-	if (hint == vcpu_hint)
++	if (hint == c->hint)
+ 		return;
+-	vcpu_hint = hint;
+-	um_bridge->vcpu_hint(os_bridge_cpu(), hint);
++	c->hint = hint;
++	um_bridge->vcpu_hint(c->id, hint);
+ }
+diff --git a/arch/um/os-bridge/internal.h b/arch/um/os-bridge/internal.h
+index 27ffdbd7a63c0508048ab97e67f58a9adf8c8844..82dbf7be7ae56fbe905ddfc400e2167eb3236538 100644
+--- a/arch/um/os-bridge/internal.h
++++ b/arch/um/os-bridge/internal.h
+@@ -6,10 +6,26 @@
+ #ifndef __UM_OS_BRIDGE_INTERNAL_H
+ #define __UM_OS_BRIDGE_INTERNAL_H
+ 
++#include <linux/build_bug.h>
+ #include <van/kernel_bridge.h>
++#include <asm/um_cpu.h>
+ 
+-/* The image's entry point (van_kernel_entry_fn) */
++/*
++ * The host's ways into the kernel (arch/arm64/um/bridge_entry.S): each
++ * sets x28 to the vCPU's struct um_cpu, calls the C function and gives
++ * the host its x28 back
++ */
++/* The image's entry point (van_kernel_entry_fn), on vCPU 0: um_kernel_entry() */
+ int64_t van_kernel_entry(const struct van_bridge *b);
++int64_t um_kernel_entry(const struct van_bridge *b);
++/* A secondary vCPU's carrier (vcpu_start()): um_secondary_start() */
++void um_secondary_entry(uint64_t cpu);
++void um_secondary_start(uint64_t cpu);
++/* The engine's page provider (van_bridge_translate_fn): bridge_translate() */
++int64_t um_translate_entry(uint64_t cpu, void *mm, uint64_t va, uint64_t access,
++			   void **host, uint64_t *prot);
++/* The fault hook (van_bridge_fault_fn), on the faulting vCPU: um_kernel_fault() */
++int64_t um_kernel_fault_entry(struct van_bridge_fault *f);
+ 
+ /* The host's table, from van_kernel_entry() on */
+ extern const struct van_bridge *um_bridge;
+@@ -20,15 +36,20 @@ void os_bridge_log(const char *text, unsigned long len);
+ /* The number of the vCPU this runs on (the bridge's cpu arguments) */
+ static inline uint64_t os_bridge_cpu(void)
+ {
+-	return 0;
++	return um_this_cpu()->id;
+ }
+ 
+ /* This vCPU's pending word */
+ static inline uint64_t *os_bridge_pending(void)
+ {
+-	return um_bridge->pending + os_bridge_cpu() * VAN_BRIDGE_PENDING_STRIDE;
++	return um_this_cpu()->pending;
+ }
+ 
++/* The pending bit of interrupt vector v between vCPUs (the kernel's bits) */
++#define OS_BRIDGE_IPI(v)	(1ULL << (16 + (v)))
++#define OS_BRIDGE_IPI_SHIFT	16
++static_assert(VAN_BRIDGE_PENDING_KERNEL == 0xffffULL << OS_BRIDGE_IPI_SHIFT);
++
+ /* The pending-interrupt bits the host set, taken at once */
+ static inline unsigned long os_bridge_take_pending(void)
+ {
+diff --git a/arch/um/os-bridge/signal.c b/arch/um/os-bridge/signal.c
+index 965f879e642419fae42649ed756caad3b63a5c5c..1bb9541c83adbcb6a01792ae9bf43187e9be740b 100644
+--- a/arch/um/os-bridge/signal.c
++++ b/arch/um/os-bridge/signal.c
+@@ -1,14 +1,16 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Interrupts of the freestanding kernel without host signals. The kernel's
+- * interrupt flag is signals_enabled, as in the Linux-host build; what
+- * arrives asynchronously are bits the host sets in the bridge's pending
+- * word (the timer, the device runtime's interrupt kick). The kernel takes
+- * them whenever it enables interrupts, in cpu_relax() and after an engine
+- * run or an idle wait, and runs their handlers with interrupts disabled,
+- * as the Linux-host build replays signals that arrived while it had them
+- * disabled. No kernel code ever runs on top of other kernel code. The
+- * host's resume after a suspension is a pending bit too.
++ * Interrupts of the freestanding kernel without host signals. Each vCPU's
++ * interrupt flag is its struct um_cpu's signals_enabled (the Linux-host
++ * build's signals_enabled); what arrives asynchronously are bits in the
++ * vCPU's pending word: the host's (the vCPU's timer, the device runtime's
++ * interrupt kick) and the kernel's own between vCPUs (IPIs, bits 16..31).
++ * A vCPU takes them whenever it enables interrupts, in cpu_relax() and
++ * after an engine run or an idle wait, and runs their handlers with
++ * interrupts disabled, as the Linux-host build replays signals that
++ * arrived while it had them disabled. No kernel code ever runs on top of
++ * other kernel code. The host's resume after a suspension is a pending
++ * bit too.
+  *
+  * Derived from arch/um/os-Linux/signal.c:
+  * Copyright (C) 2015 Anton Ivanov (aivanov@{brocade.com,kot-begemot.co.uk})
+@@ -19,6 +21,7 @@
+ #include <linux/compiler.h>
+ #include <linux/errno.h>
+ #include <linux/string.h>
++#include <asm/smp.h>
+ #include <as-layout.h>
+ #include <kern_util.h>
+ #include <os.h>
+@@ -26,13 +29,14 @@
+ #include <um_engine.h>
+ #include "internal.h"
+ 
+-int signals_enabled;
+-/* Bits taken from the host's word that still wait for their handler */
+-static unsigned long signals_pending;
+-static unsigned int timer_active;
+ /* The interrupt of the device runtime's controller, once it registered */
+ static int device_irq = -1;
+ 
++int um_get_signals(void)
++{
++	return um_this_cpu()->signals_enabled;
++}
++
+ void os_bridge_set_device_irq(int irq)
+ {
+ 	device_irq = irq;
+@@ -40,12 +44,14 @@ void os_bridge_set_device_irq(int irq)
+ 
+ void os_bridge_defer_pending(unsigned long bits)
+ {
+-	signals_pending |= bits;
++	um_this_cpu()->signals_pending |= bits;
+ }
+ 
+ int os_signals_pending(void)
+ {
+-	return signals_pending != 0 || __atomic_load_n(os_bridge_pending(), __ATOMIC_RELAXED);
++	struct um_cpu *c = um_this_cpu();
++
++	return c->signals_pending != 0 || __atomic_load_n(c->pending, __ATOMIC_RELAXED);
+ }
+ 
+ static void timer_tick(int user)
+@@ -67,29 +73,49 @@ static void device_interrupt(void)
+ 	do_IRQ(device_irq, &regs);
+ }
+ 
++#ifdef CONFIG_SMP
++/* The interrupts other vCPUs raised (smp.c's vectors), in vector order */
++static void ipi_interrupts(unsigned long pending)
++{
++	unsigned long bits = (pending & VAN_BRIDGE_PENDING_KERNEL) >> OS_BRIDGE_IPI_SHIFT;
++
++	while (bits) {
++		int vector = __builtin_ctzl(bits);
++
++		bits &= bits - 1;
++		uml_ipi_handler(vector);
++	}
++}
++#endif
++
+ void block_signals(void)
+ {
+-	signals_enabled = 0;
++	um_this_cpu()->signals_enabled = 0;
+ 	barrier();
+ }
+ 
++/*
++ * The handlers run on this vCPU and never switch tasks, so the vCPU's
++ * block stays the same throughout.
++ */
+ void unblock_signals(void)
+ {
++	struct um_cpu *c = um_this_cpu();
+ 	unsigned long pending;
+ 
+-	if (signals_enabled == 1)
++	if (c->signals_enabled == 1)
+ 		return;
+ 
+-	signals_enabled = 1;
++	c->signals_enabled = 1;
+ 	for (;;) {
+ 		barrier();
+-		pending = signals_pending | os_bridge_take_pending();
+-		signals_pending = 0;
++		pending = c->signals_pending | os_bridge_take_pending();
++		c->signals_pending = 0;
+ 		if (pending == 0)
+ 			return;
+ 
+ 		/* the handlers expect interrupts off, as in a signal handler */
+-		signals_enabled = 0;
++		c->signals_enabled = 0;
+ 		um_trace_signals_off();
+ 
+ 		if (pending & VAN_BRIDGE_PENDING_RESUMED)
+@@ -97,40 +123,44 @@ void unblock_signals(void)
+ 		/* devices first: the timer's handler may schedule */
+ 		if (pending & VAN_BRIDGE_PENDING_DEVICE)
+ 			device_interrupt();
++#ifdef CONFIG_SMP
++		if (pending & VAN_BRIDGE_PENDING_KERNEL)
++			ipi_interrupts(pending);
++#endif
+ 		if (pending & VAN_BRIDGE_PENDING_TIMER) {
+-			if (timer_active) {
++			if (c->timer_active) {
+ 				/* a tick inside the tick: run it afterwards */
+-				signals_pending |= pending &
++				c->signals_pending |= pending &
+ 					(VAN_BRIDGE_PENDING_TIMER |
+ 					 VAN_BRIDGE_PENDING_TIMER_USER);
+ 			} else {
+-				timer_active = 1;
++				c->timer_active = 1;
+ 				timer_tick(!!(pending & VAN_BRIDGE_PENDING_TIMER_USER));
+-				timer_active = 0;
++				c->timer_active = 0;
+ 			}
+ 		}
+ 		/*
+ 		 * Inside the timer's handler (its softirqs enabled interrupts):
+-		 * go on only for a device interrupt; the outer loop runs a
+-		 * deferred tick once the handler is done.
++		 * go on only for a device interrupt or one of another vCPU,
++		 * which may wait for it; the outer loop runs a deferred tick
++		 * once the handler is done.
+ 		 */
+-		if (timer_active &&
+-		    !((signals_pending | __atomic_load_n(os_bridge_pending(), __ATOMIC_RELAXED)) &
+-		      VAN_BRIDGE_PENDING_DEVICE))
++		if (c->timer_active &&
++		    !((c->signals_pending | __atomic_load_n(c->pending, __ATOMIC_RELAXED)) &
++		      (VAN_BRIDGE_PENDING_DEVICE | VAN_BRIDGE_PENDING_KERNEL)))
+ 			return;
+ 
+ 		um_trace_signals_on();
+-		signals_enabled = 1;
++		c->signals_enabled = 1;
+ 	}
+ }
+ 
+ int um_set_signals(int enable)
+ {
+-	int ret;
++	int ret = um_get_signals();
+ 
+-	if (signals_enabled == enable)
++	if (ret == enable)
+ 		return enable;
+-	ret = signals_enabled;
+ 	if (enable)
+ 		unblock_signals();
+ 	else
+@@ -140,11 +170,10 @@ int um_set_signals(int enable)
+ 
+ int um_set_signals_trace(int enable)
+ {
+-	int ret;
++	int ret = um_get_signals();
+ 
+-	if (signals_enabled == enable)
++	if (ret == enable)
+ 		return enable;
+-	ret = signals_enabled;
+ 	if (enable)
+ 		unblock_signals_trace();
+ 	else
+@@ -154,7 +183,7 @@ int um_set_signals_trace(int enable)
+ 
+ void os_bridge_poll(void)
+ {
+-	if (signals_enabled && os_signals_pending()) {
++	if (um_get_signals() && os_signals_pending()) {
+ 		block_signals();
+ 		unblock_signals();
+ 	}
+@@ -184,7 +213,7 @@ void set_sigstack(void *sig_stack, int size)
+ 
+ void send_sigio_to_self(void)
+ {
+-	signals_pending |= VAN_BRIDGE_PENDING_DEVICE;
++	um_this_cpu()->signals_pending |= VAN_BRIDGE_PENDING_DEVICE;
+ }
+ 
+ void init_new_thread_signals(void)
+diff --git a/arch/um/os-bridge/smp.c b/arch/um/os-bridge/smp.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b60b87bfe09de82f8d7d8f976fa23cb0db387e65
+--- /dev/null
++++ b/arch/um/os-bridge/smp.c
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The freestanding kernel's vCPUs on the host bridge (CONFIG_SMP): the
++ * count the host offers, the start of a vCPU on a carrier thread the host
++ * makes for it (once per vCPU), interrupts between vCPUs (a bit in the
++ * target's pending word and a kick) and the way back to the carrier when
++ * a vCPU stops (it returns to the host) or goes offline (it waits there,
++ * with interrupts off, until it is brought up again).
++ */
++#include <linux/errno.h>
++#include <linux/minmax.h>
++#include <linux/sched.h>
++#include <linux/threads.h>
++#include <asm/smp.h>
++#include <longjmp.h>
++#include <os.h>
++#include "internal.h"
++
++unsigned int os_ncpus(void)
++{
++	return min_t(u64, um_bridge->ncpus, NR_CPUS);
++}
++
++#define HOST_RETURN_STOP	1
++#define HOST_RETURN_PARK	2
++
++/* The kernel ends (os_stop_parked_cpus()) */
++static int cpus_stopping;
++
++int os_start_cpu(int cpu)
++{
++	struct um_cpu *c = &um_cpus[cpu];
++
++	if (READ_ONCE(c->carrier)) {
++		/* parked: its next look at the flag sends it to its task */
++		smp_store_release(&c->restart, 1);
++		um_bridge->vcpu_kick(cpu);
++		return 0;
++	}
++	WRITE_ONCE(c->carrier, 1);
++	if (um_bridge->vcpu_start(cpu, um_secondary_entry)) {
++		WRITE_ONCE(c->carrier, 0);
++		return -EIO;
++	}
++	return 0;
++}
++
++void os_send_ipi(int cpu, int vector)
++{
++	__atomic_fetch_or(um_cpus[cpu].pending, OS_BRIDGE_IPI(vector), __ATOMIC_ACQ_REL);
++	um_bridge->vcpu_kick(cpu);
++}
++
++/*
++ * On the vCPU's carrier (um_secondary_entry() set x28): into the idle
++ * task the boot CPU gave it (__cpu_up()); back here, and to the host,
++ * when the vCPU stops (os_stop_cpu())
++ */
++void um_secondary_start(uint64_t cpu)
++{
++	struct um_cpu *c = um_this_cpu();
++
++	for (;;) {
++		switch (UML_SETJMP(&c->host_return)) {
++		case 0:
++			UML_LONGJMP(&c->task->thread.switch_buf, 1);
++			break;
++		case HOST_RETURN_PARK:
++			/* offline: what is pending is for nobody any more */
++			while (!smp_load_acquire(&c->restart)) {
++				if (smp_load_acquire(&cpus_stopping))
++					return;
++				__atomic_store_n(c->pending, 0, __ATOMIC_SEQ_CST);
++				if (!smp_load_acquire(&c->restart))
++					um_bridge->idle_wait(cpu, 0);
++			}
++			c->restart = 0;
++			c->signals_pending = 0;
++			__atomic_store_n(c->pending, 0, __ATOMIC_SEQ_CST);
++			continue;
++		}
++		return;
++	}
++}
++
++void os_stop_cpu(void)
++{
++	UML_LONGJMP(&um_this_cpu()->host_return, HOST_RETURN_STOP);
++	for (;;)
++		;
++}
++
++void os_stop_parked_cpus(void)
++{
++	unsigned int cpu, n = os_ncpus();
++
++	smp_store_release(&cpus_stopping, 1);
++	for (cpu = 1; cpu < n; cpu++)
++		if (READ_ONCE(um_cpus[cpu].carrier))
++			um_bridge->vcpu_kick(cpu);
++}
++
++void os_park_cpu(void)
++{
++	UML_LONGJMP(&um_this_cpu()->host_return, HOST_RETURN_PARK);
++	for (;;)
++		;
++}
+diff --git a/mm/Kconfig b/mm/Kconfig
+index c2f8ac4e41048c322cd7dc8501ee5338df908273..60f544a757c629e1b97533319427cf1e9d9e6370 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -942,7 +942,7 @@ config ARCH_MODULE_NEEDS_WEAK_PER_CPU
+ # UP and nommu archs use km based percpu allocator
+ #
+ config NEED_PER_CPU_KM
+-	depends on !SMP || !MMU
++	depends on !SMP || !MMU || UML_FREESTANDING
+ 	bool
+ 	default y
+ 

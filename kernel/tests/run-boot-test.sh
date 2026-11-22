@@ -13,7 +13,7 @@
 #                    [--launcher <van-kernel>] [--suite common|android|board] [options]
 #   options: [--runs N] [--timeout S] [--mem SIZE]
 #            [--mode ptrace|seccomp|engine] [--append "<kernel arguments>"]
-#            [--host-page N] [--scratch <dir>]
+#            [--host-page N] [--vcpus N] [--scratch <dir>]
 #
 # Suites: common (the default) is the K1 boot test on the kernel of
 # common.fragment. android runs it on the kernel of common.fragment and
@@ -58,8 +58,11 @@
 # Before the boots the launcher's van-kernel-table-test (built beside it)
 # must find every unusable bridge table refused; every boot runs the
 # kernel's host-page emulation self-test (host_page_selftest), which must
-# pass (with a host page of 4 KiB it is skipped), and its interrupt polling
-# self-test (irq_poll_selftest: cond_resched() lets a sleeping task run),
+# pass (with a host page of 4 KiB it is skipped), in the common suite on
+# several vCPUs also its SMP part (host_page_smp_selftest) and the
+# deadline of a TLB flush's wait for user accesses (uaccess_wait_selftest),
+# and its interrupt polling self-test (irq_poll_selftest: cond_resched() lets a
+# sleeping task run),
 # which must pass, and passes only if the
 # host refused no window call and the kernel made at most
 # WINDOW_CALL_LIMIT of them (maps and unmaps).
@@ -80,9 +83,10 @@ kroot=$(cd "$here/.." && pwd)
 usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--freestanding] [--android-sysroot <dir>]
        | --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>]
        [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE]
-       [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--host-page N] [--scratch <dir>]"
+       [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--host-page N] [--vcpus N]
+       [--scratch <dir>]"
 work= kernel= rootfs= scratch= runs=1 timeout_s= mem= rebuild=0 refresh=0 mode=engine
-android_sysroot= android=0 suite=common append= freestanding=0 launcher= host_page=16384
+android_sysroot= android=0 suite=common append= freestanding=0 launcher= host_page=16384 vcpus=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -102,6 +106,7 @@ while [ $# -gt 0 ]; do
 	--freestanding) freestanding=1; shift ;;
 	--launcher) launcher=$2; freestanding=1; shift 2 ;;
 	--host-page) host_page=$2; shift 2 ;;
+	--vcpus) vcpus=$2; shift 2 ;;
 	-h|--help) echo "$usage"; exit 0 ;;
 	*) echo "run-boot-test: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
@@ -134,6 +139,12 @@ if [ -n "$work" ] && [ "$suite" = android ] && [ -z "$android_sysroot" ]; then
 	exit 2
 fi
 fs_label=
+if [ -n "$vcpus" ]; then
+	positive "$vcpus" && [ "$vcpus" -le 8 ] ||
+		{ echo "run-boot-test: --vcpus takes 1 to 8 (the freestanding kernel's NR_CPUS)" >&2; exit 2; }
+	[ "$freestanding" -eq 1 ] ||
+		{ echo "run-boot-test: --vcpus needs the freestanding kernel" >&2; exit 2; }
+fi
 if [ "$freestanding" -eq 1 ]; then
 	[ "$mode" = engine ] ||
 		{ echo "run-boot-test: the freestanding kernel runs userspace on the engine only" >&2; exit 2; }
@@ -143,7 +154,7 @@ if [ "$freestanding" -eq 1 ]; then
 		echo "run-boot-test: --freestanding with --kernel needs --launcher <van-kernel>" >&2
 		exit 2
 	fi
-	fs_label=", freestanding, host page $host_page"
+	fs_label=", freestanding, host page $host_page${vcpus:+, $vcpus vCPUs}"
 fi
 # The freestanding kernel's window calls per boot (maps and unmaps): its
 # page-table sync calls the host only for host pages that changed (about
@@ -154,7 +165,7 @@ WINDOW_CALL_LIMIT=10000
 MARKERS="init-start mount-proc mount-sys mount-tmp dev-nodes uname cpuinfo
 ls-root fork-exec-loop pipeline-sort pipeline-md5 signal-trap
 signal-kill-child pipe-throughput pipe-fifo awk-fp rootfs-write k1test
-k2test timeout-busyloop busybox-applets"
+k2test timeout-busyloop smptest busybox-applets"
 # ... when the rootfs has the Android programs (/android)
 ANDROID_MARKERS="android-toybox-uname android-toybox-ls android-toybox-sha256sum
 android-mksh"
@@ -167,7 +178,15 @@ tagged dm misc android-bionic"
 BOARD_MARKERS="board k4-pipe k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock
 k4-input k4-battery k4-rtc k4-adb k4-dmesg"
 [ "$suite" != board ] || MARKERS="$MARKERS $BOARD_MARKERS"
+# ... in a freestanding boot with several vCPUs (k1vcpus=)
+[ "${vcpus:-1}" -le 1 ] || MARKERS=${MARKERS/smptest/smptest cpu-hotplug suspend}
 MARKERS="$MARKERS all-passed poweroff"
+# the kernel's SMP self-tests in the common suite (the others make more
+# window calls of their own)
+smp_selftest=
+if [ "$suite" = common ]; then
+	smp_selftest="host_page_smp_selftest uaccess_wait_selftest"
+fi
 
 if [ -n "$work" ]; then
 	mkdir -p "$work"
@@ -288,6 +307,20 @@ check_log() {
 				echo "run-boot-test: the host-page emulation self-test did not run" >&2
 			return 1
 		}
+		if [ -n "$smp_selftest" ] && [ "${vcpus:-1}" -gt 1 ] && [ "$host_page" -gt 4096 ]; then
+			grep -q 'host page emulation SMP self-test: [0-9]* CPUs, [0-9]* rounds each: ok' "$log" || {
+				grep 'host page emulation SMP self-test' "$log" >&2 ||
+					echo "run-boot-test: the host-page emulation SMP self-test did not run" >&2
+				return 1
+			}
+		fi
+		if [ -n "$smp_selftest" ] && [ "${vcpus:-1}" -gt 1 ]; then
+			grep -q 'user access wait self-test: ok' "$log" || {
+				grep 'user access wait self-test' "$log" >&2 ||
+					echo "run-boot-test: the user access wait self-test did not run" >&2
+				return 1
+			}
+		fi
 		grep -q 'interrupt polling self-test: ok' "$log" || {
 			grep 'interrupt polling self-test' "$log" >&2 ||
 				echo "run-boot-test: the interrupt polling self-test did not run" >&2
@@ -305,6 +338,23 @@ check_log() {
 		fi
 		[ $(($1 + $2)) -le "$WINDOW_CALL_LIMIT" ] || {
 			echo "run-boot-test: $1 maps and $2 unmaps, more than $WINDOW_CALL_LIMIT window calls" >&2
+			return 1
+		}
+		# every vCPU came up, and every carrier returned
+		local n=${vcpus:-1}
+		grep -q "^van-kernel: vCPUs: $n of $n started;" "$log" || {
+			grep '^van-kernel: vCPUs: ' "$log" >&2 ||
+				echo "run-boot-test: the launcher reported no vCPUs" >&2
+			return 1
+		}
+		# (an SMP kernel; a uniprocessor one runs without --vcpus)
+		[ -z "$vcpus" ] || grep -q "smp: Brought up 1 node, $n CPUs\?$" "$log" || {
+			grep 'smp: Brought up' "$log" >&2 ||
+				echo "run-boot-test: the kernel did not report its CPUs" >&2
+			return 1
+		}
+		! grep -q '^van-kernel: vCPU [0-9]* did not return\|^van-kernel: stall: ' "$log" || {
+			grep -m 5 '^van-kernel: vCPU [0-9]* did not return\|^van-kernel: stall: ' "$log" >&2
 			return 1
 		}
 	fi
@@ -393,9 +443,10 @@ extensions = test
 EOF
 		if [ "$freestanding" -eq 1 ]; then
 			# shellcheck disable=SC2206
-			cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
-			     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
-			     "k1mode=$mode" k4battery=77 k4adb=5555 host_page_selftest irq_poll_selftest $append)
+			cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} "$kernel" "umlmode=$mode"
+			     "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
+			     "k1mode=$mode" "k1vcpus=${vcpus:-1}" k4battery=77 k4adb=5555 host_page_selftest
+			     irq_poll_selftest $append)
 		else
 			# shellcheck disable=SC2206
 			cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
@@ -413,9 +464,10 @@ console.hvc0 = stdout
 log = stderr
 EOF
 		# shellcheck disable=SC2206
-		cmd=("$launcher" --host-page "$host_page" "$kernel" "umlmode=$mode" "mem=$mem"
-		     "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0 "k1mode=$mode"
-		     host_page_selftest irq_poll_selftest $append)
+		cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} "$kernel" "umlmode=$mode"
+		     "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
+		     "k1mode=$mode" "k1vcpus=${vcpus:-1}" host_page_selftest $smp_selftest
+		     irq_poll_selftest $append)
 	else
 		# shellcheck disable=SC2206
 		cmd=("$kernel" "umlmode=$mode" "mem=$mem" "ubd0=$dir/disk.img" root=/dev/ubda rw
@@ -450,7 +502,7 @@ EOF
 	fi
 done
 
-grep '^K1-MARKER: \|^K1TEST \|^K2TEST \|^K1-TIME: \|^K3TEST .* all ok$\|^K3BPF .*: .*chosen programs\|^K3BPF android\|^K4TEST ' \
+grep '^K1-MARKER: \|^K1TEST \|^K2TEST \|^SMPTEST \|^K1-TIME: \|^K3TEST .* all ok$\|^K3BPF .*: .*chosen programs\|^K3BPF android\|^K4TEST ' \
 	"$scratch/run$runs/console.log" || true
 if [ "$failures" -ne 0 ]; then
 	echo "run-boot-test: $failures of $runs runs failed" >&2

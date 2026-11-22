@@ -58,7 +58,8 @@
 # kernel's host must have refused no window call ("van-kernel: refused")
 # and reported no stall ("van-kernel: stall", its watchdog: interrupts not
 # taken; the kernel locations of the report are resolved with addr2line
-# when it can read the image). A guest that does not answer adb twice in
+# when it can read the image), and every vCPU of --vcpus (default 1, or
+# VAN_TEST_VCPUS) ran at boot completion. A guest that does not answer adb twice in
 # a row (adb.py failing: a timeout, a refused or closed connection) fails
 # the test at once as unresponsive.
 #
@@ -82,9 +83,10 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N]] | --kernel <image> --launcher <van-run> [--host-page N] [--host-windows on|off] [--working-set <file>] [--suspend S]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0
+vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -97,6 +99,7 @@ while [ $# -gt 0 ]; do
 	--scratch) scratch=$2; shift 2 ;;
 	--freestanding) freestanding=1; shift ;;
 	--host-page) host_page=$2; shift 2 ;;
+	--vcpus) vcpus=$2; shift 2 ;;
 	--kernel) kernel=$2; shift 2 ;;
 	--launcher) launcher=$2; shift 2 ;;
 	--host-windows) host_windows=$2; shift 2 ;;
@@ -124,6 +127,9 @@ fi
 case $mode in engine|ptrace) ;; *) echo "$usage" >&2; exit 2 ;; esac
 [ "$freestanding" -eq 0 ] || [ "$mode" = engine ] || { echo "$usage" >&2; exit 2; }
 case $host_page in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
+[ "$vcpus" -eq 1 ] || [ "$freestanding" -eq 1 ] || [ "$prebuilt" -eq 1 ] ||
+	{ echo "android-boot-test: --vcpus needs the freestanding kernel" >&2; exit 2; }
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
@@ -170,7 +176,7 @@ if [ "$freestanding" -eq 1 ]; then
 		--fragment "$root/kernel/config/common.fragment" --fragment "$root/kernel/config/android.fragment" \
 		--fragment "$root/kernel/config/board.fragment" --fragment "$root/kernel/config/freestanding.fragment" \
 		--android-extension
-	launch=(--launcher "$kout/van-kernel" --host-page "$host_page")
+	launch=(--launcher "$kout/van-kernel" --host-page "$host_page" --vcpus "$vcpus")
 	runner_cmd="^$kout/van-kernel"
 	kimage=$kout/linux
 else
@@ -199,13 +205,15 @@ start=$(date +%s)
 if [ "$(uname -s)" = Darwin ]; then
 	# the renderer on ANGLE Metal, beside it in the gfxstream prefix
 	"$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host-page "$host_page" \
+		--vcpus "$vcpus" \
 		"${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
 else
 	mesa=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 	[ -f "$mesa" ] || { echo "android-boot-test: no Mesa EGL vendor file ($mesa)" >&2; exit 2; }
 	if [ "$prebuilt" -eq 1 ]; then
 		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$launcher" --kernel "$kernel" --vm "$vm" --logs "$logs" \
-			--timeout "$timeout_s" --host-page "$host_page" "${exts[@]}" </dev/null >"$scratch/run-android.out" 2>&1 &
+			--timeout "$timeout_s" --host-page "$host_page" --vcpus "$vcpus" "${exts[@]}" \
+			</dev/null >"$scratch/run-android.out" 2>&1 &
 	else
 		__EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$root/runtime/scripts/run-android.sh" --kernel "$kout/linux" \
 			--vm "$vm" --logs "$logs" --mode "$mode" --timeout "$timeout_s" "${exts[@]}" \
@@ -280,8 +288,8 @@ timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-lo
 	--timeout "$left" wait-boot --interval 10 </dev/null || fail "sys.boot_completed is not 1"
 uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
 kind=$mode
-[ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page"
-[ "$prebuilt" -eq 0 ] || kind="$mode, freestanding, host page $host_page ($(uname -s) page $(getconf PAGESIZE)), van-run"
+[ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page, $vcpus vCPUs"
+[ "$prebuilt" -eq 0 ] || kind="$mode, freestanding, host page $host_page ($(uname -s) page $(getconf PAGESIZE)), $vcpus vCPUs, van-run"
 echo "android-boot-test: sys.boot_completed=1 at ${uptime:-?} s of kernel uptime, $(( $(date +%s) - start )) s after launch ($kind, $selinux)"
 
 # The launcher, a frame, the boot-completed report
@@ -453,5 +461,10 @@ if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$
 fi
 if [ "$freestanding" -eq 1 ] && grep -qh '^van-kernel: stall' "$logs"/*.log "$scratch/run-android.out"; then
 	fail "the freestanding kernel's host reported a stall"
+fi
+if [ "$freestanding" -eq 1 ] &&
+   ! grep -qh "^van-kernel: boot completed: $vcpus of $vcpus vCPUs started;" "$logs"/*.log "$scratch/run-android.out"; then
+	grep -h '^van-kernel: boot completed: ' "$logs"/*.log "$scratch/run-android.out" >&2 || true
+	fail "the freestanding kernel did not run on its $vcpus vCPUs at boot completion"
 fi
 echo "android-boot-test: PASS ($kind, $selinux): launcher drawn ($logs/screen.png), screencap ($logs/screencap.png)"

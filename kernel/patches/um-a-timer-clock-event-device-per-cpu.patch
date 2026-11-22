@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: a timer clock event device per CPU
+
+
+Each CPU gets its own clock event device, made from one template and
+bound to that CPU (um_setup_timer(), called on the CPU it registers),
+and the timer interrupt is a per-CPU interrupt (handle_percpu_irq): the
+tick of a CPU runs on that CPU and drives its own device. The host
+timer calls take the CPU (os_timer_set_interval(), os_timer_one_shot(),
+os_timer_disable()): the freestanding kernel's host has a timer per
+vCPU, the Linux host's single POSIX timer serves CPU 0 only.
+
+This follows the per-CPU timers of the UML SMP support of Linux 6.19
+(arch/um/kernel/time.c, Tiwei Bie), without its host-thread timers.
+---
+ arch/um/include/linux/time-internal.h |  3 ++
+ arch/um/include/shared/os.h           |  6 ++--
+ arch/um/kernel/irq.c                  |  3 +-
+ arch/um/kernel/time.c                 | 46 +++++++++++++++++++--------
+ arch/um/os-Linux/main.c               |  2 +-
+ arch/um/os-Linux/time.c               |  6 ++--
+ arch/um/os-bridge/entry.c             |  2 +-
+ arch/um/os-bridge/time.c              | 13 ++++----
+ 8 files changed, 53 insertions(+), 28 deletions(-)
+
+diff --git a/arch/um/include/linux/time-internal.h b/arch/um/include/linux/time-internal.h
+index 138908b999d76c147cbed78d82b48c134d8c32b4..f1888d8024e24f136b97186377ea41e7be7781ec 100644
+--- a/arch/um/include/linux/time-internal.h
++++ b/arch/um/include/linux/time-internal.h
+@@ -6,6 +6,9 @@
+ 
+ #ifndef __TIMER_INTERNAL_H__
+ #define __TIMER_INTERNAL_H__
++
++/* Registers the calling CPU's clock event device (time.c) */
++void um_setup_timer(void);
+ #include <linux/list.h>
+ #include <asm/bug.h>
+ #include <shared/timetravel.h>
+diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
+index b35cc8ce333bb499ccb8ac1490ffccbf16c451e3..0d55c9fe1b1594f33716ee54fdd34058c2851c08 100644
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -268,9 +268,9 @@ extern void os_warn(const char *fmt, ...)
+ /* time.c */
+ extern void os_idle_sleep(void);
+ extern int os_timer_create(void);
+-extern int os_timer_set_interval(unsigned long long nsecs);
+-extern int os_timer_one_shot(unsigned long long nsecs);
+-extern void os_timer_disable(void);
++extern int os_timer_set_interval(int cpu, unsigned long long nsecs);
++extern int os_timer_one_shot(int cpu, unsigned long long nsecs);
++extern void os_timer_disable(int cpu);
+ extern long long os_persistent_clock_emulation(void);
+ extern long long os_nsecs(void);
+ 
+diff --git a/arch/um/kernel/irq.c b/arch/um/kernel/irq.c
+index 6ff1b9dc0ebf2ab919beeae0791ff78a88d43d6c..3bb0357d08245015cce59bd7f2b4d46f28d1876d 100644
+--- a/arch/um/kernel/irq.c
++++ b/arch/um/kernel/irq.c
+@@ -686,7 +686,8 @@ void __init init_IRQ(void)
+ {
+ 	int i;
+ 
+-	irq_set_chip_and_handler(TIMER_IRQ, &alarm_irq_type, handle_edge_irq);
++	/* every CPU has its own timer: its interrupt runs on that CPU */
++	irq_set_chip_and_handler(TIMER_IRQ, &alarm_irq_type, handle_percpu_irq);
+ 
+ 	for (i = 1; i < UM_LAST_SIGNAL_IRQ; i++)
+ 		irq_set_chip_and_handler(i, &normal_irq_type, handle_edge_irq);
+diff --git a/arch/um/kernel/time.c b/arch/um/kernel/time.c
+index 17da0a870650ae6dc48b5d6ca71ffd4820000fc9..63842c419d78c2b8bf2064cfd46f7f569140607d 100644
+--- a/arch/um/kernel/time.c
++++ b/arch/um/kernel/time.c
+@@ -627,7 +627,7 @@ void time_travel_sleep(void)
+ 	unsigned long long next = S64_MAX;
+ 
+ 	if (time_travel_mode == TT_MODE_BASIC)
+-		os_timer_disable();
++		os_timer_disable(0);
+ 
+ 	time_travel_update_time(next, true);
+ 
+@@ -638,9 +638,9 @@ void time_travel_sleep(void)
+ 			 * This is somewhat wrong - we should get the first
+ 			 * one sooner like the os_timer_one_shot() below...
+ 			 */
+-			os_timer_set_interval(time_travel_timer_interval);
++			os_timer_set_interval(0, time_travel_timer_interval);
+ 		} else {
+-			os_timer_one_shot(time_travel_timer_event.time - next);
++			os_timer_one_shot(0, time_travel_timer_event.time - next);
+ 		}
+ 	}
+ }
+@@ -758,6 +758,9 @@ extern u64 time_travel_ext_req(u32 op, u64 time);
+ #define time_travel_del_event(e) do { } while (0)
+ #endif
+ 
++/* One clock event device per CPU, made from _timer_clockevent */
++static struct clock_event_device timer_clockevent[NR_CPUS];
++
+ void timer_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs)
+ {
+ 	unsigned long flags;
+@@ -780,12 +783,14 @@ void timer_handler(int sig, struct siginfo *unused_si, struct uml_pt_regs *regs)
+ 
+ static int itimer_shutdown(struct clock_event_device *evt)
+ {
++	int cpu = evt - &timer_clockevent[0];
++
+ 	if (time_travel_mode != TT_MODE_OFF)
+ 		time_travel_del_event(&time_travel_timer_event);
+ 
+ 	if (time_travel_mode != TT_MODE_INFCPU &&
+ 	    time_travel_mode != TT_MODE_EXTERNAL)
+-		os_timer_disable();
++		os_timer_disable(cpu);
+ 
+ 	return 0;
+ }
+@@ -793,6 +798,7 @@ static int itimer_shutdown(struct clock_event_device *evt)
+ static int itimer_set_periodic(struct clock_event_device *evt)
+ {
+ 	unsigned long long interval = NSEC_PER_SEC / HZ;
++	int cpu = evt - &timer_clockevent[0];
+ 
+ 	if (time_travel_mode != TT_MODE_OFF) {
+ 		time_travel_del_event(&time_travel_timer_event);
+@@ -805,7 +811,7 @@ static int itimer_set_periodic(struct clock_event_device *evt)
+ 
+ 	if (time_travel_mode != TT_MODE_INFCPU &&
+ 	    time_travel_mode != TT_MODE_EXTERNAL)
+-		os_timer_set_interval(interval);
++		os_timer_set_interval(cpu, interval);
+ 
+ 	return 0;
+ }
+@@ -813,6 +819,8 @@ static int itimer_set_periodic(struct clock_event_device *evt)
+ static int itimer_next_event(unsigned long delta,
+ 			     struct clock_event_device *evt)
+ {
++	int cpu = evt - &timer_clockevent[0];
++
+ 	delta += 1;
+ 
+ 	if (time_travel_mode != TT_MODE_OFF) {
+@@ -825,7 +833,7 @@ static int itimer_next_event(unsigned long delta,
+ 
+ 	if (time_travel_mode != TT_MODE_INFCPU &&
+ 	    time_travel_mode != TT_MODE_EXTERNAL)
+-		return os_timer_one_shot(delta);
++		return os_timer_one_shot(cpu, delta);
+ 
+ 	return 0;
+ }
+@@ -835,10 +843,9 @@ static int itimer_one_shot(struct clock_event_device *evt)
+ 	return itimer_next_event(0, evt);
+ }
+ 
+-static struct clock_event_device timer_clockevent = {
++static struct clock_event_device _timer_clockevent = {
+ 	.name			= "posix-timer",
+ 	.rating			= 250,
+-	.cpumask		= cpu_possible_mask,
+ 	.features		= CLOCK_EVT_FEAT_PERIODIC |
+ 				  CLOCK_EVT_FEAT_ONESHOT,
+ 	.set_state_shutdown	= itimer_shutdown,
+@@ -862,12 +869,14 @@ static irqreturn_t um_timer(int irq, void *dev)
+ 	 * With infinite CPU time-travel, we can only get here when userspace
+ 	 * is not executing. Do not notify there and avoid spurious scheduling.
+ 	 */
++	struct clock_event_device *evt = &timer_clockevent[raw_smp_processor_id()];
++
+ 	if (time_travel_mode != TT_MODE_INFCPU &&
+ 	    time_travel_mode != TT_MODE_EXTERNAL &&
+ 	    get_current()->mm)
+ 		os_alarm_process(get_current()->mm->context.id.pid);
+ 
+-	(*timer_clockevent.event_handler)(&timer_clockevent);
++	evt->event_handler(evt);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -904,6 +913,17 @@ static struct clocksource timer_clocksource = {
+ 	.flags		= CLOCK_SOURCE_IS_CONTINUOUS,
+ };
+ 
++/* The calling CPU's clock event device (the boot CPU's and each secondary's) */
++void um_setup_timer(void)
++{
++	int cpu = raw_smp_processor_id();
++	struct clock_event_device *evt = &timer_clockevent[cpu];
++
++	memcpy(evt, &_timer_clockevent, sizeof(*evt));
++	evt->cpumask = cpumask_of(cpu);
++	clockevents_register_device(evt);
++}
++
+ static void __init um_timer_setup(void)
+ {
+ 	int err;
+@@ -924,7 +944,7 @@ static void __init um_timer_setup(void)
+ 		printk(KERN_ERR "clocksource_register_hz returned %d\n", err);
+ 		return;
+ 	}
+-	clockevents_register_device(&timer_clockevent);
++	um_setup_timer();
+ }
+ 
+ void read_persistent_clock64(struct timespec64 *ts)
+@@ -961,21 +981,21 @@ static int setup_time_travel(char *str)
+ {
+ 	if (strcmp(str, "=inf-cpu") == 0) {
+ 		time_travel_mode = TT_MODE_INFCPU;
+-		timer_clockevent.name = "time-travel-timer-infcpu";
++		_timer_clockevent.name = "time-travel-timer-infcpu";
+ 		timer_clocksource.name = "time-travel-clock";
+ 		return 1;
+ 	}
+ 
+ 	if (strncmp(str, "=ext:", 5) == 0) {
+ 		time_travel_mode = TT_MODE_EXTERNAL;
+-		timer_clockevent.name = "time-travel-timer-external";
++		_timer_clockevent.name = "time-travel-timer-external";
+ 		timer_clocksource.name = "time-travel-clock-external";
+ 		return time_travel_connect_external(str + 5);
+ 	}
+ 
+ 	if (!*str) {
+ 		time_travel_mode = TT_MODE_BASIC;
+-		timer_clockevent.name = "time-travel-timer";
++		_timer_clockevent.name = "time-travel-timer";
+ 		timer_clocksource.name = "time-travel-clock";
+ 		return 1;
+ 	}
+diff --git a/arch/um/os-Linux/main.c b/arch/um/os-Linux/main.c
+index 3c63ce19e3bf534483fdd98ff8319bf17d6f6e3a..73072310622821ff4469b36de378f9046a7fc2b2 100644
+--- a/arch/um/os-Linux/main.c
++++ b/arch/um/os-Linux/main.c
+@@ -171,7 +171,7 @@ int __init main(int argc, char **argv, char **envp)
+ 	 */
+ 
+ 	/* stop timers and set timer signal to be ignored */
+-	os_timer_disable();
++	os_timer_disable(0);
+ 
+ 	/* disable SIGIO for the fds and set SIGIO to be ignored */
+ 	err = deactivate_all_fds();
+diff --git a/arch/um/os-Linux/time.c b/arch/um/os-Linux/time.c
+index 4d5591d96d8c30f847055454245d0bb9b5779602..46ed804a63db09c4ad7cf83198419289d12778b4 100644
+--- a/arch/um/os-Linux/time.c
++++ b/arch/um/os-Linux/time.c
+@@ -44,7 +44,7 @@ int os_timer_create(void)
+ 	return 0;
+ }
+ 
+-int os_timer_set_interval(unsigned long long nsecs)
++int os_timer_set_interval(int cpu, unsigned long long nsecs)
+ {
+ 	struct itimerspec its;
+ 
+@@ -60,7 +60,7 @@ int os_timer_set_interval(unsigned long long nsecs)
+ 	return 0;
+ }
+ 
+-int os_timer_one_shot(unsigned long long nsecs)
++int os_timer_one_shot(int cpu, unsigned long long nsecs)
+ {
+ 	struct itimerspec its = {
+ 		.it_value.tv_sec = nsecs / UM_NSEC_PER_SEC,
+@@ -77,7 +77,7 @@ int os_timer_one_shot(unsigned long long nsecs)
+ /**
+  * os_timer_disable() - disable the posix (interval) timer
+  */
+-void os_timer_disable(void)
++void os_timer_disable(int cpu)
+ {
+ 	struct itimerspec its;
+ 
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index 4c1746f9067aaf4e76e05531be2bae6970ac519d..e52ecc6a884514955adbf400c540f6e5f969c4f7 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -114,7 +114,7 @@ int64_t __init van_kernel_entry(const struct van_bridge *b)
+ 	ret = linux_main(argc, argv, NULL);
+ 
+ 	/* Halted or rebooting: no more timer interrupts, nothing pending */
+-	os_timer_disable();
++	os_timer_disable(os_bridge_cpu());
+ 	b->set_fault_hook(NULL);
+ 	__atomic_store_n(os_bridge_pending(), 0, __ATOMIC_SEQ_CST);
+ 	return ret ? VAN_BRIDGE_REBOOT : (uml_exitcode & 0xff);
+diff --git a/arch/um/os-bridge/time.c b/arch/um/os-bridge/time.c
+index acf1b289225e8d200ba7c346361c8de9eecbb6f6..1f0858cbb1cdae641dd4c329e7e9c920c8057767 100644
+--- a/arch/um/os-bridge/time.c
++++ b/arch/um/os-bridge/time.c
+@@ -83,22 +83,23 @@ int os_timer_create(void)
+ 	return 0;
+ }
+ 
+-int os_timer_set_interval(unsigned long long nsecs)
++/* Each vCPU's timer is its own: the host's timer of that vCPU */
++int os_timer_set_interval(int cpu, unsigned long long nsecs)
+ {
+-	um_bridge->timer_set(os_bridge_cpu(), um_bridge->time_monotonic() + nsecs, nsecs);
++	um_bridge->timer_set(cpu, um_bridge->time_monotonic() + nsecs, nsecs);
+ 	return 0;
+ }
+ 
+-int os_timer_one_shot(unsigned long long nsecs)
++int os_timer_one_shot(int cpu, unsigned long long nsecs)
+ {
+ 	/* a deadline of 0 disarms: the earliest deadline is 1 ns from now */
+-	um_bridge->timer_set(os_bridge_cpu(), um_bridge->time_monotonic() + (nsecs ? nsecs : 1), 0);
++	um_bridge->timer_set(cpu, um_bridge->time_monotonic() + (nsecs ? nsecs : 1), 0);
+ 	return 0;
+ }
+ 
+-void os_timer_disable(void)
++void os_timer_disable(int cpu)
+ {
+-	um_bridge->timer_set(os_bridge_cpu(), 0, 0);
++	um_bridge->timer_set(cpu, 0, 0);
+ }
+ 
+ /* Called with interrupts disabled; they run once the caller enables them */
