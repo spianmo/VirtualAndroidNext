@@ -68,10 +68,12 @@ Kernel).
   the kernel's bits of the target's pending word and a kick, taken where
   the host's are. The engine state (TLBs, return ring, stacks) is per
   vCPU, translations per address space. A TLB flush of a user mm is
-  synchronous: the host's shootdown holds every other vCPU that has the
-  address space selected out of engine runs, stops those in one
-  (`VAN_PENDING_STOP`), waits (bounded) until they have left it, flushes
-  and lets them go; then the kernel waits until no CPU is inside a user
+  synchronous: the host's shootdown holds every other vCPU out of new
+  engine runs, stops those in a run of the address space
+  (`VAN_PENDING_STOP`), waits (bounded) until they have left it, drops the
+  space's entries in every vCPU's TLB banks (the selected one and those
+  kept for a later selection) and lets them go; a vCPU's own flush after
+  a device-memory change drops its entries of every space it keeps; then the kernel waits until no CPU is inside a user
   access of the mm (the walk and the access are one critical section,
   as through a hardware TLB). The page provider walks page tables only
   inside an engine run, which the shootdown waits for, and sets the
@@ -257,10 +259,12 @@ the iPhone run is pending.
   is recorded at boot completion and read ahead (`F_RDADVISE`) and
   faulted in on the next launch (`runtime/README.md`, Working set).
 - In-process guest (`runtime/include/van/vm.h`): an application runs the
-  kernel in its own process (iOS can neither fork nor exec): a guest
-  reboot runs the kernel again in the same process (the window and the
-  renderer stay, the device runtime and RAM are made anew), a stop leaves
-  the kernel at a safe point of the vCPU; every run gives its RAM back
+  kernel in its own process (iOS can neither fork nor exec), on the
+  vCPUs it asks for (default 4 where the host has at least 4 performance
+  cores, else 1): a guest reboot runs the kernel again in the same process
+  (the window and the renderer stay, the device runtime, the engine and
+  RAM are made anew), a stop parks every vCPU at a safe point and all of
+  them leave the kernel once all are parked; every run gives its RAM back
   when it ends (runtime/README.md, The in-process guest).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
@@ -356,8 +360,9 @@ CPU reads of GPU buffers (`screencap`) work.
   `uml_pt_regs` and the engine's `van_cpu_state` are one layout, agreed in
   `engine/include/van/engine.h`.
 - Software MMU: per-vCPU read and write TLBs of `{tag, addend}` entries,
-  kept for the last four address spaces a vCPU selected; a hit is pointer
-  arithmetic, a miss or a page-crossing access leaves the stream.
+  kept for the last four address spaces a vCPU selected (every flush of a
+  space reaches its kept banks too); a hit is pointer arithmetic, a miss
+  or a page-crossing access leaves the stream.
   Top-byte-ignore is always on (Android tags heap pointers).
 - Same ISA: guest FP/SIMD/crypto instructions execute as host instructions
   with the guest's FPCR/FPSR installed; atomics and exclusives map to host

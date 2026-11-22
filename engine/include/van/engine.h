@@ -24,10 +24,12 @@
  *     block transition, and their memory is freed only after every running
  *     vCPU has passed a block selection since.
  *   - van_aspace_invalidate(), van_aspace_invalidate_all() and
- *     van_aspace_flush_tlb() write the TLBs of the vCPUs that have the
- *     address space selected; they may run on any thread, but only while
- *     none of those vCPUs is inside van_run() (the embedder stops them, as a
- *     TLB shootdown would).
+ *     van_aspace_flush_tlb() write the address space's TLB banks of every
+ *     vCPU (the selected one and those a vCPU keeps for a later
+ *     selection); they may run on any thread, but only while no vCPU that
+ *     has the space selected is inside van_run() and none selects it and
+ *     enters van_run() before they return (the embedder stops and holds
+ *     them, as a TLB shootdown would); vCPUs running other spaces may run.
  * Callbacks (van_mmu_ops.translate, van_engine_config.code_invalidated) run
  * on a vCPU's thread inside van_run(), without engine locks, under the
  * guest's FPCR and FPSR; they must not call van_* functions and should not
