@@ -83,10 +83,13 @@ public:
     bool add_external(uint64_t gpa, void* host, uint64_t size, uint32_t prot);
     bool remove_external(uint64_t gpa);
 
-    // The engine's runs (van_um_host_devmem_enter/leave): the kernel's
-    // thread. enter_run() returns the generation the run sees.
-    uint64_t enter_run();
-    void leave_run();
+    // The engine's runs (van_um_host_devmem_enter/leave), each on the
+    // thread of the vCPU that runs it (vCPU numbers below kRunSlots; the
+    // Linux-host kernel's is 0). enter_run() returns the generation the
+    // run sees.
+    static constexpr unsigned kRunSlots = 64;
+    uint64_t enter_run(unsigned cpu = 0);
+    void leave_run(unsigned cpu = 0);
     static constexpr std::chrono::milliseconds kRunWait{2000};
 
     // The backing of the 4 KiB page that holds phys: false outside the
@@ -127,9 +130,15 @@ private:
     mutable std::mutex mutex_;
     std::map<uint64_t, Block> blocks_;  // guest-physical base -> block
     std::atomic<uint64_t> generation_{0};
-    // A run is in progress and the generation it saw (0 before it stored it).
-    std::atomic<bool> in_run_{false};
-    std::atomic<uint64_t> run_generation_{0};
+    // Per vCPU: a run is in progress and the generation it saw (0 before
+    // it stored it).
+    struct alignas(128) RunSlot {
+        std::atomic<bool> in_run{false};
+        std::atomic<uint64_t> generation{0};
+    };
+    RunSlot runs_[kRunSlots];
+    // Whether every run in progress saw gen or a later generation
+    bool runs_saw(uint64_t gen) const;
     std::mutex run_mu_;
     std::condition_variable run_cv_;
     std::atomic<int> run_waiters_{0};

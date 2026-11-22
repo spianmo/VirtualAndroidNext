@@ -878,11 +878,8 @@ void van_cpu_destroy(van_cpu* c) {
     delete c;
 }
 
-void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
-    if (!c || c->as == as) return;
-    std::lock_guard<std::mutex> lock(c->e->mu);
-    c->as = as;
-    c->a.itab = as ? as->itab : nullptr;
+// Drops the entries c filled since its last flush; the mutex is held
+static void tlb_flush_filled(van_cpu* c) {
     if (c->tlb_log_overflow) {
         tlb_flush_all(c);
     } else {
@@ -892,7 +889,21 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
         }
         c->tlb_log.clear();
     }
+}
+
+void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
+    if (!c || c->as == as) return;
+    std::lock_guard<std::mutex> lock(c->e->mu);
+    c->as = as;
+    c->a.itab = as ? as->itab : nullptr;
+    tlb_flush_filled(c);
     ring_clear(c->e, &c->a);
+}
+
+void van_cpu_flush_tlb(van_cpu* c) {
+    if (!c) return;
+    std::lock_guard<std::mutex> lock(c->e->mu);
+    tlb_flush_filled(c);
 }
 
 void van_cpu_post(van_cpu* c, uint32_t bits) {

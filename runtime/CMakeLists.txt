@@ -169,6 +169,9 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-stall SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stall
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-smp SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 smp
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
     endif()
 endif()
 
@@ -210,6 +213,8 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384)
         van_add_test(NAME runtime-kernel-host-stall SUITE unit
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 0 stall)
+        van_add_test(NAME runtime-kernel-host-smp SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 smp)
     endif()
 endif()
 

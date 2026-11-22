@@ -173,6 +173,8 @@ the generators, never their output.
     `van_aspace_flush_tlb()` write the TLBs of the vCPUs that have the
     address space selected and run only while none of those is inside
     `van_run` (the embedder stops them first, like a TLB shootdown).
+    `van_cpu_flush_tlb()` drops one vCPU's entries only, while it is not
+    inside `van_run` (its own thread between runs).
 - Reclamation: a killed block is retired and freed once every vCPU inside
   `van_run` has passed a quiescent point since; a vCPU passes one (under
   the mutex) whenever it selects a block to enter, and then clears its own

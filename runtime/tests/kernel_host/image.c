@@ -11,6 +11,12 @@
 // that never enables interrupts, for the host's stall watchdog), then
 // takes it, and returns STALL_RAN, STALL_TAKEN when the timer's bit was
 // pending, and spin()'s offset in the image in the low 32 bits.
+//
+// With the word "smp" (and more than one vCPU) it starts the other vCPUs,
+// raises a kernel bit in each one's pending word, lets each arm its own
+// timer, runs a guest loop on the engine on vCPU 1 and changes the page
+// that loop loads from 200 times with a TLB shootdown from vCPU 0, and
+// returns the SMP_* bits of the checks that passed.
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -26,6 +32,14 @@
 
 #define STALL_RAN (1ull << 40)
 #define STALL_TAKEN (1ull << 41)
+
+#define SMP_STARTED 0x01u        // every other vCPU started and ran its entry
+#define SMP_START_REFUSED 0x02u  // starts of vCPU 0, of one beyond ncpus and a second start were refused
+#define SMP_IPI 0x04u            // a kernel bit in another vCPU's word, with a kick, ended its idle wait
+#define SMP_TIMERS 0x08u         // each vCPU's own timer raised its bit in its own word
+#define SMP_SHOOTDOWN 0x10u      // after every engine_flush_tlb() the running guest loaded from the new page
+#define SMP_STOPPED 0x20u        // the shootdowns ended the guest's runs with STOP, and no other exit came
+#define SMP_RETURNED 0x40u       // every other vCPU's entry returned
 
 static const char message[] = "kernel-host test image\n";
 // R_AARCH64_RELATIVE: the host relocates it when it loads the image
@@ -76,11 +90,185 @@ __attribute__((noinline)) static uint64_t spin(const struct van_bridge* b, uint6
 
 static int64_t stall(const struct van_bridge* b)
 {
-    b->timer_set(b->time_monotonic() + 1000000, 0);
+    b->timer_set(0, b->time_monotonic() + 1000000, 0);
     spin(b, 1500000000ull);
     const uint64_t pending = __atomic_exchange_n(b->pending, 0, __ATOMIC_ACQ_REL);
     const uint64_t offset = (uint64_t)(uintptr_t)&spin - b->window_base;
     return (int64_t)(STALL_RAN | ((pending & VAN_BRIDGE_PENDING_TIMER) ? STALL_TAKEN : 0) | (offset & 0xffffffffu));
+}
+
+// ---- the smp mode ----
+
+static const struct van_bridge* volatile g_b;
+static volatile uint64_t alive[VAN_BRIDGE_MAX_CPUS], got_ipi[VAN_BRIDGE_MAX_CPUS],
+    got_timer[VAN_BRIDGE_MAX_CPUS], returned[VAN_BRIDGE_MAX_CPUS];
+static volatile int quit;
+static volatile uint64_t run_stops, run_bad;
+static void* volatile g_as;
+
+// The guest's pages: its code, two pages its load may map to, and the page
+// it stores to
+static uint8_t gpages[4][4096] __attribute__((aligned(4096)));
+static uint8_t* volatile data_page;
+#define G_CODE 0x10000ull
+#define G_DATA 0x20000ull
+#define G_OUT 0x30000ull
+
+static uint64_t* pending_word(const struct van_bridge* b, uint64_t cpu)
+{
+    return b->pending + cpu * VAN_BRIDGE_PENDING_STRIDE;
+}
+
+static uint64_t take(const struct van_bridge* b, uint64_t cpu)
+{
+    return __atomic_exchange_n(pending_word(b, cpu), 0, __ATOMIC_ACQ_REL);
+}
+
+// The page provider of the guest's address space
+static int64_t translate(uint64_t cpu, void* mm, uint64_t va, uint64_t access, void** host, uint64_t* prot)
+{
+    (void)cpu, (void)mm, (void)access;
+    switch (va & ~0xfffull) {
+    case G_CODE:
+        *host = gpages[0];
+        *prot = VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_EXEC;
+        return 0;
+    case G_DATA:
+        *host = __atomic_load_n(&data_page, __ATOMIC_ACQUIRE);
+        *prot = VAN_BRIDGE_PROT_READ;
+        return 0;
+    case G_OUT:
+        *host = gpages[3];
+        *prot = VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_WRITE;
+        return 0;
+    }
+    return 1;
+}
+
+// Waits (idle) until a bit of want is pending on cpu, for at most 5 s
+static uint64_t wait_bits(const struct van_bridge* b, uint64_t cpu, uint64_t want)
+{
+    const uint64_t t0 = b->time_monotonic();
+    uint64_t got = 0;
+    while (!(got & want) && b->time_monotonic() - t0 < 5000000000ull) {
+        b->idle_wait(cpu, t0 + 5000000000ull);
+        got |= take(b, cpu);
+    }
+    return got;
+}
+
+// The guest loop of vCPU 1, until quit: x1 = [G_DATA]; [G_OUT] = x1;
+// [G_OUT + 8] = ++x3 (a release store)
+static void guest_loop(const struct van_bridge* b)
+{
+    static uint64_t regs[VAN_BRIDGE_CPU_SIZE / 8] __attribute__((aligned(16)));
+    struct van_bridge_exit ex;
+    regs[0] = G_DATA;
+    regs[2] = G_OUT;
+    regs[4] = G_OUT + 8;
+    regs[VAN_BRIDGE_CPU_PC / 8] = G_CODE;
+    while (!quit) {
+        take(b, 1);
+        const uint64_t kind = b->engine_run(1, g_as, regs, 1u << 20, 0, &ex);
+        if (kind == VAN_BRIDGE_EXIT_STOP) {
+            run_stops = run_stops + 1;
+        } else if (kind != VAN_BRIDGE_EXIT_IRQ && kind != VAN_BRIDGE_EXIT_BUDGET) {
+            run_bad = kind;
+            break;
+        }
+    }
+}
+
+static void secondary(uint64_t cpu)
+{
+    const struct van_bridge* b = g_b;
+    alive[cpu] = 1;
+    if (wait_bits(b, cpu, VAN_BRIDGE_PENDING_KERNEL) & VAN_BRIDGE_PENDING_KERNEL) got_ipi[cpu] = 1;
+    b->timer_set(cpu, b->time_monotonic() + 2000000, 0);
+    if (wait_bits(b, cpu, VAN_BRIDGE_PENDING_TIMER) & VAN_BRIDGE_PENDING_TIMER) got_timer[cpu] = 1;
+    if (cpu == 1) guest_loop(b);
+    while (!quit) b->idle_wait(cpu, b->time_monotonic() + 100000000ull);
+    returned[cpu] = 1;
+}
+
+// Waits until *flag is set for every vCPU 1.., for at most 5 s
+static int all_set(const struct van_bridge* b, volatile uint64_t* flags)
+{
+    const uint64_t t0 = b->time_monotonic();
+    for (;;) {
+        int all = 1;
+        for (uint64_t i = 1; i < b->ncpus; i++) all &= flags[i] != 0;
+        if (all) return 1;
+        if (b->time_monotonic() - t0 >= 5000000000ull) return 0;
+        b->idle_wait(0, b->time_monotonic() + 1000000);
+    }
+}
+
+// The guest's store counter, read with acquire: the value stored before
+// it is at least as new
+static uint64_t guest_count(void) { return __atomic_load_n((uint64_t*)(gpages[3] + 8), __ATOMIC_ACQUIRE); }
+
+static int wait_count(const struct van_bridge* b, uint64_t above)
+{
+    const uint64_t t0 = b->time_monotonic();
+    while (guest_count() <= above)
+        if (b->time_monotonic() - t0 >= 2000000000ull) return 0;
+    return 1;
+}
+
+static int64_t smp(const struct van_bridge* b)
+{
+    // ldr x1, [x0]; str x1, [x2]; add x3, x3, #1; stlr x3, [x4]; b .-16
+    static const uint32_t code[] = {0xf9400001u, 0xf9000041u, 0x91000463u, 0xc89ffc83u, 0x17fffffcu};
+    uint64_t result = 0;
+
+    g_b = b;
+    if (b->ncpus < 2) return -1;
+    for (unsigned i = 0; i < sizeof(code) / sizeof(code[0]); i++) ((volatile uint32_t*)gpages[0])[i] = code[i];
+    *(volatile uint64_t*)gpages[1] = 1;
+    data_page = gpages[1];
+    if (b->engine_init(translate) != 0) return -2;
+    g_as = b->engine_aspace_create(gpages);
+    if (!g_as) return -3;
+
+    // vCPU 0, a vCPU beyond ncpus and a second start are refused
+    int refused = b->vcpu_start(0, secondary) != 0 && b->vcpu_start(b->ncpus, secondary) != 0;
+    int started = 1;
+    for (uint64_t i = 1; i < b->ncpus; i++) started &= b->vcpu_start(i, secondary) == 0;
+    refused &= b->vcpu_start(1, secondary) != 0;
+    if (refused) result |= SMP_START_REFUSED;
+    if (started && all_set(b, alive)) result |= SMP_STARTED;
+
+    // a kernel bit in another vCPU's word and a kick end its idle wait
+    for (uint64_t i = 1; i < b->ncpus; i++) {
+        __atomic_fetch_or(pending_word(b, i), (uint64_t)1 << 16, __ATOMIC_ACQ_REL);
+        b->vcpu_kick(i);
+    }
+    if (all_set(b, got_ipi)) result |= SMP_IPI;
+    // every vCPU's own timer; vCPU 0's, never armed, raised nothing
+    if (all_set(b, got_timer) && !(take(b, 0) & VAN_BRIDGE_PENDING_TIMER)) result |= SMP_TIMERS;
+
+    // TLB shootdowns while vCPU 1 runs the guest: after each one its
+    // loads come from the page G_DATA maps to now, and the page it mapped
+    // before may be reused at once
+    int shot = wait_count(b, 1000);
+    for (uint64_t k = 2; shot && k < 202; k++) {
+        uint8_t* old = data_page;
+        uint8_t* next = old == gpages[1] ? gpages[2] : gpages[1];
+        *(volatile uint64_t*)next = k;
+        __atomic_store_n(&data_page, next, __ATOMIC_RELEASE);
+        b->engine_flush_tlb(0, g_as, G_DATA, 4096);
+        *(volatile uint64_t*)old = 0xdead;
+        const uint64_t c0 = guest_count();
+        shot = wait_count(b, c0) && *(volatile uint64_t*)gpages[3] == k;
+    }
+    if (shot) result |= SMP_SHOOTDOWN;
+    if (run_stops && !run_bad) result |= SMP_STOPPED;
+
+    quit = 1;
+    for (uint64_t i = 1; i < b->ncpus; i++) b->vcpu_kick(i);
+    if (all_set(b, returned)) result |= SMP_RETURNED;
+    return (int64_t)result;
 }
 
 int64_t van_kernel_entry(const struct van_bridge* b);
@@ -90,6 +278,7 @@ int64_t van_kernel_entry(const struct van_bridge* b)
     if (b->magic != VAN_BRIDGE_MAGIC || b->abi_version != VAN_BRIDGE_ABI_VERSION || b->size < sizeof(*b))
         return -1;
     if (has_word(b->cmdline, "stall")) return stall(b);
+    if (has_word(b->cmdline, "smp")) return smp(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages
@@ -123,10 +312,10 @@ int64_t van_kernel_entry(const struct van_bridge* b)
 
     // the timer: a deadline 2 ms ahead ends an idle wait of up to 1 s
     const uint64_t t0 = b->time_monotonic();
-    b->timer_set(t0 + 2000000, 0);
+    b->timer_set(0, t0 + 2000000, 0);
     uint64_t pending = 0;
     while (!pending && b->time_monotonic() - t0 < 1000000000ull) {
-        b->idle_wait(t0 + 1000000000ull);
+        b->idle_wait(0, t0 + 1000000000ull);
         pending = __atomic_exchange_n(b->pending, 0, __ATOMIC_ACQ_REL);
     }
     if ((pending & VAN_BRIDGE_PENDING_TIMER) && b->time_monotonic() - t0 < 900000000ull) result |= CHECK_TIMER;

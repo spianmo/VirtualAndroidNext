@@ -131,6 +131,7 @@ van_bridge usable(const Loaded& l)
     set_stub(b.engine_aspace_destroy);
     set_stub(b.engine_flush_tlb);
     set_stub(b.engine_invalidate_code);
+    set_stub(b.engine_flush_cpu_tlb);
     set_stub(b.engine_run);
     set_stub(b.dev_init);
     set_stub(b.dev_dtb);
@@ -239,6 +240,8 @@ int main(int argc, char** argv)
     check("another ABI version", high, [](van_bridge& b) { b.abi_version = VAN_BRIDGE_ABI_VERSION + 1; });
     check("a smaller table", high, [](van_bridge& b) { b.size = sizeof(b) - 8; });
     check("no pending word", high, [](van_bridge& b) { b.pending = nullptr; });
+    check("no vCPU", high, [](van_bridge& b) { b.ncpus = 0; });
+    check("more vCPUs than the bridge allows", high, [](van_bridge& b) { b.ncpus = VAN_BRIDGE_MAX_CPUS + 1; });
     check("a host page that is not a power of two", high, [](van_bridge& b) { b.host_page_size = 0x3000; });
     check("a host page larger than 16 KiB", high, [](van_bridge& b) {
         b.host_page_size = 0x8000;

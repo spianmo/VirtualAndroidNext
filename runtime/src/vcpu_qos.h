@@ -4,8 +4,8 @@
 // the task's nice value, scheduling policy and cpuset class) as the
 // scheduling class of the vCPU's carrier thread: on Darwin its QoS class
 // (kernel_host_darwin.cpp), which also decides between performance and
-// efficiency cores. One vCPU runs every guest task, so the class follows
-// the task that runs.
+// efficiency cores. Each vCPU has its carrier, whose class follows the
+// task that vCPU runs.
 #pragma once
 
 #include <cstdint>

@@ -3,12 +3,13 @@
 // van-kernel: runs the freestanding kernel (runtime/README.md, "The
 // freestanding kernel").
 //
-//   van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]
+//   van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] <image> [kernel arguments...]
 //
 // The image is the kernel ELF on Linux and a kernel package on Darwin
 // (van/kernel_package.h). The kernel arguments form its command line
 // (mem=, initrd= and vanrt= as for the Linux-host kernel). --host-page 16384 makes the bridge refuse
-// every mapping that is not in whole 16 KiB pages, as an Apple host does.
+// every mapping that is not in whole 16 KiB pages, as an Apple host does;
+// --vcpus N offers the kernel N vCPUs (default 1).
 // The exit status is the kernel's; when the guest asks for a reboot the
 // launcher executes itself again with the same arguments, as the
 // Linux-host kernel does.
@@ -28,7 +29,7 @@ namespace {
 
 int usage()
 {
-    std::fprintf(stderr, "usage: van-kernel [--host-page N] [--vmalloc-mib N] <image> [kernel arguments...]\n");
+    std::fprintf(stderr, "usage: van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] <image> [kernel arguments...]\n");
     return 2;
 }
 
@@ -54,6 +55,10 @@ int main(int argc, char** argv)
             i++;
         } else if (std::strcmp(argv[i], "--vmalloc-mib") == 0 && i + 1 < argc && number(argv[i + 1], v)) {
             o.vmalloc_size = v << 20;
+            i++;
+        } else if (std::strcmp(argv[i], "--vcpus") == 0 && i + 1 < argc && number(argv[i + 1], v) && v >= 1 &&
+                   v <= VAN_BRIDGE_MAX_CPUS) {
+            o.vcpus = v;
             i++;
         } else {
             return usage();

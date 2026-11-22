@@ -81,16 +81,19 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 2, also
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 3, also
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
   idle wait, the log, entropy, the engine (init with the kernel's page
   provider, address spaces, TLB flush, code invalidation, run with budget and single step,
-  kick), the device runtime (`um_host.h`'s calls), vCPU start (later, for
-  S1) and hints of what a vCPU runs, the fault hook and the fatal end. Every slot takes and returns 64-bit scalars and pointers
+  kick), the device runtime (`um_host.h`'s calls), vCPU start and hints
+  of what a vCPU runs, the fault hook and the fatal end; every slot that
+  acts on a vCPU (pending word, timer, idle wait, engine run, TLB flush,
+  device-memory run) names it, each vCPU runs on a host carrier thread of
+  its own, and a TLB flush is a synchronous shootdown in the host. Every slot takes and returns 64-bit scalars and pointers
   only and nothing variadic (Darwin's calling convention differs from
-  AAPCS64 for both). Interrupts are bits the host sets in the table's
+  AAPCS64 for both). Interrupts are bits the host sets in a vCPU's
   pending word and the kernel polls (when it enables interrupts, in
   `cpu_relax()`, at every voluntary preemption point, after an engine run
   and the idle wait); no host signal reaches the kernel except a

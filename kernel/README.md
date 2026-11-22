@@ -193,7 +193,8 @@ kernel_bridge.h`).
   `e_entry`) runs on the host's vCPU thread and returns when the guest
   halts (its status, 0..255) or asks for a reboot (256); `-EPROTO`, before
   it calls any slot, when it refuses the table (another magic or
-  `VAN_BRIDGE_ABI_VERSION`, a smaller table, no pending word, a host page
+  `VAN_BRIDGE_ABI_VERSION`, a smaller table, no pending word, no vCPU or
+  more than 64, a host page
   that is not a power of two from 4 KiB to 16 KiB, RAM off host pages or
   empty, no virtual area, a window that is not host-page aligned, not
   where the image lies, below 2^39 (the end of the user address space) or
@@ -232,7 +233,8 @@ kernel_bridge.h`).
   sections, so `-z text` holds. Nothing patches the text at run time
   (no jump labels, dynamic ftrace, kprobes, static calls or alternatives).
 - Interrupts without host signals: the host sets bits in the table's
-  pending word (timer, timer during guest code, device kick) and wakes the
+  pending word of a vCPU (timer, timer during guest code, device kick;
+  `pending[cpu * 16]`) and wakes the
   vCPU. `unblock_signals()` takes them (the device interrupt first, then
   the tick, as the Linux-host build replays signals), and so do
   `cpu_relax()`, every voluntary preemption point (`__cond_resched()` and

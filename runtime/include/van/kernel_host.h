@@ -3,9 +3,9 @@
  * The host of the freestanding kernel (runtime/README.md, "The
  * freestanding kernel"): loads the image into a window it reserves, fills
  * the bridge table (van/kernel_bridge.h) with the runtime's implementation
- * (memory, time, the engine, the device runtime) and runs the kernel on a
- * vCPU thread of its own. A C ABI, for the launcher (van-kernel) and,
- * later, the application.
+ * (memory, time, the engine, the device runtime) and runs the kernel on
+ * vCPU threads of its own, one per vCPU. A C ABI, for the launcher
+ * (van-kernel) and, later, the application.
  */
 #ifndef VAN_KERNEL_HOST_H
 #define VAN_KERNEL_HOST_H
@@ -38,6 +38,8 @@ struct van_kernel_host_options {
 	 * frame chain, again every minute while it lasts.
 	 */
 	uint64_t stall_ms;
+	/* vCPUs the bridge offers the kernel: 0 for 1, at most VAN_BRIDGE_MAX_CPUS */
+	uint64_t vcpus;
 };
 
 /*
@@ -82,8 +84,8 @@ struct van_kernel_host_stats {
 	uint64_t suspensions;
 	uint64_t suspended_ns;
 	/*
-	 * The vCPU's last hint (VAN_BRIDGE_HINT_*; UINT64_MAX before one) and
-	 * how often its thread's scheduling class changed for one
+	 * vCPU 0's last hint (VAN_BRIDGE_HINT_*; UINT64_MAX before one) and
+	 * how often the vCPU threads' scheduling classes changed for one
 	 */
 	uint64_t vcpu_hint;
 	uint64_t qos_changes;
@@ -94,6 +96,15 @@ struct van_kernel_host_stats {
 	 */
 	uint64_t sleeps;
 	uint64_t slept_ns;
+	/*
+	 * vCPUs: how many the bridge offered and the kernel started (vCPU 0
+	 * included); TLB shootdowns (engine_flush_tlb() calls) and the engine
+	 * runs of other vCPUs they stopped
+	 */
+	uint64_t vcpus;
+	uint64_t vcpus_started;
+	uint64_t shootdowns;
+	uint64_t shootdown_stops;
 };
 
 /* Fills out with the counts so far (any thread); 0, or -1 for a bad size */

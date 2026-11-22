@@ -180,12 +180,47 @@ int stall_test(van_kernel_host_options& o)
     return 0;
 }
 
+// The image's SMP_* bits (tests/kernel_host/image.c)
+constexpr int64_t kSmpAll = 0x7f;
+
+int smp_test(van_kernel_host_options& o)
+{
+    o.cmdline = "mem=4M smp";
+    o.vcpus = 4;
+    char error[512] = {};
+    const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+    if (got < 0) {
+        std::fprintf(stderr, "FAIL: %s (%lld)\n", error, static_cast<long long>(got));
+        return 1;
+    }
+    van_kernel_host_stats st{};
+    st.size = sizeof(st);
+    if (van_kernel_host_get_stats(&st) != 0) {
+        std::fprintf(stderr, "FAIL: no statistics\n");
+        return 1;
+    }
+    std::fprintf(stderr, "smp: checks 0x%02llx, expected 0x%02llx; %llu of %llu vCPUs started, %llu shootdowns, "
+                 "%llu runs stopped, %llu stalls\n",
+                 static_cast<unsigned long long>(got), static_cast<unsigned long long>(kSmpAll),
+                 static_cast<unsigned long long>(st.vcpus_started), static_cast<unsigned long long>(st.vcpus),
+                 static_cast<unsigned long long>(st.shootdowns), static_cast<unsigned long long>(st.shootdown_stops),
+                 static_cast<unsigned long long>(st.stalls));
+    if (got != kSmpAll || st.vcpus != 4 || st.vcpus_started != 4 || st.shootdowns != 200 ||
+        st.shootdown_stops == 0 || st.stalls != 0) {
+        std::fprintf(stderr, "FAIL: the checks differ\n");
+        return 1;
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 && !(argc == 4 && std::strcmp(argv[3], "stall") == 0)) {
-        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall]\n");
+    const bool smp = argc == 4 && std::strcmp(argv[3], "smp") == 0;
+    if (argc != 3 && !(argc == 4 && (std::strcmp(argv[3], "stall") == 0 || smp))) {
+        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -196,7 +231,8 @@ int main(int argc, char** argv)
     o.vmalloc_size = 64ull << 20;
     // the stall watchdog: 200 ms for the stall mode's 1.5 s loop; 1 s,
     // which nothing of the normal run comes near, otherwise
-    o.stall_ms = argc == 4 ? 200 : 1000;
+    o.stall_ms = argc == 4 && !smp ? 200 : 1000;
+    if (smp) return smp_test(o);
     if (argc == 4) return stall_test(o);
 #ifdef __linux__
     if (!platform_register_kept()) {
