@@ -131,11 +131,15 @@ private:
     std::map<uint64_t, Block> blocks_;  // guest-physical base -> block
     std::atomic<uint64_t> generation_{0};
     // Per vCPU: a run is in progress and the generation it saw (0 before
-    // it stored it).
-    struct alignas(128) RunSlot {
+    // it stored it); 128 bytes apart, so that no two vCPUs' slots share a
+    // cache line (padding, not alignment: no over-aligned allocation, which
+    // the Linux-host kernel's C++ runtime does not have)
+    struct RunSlot {
         std::atomic<bool> in_run{false};
         std::atomic<uint64_t> generation{0};
+        char pad[128 - 16];
     };
+    static_assert(sizeof(RunSlot) == 128);
     RunSlot runs_[kRunSlots];
     // Whether every run in progress saw gen or a later generation
     bool runs_saw(uint64_t gen) const;
