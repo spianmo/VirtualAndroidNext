@@ -20,13 +20,22 @@
 #                               parsing, checks, placement (all platforms)
 #   van_kernel_host             the host of the freestanding kernel: the
 #                               window, the bridge table, the vCPU thread
-#                               (include/van/kernel_host.h; Linux and macOS)
+#                               (include/van/kernel_host.h; Linux, macOS,
+#                               iOS)
 #   van-kernel                  its launcher, with the Android extension when
 #                               services/ is built
 #   van_kernel_package()        a kernel package for Darwin hosts: the image
-#                               in a signed section of a dylib
-#                               (include/van/kernel_package.h); with
-#                               VAN_KERNEL_IMAGE set, libvan_kernel.dylib
+#                               in a signed section of a dylib (on iOS a
+#                               framework) (include/van/kernel_package.h);
+#                               with VAN_KERNEL_IMAGE set, libvan_kernel.dylib
+#                               (macOS) or VanKernel.framework (iOS)
+#   van_vm                      the in-process guest (include/van/vm.h):
+#                               libvan_vm.dylib (macOS), VanVM.framework (iOS)
+#   van_host_check              VanHostCheck.framework (iOS, a test target):
+#                               the kernel host's checks of
+#                               runtime-kernel-host-darwin and -image for an
+#                               application on a device (tools/spikes/
+#                               ios-host-check)
 #   van-kernel-test             the launcher with the test extension, for the
 #                               kernel's boot tests (a test target)
 
@@ -76,35 +85,52 @@ add_library(van_kernel_image STATIC src/kernel_image.cpp)
 target_include_directories(van_kernel_image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 van_target_defaults(van_kernel_image NO_EXCEPTIONS)
 
-# van_kernel_package(<target> <image>): a dylib that carries the kernel ELF
-# <image> in its 16 KiB-aligned section __TEXT,__van_kernel (Darwin hosts;
-# README.md, Kernel packages). The linker signs it (ad hoc); the image is a
-# dependency of the build.
+# van_kernel_package(<target> <image> [FRAMEWORK <Name>]): a dylib that
+# carries the kernel ELF <image> in its 16 KiB-aligned section
+# __TEXT,__van_kernel (Darwin hosts; README.md, Kernel packages). The
+# linker signs it (ad hoc), an application signs it again with its own
+# identity; the image is a dependency of the build. On iOS, FRAMEWORK makes
+# it <Name>.framework (cmake/VanFramework.cmake), as an application embeds
+# it.
+include(VanFramework)
 function(van_kernel_package target image)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "" "FRAMEWORK" "")
     set(VAN_PACKAGE_IMAGE "${image}")
     set(asm "${CMAKE_CURRENT_BINARY_DIR}/${target}.S")
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/kernel_package.S.in" "${asm}" @ONLY)
     set_source_files_properties("${asm}" PROPERTIES OBJECT_DEPENDS "${image}")
     add_library(${target} SHARED "${asm}")
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
+    if(arg_FRAMEWORK)
+        van_apple_framework(${target} NAME ${arg_FRAMEWORK})
+    endif()
 endfunction()
 
 set(VAN_KERNEL_IMAGE "" CACHE FILEPATH
-    "A freestanding kernel image (ELF) to package as libvan_kernel.dylib (macOS)")
-if(VAN_PLATFORM STREQUAL "macos" AND VAN_KERNEL_IMAGE)
+    "A freestanding kernel image (ELF) to package as libvan_kernel.dylib (macOS) or VanKernel.framework (iOS)")
+if(VAN_PLATFORM MATCHES "^(macos|ios)$" AND VAN_KERNEL_IMAGE)
     if(NOT EXISTS "${VAN_KERNEL_IMAGE}")
         message(FATAL_ERROR "VAN_KERNEL_IMAGE ${VAN_KERNEL_IMAGE} does not exist")
     endif()
-    van_kernel_package(van_kernel_package "${VAN_KERNEL_IMAGE}")
-    set_target_properties(van_kernel_package PROPERTIES OUTPUT_NAME van_kernel)
+    van_kernel_package(van_kernel_package "${VAN_KERNEL_IMAGE}" FRAMEWORK VanKernel)
+    if(VAN_PLATFORM STREQUAL "macos")
+        set_target_properties(van_kernel_package PROPERTIES OUTPUT_NAME van_kernel)
+    endif()
 endif()
 
-if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL "macos"))
+# The Darwin host also on iOS devices (not the Simulator, whose kernel
+# lacks the device's code signing and memory rules); the launchers that
+# need fork() and exec() (van-kernel, van-run) only on Linux and macOS.
+if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios)$")
     find_package(Threads REQUIRED)
     if(VAN_PLATFORM STREQUAL "linux")
         set(kernel_host_platform src/kernel_host_linux.cpp)
     else()
         set(kernel_host_platform src/kernel_host_darwin.cpp)
+    endif()
+    set(van_kernel_launchers ON)
+    if(VAN_PLATFORM STREQUAL "ios")
+        set(van_kernel_launchers OFF)
     endif()
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
     target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine van_hotset Threads::Threads
@@ -112,6 +138,8 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
+endif()
+if(TARGET van_kernel_host AND van_kernel_launchers)
     # The launcher; an extension is linked whole (its van_runtime_extensions()
     # replaces the runtime's weak one)
     add_executable(van-kernel src/van_kernel_main.cpp)
@@ -132,9 +160,16 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
     endif()
     van_target_defaults(van-run)
 
+    add_executable(van-kernel-test src/van_kernel_main.cpp)
+    target_link_libraries(van-kernel-test PRIVATE van_kernel_host
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
+    van_target_defaults(van-kernel-test)
+endif()
+if(TARGET van_kernel_host)
     # libvan_vm: the in-process guest of an application (include/van/vm.h;
     # README.md, The in-process guest), exporting only van_vm_*; macOS
-    if(TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "macos")
+    # (libvan_vm.dylib) and iOS (VanVM.framework)
+    if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios)$")
         add_library(van_vm SHARED src/vm.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
@@ -148,13 +183,45 @@ if(TARGET van_engine AND (VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL
             LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
         van_target_defaults(van_vm NO_EXCEPTIONS)
         target_compile_options(van_vm PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+        van_apple_framework(van_vm NAME VanVM)
     endif()
+endif()
 
-    add_executable(van-kernel-test src/van_kernel_main.cpp)
-    target_link_libraries(van-kernel-test PRIVATE van_kernel_host
-        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_test_extension>")
-    van_target_defaults(van-kernel-test)
-
+# The kernel host's checks on an iOS device (a test target; tools/spikes/
+# ios-host-check runs them in the VanHostCheck application):
+# runtime-kernel-host-darwin's (van_host_check_darwin()) and
+# runtime-kernel-host-darwin-image's in each mode (van_host_check_image()),
+# the same sources as the macOS tests, in VanHostCheck.framework, with the
+# packages they run (VanKernelTestText.framework of tests/kernel_host/
+# make_text.py and VanKernelTestImage.framework of VAN_KERNEL_TEST_IMAGE,
+# the stand-in image built on Linux).
+if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "ios")
+    set(text_bin "${CMAKE_CURRENT_BINARY_DIR}/kernel_host_text.bin")
+    add_custom_command(OUTPUT "${text_bin}"
+        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/make_text.py"
+            "${text_bin}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_host/make_text.py"
+        COMMENT "the stand-in text of the Darwin host test")
+    van_kernel_package(van_kernel_test_text_package "${text_bin}" FRAMEWORK VanKernelTestText)
+    add_library(van_host_check SHARED tests/host_check/host_check.cpp tests/test_kernel_host_darwin.cpp
+        tests/test_kernel_host.cpp)
+    target_include_directories(van_host_check PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/host_check")
+    # the tests' main() functions as named entry points
+    set_source_files_properties(tests/test_kernel_host_darwin.cpp PROPERTIES
+        COMPILE_DEFINITIONS "VAN_TEST_MAIN=van_host_check_darwin_main")
+    set_source_files_properties(tests/test_kernel_host.cpp PROPERTIES
+        COMPILE_DEFINITIONS "VAN_TEST_MAIN=van_host_check_image_main")
+    target_link_libraries(van_host_check PRIVATE van_kernel_host)
+    van_target_defaults(van_host_check)
+    van_apple_framework(van_host_check NAME VanHostCheck)
+    add_dependencies(van_host_check van_kernel_test_text_package)
+    set(VAN_KERNEL_TEST_IMAGE "" CACHE FILEPATH
+        "The stand-in kernel image (van_kernel_test_image of a Linux build) for VanHostCheck")
+    if(VAN_KERNEL_TEST_IMAGE AND EXISTS "${VAN_KERNEL_TEST_IMAGE}")
+        van_kernel_package(van_kernel_test_image_package "${VAN_KERNEL_TEST_IMAGE}" FRAMEWORK VanKernelTestImage)
+        add_dependencies(van_host_check van_kernel_test_image_package)
+    endif()
 endif()
 
 # The Darwin platform of the host piece by piece (src/kernel_host_platform.h):

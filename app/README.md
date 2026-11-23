@@ -1,6 +1,6 @@
 # app
 
-The iOS application (SwiftUI, iOS 17+, iPhone and iPad) and the macOS
+The iOS application (SwiftUI, iOS 17.4+, iPhone and iPad) and the macOS
 development viewer (The macOS viewer). The iOS application today is the
 image library: browse every stock Android emulator image of Google's SDK
 repository, any API level, with Android 17 (API 37.0, `default`) selected by

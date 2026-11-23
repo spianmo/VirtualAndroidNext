@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -358,7 +358,8 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 ## The in-process guest (`van/vm.h`, `libvan_vm`)
 
 An application that cannot fork or exec (iOS) runs the guest inside its
-own process: `libvan_vm` (a dylib on macOS, exporting only `van_vm_*`)
+own process: `libvan_vm` (a dylib on macOS, `VanVM.framework` on iOS,
+exporting only `van_vm_*`)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
 file with the logs, the Android extension with the renderer and
 `HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
@@ -714,8 +715,41 @@ cmake --build .build/host --target van-kernel van_kernel_package
 .build/host/runtime/van-kernel .build/host/runtime/libvan_kernel.dylib mem=512M console=hvc0
 ```
 
+and the `ios-device` build `VanKernel.framework` (`FRAMEWORK <Name>` of
+`van_kernel_package()`, `cmake/VanFramework.cmake`: a flat iOS framework,
+install name `@rpath/VanKernel.framework/VanKernel`), which an application
+embeds and signs (`app/scripts/build-core.sh --runtime`).
+
 The image is built on the Linux build server (`kernel/README.md`, The
-freestanding image); it is the same file for both hosts.
+freestanding image); it is the same file for every host.
+
+## iOS
+
+The `ios-device` preset (iOS 17.4, the idle wait's `os_sync_wait_on_address`)
+builds the runtime's libraries for an iPhone: `van_kernel_host` with the
+Darwin platform (`kernel_host_darwin.cpp`, as on macOS), `van_runtime`,
+`van_runtime_instance`, `van_runtime_android`, the kernel package and
+`van_vm` as `VanVM.framework` (exporting only `van_vm_*`); not the
+launchers (`van-kernel`, `van-run`: an application can neither fork nor
+exec). The Simulator preset builds none of them. `van_host_check`
+(`VanHostCheck.framework`, a test target, with `VanKernelTestText` and,
+with `-DVAN_KERNEL_TEST_IMAGE`, `VanKernelTestImage`) carries
+`runtime-kernel-host-darwin`'s and `-darwin-image`'s checks
+(`tests/test_kernel_host_darwin.cpp`, `tests/test_kernel_host.cpp`, their
+`main()` named by `VAN_TEST_MAIN`) as the functions of
+`tests/host_check/van_host_check.h`, for the device check of
+`tools/spikes/ios-host-check`.
+
+```sh
+cmake --preset ios-device -B <build> -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
+    -DVAN_GFXSTREAM_PREFIX=<prefix-iphoneos> -DVAN_KERNEL_IMAGE=<kernel ELF> \
+    -DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image of a Linux build>
+cmake --build <build>
+```
+
+On an iPhone the window needs `com.apple.developer.kernel.extended-virtual-addressing`:
+without it the task's address space ends below 2^39, where the window
+must begin (docs/architecture.md, Darwin host on iOS).
 
 ## Build and test
 

@@ -474,7 +474,13 @@ int stop_test(van_kernel_host_options o)
 
 }  // namespace
 
-int main(int argc, char** argv)
+// VAN_TEST_MAIN: the name of this entry point where the test is part of a
+// library (tools/spikes/ios-host-check: VanHostCheck.framework)
+#ifndef VAN_TEST_MAIN
+#define VAN_TEST_MAIN main
+#endif
+int VAN_TEST_MAIN(int argc, char** argv);
+int VAN_TEST_MAIN(int argc, char** argv)
 {
     const bool stall = argc == 4 && std::strcmp(argv[3], "stall") == 0;
     const bool smp = argc == 4 && std::strcmp(argv[3], "smp") == 0;
