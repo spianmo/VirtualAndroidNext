@@ -61,10 +61,14 @@ Both apps build, pass `codesign --verify --deep --strict`, install and pass
 every step of `darwin image smp release stop kernel`, signed with a
 development certificate and get-task-allow; `VanHostCheckFull` (both
 entitlements, built with `--bundle-id <VAN_BUNDLE_ID>.m0spike.full` while
-Xcode could not make a profile for its own bundle id) three times, once
+Xcode could not make a profile for its own bundle id) four times, once
 re-signed without get-task-allow (`--no-get-task-allow`), `VanHostCheck`
-once, all with the same results. A value below is the range over the
-four runs:
+twice, all with the same results; the last run of each app was built with
+`--out` outside the checkout. A value below is the range over the six
+runs; `release` and the window of the smp checks after `stop` are those
+of the last two (the four before ran an older `release` of two 64 MiB
+runs and placed those smp checks in a new window: a window was then kept
+only for the same layout):
 
 - `darwin`: every check of `runtime-kernel-host-darwin`; the window at
   `0x70_0000_0000` (the search from 1 TiB fails, the one from 2^38 finds
@@ -77,18 +81,24 @@ four runs:
   200 TLB shootdowns (200 engine runs stopped), checks `0xff`, no stall;
   the reused window keeps the text's alias (iOS refuses to replace an
   executable mapping, `KERN_PROTECTION_FAILURE`).
-- `release`: two runs that wrote 32 MiB of RAM each; resident memory
-  11777-12225 KiB after each of them (7249-7505 KiB before the first).
-- `stop`: runs on 4 and 2 vCPUs ended 101-106 ms after the stop request
-  (result 257), every vCPU started, then the smp checks in a new window at
-  `0x70_4000_0000` (another layout).
+- `release`: five runs in the process, of 64, 64, 48, 96 and 64 MiB of
+  RAM, each writing half of it; resident memory 12081-12321 KiB after
+  each (7361-7441 KiB before the first); a window reserved for the first
+  (`0x70_0000_0000`, 128 MiB) and the fourth (`0x70_4000_0000`, 160 MiB,
+  which the first's does not hold) only, the others run in the window
+  before them. Since these runs the check also runs 64 MiB again after
+  the 48 MiB run (six runs, the fourth in the first window), not yet on
+  an iPhone.
+- `stop`: runs on 4 and 2 vCPUs ended 97-108 ms after the stop request
+  (result 257), every vCPU started, then the smp checks in the same
+  window at `0x70_0000_0000`.
 - `kernel`: `VanKernel.framework` with `mem=512M console=hvc0` on 4 vCPUs in
   a 4608 MiB window at `0x70_0000_0000`: `Linux version 6.18.64
   (kernel@virtualandroidnext) ... #1 SMP`, `smp: Brought up 1 node, 4
   CPUs`, `Memory: 494484K/524288K available`, the drivers' lines, and
   without disks `VFS: Cannot open root device "98:0"` and `Kernel panic -
   not syncing: VFS: Unable to mount root fs on unknown-block(98,0)` at
-  0.08-0.11 s of uptime; the host's fatal end then ends the process.
+  0.09-0.11 s of uptime; the host's fatal end then ends the process.
 
 Without the entitlements (`VanHostCheck`) the same steps pass the same way:
 the 6 GiB from `0x70_0000_0000` to the end of its address space hold these
