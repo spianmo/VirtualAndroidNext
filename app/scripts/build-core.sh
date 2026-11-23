@@ -20,8 +20,12 @@
 #   <core>/VanKernel.xcframework    ios-arm64: the kernel package
 #   <core>/ios-device-renderer/     libvan_gfx.dylib (run path
 #                                   @loader_path), libgfxstream_backend.dylib,
-#                                   ANGLE's libGLESv2.dylib, and notices/
-#                                   (gfxstream's and ANGLE's licences)
+#                                   ANGLE's libGLESv2.dylib
+#   <core>/ios-device-notices/      the notices of all of them (the project's
+#                                   licence, the kernel's NOTICE with its
+#                                   source, gfxstream's and ANGLE's licences;
+#                                   scripts/notices.py stage), which the app
+#                                   embeds as Acknowledgements/
 #
 # <core> is $VAN_APP_BUILD_DIR/core when VAN_APP_BUILD_DIR is set, else
 # .build/app-core (the default VAN_CORE_DIR of project.yml). The xcframework
@@ -145,11 +149,12 @@ for fw in VanVM VanKernel; do
 done
 renderer="$out/ios-device-renderer"
 rm -rf "$renderer"
-mkdir -p "$renderer/notices"
+mkdir -p "$renderer"
 cp "$rt/gfx/libvan_gfx.dylib" "$gfx_prefix/lib/libgfxstream_backend.dylib" "$gfx_prefix/lib/libGLESv2.dylib" \
     "$renderer/"
 chmod u+w "$renderer"/*.dylib
 # the renderer finds its libraries beside it in the application
 "$timeout" 60 install_name_tool -add_rpath @loader_path "$renderer/libvan_gfx.dylib" </dev/null
-cp -R "$gfx_prefix/share/gfxstream" "$gfx_prefix/share/angle" "$renderer/notices/"
 echo "build-core: $renderer"
+"$timeout" 300 python3 -I -B "$root/app/scripts/notices.py" stage --root "$root" --out "$out/ios-device-notices" \
+    --kernel "$kernel" --gfx-prefix "$gfx_prefix" </dev/null

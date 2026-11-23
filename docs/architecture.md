@@ -313,7 +313,9 @@ where iOS differs or adds a rule:
 - Renderer: gfxstream builds for iOS with `gfx/patches/ios/` (no AppKit,
   IOKit or desktop OpenGL; the EGL translator on ANGLE), beside ANGLE for
   `iphoneos`; the app embeds `libvan_gfx`, gfxstream's backend and ANGLE
-  as loose dylibs in `Frameworks`.
+  as loose dylibs in `Frameworks`, and the notices of every embedded binary
+  (the kernel's with its source) in `Acknowledgements/`
+  (`app/README.md`, The guest's frameworks).
 
 ## Guest images
 
@@ -450,4 +452,6 @@ the GPL-2.0-only kernel with Apache-2.0 components (gfxstream support code,
 MoltenVK) and BSD-3-Clause ANGLE (with the xxHash, BSD-2-Clause, and
 Chromium zlib wrapper, BSD-3-Clause, code it compiles in, and Apache-2.0
 font data; `gfx/README.md`, Licensing) in one process needs a licensing
-decision before distribution.
+decision before distribution. The device build carries the licences and
+notices of everything it embeds, and the kernel's source location, in
+`Acknowledgements/` (`app/scripts/notices.py`).

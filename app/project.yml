@@ -105,8 +105,9 @@ targets:
     # The guest's frameworks and libraries for the device (README.md, The
     # guest's frameworks), when scripts/build-core.sh --runtime made them:
     # copied into Frameworks and signed with the app's identity (Xcode seals
-    # them into the app's signature afterwards). Simulator builds and cores
-    # without them skip this.
+    # them into the app's signature afterwards), their notices into
+    # Acknowledgements (a core without them fails the build). Simulator
+    # builds and cores without the frameworks skip this.
     postBuildScripts:
       - name: Embed the guest's frameworks (device)
         basedOnDependencyAnalysis: false
@@ -117,6 +118,13 @@ targets:
             echo "note: no guest frameworks in VAN_CORE_DIR (scripts/build-core.sh --runtime): none embedded"
             exit 0
           fi
+          if [ ! -f "$VAN_CORE_DIR/ios-device-notices/README.txt" ]; then
+            echo "error: no notices in VAN_CORE_DIR/ios-device-notices (run scripts/build-core.sh --runtime again)"
+            exit 1
+          fi
+          notices="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Acknowledgements"
+          rm -rf "$notices"
+          cp -R "$VAN_CORE_DIR/ios-device-notices" "$notices"
           dest="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
           mkdir -p "$dest"
           for fw in VanVM VanKernel; do

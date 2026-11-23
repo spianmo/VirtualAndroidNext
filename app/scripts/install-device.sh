@@ -14,7 +14,8 @@
 # an incremental build can leave a bundle whose seal does not verify), and
 # the bundle must pass `codesign --verify --deep --strict`, carry VanVM and
 # VanKernel frameworks and the renderer's libraries, each signed by the
-# app's team. --no-entitlements builds without the kernel memory
+# app's team, and their notices in Acknowledgements (scripts/notices.py
+# check). --no-entitlements builds without the kernel memory
 # entitlements, for a team whose profiles lack them for the bundle id (the
 # guest cannot run then), under the bundle id <VAN_BUNDLE_ID>.noentitlements. --check-runtime (with Debug) launches the app with
 # -VANCheckEmbeddedRuntime YES: it loads each embedded framework and library
@@ -90,6 +91,8 @@ for item in VanVM.framework VanKernel.framework libvan_gfx.dylib libgfxstream_ba
         { echo "install-device: Frameworks/$item is not signed by the app's team" >&2; exit 1; }
 done
 echo "install-device: the guest's frameworks are embedded and signed by the app's team"
+"$timeout" 60 python3 -I -B "$app/scripts/notices.py" check "$bundle" </dev/null ||
+    { echo "install-device: the embedded binaries' notices are incomplete" >&2; exit 1; }
 [ "$install" = yes ] || exit 0
 "$dev" install "$bundle" >"$logs/device-install.devicectl.log" 2>&1 || {
     cat "$logs/device-install.devicectl.log" >&2

@@ -11,6 +11,11 @@ van_add_python_test(NAME app-key-table SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-key-table.py"
     ARGS --source "${PROJECT_SOURCE_DIR}")
 
+# The notices of the device build's embedded binaries (scripts/notices.py)
+van_add_python_test(NAME app-notices SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/test_notices.py"
+    ARGS --source "${PROJECT_SOURCE_DIR}")
+
 if(NOT CMAKE_HOST_APPLE)
     return()
 endif()

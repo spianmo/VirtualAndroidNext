@@ -27,6 +27,8 @@ and the Device screen says so.
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
+| `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
+| `Tests/Scripts/` | `test_notices.py` (`app-notices`) |
 | `scripts/test.sh` | the build and test entry point |
 | `scripts/make-test-image.py` | synthetic image archive for the model tests (from `images/tests/pylib/synthimage.py`) |
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
@@ -80,7 +82,10 @@ binary dir: `app-build-and-model-tests` (`--no-simulator`) and
 iPhone Simulator); `app-viewer-build` (integration, macOS, a build with
 `van_vm`, the kernel package and the renderer) runs `build-viewer.sh` on
 the same build directory; `app-key-table` (tooling) compares the key
-lists. The model tests include `GuestInputTests` (the key maps against the
+lists; `app-notices` (tooling) runs `notices.py` on a made-up prefix,
+kernel image and bundles: `stage` writes every notice and refuses a prefix
+that lacks one, `check` fails a bundle without them (or without the
+kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip).
 
@@ -184,17 +189,34 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
 - `build-core.sh --runtime` builds one `ios-device` tree
   (`<core>/ios-device-runtime`, runtime/README.md, iOS) and makes
   `<core>/VanVM.xcframework` (`VanVM.framework` with `van/vm.h` and the
-  module `VanVM`), `<core>/VanKernel.xcframework` (the kernel package) and
+  module `VanVM`), `<core>/VanKernel.xcframework` (the kernel package),
   `<core>/ios-device-renderer/` (`libvan_gfx.dylib` with an `@loader_path`
-  run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`, and
-  their notices).
+  run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`) and
+  `<core>/ios-device-notices/` (`notices.py stage`; it refuses a prefix
+  without ANGLE's or gfxstream's licence or one of `gfx/angle.env`'s
+  `ANGLE_NOTICES`).
 - The app's post-build phase copies them into `Frameworks` of a device
   build and signs each with the app's identity; Xcode then seals them into
   the app's signature. Simulator builds and a core without them embed
   nothing. Swift does not link them yet (the Device screen does not boot).
+- Notices: the same phase copies `<core>/ios-device-notices` to
+  `Acknowledgements/` in the bundle (sealed with it; a core that has the
+  frameworks but no notices fails the build): `README.txt` (which notice
+  covers which binary); `VirtualAndroidNext/` (the project's GPL-2.0
+  `LICENSE`, `LICENSES.md`, `SOURCE`: the revision built) for the app,
+  `VanVM.framework` and `libvan_gfx.dylib`; `linux/NOTICE` for
+  `VanKernel.framework` (GPL-2.0; the upstream tarball and its SHA-256 of
+  `kernel/source.env`, the patch series' count and last tree, the
+  configuration fragments, the revision, the image's SHA-256 and version
+  banner); `gfxstream/` (Apache-2.0 `LICENSE`, `third_party/` licences,
+  `patches/`, `source.env`, `build.env`) for `libgfxstream_backend.dylib`;
+  `angle/` (BSD-3-Clause `LICENSE`, `third_party/<name>/` for each
+  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`. The app does not
+  show them yet.
 - `install-device.sh` builds in a fresh derived-data directory, requires
-  `codesign --verify --deep --strict` and every embedded item signed by the
-  app's team, installs with `tools/dev/ios-device` and with
+  `codesign --verify --deep --strict`, every embedded item signed by the
+  app's team and every embedded binary's notices (`notices.py check`),
+  installs with `tools/dev/ios-device` and with
   `--check-runtime` (Debug) launches the app with
   `-VANCheckEmbeddedRuntime YES`: it loads each framework and library on
   the device, looks up one symbol of each and exits 0 when all are there.
