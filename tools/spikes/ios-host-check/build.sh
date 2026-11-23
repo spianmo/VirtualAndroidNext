@@ -1,0 +1,135 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# VanHostCheck: build the kernel host's checks for an iPhone and, with
+# --run, install them on the connected one (tools/dev/ios-device) and run
+# them there (README.md).
+#
+#   tools/spikes/ios-host-check/build.sh --build <iOS CMake build> --out <dir>
+#       [--apps '<app> ...'] [--run] [--plan '<step> ...']
+#
+# <iOS CMake build>: a build tree of the ios-device preset configured with
+# -DVAN_KERNEL_TEST_IMAGE=<the stand-in image of a Linux build> and
+# -DVAN_KERNEL_IMAGE=<the freestanding kernel ELF>; this script builds its
+# frameworks (van_host_check and the packages) and stages them in
+# <out>/frameworks. Apps: VanHostCheck VanHostCheckFull (project.yml;
+# default both). Each app is built in a fresh derived-data directory and
+# must pass `codesign --verify --deep --strict`; an app whose entitlements
+# the team's profiles lack fails to build, the others still run.
+#
+# --run installs each app and runs the steps of --plan, one launch each
+# (default: darwin image smp release stop kernel):
+#
+#   darwin    runtime-kernel-host-darwin's checks
+#   image     runtime-kernel-host-darwin-image (the default checks)
+#   smp release stop
+#             its smp, release and stop modes
+#   kernel    VanKernel.framework (the freestanding Android kernel) on 4
+#             vCPUs with mem=512M console=hvc0, stopped after 60 s: without
+#             disks it panics at mounting root
+#
+# then copies the app's Documents (<check>.log each) into
+# <out>/results/<app>/. Every step is bounded; device identifiers are
+# never written by this script.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+build=
+out=
+apps="VanHostCheck VanHostCheckFull"
+run=no
+plan="darwin image smp release stop kernel"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--build) build=$2; shift 2 ;;
+	--out) out=$2; shift 2 ;;
+	--apps) apps=$2; shift 2 ;;
+	--run) run=yes; shift ;;
+	--plan) plan=$2; shift 2 ;;
+	*) echo "build.sh: unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+[ -n "$build" ] && [ -n "$out" ] || { echo "build.sh: --build and --out are required" >&2; exit 2; }
+build=$(cd "$build" && pwd)
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+to="$root/tools/dev/timeout"
+dev="$root/tools/dev/ios-device"
+
+"$to" 1800 cmake --build "$build" --target van_host_check van_kernel_test_text_package \
+	van_kernel_test_image_package van_kernel_package </dev/null >"$out/cmake-build.log" 2>&1 || {
+	tail -20 "$out/cmake-build.log" >&2
+	echo "build.sh: the frameworks failed to build (the build tree needs VAN_KERNEL_TEST_IMAGE and VAN_KERNEL_IMAGE)" >&2
+	exit 1
+}
+fw="$out/frameworks"
+rm -rf "$fw"
+mkdir -p "$fw"
+for f in VanHostCheck VanKernelTestText VanKernelTestImage VanKernel; do
+	cp -R "$build/runtime/$f.framework" "$fw/"
+done
+VAN_ROOT=$root VAN_HOST_CHECK_FRAMEWORKS=$fw "$to" 120 xcodegen generate --spec "$here/project.yml" \
+	--project "$out" --quiet </dev/null
+
+signed=no
+if [ -f "$root/app/Config/Signing.local.xcconfig" ] &&
+	grep -Eq '^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*[A-Z0-9]{10}' "$root/app/Config/Signing.local.xcconfig"; then
+	signed=yes
+fi
+[ "$run" = no ] || [ "$signed" = yes ] || { echo "build.sh: --run needs a signing team" >&2; exit 1; }
+
+step() {
+	app=$1 bid=$2 name=$3
+	res="$out/results/$app"
+	mkdir -p "$res"
+	case "$name" in
+	darwin) set -- darwin ;;
+	image) set -- image ;;
+	smp | release | stop) set -- image "$name" ;;
+	kernel) set -- kernel 60 4 mem=512M console=hvc0 ;;
+	*) echo "build.sh: unknown plan step $name" >&2; return 0 ;;
+	esac
+	echo "build.sh: $app: $name"
+	rc=0
+	"$dev" launch --console --timeout 300 "$bid" -- "$@" >"$res/$name.console" 2>&1 || rc=$?
+	echo "launch exit $rc" >>"$res/$name.console"
+	grep -E 'host-check: exit|^ok$|FAIL' "$res/$name.console" || true
+}
+
+failed=
+for app in $apps; do
+	dd="$out/dd-$app"
+	rm -rf "$dd"
+	set -- -project "$out/VanHostCheck.xcodeproj" -scheme "$app" -configuration Release -sdk iphoneos \
+		-destination 'generic/platform=iOS' -derivedDataPath "$dd"
+	if [ "$signed" = yes ]; then
+		set -- "$@" -allowProvisioningUpdates
+	else
+		set -- "$@" CODE_SIGNING_ALLOWED=NO
+	fi
+	if ! "$to" 1800 xcodebuild "$@" build </dev/null >"$out/$app.build.log" 2>&1; then
+		echo "build.sh: $app failed to build, see $out/$app.build.log" >&2
+		grep -E 'error:' "$out/$app.build.log" | sed -E 's/[A-Z0-9]{10}\./<team>./g' >&2 || true
+		failed="$failed $app"
+		continue
+	fi
+	bundle="$dd/Build/Products/Release-iphoneos/$app.app"
+	echo "build.sh: built $bundle (signed: $signed)"
+	[ "$signed" = yes ] || continue
+	"$to" 300 codesign --verify --deep --strict "$bundle" </dev/null
+	echo "build.sh: $app: codesign --verify --deep --strict passed"
+	[ "$run" = yes ] || continue
+	"$dev" install "$bundle" >"$out/$app.install.log" 2>&1 || {
+		cat "$out/$app.install.log" >&2
+		exit 1
+	}
+	bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")
+	for s in $plan; do
+		step "$app" "$bid" "$s"
+	done
+	rm -rf "$out/results/$app/Documents"
+	"$dev" pull "$bid" Documents "$out/results/$app/Documents" >"$out/results/$app/pull.log" 2>&1 ||
+		echo "build.sh: $app: copying Documents failed (see $out/results/$app/pull.log)" >&2
+done
+[ -z "$failed" ] || { echo "build.sh: not built:$failed" >&2; exit 1; }

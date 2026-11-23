@@ -1,0 +1,47 @@
+# VanHostCheck: the kernel host on an iPhone (P2)
+
+A small iOS application, never part of the shipping app, that runs the
+kernel host's checks of the macOS tests on a device: the Darwin platform
+piece by piece (`runtime-kernel-host-darwin`), the whole host on the
+Linux-built stand-in image (`runtime-kernel-host-darwin-image`: alias,
+window, RAM, timers, the idle wait, faults; its `smp` mode a vCPU carrier
+per vCPU on 4 vCPUs, `release` and `stop` the RAM given back and a clean
+stop), and the freestanding Android kernel up to its console's end (no
+disks: it panics at mounting root). The checks are the same sources as the
+macOS tests, in `VanHostCheck.framework` (`runtime/tests/host_check/`);
+the application embeds it with the packages it runs, all signed by Xcode.
+
+| Path | Contents |
+|---|---|
+| `project.yml` | xcodegen: `VanHostCheck` (no entitlements) and `VanHostCheckFull` (extended-virtual-addressing and increased-memory-limit) |
+| `src/main.m` | the application: one check per launch, by its arguments; standard error to the console and `Documents/<check>.log` |
+| `build.sh` | builds the frameworks of an iOS CMake tree, the apps (fresh derived data, signature verified), and with `--run` installs and runs them (`tools/dev/ios-device`) |
+
+## Run
+
+```sh
+# the stand-in image (runtime-kernel-host's) and the kernel, on the build server
+tools/dev/dgx --sync 'cmake --preset host -B ../hc -DCMAKE_BUILD_TYPE=Release \
+    -DVAN_ENABLE="engine;devices;runtime" && cmake --build ../hc --target van_kernel_test_image'
+# (the kernel: kernel/README.md, The freestanding image; copy both to the Mac)
+cmake --preset ios-device -B .build/ios-device -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
+    -DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image> -DVAN_KERNEL_IMAGE=<kernel ELF>
+tools/spikes/ios-host-check/build.sh --build .build/ios-device --out .build/host-check --run
+```
+
+Signing comes from `app/Config/Signing.local.xcconfig`; `VanHostCheckFull`
+needs a provisioning profile of the team with both entitlements for its
+bundle id (`-allowProvisioningUpdates` makes one when Xcode has the team's
+account). Results go to `<out>/results/<app>/` (`<step>.console`, the
+app's `Documents/<check>.log`).
+
+## Results (iPhone 17 Pro Max, iOS 27.2)
+
+`VanHostCheck` (no entitlements) builds, passes `codesign --verify --deep
+--strict`, installs and runs: `darwin` and `image` fail at once with
+"cannot reserve the window: (os/kern) no space available": the task's
+address space ends at `0x71_8000_0000` (`tools/spikes/darwin-m0`), below
+the window's floor of 2^39. `VanHostCheckFull` was not built: Xcode had no
+account of the team, and no profile of the team carries
+extended-virtual-addressing for its bundle id. The checks with a window
+and the kernel's boot on the iPhone are therefore not run yet.
