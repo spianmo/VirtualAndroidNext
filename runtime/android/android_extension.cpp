@@ -43,12 +43,14 @@
 // and stopped by the host, frames read from the runtime's latest-frame
 // buffers that camera_frame() fills) and the audio directions
 // (host_audio.h). Every enable still on is called off when the run stops,
-// before the next run or the embedder's stop report.
+// before the next run or the embedder's stop report, unless a guest call
+// into the host's callbacks holds the pipe lock for kOffWait.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -188,8 +190,10 @@ struct Gfx {
 struct Bridges {
     bool have = false;  // the run has a host
     van_vm_host host{};
-    bool forwarding = false;  // callbacks reach the host: init to the balanced off
-    uint64_t sensors_on = 0;
+    uint64_t guest_sensors = 0;                      // the services' enables, by sensor id
+    uint32_t guest_period_ms[VAN_VM_SENSOR_COUNT] = {};
+    uint64_t sensors_on = 0;                         // the host's sensors told on
+    uint32_t host_period_ms[VAN_VM_SENSOR_COUNT] = {};  // ... at this period
     bool location_on = false;
     unsigned camera_users[VAN_VM_MAX_CAMERAS] = {};  // the guest's starts, by camera
     uint32_t camera_width[VAN_VM_MAX_CAMERAS] = {};
@@ -217,7 +221,9 @@ struct Process {
     // under the pipe lock included
     std::shared_mutex services_mu;
     std::unique_ptr<svc::Services> services;
-    // the host's clipboard for every run's
+    // the host's clipboard for every run's (clip_order_mu: one host text
+    // at a time, recorded and sent in the same order)
+    std::mutex clip_order_mu;
     std::mutex clip_mu;
     bool host_clip_set = false;
     std::string host_clip;
@@ -225,6 +231,9 @@ struct Process {
     // latest frames (their own locks), whether pushes reach a run (from
     // its init to its balanced off)
     Bridges bridges;
+    // callbacks reach the host: from init to the balanced off (set under
+    // the pipe lock, read by the callbacks under it, cleared without it)
+    std::atomic<bool> forwarding{false};
     vmh::LatestFrame frames[VAN_VM_MAX_CAMERAS];
     std::atomic<bool> pushes_open{false};
     // the host's battery for every run's board
@@ -327,25 +336,47 @@ uint32_t sensor_mask(void*)
     return svc::kDefaultSensorsMask | static_cast<uint32_t>(proc().bridges.host.sensors);
 }
 
+// The services' enables are by the guest's sensor id; the host's by the
+// sensor it feeds (vm_host.h, host_sensor_for(): an uncalibrated twin's
+// clients are its calibrated sensor's too), on while any of its guest ids
+// is, at their fastest period
 void sensor_set_enabled(void* opaque, VanSensor sensor, bool on, uint32_t period_ms)
 {
-    Bridges& b = proc().bridges;
+    Process& p = proc();
+    Bridges& b = p.bridges;
     const int id = static_cast<int>(sensor);
-    if (!b.forwarding || id < 0 || id >= VAN_VM_SENSOR_COUNT || !((b.host.sensors >> id) & 1)) return;
-    const uint64_t bit = uint64_t{1} << id;
+    const int host_id = vmh::host_sensor_for(b.host.sensors, id);
+    if (!p.forwarding.load() || host_id < 0) return;
+    if (on) {
+        b.guest_sensors |= uint64_t{1} << id;
+        b.guest_period_ms[id] = period_ms;
+    } else {
+        b.guest_sensors &= ~(uint64_t{1} << id);
+        b.guest_period_ms[id] = 0;
+    }
+    bool want = false;
+    uint32_t period = 0;
+    for (int g = 0; g < VAN_VM_SENSOR_COUNT; g++) {
+        if (!((b.guest_sensors >> g) & 1) || vmh::host_sensor_for(b.host.sensors, g) != host_id) continue;
+        period = want ? std::min(period, b.guest_period_ms[g]) : b.guest_period_ms[g];
+        want = true;
+    }
+    const uint64_t bit = uint64_t{1} << host_id;
     const bool was = (b.sensors_on & bit) != 0;
-    if (!on && !was) return;
-    if (on) b.sensors_on |= bit;
+    if (want == was && (!want || period == b.host_period_ms[host_id])) return;
+    if (want) b.sensors_on |= bit;
     else b.sensors_on &= ~bit;
+    b.host_period_ms[host_id] = want ? period : 0;
     // on, off and every period change go to the host; the log has on and off
-    if (on != was) static_cast<Runtime*>(opaque)->log("android: host sensor %d %s", id, on ? "on" : "off");
-    if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, id, on ? 1 : 0, on ? period_ms : 0);
+    if (want != was) static_cast<Runtime*>(opaque)->log("android: host sensor %d %s", host_id, want ? "on" : "off");
+    if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, host_id, want ? 1 : 0, want ? period : 0);
 }
 
 void location_set_enabled(void* opaque, bool on)
 {
-    Bridges& b = proc().bridges;
-    if (!b.forwarding || !b.host.location || on == b.location_on) return;
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    if (!p.forwarding.load() || !b.host.location || on == b.location_on) return;
     b.location_on = on;
     static_cast<Runtime*>(opaque)->log("android: host location %s", on ? "on" : "off");
     if (b.host.location_enable) b.host.location_enable(b.host.opaque, on ? 1 : 0);
@@ -372,11 +403,16 @@ bool camera_start(void* opaque, int index, int width, int height)
     Process& p = proc();
     Bridges& b = p.bridges;
     auto* rt = static_cast<Runtime*>(opaque);
-    if (!b.forwarding || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count || width <= 0 ||
+    if (!p.forwarding.load() || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count || width <= 0 ||
         height <= 0) {
         return false;
     }
     const auto w = static_cast<uint32_t>(width), h = static_cast<uint32_t>(height);
+    // only at a size the host listed (the guest's list; a start names any)
+    if (!vmh::camera_size_listed(b.host.cameras[index], w, h)) {
+        rt->log("android: host camera %d has no size %ux%u: the guest's start fails", index, w, h);
+        return false;
+    }
     if (b.camera_users[index]) {
         // another guest client has it at a size of its own: the host has one
         if (w != b.camera_width[index] || h != b.camera_height[index]) return false;
@@ -405,15 +441,16 @@ void stop_camera(Runtime& rt, int index, const char* why)
     if (b.host.camera_stop) b.host.camera_stop(b.host.opaque, static_cast<uint32_t>(index));
     p.frames[index].stop();
     const vmh::LatestFrame::Counts n = p.frames[index].counts();
-    rt.log("android: host camera %d stopped%s: %llu frames pushed (%llu dropped), %llu read", index, why,
+    rt.log("android: host camera %d stopped%s: %llu frames pushed (%llu dropped), %llu read (%llu new)", index, why,
            static_cast<unsigned long long>(n.pushed), static_cast<unsigned long long>(n.dropped),
-           static_cast<unsigned long long>(n.read));
+           static_cast<unsigned long long>(n.read), static_cast<unsigned long long>(n.fresh));
 }
 
 void camera_stop(void* opaque, int index)
 {
-    Bridges& b = proc().bridges;
-    if (!b.forwarding || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count ||
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    if (!p.forwarding.load() || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count ||
         !b.camera_users[index]) {
         return;
     }
@@ -479,17 +516,32 @@ bool take_host(Runtime& rt, std::string* error)
     return true;
 }
 
+// How long the balanced off waits for the pipe lock: a guest call into the
+// host's callbacks (which return at once) that holds it longer does not
+// return (a vCPU stuck in it)
+constexpr auto kOffWait = std::chrono::seconds(2);
+
 // The run ends: pushes stop reaching it, and every enable still on is
 // called off (the host's callbacks in the guest's order: streams, cameras,
-// location, sensors), on the stopping thread
-void balanced_off(Runtime& rt)
+// location, sensors), on the stopping thread. No callback reaches the host
+// after it; when the pipe lock stays held for kOffWait, what is still on is
+// not called off (false, logged).
+bool balanced_off(Runtime& rt)
 {
     Process& p = proc();
     p.pushes_open.store(false);
     audio::host_audio().detach();
-    gf::PipeLockGuard guard(gf::PipeCore::global());
+    // a guest call that comes after this forwards nothing; one in progress
+    // holds the pipe lock, so its enable is seen below
+    if (!p.forwarding.exchange(false)) return true;
+    gf::PipeCore& core = gf::PipeCore::global();
+    if (!core.try_lock_for(kOffWait)) {
+        rt.log("android: the pipe lock stayed held for %lld s (a guest call into the host did not return): the "
+               "host's enables still on are not called off",
+               static_cast<long long>(kOffWait.count()));
+        return false;
+    }
     Bridges& b = p.bridges;
-    if (!b.forwarding) return;
     for (int i = 0; i < static_cast<int>(VAN_VM_MAX_CAMERAS); i++) {
         if (b.camera_users[i]) stop_camera(rt, i, " at the run's end");
     }
@@ -501,11 +553,15 @@ void balanced_off(Runtime& rt)
     if (b.sensors_on) rt.log("android: host sensors 0x%llx off at the run's end",
                              static_cast<unsigned long long>(b.sensors_on));
     for (int s = 0; s < VAN_VM_SENSOR_COUNT; s++) {
+        b.guest_period_ms[s] = 0;
+        b.host_period_ms[s] = 0;
         if (!((b.sensors_on >> s) & 1)) continue;
         b.sensors_on &= ~(uint64_t{1} << s);
         if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, s, 0, 0);
     }
-    b.forwarding = false;
+    b.guest_sensors = 0;
+    core.unlock();
+    return true;
 }
 
 // The host's battery on this run's board (under battery_mu)
@@ -890,7 +946,7 @@ bool android_init(Runtime& rt, std::string* error)
     }
     {
         gf::PipeLockGuard guard(gf::PipeCore::global());
-        p.bridges.forwarding = p.bridges.have;
+        p.forwarding.store(p.bridges.have);
     }
     p.pushes_open.store(true);
     if (!g->gfx_path.empty() && !p.gfx.up) {
@@ -1003,6 +1059,9 @@ void set_embedder(const Embedder* embedder) { proc().embedder = embedder; }
 void clipboard_to_guest(std::string_view utf8)
 {
     Process& p = proc();
+    // one at a time: the text the next run gets is the one the guest got
+    // last (clip_mu stays short: init takes it under services_mu)
+    std::lock_guard order(p.clip_order_mu);
     {
         std::lock_guard lock(p.clip_mu);
         p.host_clip.assign(utf8);
@@ -1051,6 +1110,13 @@ bool camera_frame(uint32_t index, const uint8_t* nv21, size_t len, uint32_t widt
            p.frames[index].push(nv21, len, width, height, timestamp_ns);
 }
 
+CameraCounts camera_counts(uint32_t index)
+{
+    if (index >= VAN_VM_MAX_CAMERAS) return {};
+    const vmh::LatestFrame::Counts n = proc().frames[index].counts();
+    return CameraCounts{n.pushed, n.dropped, n.read, n.fresh};
+}
+
 bool fingerprint_touch(int32_t finger_id)
 {
     Process& p = proc();
@@ -1071,7 +1137,7 @@ void battery_set(const van_vm_battery& battery)
     if (p.rt) apply_battery(*p.rt);
 }
 
-void stop_host_peripherals()
+bool stop_host_peripherals()
 {
     Process& p = proc();
     Runtime* rt = nullptr;
@@ -1081,7 +1147,7 @@ void stop_host_peripherals()
     }
     // a run that stopped cleared it after its own balanced off; one that
     // could not stop keeps its runtime for the life of the process
-    if (rt) balanced_off(*rt);
+    return !rt || balanced_off(*rt);
 }
 
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)

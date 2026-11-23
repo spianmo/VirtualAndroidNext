@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -19,20 +20,43 @@
 
 namespace van::runtime::vm {
 
-// The least size a caller may pass: version 1's structs
+// The least size a caller of each version may pass (index: the version;
+// version 1 is the only one so far, so every size it takes holds all of
+// this runtime's fields)
 inline constexpr uint64_t kHostSizeV1 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1};
+static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
 inline constexpr uint32_t kMaxSensorValues = 4;
+// The sensors a host may feed: the guest's sensor HAL (API 37, the stock
+// emulator's goldfish multihal) has none for rgbc light (15: an empty
+// entry in its list, which a mask bit would make a sensor of type 0),
+// heading (18) or off-body detect (19)
+inline constexpr uint64_t kHostSensors =
+    ((uint64_t{1} << VAN_VM_SENSOR_COUNT) - 1) &
+    ~(uint64_t{1} << VAN_VM_SENSOR_RGBC_LIGHT | uint64_t{1} << VAN_VM_SENSOR_HEADING |
+      uint64_t{1} << VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT);
 
 // host as this runtime's van_vm_host: its first size bytes, the rest 0
-// (fields of a later version than the caller's). False with the reason
-// for another version, a size below version 1's, a sensor bit past the
-// last sensor, more than VAN_VM_MAX_CAMERAS cameras, a listed camera with
-// a facing other than 0 or 1, an orientation other than 0, 90, 180 or 270,
-// no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM on a
-// side, audio bits past the microphone's or a network other than 0 or 1.
+// (the fields of a later version than the caller's), the bytes past this
+// runtime's struct not read. False with the reason for a version other
+// than 1..VAN_VM_HOST_VERSION, a size below its version's, a sensor bit
+// past the last sensor or of a sensor the guest's HAL lacks
+// (kHostSensors), more than VAN_VM_MAX_CAMERAS cameras, a listed camera
+// with a facing other than 0 or 1, an orientation other than 0, 90, 180
+// or 270, no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM
+// on a side, audio bits past the microphone's or a network other than 0
+// or 1.
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why);
+
+// The host sensor that serves the guest's sensor id: the id itself when
+// host_sensors (van_vm_host.sensors) has it, else, for an uncalibrated
+// twin (9, 10, 17), its calibrated sensor (2, 1, 0) when the host feeds
+// that one (whose events also set the twin); -1 for none
+int32_t host_sensor_for(uint64_t host_sensors, int32_t id);
+// A camera's size the host listed (up to the first 0x0)
+bool camera_size_listed(const van_vm_camera& camera, uint32_t width, uint32_t height);
 
 // battery as this runtime's van_vm_battery (its first size bytes, the rest
 // 0); false below version 1's size
@@ -56,6 +80,7 @@ public:
         uint64_t pushed = 0;   // frames the host wrote
         uint64_t dropped = 0;  // frames refused: not started, another size
         uint64_t read = 0;     // frames the guest read
+        uint64_t fresh = 0;    // ... of them a frame it had not read before
     };
 
     // The guest started the camera at width x height (even, nonzero): the
@@ -77,6 +102,7 @@ private:
     mutable std::mutex mu_;
     bool started_ = false;
     bool have_ = false;
+    bool unread_ = false;  // the frame came after the last read
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     int64_t timestamp_ns_ = 0;

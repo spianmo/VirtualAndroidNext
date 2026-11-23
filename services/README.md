@@ -96,7 +96,9 @@ Behaviour that the stock image depends on:
 - GPS: the API 37 GNSS HAL (`android.hardware.gnss-service.ranchu`) makes
   a fix of `$GPGGA` and `$GPRMC` alone, which the framework's gps provider
   reports with 0 satellites (no `$GPGSV` is sent; the runtime's bridges
-  boot test checks it end to end).
+  boot test checks it end to end). The HAL gives every fix a 5 m accuracy
+  (`horizontal_accuracy_m` sets only the GGA's HDOP, which it skips) and
+  reports speed and bearing as measured (0 when the host's are unknown).
 - multidisplay: without the service `MultiDisplayProvider` crashes and
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).

@@ -592,37 +592,49 @@ clipboard is the only host side it has: `app/README.md`); without a
 at rest, no location, its own test-scene camera, boot.json's battery).
 
 - `van_vm_set_host()` checks and copies it while no run is in progress
-  (`src/vm_host.*`, `copy_host()`: another version, a size below version
-  1's, a sensor bit past the last sensor, more than two cameras, a camera
+  (`src/vm_host.*`, `copy_host()`: a version other than 1 to
+  `VAN_VM_HOST_VERSION`, a size below that version's, a sensor bit past
+  the last sensor or of one the guest's sensor HAL lacks (15 rgbc light,
+  18 heading, 19 off-body detect: its list has an empty entry for the
+  first and none for the others), more than two cameras, a camera
   without a size or with a size that is odd or above 1280 on a side, a
   bad facing, orientation, audio or network value are refused with the
   reason); `van_vm_start()` takes it for all of that start's runs. The
   caller's `size` is its `sizeof`: the runtime reads the fields up to it
-  and the rest as 0, and a later version only appends fields.
+  and the rest as 0 (none so far: version 1 is the only one), not the
+  bytes past its own struct, and a later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
   (`services/`, `VanServicesHost`):
   - sensors: the mask `kDefaultSensorsMask | host.sensors` (the stock set,
     ids 0-10 and 17, and the host's); the guest's enables and periods
     (the union of its clients, at least `sensors_min_period`) go to
-    `sensor_enable` only for the host's sensors; `van_vm_sensor_event()`
-    sets a sensor's values (a calibrated one also sets its uncalibrated
-    twin), which the services report at the guest's period;
+    `sensor_enable` only for the host's sensors, an uncalibrated twin's
+    (9, 10, 17) as its calibrated sensor's (2, 1, 0) when the host feeds
+    that one and not the twin (`host_sensor_for()`: on while either is,
+    at the faster period); `van_vm_sensor_event()` sets a sensor's values
+    (a calibrated one also sets its uncalibrated twin), which the services
+    report at the guest's period;
   - location: with `host.location` the guest's GNSS HAL's start and stop
     go to `location_enable`; `van_vm_location_update()` gives the fix,
     which the services send as `$GPGGA` and `$GPRMC` and repeat each
     second (the API 37 GNSS HAL takes the fix from these two alone and the
-    framework's gps provider reports it, with 0 satellites);
+    framework's gps provider reports it, with 0 satellites, a fixed 5 m
+    accuracy whatever `horizontal_accuracy_m` is (that sets only the HDOP)
+    and speed and bearing as measured, 0 when unknown);
   - cameras: `host.cameras` are the qemud camera list (so the boot
     property `qemu.sf.fake_camera` is `none`, the ranchu provider lists
     them and Google's emulated camera lists none); the guest's start at
     one of a camera's sizes goes to `camera_start` (-1 fails the guest's
-    open; a second guest client at the same size shares the start), its
-    stop to `camera_stop`; `van_vm_camera_frame()` copies a frame of the
+    open; a second guest client at the same size shares the start; a
+    size the camera does not list fails without a call), its stop to
+    `camera_stop`; `van_vm_camera_frame()` copies a frame of the
     started size (NV21, full range) into the camera's latest-frame buffer
     (`vm_host.h`, `LatestFrame`: one copy under a short lock; another size,
     or none started, is dropped), from which the services read each frame
-    the guest asks for, so no application code runs for a frame;
+    the guest asks for, so no application code runs for a frame (the
+    same frame again until the next; `android_host.h`, `camera_counts()`:
+    the frames pushed, dropped, read and read new since the start);
   - the battery: `van_vm_battery_set()` updates the board's
     goldfish_battery now and at every later run's start (after boot.json's;
     `battery_state()`: a percent below 0 is unknown, shown as 100 % on
@@ -645,10 +657,14 @@ at rest, no location, its own test-scene camera, boot.json's battery).
   (`stop_host_peripherals()`) before `FAILED`. That is each started
   camera's `camera_stop` (its buffer freed and its counts logged:
   `android: host camera <i> stopped at the run's end: N frames pushed (M
-  dropped), K read`), `location_enable` with 0, `sensor_enable` with 0
-  for each host sensor on, `audio_stream` with 0 for each stream; from
-  then on the pushes are dropped and the guest's own late stops are not
-  passed on. The runtime log has each on and off (`android: host camera
+  dropped), K read (F new)`), `location_enable` with 0, `sensor_enable`
+  with 0 for each host sensor on, `audio_stream` with 0 for each stream;
+  from then on the pushes are dropped and the guest's own late stops are
+  not passed on. The offs take the pipe lock within 2 s
+  (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
+  vCPU stuck in a callback) leaves them uncalled, logged (`android: the
+  pipe lock stayed held ...`), and the stop or failure is reported all
+  the same; no callback starts after it either way. The runtime log has each on and off (`android: host camera
   <i> started at WxH`, `android: host location on`, `android: host sensor
   <id> on`, ...).
 - Audio (`src/host_audio.h`, `HostAudio`): one single-producer,

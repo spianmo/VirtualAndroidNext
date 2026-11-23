@@ -58,7 +58,7 @@ typedef enum VanSensor {
     VAN_SENSOR_RGBC_LIGHT = 15,               /* r g b c */
     VAN_SENSOR_WRIST_TILT = 16,
     VAN_SENSOR_ACCELERATION_UNCALIBRATED = 17,
-    VAN_SENSOR_HEADING = 18,                  /* radians */
+    VAN_SENSOR_HEADING = 18,                  /* degrees */
     VAN_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,
     VAN_SENSOR_COUNT = 20
 } VanSensor;

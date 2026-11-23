@@ -204,7 +204,8 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         }
         if (rc < 0) {
             // a run that could not stop keeps its device runtime: its host
-            // peripherals are called off here (a stopped run's were)
+            // peripherals are called off here (a stopped run's were), within
+            // 2 s (its stuck vCPU may hold the pipe lock in a callback)
             android::stop_host_peripherals();
             set_state(vm, VAN_VM_FAILED, rc);
         } else {

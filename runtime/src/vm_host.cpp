@@ -45,15 +45,21 @@ bool check_camera(const van_vm_camera& c, uint32_t index, std::string* why)
 
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
 {
-    if (host.size < kHostSizeV1) return fail(why, "van_vm_host is smaller than version 1's");
-    if (host.version != VAN_VM_HOST_VERSION) {
-        return fail(why, "van_vm_host version " + std::to_string(host.version) + ", this runtime has " +
+    if (host.version < 1 || host.version > VAN_VM_HOST_VERSION) {
+        return fail(why, "van_vm_host version " + std::to_string(host.version) + ", this runtime takes 1.." +
                              std::to_string(VAN_VM_HOST_VERSION));
+    }
+    if (host.size < kHostSizes[host.version]) {
+        return fail(why, "van_vm_host is smaller than version " + std::to_string(host.version) + "'s");
     }
     van_vm_host h;
     std::memset(&h, 0, sizeof(h));
     std::memcpy(&h, &host, std::min<uint64_t>(host.size, sizeof(h)));
     if (h.sensors >> VAN_VM_SENSOR_COUNT) return fail(why, "a sensor bit past the last sensor");
+    if (h.sensors & ~kHostSensors) {
+        return fail(why, "sensor 15 (rgbc light), 18 (heading) or 19 (off-body detect): the guest's sensor HAL "
+                         "has none of them");
+    }
     if (h.location > 1) return fail(why, "location is 0 or 1");
     if (h.camera_count > VAN_VM_MAX_CAMERAS) {
         return fail(why, "at most " + std::to_string(VAN_VM_MAX_CAMERAS) + " cameras");
@@ -66,6 +72,36 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     h.size = sizeof(h);
     *out = h;
     return true;
+}
+
+int32_t host_sensor_for(uint64_t host_sensors, int32_t id)
+{
+    if (id < 0 || id >= VAN_VM_SENSOR_COUNT) return -1;
+    if ((host_sensors >> id) & 1) return id;
+    int32_t calibrated = -1;
+    switch (id) {
+    case VAN_VM_SENSOR_MAGNETIC_FIELD_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_MAGNETIC_FIELD;
+        break;
+    case VAN_VM_SENSOR_GYROSCOPE_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_GYROSCOPE;
+        break;
+    case VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_ACCELERATION;
+        break;
+    default:
+        return -1;
+    }
+    return (host_sensors >> calibrated) & 1 ? calibrated : -1;
+}
+
+bool camera_size_listed(const van_vm_camera& camera, uint32_t width, uint32_t height)
+{
+    for (const auto& s : camera.sizes) {
+        if (s.width == 0 && s.height == 0) break;
+        if (s.width == width && s.height == height) return true;
+    }
+    return false;
 }
 
 bool copy_battery(const van_vm_battery& battery, van_vm_battery* out)
@@ -114,6 +150,7 @@ void LatestFrame::start(uint32_t width, uint32_t height)
     std::lock_guard lock(mu_);
     started_ = true;
     have_ = false;
+    unread_ = false;
     width_ = width;
     height_ = height;
     timestamp_ns_ = 0;
@@ -126,6 +163,7 @@ void LatestFrame::stop()
     std::lock_guard lock(mu_);
     started_ = false;
     have_ = false;
+    unread_ = false;
     std::vector<uint8_t>().swap(nv21_);
 }
 
@@ -145,6 +183,7 @@ bool LatestFrame::push(const uint8_t* nv21, size_t len, uint32_t width, uint32_t
     std::memcpy(nv21_.data(), nv21, nv21_.size());
     timestamp_ns_ = timestamp_ns;
     have_ = true;
+    unread_ = true;
     counts_.pushed++;
     return true;
 }
@@ -156,6 +195,8 @@ bool LatestFrame::read(uint8_t* nv21, size_t len, int64_t* timestamp_ns)
     std::memcpy(nv21, nv21_.data(), len);
     if (timestamp_ns) *timestamp_ns = timestamp_ns_;
     counts_.read++;
+    if (unread_) counts_.fresh++;
+    unread_ = false;
     return true;
 }
 

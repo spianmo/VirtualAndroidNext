@@ -35,7 +35,8 @@ struct Embedder {
     // them: vm_host.h, copy_host()), copied at each run's init; null: none.
     // Their callbacks follow vm.h's rules: on the pipe services' thread with
     // the pipe lock held (the pushes below are allowed from them), each one
-    // still on called off when the run stops, before its stop returns.
+    // still on called off when the run stops, before its stop returns
+    // (unless the pipe lock stays held 2 s: stop_host_peripherals()).
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process
     // guest, which runs the kernel again in it); false: it is torn down at
@@ -67,6 +68,17 @@ bool location_update(const van_vm_location& fix);
 // size): into the camera's latest-frame buffer, which the guest reads
 bool camera_frame(uint32_t index, const uint8_t* nv21, size_t len, uint32_t width, uint32_t height,
                   int64_t timestamp_ns);
+// A camera's latest-frame buffer since the guest's start (vm_host.h,
+// LatestFrame::Counts; all 0 for another index): frames the host pushed
+// and dropped, frames the guest read and, of them, frames it had not read
+// before (the host's frames that reached the guest)
+struct CameraCounts {
+    uint64_t pushed = 0;
+    uint64_t dropped = 0;
+    uint64_t read = 0;
+    uint64_t fresh = 0;
+};
+CameraCounts camera_counts(uint32_t index);
 bool fingerprint_touch(int32_t finger_id);
 // The host's battery (a checked van_vm_battery): to the run in progress
 // and to every later run's board (after boot.json's)
@@ -74,7 +86,10 @@ void battery_set(const van_vm_battery& battery);
 // The balanced off of a run that did not stop (van_kernel_host_run()
 // failed with a vCPU still in the kernel, so the run's device runtime and
 // its extension stay): every host enable still on is called off now and
-// nothing more reaches the host; nothing for a run that stopped
-void stop_host_peripherals();
+// nothing more reaches the host; nothing for a run that stopped. It waits
+// at most 2 s for the pipe lock, which that vCPU may hold inside a
+// callback: false (logged) when it could not call them off, with nothing
+// more reaching the host either way.
+bool stop_host_peripherals();
 
 }  // namespace van::runtime::android

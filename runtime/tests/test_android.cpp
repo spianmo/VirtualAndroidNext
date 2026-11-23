@@ -10,17 +10,24 @@
 // while the overrides leave the renderer's Vulkan off: the run logs the
 // warning once. The host's peripherals of an embedder (van_vm_host), through
 // the guest's pipes: its cameras listed (the stock fake camera off),
-// started, refused and fed from the latest-frame buffer; the sensor mask
-// the stock set and the host's, only the host's sensors forwarded;
-// location forwarded and the fix to the guest; the fingerprint and the
-// battery; everything still on called off at the run's end, once; the
-// next run as new; a host with a bad value refused at init.
+// started (only at a listed size), refused and fed from the latest-frame
+// buffer (its new frames counted); the sensor mask the stock set and the
+// host's, only the host's sensors forwarded, an uncalibrated twin's
+// clients as its calibrated sensor's (on while either is, at the faster
+// period); location forwarded and the fix to the guest; the fingerprint
+// and the battery; everything still on called off at the run's end, once;
+// the next run as new; a host with a bad value refused at init. A run
+// whose pipe lock another thread holds (a vCPU stuck in a callback): its
+// balanced off gives up within 2 s, calls nothing and lets nothing reach
+// the host after it.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -39,6 +47,7 @@
 #include "van/runtime/runtime.h"
 #include "van/services/protocol.h"
 #include "van/services/services.h"
+#include "vm_host.h"
 
 using namespace van::runtime;
 namespace gf = van::devices::goldfish;
@@ -212,8 +221,8 @@ van_vm_host bridges_host()
     van_vm_host h{};
     h.size = sizeof(h);
     h.version = VAN_VM_HOST_VERSION;
-    // the acceleration (in the stock set) and the heading (not in it)
-    h.sensors = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_HEADING;
+    // the acceleration (in the stock set) and a hinge angle (not in it)
+    h.sensors = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_HINGE_ANGLE0;
     h.sensor_enable = on_sensor;
     h.location = 1;
     h.location_enable = on_location;
@@ -307,11 +316,13 @@ TEST(bridges_forwarded_and_balanced)
         REQUIRE(front);
         CHECK(camera_query(*front, "connect") == ok);
         CHECK(camera_query(*front, "start dim=320x240").find("ko:") != std::string::npos);
-        // the back camera: started at its size, frames from the latest-frame buffer
+        // the back camera: not at a size it does not list (no host call),
+        // started at its size, frames from the latest-frame buffer
         auto back = open_pipe("pipe:qemud:camera:name=webcam0");
         REQUIRE(back);
         CHECK(camera_query(*back, "connect") == ok);
         const uint32_t nv21 = 0x3132564e;  // 'NV21'
+        CHECK(camera_query(*back, "start dim=480x360 pix=" + std::to_string(nv21)).find("ko:") != std::string::npos);
         CHECK(camera_query(*back, "start dim=640x480 pix=" + std::to_string(nv21)) == ok);
         CHECK(g_calls.take() == (std::vector<std::string>{"camera start 1 320x240", "camera start 0 640x480"}));
         std::vector<uint8_t> frame(640 * 480 * 3 / 2);
@@ -322,21 +333,49 @@ TEST(bridges_forwarded_and_balanced)
         const std::string got = camera_query(*back, "frame video=" + std::to_string(frame.size()) + " preview=0");
         REQUIRE(got.size() == 8 + 3 + frame.size());
         CHECK(std::memcmp(got.data() + 11, frame.data(), frame.size()) == 0);
+        // the same frame again: read, not new
+        CHECK(camera_query(*back, "frame video=" + std::to_string(frame.size()) + " preview=0") == got);
+        const android::CameraCounts counts = android::camera_counts(0);
+        CHECK(counts.pushed == 1 && counts.dropped == 1 && counts.read == 2 && counts.fresh == 1);
 
         // sensors: the stock set and the host's; only the host's forwarded
         auto sensors = open_pipe("pipe:qemud:sensors");
         REQUIRE(sensors);
         qemud_send(*sensors, "list-sensors");
         CHECK(qemud_frames(sensors->read_all()) ==
-              std::vector<std::string>{std::to_string(svc::kDefaultSensorsMask | 1u << VAN_VM_SENSOR_HEADING)});
+              std::vector<std::string>{std::to_string(svc::kDefaultSensorsMask | 1u << VAN_VM_SENSOR_HINGE_ANGLE0)});
         const float accel[3] = {1.5f, -2.0f, 3.25f};
         CHECK(android::sensor_event(VAN_VM_SENSOR_ACCELERATION, accel, 3));
         CHECK(!android::sensor_event(VAN_VM_SENSOR_COUNT, accel, 3));
+        // the uncalibrated twin alone turns the host's acceleration on
         qemud_send(*sensors, "set-delay:50");
+        qemud_send(*sensors, "set:acceleration-uncalibrated:1");
+        CHECK(has_frame_starting(qemud_frames(sensors->read_all()), "acceleration-uncalibrated:1.5:-2:3.25:"));
+        CHECK(g_calls.take() == std::vector<std::string>{"sensor 0 1 50"});
         qemud_send(*sensors, "set:acceleration:1");
         qemud_send(*sensors, "set:gyroscope:1");
         CHECK(has_frame_starting(qemud_frames(sensors->read_all()), "acceleration:1.5:-2:3.25:"));
+        CHECK(g_calls.take().empty());  // on already, at that period
+        // a faster client of the twin: the host's period follows it, and
+        // back when it goes
+        auto fast = open_pipe("pipe:qemud:sensors");
+        REQUIRE(fast);
+        qemud_send(*fast, "set-delay:20");
+        qemud_send(*fast, "set:acceleration-uncalibrated:1");
+        CHECK(g_calls.take() == std::vector<std::string>{"sensor 0 1 20"});
+        qemud_send(*fast, "set:acceleration-uncalibrated:0");
         CHECK(g_calls.take() == std::vector<std::string>{"sensor 0 1 50"});
+        fast.reset();
+        // the twin off, the acceleration still on: nothing for the host
+        qemud_send(*sensors, "set:acceleration-uncalibrated:0");
+        CHECK(g_calls.take().empty());
+        // what the services report of the twins agrees with the runtime's
+        // mapping (vm_host.h, host_sensor_for())
+        for (int id = 0; id < VAN_VM_SENSOR_COUNT; id++) {
+            const int twin = svc::protocol::sensor_desc(static_cast<VanSensor>(id)).twin;
+            if (twin < 0) continue;
+            CHECK_EQ(van::runtime::vm::host_sensor_for(uint64_t{1} << id, twin), int32_t{id});
+        }
 
         // location: forwarded, the fix to the guest's GNSS HAL
         auto gps = open_pipe("pipe:qemud:gps");
@@ -396,6 +435,50 @@ TEST(bridges_forwarded_and_balanced)
     CHECK(!bridges_runtime(ram, &err));
     CHECK(err.find("at most 2 cameras") != std::string::npos);
     g_bridges_host.camera_count = 2;
+    android::set_embedder(nullptr);
+    ::munmap(ram, kRamSize);
+}
+
+// A run that cannot stop (a vCPU left in the kernel, maybe inside a host
+// callback, holding the pipe lock): the boot thread's balanced off
+// (stop_host_peripherals()) waits for the pipe lock 2 s at most, calls
+// nothing off then, and nothing reaches the host after it
+TEST(balanced_off_with_the_pipe_lock_held)
+{
+    using namespace std::chrono_literals;
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    android::set_embedder(&g_bridges_embedder);
+    g_calls.take();
+    std::string err;
+    auto rt = bridges_runtime(ram, &err);
+    REQUIRE(rt);
+    REQUIRE(rt->start(&err));
+    {
+        auto gps = open_pipe("pipe:qemud:gps");
+        REQUIRE(gps);
+        CHECK(g_calls.take() == std::vector<std::string>{"location 1"});
+        std::atomic<bool> held{false}, release{false};
+        std::thread stuck([&] {
+            gf::PipeLockGuard guard(gf::PipeCore::global());
+            held = true;
+            const auto until = std::chrono::steady_clock::now() + 15s;
+            while (!release && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(5ms);
+        });
+        while (!held) std::this_thread::sleep_for(1ms);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(!android::stop_host_peripherals());
+        const auto took = std::chrono::steady_clock::now() - t0;
+        CHECK(took >= 2s && took < 6s);
+        CHECK(g_calls.take().empty());
+        release = true;
+        stuck.join();
+        // the guest's late stop and the run's own stop call nothing
+        gps.reset();
+        rt->stop();
+        CHECK(g_calls.take().empty());
+    }
+    rt.reset();
     android::set_embedder(nullptr);
     ::munmap(ram, kRamSize);
 }

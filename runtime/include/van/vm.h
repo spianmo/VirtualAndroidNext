@@ -36,7 +36,12 @@
  *    reboot between two runs) every callback still on is called off
  *    (sensor_enable, location_enable and audio_stream with on = 0,
  *    camera_stop) on a runtime thread, before the state callback reports
- *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING.
+ *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
+ *    is a guest call into a callback that does not return (the services'
+ *    pipe lock held for 2 s, as by a vCPU that stayed in the kernel): the
+ *    run's end is then reported without the offs (the runtime log says
+ *    so), and the host takes every one as off. No callback starts after
+ *    that report either way.
  *  - The pushes: any thread; they never wait for the guest; without a run
  *    they are dropped (-1; van_vm_battery_set() is kept for every later
  *    run as well). van_vm_camera_frame() copies the frame into
@@ -45,9 +50,12 @@
  *    for a frame. van_vm_audio_read() and van_vm_audio_write() are
  *    real-time safe (no lock, allocation or system call), one thread per
  *    direction, on rings of about 100 ms.
- *  - Versions: van_vm_host.size (and van_vm_battery.size) is the caller's
- *    sizeof; the runtime takes any size from version 1's on and reads the
- *    fields past it as 0. A later version only appends fields.
+ *  - Versions: van_vm_host.version is the caller's VAN_VM_HOST_VERSION and
+ *    size its sizeof: the runtime takes every version from 1 to its own,
+ *    each with at least that version's size, reads the fields a smaller
+ *    version's struct lacks as 0 and does not read bytes past its own
+ *    struct; a later version only appends fields. van_vm_battery has a
+ *    size only, at least version 1's.
  */
 #ifndef VAN_VM_H
 #define VAN_VM_H
@@ -202,7 +210,9 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
- * calibrated sensor's events also set its uncalibrated twin (9, 10, 17). */
+ * calibrated sensor's events also set its uncalibrated twin (9, 10, 17).
+ * The guest's sensor HAL has no rgbc light (15), heading (18) or off-body
+ * detect (19): a host may not offer them. */
 enum van_vm_sensor {
 	VAN_VM_SENSOR_ACCELERATION = 0,			/* x y z */
 	VAN_VM_SENSOR_GYROSCOPE = 1,			/* x y z */
@@ -219,11 +229,11 @@ enum van_vm_sensor {
 	VAN_VM_SENSOR_HINGE_ANGLE1 = 12,
 	VAN_VM_SENSOR_HINGE_ANGLE2 = 13,
 	VAN_VM_SENSOR_HEART_RATE = 14,
-	VAN_VM_SENSOR_RGBC_LIGHT = 15,			/* r g b c */
+	VAN_VM_SENSOR_RGBC_LIGHT = 15,			/* r g b c; not in the guest */
 	VAN_VM_SENSOR_WRIST_TILT = 16,
 	VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED = 17,
-	VAN_VM_SENSOR_HEADING = 18,			/* radians */
-	VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,
+	VAN_VM_SENSOR_HEADING = 18,			/* degrees; not in the guest */
+	VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,	/* not in the guest */
 	VAN_VM_SENSOR_COUNT = 20,
 };
 
@@ -254,11 +264,13 @@ typedef struct van_vm_host {
 	uint32_t reserved0;
 	void *opaque;			/* first argument of each callback */
 
-	/* Sensors the host feeds with van_vm_sensor_event() (bit 1 << sensor).
-	 * The guest sees the stock set (0..10, 17) and these; a sensor nobody
-	 * feeds keeps its value at rest (upright, 1013.25 hPa, ...). The guest
-	 * started (on 1) or stopped one of them: period_ms is its fastest
-	 * client's period (at least 10 ms). */
+	/* Sensors the host feeds with van_vm_sensor_event() (bit 1 << sensor;
+	 * not 15, 18 or 19). The guest sees the stock set (0..10, 17) and
+	 * these; a sensor nobody feeds keeps its value at rest (upright,
+	 * 1013.25 hPa, ...). The guest started (on 1) or stopped one of them:
+	 * period_ms is its fastest client's period (at least 10 ms). A
+	 * calibrated sensor's clients include its uncalibrated twin's (9, 10,
+	 * 17) unless the host feeds the twin itself. */
 	uint64_t sensors;
 	void (*sensor_enable)(void *opaque, int32_t sensor, int32_t on, uint32_t period_ms);
 
@@ -274,9 +286,10 @@ typedef struct van_vm_host {
 	uint32_t camera_count;
 	uint32_t reserved2;
 	van_vm_camera cameras[VAN_VM_MAX_CAMERAS];
-	/* The guest opened camera index at one of its sizes: push frames of
-	 * that size with van_vm_camera_frame() until camera_stop(); 0, or -1
-	 * to fail the guest's open. NULL: always 0. */
+	/* The guest opened camera index at one of its sizes (a start at a size
+	 * the camera does not list fails without a call): push frames of that
+	 * size with van_vm_camera_frame() until camera_stop(); 0, or -1 to fail
+	 * the guest's open. NULL: always 0. */
 	int32_t (*camera_start)(void *opaque, uint32_t index, uint32_t width, uint32_t height);
 	void (*camera_stop)(void *opaque, uint32_t index);
 
@@ -294,13 +307,17 @@ typedef struct van_vm_host {
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 } van_vm_host;
 
+/* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
+ * and altitude; every fix with a 5 m accuracy whatever
+ * horizontal_accuracy_m is (it sets only the NMEA's HDOP), and speed and
+ * bearing as measured values, 0 when unknown */
 typedef struct van_vm_location {
 	double latitude_deg;		/* -90..90 */
 	double longitude_deg;		/* -180..180 */
 	double altitude_m;		/* NaN: unknown (0) */
 	double speed_mps;		/* NaN or < 0: unknown (0) */
 	double bearing_deg;		/* NaN or < 0: unknown (0) */
-	double horizontal_accuracy_m;	/* NaN or <= 0: unknown */
+	double horizontal_accuracy_m;	/* NaN or <= 0: unknown (HDOP 1) */
 } van_vm_location;
 
 typedef struct van_vm_battery {
@@ -312,8 +329,8 @@ typedef struct van_vm_battery {
 } van_vm_battery;
 
 /* Copies host (NULL: no host peripherals) for the next van_vm_start(); -1
- * during a run, or for a host of another version, too small a size or a
- * bad value (the reason in error) */
+ * during a run, or for a version this runtime does not take, too small a
+ * size or a bad value (the reason in error) */
 int van_vm_set_host(van_vm *vm, const van_vm_host *host, char *error, size_t error_size);
 /* A sensor's values (count of them, the sensor's own number at most); 0,
  * or -1 without a run or for a bad sensor */

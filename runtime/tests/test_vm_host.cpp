@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // runtime-vm-host: the in-process guest's host peripherals (src/vm_host.h)
-// without a guest. van_vm_host copied by its size (a smaller caller's
-// fields past its size read as 0, a larger one's extra fields ignored),
-// refused for another version, too small a size and each bad value; the
+// without a guest. van_vm_host copied by its size (a larger struct's
+// extra bytes not read; with version 1 the only version, no accepted size
+// leaves a field to read as 0), refused for a version outside 1 to this
+// runtime's, a size below its version's, a sensor the guest's HAL lacks
+// and each bad value; the host sensor of each guest sensor (the
+// uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
-// first frame, nothing after a stop), also from threads that push and
-// read at once.
+// first frame, nothing after a stop, new frames counted once), also from
+// threads that push and read at once.
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -73,13 +76,22 @@ TEST(host_copied_by_size)
     CHECK_EQ(out.camera_count, 1u);
     CHECK_EQ(out.cameras[0].sizes[1].width, 1280u);
 
-    // smaller than version 1's, another version
+    // smaller than version 1's; a version this runtime does not take
     van_vm_host small = h;
     small.size = sizeof(h) - 8;
     CHECK(refused(small, "smaller than version 1"));
     van_vm_host other = h;
-    other.version = 2;
-    CHECK(refused(other, "version 2"));
+    other.version = VAN_VM_HOST_VERSION + 1;
+    CHECK(refused(other, "this runtime takes 1.."));
+    other.version = 0;
+    CHECK(refused(other, "version 0"));
+    // every version up to this runtime's, each at its own size
+    for (uint32_t v = 1; v <= VAN_VM_HOST_VERSION; v++) {
+        van_vm_host at = h;
+        at.version = v;
+        at.size = kHostSizes[v];
+        CHECK(copy_host(at, &out, &why));
+    }
 }
 
 TEST(bad_hosts_refused)
@@ -87,6 +99,22 @@ TEST(bad_hosts_refused)
     van_vm_host h = one_camera_host();
     h.sensors = uint64_t{1} << VAN_VM_SENSOR_COUNT;
     CHECK(refused(h, "sensor bit"));
+    // sensors the guest's HAL lacks
+    for (int id : {VAN_VM_SENSOR_RGBC_LIGHT, VAN_VM_SENSOR_HEADING, VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT}) {
+        h = one_camera_host();
+        h.sensors |= uint64_t{1} << id;
+        CHECK(refused(h, "the guest's sensor HAL has none"));
+    }
+    {
+        // ... and every other one taken
+        h = one_camera_host();
+        h.sensors = kHostSensors;
+        van_vm_host taken{};
+        std::string why;
+        CHECK(copy_host(h, &taken, &why));
+        CHECK_EQ(taken.sensors, kHostSensors);
+        CHECK((kHostSensors >> VAN_VM_SENSOR_HINGE_ANGLE0) & 1);
+    }
     h = one_camera_host();
     h.location = 2;
     CHECK(refused(h, "location"));
@@ -125,6 +153,39 @@ TEST(bad_hosts_refused)
     CHECK(copy_host(h, &out, &why));
     h.camera_count = 2;
     CHECK(refused(h, "camera 1"));
+}
+
+TEST(host_sensors_of_the_guests)
+{
+    const uint64_t accel_magnetic = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_MAGNETIC_FIELD;
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_ACCELERATION), int32_t{VAN_VM_SENSOR_ACCELERATION});
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED),
+             int32_t{VAN_VM_SENSOR_ACCELERATION});
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_MAGNETIC_FIELD_UNCALIBRATED),
+             int32_t{VAN_VM_SENSOR_MAGNETIC_FIELD});
+    // the gyroscope is not fed: neither it nor its twin
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_GYROSCOPE), int32_t{-1});
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_GYROSCOPE_UNCALIBRATED), int32_t{-1});
+    CHECK_EQ(host_sensor_for(1u << VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_GYROSCOPE_UNCALIBRATED),
+             int32_t{VAN_VM_SENSOR_GYROSCOPE});
+    // a twin the host feeds itself is its own
+    const uint64_t both = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED;
+    CHECK_EQ(host_sensor_for(both, VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED),
+             int32_t{VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED});
+    // no twin, and ids out of range
+    CHECK_EQ(host_sensor_for(accel_magnetic, VAN_VM_SENSOR_PRESSURE), int32_t{-1});
+    CHECK_EQ(host_sensor_for(~uint64_t{0}, -1), int32_t{-1});
+    CHECK_EQ(host_sensor_for(~uint64_t{0}, VAN_VM_SENSOR_COUNT), int32_t{-1});
+}
+
+TEST(camera_sizes_listed)
+{
+    const van_vm_host h = one_camera_host();
+    CHECK(camera_size_listed(h.cameras[0], 640, 480));
+    CHECK(camera_size_listed(h.cameras[0], 1280, 720));
+    CHECK(!camera_size_listed(h.cameras[0], 480, 360));
+    CHECK(!camera_size_listed(h.cameras[0], 480, 640));
+    CHECK(!camera_size_listed(h.cameras[0], 0, 0));
 }
 
 TEST(battery_as_the_board_shows_it)
@@ -206,6 +267,17 @@ TEST(latest_frame)
     CHECK_EQ(n.pushed, uint64_t{2});
     CHECK_EQ(n.dropped, uint64_t{2});
     CHECK_EQ(n.read, uint64_t{1});
+    CHECK_EQ(n.fresh, uint64_t{1});
+    // the same frame again: read, not new
+    REQUIRE(f.read(out.data(), out.size(), &ts));
+    CHECK(out == b);
+    n = f.counts();
+    CHECK_EQ(n.read, uint64_t{2});
+    CHECK_EQ(n.fresh, uint64_t{1});
+    CHECK(f.push(a.data(), a.size(), 4, 2, 33));
+    REQUIRE(f.read(out.data(), out.size(), &ts));
+    CHECK(out == a);
+    CHECK_EQ(f.counts().fresh, uint64_t{2});
     f.stop();
     CHECK(!f.started());
     CHECK(!f.push(a.data(), a.size(), 4, 2, 1));
@@ -215,6 +287,7 @@ TEST(latest_frame)
     f.start(4, 2);
     CHECK(!f.read(out.data(), out.size(), &ts));
     CHECK_EQ(f.counts().pushed, uint64_t{0});
+    CHECK_EQ(f.counts().fresh, uint64_t{0});
 }
 
 TEST(latest_frame_from_threads)
@@ -244,4 +317,7 @@ TEST(latest_frame_from_threads)
     pusher.join();
     CHECK(reads > 0);
     CHECK_EQ(torn, uint64_t{0});
+    const LatestFrame::Counts n = f.counts();
+    CHECK_EQ(n.read, reads);
+    CHECK(n.fresh >= 1 && n.fresh <= n.read && n.fresh <= n.pushed);
 }

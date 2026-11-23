@@ -554,7 +554,7 @@ if(TARGET van_runtime_android)
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     target_include_directories(van-runtime-test-android PRIVATE
         "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android"
-        "${PROJECT_SOURCE_DIR}/services/tests/support")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/services/tests/support")
     target_compile_definitions(van-runtime-test-android PRIVATE
         "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
     add_dependencies(van-runtime-test-android van_runtime_test_fake_gfx)
