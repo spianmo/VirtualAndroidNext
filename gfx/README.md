@@ -165,6 +165,27 @@ the prefix needs rebuilding.
   color buffer; `glMapBufferRangeDMA` / `glUnmapBufferDMA` look up their
   `length`. Without it a guest process that opens `opengles` could make
   the renderer read and write host memory past its block.
+- `0002-fence-sync-lifetime.patch` (Apache-2.0): an `EmulatedEglFenceSync`
+  (a guest `EGLSyncKHR` on the host) lives until its last reference goes:
+  every user of its handle takes one under the fence registry's lock
+  (`acquireFromHandle()`, refused for a fence being destroyed; the
+  destructor's removal from the registry waits for that lock) and drops it
+  with `decRef()`, an atomic decrement (`rcClientWaitSyncKHR`,
+  `rcWaitSyncKHR`, `rcIsSyncSignaled`, `rcDestroySyncKHR`, and
+  `rcTriggerWait` / `asyncWaitForGpuWithCb`, whose reference the sync
+  thread's wait drops at its end); the guest's reference is dropped once,
+  by `rcDestroySyncKHR` or, for a fence destroyed when signaled, by the
+  timeline's sweep 16 steps after a native fence's creation, whichever
+  comes first (`releaseGuestRef()`); the timeline's own reference keeps a
+  native fence alive until the sweep drops it. Without it the guest's
+  reference of a native fence destroyed when signaled was dropped twice
+  (the guest's `eglDestroySyncKHR` after duplicating the fd, then the
+  sweep) when a wait for it was queued for the driver lock behind the sync
+  thread's wait for a slow fence (llvmpipe under load): the fence was
+  freed under the wait, whose `decRef()` then decremented the free-list
+  pointer of the freed heap chunk, and a later allocation crashed the
+  kernel process (`SIGSEGV` in `malloc_consolidate()` on a render thread,
+  about one Android boot in 20 on the build server).
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -345,6 +366,7 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
 | `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
 | `gfx-dma-buffers` | integration | a GLES 3.0 context and a GL buffer: `glMapBufferRangeDMA` copies it into the fake device memory and `glUnmapBufferDMA` back, in place; a range past the block or without memory is refused (nothing written there or after it, `GL_FALSE`, the buffer unchanged) |
+| `gfx-sync-lifetime` | integration | fence lifetime against the sync thread (`patches/0002`): a native fence F destroyed by the host when signaled, which the guest destroys at once; 15 trigger waits move the sync thread's timeline; the sync thread's wait for a slow fence G (a GLES 3 full-screen draw whose fragment shader loops, calibrated to at least 300 ms) holds the driver lock while four guest connections wait for F (`rcClientWaitSyncKHR`) queued behind it; G's end is the timeline's 16th step. Every wait for F must return `EGL_CONDITION_SATISFIED_KHR`, and 64 fences on F's connection must follow, with glibc's per-thread heap caches off (`GLIBC_TUNABLES=glibc.malloc.tcache_count=0`; on macOS `MallocNanoZone=0`), so that a write to a freed fence corrupts the free list the next allocation of its size reads. Without the patch one wait returns `EGL_FALSE` and the process dies of `SIGSEGV` (10 of 10 runs on the build server) |
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
 library) and an EGL driver; they run each case in its own process (one

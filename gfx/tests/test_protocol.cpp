@@ -495,18 +495,35 @@ enum : uint32_t {
     OP_rcReadColorBuffer = 10023,
     OP_rcUpdateColorBuffer = 10024,
     OP_rcCreateSyncKHR = 10029,
+    OP_rcClientWaitSyncKHR = 10030,
+    OP_rcDestroySyncKHR = 10032,
     OP_rcSetPuid = 10033,
     OP_rcUpdateColorBufferDMA = 10034,
     OP_rcReadColorBufferDMA = 10064,
+    OP_glAttachShader = 2049,
     OP_glBindBuffer = 2051,
     OP_glBufferData = 2060,
     OP_glClear = 2063,
     OP_glClearColor = 2064,
+    OP_glCompileShader = 2068,
+    OP_glCreateProgram = 2073,
+    OP_glCreateShader = 2074,
     OP_glDisable = 2086,
+    OP_glDrawArrays = 2088,
     OP_glEnable = 2090,
-    OP_glScissor = 2144,
+    OP_glFlush = 2093,
     OP_glGenBuffers = 2097,
+    OP_glGetProgramiv = 2112,
+    OP_glGetProgramInfoLog = 2113,
+    OP_glGetShaderiv = 2115,
+    OP_glGetShaderInfoLog = 2116,
+    OP_glGetUniformLocation = 2124,
+    OP_glLinkProgram = 2137,
+    OP_glScissor = 2144,
+    OP_glUniform1f = 2159,
+    OP_glUseProgram = 2178,
     OP_glViewport = 2189,
+    OP_glShaderString = 2254,
     OP_glMapBufferRangeDMA = 2459,
     OP_glUnmapBufferDMA = 2460,
 };
@@ -700,6 +717,171 @@ std::vector<uint8_t> gradient(uint32_t w, uint32_t h)
         }
     }
     return img;
+}
+
+// ---- fence lifetime (sync_lifetime) ------------------------------------------------
+
+constexpr uint32_t EGL_SYNC_FENCE_KHR = 0x30F9, EGL_SYNC_NATIVE_FENCE_ANDROID = 0x3144;
+constexpr int32_t EGL_CONDITION_SATISFIED_KHR = 0x30F6;
+constexpr int32_t EGL_SYNC_FLUSH_COMMANDS_BIT_KHR = 0x1;
+constexpr uint32_t GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81,
+                   GL_LINK_STATUS = 0x8B82, GL_TRIANGLES = 0x0004;
+
+// A guest connection (its own render thread) with a GLES 3 context current
+// on a window surface of w x h and a fragment shader whose cost is a
+// uniform: a draw that keeps the renderer's GPU (llvmpipe: its rasterizer
+// threads) busy for as long as the test wants
+struct Conn {
+    GuestPipe pipe;
+    Gl gl{pipe};
+    GuestPipe ref;
+    uint32_t program = 0;
+    int32_t loop = -1;
+};
+
+constexpr char kVertexShader[] =
+    "#version 300 es\n"
+    "void main() {\n"
+    "    vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);\n"
+    "    gl_Position = vec4(p, 0.0, 1.0);\n"
+    "}\n";
+constexpr char kSlowFragmentShader[] =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "uniform float n;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    float a = gl_FragCoord.x * 0.001 + gl_FragCoord.y;\n"
+    "    for (float i = 0.0; i < n; i += 1.0) a = fract(sin(a) * 43758.5453 + 0.25);\n"
+    "    color = vec4(a, 0.5, 0.25, 1.0);\n"
+    "}\n";
+
+uint32_t compile_shader(Gl& gl, uint32_t type, const char* source)
+{
+    const uint32_t shader = gl.call(OP_glCreateShader, {type}, true);
+    REQUIRE(shader);
+    // with its terminating NUL, as the guest's encoder sends it
+    const uint32_t len = static_cast<uint32_t>(std::strlen(source)) + 1;
+    Packet p(OP_glShaderString);
+    p.u32(shader).in(source, len).i32(static_cast<int32_t>(len));
+    gl.send(p);
+    gl.call(OP_glCompileShader, {shader}, false);
+    Packet q(OP_glGetShaderiv);
+    q.u32(shader).u32(GL_COMPILE_STATUS).out(4);
+    gl.send(q);
+    const uint32_t compiled = gl.u32();
+    if (compiled != 1) {
+        Packet r(OP_glGetShaderInfoLog);
+        r.u32(shader).i32(1024).out(4).out(1024);
+        gl.send(r);
+        (void)gl.u32();
+        const std::vector<uint8_t> log = gl.bytes(1024);
+        std::fprintf(stderr, "shader: %.*s\n", 1024, reinterpret_cast<const char*>(log.data()));
+    }
+    REQUIRE(compiled == 1);
+    return shader;
+}
+
+std::unique_ptr<Conn> open_conn(uint64_t puid, uint32_t w, uint32_t h)
+{
+    auto c = std::make_unique<Conn>();
+    Gl& gl = c->gl;
+    open_gl(c->pipe, gl, puid);
+    REQUIRE(gl.renderer_version() == 1);
+    const uint32_t config = gl.choose_config();
+    REQUIRE(config != 0xffffffffu);
+    const uint32_t ctx = gl.call(OP_rcCreateContext, {config, 0, GLES_API_3_0}, true);
+    const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, w, h}, true);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {w, h, GL_RGBA}, true);
+    REQUIRE(ctx && surf && cb);
+    REQUIRE(c->ref.connect("refcount"));
+    REQUIRE(c->ref.write_all(&cb, 4));
+    gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
+    REQUIRE(gl.call(OP_rcMakeCurrent, {ctx, surf, surf}, true) == 1);
+    gl.call(OP_glViewport, {0, 0, w, h}, false);
+    const uint32_t vs = compile_shader(gl, GL_VERTEX_SHADER, kVertexShader);
+    const uint32_t fs = compile_shader(gl, GL_FRAGMENT_SHADER, kSlowFragmentShader);
+    c->program = gl.call(OP_glCreateProgram, {}, true);
+    REQUIRE(c->program);
+    gl.call(OP_glAttachShader, {c->program, vs}, false);
+    gl.call(OP_glAttachShader, {c->program, fs}, false);
+    gl.call(OP_glLinkProgram, {c->program}, false);
+    Packet q(OP_glGetProgramiv);
+    q.u32(c->program).u32(GL_LINK_STATUS).out(4);
+    gl.send(q);
+    REQUIRE(gl.u32() == 1);
+    gl.call(OP_glUseProgram, {c->program}, false);
+    Packet u(OP_glGetUniformLocation);
+    u.u32(c->program).in("n", 2);
+    gl.send(u);
+    c->loop = static_cast<int32_t>(gl.u32());
+    REQUIRE(c->loop >= 0);
+    return c;
+}
+
+// A full-screen draw of n iterations per pixel, flushed
+void slow_draw(Conn& c, float n)
+{
+    Packet u(OP_glUniform1f);
+    u.i32(c.loop).f32(n);
+    c.gl.send(u);
+    c.gl.call(OP_glDrawArrays, {GL_TRIANGLES, 0, 3}, false);
+    c.gl.call(OP_glFlush, {}, false);
+}
+
+// rcCreateSyncKHR: a native fence (EGL_SYNC_NATIVE_FENCE_ANDROID, as the
+// guest's eglDupNativeFenceFDANDROID path makes) or a plain one
+uint64_t create_sync(Gl& gl, bool native, bool destroy_when_signaled, uint64_t* thread = nullptr)
+{
+    const int32_t attribs[] = {0x3145 /* EGL_SYNC_NATIVE_FENCE_FD_ANDROID */,
+                               -1 /* EGL_NO_NATIVE_FENCE_FD_ANDROID */, 0x3038};
+    const int32_t none[] = {0x3038};
+    Packet p(OP_rcCreateSyncKHR);
+    if (native) {
+        p.u32(EGL_SYNC_NATIVE_FENCE_ANDROID).in(attribs, sizeof(attribs)).u32(sizeof(attribs));
+    } else {
+        p.u32(EGL_SYNC_FENCE_KHR).in(none, sizeof(none)).u32(sizeof(none));
+    }
+    p.i32(destroy_when_signaled ? 1 : 0).out(8).out(8);
+    gl.send(p);
+    const uint64_t sync = gl.u64();
+    const uint64_t t = gl.u64();
+    if (thread) *thread = t;
+    return sync;
+}
+
+int32_t client_wait_sync(Gl& gl, uint64_t sync, uint64_t timeout_ns)
+{
+    Packet p(OP_rcClientWaitSyncKHR);
+    p.u64(sync).i32(EGL_SYNC_FLUSH_COMMANDS_BIT_KHR).u64(timeout_ns);
+    gl.send(p);
+    return static_cast<int32_t>(gl.u32());
+}
+
+int32_t destroy_sync(Gl& gl, uint64_t sync)
+{
+    Packet p(OP_rcDestroySyncKHR);
+    p.u64(sync);
+    gl.send(p);
+    return static_cast<int32_t>(gl.u32());
+}
+
+// goldfish_sync's TRIGGER_HOST_WAIT for a native fence, then the timeline's
+// signal (the sync thread's wait for the fence ended)
+void trigger_wait(uint64_t sync, uint64_t thread, uint64_t timeline)
+{
+    const VanGfxTriggerWaitFn trigger = g_sync.trigger.load();
+    REQUIRE(trigger);
+    trigger(sync, thread, timeline);
+}
+
+bool timeline_signalled(uint64_t timeline, std::chrono::milliseconds timeout)
+{
+    std::unique_lock lock(g_sync.mu);
+    return g_sync.cv.wait_for(lock, timeout, [timeline] {
+        return std::any_of(g_sync.incs.begin(), g_sync.incs.end(),
+                           [timeline](const std::pair<uint64_t, uint32_t>& i) { return i.first == timeline; });
+    });
 }
 
 }  // namespace
@@ -1304,6 +1486,119 @@ TEST(teardown_racing_opens)
     CHECK(unclosed.load() == 0);
     const VanGfxInfo i = info();
     CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
+}
+
+// The lifetime of the renderer's fences (EmulatedEglFenceSync) against
+// its sync thread (gfx/README.md, Patches): a native fence F that the guest
+// destroyed at once, while guest threads wait for it queued for the
+// renderer's driver lock behind the sync thread's wait for a slow fence,
+// must stay alive until the last of those waits ends, although the end of
+// that slow wait moves the sync thread's timeline past F. The heap's
+// per-thread caches are off in this case (GLIBC_TUNABLES): a write to a
+// freed fence corrupts the free list that the next allocation of its size
+// on F's connection reads.
+TEST(sync_lifetime)
+{
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    // A: the fence F; B: the slow fence G that the sync thread waits for;
+    // C: fast fences; W: the guest threads that wait for F
+    constexpr int kWaiters = 4;
+    std::unique_ptr<Conn> a = open_conn(puid, 64, 64);
+    std::unique_ptr<Conn> b = open_conn(puid, 512, 512);
+    std::unique_ptr<Conn> c = open_conn(puid, 64, 64);
+    std::vector<std::unique_ptr<Conn>> w;
+    for (int i = 0; i < kWaiters; i++) w.push_back(open_conn(puid, 64, 64));
+
+    // How many iterations make a draw on B take 300 ms (its fence's wait)
+    float n = 64;
+    std::chrono::milliseconds slow{0};
+    const auto calibration_end = std::chrono::steady_clock::now() + 60s;
+    for (;;) {
+        slow_draw(*b, n);
+        const uint64_t s = create_sync(b->gl, false, false);
+        REQUIRE(s);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(client_wait_sync(b->gl, s, 20000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+        slow = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+        CHECK(destroy_sync(b->gl, s) == 0);
+        if (slow >= 300ms || n >= (1 << 24) || std::chrono::steady_clock::now() >= calibration_end) break;
+        n *= slow < 20ms ? 8 : 2;
+    }
+    std::printf("slow draw: %.0f iterations per pixel, %lld ms\n", n, static_cast<long long>(slow.count()));
+    REQUIRE(slow >= 300ms);
+
+    // 1. F on A: a native fence the host destroys once signaled, which the
+    //    guest destroys at once (its eglDestroySyncKHR after the fd was
+    //    duplicated). The sync thread's timeline keeps F for 16 of its
+    //    steps.
+    uint64_t thread = 0;
+    const uint64_t f = create_sync(a->gl, true, true, &thread);
+    REQUIRE(f && thread);
+    CHECK(destroy_sync(a->gl, f) == 0);
+    // 2. Fifteen fences on C, each waited for by the sync thread: its
+    //    timeline takes 15 steps
+    for (uint64_t i = 1; i <= 15; i++) {
+        const uint64_t fi = create_sync(c->gl, true, true);
+        REQUIRE(fi);
+        trigger_wait(fi, thread, 1000 + i);
+        REQUIRE(timeline_signalled(1000 + i, 10s));
+        CHECK(destroy_sync(c->gl, fi) == 0);
+    }
+    // (each step follows its signal)
+    std::this_thread::sleep_for(100ms);
+    // 3. G after B's slow draw: the sync thread waits for it holding the
+    //    driver lock; its end is the 16th step, which drops the timeline's
+    //    hold on F
+    slow_draw(*b, n);
+    const uint64_t g = create_sync(b->gl, true, true);
+    REQUIRE(g);
+    trigger_wait(g, thread, 2000);
+    std::this_thread::sleep_for(100ms);
+    // 4. Guest threads wait for F meanwhile (eglClientWaitSyncKHR): each
+    //    wait uses F from its lookup to its end, queued for the driver
+    //    lock behind G's
+    const auto t_w = std::chrono::steady_clock::now();
+    std::vector<std::thread> waiters;
+    std::vector<std::atomic<int32_t>> waited(kWaiters);
+    for (int i = 0; i < kWaiters; i++) {
+        waited[i].store(-1);
+        waiters.emplace_back([&, i] {
+            try {
+                waited[i].store(client_wait_sync(w[i]->gl, f, 30000000000ull));
+            } catch (const gfx_test::Abort&) {
+            }
+        });
+    }
+    const bool g_signalled = timeline_signalled(2000, 30s);
+    const long long g_at =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_w).count();
+    for (std::thread& t : waiters) t.join();
+    CHECK(g_signalled);
+    std::printf("G signalled %lld ms after the waits for F began; their results:", g_at);
+    for (int i = 0; i < kWaiters; i++) std::printf(" 0x%x", static_cast<unsigned>(waited[i].load()));
+    std::printf("\n");
+    for (int i = 0; i < kWaiters; i++) CHECK(waited[i].load() == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(destroy_sync(b->gl, g) == 0);
+
+    // 5. Allocations of a fence's size on A go on: fences on A
+    for (int i = 0; i < 64; i++) {
+        const uint64_t s = create_sync(a->gl, false, false);
+        REQUIRE(s);
+        CHECK(client_wait_sync(a->gl, s, 5000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+        CHECK(destroy_sync(a->gl, s) == 0);
+    }
+    std::printf("64 fences after F\n");
+
+    std::vector<Conn*> conns = {a.get(), b.get(), c.get()};
+    for (auto& x : w) conns.push_back(x.get());
+    for (Conn* x : conns) {
+        CHECK(x->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+        x->ref.close();
+        x->pipe.close();
+    }
+    proc.close();
 }
 
 int main(int argc, char** argv)
