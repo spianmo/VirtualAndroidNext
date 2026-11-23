@@ -21,9 +21,9 @@ guest on the iPhone).
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (the Simulator), where a start fails |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift` | the running guest on iOS: the full-screen guest screen and the display view (Metal blit of the frame's IOSurface, touches) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
@@ -92,7 +92,9 @@ kernel image and bundles: `stage` writes every notice and refuses a prefix
 that lacks one, `check` fails a bundle without them (or without the
 kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
-the log bundle's zip, the touch tracker's finger ids).
+the log bundle's zip, the touch tracker's finger ids, an input method's
+composition: what each edit commits, Return and Backspace with and
+without a composition, the hardware keys that go to the guest).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -266,7 +268,26 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
   deferred. Below the display: Back, Home and Recents (the virtio keyboard's
-  KEY_BACK, KEY_HOME, KEY_APPSELECT).
+  KEY_BACK, KEY_HOME, KEY_APPSELECT) and the keyboard button.
+- Keyboard: the keyboard button makes the text input
+  (`GuestTextInputView`, a `UITextInput`) the first responder, so the iOS
+  keyboard shows (with a hardware keyboard only its bar), and again hides
+  it; the display shrinks to the space above the keyboard. The input's
+  document is only the input method's composition (`GuestComposition`):
+  marked text (Chinese, Japanese and Korean keyboards) is shown at the
+  bottom of the display until it is committed; committed text goes to the
+  guest with `van_vm_text()` (US-layout keys, everything else through the
+  guest's clipboard and paste key, as the viewer's), Return without a
+  composition is the Enter key, Backspace without one the Backspace key; a
+  composition still marked when the keyboard is hidden is committed. No
+  autocorrection, capitalisation or smart punctuation. A hardware
+  keyboard's keys that are not text (Escape, Tab, F1-F4, F10, Home, End,
+  forward Delete, the arrows, volume) and every key with Control go to
+  the virtio keyboard as the stock layout's keys (Shift around a key that
+  has it held; `GuestKeys.hidGoesToGuest`), except while the input method
+  composes, which then gets them; the other keys reach the input method.
+  Command-V pastes the host's clipboard, Command-C and Command-X copy and
+  cut in the guest, Command-A selects all (Control-A).
 - The menu: Export log bundle (the share sheet), Save screenshot (the
   renderer's readback, `van_vm_read_screen()`, as a PNG), Paste the
   clipboard (the host's text through the guest's paste).
@@ -274,8 +295,9 @@ guest), development-signed with both kernel entitlements (Signing).
   `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
   every state with the time since the start, the vCPUs and the adb port,
   the boot time with the footprint and `os_proc_available_memory()` at
-  boot completion and 60 s later, the frames shown; `screen.png` with
-  `-VANReadbackPeriod`), which `tools/dev/ios-device pull-logs` copies.
+  boot completion and 60 s later, the frames shown, the app's scene phase
+  changes while a guest runs; `screen.png` with `-VANReadbackPeriod`),
+  which `tools/dev/ios-device pull-logs` copies.
 
 The developer path to a booting app, with a Mac that has the image
 installed (`vanimg install`, the viewer's or the app's store):
@@ -306,8 +328,10 @@ app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port
   a tap at the launcher's Phone icon goes through the display's UIKit
   touches, and a screenshot after it is attached (exported to
   `<output dir>/attachments/`); the guest's logcat (`pull-logs`) has the
-  dialer's activity started from the launcher. Installing the test build
-  keeps the app's data.
+  dialer's activity started from the launcher; a tap on the dialer's
+  search field, the keyboard button, and `android` typed on the iOS
+  keyboard (a screenshot). Installing the test build keeps the app's
+  data.
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`

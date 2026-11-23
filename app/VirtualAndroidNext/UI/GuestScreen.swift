@@ -4,7 +4,9 @@
 // GuestDisplayUIView) between a status bar (the state and the boot time,
 // Stop, a menu with the log bundle, the readback screenshot and the
 // host's clipboard pasted) and the Android navigation keys (Back, Home,
-// Recents: the virtio keyboard's keys). While the guest starts, boots or
+// Recents: the virtio keyboard's keys) with the keyboard's toggle (text to
+// the guest, GuestTextInput; the input method's composition is shown at
+// the bottom of the display until it is committed). While the guest starts, boots or
 // has failed, its state is shown over the display; a failure offers the
 // log bundle. Closing leaves a running guest running; the Device tab
 // opens it again.
@@ -16,12 +18,30 @@ struct GuestScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var shared: ShareItem?
     @State private var message: String?
+    @State private var keyboard = false
+    @State private var composition = ""
 
     var body: some View {
         VStack(spacing: 0) {
             statusBar
             GuestDisplay()
                 .overlay { stateOverlay }
+                .overlay(alignment: .bottom) {
+                    if !composition.isEmpty {
+                        Text(composition)
+                            .font(.title3)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(.bottom, 16)
+                            .accessibilityIdentifier("guest.composition")
+                    }
+                }
+                .background {
+                    GuestTextInput(active: $keyboard, composition: $composition)
+                        .frame(width: 1, height: 1)
+                        .opacity(0.01)
+                }
             navigationKeys
         }
         .background(Color.black.ignoresSafeArea())
@@ -128,9 +148,22 @@ struct GuestScreen: View {
             navigationKey("arrowtriangle.backward", label: "Back", code: GuestKeys.back)
             navigationKey("circle", label: "Home", code: GuestKeys.home)
             navigationKey("square", label: "Recents", code: GuestKeys.appSwitch)
+            Button {
+                keyboard.toggle()
+            } label: {
+                Image(systemName: keyboard ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.title3)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .foregroundStyle(.white)
+            .accessibilityLabel(keyboard ? "Hide the keyboard" : "Show the keyboard")
+            .accessibilityIdentifier("guest.keyboard")
         }
         .padding(.vertical, 6)
         .disabled(session.phase != .running)
+        .onChange(of: session.phase) { _, phase in
+            if phase != .running { keyboard = false }
+        }
     }
 
     private func navigationKey(_ symbol: String, label: String, code: UInt16) -> some View {

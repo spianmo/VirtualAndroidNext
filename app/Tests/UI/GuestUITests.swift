@@ -9,7 +9,9 @@
 // (a device screenshot is attached), and a real tap on the launcher's
 // Phone icon in the display goes through UIKit's touches to the guest (a
 // screenshot after it is attached; the activity it starts is in the
-// guest's logcat). Each wait is bounded.
+// guest's logcat); then a tap on the dialer's search field and text typed
+// on the iOS keyboard (the keyboard button) reach it (a screenshot). Each
+// wait is bounded.
 import XCTest
 
 final class GuestUITests: XCTestCase {
@@ -17,6 +19,8 @@ final class GuestUITests: XCTestCase {
     private static let guestSize = CGSize(width: 720, height: 1280)
     /// The stock launcher's Phone icon in the hotseat at 720 x 1280, 320 dpi
     private static let phoneIcon = CGPoint(x: 102, y: 1018)
+    /// The dialer's "Search contacts" field there
+    private static let dialerSearch = CGPoint(x: 256, y: 112)
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -53,15 +57,32 @@ final class GuestUITests: XCTestCase {
 
         let display = app.descendants(matching: .any)["guest.display"]
         XCTAssertTrue(display.exists, "the display")
-        let frame = display.frame
-        let scale = min(frame.width / Self.guestSize.width, frame.height / Self.guestSize.height)
-        let shown = CGSize(width: Self.guestSize.width * scale, height: Self.guestSize.height * scale)
-        let x = (frame.width - shown.width) / 2 + Self.phoneIcon.x * scale
-        let y = (frame.height - shown.height) / 2 + Self.phoneIcon.y * scale
-        display.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
+        tap(display, at: Self.phoneIcon)
         Thread.sleep(forTimeInterval: 20)
         attach(XCUIScreen.main.screenshot(), "after the tap on Phone")
         XCTAssertEqual(state.label, "Running")
+
+        // text: the search field, then the iOS keyboard
+        tap(display, at: Self.dialerSearch)
+        Thread.sleep(forTimeInterval: 5)
+        app.buttons["guest.keyboard"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "the iOS keyboard")
+        app.typeText("android")
+        Thread.sleep(forTimeInterval: 10)
+        attach(XCUIScreen.main.screenshot(), "typed into the dialer's search")
+        app.buttons["guest.keyboard"].tap()
+        XCTAssertEqual(state.label, "Running")
+    }
+
+    /// A tap at a guest pixel of the display (aspect-fit in the element)
+    @MainActor
+    private func tap(_ display: XCUIElement, at p: CGPoint) {
+        let frame = display.frame
+        let scale = min(frame.width / Self.guestSize.width, frame.height / Self.guestSize.height)
+        let shown = CGSize(width: Self.guestSize.width * scale, height: Self.guestSize.height * scale)
+        let x = (frame.width - shown.width) / 2 + p.x * scale
+        let y = (frame.height - shown.height) / 2 + p.y * scale
+        display.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
     }
 
     private func attach(_ shot: XCUIScreenshot, _ name: String) {

@@ -32,6 +32,7 @@ enum AppTab: Hashable {
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var guest: GuestSession
+    @Environment(\.scenePhase) private var scenePhase
     @State private var tab: AppTab = .library
     @State private var showGuest = false
 
@@ -58,6 +59,10 @@ struct RootView: View {
                 model.startGuest(image, session: guest, resetData: model.launchOptions.resetData)
                 showGuest = true
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // in the session log: the guest's time in the background
+            if guest.isActive { guest.log("app \(phase)") }
         }
         .fullScreenCover(isPresented: $showGuest) {
             GuestScreen().environmentObject(guest)
