@@ -58,9 +58,10 @@ Both apps build, pass `codesign --verify --deep --strict`, install and pass
 every step of `darwin image smp release stop kernel`, signed with a
 development certificate and get-task-allow; `VanHostCheckFull` (both
 entitlements, built with `--bundle-id <VAN_BUNDLE_ID>.m0spike.full` while
-Xcode could not make a profile for its own bundle id) also re-signed
-without get-task-allow (`--no-get-task-allow`), with the same results.
-A value below is the range over the three runs:
+Xcode could not make a profile for its own bundle id) three times, once
+re-signed without get-task-allow (`--no-get-task-allow`), `VanHostCheck`
+once, all with the same results. A value below is the range over the
+four runs:
 
 - `darwin`: every check of `runtime-kernel-host-darwin`; the window at
   `0x70_0000_0000` (the search from 1 TiB fails, the one from 2^38 finds
@@ -74,8 +75,8 @@ A value below is the range over the three runs:
   the reused window keeps the text's alias (iOS refuses to replace an
   executable mapping, `KERN_PROTECTION_FAILURE`).
 - `release`: two runs that wrote 32 MiB of RAM each; resident memory
-  11777-12225 KiB after each of them (7361-7505 KiB before the first).
-- `stop`: runs on 4 and 2 vCPUs ended 102-106 ms after the stop request
+  11777-12225 KiB after each of them (7249-7505 KiB before the first).
+- `stop`: runs on 4 and 2 vCPUs ended 101-106 ms after the stop request
   (result 257), every vCPU started, then the smp checks in a new window at
   `0x70_4000_0000` (another layout).
 - `kernel`: `VanKernel.framework` with `mem=512M console=hvc0` on 4 vCPUs in
