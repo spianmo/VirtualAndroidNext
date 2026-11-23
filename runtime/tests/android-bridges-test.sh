@@ -18,9 +18,13 @@
 #            locations on) shows the host's colour bars in its preview
 #            (screencap: each bar within 3 per channel); the preview
 #            stream makes at least 20 frames a second (its frame count
-#            and timestamps, in one of up to 6 windows of 10 s: the young
-#            guest's own work may slow the first); a photo has full-range levels
-#            (0..255), the bars within 8 and the fix as its position
+#            and timestamps) and at least 20 of the host's frames a second
+#            reach the guest new (the synthetic host's counts of the
+#            camera's latest-frame buffer: the preview repeats the latest
+#            frame when none came), both in one of up to 6 windows of 10 s
+#            (the young guest's own work may slow the first); a photo has
+#            full-range levels (0..255), the bars within 8 and the fix as
+#            its EXIF position
 #   sensors  guest-probe (tests/bridges/guest_probe.c, built here with
 #            clang --target=aarch64-linux-android30 and the system's ld
 #            against the running guest's own libc.so and libandroid.so)
@@ -33,8 +37,11 @@
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
 #            report but the known failures of PLAN items not done yet
-#            (Bluetooth, the modem, UWB, media.c2's SIGSYS), which are
-#            listed
+#            (Bluetooth: no controller, so no Bluetooth in the kernel and
+#            the HAL fails and restarts; the modem, UWB, media.c2's
+#            SIGSYS), which are listed, and no process that keeps more
+#            than 0.75 of a vCPU busy over 20 s (/proc/<pid>/stat) but
+#            UWB's bug report
 #   offs     with the camera and location on, a stop request (the
 #            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
 #            no guest shutdown) ends the run within 120 s; the runtime
@@ -140,8 +147,8 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
 stop_file=$scratch/stop-request
 rm -f "$stop_file"
 start=$(date +%s)
-VAN_BRIDGES_STOP_FILE=$stop_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa "$launcher" "${args[@]}" </dev/null \
-	>"$scratch/run.out" 2>&1 &
+VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
 	kill -TERM "$runner" 2>/dev/null || true
@@ -272,6 +279,9 @@ start_camera2() {
 }
 
 lat=51.477928 lon=-0.001545  # test_host.cpp's fix
+# The synthetic host's latest counts of camera 0 (one line a second while
+# it is on)
+host_counts() { grep -a '^van-run-bridges: camera 0 counts at ' "$logs/kernel.log" | tail -n 1 || true; }
 
 stage_camera() {
 	local fq_r fq_g n try pics xy t new
@@ -300,16 +310,21 @@ stage_camera() {
 	# own work (the known failures' restarts among it) may slow the first
 	n=0
 	adb 'dumpsys media.camera' >"$out/camera-1.txt"
+	host_counts >"$out/camera-1.host"
 	for try in 1 2 3 4 5 6; do
 		sleep 10
 		adb 'dumpsys media.camera' >"$out/camera-2.txt"
-		if python3 -I -B "$check" fps "$out/camera-1.txt" "$out/camera-2.txt" --min 20; then
+		host_counts >"$out/camera-2.host"
+		if python3 -I -B "$check" fps "$out/camera-1.txt" "$out/camera-2.txt" --min 20 \
+			--host "$out/camera-1.host" "$out/camera-2.host"; then
 			n=1
 			break
 		fi
 		mv "$out/camera-2.txt" "$out/camera-1.txt"
+		mv "$out/camera-2.host" "$out/camera-1.host"
 	done
-	[ "$n" -eq 1 ] || fail "the preview made fewer than 20 frames a second in each of 6 windows of 10 s"
+	[ "$n" -eq 1 ] ||
+		fail "the preview made fewer than 20 frames a second, or fewer of the host's reached it, in each of 6 windows of 10 s"
 	# a photo
 	pics=$(adb 'ls /sdcard/Pictures /sdcard/DCIM/Camera 2>/dev/null' | grep -c '\.jpg' || true)
 	t=$(( $(date +%s) + 120 ))
@@ -411,12 +426,16 @@ stage_battery() {
 }
 
 stage_health() {
+	# every process's CPU time, 20 s apart: no busy loop
+	adb 'cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null' >"$out/proc-0.txt"
+	sleep 20
+	adb 'cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null' >"$out/proc-1.txt"
 	adb 'logcat -b crash -d' >"$out/crash.txt"
 	adb 'dumpsys window windows' >"$out/windows.txt"
 	adb 'getprop' >"$out/props.txt"
 	alive
-	python3 -I -B "$check" health "$logs/logcat.log" "$out/crash.txt" "$out/windows.txt" "$out/props.txt" ||
-		fail "health"
+	python3 -I -B "$check" health "$logs/logcat.log" "$out/crash.txt" "$out/windows.txt" "$out/props.txt" \
+		--busy "$out/proc-0.txt" "$out/proc-1.txt" || fail "health"
 	say "health: PASS"
 }
 

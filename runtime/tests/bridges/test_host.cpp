@@ -13,7 +13,10 @@
 //              red, blue, black, left to right; 100 % bars, which BT.601 in
 //              either range shows as 0 and 255 only), a black and white
 //              16-pixel checker in the top-left quarter and a blue square
-//              moving across the middle, at 30 frames a second
+//              moving across the middle, at 30 frames a second; every
+//              second the camera's latest-frame counts (android_host.h,
+//              camera_counts(): "camera 0 counts at T s: pushed P, read R,
+//              new N", T on the host's steady clock)
 //   sensors    acceleration: gravity (9.81 m/s^2) turning in the x-y plane,
 //              one turn every 20 s (x = g sin wt, y = g cos wt, z = 0);
 //              gyroscope (0, 0, w) with w = 2 pi / 20 rad/s; magnetic field
@@ -29,12 +32,17 @@
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
-//              of the run turns off what the guest left on
+//              of the run turns off what the guest left on; the file is
+//              watched for VAN_BRIDGES_STOP_WAIT seconds (default 3600)
 //
 // Every callback and step is a line "van-run-bridges: ..." on standard
-// error (the kernel process's: <logs>/kernel.log).
+// error (the kernel process's: <logs>/kernel.log). The callbacks keep
+// vm.h's rules as an application's must (they run with the pipe lock
+// held): they only record what they got under a short lock, and the
+// feeder thread writes their lines (the last ones at the process's exit).
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -67,9 +75,11 @@ constexpr float kPressure = 1000.5f;
 constexpr van_vm_location kFix = {51.477928, -0.001545, 46.0, 0.0, 0.0, 5.0};
 constexpr auto kFramePeriod = std::chrono::microseconds(33333);
 constexpr auto kBatteryStep = std::chrono::seconds(15);
+constexpr auto kCountsPeriod = std::chrono::seconds(1);
 constexpr uint32_t kSensors[] = {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_MAGNETIC_FIELD,
                                  VAN_VM_SENSOR_PRESSURE};
 
+// A line on standard error (never from a callback: note())
 void say(const char* format, ...) __attribute__((format(printf, 1, 2)));
 void say(const char* format, ...)
 {
@@ -94,12 +104,37 @@ struct State {
     bool boot_completed = false;
     bool audio_on[2] = {};
     uint32_t audio_rate[2] = {}, audio_channels[2] = {};
+    std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
 };
 
 State& state()
 {
     static auto* s = new State;
     return *s;
+}
+
+// A callback's line, kept for the feeder (no I/O under the pipe lock); the
+// caller holds state().mu
+void note(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void note(const char* format, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    state().lines.emplace_back(line);
+}
+
+// The callbacks' lines so far, written out (the feeder, and at the exit)
+void write_lines()
+{
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lock(state().mu);
+        lines.swap(state().lines);
+    }
+    for (const auto& l : lines) say("%s", l.c_str());
 }
 
 // ---- the camera's frames ----
@@ -157,7 +192,9 @@ void feed()
     uint64_t speaker_frames = 0, speaker_nonzero = 0, mic_frames = 0;
     double tone_phase = 0;
     auto next_audio_log = t0;
+    auto next_counts = t0;
     for (;;) {
+        write_lines();
         const auto now = Clock::now();
         bool camera, location, booted, audio_on[2];
         uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2];
@@ -193,6 +230,13 @@ void feed()
             }
             next_frame += kFramePeriod;
             if (next_frame < now) next_frame = now + kFramePeriod;
+        }
+        if (camera && now >= next_counts) {
+            const android::CameraCounts c = android::camera_counts(0);
+            say("camera 0 counts at %.3f s: pushed %llu, read %llu, new %llu",
+                std::chrono::duration<double>(now - t0).count(), static_cast<unsigned long long>(c.pushed),
+                static_cast<unsigned long long>(c.read), static_cast<unsigned long long>(c.fresh));
+            next_counts = now + kCountsPeriod;
         }
         // sensors
         const double t = std::chrono::duration<double>(now - t0).count();
@@ -270,10 +314,18 @@ void feed()
     }
 }
 
-// VAN_BRIDGES_STOP_FILE: the run asked to stop once the file exists
-void watch_stop_file(std::string path)
+// VAN_BRIDGES_STOP_FILE: the run asked to stop once the file exists,
+// watched for VAN_BRIDGES_STOP_WAIT seconds
+void watch_stop_file(std::string path, std::chrono::seconds wait)
 {
-    while (access(path.c_str(), F_OK) != 0) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto deadline = Clock::now() + wait;
+    while (access(path.c_str(), F_OK) != 0) {
+        if (Clock::now() >= deadline) {
+            say("no stop file within %lld s; not watched any longer", static_cast<long long>(wait.count()));
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
     say("stop requested (%s)", path.c_str());
     if (van_kernel_host_request_stop() != 0) say("no kernel runs to stop");
 }
@@ -282,9 +334,14 @@ void start_feeder()
 {
     static std::once_flag once;
     std::call_once(once, [] {
+        std::atexit(write_lines);
         van::runtime::start_host_thread(feed).detach();
         if (const char* f = std::getenv("VAN_BRIDGES_STOP_FILE"); f && *f) {
-            van::runtime::start_host_thread([path = std::string(f)] { watch_stop_file(path); }).detach();
+            long long wait = 3600;
+            if (const char* w = std::getenv("VAN_BRIDGES_STOP_WAIT"); w && *w) wait = std::max(1LL, std::atoll(w));
+            van::runtime::start_host_thread([path = std::string(f), wait] {
+                watch_stop_file(path, std::chrono::seconds(wait));
+            }).detach();
         }
     });
 }
@@ -297,9 +354,9 @@ void sensor_enable(void*, int32_t sensor, int32_t on, uint32_t period_ms)
     {
         std::lock_guard lock(state().mu);
         state().sensor_period_ms[sensor] = on ? (period_ms ? period_ms : 10) : 0;
+        if (on) note("sensor %d on, %u ms", sensor, period_ms);
+        else note("sensor %d off", sensor);
     }
-    if (on) say("sensor %d on, %u ms", sensor, period_ms);
-    else say("sensor %d off", sensor);
     start_feeder();
 }
 
@@ -308,8 +365,8 @@ void location_enable(void*, int32_t on)
     {
         std::lock_guard lock(state().mu);
         state().location_on = on != 0;
+        note("location %s", on ? "on" : "off");
     }
-    say("location %s", on ? "on" : "off");
     start_feeder();
 }
 
@@ -322,19 +379,17 @@ int32_t camera_start(void*, uint32_t index, uint32_t width, uint32_t height)
         state().width = width;
         state().height = height;
         state().camera_generation++;
+        note("camera %u start %ux%u", index, width, height);
     }
-    say("camera %u start %ux%u", index, width, height);
     start_feeder();
     return 0;
 }
 
 void camera_stop(void*, uint32_t index)
 {
-    {
-        std::lock_guard lock(state().mu);
-        state().camera_on = false;
-    }
-    say("camera %u stop", index);
+    std::lock_guard lock(state().mu);
+    state().camera_on = false;
+    note("camera %u stop", index);
 }
 
 void audio_stream(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channels)
@@ -345,8 +400,9 @@ void audio_stream(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channe
         state().audio_on[dir] = on != 0;
         state().audio_rate[dir] = rate;
         state().audio_channels[dir] = channels;
+        note("audio %s %s %u Hz, %u channels", dir == VAN_VM_AUDIO_OUT ? "out" : "in", on ? "on" : "off", rate,
+             channels);
     }
-    say("audio %s %s %u Hz, %u channels", dir == VAN_VM_AUDIO_OUT ? "out" : "in", on ? "on" : "off", rate, channels);
     start_feeder();
 }
 
@@ -355,8 +411,8 @@ void boot_completed(void*)
     {
         std::lock_guard lock(state().mu);
         state().boot_completed = true;
+        note("the guest's boot completed");
     }
-    say("the guest's boot completed");
     start_feeder();
 }
 

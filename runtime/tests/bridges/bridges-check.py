@@ -16,11 +16,19 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         red, blue) on at least --min-pixels pixels within --tolerance
         (default 3) of every channel (the preview: 0 and 255 only)
     bridges-check.py fps <dumpsys media.camera> <dumpsys media.camera> [--min N]
+                         [--host <counts line> <counts line>]
         the preview stream's frames (SurfaceTexture) between two captures,
-        by their timestamps: at least --min (default 20) a second
+        by their timestamps: at least --min (default 20) a second; with
+        --host, the synthetic host's camera counts at about the same two
+        times (files with its line "van-run-bridges: camera 0 counts at T
+        s: pushed P, read R, new N"): the frames the guest read new, the
+        host's frames that reached it, at least --min a second as well (the
+        guest's own frame rate counts its reads, which repeat the latest
+        frame without a new one)
     bridges-check.py photo <jpeg> [--lat L --lon L]
         (Pillow) full-range levels (luma down to 4 or less, up to 251 or
-        more), the bars within 8, the EXIF position of the fix if given
+        more), the bars within 8, and with --lat and --lon an EXIF position
+        that is the fix
     bridges-check.py sensors <dumpsys sensorservice> <probe output>
         the host's values (test_host.cpp) in the guest's recent events and
         at the sensor probe: gravity of 9.81 m/s^2 turning in the x-y plane,
@@ -34,9 +42,14 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         discharging, 50 % charging, 100 % on external power, 15 %
         discharging) in their cyclic order, each seen
     bridges-check.py health <logcat> <crash log> <dumpsys window> <getprop>
+                            [--busy <proc stats> <proc stats>]
         no tombstone, ANR, crash or ANR dialog, restart loop (a service
         that ended abnormally 3 times) or bug report, but the known ones of
-        PLAN items not done yet, which are listed (KNOWN)
+        PLAN items not done yet, which are listed (KNOWN); with --busy (two
+        captures of "cat /proc/uptime /proc/[0-9]*/stat"), no process that
+        ran in both used more than 0.75 of a CPU between them (a busy loop,
+        such as a HAL polling for a device that never comes), the known
+        ones (KNOWN_BUSY) listed
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -75,7 +88,9 @@ BATTERY_STEPS = [(80, "3", "false"), (50, "2", "true"), (100, "5", "true"), (15,
 # Failures of the stock image on this board that belong to PLAN items not
 # done yet: listed, not failed
 KNOWN_CRASHES = {
-    # the Bluetooth HAL (its init service and its command line) and app
+    # the Bluetooth HAL (its init service and its command line) and app:
+    # no Bluetooth in the kernel until its port has a controller
+    # (kernel/README.md), so both fail and restart
     "vendor.bluetooth-default": "BT",
     "/vendor/bin/hw/android.hardware.bluetooth-service.default": "BT",
     "com.android.bluetooth": "BT",
@@ -86,6 +101,11 @@ KNOWN_ANRS = {"com.android.phone": "MDM"}
 KNOWN_LOOPS = {"vendor.radio-ranchu": "MDM", "vendor.bluetooth-default": "BT"}
 KNOWN_DIALOGS = {"com.android.bluetooth": "BT", "com.android.phone": "MDM"}
 KNOWN_BUGREPORT = "UWB"
+# Processes allowed to keep a CPU busy: the bug report the UWB failure
+# starts (dumpstate gathers for minutes)
+KNOWN_BUSY = {"dumpstate": "UWB"}
+BUSY_CPU = 0.75
+CLK_TCK = 100  # USER_HZ: /proc's clock ticks
 
 
 class Usage(Exception):
@@ -193,7 +213,19 @@ def preview_stream(path: str) -> tuple[int, int]:
     raise Usage(f"{path}: no SurfaceTexture stream")
 
 
-def check_fps(a: str, b: str, minimum: float) -> int:
+HOST_COUNTS = re.compile(r"camera 0 counts at ([\d.]+) s: pushed (\d+), read (\d+), new (\d+)")
+
+
+def host_counts(path: str) -> tuple[float, int, int, int]:
+    m = None
+    for m in HOST_COUNTS.finditer(read_text(path)):
+        pass
+    if not m:
+        raise Usage(f"{path}: no host camera counts")
+    return float(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+
+
+def check_fps(a: str, b: str, minimum: float, host: list[str] | None) -> int:
     n0, t0 = preview_stream(a)
     n1, t1 = preview_stream(b)
     if t1 <= t0:
@@ -201,10 +233,23 @@ def check_fps(a: str, b: str, minimum: float) -> int:
         return 1
     fps = (n1 - n0) / ((t1 - t0) / 1e9)
     say(f"preview: {n1 - n0} frames in {(t1 - t0) / 1e9:.1f} s: {fps:.1f} a second")
+    rc = 0
     if fps < minimum:
         say(f"FAIL: fewer than {minimum:g} frames a second")
-        return 1
-    return 0
+        rc = 1
+    if host:
+        h0, h1 = host_counts(host[0]), host_counts(host[1])
+        dt = h1[0] - h0[0]
+        if dt <= 0 or h1[3] < h0[3]:
+            say(f"FAIL: no host counts between the captures (at {h0[0]} then {h1[0]} s; the camera started again?)")
+            return 1
+        new = (h1[3] - h0[3]) / dt
+        say(f"host camera: {h1[1] - h0[1]} frames pushed, {h1[2] - h0[2]} read, {h1[3] - h0[3]} of them new in "
+            f"{dt:.1f} s: {new:.1f} new a second")
+        if new < minimum:
+            say(f"FAIL: fewer than {minimum:g} of the host's frames a second reached the guest")
+            rc = 1
+    return rc
 
 
 def dms(value) -> float:
@@ -246,7 +291,8 @@ def check_photo(path: str, lat: float | None, lon: float | None) -> int:
                 say(f"FAIL: the photo's position is not the fix {lat}, {lon}")
                 rc = 1
         else:
-            say("photo: no position in its EXIF")
+            say(f"FAIL: the photo has no position in its EXIF (want the fix {lat}, {lon})")
+            rc = 1
     return rc
 
 
@@ -382,7 +428,36 @@ def check_battery(paths: list[str]) -> int:
 
 # ---- health ----
 
-def check_health(logcat: str, crash: str, windows: str, props: str) -> int:
+def proc_stats(path: str) -> tuple[float, dict[tuple[int, int], tuple[str, int]]]:
+    """uptime and, by (pid, start time), (name, utime + stime) of a
+    capture of /proc/uptime and /proc/[0-9]*/stat"""
+    text = read_text(path)
+    up = re.match(r"\s*([\d.]+) [\d.]+\s*$", text.splitlines()[0] if text else "")
+    if not up:
+        raise Usage(f"{path}: no /proc/uptime line first")
+    procs = {}
+    for line in text.splitlines()[1:]:
+        m = re.match(r"^(\d+) \((.*)\) (.*)$", line)
+        if not m:
+            continue
+        rest = m.group(3).split()  # from field 3 (state) on
+        if len(rest) < 20:
+            continue
+        procs[(int(m.group(1)), int(rest[19]))] = (m.group(2), int(rest[11]) + int(rest[12]))
+    return float(up.group(1)), procs
+
+
+def busy_processes(a: str, b: str) -> list[tuple[float, str, int]]:
+    """(CPUs, name, pid) of every process in both captures, busiest first"""
+    t0, p0 = proc_stats(a)
+    t1, p1 = proc_stats(b)
+    if t1 <= t0:
+        raise Usage(f"{b}: not later than {a}")
+    out = [((p1[k][1] - p0[k][1]) / CLK_TCK / (t1 - t0), p1[k][0], k[0]) for k in p1 if k in p0]
+    return sorted(out, reverse=True)
+
+
+def check_health(logcat: str, crash: str, windows: str, props: str, busy: list[str] | None = None) -> int:
     log = read_text(logcat)
     crashes: dict[str, int] = {}
     # tombstones: the debuggerd lines of the crash buffer and the log (the
@@ -425,6 +500,17 @@ def check_health(logcat: str, crash: str, windows: str, props: str) -> int:
     report("dialog", dialogs, KNOWN_DIALOGS)
     if bugreports:
         say(f"KNOWN ({KNOWN_BUGREPORT}): bug reports x{bugreports}")
+    if busy:
+        procs = busy_processes(busy[0], busy[1])
+        say("busiest: " + ", ".join(f"{name} ({pid}) {cpus:.2f}" for cpus, name, pid in procs[:3]))
+        for cpus, name, pid in procs:
+            if cpus <= BUSY_CPU:
+                break
+            if name in KNOWN_BUSY:
+                say(f"KNOWN ({KNOWN_BUSY[name]}): busy {name} ({pid}) {cpus:.2f} of a CPU")
+            else:
+                say(f"FAIL: busy {name} ({pid}): {cpus:.2f} of a CPU")
+                rc = 1
     crashing = re.search(r"\[sys\.init\.updatable_crashing_process_name\]: \[([^\]]*)\]", read_text(props))
     if crashing and crashing.group(1):
         if crashing.group(1) in KNOWN_LOOPS:
@@ -528,6 +614,7 @@ def main() -> int:
     p.add_argument("a")
     p.add_argument("b")
     p.add_argument("--min", type=float, default=20)
+    p.add_argument("--host", nargs=2)
     p = sub.add_parser("photo")
     p.add_argument("jpeg")
     p.add_argument("--lat", type=float)
@@ -546,6 +633,7 @@ def main() -> int:
     p.add_argument("crash")
     p.add_argument("windows")
     p.add_argument("props")
+    p.add_argument("--busy", nargs=2)
     p = sub.add_parser("offs")
     p.add_argument("runtime_log")
     p.add_argument("--at-end", action="append", default=[])
@@ -558,7 +646,7 @@ def main() -> int:
         if a.op == "bars":
             return check_bars(a.png, a.tolerance, a.min_pixels)
         if a.op == "fps":
-            return check_fps(a.a, a.b, a.min)
+            return check_fps(a.a, a.b, a.min, a.host)
         if a.op == "photo":
             return check_photo(a.jpeg, a.lat, a.lon)
         if a.op == "sensors":
@@ -569,7 +657,7 @@ def main() -> int:
             return check_battery(a.samples)
         if a.op == "offs":
             return check_offs(a.runtime_log, a.at_end)
-        return check_health(a.logcat, a.crash, a.windows, a.props)
+        return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)
         return 2

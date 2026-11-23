@@ -4,14 +4,18 @@
 test's checks) on synthetic captures of the stock image's tools: a button's
 centre above the navigation bar; the camera providers; the colour bars of a
 preview (and one bar off by more than the tolerance); the preview's frame
-rate; the host's sensor values in dumpsys sensorservice and the probe's
-lines (and a sensor at rest); the gps fix (and another); the battery steps
-in order (and out of order, and one missing); health with only the known
-failures (and an unknown crash, ANR, restart loop and dialog); the offs of
-a run that ended, by the guest and at the run's end (and an off wanted at
-the run's end that the guest made, a camera left on, a run that did not
-end). The photo check (Pillow) runs when Pillow is there. Works in
-$VAN_TEST_SCRATCH (or a temporary directory).
+rate and the host's frames that reached the guest (and a host that pushed
+one frame for a preview at 30 a second, a camera started again); the
+host's sensor values in dumpsys sensorservice and the probe's lines (and a
+sensor at rest); the gps fix (and another); the battery steps in order
+(and out of order, and one missing); health with only the known failures
+(and an unknown crash, ANR, restart loop and dialog), its busy check (a
+HAL that keeps a vCPU busy, the known bug report); the offs of a run that
+ended, by the guest and at the run's end (and an off wanted at the run's
+end that the guest made, a camera left on, a run that did not end). The
+photo check (Pillow) runs when Pillow is there (and a photo without the
+fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
+directory).
 """
 from __future__ import annotations
 
@@ -109,6 +113,20 @@ LOCATION = """    network provider:
 """
 
 
+def host_line(t: float, pushed: int, read: int, new: int) -> str:
+    return f"van-run-bridges: camera 0 counts at {t:.3f} s: pushed {pushed}, read {read}, new {new}\n"
+
+
+def proc_capture(uptime: float, procs) -> str:
+    """/proc/uptime and /proc/<pid>/stat lines: (pid, name, ticks, start)"""
+    lines = [f"{uptime:.2f} {uptime * 3:.2f}"]
+    for pid, name, ticks, start in procs:
+        utime, stime = ticks // 3, ticks - ticks // 3
+        lines.append(f"{pid} ({name}) R 1 {pid} 0 0 -1 4194560 100 0 0 0 {utime} {stime} 0 0 20 0 4 0 {start} "
+                     "1000000 100 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 2 0 0 0 0 0")
+    return "\n".join(lines) + "\n"
+
+
 def battery(level: int, status: int, ac: bool) -> str:
     return f"Current Battery Service state:\n  AC powered: {'true' if ac else 'false'}\n  status: {status}\n  level: {level}\n"
 
@@ -157,6 +175,18 @@ def main() -> int:
         expect("fps", 0, ["fps", cam1, cam2], "30.3 a second")
         expect("fps too low", 1, ["fps", cam1, cam2, "--min", "31"])
         expect("fps without a frame", 1, ["fps", cam1, cam1])
+        h1 = write(d, "h1.txt", host_line(100.0, 3000, 2950, 2900))
+        h2 = write(d, "h2.txt", host_line(110.0, 3300, 3250, 3180))
+        expect("fps with the host's frames", 0, ["fps", cam1, cam2, "--host", h1, h2], "28.0 new a second")
+        # the host pushed one frame for the whole run: the guest's preview
+        # repeats it at its own rate
+        one1 = write(d, "one1.txt", host_line(100.0, 1, 3000, 1))
+        one2 = write(d, "one2.txt", host_line(110.0, 1, 3300, 1))
+        expect("fps of one host frame", 1, ["fps", cam1, cam2, "--host", one1, one2],
+               "fewer than 20 of the host's frames")
+        again = write(d, "again.txt", host_line(110.0, 20, 20, 19))
+        expect("fps with the camera started again", 1, ["fps", cam1, cam2, "--host", h1, again], "started again")
+        expect("fps without host counts", 2, ["fps", cam1, cam2, "--host", h1, write(d, "h0.txt", "")])
 
         bars = d / "bars.png"
         png(bars, 80, 160, lambda x, y: BARS[y * 8 // 160])
@@ -200,6 +230,29 @@ def main() -> int:
         windows = write(d, "windows.txt", WINDOWS_KNOWN)
         props = write(d, "props.txt", PROPS_KNOWN)
         expect("health: known only", 0, ["health", logcat, crash, windows, props], "KNOWN (MDM): ANR com.android.phone x1")
+        # the busy check: per process from two captures 20 s apart (2000
+        # ticks are one CPU)
+        quiet = [(1, "init", 50, 10), (605, "system_server", 900, 300), (2316, "android.hardwar", 30, 4000)]
+        p0 = write(d, "proc-0.txt", proc_capture(200.0, quiet))
+        spin = [(1, "init", 51, 10), (605, "system_server", 1900, 300), (2316, "android.hardwar", 1990, 4000),
+                (3000, "toybox", 5, 19000)]
+        p1 = write(d, "proc-1.txt", proc_capture(220.0, spin))
+        expect("health: a busy HAL", 1, ["health", logcat, crash, windows, props, "--busy", p0, p1],
+               "FAIL: busy android.hardwar (2316): 0.98 of a CPU")
+        calm = [(1, "init", 51, 10), (605, "system_server", 1900, 300), (2316, "android.hardwar", 31, 4000),
+                (2400, "android.hardwar", 1990, 18000)]  # not in the first capture
+        expect("health: half a CPU and a new process", 0,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-calm.txt", proc_capture(220.0, calm))],
+               "busiest: system_server (605) 0.50")
+        restarted = [(1, "init", 51, 10), (2316, "android.hardwar", 1990, 19500)]  # the same pid, started again
+        expect("health: a pid started again", 0,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-re.txt", proc_capture(220.0, restarted))])
+        p0d = write(d, "proc-0d.txt", proc_capture(200.0, quiet + [(4000, "dumpstate", 0, 9000)]))
+        dump1 = write(d, "proc-1d.txt", proc_capture(220.0, quiet[:2] + [(2316, "android.hardwar", 31, 4000),
+                                                                          (4000, "dumpstate", 1800, 9000)]))
+        expect("health: the known bug report", 0, ["health", logcat, crash, windows, props, "--busy", p0d, dump1],
+               "KNOWN (UWB): busy dumpstate (4000) 0.90")
+        expect("health: captures out of order", 2, ["health", logcat, crash, windows, props, "--busy", p1, p0])
         bad_log = write(d, "bad-log.txt", LOG_KNOWN + (
             "11-24 02:20:00.000  1  1 F DEBUG   : Cmdline: /system/bin/cameraserver\n"
             "11-24 02:20:01.000  1  1 E ActivityManager: ANR in com.android.camera2\n"
@@ -248,6 +301,18 @@ def main() -> int:
             lim = d / "limited.jpg"
             limited.save(lim, quality=95)
             expect("photo limited range", 1, ["photo", str(lim)], "not full range")
+            # the fix as its EXIF position (degrees, minutes, seconds), or none
+            exif = Image.Exif()
+            gps = exif.get_ifd(0x8825)
+            gps.update({1: "N", 2: (51.0, 28.0, 40.5408), 3: "W", 4: (0.0, 0.0, 5.562)})
+            placed = d / "placed.jpg"
+            im.save(placed, quality=95, exif=exif)
+            expect("photo with the fix", 0, ["photo", str(placed), "--lat", "51.477928", "--lon", "-0.001545"],
+                   "photo position 51.477928, -0.001545")
+            expect("photo with another fix", 1, ["photo", str(placed), "--lat", "48.85", "--lon", "2.35"],
+                   "not the fix")
+            expect("photo without a position", 1, ["photo", str(full), "--lat", "51.477928", "--lon", "-0.001545"],
+                   "no position in its EXIF")
     print(f"{failures} failures")
     return 1 if failures else 0
 

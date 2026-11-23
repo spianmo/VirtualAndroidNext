@@ -685,9 +685,11 @@ at rest, no location, its own test-scene camera, boot.json's battery).
 `van-run-bridges` (`tests/bridges/test_host.cpp`, a test target) is
 `van-run` with a synthetic host at the embedder level (vm.h is Apple's
 only): a back camera of NV21 full-range colour bars at 30 frames a
-second, gravity turning in the x-y plane with the matching gyroscope, a
+second (and its latest-frame counts each second), gravity turning in the
+x-y plane with the matching gyroscope, a
 fixed magnetic field and pressure, a fixed GPS fix, battery steps every
-15 s, a microphone tone and a speaker counter. The bridges boot test
+15 s, a microphone tone and a speaker counter; its callbacks keep vm.h's
+rules (no I/O: its feeder thread writes their lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
@@ -700,9 +702,11 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   camera and location permissions granted and its first-run prompt
   answered with photo locations on, shows the bars in its preview
   (`screencap`, every bar within 3 per channel), the preview stream makes
-  at least 20 frames a second in one of up to six 10 s windows, and a
+  at least 20 frames a second and at least 20 of the host's frames a
+  second reach the guest new (the host's counts: a preview that repeats
+  one frame does not pass) in one of up to six 10 s windows, and a
   photo has full-range levels (0-255), the bars within 8 and the host's
-  fix as its EXIF position;
+  fix as its EXIF position (none fails);
 - sensors: `guest_probe.c`, built at test time with `clang
   --target=aarch64-linux-android30` and the system's `ld` against the
   running guest's own `libc.so` and `libandroid.so`, reads the host's
@@ -713,8 +717,12 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   location` is the host's fix;
 - battery: `dumpsys battery` goes through the host's steps in order;
 - health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
-  report but the known failures of items still open (Bluetooth, the
-  modem, UWB, `media.c2.goldfish`'s SIGSYS), which it lists;
+  report but the known failures of items still open (Bluetooth, whose HAL
+  and app fail and restart without the kernel's Bluetooth, the modem,
+  UWB, `media.c2.goldfish`'s SIGSYS), which it lists, and no process
+  that keeps more than 0.75 of a vCPU busy over 20 s (`/proc/<pid>/stat`;
+  a busy loop such as the Bluetooth HAL's with the kernel's Bluetooth but
+  no controller) but UWB's bug report;
 - offs: with the camera and location on, a stop request (the synthetic
   host's `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
   `van_vm_stop()` asks; the guest gets no shutdown and closes nothing) ends
