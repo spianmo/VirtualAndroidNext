@@ -186,6 +186,11 @@ the prefix needs rebuilding.
   pointer of the freed heap chunk, and a later allocation crashed the
   kernel process (`SIGSEGV` in `malloc_consolidate()` on a render thread,
   about one Android boot in 20 on the build server).
+- `0003-composition-flag-past-output.patch` (Apache-2.0): `rcCreateSyncKHR`
+  no longer sets the composition-fence flag through the address of its
+  output cast to a fence (one byte 24 bytes into its 16 bytes of output,
+  past the render channel's write buffer when that had 16 to 23 bytes
+  free); no fence is marked for vsync-gated signaling, as none was before.
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
