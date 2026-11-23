@@ -127,6 +127,8 @@ uint8_t* g_code = nullptr;   // native code region (executable)
 uint8_t* g_copy = nullptr;   // engine's view of the code region
 uint8_t* g_win = nullptr;    // data window (native run; also the guest VAs)
 uint8_t* g_ewin = nullptr;   // the engine's host memory behind the data window
+uint8_t* g_resv = nullptr;   // the PROT_NONE reservation around the data window (guards and alignment slack)
+size_t g_resv_len = 0;
 uint64_t g_seed = 0;
 constexpr uint64_t kEngineBudget = 10000000;  // guest instructions per case
 constexpr int kNativeSeconds = 10;            // watchdog per native run
@@ -162,6 +164,8 @@ bool host_init() {
     g_copy = static_cast<uint8_t*>(std::aligned_alloc(4096, kCodeSize));
     void* d = mmap(nullptr, kWin + 2 * kGuard + align, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (d == MAP_FAILED || !g_copy) return false;
+    g_resv = static_cast<uint8_t*>(d);
+    g_resv_len = kWin + 2 * kGuard + align;
     uint8_t* base = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(d) + align - 1) & ~(align - 1));
     g_win = base + kGuard;
     if (mprotect(g_win, kWin, PROT_READ | PROT_WRITE) != 0) return false;
@@ -1876,11 +1880,13 @@ bool compare_case(const Case& c, const char* cls, van_cpu* cpu, van_aspace* as, 
     std::string why;
     char buf[256];
     const NState& n = nr.st;
-    const uint64_t guard_lo = reinterpret_cast<uint64_t>(g_win) - kGuard;
-    const uint64_t guard_hi = reinterpret_cast<uint64_t>(g_win) + kWin + kGuard;
+    // the PROT_NONE pages around the window: its guards and the alignment slack
+    const uint64_t guard_lo = reinterpret_cast<uint64_t>(g_resv);
+    const uint64_t guard_hi = guard_lo + g_resv_len;
+    const uint64_t win_lo = reinterpret_cast<uint64_t>(g_win);
     auto in_guard = [&](uint64_t a) {
         a &= 0x00ffffffffffffffull;
-        return a >= guard_lo && a < guard_hi && !(a >= guard_lo + kGuard && a < guard_hi - kGuard);
+        return a >= guard_lo && a < guard_hi && !(a >= win_lo && a < win_lo + kWin);
     };
     bool compare_regs = true;
     if (nr.sig == SIGALRM || kind == VAN_EXIT_BUDGET) {
@@ -1912,9 +1918,10 @@ bool compare_case(const Case& c, const char* cls, van_cpu* cpu, van_aspace* as, 
         s.native_faults++;
 #if defined(__APPLE__)
         // Darwin reports alignment faults and accesses to PROT_NONE pages both
-        // as SIGBUS/BUS_ADRALN, so in the guard either exit is accepted (the
-        // build server's run checks the kind strictly); unmapped addresses
-        // give SIGSEGV.
+        // as SIGBUS/BUS_ADRALN, so in the guard pages (the whole PROT_NONE
+        // reservation around the window) either exit is accepted (the build
+        // server's run checks the kind strictly); unmapped addresses give
+        // SIGSEGV.
         const bool native_align = nr.sig == SIGBUS && !in_guard(nr.addr);
         const bool either = nr.sig == SIGBUS && in_guard(nr.addr) && kind == VAN_EXIT_ALIGNMENT;
 #else

@@ -547,5 +547,7 @@ two host behaviours the architecture allows: a multi-register store that
 faults on its second page may have written the first page natively, and a
 faulting FP/SIMD load may have written some destination registers; the
 engine changes neither. On Darwin, which reports alignment faults and
-guard-page accesses both as `BUS_ADRALN`, an alignment exit at a guard
-address also matches; a `SIGSEGV` (an unmapped address) is a page fault.
+accesses to `PROT_NONE` pages both as `BUS_ADRALN`, an alignment exit at
+an address of the `PROT_NONE` reservation around the data window (its
+guards and their alignment slack) also matches; a `SIGSEGV` (an unmapped
+address) is a page fault.
