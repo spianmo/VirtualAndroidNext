@@ -8,7 +8,9 @@
 // reaches no more than the one goldfish_address_space allocation behind
 // an access. The instance's bootconfig names the guest's Vulkan driver
 // while the overrides leave the renderer's Vulkan off: the run logs the
-// warning once. The host's peripherals of an embedder (van_vm_host), through
+// warning once (VAN_GFX_FEATURES unset); the renderer's Vulkan from the
+// overrides and the environment, and the guest's driver waiting only
+// without it, also alone. The host's peripherals of an embedder (van_vm_host), through
 // the guest's pipes: its cameras listed (the stock fake camera off),
 // started (only at a listed size), refused and fed from the latest-frame
 // buffer (its new frames counted); the sensor mask the stock set and the
@@ -41,6 +43,7 @@
 
 #include "android/fake_gfx.h"
 #include "android_host.h"
+#include "guest_vulkan.h"
 #include "check.h"
 #include "fake_pipe.h"
 #include "van/devices/goldfish/address_space.h"
@@ -70,6 +73,8 @@ FakeGfxState* fake_state()
 
 TEST(renderer_threads_and_dma_bounds)
 {
+    // the overrides alone decide the renderer's Vulkan here
+    ::unsetenv("VAN_GFX_FEATURES");
     void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     REQUIRE(ram != MAP_FAILED);
     Config c;
@@ -176,6 +181,28 @@ TEST(renderer_threads_and_dma_bounds)
     set_host_thread_faults(false);
     rt.reset();
     ::munmap(ram, kRamSize);
+}
+
+// The renderer's Vulkan: the last exact "Vulkan:" item of the overrides,
+// then of the environment; the guest's driver waits only when the
+// bootconfig names one and the renderer has none
+TEST(renderer_vulkan_and_the_guest_driver)
+{
+    namespace android = van::runtime::android;
+    CHECK(!android::renderer_has_vulkan("", nullptr));
+    CHECK(!android::renderer_has_vulkan("HostComposition:disabled", nullptr));
+    CHECK(android::renderer_has_vulkan("Vulkan:enabled", nullptr));
+    CHECK(android::renderer_has_vulkan("HostComposition:disabled,Vulkan:enabled", nullptr));
+    CHECK(!android::renderer_has_vulkan("Vulkan:enabled,HostComposition:disabled,Vulkan:disabled", nullptr));
+    CHECK(android::renderer_has_vulkan("Vulkan:disabled,Vulkan:enabled", nullptr));
+    CHECK(!android::renderer_has_vulkan("Vulkan:enabledX,XVulkan:enabled,vulkan:enabled", nullptr));
+    CHECK(android::renderer_has_vulkan("", "Vulkan:enabled"));
+    CHECK(!android::renderer_has_vulkan("Vulkan:enabled", "Vulkan:disabled"));
+    CHECK(android::renderer_has_vulkan("Vulkan:disabled", "Vulkan:enabled"));
+    CHECK(android::renderer_has_vulkan("Vulkan:enabled", ""));
+    CHECK(android::guest_vulkan_waits("ranchu", false));
+    CHECK(!android::guest_vulkan_waits("ranchu", true));
+    CHECK(!android::guest_vulkan_waits("", false));
 }
 
 // ---- the host's peripherals (van_vm_host through the embedder) ----

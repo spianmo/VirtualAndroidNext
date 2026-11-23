@@ -61,7 +61,12 @@
 # (a guest build of tests/guest/vkprobe.c; default VAN_TEST_VKPROBE),
 # vkEnumerateInstanceVersion answered within 1 s; it reports every check
 # that failed (without --vkprobe it says the probe was skipped) and
-# leaves HTML Viewer stopped. A bug report the guest
+# leaves HTML Viewer stopped. A hung WebView fails a different leg at
+# each multiplier: Android's input ANR comes 5 s times the multiplier
+# after it, so the ANR leg sees it within its 15 s only at a multiplier
+# of 0 to 2 (HTML Viewer is then displayed all the same), and at the
+# default 20 it shows as HTML Viewer not displayed within the 20 s; the
+# probe and ro.hardware.vulkan catch it at any multiplier. A bug report the guest
 # asks for (bugreportd: on this board UwbServiceCore requests one when the
 # UWB HAL keeps timing out, soon after boot) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
@@ -497,7 +502,8 @@ if [ ${#webview[@]} -gt 0 ]; then
 	printf 'android-boot-test: webview: %s\n' "${webview[@]}" >&2
 	fail "webview: ${#webview[@]} of the checks failed"
 fi
-echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s;" \
+echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s" \
+	"(multiplier $hw_timeout_multiplier: the input ANR would come after $((5 * (hw_timeout_multiplier > 0 ? hw_timeout_multiplier : 1))) s);" \
 	"vkprobe: ${probe#vkprobe: }"
 
 # A suspension of the kernel process (an iOS application in the

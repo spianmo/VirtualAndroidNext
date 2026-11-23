@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`) and its decision on the guest's Vulkan driver (`guest_vulkan.h`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -1231,20 +1231,28 @@ calling thread does not, and leave SIGSEGV unblocked
 (`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
 shared slot (not into the adjacent slot, the free space or past the area);
 with a bootconfig that names the guest's Vulkan driver and overrides whose
-last `Vulkan:` item turns it off, the run logs the Vulkan warning once.
+last `Vulkan:` item turns it off (and `VAN_GFX_FEATURES` unset), the run
+logs the Vulkan warning once; `android/guest_vulkan.h` alone: the
+renderer's Vulkan from the overrides and the environment (the last exact
+item wins, both ways) and the guest's driver waiting only without it.
 With an embedder's `van_vm_host` of two cameras (the front one refusing
-its start), the acceleration and the heading, through the guest's pipes
+its start), the acceleration and a hinge angle, through the guest's pipes
 (`services/tests/support/fake_pipe.h` on the pipe core): both cameras
 listed and `qemu.sf.fake_camera=none`; the refused start failing the
-guest's; the back camera's frame read from its latest-frame buffer (one of
-another size, or of a camera not started, dropped); the sensor mask the
-stock set and the heading; only the acceleration's enable forwarded and
-its pushed values in the guest's report; the GNSS client's start
+guest's, and a start at a size the camera does not list failing without
+a call; the back camera's frame read from its latest-frame buffer (one of
+another size, or of a camera not started, dropped; read twice, counted
+new once); the sensor mask the stock set and the hinge angle; only the
+acceleration's enables forwarded, its uncalibrated twin's included (on
+while either is, at the faster of two clients' periods), and its pushed
+values in the guest's report; the GNSS client's start
 forwarded and the fix in its NMEA; the fingerprint touch; the battery on
 the board; at the run's stop the camera, the location and the
 acceleration called off once, nothing passed on afterwards (the guest's
 late closes neither); the next run's battery the host's and its camera
-started and stopped anew; a host with three cameras refused at init.
+started and stopped anew; a host with three cameras refused at init; a
+balanced off while another thread holds the pipe lock gives up within 2
+s, calls nothing and passes nothing on afterwards.
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.
@@ -1281,7 +1289,13 @@ HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 `--vkprobe <file>` (`-DVAN_TEST_VKPROBE`, or `VAN_TEST_VKPROBE`: a guest
 build of `tests/guest/vkprobe.c`, pushed to `/data/local/tmp`)
 `vkEnumerateInstanceVersion` answered within 1 s; without it the stage
-says that it skipped the probe. `--hw-timeout-multiplier N` prepares the
+says that it skipped the probe. A hung WebView fails a different leg at
+each multiplier: Android's input ANR comes 5 s times the multiplier
+after the hang, so the ANR leg sees it only at a multiplier of 0 to 2
+(HTML Viewer is then displayed all the same), while at the default 20 the
+hang shows as HTML Viewer not displayed within 20 s; the probe and
+`ro.hardware.vulkan` catch it at any multiplier.
+`--hw-timeout-multiplier N` prepares the
 instance with `ro.hw_timeout_multiplier` N (default 20; 0: none, as the
 application). The guest asks for
 a bug report soon after boot (`UwbServiceCore`, when the UWB HAL keeps

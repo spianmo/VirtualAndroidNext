@@ -68,6 +68,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "guest_vulkan.h"
 #include "host_audio.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
@@ -697,35 +698,13 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
     return true;
 }
 
-// Whether the renderer has Vulkan: off in van_gfx's feature set
-// (gfx/README.md) unless an override turns it on. The overrides apply in
-// order (VanGfxConfig.feature_overrides, then VAN_GFX_FEATURES), so the
-// last "Vulkan:" item wins.
-bool renderer_has_vulkan(const std::string& overrides)
-{
-    bool on = false;
-    const char* env = std::getenv("VAN_GFX_FEATURES");
-    for (std::string_view rest : {std::string_view(overrides), std::string_view(env ? env : "")}) {
-        while (!rest.empty()) {
-            const size_t comma = rest.find(',');
-            const std::string_view item = rest.substr(0, comma);
-            if (item == "Vulkan:enabled") on = true;
-            else if (item == "Vulkan:disabled") on = false;
-            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
-        }
-    }
-    return on;
-}
-
-// The guest's Vulkan driver (androidboot.hardware.vulkan names its HAL)
-// sends its first call to the renderer and waits for the answer, which a
-// renderer without Vulkan never gives: WebView and every app that probes
-// Vulkan hang. The bootconfig is the instance's, made by prepare.
+// The guest's Vulkan driver against the renderer's Vulkan (guest_vulkan.h).
+// The bootconfig is the instance's, made by prepare.
 void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
 {
     const auto& boot = rt.config().androidboot;
     const auto it = boot.find("androidboot.hardware.vulkan");
-    if (it == boot.end() || it->second.empty() || renderer_vulkan) return;
+    if (it == boot.end() || !van::runtime::android::guest_vulkan_waits(it->second, renderer_vulkan)) return;
     rt.log("android: warning: androidboot.hardware.vulkan=%s but the renderer has no Vulkan: the guest's Vulkan "
            "driver waits forever for its first answer (WebView, Vulkan apps); prepare the instance again",
            it->second.c_str());
@@ -818,7 +797,7 @@ bool start_renderer(State& s, std::string* error)
     p.gfx_path = s.gfx_path;
     p.width = s.width;
     p.height = s.height;
-    p.renderer_vulkan = renderer_has_vulkan(s.gfx_features);
+    p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
     x.up = true;
     return true;
 }

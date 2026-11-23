@@ -10,6 +10,7 @@
 //       -O2 -o vkprobe runtime/tests/guest/vkprobe.c
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>
@@ -17,14 +18,16 @@
 
 typedef int32_t (*EnumerateInstanceVersion)(uint32_t *);
 
-static volatile int done;
+// The call's thread stores result and version, then done (release); the
+// main thread reads them once it saw done (acquire)
+static atomic_int done;
 static int32_t result = -9999;
 static uint32_t version;
 
 static void *call(void *fn)
 {
     result = ((EnumerateInstanceVersion)fn)(&version);
-    done = 1;
+    atomic_store_explicit(&done, 1, memory_order_release);
     return NULL;
 }
 
@@ -47,11 +50,12 @@ int main(void)
         printf("vkprobe: no thread\n");
         return 2;
     }
-    for (int i = 0; i < 1000 && !done; i++)
+    int finished = 0;
+    for (int i = 0; i < 1000 && !(finished = atomic_load_explicit(&done, memory_order_acquire)); i++)
         usleep(10000);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
-    if (!done) {
+    if (!finished) {
         printf("vkprobe: HANG: vkEnumerateInstanceVersion did not return in %.1f s\n", s);
         fflush(stdout);
         _exit(1);
