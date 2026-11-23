@@ -99,7 +99,36 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         # Device builds only; the Simulator needs no entitlement.
+        # (scripts/install-device.sh --no-entitlements generates a project
+        # without this line)
         CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
+    # The guest's frameworks and libraries for the device (README.md, The
+    # guest's frameworks), when scripts/build-core.sh --runtime made them:
+    # copied into Frameworks and signed with the app's identity (Xcode seals
+    # them into the app's signature afterwards). Simulator builds and cores
+    # without them skip this.
+    postBuildScripts:
+      - name: Embed the guest's frameworks (device)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          [ "$PLATFORM_NAME" = iphoneos ] || exit 0
+          if [ ! -d "$VAN_CORE_DIR/VanVM.xcframework" ]; then
+            echo "note: no guest frameworks in VAN_CORE_DIR (scripts/build-core.sh --runtime): none embedded"
+            exit 0
+          fi
+          dest="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "$dest"
+          for fw in VanVM VanKernel; do
+            rm -rf "$dest/$fw.framework"
+            cp -R "$VAN_CORE_DIR/$fw.xcframework/ios-arm64/$fw.framework" "$dest/"
+          done
+          cp -f "$VAN_CORE_DIR"/ios-device-renderer/*.dylib "$dest/"
+          if [ "${CODE_SIGNING_ALLOWED:-NO}" = YES ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            for item in "$dest/VanVM.framework" "$dest/VanKernel.framework" "$dest"/*.dylib; do
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$item"
+            done
+          fi
 
   # The macOS development viewer (README.md, The macOS viewer): the guest
   # in this process through the runtime's C API (module VanVM over van/vm.h

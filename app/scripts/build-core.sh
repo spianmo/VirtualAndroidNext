@@ -1,12 +1,27 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Builds the native libraries the app links (today: van_images) with the
+# Builds the native libraries the app links (van_images) with the
 # project's CMake presets and packs them into an xcframework:
 #
 #   <core>/<slice>/                 CMake build trees
 #   <core>/VanImages.xcframework    ios-arm64, ios-arm64-simulator,
 #                                   macos-arm64 (the model tests)
+#
+# With --runtime (iPhone builds; README.md, The guest's frameworks) also
+# the guest's libraries for the device, from one ios-device build tree
+# (<core>/ios-device-runtime) with the renderer and the kernel image:
+#
+#   app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
+#       --gfx-prefix <gfxstream prefix for iphoneos, with ANGLE>
+#
+#   <core>/VanVM.xcframework        ios-arm64: VanVM.framework (van/vm.h,
+#                                   module VanVM)
+#   <core>/VanKernel.xcframework    ios-arm64: the kernel package
+#   <core>/ios-device-renderer/     libvan_gfx.dylib (run path
+#                                   @loader_path), libgfxstream_backend.dylib,
+#                                   ANGLE's libGLESv2.dylib, and notices/
+#                                   (gfxstream's and ANGLE's licences)
 #
 # <core> is $VAN_APP_BUILD_DIR/core when VAN_APP_BUILD_DIR is set, else
 # .build/app-core (the default VAN_CORE_DIR of project.yml). The xcframework
@@ -14,6 +29,24 @@
 # `import VanImages`. Run it before xcodegen/xcodebuild, and again after the
 # images library changes.
 set -euo pipefail
+
+runtime=no kernel= gfx_prefix=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --runtime) runtime=yes; shift ;;
+        --kernel) kernel=$2; shift 2 ;;
+        --gfx-prefix) gfx_prefix=$2; shift 2 ;;
+        *) echo "usage: $0 [--runtime --kernel <kernel ELF> --gfx-prefix <iphoneos gfxstream prefix>]" >&2; exit 2 ;;
+    esac
+done
+if [ "$runtime" = yes ]; then
+    [ -f "$kernel" ] && [ -f "$gfx_prefix/lib/libgfxstream_backend.dylib" ] || {
+        echo "build-core: --runtime needs --kernel <kernel ELF> and --gfx-prefix <gfxstream prefix for iphoneos>" >&2
+        exit 2
+    }
+    kernel=$(cd "$(dirname "$kernel")" && pwd)/$(basename "$kernel")
+    gfx_prefix=$(cd "$gfx_prefix" && pwd)
+fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -n "${VAN_APP_BUILD_DIR:-}" ]; then
@@ -25,15 +58,17 @@ fi
 timeout="$root/tools/dev/timeout"
 limit=${VAN_CORE_BUILD_TIMEOUT:-1800}
 
+# build_slice <name> <targets> <cmake configure arguments...>
 build_slice() {
-    local name=$1
-    shift
-    "$timeout" "$limit" cmake "$@" -B "$out/$name" -DVAN_ENABLE=images </dev/null >"$out/$name.configure.log" 2>&1 || {
+    local name=$1 targets=$2
+    shift 2
+    "$timeout" "$limit" cmake "$@" -B "$out/$name" </dev/null >"$out/$name.configure.log" 2>&1 || {
         cat "$out/$name.configure.log" >&2
         echo "build-core: configuring $name failed" >&2
         exit 1
     }
-    "$timeout" "$limit" cmake --build "$out/$name" --target van_images </dev/null >"$out/$name.build.log" 2>&1 || {
+    # shellcheck disable=SC2086
+    "$timeout" "$limit" cmake --build "$out/$name" --target $targets </dev/null >"$out/$name.build.log" 2>&1 || {
         cat "$out/$name.build.log" >&2
         echo "build-core: building $name failed" >&2
         exit 1
@@ -47,10 +82,11 @@ build_slice() {
 
 mkdir -p "$out"
 cd "$root"
-build_slice ios-device --preset ios-device
-build_slice ios-simulator --preset ios-simulator
+build_slice ios-device van_images --preset ios-device -DVAN_ENABLE=images
+build_slice ios-simulator van_images --preset ios-simulator -DVAN_ENABLE=images
 # The macOS slice serves the model tests that run without a Simulator.
-build_slice macos --preset host -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+build_slice macos van_images --preset host -DVAN_ENABLE=images -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
 
 headers="$out/headers"
 rm -rf "$headers"
@@ -75,3 +111,45 @@ rm -rf "$xcf"
     exit 1
 }
 echo "build-core: $xcf"
+
+[ "$runtime" = yes ] || exit 0
+
+# ---- the guest's libraries for the device (--runtime) --------------------------------
+rt="$out/ios-device-runtime"
+build_slice ios-device-runtime "van_vm van_kernel_package van_gfx" --preset ios-device \
+    -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
+    -DVAN_GFXSTREAM_PREFIX="$gfx_prefix" -DVAN_KERNEL_IMAGE="$kernel"
+stage="$out/ios-device-frameworks"
+rm -rf "$stage"
+mkdir -p "$stage"
+cp -R "$rt/runtime/VanVM.framework" "$rt/runtime/VanKernel.framework" "$stage/"
+# the module: Headers/van/vm.h, Modules/module.modulemap (the application
+# signs the frameworks again when it embeds them)
+mkdir -p "$stage/VanVM.framework/Headers/van" "$stage/VanVM.framework/Modules"
+cp "$root/runtime/include/van/vm.h" "$stage/VanVM.framework/Headers/van/vm.h"
+cat >"$stage/VanVM.framework/Modules/module.modulemap" <<'EOF'
+framework module VanVM {
+    header "van/vm.h"
+    export *
+}
+EOF
+for fw in VanVM VanKernel; do
+    rm -rf "$out/$fw.xcframework"
+    "$timeout" 300 xcodebuild -create-xcframework -framework "$stage/$fw.framework" \
+        -output "$out/$fw.xcframework" </dev/null >"$out/$fw.xcframework.log" 2>&1 || {
+        cat "$out/$fw.xcframework.log" >&2
+        echo "build-core: xcodebuild -create-xcframework ($fw) failed" >&2
+        exit 1
+    }
+    echo "build-core: $out/$fw.xcframework"
+done
+renderer="$out/ios-device-renderer"
+rm -rf "$renderer"
+mkdir -p "$renderer/notices"
+cp "$rt/gfx/libvan_gfx.dylib" "$gfx_prefix/lib/libgfxstream_backend.dylib" "$gfx_prefix/lib/libGLESv2.dylib" \
+    "$renderer/"
+chmod u+w "$renderer"/*.dylib
+# the renderer finds its libraries beside it in the application
+"$timeout" 60 install_name_tool -add_rpath @loader_path "$renderer/libvan_gfx.dylib" </dev/null
+cp -R "$gfx_prefix/share/gfxstream" "$gfx_prefix/share/angle" "$renderer/notices/"
+echo "build-core: $renderer"
