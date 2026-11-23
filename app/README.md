@@ -105,8 +105,9 @@ without a composition, the hardware keys that go to the guest),
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap) and `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
-the start); the model tests compile `Core`, `Model`, `Guest` and
-`GuestVM`.
+the start, a frame's surface in use until it was shown, frames held in
+the background and the last one shown on return); the model tests
+compile `Core`, `Model`, `Guest` and `GuestVM`.
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -281,9 +282,14 @@ guest), development-signed with both kernel entitlements (Signing).
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
   the size of the guest's display, shown aspect-fit at the device's scale,
-  and presented, only when a frame comes; the surface's use count is held
-  until the copy completed. The device stays awake while a guest runs (the
-  idle timer is off).
+  and presented, only when a frame comes; the surface is in use
+  (`IOSurfaceIncrementUseCount`) from the frame callback (`CallbackBox`)
+  until the copy completed, so the renderer writes no newer frame into
+  it; a frame replaced before the main thread took it is let go at once.
+  In the background no frame is presented (iOS refuses a background app's
+  GPU work): the last one that came meanwhile is held and shown on
+  return. The device stays awake while a guest runs (the idle timer is
+  off).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
@@ -589,10 +595,13 @@ tap, text typed on the iOS keyboard (keys and pastes), a Pinyin
 composition shown and committed.
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
-has not run on an iPhone yet, and a hardware keyboard's keys have not reached the guest in
-a test (only the decision which keys go is checked). Not yet in the iOS app: the app's background (the guest is
-not quiesced when the app leaves the foreground; iOS suspends it), a
-rotation of the guest's display, the host bridges beyond the clipboard.
+has not run on an iPhone yet, and a hardware keyboard's keys have not
+reached the guest in a test (only the decision which keys go is
+checked). Not yet in the iOS app: the app's background beyond the
+display (no frame is presented there, but the guest is not quiesced when
+the app leaves the foreground, and nothing stops it when the app ends;
+iOS suspends it: H1), a rotation of the guest's display, the host bridges
+beyond the clipboard.
 The download path is not
 tested on the device with the full image (the pushed image is). Downloads
 run in a foreground URLSession: leaving the app for long can interrupt a

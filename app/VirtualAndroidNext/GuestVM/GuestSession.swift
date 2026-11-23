@@ -44,7 +44,11 @@ struct VMHandle: @unchecked Sendable {
 }
 
 /// What the guest's threads see: the session (main thread only) and the
-/// latest frame not yet shown, coalesced so the main queue never piles up
+/// latest frame not yet shown, coalesced so the main queue never piles up.
+/// A frame's surface is in use (IOSurfaceIncrementUseCount) from the frame
+/// callback until the display was shown it, so the renderer writes no
+/// newer frame into it meanwhile (it skips surfaces in use); one replaced
+/// before the main thread took it is let go at once.
 final class CallbackBox: @unchecked Sendable {
     weak var session: GuestSession?
     private let lock = NSLock()
@@ -53,11 +57,14 @@ final class CallbackBox: @unchecked Sendable {
 
     /// The renderer's frame thread
     func frame(_ s: SendableSurface) {
+        IOSurfaceIncrementUseCount(s.surface)
         lock.lock()
+        let replaced = pending
         pending = s
         let schedule = !scheduled
         scheduled = true
         lock.unlock()
+        if let replaced { IOSurfaceDecrementUseCount(replaced.surface) }
         guard schedule else { return }
         DispatchQueue.main.async {
             self.lock.lock()
@@ -67,6 +74,7 @@ final class CallbackBox: @unchecked Sendable {
             self.lock.unlock()
             guard let s else { return }
             MainActor.assumeIsolated { self.session?.show(s) }
+            IOSurfaceDecrementUseCount(s.surface)
         }
     }
 }
@@ -158,6 +166,11 @@ final class GuestSession: ObservableObject {
     private var displaySize = CGSize(width: 720, height: 1280)
     private var startedAt: Date?
     private var framesShown = 0
+    // frames reach the display only in the foreground; the last one that
+    // came meanwhile, in use until it is shown, and a clear asked for
+    private var foreground = true
+    private var held: SendableSurface?
+    private var clearHeld = false
     private var readback: Task<Void, Never>?
 #if os(macOS)
     private var lastPasteboardChange = NSPasteboard.general.changeCount
@@ -359,7 +372,7 @@ final class GuestSession: ObservableObject {
         default:
             phase = .stopped
             detail = value == 257 ? "Stopped" : "Halted (\(value))"
-            display?.clear()
+            clearDisplay()
         }
 #endif
         let i = info()
@@ -455,9 +468,43 @@ final class GuestSession: ObservableObject {
 
     // ---- frames: only when the guest posted one ----
 
+    /// The app went to the background (false) or came back: no frame
+    /// reaches the display (its GPU work) in the background; the last frame
+    /// posted meanwhile is shown on return (or the display cleared, when
+    /// the guest stopped meanwhile)
+    func setForeground(_ on: Bool) {
+        guard on != foreground else { return }
+        foreground = on
+        guard on else { return }
+        if clearHeld {
+            clearHeld = false
+            display?.clear()
+        }
+        if let h = held {
+            held = nil
+            display?.show(h.surface)
+            IOSurfaceDecrementUseCount(h.surface)
+        }
+    }
+
+    private func clearDisplay() {
+        if let h = held {
+            held = nil
+            IOSurfaceDecrementUseCount(h.surface)
+        }
+        if foreground { display?.clear() } else { clearHeld = true }
+    }
+
     fileprivate func show(_ s: SendableSurface) {
         frames = s.number
         displaySize = CGSize(width: s.width, height: s.height)
+        guard foreground else {
+            IOSurfaceIncrementUseCount(s.surface)
+            if let h = held { IOSurfaceDecrementUseCount(h.surface) }
+            held = s
+            clearHeld = false
+            return
+        }
         display?.show(s.surface)
         framesShown += 1
         if framesShown == 1 || framesShown % 1000 == 0 {

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The guest's input lanes (Guest/GuestInputLanes.swift) and the session's
-// lifecycle (GuestVM/GuestSession.swift, built here without VanVM: a start
-// that gets as far as the boot fails, "This build has no guest"). Lanes: a
-// touch never waits behind a paste in progress, unless it puts a finger
-// down after text committed before it, and then no longer than its bound;
-// text committed while a paste runs joins the text queued before it, never
-// across a key or a tap. Session: a stop while the instance is prepared
-// ends the start before the boot.
+// lifecycle and frames (GuestVM/GuestSession.swift, built here without
+// VanVM: a start that gets as far as the boot fails, "This build has no
+// guest"). Lanes: a touch never waits behind a paste in progress, unless
+// it puts a finger down after text committed before it, and then no longer
+// than its bound; text committed while a paste runs joins the text queued
+// before it, never across a key or a tap. Session: a stop while the
+// instance is prepared ends the start before the boot; a frame's surface
+// is in use from the frame callback until it was shown, and no longer; in
+// the background frames wait, the last one shown on return.
 import Foundation
+import IOSurface
 import XCTest
 
 /// What the lanes ran, in order, from any thread
@@ -136,7 +139,94 @@ final class GuestInputLanesTests: XCTestCase {
     }
 }
 
+/// A display that records whether each surface it was shown was in use then
+@MainActor
+private final class RecordingSink: GuestFrameSink {
+    var shown: [(surface: IOSurfaceRef, inUse: Bool)] = []
+    var cleared = 0
+    func show(_ surface: IOSurfaceRef) { shown.append((surface, IOSurfaceIsInUse(surface))) }
+    func clear() { cleared += 1 }
+}
+
+private func makeSurface() throws -> IOSurfaceRef {
+    let props: [CFString: Any] = [
+        kIOSurfaceWidth: 4, kIOSurfaceHeight: 4, kIOSurfaceBytesPerElement: 4,
+        kIOSurfacePixelFormat: 0x4247_5241,  // 'BGRA'
+    ]
+    return try XCTUnwrap(IOSurfaceCreate(props as CFDictionary))
+}
+
 final class GuestSessionTests: XCTestCase {
+    /// A frame's surface is in use from the renderer's callback until the
+    /// display was shown it; one replaced before the main thread took it
+    /// is let go at once
+    @MainActor
+    func testAFramesSurfaceIsInUseUntilShown() throws {
+        let session = GuestSession()
+        let sink = RecordingSink()
+        session.display = sink
+        let a = try makeSurface(), b = try makeSurface()
+        let box = session.box
+        // from the renderer's thread, while the main thread is blocked (it
+        // takes no frame meanwhile)
+        let frames = [SendableSurface(surface: a, width: 4, height: 4, number: 1),
+                      SendableSurface(surface: b, width: 4, height: 4, number: 2)]
+        let seen = Record()
+        let posted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            box.frame(frames[0])
+            seen.add("a pending: \(IOSurfaceIsInUse(frames[0].surface))")
+            box.frame(frames[1])
+            seen.add("a replaced: \(IOSurfaceIsInUse(frames[0].surface))")
+            seen.add("b pending: \(IOSurfaceIsInUse(frames[1].surface))")
+            posted.signal()
+        }
+        XCTAssertEqual(posted.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(seen.all, ["a pending: true", "a replaced: false", "b pending: true"],
+                       "a frame not yet shown is in use, one replaced before it was shown is not")
+        // the main thread shows the latest
+        let shown = expectation(description: "the main thread ran")
+        DispatchQueue.main.async { shown.fulfill() }
+        wait(for: [shown], timeout: 5)
+        XCTAssertEqual(sink.shown.count, 1)
+        XCTAssertTrue(sink.shown.first?.surface === b)
+        XCTAssertEqual(sink.shown.first?.inUse, true, "in use while it is shown")
+        XCTAssertEqual(session.frames, 2)
+        XCTAssertFalse(IOSurfaceIsInUse(a))
+        XCTAssertFalse(IOSurfaceIsInUse(b), "let go once shown (the display holds its own use)")
+    }
+
+    /// In the background no frame reaches the display: the last one that
+    /// came is held (in use) and shown on return
+    @MainActor
+    func testFramesWaitForTheForeground() throws {
+        let session = GuestSession()
+        let sink = RecordingSink()
+        session.display = sink
+        let a = try makeSurface(), b = try makeSurface()
+        session.setForeground(false)
+        let drained = { (label: String) in
+            let e = self.expectation(description: label)
+            DispatchQueue.main.async { e.fulfill() }
+            self.wait(for: [e], timeout: 5)
+        }
+        session.box.frame(SendableSurface(surface: a, width: 4, height: 4, number: 1))
+        drained("the first frame")
+        XCTAssertTrue(sink.shown.isEmpty, "nothing shown in the background")
+        XCTAssertTrue(IOSurfaceIsInUse(a), "the held frame is in use")
+        session.box.frame(SendableSurface(surface: b, width: 4, height: 4, number: 2))
+        drained("the second frame")
+        XCTAssertTrue(sink.shown.isEmpty)
+        XCTAssertFalse(IOSurfaceIsInUse(a), "an older held frame is let go")
+        XCTAssertTrue(IOSurfaceIsInUse(b))
+        XCTAssertEqual(session.frames, 2)
+        session.setForeground(true)
+        XCTAssertEqual(sink.shown.count, 1)
+        XCTAssertTrue(sink.shown.first?.surface === b, "the last frame shown on return")
+        XCTAssertFalse(IOSurfaceIsInUse(b))
+        XCTAssertEqual(sink.cleared, 0)
+    }
+
     /// Stop while the instance is prepared: the start ends there, stopped,
     /// without a boot
     @MainActor

@@ -5,8 +5,9 @@
 // next drawable of a CAMetalLayer the size of the guest's display, which
 // is shown aspect-fit (Core Animation scales it to the device's pixels),
 // and presented; this happens only when a frame comes (no redraw timer).
-// The surface's use count is held until the GPU copied it, so the
-// renderer writes another one meanwhile. Touches: every UIKit touch that
+// The surface is in use from the frame callback (CallbackBox) until the
+// GPU copied it, so the renderer writes newer frames into the others
+// meanwhile. Touches: every UIKit touch that
 // begins on the display is a guest finger (GuestTouchTracker) in display
 // pixels; one that leaves the display stays on its edge.
 import IOSurface

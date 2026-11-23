@@ -61,7 +61,10 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            // in the session log: the guest's time in the background
+            // no frames presented in the background (iOS refuses a
+            // background app's GPU work); in the session log: the guest's
+            // time there
+            guest.setForeground(phase != .background)
             if guest.isActive { guest.log("app \(phase)") }
         }
         .fullScreenCover(isPresented: $showGuest) {
