@@ -5,10 +5,13 @@ Subject: Do not write rcCreateSyncKHR's composition flag past its output
 rcCreateSyncKHR marked a composition thread's fence for vsync-gated
 signaling by casting the address of its output |outSync| (not the handle
 stored there) to an EmulatedEglFenceSync and setting mIsCompositionFence
-through it: one byte 24 bytes into the decoder's 16 bytes of output in the
-render channel's write buffer, past that heap buffer when its free space
-was 16 to 23 bytes. No fence was ever marked. The write is gone and no
-fence is marked, as before.
+through it: one byte past the decoder's 16 bytes of output, at the flag's
+offset in the class (24 in upstream's layout, 32 after
+0002-fence-sync-lifetime.patch), and past the end of the render channel's
+write buffer when the output lay there (8-byte aligned; an unaligned one
+is decoded into a copy on the stack) and started at most that many bytes
+before the buffer's end. No fence was ever marked. The write is gone and
+no fence is marked, as before.
 
 VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
 in gfx/source.env after 0002-fence-sync-lifetime.patch.
@@ -38,8 +41,8 @@ diff --git a/host/render_control.cpp b/host/render_control.cpp
 -    }
 +    // No fence is marked as a composition fence (vsync-gated in
 +    // rcTriggerWait): the flag used to be written through the address of
-+    // |outSync| cast to a fence, 24 bytes into the decoder's 16 bytes of
-+    // output, never into the fence.
++    // |outSync| cast to a fence, past the decoder's 16 bytes of output,
++    // never into the fence.
  }
  
  // |rcClientWaitSyncKHR| implements |eglClientWaitSyncKHR|
