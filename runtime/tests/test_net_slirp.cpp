@@ -3,9 +3,9 @@
 // The slirp network (src/net_slirp.*) without a guest: a stand-in guest
 // speaks Ethernet, ARP, DHCP, DNS, ICMP, UDP and TCP to the backend, as the
 // guest's virtio-net would see it, and every peer is a socket on the host's
-// loopback (10.0.2.2), so the test needs no network: also single
-// datagrams one at a time, each at the host's socket at once (no wake of
-// the slirp thread lost), and a host port the backend refuses. Then the
+// loopback (10.0.2.2), so the test needs no network: also bursts of
+// datagrams sent back to back, each at the host's socket at once (no wake
+// of the slirp thread lost), and a host port the backend refuses. Then the
 // option through Runtime::create().
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -700,15 +700,19 @@ TEST(tcp_to_a_host_listener_both_ways)
     ::close(ls);
 }
 
-// Single datagrams, one at a time, each reaches the host's socket at once:
-// a wake the slirp thread lost (its flag left set with nothing in the
-// pipe) holds a frame until the poll's timeout (about 0.5 s, libslirp's
-// slow timer, up to 1 s)
-TEST(single_frames_reach_the_host_at_once)
+// Bursts of 1000 datagrams (under the queue's 1024), sent back to back, so
+// that sends land while the slirp thread takes the last ones: each burst
+// reaches the host's socket at once. A wake the thread lost (its flag left
+// set with nothing in the pipe) holds the rest of a burst until the poll's
+// timeout (about 0.5 s, libslirp's slow timer, up to 1 s).
+TEST(bursts_reach_the_host_at_once)
 {
+    constexpr unsigned kRounds = 5, kFrames = 1000;
     uint16_t port = 0;
     const int s = bound_socket(SOCK_DGRAM, port);
     REQUIRE(s >= 0);
+    const int big = 8 << 20;
+    ::setsockopt(s, SOL_SOCKET, SO_RCVBUF, &big, sizeof(big));
     auto b = make_backend();
     std::string err;
     REQUIRE(b->start(&err));
@@ -717,21 +721,35 @@ TEST(single_frames_reach_the_host_at_once)
         run_dhcp(g, 0x0a00020f);
         int64_t worst_us = 0;
         unsigned slow = 0, lost = 0;
-        for (unsigned i = 0; i < 1000; i++) {
+        for (unsigned round = 0; round < kRounds; round++) {
+            std::atomic<unsigned> got{0};
+            std::thread receiver([&] {
+                const auto deadline = Clock::now() + std::chrono::seconds(5);
+                std::vector<bool> seen(kFrames, false);
+                while (got.load() < kFrames && Clock::now() < deadline) {
+                    if (!readable(s, 100)) continue;
+                    uint8_t buf[16];
+                    if (::recv(s, buf, sizeof(buf), 0) != 3 || buf[0] != round) continue;
+                    const unsigned i = buf[1] | unsigned{buf[2]} << 8;
+                    if (i < kFrames && !seen[i]) {
+                        seen[i] = true;
+                        got.fetch_add(1);
+                    }
+                }
+            });
             const auto t0 = Clock::now();
-            g.send_udp(kHost, 40300, port, Frame{static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)});
-            if (!readable(s, 2000)) {
-                lost++;
-                continue;
+            for (unsigned i = 0; i < kFrames; i++) {
+                g.send_udp(kHost, 40300, port,
+                           Frame{static_cast<uint8_t>(round), static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)});
             }
-            char buf[16];
-            [[maybe_unused]] const ssize_t n = ::recv(s, buf, sizeof(buf), 0);
+            receiver.join();
             const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count();
             worst_us = std::max(worst_us, us);
             slow += us > 250000;
+            lost += kFrames - got.load();
         }
-        std::fprintf(stderr, "  1000 single datagrams: worst %lld us, %u over 250 ms, %u lost\n",
-                     static_cast<long long>(worst_us), slow, lost);
+        std::fprintf(stderr, "  %u bursts of %u datagrams: the slowest %lld us, %u over 250 ms, %u lost\n", kRounds,
+                     kFrames, static_cast<long long>(worst_us), slow, lost);
         CHECK_EQ(slow, 0u);
         CHECK_EQ(lost, 0u);
     }
