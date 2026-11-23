@@ -303,8 +303,7 @@ def main() -> int:
             expect("photo limited range", 1, ["photo", str(lim)], "not full range")
             # the fix as its EXIF position (degrees, minutes, seconds), or none
             exif = Image.Exif()
-            gps = exif.get_ifd(0x8825)
-            gps.update({1: "N", 2: (51.0, 28.0, 40.5408), 3: "W", 4: (0.0, 0.0, 5.562)})
+            exif[0x8825] = {1: "N", 2: (51.0, 28.0, 40.5408), 3: "W", 4: (0.0, 0.0, 5.562)}  # GPSInfo
             placed = d / "placed.jpg"
             im.save(placed, quality=95, exif=exif)
             expect("photo with the fix", 0, ["photo", str(placed), "--lat", "51.477928", "--lon", "-0.001545"],
