@@ -336,8 +336,9 @@ ctest --test-dir .build/devices -L tooling --output-on-failure
 ```
 
 Unit tests drive each model as its Linux driver does, against fake guest
-memory (`tests/support/`: the virtio-mmio driver and split rings, and the
-vsock guest of `virtio_transport.c`, which also checks the host's credit).
+memory (`tests/support/`: the virtio-mmio driver and split rings, the
+console guest of `virtio_console.c`, and the vsock guest of
+`virtio_transport.c`, which also checks the host's credit).
 The vsock, pipe-over-vsock, net and console tests also run host threads
 against the device, and `devices-teardown` destroys transports and the
 board under host threads; run them under ThreadSanitizer on the build
