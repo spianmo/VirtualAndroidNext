@@ -319,7 +319,13 @@ shipping app's contract only once one is:
   instance's window (RAM, the files area of its read-only disks, 4 GiB of
   virtual area: about 10 GiB for the API 37 default of 4 GiB of RAM)
   needs the 64 GiB; only a kernel without disks and with less than about
-  1.5 GiB of RAM fits the 6 GiB without the entitlement.
+  1.5 GiB of RAM fits the 6 GiB without the entitlement: besides its
+  window (RAM and 4 GiB of virtual area) the host maps a view of RAM of
+  its own elsewhere in the address space (`VanHostCheck`'s kernel step
+  with `mem=1280M`: the 5376 MiB window and the view are placed and the
+  kernel boots to the root-mount panic; with `mem=1536M` the 5632 MiB
+  window is placed and the view finds no room, `RAM's host view:
+  (os/kern) no space available`).
 - Memory: increased-memory-limit raises the jetsam limit from about 3.3
   GiB of footprint to about 6 GiB (6136 MiB available at launch;
   `os_proc_available_memory()` and `TASK_VM_INFO` `limit_bytes_remaining`
