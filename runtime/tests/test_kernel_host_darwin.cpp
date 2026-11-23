@@ -603,8 +603,19 @@ int VAN_TEST_MAIN(int argc, char** argv)
     std::string why;
     uint8_t* window = plat::reserve_window(window_size, kPage, kUserTop, kTop, &why);
     if (!window) {
-        std::fprintf(stderr, "FAIL: %s\n", why.c_str());
-        return 1;
+        // (an iPhone without extended virtual addressing: the task's
+        // addresses end below 2^39) a failure; the other checks still run,
+        // on a window anywhere
+        std::fprintf(stderr, "FAIL: %s; the other checks on a window below 2^39\n", why.c_str());
+        g_failures++;
+        // (the platform's search starts at 1 TiB) a reservation as its own
+        vm_address_t a = 0;
+        if (vm_map(mach_task_self(), &a, window_size, kPage - 1, VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE,
+                   VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) != KERN_SUCCESS) {
+            std::fprintf(stderr, "FAIL: no reservation anywhere\n");
+            return 1;
+        }
+        window = reinterpret_cast<uint8_t*>(a);
     }
     test_package_and_text(argv[1], window);
     test_window_and_ram(window, window_size, ram_off, ram_size);
