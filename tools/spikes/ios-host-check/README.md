@@ -61,5 +61,7 @@ stack guard. Three checks fail, all of the window's place: the
 reservation from 2^39, the window's address, and the file window, which
 the platform reserves from 1 TiB up (its mapping is not tried). `image`,
 `smp`, `release`, `stop` and `kernel` fail at the reservation.
-`VanHostCheckFull` was not built: Xcode had no account of the team, and no
-profile of the team carries extended-virtual-addressing for its bundle id.
+Signed without get-task-allow (`--no-get-task-allow`), `darwin`, `image`
+and `kernel` give the same results. `VanHostCheckFull` was not built:
+Xcode had no account of the team, and no profile of the team carries
+extended-virtual-addressing for its bundle id.

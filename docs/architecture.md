@@ -281,12 +281,15 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
 
 The same host and contracts as above, measured on an iPhone
 (`tools/spikes/darwin-m0`, Results on an iPhone; `tools/spikes/ios-host-check`)
-where iOS differs or adds a rule. The measured processes were
-development-signed (Automatic signing), launched by `devicectl` and not
-debugged, with `get-task-allow` (code-signing flags `0x22003305`); builds
-re-signed without it (`build.sh --no-get-task-allow`) and
-distribution-signed exports (App Store, ad hoc) have not been measured, so
-the rules below are the app's contract only once such a build is:
+where iOS differs or adds a rule. The measured processes were signed
+with a development certificate and profile (Automatic signing) and
+launched by `devicectl`, not debugged: with `get-task-allow` (code-signing
+flags `0x22003305`), and for the M0 probes (without the 1024 MiB section)
+and `VanHostCheck`'s `darwin`, `image` and `kernel` also re-signed without
+it (`build.sh --no-get-task-allow`, `0x22003301`), with the same results.
+A distribution-signed export (App Store, ad hoc: a distribution
+certificate and profile) has not been measured; the rules below are the
+shipping app's contract only once one is:
 
 - Entitlements: `com.apple.developer.kernel.extended-virtual-addressing` is
   required. Without it the task's address space ends at `0x71_8000_0000`,
