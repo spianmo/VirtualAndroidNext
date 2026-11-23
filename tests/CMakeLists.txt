@@ -15,6 +15,13 @@ van_add_python_test(NAME repository-no-x18 SUITE tooling
     SCRIPT "${PROJECT_SOURCE_DIR}/tools/lint/check_x18.py"
     ARGS --root "${PROJECT_SOURCE_DIR}")
 
+# tools/dev/ios-device (macOS: xcrun, BSD stat) with a stub devicectl
+if(CMAKE_HOST_APPLE)
+    van_add_python_test(NAME tools-ios-device SUITE tooling
+        SCRIPT "${PROJECT_SOURCE_DIR}/tools/dev/tests/test_ios_device.py"
+        ARGS --script "${PROJECT_SOURCE_DIR}/tools/dev/ios-device")
+endif()
+
 # kernel/: the patch series, its scripts and the CPU profile copies (no kernel
 # tree needed)
 van_add_python_test(NAME kernel-series SUITE tooling

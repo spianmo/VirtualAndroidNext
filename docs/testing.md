@@ -44,6 +44,10 @@ registers, flags and memory.
 - `repository-no-x18`: no host source names x18 or w18 outside a comment;
   the added lines of the kernel patches are checked by `kernel-series`
   (`kernel/scripts/series_common.py`).
+- `tools-ios-device` (macOS): `tools/dev/ios-device` with a stub
+  `devicectl`: `uninstall`, and `pull-logs` passing only logs written since
+  the run began (a missing or older one fails and is listed; an earlier
+  run's files are set aside); no output names the device.
 
 ## Component entry points and inputs
 
@@ -78,7 +82,9 @@ registered with CTest (they need the device): `tools/spikes/darwin-m0/ios/build.
 --run` (the M0 probes), `tools/spikes/ios-host-check/build.sh --run` (the
 kernel host's checks of `runtime-kernel-host-darwin` and
 `-darwin-image` in `VanHostCheck.framework`, and the kernel up to its
-console's end) and `app/scripts/install-device.sh --configuration Debug
+console's end; both uninstall each app first, so its data container holds
+only the run's logs, and fail when a step's log is missing or older than
+the run) and `app/scripts/install-device.sh --configuration Debug
 --check-runtime` (the app's device build, its signature, and every
 embedded framework loaded on the device).
 

@@ -42,7 +42,12 @@ two views until jetsam; `controls`: `image --controls`, which ends in a
 kill; `blocked`: `faults --blocked`; `detached`: `faults` launched without
 `--console`); the app writes `Documents/<step>.log` (the `mem` steps also
 `<step>.sync.log` with `fsync` after each step) and `build.sh` copies
-`Documents` to `<out>/results/<app>/`.
+`Documents` to `<out>/results/<app>/`. The app is uninstalled before it is
+installed, so its data container starts empty (Documents survives a
+reinstall), and the copy (`tools/dev/ios-device pull-logs`) lists each
+step's log as fresh, missing or stale in `logs.txt` and sets aside in
+`stale/` what the run did not write; a missing or stale log makes
+`build.sh` exit 1.
 
 `m0 image --cs-enforce` turns on, for its own process, the page-level
 code-signing enforcement that every iOS process has (`csops`

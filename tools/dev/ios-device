@@ -9,8 +9,21 @@
 #
 #   tools/dev/ios-device check                 is there exactly one?
 #   tools/dev/ios-device install <app bundle>
+#   tools/dev/ios-device uninstall <bundle id>  the app and its data container
+#                                              (not installed: nothing to do)
 #   tools/dev/ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]
 #   tools/dev/ios-device pull <bundle id> <path in the data container> <local dir>
+#   tools/dev/ios-device pull-logs <bundle id> <local dir> <since> <log>...
+#                                              Documents to <local dir>/Documents;
+#                                              each <log> must be there and
+#                                              modified since <since> (seconds
+#                                              since the epoch, with 2 minutes'
+#                                              slack for the device's clock);
+#                                              <local dir>/logs.txt says fresh,
+#                                              missing or stale for each; stale
+#                                              logs and files no <log> names
+#                                              go to <local dir>/stale/; exits 1
+#                                              when a log is missing or stale
 #   tools/dev/ios-device info                  model and OS version
 #
 # A launch that fails because the device is locked is tried again up to
@@ -74,7 +87,7 @@ scrub() {
 	fi
 }
 
-[ $# -gt 0 ] || die "usage: ios-device check|info|install|launch|pull ..."
+[ $# -gt 0 ] || die "usage: ios-device check|info|install|uninstall|launch|pull|pull-logs ..."
 cmd=$1
 shift
 case "$cmd" in
@@ -93,6 +106,15 @@ install)
 	"$to" 600 xcrun devicectl device install app --device "$device" "$1" </dev/null >"$tmp/out" 2>&1 || {
 		scrub <"$tmp/out"
 		die "install failed"
+	}
+	scrub <"$tmp/out"
+	;;
+uninstall)
+	[ $# -eq 1 ] || die "usage: ios-device uninstall <bundle id>"
+	resolve
+	"$to" 300 xcrun devicectl device uninstall app --device "$device" "$1" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		die "uninstall failed"
 	}
 	scrub <"$tmp/out"
 	;;
@@ -139,6 +161,42 @@ pull)
 		die "copy failed"
 	}
 	scrub <"$tmp/out"
+	;;
+pull-logs)
+	[ $# -ge 3 ] || die "usage: ios-device pull-logs <bundle id> <local dir> <since> <log>..."
+	bid=$1 dir=$2 since=$(($3 - 120))
+	shift 3
+	resolve
+	rm -rf "$dir/Documents" "$dir/stale"
+	mkdir -p "$dir/Documents"
+	"$to" 300 xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
+		--domain-identifier "$bid" --source Documents --destination "$dir/Documents" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		echo "ios-device: copying Documents failed" >&2
+	}
+	bad=0
+	: >"$dir/logs.txt"
+	for log in "$@"; do
+		if [ ! -f "$dir/Documents/$log" ]; then
+			state=missing
+		elif [ "$(stat -f %m "$dir/Documents/$log")" -lt "$since" ]; then
+			state=stale
+		else
+			state=fresh
+		fi
+		echo "$log $state" >>"$dir/logs.txt"
+		[ "$state" = fresh ] || { echo "ios-device: $log is $state" >&2; bad=1; }
+	done
+	# what this run did not write is kept aside
+	for f in "$dir/Documents"/* "$dir/Documents"/.[!.]*; do
+		[ -e "$f" ] || continue
+		name=${f##*/}
+		case " $* " in *" $name "*) [ "$(stat -f %m "$f")" -lt "$since" ] || continue ;; esac
+		mkdir -p "$dir/stale"
+		mv "$f" "$dir/stale/"
+		echo "ios-device: $name is not this run's: moved to stale/" >&2
+	done
+	exit "$bad"
 	;;
 *)
 	die "unknown command $cmd"

@@ -33,7 +33,11 @@ Signing comes from `app/Config/Signing.local.xcconfig`; `VanHostCheckFull`
 needs a provisioning profile of the team with both entitlements for its
 bundle id (`-allowProvisioningUpdates` makes one when Xcode has the team's
 account). Results go to `<out>/results/<app>/` (`<step>.console`, the
-app's `Documents/<check>.log`).
+app's `Documents/<check>.log`). Each app is uninstalled before it is
+installed, so its data container holds only the run's logs; `logs.txt`
+lists each step's log as fresh, missing or stale (`tools/dev/ios-device
+pull-logs`), what the run did not write goes to `stale/`, and a missing or
+stale log makes `build.sh` exit 1.
 
 ## Results (iPhone 17 Pro Max, iOS 27.2)
 

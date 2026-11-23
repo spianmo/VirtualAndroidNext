@@ -29,8 +29,13 @@
 #             disks it panics at mounting root
 #
 # then copies the app's Documents (<check>.log each) into
-# <out>/results/<app>/. Every step is bounded; device identifiers are
-# never written by this script.
+# <out>/results/<app>/. The app is uninstalled before it is installed, so
+# its data container (Documents) holds only this run's logs; the copy
+# (tools/dev/ios-device pull-logs) requires every step's log written during
+# the run (<out>/results/<app>/logs.txt: fresh, missing or stale; a stale
+# log, or one no step names, is moved to <out>/results/<app>/stale/), else
+# the script exits 1. Every step is bounded; device identifiers are never
+# written by this script.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -97,7 +102,15 @@ step() {
 	grep -E 'host-check: exit|^ok$|FAIL' "$res/$name.console" || true
 }
 
-failed=
+# the log a plan step writes in Documents
+step_logs() {
+	case "$1" in
+	darwin | image | kernel) echo "$1.log" ;;
+	smp | release | stop) echo "image-$1.log" ;;
+	esac
+}
+
+failed= stale=
 for app in $apps; do
 	dd="$out/dd-$app"
 	rm -rf "$dd"
@@ -120,16 +133,28 @@ for app in $apps; do
 	"$to" 300 codesign --verify --deep --strict "$bundle" </dev/null
 	echo "build.sh: $app: codesign --verify --deep --strict passed"
 	[ "$run" = yes ] || continue
+	bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")
+	# a fresh data container: Documents survives a reinstall
+	"$dev" uninstall "$bid" >"$out/$app.uninstall.log" 2>&1 || {
+		cat "$out/$app.uninstall.log" >&2
+		exit 1
+	}
 	"$dev" install "$bundle" >"$out/$app.install.log" 2>&1 || {
 		cat "$out/$app.install.log" >&2
 		exit 1
 	}
-	bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")
+	rm -rf "$out/results/$app"
+	started=$(date +%s)
 	for s in $plan; do
 		step "$app" "$bid" "$s"
 	done
-	rm -rf "$out/results/$app/Documents"
-	"$dev" pull "$bid" Documents "$out/results/$app/Documents" >"$out/results/$app/pull.log" 2>&1 ||
-		echo "build.sh: $app: copying Documents failed (see $out/results/$app/pull.log)" >&2
+	logs=
+	for s in $plan; do logs="$logs $(step_logs "$s")"; done
+	# shellcheck disable=SC2086
+	"$dev" pull-logs "$bid" "$out/results/$app" "$started" $logs >"$out/results/$app/pull.log" 2>&1 || {
+		cat "$out/results/$app/pull.log" >&2
+		stale="$stale $app"
+	}
 done
 [ -z "$failed" ] || { echo "build.sh: not built:$failed" >&2; exit 1; }
+[ -z "$stale" ] || { echo "build.sh: steps without a fresh log:$stale" >&2; exit 1; }
