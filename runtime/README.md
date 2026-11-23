@@ -325,14 +325,13 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 
 - The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
   offers the kernel N vCPUs; the default is 4 where the host has at least 4
-  performance cores, else 1 (`van_kernel_host_default_vcpus()`: Darwin
-  counts the cores of its highest performance level,
-  `hw.perflevel0.physicalcpu`, Linux the online CPUs of the core type
-  (MIDR_EL1's implementer and part) of the one with the highest
-  `cpu_capacity`: cores of one type report capacities a few percent
-  apart; within a tenth of the highest capacity where the types are not
-  known, all online CPUs where the capacities are not;
-  `src/cpu_classes.h`). boot.json
+  cores, else 1 (`van_kernel_host_default_vcpus()`,
+  `src/kernel_host_platform.h`: Darwin counts its physical cores,
+  `hw.physicalcpu`, performance and efficiency cores alike, Linux its
+  online CPUs; a vCPU's carrier thread runs on any core, and an iPhone
+  with 2 performance and 4 efficiency cores boots API 37 on 4 vCPUs in
+  about a quarter of its time on 1; 1 and 4 are the counts the boot tests
+  cover). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`,
@@ -380,7 +379,7 @@ go on the kernel's command line quoted, as van-run's.
   increased-memory-limit (6136 MiB available at launch) the API 37
   default of 4096 MiB fits unchanged.
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
-  where the host has at least 4 performance cores, else 1) for every run
+  where the host has at least 4 cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress
   (or the last) started.
 - Reboots are in-process: the guest's reboot (`VAN_BRIDGE_REBOOT`) makes
@@ -868,8 +867,10 @@ beyond 2^48, and the window below 2^38. `runtime-host-lifecycle` (unit) checks t
 the test moves (no gap while running, a 10-minute stop left out and
 reported once, gaps before the heartbeat starts ignored, never backwards
 with readers on four threads), the platform timer armed again from its
-own callback, every vCPU hint class's QoS class, the working set file's
-format and refusals, the granule trace and RAM residency. `runtime-config` checks the option file and boot.json; `runtime-board`
+own callback, every vCPU hint class's QoS class, the default vCPUs of
+fake core counts (1 to 3 cores: 1, 4 and more: 4) and of the host's, the
+working set file's format and refusals, the granule trace and RAM
+residency. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

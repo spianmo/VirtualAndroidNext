@@ -228,7 +228,7 @@ extension AppModel {
         selectVMImage(image)
         var config = GuestConfiguration(kernel: runtime.kernel, gfx: runtime.gfx, instance: paths.instance(for: image),
                                         logs: paths.logs(for: image), image: image.dir.lastPathComponent)
-        config.vcpus = launchOptions.vcpus > 0 ? launchOptions.vcpus : GuestConfiguration.appVcpus
+        config.vcpus = launchOptions.vcpus
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
         session.start(config) { [weak self] in

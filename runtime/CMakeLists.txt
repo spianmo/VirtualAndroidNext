@@ -348,7 +348,8 @@ van_target_defaults(van-runtime-test-config)
 van_add_test(NAME runtime-config SUITE unit COMMAND van-runtime-test-config)
 
 # The host's lifecycle without a kernel: the guest's clock across
-# suspensions, the vCPU hints' scheduling classes, the working set
+# suspensions, the vCPU hints' scheduling classes, the default vCPUs, the
+# working set
 if(TARGET van_kernel_host)
     add_executable(van-runtime-test-host-lifecycle tests/test_host_lifecycle.cpp)
     target_link_libraries(van-runtime-test-host-lifecycle PRIVATE van_kernel_host)

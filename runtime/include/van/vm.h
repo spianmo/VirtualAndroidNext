@@ -89,7 +89,7 @@ typedef struct van_vm_options {
 	/* NULL-terminated "<key>=<value>" lines added to the runtime's option file */
 	const char *const *options;
 	/* vCPUs offered to the kernel: 0 for the default, 4 where the host has
-	 * at least 4 performance cores, else 1 (van/kernel_host.h,
+	 * at least 4 cores, else 1 (van/kernel_host.h,
 	 * van_kernel_host_default_vcpus()) */
 	uint64_t vcpus;
 } van_vm_options;

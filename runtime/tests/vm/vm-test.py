@@ -32,7 +32,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     sampled each second, the lowest counted), and a start in the same
     process boots once more;
   - every boot runs on all of the guest's vCPUs (--vcpus N, default the
-    runtime's: 4 where the host has at least 4 performance cores, else 1):
+    runtime's: 4 where the host has at least 4 cores, else 1):
     van_vm_info's vCPUs started equal its vCPUs;
   - the instance and its logs lie in a directory with spaces in its path
     (as an application's "Application Support"), so the initrd and the

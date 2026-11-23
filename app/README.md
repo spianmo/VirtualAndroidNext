@@ -179,8 +179,8 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   shown after each state (and every thousandth) to standard error
   (`guest: ` lines) and to `session.log` in the log directory.
 - vCPUs: `-VANVcpus N` (a user default) offers the kernel N vCPUs; without
-  it the runtime's default (4 where the Mac has at least 4 performance
-  cores, else 1); the window's status line shows the count.
+  it the runtime's default (4 where the Mac has at least 4 cores, else 1);
+  the window's status line shows the count.
 - File > Export Log Bundle (Shift-Command-E) writes a zip of the logs
   (`console.log`, `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`),
   the instance's boot.json and `versions.txt` (the viewer, macOS, the
@@ -246,10 +246,10 @@ guest), development-signed with both kernel entitlements (Signing).
 
 - Start (Device tab, section Android) prepares the image's instance with
   the launch options of Settings (`AppModel.prepareBootPlan`; the device's
-  data is kept) and boots it with 4 vCPUs (an iPhone has fewer than 4
-  performance cores, where the runtime's default would be 1), RAM 0 (the
-  runtime caps boot.json's under the memory limit), the read-only disks in
-  host windows and the instance's working set (the runtime's defaults),
+  data is kept) and boots it with the runtime's defaults: 4 vCPUs (an
+  iPhone with 2 performance and 4 efficiency cores has the 4 cores
+  for them), RAM 0 (boot.json's, capped under the memory limit), the
+  read-only disks in host windows and the instance's working set;
   SELinux as delivered (enforcing unless the bring-up option is on). The
   guest screen opens full screen: the state while it starts and boots,
   then the display; Stop cuts the guest's power (`van_vm_stop()`); the
@@ -471,7 +471,7 @@ while it runs shows that run's progress.
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |
-| `-VANVcpus N` | vCPUs offered to the kernel (default 4) |
+| `-VANVcpus N` | vCPUs offered to the kernel (default the runtime's: 4 where the device has at least 4 cores) |
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |

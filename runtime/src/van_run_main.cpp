@@ -12,7 +12,7 @@
 //           [--host-page N] [--vmalloc-mib N] [--vcpus N] [--low-window]
 //
 // --vcpus offers the kernel N vCPUs (default: 4 where the host has at least
-// 4 performance cores, else 1: van_kernel_host_default_vcpus()).
+// 4 cores, else 1: van_kernel_host_default_vcpus()).
 // --low-window places the kernel's window below 2^39 as on an iPhone (the
 // guest's user address space then ends at it: van_kernel_host_options).
 //

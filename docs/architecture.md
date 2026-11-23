@@ -270,8 +270,8 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   faulted in on the next launch (`runtime/README.md`, Working set).
 - In-process guest (`runtime/include/van/vm.h`): an application runs the
   kernel in its own process (iOS can neither fork nor exec), on the
-  vCPUs it asks for (default 4 where the host has at least 4 performance
-  cores, else 1): a guest reboot runs the kernel again in the same process
+  vCPUs it asks for (default 4 where the host has at least 4 cores of any
+  kind, else 1): a guest reboot runs the kernel again in the same process
   (the window and the renderer stay, the device runtime, the engine and
   RAM are made anew), a stop parks every vCPU at a safe point and all of
   them leave the kernel once all are parked; every run gives its RAM back

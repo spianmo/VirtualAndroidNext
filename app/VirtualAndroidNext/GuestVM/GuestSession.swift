@@ -84,7 +84,7 @@ struct GuestConfiguration: Equatable, Sendable {
     var logs: URL
     /// What the log bundle names as the image
     var image: String
-    /// vCPUs; 0: the runtime's default (4 with at least 4 performance cores)
+    /// vCPUs; 0: the runtime's default (4 where the host has at least 4 cores, else 1)
     var vcpus: UInt64 = 0
     /// Guest RAM; 0: boot.json's, on iOS capped under the memory limit
     var ramMiB: UInt64 = 0
@@ -93,10 +93,6 @@ struct GuestConfiguration: Equatable, Sendable {
     /// Seconds between readbacks of the screen into <logs>/screen.png while
     /// the guest runs; 0: none
     var readbackPeriod: Double = 0
-
-    /// The iOS app's vCPUs: an iPhone has fewer than 4 performance cores, so
-    /// the runtime's default would be 1; 4 vCPUs use its efficiency cores too
-    static let appVcpus: UInt64 = 4
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
