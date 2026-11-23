@@ -34,8 +34,10 @@
 // must make them all leave (the vCPUs there are, up to four).
 //
 // With the word "stuck" (and more than one vCPU) it starts vCPU 1, and
-// both spin forever without any bridge call once vCPU 1 runs: a stop
-// request can never make them leave.
+// both spin forever once vCPU 1 runs, with no bridge call that is a stop
+// point: a stop request can never make them leave. vCPU 1 reads the clock
+// and logs "van-kernel-test: vCPU 1 still spins" every 5 s, also after the
+// run gave up on it.
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -440,13 +442,18 @@ static int64_t stop(const struct van_bridge* b)
 // ---- the stuck mode ----
 
 static volatile uint64_t stuck_running;
+static const char stuck_line[] = "van-kernel-test: vCPU 1 still spins\n";
 
 static void stuck_secondary(uint64_t cpu)
 {
     (void)cpu;
     stuck_running = 1;
-    for (;;)
-        __asm__ volatile("" ::: "memory");
+    uint64_t next = g_b->time_monotonic() + 5000000000ull;
+    for (;;) {
+        if (g_b->time_monotonic() < next) continue;
+        g_b->log(stuck_line, sizeof(stuck_line) - 1);
+        next += 5000000000ull;
+    }
 }
 
 static int64_t stuck(const struct van_bridge* b)

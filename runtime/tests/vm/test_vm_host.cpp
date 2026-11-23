@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// runtime-vm-darwin-image-mask, runtime-vm-darwin-image-stuck: the
+// in-process guest (van/vm.h) on the stand-in image of runtime-kernel-host
+// (tests/kernel_host/), packaged, in a process of its own:
+//
+//   mask   a run of the image's checks: the state callbacks on the
+//          process's first boot thread, BOOTING before the run and STOPPED
+//          after it, run with the synchronous fault signals (SIGSEGV,
+//          SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked
+//   stuck  a run of the image's stuck mode on 2 vCPUs, asked to stop: the
+//          stop ends 30-34 s after it (FAILED, "did not leave the
+//          kernel"); the vCPU that still runs logs every 5 s, and its lines
+//          still reach kernel.log after the stop returned and after
+//          van_vm_destroy(), and none reaches a file opened after the stop.
+//          The carriers still spin: the process ends without its exit
+//          handlers.
+//
+//   van-runtime-test-vm-host <kernel package> mask|stuck
+//
+// The instance and its logs go below VAN_TEST_SCRATCH (else a temporary
+// directory).
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "van/vm.h"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+const int kFaultSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP};
+
+struct Event {
+    int state;
+    int64_t detail;
+    bool main_thread;
+    std::string blocked;  // the fault signals blocked on the callback's thread
+};
+
+struct Events {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<Event> all;
+    pthread_t main = pthread_self();
+};
+
+Events g_events;
+
+void on_state(void*, int state, int64_t detail)
+{
+    sigset_t cur;
+    sigemptyset(&cur);
+    pthread_sigmask(SIG_BLOCK, nullptr, &cur);
+    std::string blocked;
+    for (int s : kFaultSignals)
+        if (sigismember(&cur, s)) blocked += std::string(blocked.empty() ? "" : " ") + strsignal(s);
+    std::lock_guard lock(g_events.mu);
+    g_events.all.push_back({state, detail, pthread_equal(pthread_self(), g_events.main) != 0, blocked});
+    g_events.cv.notify_all();
+}
+
+// The first event in that state after index from, up to the deadline
+bool wait_state(int state, size_t from, Clock::time_point deadline, Event* out)
+{
+    std::unique_lock lock(g_events.mu);
+    for (;;) {
+        for (size_t i = from; i < g_events.all.size(); i++)
+            if (g_events.all[i].state == state) {
+                *out = g_events.all[i];
+                return true;
+            }
+        if (g_events.cv.wait_until(lock, deadline) == std::cv_status::timeout) return false;
+    }
+}
+
+std::string scratch_dir(const char* mode)
+{
+    const char* s = std::getenv("VAN_TEST_SCRATCH");
+    std::error_code ec;
+    const std::filesystem::path base = s && *s ? std::filesystem::path(s) : std::filesystem::temp_directory_path(ec);
+    const std::filesystem::path dir = base / (std::string("van-vm-host-") + mode);
+    std::filesystem::remove_all(dir, ec);
+    if (!std::filesystem::create_directories(dir / "instance", ec)) {
+        std::fprintf(stderr, "FAIL: cannot make %s\n", dir.c_str());
+        return "";
+    }
+    return dir.string();
+}
+
+std::string read_file(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+size_t count_of(const std::string& text, const char* what)
+{
+    size_t n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) n++;
+    return n;
+}
+
+// Waits up to the deadline for more than `after` lines of the stuck vCPU
+// in the log; their count
+size_t wait_lines(const std::string& log, size_t after, Clock::time_point deadline)
+{
+    for (;;) {
+        const size_t n = count_of(read_file(log), "van-kernel-test: vCPU 1 still spins");
+        if (n > after || Clock::now() >= deadline) return n;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+van_vm* create(const std::string& package, const std::string& dir, const char* cmdline, uint64_t vcpus)
+{
+    std::ofstream(dir + "/instance/boot.json")
+        << "{\"format\": 2, \"ram_mib\": 4, \"kernel_cmdline\": \"" << cmdline << "\"}\n";
+    const std::string instance = dir + "/instance", logs = dir + "/logs";
+    van_vm_options o{};
+    o.size = sizeof(o);
+    o.kernel = package.c_str();
+    o.instance = instance.c_str();
+    o.logs = logs.c_str();
+    o.working_set = "none";
+    o.vcpus = vcpus;
+    van_vm_callbacks cb{};
+    cb.size = sizeof(cb);
+    cb.state = on_state;
+    van_vm* vm = nullptr;
+    char error[512] = {};
+    if (van_vm_create(&o, &cb, &vm, error, sizeof(error)) != 0) {
+        std::fprintf(stderr, "FAIL: van_vm_create: %s\n", error);
+        return nullptr;
+    }
+    if (van_vm_start(vm, error, sizeof(error)) != 0) {
+        std::fprintf(stderr, "FAIL: van_vm_start: %s\n", error);
+        return nullptr;
+    }
+    return vm;
+}
+
+int mask_test(const std::string& package)
+{
+    const std::string dir = scratch_dir("mask");
+    if (dir.empty()) return 1;
+    van_vm* vm = create(package, dir, "", 1);
+    if (!vm) return 1;
+    const auto deadline = Clock::now() + std::chrono::seconds(60);
+    Event booting{}, stopped{};
+    int rc = 0;
+    if (!wait_state(VAN_VM_BOOTING, 0, deadline, &booting) || !wait_state(VAN_VM_STOPPED, 0, deadline, &stopped)) {
+        std::fprintf(stderr, "FAIL: no BOOTING and STOPPED within 60 s\n");
+        return 1;
+    }
+    for (const Event* e : {&booting, &stopped}) {
+        std::fprintf(stderr, "state %d (%lld) on %s: fault signals blocked: %s\n", e->state,
+                     static_cast<long long>(e->detail), e->main_thread ? "the main thread" : "the boot thread",
+                     e->blocked.empty() ? "none" : e->blocked.c_str());
+        if (e->main_thread) {
+            std::fprintf(stderr, "FAIL: the state callback did not run on the boot thread\n");
+            rc = 1;
+        } else if (!e->blocked.empty()) {
+            std::fprintf(stderr, "FAIL: the first boot thread's state callback runs with fault signals blocked\n");
+            rc = 1;
+        }
+    }
+    if (stopped.detail < 0) {
+        std::fprintf(stderr, "FAIL: the run did not halt (%lld)\n", static_cast<long long>(stopped.detail));
+        rc = 1;
+    }
+    van_vm_destroy(vm);
+    if (!rc) std::fprintf(stderr, "ok\n");
+    return rc;
+}
+
+[[noreturn]] void stuck_test(const std::string& package)
+{
+    const std::string dir = scratch_dir("stuck");
+    if (dir.empty()) _exit(1);
+    const std::string log = dir + "/logs/kernel.log";
+    van_vm* vm = create(package, dir, "stuck", 2);
+    if (!vm) _exit(1);
+    int rc = 0;
+    // both vCPUs spinning, then the stop
+    van_vm_info info{};
+    info.size = sizeof(info);
+    for (int i = 0; i < 10000; i++) {
+        if (van_vm_get_info(vm, &info) == 0 && info.vcpus_started == 2) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (info.vcpus_started != 2) {
+        std::fprintf(stderr, "FAIL: the run did not start 2 vCPUs (%u)\n", info.vcpus_started);
+        _exit(1);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto asked = Clock::now();
+    const int stop_rc = van_vm_stop(vm, 40000);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count();
+    info = van_vm_info{};
+    info.size = sizeof(info);
+    van_vm_get_info(vm, &info);
+    std::fprintf(stderr, "stuck: stop %d after %lld ms, state %d (%s)\n", stop_rc, static_cast<long long>(ms),
+                 info.state, info.error);
+    if (stop_rc != 0 || info.state != VAN_VM_FAILED || !std::strstr(info.error, "did not leave the kernel")) {
+        std::fprintf(stderr, "FAIL: the stop did not end the guest with the vCPUs that did not leave\n");
+        _exit(1);
+    }
+    if (ms < 30000 || ms > 34000) {
+        std::fprintf(stderr, "FAIL: the stop did not give up 30 s after the request\n");
+        rc = 1;
+    }
+    // the vCPU that still runs logs on: its lines reach kernel.log, now and
+    // after van_vm_destroy(), never a file opened since
+    const size_t at_stop = wait_lines(log, 0, Clock::now());
+    const size_t after_stop = wait_lines(log, at_stop, Clock::now() + std::chrono::seconds(12));
+    std::fprintf(stderr, "stuck: the vCPU's lines in kernel.log: %zu at the stop's return, %zu 12 s later at most\n",
+                 at_stop, after_stop);
+    if (after_stop <= at_stop) {
+        std::fprintf(stderr, "FAIL: the kernel's log was closed under the vCPU that still runs\n");
+        rc = 1;
+    }
+    const std::string other = dir + "/other.log";
+    const int fd = ::open(other.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    van_vm_destroy(vm);
+    const size_t after_destroy = wait_lines(log, after_stop, Clock::now() + std::chrono::seconds(12));
+    std::fprintf(stderr, "stuck: %zu after van_vm_destroy()\n", after_destroy);
+    if (after_destroy <= after_stop) {
+        std::fprintf(stderr, "FAIL: no line of the vCPU in kernel.log after van_vm_destroy()\n");
+        rc = 1;
+    }
+    struct stat st{};
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size != 0) {
+        std::fprintf(stderr, "FAIL: a file opened after the stop got %lld bytes\n", static_cast<long long>(st.st_size));
+        rc = 1;
+    }
+    if (!rc) std::fprintf(stderr, "ok\n");
+    std::fflush(stderr);
+    _exit(rc);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 3 || (std::strcmp(argv[2], "mask") != 0 && std::strcmp(argv[2], "stuck") != 0)) {
+        std::fprintf(stderr, "usage: van-runtime-test-vm-host <kernel package> mask|stuck\n");
+        return 2;
+    }
+    if (std::strcmp(argv[2], "stuck") == 0) stuck_test(argv[1]);
+    return mask_test(argv[1]);
+}
