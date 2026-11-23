@@ -153,6 +153,26 @@ bool api_major(std::string_view text, int& out)
     return true;
 }
 
+bool read_ports(const json::Value& ports, const std::string& key, std::vector<ConsolePortSpec>& out,
+                std::string* error)
+{
+    const std::string where = "devices." + key + ".";
+    out.clear();
+    for (const auto& p : ports.items()) {
+        if (!p.is_object()) return fail(error, "boot.json: devices." + key + " holds a non-object");
+        ConsolePortSpec spec;
+        int64_t id = 0;
+        if (!get_int(p, "id", 0, 30, id, error, where.c_str()) ||
+            !get_string(p, "name", spec.name, error, where.c_str()) ||
+            !get_bool(p, "console", spec.console, error, where.c_str())) {
+            return false;
+        }
+        spec.id = static_cast<uint32_t>(id);
+        out.push_back(std::move(spec));
+    }
+    return true;
+}
+
 bool apply_devices_v2(const json::Value& dev, Config& cfg, std::string* error)
 {
     const char* w = "devices.";
@@ -168,19 +188,46 @@ bool apply_devices_v2(const json::Value& dev, Config& cfg, std::string* error)
     if (!get_int(dev, "touchscreens", 0, 11, touch, error, w)) return false;
     cfg.touchscreens = static_cast<unsigned>(touch);
     const json::Value* ports = member(dev, "console_ports", json::Value::Kind::Array, error, w);
-    if (!ports) return false;
-    cfg.console_ports.clear();
-    for (const auto& p : ports->items()) {
-        if (!p.is_object()) return fail(error, "boot.json: devices.console_ports holds a non-object");
-        ConsolePortSpec spec;
-        int64_t id = 0;
-        if (!get_int(p, "id", 0, 30, id, error, "devices.console_ports.") ||
-            !get_string(p, "name", spec.name, error, "devices.console_ports.") ||
-            !get_bool(p, "console", spec.console, error, "devices.console_ports.")) {
-            return false;
+    if (!ports || !read_ports(*ports, "console_ports", cfg.console_ports, error)) return false;
+    // Optional (absent from older boot.json files: off)
+    cfg.console2 = cfg.sound = cfg.wifi = false;
+    cfg.console2_ports.clear();
+    for (auto [key, flag] : {std::pair{"console2", &cfg.console2}, std::pair{"sound", &cfg.sound},
+                             std::pair{"wifi", &cfg.wifi}}) {
+        if (dev.find(key) && !get_bool(dev, key, *flag, error, w)) return false;
+    }
+    if (dev.find("console2_ports")) {
+        ports = member(dev, "console2_ports", json::Value::Kind::Array, error, w);
+        if (!ports || !read_ports(*ports, "console2_ports", cfg.console2_ports, error)) return false;
+    }
+    return true;
+}
+
+// The board's port rules, once every source applied: ports only on a
+// device that is present, a second console of generic ports (hvc numbers
+// stay those of the first device), a port name on one device only.
+bool check_ports(Config& cfg, std::string* error)
+{
+    if (!cfg.console) cfg.console_ports.clear();
+    if (!cfg.console2) cfg.console2_ports.clear();
+    if (cfg.console2 && cfg.console2_ports.empty()) return fail(error, "console2 has no console2_ports");
+    std::vector<std::string> names;
+    for (const auto* list : {&cfg.console_ports, &cfg.console2_ports}) {
+        std::vector<uint32_t> ids;
+        for (const auto& p : *list) {
+            for (uint32_t id : ids) {
+                if (id == p.id) return fail(error, "console port id " + std::to_string(p.id) + " appears twice");
+            }
+            ids.push_back(p.id);
+            if (list == &cfg.console2_ports && (p.console || p.name.empty())) {
+                return fail(error, "console2_ports holds named generic ports only");
+            }
+            if (p.name.empty()) continue;
+            for (const auto& n : names) {
+                if (n == p.name) return fail(error, "console port name '" + p.name + "' appears twice");
+            }
+            names.push_back(p.name);
         }
-        spec.id = static_cast<uint32_t>(id);
-        cfg.console_ports.push_back(std::move(spec));
     }
     return true;
 }
@@ -224,6 +271,47 @@ std::vector<ConsolePortSpec> stock_console_ports(int api_level)
     if (api_level >= 36) ports.push_back({next++, "uwb", true});
     ports.push_back({next, "bluetooth", false});
     return ports;
+}
+
+bool parse_console_ports(std::string_view tokens, std::vector<ConsolePortSpec>& out, std::string* error)
+{
+    std::vector<ConsolePortSpec> ports;
+    const auto valid = [](std::string_view name) {
+        if (name.empty() || name.size() > 64) return false;
+        for (char c : name) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                  c == '-' || c == '.')) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const std::vector<std::string> list = words(tokens);
+    if (list.size() > 31) return fail(error, "more than 31 console ports");
+    for (size_t i = 0; i < list.size(); i++) {
+        const std::string& t = list[i];
+        ConsolePortSpec p;
+        p.id = static_cast<uint32_t>(i);
+        if (t == "-") continue;
+        if (t == "hvc") {
+            p.console = true;
+        } else if (t.rfind("hvc:", 0) == 0 && valid(std::string_view(t).substr(4))) {
+            p.console = true;
+            p.name = t.substr(4);
+        } else if (t.rfind("port:", 0) == 0 && valid(std::string_view(t).substr(5))) {
+            p.name = t.substr(5);
+        } else {
+            return fail(error, "console port '" + t + "' is not hvc, hvc:<name>, port:<name> or -");
+        }
+        for (const auto& q : ports) {
+            if (!p.name.empty() && q.name == p.name) {
+                return fail(error, "console port name '" + p.name + "' appears twice");
+            }
+        }
+        ports.push_back(std::move(p));
+    }
+    out = std::move(ports);
+    return true;
 }
 
 bool apply_boot_json(std::string_view text, Config& cfg, std::string* error)
@@ -334,6 +422,8 @@ bool apply_boot_json(std::string_view text, Config& cfg, std::string* error)
     cfg.touchscreens = input ? 1 : 0;
     cfg.keyboard = input;
     cfg.console_ports = cfg.console ? stock_console_ports(cfg.api_level) : std::vector<ConsolePortSpec>{};
+    cfg.console2 = cfg.sound = cfg.wifi = false;
+    cfg.console2_ports.clear();
     return true;
 }
 
@@ -389,6 +479,7 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
     }
 
     bool ports_from_api = cfg.boot_json_format == 0;
+    bool ports_set = false;  // the option file's console_ports
     for (const auto& [k, v] : keys) {
         const auto bad = [&](const char* what) { return fail(error, "options: " + k + ": " + what); };
         if (k == "boot_json") {
@@ -399,7 +490,7 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
             cfg.api_level = static_cast<int>(api);
         } else if (k == "devices") {
             cfg.rng = cfg.net = cfg.battery = cfg.sync = cfg.pipe = cfg.address_space = cfg.rtc = false;
-            cfg.vsock = cfg.console = cfg.keyboard = false;
+            cfg.vsock = cfg.console = cfg.console2 = cfg.keyboard = cfg.sound = cfg.wifi = false;
             unsigned touch = 0;
             for (const auto& w : words(v)) {
                 if (w == "none") continue;
@@ -412,11 +503,20 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
                 else if (w == "rtc") cfg.rtc = true;
                 else if (w == "vsock") cfg.vsock = true;
                 else if (w == "console") cfg.console = true;
+                else if (w == "console2") cfg.console2 = true;
                 else if (w == "touchscreen") touch = 1;
                 else if (w == "keyboard") cfg.keyboard = true;
+                else if (w == "sound") cfg.sound = true;
+                else if (w == "wifi") cfg.wifi = true;
                 else return fail(error, "options: devices: unknown device " + w);
             }
             cfg.touchscreens = touch ? (cfg.touchscreens ? cfg.touchscreens : 1u) : 0u;
+        } else if (k == "console_ports" || k == "console2_ports") {
+            std::string why;
+            if (!parse_console_ports(v, k == "console_ports" ? cfg.console_ports : cfg.console2_ports, &why)) {
+                return bad(why.c_str());
+            }
+            if (k == "console_ports") ports_set = true;
         } else if (k == "touchscreens") {
             uint64_t n = 0;
             if (!parse_u64(v, n) || n > 11) return bad("0 to 11");
@@ -502,8 +602,9 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
         }
         if (k == "api_level") ports_from_api = true;
     }
-    if (ports_from_api) cfg.console_ports = stock_console_ports(cfg.api_level);
-    if (!cfg.console) cfg.console_ports.clear();
+    if (ports_from_api && !ports_set) cfg.console_ports = stock_console_ports(cfg.api_level);
+    std::string why;
+    if (!check_ports(cfg, &why)) return fail(error, "board: " + why);
     out = std::move(cfg);
     return true;
 }

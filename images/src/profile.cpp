@@ -155,6 +155,7 @@ const std::vector<std::string_view> &known_kernel_features()
         "goldfish_pipe",       // /dev/goldfish_pipe (or the _dprctd name, see transport)
         "goldfish_sync",
         "loop",
+        "mac80211_hwsim",      // virtio mac80211_hwsim radios (devices.wifi)
         "module_sink",         // init_module/finit_module answer -EEXIST
         "quota",               // usr/grp/prj quota on /data
         "selinux",
@@ -162,6 +163,7 @@ const std::vector<std::string_view> &known_kernel_features()
         "userfaultfd",
         "virtio_console",      // hvc0/hvc1 and named virtio-serial ports
         "virtio_input",        // virtio_input_multi_touch_N and the keyboard
+        "virtio_snd",          // the virtio-snd sound card (devices.sound)
         "vsock",               // AF_VSOCK guest CID 77, pipe services on host port 5000
     };
     return f;
@@ -197,6 +199,16 @@ const std::vector<std::string_view> &known_device_switches()
     return s;
 }
 
+const std::vector<std::string_view> &optional_device_switches()
+{
+    static const std::vector<std::string_view> s = {
+        "console2",        // a second virtio-serial device with devices.console2_ports
+        "sound",           // virtio-snd (virtio7+)
+        "wifi",            // virtio mac80211_hwsim (virtio7+)
+    };
+    return s;
+}
+
 const std::vector<std::string_view> &known_options()
 {
     static const std::vector<std::string_view> o = {
@@ -210,10 +222,15 @@ std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens)
     std::vector<ConsolePortSpec> out;
     std::istringstream in{std::string(tokens)};
     std::string tok;
+    std::uint32_t id = 0;
     while (in >> tok) {
+        if (id >= 31)
+            throw Error("more than 31 console ports");
         ConsolePortSpec p;
-        p.id = std::uint32_t(out.size());
-        if (tok == "hvc") {
+        p.id = id++;
+        if (tok == "-") {
+            continue;
+        } else if (tok == "hvc") {
             p.console = true;
         } else if (tok.rfind("hvc:", 0) == 0 && valid_name(tok.substr(4))) {
             p.console = true;
@@ -221,7 +238,7 @@ std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens)
         } else if (tok.rfind("port:", 0) == 0 && valid_name(tok.substr(5))) {
             p.name = tok.substr(5);
         } else {
-            throw Error("console port '" + tok + "' is not hvc, hvc:<name> or port:<name>");
+            throw Error("console port '" + tok + "' is not hvc, hvc:<name>, port:<name> or -");
         }
         for (const auto &q : out)
             if (!p.name.empty() && q.name == p.name)
@@ -487,8 +504,11 @@ std::vector<std::string> Profile::validate() const
     // matches its kernel feature.
     std::set<std::string_view> switches(known_device_switches().begin(),
                                         known_device_switches().end());
+    std::set<std::string_view> optional(optional_device_switches().begin(),
+                                        optional_device_switches().end());
     for (const auto &[k, v] : section("devices"))
-        if (!switches.count(k) && k != "touchscreens" && k != "console_ports")
+        if (!switches.count(k) && !optional.count(k) && k != "touchscreens" && k != "console_ports" &&
+            k != "console2_ports")
             bad.push_back("unknown key devices." + k);
     auto on = [&](std::string_view sw) {
         std::string key = "devices." + std::string(sw);
@@ -500,6 +520,13 @@ std::vector<std::string> Profile::validate() const
     std::map<std::string_view, bool> dev;
     for (auto sw : known_device_switches())
         dev[sw] = on(sw);
+    for (auto sw : optional_device_switches()) {
+        std::string key = "devices." + std::string(sw);
+        std::string v = get(key);
+        if (has(key) && v != "0" && v != "1")
+            bad.push_back(key + " must be 0 or 1");
+        dev[sw] = v == "1";
+    }
     long touch = 0;
     {
         std::string v = need("devices.touchscreens");
@@ -510,12 +537,31 @@ std::vector<std::string> Profile::validate() const
     }
     if (!has("devices.console_ports"))
         bad.push_back("missing devices.console_ports");
+    std::vector<ConsolePortSpec> ports, ports2;
     try {
-        auto ports = parse_console_ports(get("devices.console_ports"));
+        ports = parse_console_ports(get("devices.console_ports"));
         if (dev["console"] != !ports.empty())
             bad.push_back("devices.console_ports must be set exactly when devices.console = 1");
     } catch (const Error &e) {
         bad.push_back(std::string("devices.console_ports: ") + e.what());
+    }
+    // The second console: generic named ports (hvc numbers stay the first
+    // device's), each name on one device only (qemu-props names the port
+    // device after it).
+    try {
+        ports2 = parse_console_ports(get("devices.console2_ports"));
+        if (dev["console2"] != !ports2.empty())
+            bad.push_back("devices.console2_ports must be set exactly when devices.console2 = 1");
+        for (const auto &p : ports2) {
+            if (p.console)
+                bad.push_back("devices.console2_ports: console port " + std::to_string(p.id) +
+                              " (only port:<name> and -)");
+            for (const auto &q : ports)
+                if (p.name == q.name)
+                    bad.push_back("console port name '" + p.name + "' on both consoles");
+        }
+    } catch (const Error &e) {
+        bad.push_back(std::string("devices.console2_ports: ") + e.what());
     }
     auto features = get_list("kernel.features");
     auto feature = [&](std::string_view f) {
@@ -532,6 +578,11 @@ std::vector<std::string> Profile::validate() const
                           " disagree");
     if ((touch > 0 || dev["keyboard"]) != feature("virtio_input"))
         bad.push_back("devices.touchscreens/keyboard and kernel feature virtio_input disagree");
+    const std::pair<std::string_view, std::string_view> optional_features[] = {
+        {"console2", "virtio_console"}, {"sound", "virtio_snd"}, {"wifi", "mac80211_hwsim"}};
+    for (const auto &[sw, f] : optional_features)
+        if (dev[sw] && !feature(f))
+            bad.push_back("devices." + std::string(sw) + " = 1 needs kernel feature " + std::string(f));
     if (get("transport.graphics") == "goldfish_pipe" && !dev["pipe"])
         bad.push_back("the graphics pipes need devices.pipe = 1");
     if ((get("transport.services") == "vsock" || get("transport.adb") == "vsock") && !dev["vsock"])

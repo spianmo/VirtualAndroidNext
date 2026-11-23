@@ -421,6 +421,22 @@ TEST(profiles, format)
     CHECK(problems("[devices]\nconsole_ports =\n").find("exactly when devices.console") != std::string::npos);
     CHECK(problems("[devices]\nwarp = 1\n").find("unknown key devices.warp") != std::string::npos);
     CHECK(problems("[devices]\nrng = yes\n").find("devices.rng must be 0 or 1") != std::string::npos);
+    // The optional peripheral switches: absent is 0; a second console with
+    // generic named ports of its own; each device's kernel feature.
+    CHECK_EQ(problems("[devices]\nsound = 0\nwifi = 0\nconsole2 = 0\n"), std::string());
+    CHECK(problems("[devices]\nsound = on\n").find("devices.sound must be 0 or 1") != std::string::npos);
+    CHECK(problems("[devices]\nsound = 1\n").find("needs kernel feature virtio_snd") != std::string::npos);
+    CHECK(problems("[devices]\nwifi = 1\n").find("needs kernel feature mac80211_hwsim") != std::string::npos);
+    CHECK_EQ(problems("[devices]\nsound = 1\nwifi = 1\n[kernel]\nfeatures += virtio_snd mac80211_hwsim\n"),
+             std::string());
+    CHECK_EQ(problems("[devices]\nconsole2 = 1\nconsole2_ports = - port:modem\n"), std::string());
+    CHECK(problems("[devices]\nconsole2 = 1\n").find("exactly when devices.console2") != std::string::npos);
+    CHECK(problems("[devices]\nconsole2_ports = - port:modem\n").find("exactly when devices.console2") !=
+          std::string::npos);
+    CHECK(problems("[devices]\nconsole2 = 1\nconsole2_ports = hvc:modem\n").find("only port:<name>") !=
+          std::string::npos);
+    CHECK(problems("[devices]\nconsole2 = 1\nconsole2_ports = - port:bluetooth\n").find("on both consoles") !=
+          std::string::npos);
     CHECK(problems("[kernel]\ncmdline += binder.misc_devices=1\n").find("binder.misc_devices=1 with") !=
           std::string::npos);
     CHECK(problems("[transport]\nbinder = devices\n").find("needs binder.misc_devices=1") != std::string::npos);
@@ -440,6 +456,16 @@ TEST(profiles, format)
     CHECK(parse_console_ports("").empty());
     CHECK_THROWS(parse_console_ports("port:"));
     CHECK_THROWS(parse_console_ports("port:a port:a"));
+    // "-" keeps an id unused: the stock modem port is id 1 of its device.
+    auto modem = parse_console_ports("- port:modem");
+    CHECK_EQ(modem.size(), std::size_t(1));
+    CHECK(modem[0].id == 1 && modem[0].name == "modem" && !modem[0].console);
+    CHECK(parse_console_ports("-").empty());
+    std::string many;
+    for (int i = 0; i < 32; i++)
+        many += "- ";
+    CHECK_THROWS(parse_console_ports(many));
+    CHECK(parse_console_ports(many.substr(2)).empty());
     auto effects = parse_option_effects("props:debug.sf.nobootanimation=1 qemud_props:qemu.x=0");
     CHECK_EQ(effects.size(), std::size_t(2));
     CHECK_EQ(effects[1].target, std::string("qemud_props"));

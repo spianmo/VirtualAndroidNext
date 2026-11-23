@@ -2,6 +2,7 @@
 //
 // Installer and boot inputs on synthetic archives of every layout.
 #include <algorithm>
+#include <cstring>
 
 #include "bootconfig.hpp"
 #include "check.hpp"
@@ -448,6 +449,10 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(ports[3].get_string("name"), std::string("bluetooth"));
     CHECK(!ports[3].at("console").as_bool());
     CHECK_EQ(ports[3].at("id").as_int(), std::int64_t(3));
+    // No profile turns on the peripheral devices without a model yet.
+    for (const char *k : {"console2", "sound", "wifi"})
+        CHECK(!dev.at(k).as_bool());
+    CHECK(dev.at("console2_ports").items().empty());
     CHECK_EQ(boot.at("display").at("width").as_int(), std::int64_t(720));
     CHECK_EQ(boot.at("display").at("density").as_int(), std::int64_t(320));
     CHECK(boot.at("boot_animation").as_bool());
@@ -466,6 +471,25 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(back.initrd->bootconfig_offset, in.bootconfig_offset);
     CHECK_EQ(back.image_dir, inst.dir);
     CHECK_EQ(back.devices.console_ports, r.boot.devices.console_ports);
+    // The peripheral keys round-trip and are optional when read.
+    {
+        BootInputs p = back;
+        p.devices.console2 = p.devices.sound = true;
+        p.devices.console2_ports = parse_console_ports("- port:modem");
+        BootInputs q = BootInputs::from_json(p.to_json());
+        CHECK(q.devices.console2 && q.devices.sound && !q.devices.wifi);
+        CHECK_EQ(q.devices.console2_ports, p.devices.console2_ports);
+        std::string old_json = back.to_json();
+        for (const char *k : {"\"console2\": false,", "\"sound\": false,", "\"wifi\": false,",
+                              "\"console2_ports\": [],"}) {
+            const auto at = old_json.find(k);
+            CHECK(at != std::string::npos);
+            if (at != std::string::npos)
+                old_json.erase(at, std::strlen(k));
+        }
+        BootInputs o = BootInputs::from_json(old_json);
+        CHECK(!o.devices.console2 && !o.devices.sound && !o.devices.wifi && o.devices.console2_ports.empty());
+    }
     CHECK_EQ(back.transport.graphics_services, r.boot.transport.graphics_services);
     std::string other = io::read_file(r.boot_json);
     other.replace(other.find("\"format\": 2"), 11, "\"format\": 1");

@@ -62,6 +62,8 @@ check k4-vsock /bin/k4test vsock
 check k4-input /bin/k4test input
 check k4-battery /bin/k4test battery "${k4battery:-100}"
 check k4-rtc /bin/k4test rtc
+# The named console ports' host ends, on both consoles
+check k4-ports /bin/k4test ports
 if [ -n "${k4adb:-}" ]; then
 	check k4-adb /bin/k4test adb-listen "$k4adb" 60
 fi

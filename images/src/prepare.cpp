@@ -429,6 +429,10 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
         d.goldfish_events = sw("goldfish_events");
         d.touchscreens = small_uint(pr->get("devices.touchscreens", "0"), "devices.touchscreens");
         d.console_ports = parse_console_ports(pr->get("devices.console_ports"));
+        d.console2 = sw("console2");
+        d.sound = sw("sound");
+        d.wifi = sw("wifi");
+        d.console2_ports = parse_console_ports(pr->get("devices.console2_ports", ""));
     }
 
     // initrd = stock ramdisk [+ zero padding + modules.load overlay] [+ bootconfig].

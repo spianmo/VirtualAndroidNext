@@ -21,6 +21,9 @@ EXPECTED_APIS = ["28", "29", "30", "31", "32", "33", "34", "35", "36", "37.0"]
 GRAPHICS_SERVICES = ["opengles", "GLProcessPipe", "refcount"]
 DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
                    "keyboard", "goldfish_events"]
+# Optional switches (absent: 0) of devices the board has a slot for; the
+# runtime refuses sound and wifi until it has their models.
+OPTIONAL_DEVICE_SWITCHES = ["console2", "sound", "wifi"]
 # The B1 bootconfig (research R1): every bootconfig-era profile delivers
 # exactly these keys (plus the optional adb key and first-stage console).
 B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
@@ -119,6 +122,9 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         want_ports = ["hvc", "hvc", "hvc:uwb", "port:bluetooth"] if major >= 36 else \
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
+        for sw in OPTIONAL_DEVICE_SWITCHES:
+            expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
+        expect(problems, pid, devices.get("console2_ports", "") == "", "no console2 ports")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
         expect(problems, pid, misc == (major <= 29), "binder.misc_devices=1 on 28/29 only")
         # 29-31 first-stage init also needs /userdebug_plat_sepolicy.cil.

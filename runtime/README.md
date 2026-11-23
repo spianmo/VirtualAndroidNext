@@ -22,6 +22,7 @@ the fault hook).
 | `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
+| `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
@@ -40,12 +41,13 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 |---|---|
 | `boot_json` | path of an instance's boot.json; absent: a test board |
 | `api_level` | 21..99: the stock device set and console ports |
-| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console touchscreen keyboard` |
+| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound` and `wifi`: refused until the runtime has their models) |
+| `console_ports`, `console2_ports` | the ports of the console and the second console, tokens as in the profiles (`images/README.md`): `hvc`, `hvc:<name>`, `port:<name>` or `-` (no port with this id), the id is the position; `console_ports` replaces boot.json's or `api_level`'s stock ports; the second console holds named generic ports only and needs them |
 | `touchscreens` | 0..11 |
 | `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
 | `dt_fstab.<partition>.<property>` | `/firmware/android/fstab` properties, in order |
 | `vsock.guest_cid` | 3..2^32-1 (default 77) |
-| `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ...); default hvc0 to stdout, others dropped |
+| `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ... or a port's name, `uwb`, `modem`, ...), on either console; default: Console ports |
 | `console.input` | `stdin` (copied to hvc0) or `none` |
 | `adb.forward` | `<IPv4 or localhost>:<port>` or `none`; port 0 picks a free port |
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
@@ -62,6 +64,33 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 Log lines start with `van-rt: `. With `adb.forward` the runtime logs exactly
 one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
 <n>` with the port it got (the board boot test reads it).
+
+## Console ports
+
+Every port of the board's consoles (`console_ports`, the second console's
+`console2_ports`) gets a host end when the board is built: the option
+file's `console.<hvcN>` or `console.<name>` sink when there is one;
+otherwise hvc0 writes to stdout, a named port has the endpoint added for
+its name if any, and every other port is read and discarded (the guest's
+writes complete; nothing answers). hvcN counts the first console's console
+ports in id order. A port name is on one console only.
+
+An endpoint (`PortEndpoint`, `van/runtime/port_endpoint.h`) is a device
+model's host end of a port, added by name with
+`Runtime::add_port_endpoint()` from an extension's `init` (before
+`start()`): a `ConsolePortHandler` (guest bytes, the guest's open and
+close, buffer space after a short write; under the console's transport
+lock, never blocking) that `attached()` hands its port, which it may write
+to from any thread until its `stop()` returns. `Runtime::stop()` calls
+`stop()` of every endpoint after the extensions' `stop` and before the
+board goes. Adding fails for a name no port has, a port the option file
+gives a sink, or a port that has an endpoint. The runtime adds none of its
+own yet.
+
+The board's sound (virtio-snd) and Wi-Fi (virtio mac80211_hwsim) slots
+(`devices/README.md`) stay empty: `sound` or `wifi` in the device set
+(boot.json or `devices`) fails the board until the runtime has those
+models.
 
 ## Lifecycle, threads and signals
 
@@ -195,8 +224,9 @@ file's `extensions` enables them by name. `van_runtime_test_extension`
 `k4ctl` on the goldfish pipe and on vsock port 5000 (host actions and
 observations, among them device memory: a pattern both ways, a host
 thread that answers a word the guest stores, the model's slot counts, and
-host memory of its own shown as a renderer's), and a goldfish_sync
-host-wait handler. Only test kernels link it (`kernel/scripts/build.sh
+host memory of its own shown as a renderer's), a goldfish_sync
+host-wait handler, and echo endpoints on the console ports `bluetooth`
+and `modem` when the board has them. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).
 
 ## Android extension (`extensions = android`)
@@ -919,12 +949,18 @@ with readers on four threads), the platform timer armed again from its
 own callback, every vCPU hint class's QoS class, the default vCPUs of
 fake core counts (1 to 3 cores: 1, 4 and more: 4) and of the host's, the
 working set file's format and refusals, the granule trace and RAM
-residency. `runtime-config` checks the option file and boot.json; `runtime-board`
+residency. `runtime-config` checks the option file and boot.json (the
+second console, sound and Wi-Fi switches and the port tokens among them;
+a boot.json without those keys reads them as off); `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
 memory through the board's bus (one host page for the model, device memory
-and a host process's mapping), the board on fake RAM, the kick
+and a host process's mapping), the board on fake RAM (also with the
+second console at virtio9, endpoints added by name and stopped once, and
+sound or Wi-Fi refused), the console ports' host ends driven by a guest
+on both consoles (the option file's sinks, endpoints, every other port
+read and discarded), the kick
 against device threads that raise lines while the kernel's side drains, the
 adb forward's port line, and the C ABI as the kernel calls it.
 `runtime-android` runs the Android extension in a runtime on fake RAM with

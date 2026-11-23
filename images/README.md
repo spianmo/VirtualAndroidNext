@@ -186,7 +186,7 @@ inherited entry is removed by setting it empty.
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
 | `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
-| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens; port id = position; set exactly when `console = 1`) |
+| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only), `sound` (virtio-snd) and `wifi` (virtio mac80211_hwsim), which no profile sets yet (the runtime has no models for them) |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
 | `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan`, `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
@@ -197,9 +197,9 @@ Kernel feature tokens: `ashmem binder_devices binderfs bootconfig
 bpf_jit_sysctl bpf_jited_len cgroup1_memory cgroup1_cpuset cgroup2_freezer
 devicetree_fstab dm_bow dm_crypt dm_default_key dm_linear dm_verity dma_heap
 erofs_lz4 ext4 fscrypt fsverity fuse goldfish_address_space goldfish_battery
-goldfish_events goldfish_pipe goldfish_sync loop module_sink quota selinux
-unicode userfaultfd virtio_console virtio_input vsock` (meanings in
-`src/profile.cpp`).
+goldfish_events goldfish_pipe goldfish_sync loop mac80211_hwsim module_sink
+quota selinux unicode userfaultfd virtio_console virtio_input virtio_snd
+vsock` (meanings in `src/profile.cpp`).
 
 `Profile::validate()` (and `vanimg profiles --check`) checks required keys,
 enumerations, the disk order and addresses, the transport keys and their
@@ -208,7 +208,8 @@ needs it, vsock transports need `devices.vsock`, the graphics pipes need
 `devices.pipe`), that every device switch agrees with its kernel feature
 (`pipe`/`goldfish_pipe`, `sync`, `battery`, `address_space`, `vsock`,
 `console`/`virtio_console`, `goldfish_events`, touchscreens or keyboard /
-`virtio_input`), that `binder = devices` comes with `binder.misc_devices=1` on
+`virtio_input`; `console2`, `sound` and `wifi` need `virtio_console`,
+`virtio_snd` and `mac80211_hwsim`), that `binder = devices` comes with `binder.misc_devices=1` on
 the command line and `binderfs` without it, the `[options]` tokens, known
 features and placeholders.
 
@@ -294,7 +295,7 @@ none of `display`, `devices`, `boot_animation`, `hw_timeout_multiplier`,
 | `serial` | string | `androidboot.serialno` |
 | `ram_mib` | int | guest RAM |
 | `display` | object | `width`, `height` (the skin), `density` (dpi), `vsync` (Hz): what the host renderer reports as the framebuffer (HWC asks the host) |
-| `devices` | object | the board's switches as booleans (`rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events`), `touchscreens` (int), `console_ports` (array of `id` int, `name` string, `console` bool); the five disks are always present |
+| `devices` | object | the board's switches as booleans (`rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events console2 sound wifi`), `touchscreens` (int), `console_ports` and `console2_ports` (arrays of `id` int, `name` string, `console` bool); the five disks are always present; readers take a missing `console2`, `sound`, `wifi` or `console2_ports` (older files) as off |
 | `kernel_cmdline` | string | the command line above |
 | `initrd` | object or null | `path`, `size`, `ramdisk_size`, `overlay_offset`, `overlay_size`, `bootconfig_offset`, `bootconfig_size` (ints; size 0: absent); null when the kernel mounts `root=` itself |
 | `props_delivery` | string | `bootconfig` or `cmdline` |

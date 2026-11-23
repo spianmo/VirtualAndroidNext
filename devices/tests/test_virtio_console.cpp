@@ -125,6 +125,39 @@ TEST(multiport_handshake_gives_the_stock_hvc_and_names)
     CHECK(rig.console.find_port("bluetooth") == rig.console.port(3));
 }
 
+TEST(a_device_without_port_0_as_the_stock_modem_console)
+{
+    // The stock board's second virtio-serial device holds one generic port,
+    // "modem", with id 1 (QEMU keeps id 0 for a virtconsole): vport<N>p1.
+    VirtioConsole::Options o;
+    o.max_ports = 8;
+    o.ports.push_back(ConsolePortConfig{1, "modem", false, true, 0, 0});
+    Rig rig(o);
+    CHECK(rig.console.port(0) == nullptr);
+    auto modem = std::make_shared<PortRecorder>();
+    REQUIRE(rig.console.find_port("modem") == rig.console.port(1));
+    rig.console.port(1)->set_handler(modem);
+    REQUIRE(rig.g.probe());
+    rig.g.run_control();
+    CHECK(rig.console.driver_ready());
+    std::vector<uint32_t> adds;
+    for (const Control& c : rig.g.log) {
+        if (c.event == console::kPortAdd) adds.push_back(c.id);
+    }
+    CHECK(adds == std::vector<uint32_t>({1}));
+    CHECK(rig.g.hvc.empty());
+    CHECK_STR(rig.g.names[1], "modem");
+    CHECK(rig.g.host_connected[1]);
+    CHECK(rig.console.port(1)->ready());
+    rig.g.open_port(1, true);
+    CHECK(modem->opens == std::vector<bool>({true}));
+    rig.g.write_port(1, "AT+CFUN?\r");
+    CHECK_STR(modem->data_, "AT+CFUN?\r");
+    CHECK_EQ(rig.g.reclaim(1), 1u);
+    CHECK_EQ(rig.console.port(1)->write("+CFUN: 0\r\nOK\r\n"), 14u);
+    CHECK_STR(rig.g.read_port(1), "+CFUN: 0\r\nOK\r\n");
+}
+
 TEST(host_data_waits_for_the_guest_to_open_the_port)
 {
     VirtioConsole::Options o = stock(33);

@@ -433,6 +433,13 @@ bool Runtime::open_disks(std::string* error)
     return true;
 }
 
+bool Runtime::add_port_endpoint(const std::string& name, std::shared_ptr<PortEndpoint> endpoint, std::string* error)
+{
+    if (!endpoint) return fail(error, "console port " + name + ": no endpoint");
+    if (started_) return fail(error, "console port " + name + ": the runtime has started");
+    return consoles_->add_endpoint(name, std::move(endpoint), error);
+}
+
 void Runtime::guest_boot_completed()
 {
     if (KernelServices* ks = kernel_services()) ks->report("boot completed");
@@ -453,12 +460,16 @@ ranchu::BoardOptions Runtime::board_options()
     o.vsock_guest_cid = config_.vsock_guest_cid;
     o.vsock_pipe = true;
     o.console = config_.console;
-    for (const auto& p : config_.console_ports) {
-        dev::virtio::ConsolePortConfig c;
-        c.id = p.id;
-        c.name = p.name;
-        c.console = p.console;
-        o.console_ports.push_back(std::move(c));
+    o.console2 = config_.console2;
+    for (auto [specs, ports] : {std::pair{&config_.console_ports, &o.console_ports},
+                                std::pair{&config_.console2_ports, &o.console2_ports}}) {
+        for (const auto& p : *specs) {
+            dev::virtio::ConsolePortConfig c;
+            c.id = p.id;
+            c.name = p.name;
+            c.console = p.console;
+            ports->push_back(std::move(c));
+        }
     }
     o.touchscreens = config_.touchscreens;
     o.keyboard = config_.keyboard;
@@ -527,14 +538,20 @@ bool Runtime::build(std::string* error)
     virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
     device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
 
+    // The board's sound and Wi-Fi slots stay empty until the runtime has
+    // their models (devices/README.md, Board options).
+    if (config_.sound) return fail(error, "board: the runtime has no virtio-snd model (devices sound)");
+    if (config_.wifi) return fail(error, "board: the runtime has no mac80211_hwsim model (devices wifi)");
     std::string why;
     board_ = ranchu::RanchuBoard::create(memory_, irqs_, board_options(), &why);
     if (!board_) return fail(error, "board: " + why);
     dtb_ = board_->dtb();
 
+    consoles_ = std::make_unique<ConsoleSinks>(config_, [this](const std::string& line) {
+        debug("%s", line.c_str());
+    });
+    if (!consoles_->attach(board_->console(), board_->console2(), error)) return false;
     if (board_->console()) {
-        consoles_ = std::make_unique<ConsoleSinks>(*this);
-        if (!consoles_->attach(*board_->console(), error)) return false;
         if (config_.console_input) {
             for (const auto& spec : config_.console_ports) {
                 if (!spec.console) continue;
@@ -615,6 +632,7 @@ void Runtime::stop()
     for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
         if ((*it)->stop) (*it)->stop(*this);
     }
+    if (consoles_) consoles_->stop_endpoints();
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
     if (working_set_) working_set_->stop();

@@ -4,11 +4,12 @@
  * stock drivers against the host runtime's device models, driven by the
  * runtime's test extension (runtime/tests/extension/), which serves the
  * pipe services "echo" (returns what it gets) and "k4ctl" (one command
- * line in, one reply line out: host-side actions and observations).
+ * line in, one reply line out: host-side actions and observations), and
+ * echo endpoints on the console ports "bluetooth" and "modem".
  *
  *   k4test pipe | sync | aspace [--unbacked sigbus] | aspace-shared |
  *          aspace-renderer engine|ptrace|seccomp | vsock | input |
- *          battery <capacity> | rtc | adb-listen <port> <seconds>
+ *          battery <capacity> | rtc | ports | adb-listen <port> <seconds>
  *
  * Each check prints "K4TEST <check> ok" or "K4TEST <check> FAIL: <why>"
  * and exits 0 or 1. Every wait is bounded.
@@ -828,6 +829,90 @@ static int check_rtc(void)
 	return ok();
 }
 
+/* ---- the virtio-serial ports' host ends ---- */
+
+/* The device node of the named port (/sys/class/virtio-ports/<dev>/name) */
+static void find_port(const char *name, char *dev, size_t size)
+{
+	char path[128], got[64];
+	int vdev, id;
+
+	for (vdev = 0; vdev < 32; vdev++) {
+		for (id = 0; id < 32; id++) {
+			FILE *f;
+
+			snprintf(path, sizeof(path), "/sys/class/virtio-ports/vport%dp%d/name", vdev, id);
+			f = fopen(path, "r");
+			if (!f)
+				continue;
+			got[0] = 0;
+			if (!fgets(got, sizeof(got), f))
+				got[0] = 0;
+			fclose(f);
+			got[strcspn(got, "\n")] = 0;
+			if (!strcmp(got, name)) {
+				snprintf(dev, size, "vport%dp%d", vdev, id);
+				return;
+			}
+		}
+	}
+	fail("no virtio-serial port is named %s", name);
+}
+
+/*
+ * The test extension's echo endpoints on "bluetooth" (the first console,
+ * virtio8, port 3) and "modem" (the second console, virtio9, port 1, as
+ * the stock board's vport9p1) return what the guest writes; hvc2 ("uwb",
+ * no endpoint) takes every byte, which the host reads and discards.
+ */
+static int check_ports(void)
+{
+	static const char *const names[] = { "bluetooth", "modem" };
+	static const char *const want[] = { "vport8p3", "vport9p1" };
+	static char big[64 * 1024];
+	char dev[32], path[48], msg[32], back[32];
+	size_t i, left;
+	uint64_t deadline;
+	int fd;
+
+	for (i = 0; i < 2; i++) {
+		find_port(names[i], dev, sizeof(dev));
+		if (strcmp(dev, want[i]))
+			fail("port %s is %s, not %s", names[i], dev, want[i]);
+		snprintf(path, sizeof(path), "/dev/%s", dev);
+		fd = open(path, O_RDWR);
+		if (fd < 0)
+			fail("open %s", path);
+		snprintf(msg, sizeof(msg), "k4 %s\n", names[i]);
+		write_all(fd, msg, strlen(msg), names[i]);
+		read_all(fd, back, strlen(msg), 5000, names[i]);
+		if (memcmp(back, msg, strlen(msg)))
+			fail("port %s echoed '%.*s'", names[i], (int)strlen(msg), back);
+		close(fd);
+	}
+	fd = open("/dev/hvc2", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+	if (fd < 0)
+		fail("open /dev/hvc2");
+	memset(big, 'u', sizeof(big));
+	deadline = now_ms() + 10000;
+	for (left = 4 * sizeof(big); left;) {
+		struct pollfd pfd = { fd, POLLOUT, 0 };
+		ssize_t n;
+
+		if (now_ms() > deadline)
+			fail("hvc2 took %zu of %zu bytes in 10 s", 4 * sizeof(big) - left, 4 * sizeof(big));
+		poll(&pfd, 1, 100);
+		n = write(fd, big, left < sizeof(big) ? left : sizeof(big));
+		if (n < 0 && (errno == EAGAIN || errno == EINTR))
+			continue;
+		if (n <= 0)
+			fail("write /dev/hvc2");
+		left -= (size_t)n;
+	}
+	close(fd);
+	return ok();
+}
+
 /* ---- the adb forward: a guest listener on a vsock port ---- */
 
 static int check_adb_listen(unsigned port, int seconds)
@@ -890,6 +975,8 @@ int main(int argc, char **argv)
 		return check_battery(atoi(argv[2]));
 	if (!strcmp(argv[1], "rtc"))
 		return check_rtc();
+	if (!strcmp(argv[1], "ports"))
+		return check_ports();
 	if (!strcmp(argv[1], "adb-listen") && argc > 3)
 		return check_adb_listen((unsigned)atoi(argv[2]), atoi(argv[3]));
 	fprintf(stderr, "k4test: unknown check %s\n", argv[1]);

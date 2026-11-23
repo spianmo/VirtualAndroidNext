@@ -376,6 +376,8 @@ van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
 
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
+# the console guest of the devices' tests drives the console sinks
+target_include_directories(van-runtime-test-runtime PRIVATE "${PROJECT_SOURCE_DIR}/devices/tests/support")
 van_target_defaults(van-runtime-test-runtime)
 van_add_test(NAME runtime-board SUITE unit COMMAND van-runtime-test-runtime)
 
