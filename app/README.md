@@ -27,7 +27,7 @@ guest on the iPhone).
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` runs on an iPhone only (`scripts/device-ui-test.sh`) |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -66,7 +66,13 @@ app/scripts/test.sh --simulator-only  # steps 1, 2 and 5
 4. App, unit-test and UI-test bundles for the iOS Simulator; the app for the
    iOS device SDK, unsigned.
 5. Scheme `VirtualAndroidNext` on an iPhone Simulator (`VAN_SIMULATOR` = a
-   UDID or name, else the first available iPhone): model tests and UI tests.
+   UDID or name, else the first available iPhone; built for testing, then
+   tested): model tests and UI tests. `LibraryUITests` expect the Device
+   tab of a build with the guest when the core has the Simulator's guest
+   frameworks, else one without; `GuestUITests` run with
+   `VAN_UI_GUEST_IMAGE` (The guest on the Simulator), else they are
+   skipped. The result bundle and its screenshots go to
+   `<derived>/logs/simulator-tests.xcresult` and `simulator-attachments/`.
    The Simulator needs the iOS platform of Xcode (Settings > Components, or
    `xcodebuild -downloadPlatform iOS`).
 
@@ -331,23 +337,72 @@ app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port
   Android shows its boot, then the launcher.
 - `device-ui-test.sh` builds the app (Debug, or `--configuration
   Release`) and `GuestUITests` in a fresh derived-data directory and runs
-  it on the iPhone (`tools/dev/ios-device xcodebuild`): it taps the Device
-  tab and Start as a user does, the state reaches Running (up to 900 s), a device screenshot of the launcher is attached,
-  a tap at the launcher's Phone icon goes through the display's UIKit
-  touches, and a screenshot after it is attached (exported to
-  `<output dir>/attachments/`); the guest's logcat (`pull-logs`) has the
-  dialer's activity started from the launcher; a tap on the dialer's
-  search field, the keyboard button, and `android` typed on the iOS
-  keyboard (a screenshot). Installing the test build keeps the app's
+  it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
+  guest on the Simulator below, with the guest's adb forward on the
+  device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
+  reaches on the same device; the screenshots are exported to
+  `<output dir>/attachments/`. Installing the test build keeps the app's
   data.
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
   reaches it.
 
+## The guest on the Simulator
+
+A Simulator build whose core has the Simulator's guest frameworks boots
+an installed image in the app as on an iPhone, with the Simulator's
+differences (a macOS process: the Mac's address space, no memory limit
+and so guest RAM as boot.json gives it, the Mac's cores and GPU, ad hoc
+signing; docs/architecture.md, Darwin host on iOS):
+
+```sh
+gfx/scripts/build-angle.sh --work <angle dir> --sdk iphonesimulator
+gfx/scripts/build-gfxstream.sh --work <dir> --sdk iphonesimulator --angle <angle dir>/prefix-iphonesimulator
+app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
+    --gfx-prefix-simulator <dir>/prefix-iphonesimulator [--gfx-prefix <iphoneos prefix>]
+VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_default_arm64-v8a-r6 \
+    app/scripts/test.sh --simulator-only
+```
+
+- `test.sh` boots the Simulator, installs the app, clones the image
+  into its store (`Library/Application Support/VirtualAndroidNext/images/
+  <name>` of the data container, `xcrun simctl get_app_container <udid>
+  <bundle id> data`; an APFS clone takes no space) unless it is there, and
+  runs the unit and UI tests. `GuestUITests` does what a user does and
+  reads the guest's state through its adb forward (`GuestAdb.swift`, on
+  the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
+  Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
+  `nproc`); the launcher with the input focus (no dialog over it) and its
+  Phone icon laid out (uiautomator; a screenshot); a tap on that icon
+  through the display's touches, the dialer with the focus (a
+  screenshot); a tap on the dialer's search field, a focused text field;
+  the keyboard button, the iOS keyboard shown; `android` typed on it, the
+  field's text (keys); `你好` typed on it, the field's text then
+  `android你好` (the guest's clipboard and paste); where the Simulator's
+  language is Chinese (its default keyboard Pinyin) the keys n, i, h, a,
+  o tapped on the keyboard, their composition (`ni hao`) shown over the
+  display and nothing more in the field, then the candidate 你好 tapped,
+  the composition gone and the field `android你好你好` (screenshots);
+  the keyboard button again, the keyboard hidden. A hardware keyboard is
+  not driven: XCUITest's `typeKey` reaches neither the view's presses
+  nor its text input in the Simulator (`GuestInputTests` checks which keys
+  go to the guest). The screenshots are in
+  `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac the
+  boot can take minutes and a system ANR dialog can cover the launcher,
+  where the test then fails.
+- By hand (Debug): `xcrun simctl launch <udid> <bundle id> -VANAutoStart
+  YES -VANAdbPort N [-VANResetData YES] [-VANReadbackPeriod 10]`; the logs
+  are in the data container's `Documents/logs/<image>/`, the guest's adb
+  forward listens on the Mac's 127.0.0.1:N (`runtime/scripts/adb.py --port
+  N shell <command>`), `xcrun simctl io <udid> screenshot <png>` takes the
+  Simulator's screen.
+
 ## Signing
 
-- Simulator: no team, no entitlements; the defaults work.
+- Simulator: no team, no entitlements (the Simulator's processes have no
+  memory limit and the Mac's address space); signed ad hoc; the defaults
+  work.
 - iPhone: copy `Config/Signing.local.xcconfig.example` to
   `Config/Signing.local.xcconfig` (ignored) and set `DEVELOPMENT_TEAM` and
   `VAN_BUNDLE_ID`. Device builds carry
@@ -505,12 +560,22 @@ and the launch options; on an iPhone 17 Pro Max (iOS 27.2) the stock API
 37.0 r6 image boots in the app with SELinux enforcing on 4 vCPUs to the
 launcher, drawn on the phone's screen, and a tap on the launcher's Phone
 icon opens the dialer (`device-ui-test.sh`; times in
-docs/optimization-history.md).
+docs/optimization-history.md); in the iOS Simulator (iOS 26.1, iPhone 17
+Pro Max, on an M2 Max) the same image boots in the app with SELinux
+enforcing on 4 vCPUs to the launcher (a fresh instance in 37-40 s from
+Start, its second boot in 19-21 s, on a shared Mac at a load average of
+14-30), and
+the unit and UI tests pass there (`test.sh --simulator-only`, The guest
+on the Simulator): the library's, and the guest's with the dialer from a
+tap, text typed on the iOS keyboard (keys and pastes), a Pinyin
+composition shown and committed.
 
-Not yet in the iOS app: the on-screen keyboard (text input), a hardware
-keyboard, the app's background (the guest is not quiesced when the app
-leaves the foreground; iOS suspends it), a rotation of the guest's
-display, the host bridges beyond the clipboard. The download path is not
+The keyboard path (`GuestTextInput`, the paste hold) has not run on an
+iPhone yet, and a hardware keyboard's keys have not reached the guest in
+a test (only the decision which keys go is checked). Not yet in the iOS app: the app's background (the guest is
+not quiesced when the app leaves the foreground; iOS suspends it), a
+rotation of the guest's display, the host bridges beyond the clipboard.
+The download path is not
 tested on the device with the full image (the pushed image is). Downloads
 run in a foreground URLSession: leaving the app for long can interrupt a
 transfer, which then resumes from its saved data where the server allowed

@@ -69,12 +69,22 @@ final class LibraryUITests: XCTestCase {
         app.buttons["license.decline"].tap()
     }
 
+    /// The Device tab of a fresh data root: no image, Start disabled; a
+    /// build without the guest's frameworks says so, one with them
+    /// (VAN_UI_EXPECT_GUEST=1 in the runner's environment) does not
     @MainActor
-    func testDeviceScreenSaysTheEngineIsNotAvailable() throws {
+    func testDeviceScreenCannotStartWithoutAnImage() throws {
         let app = try launch()
         XCTAssertTrue(app.staticTexts["selectedImage.title"].waitForExistence(timeout: 30))
         app.tabBars.buttons["Device"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["device.engineUnavailable"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["device.noImage"].waitForExistence(timeout: 10), "no image")
+        let unavailable = app.descendants(matching: .any)["device.engineUnavailable"]
+        if ProcessInfo.processInfo.environment["VAN_UI_EXPECT_GUEST"] == "1" {
+            XCTAssertFalse(unavailable.exists, "a build with the guest's frameworks")
+            XCTAssertTrue(app.staticTexts["device.guestState"].exists, "the guest's state")
+        } else {
+            XCTAssertTrue(unavailable.exists, "a build without the guest's frameworks says so")
+        }
         XCTAssertFalse(app.buttons["device.start"].isEnabled)
     }
 }
