@@ -88,6 +88,9 @@ uint64_t van_kernel_host_default_vcpus(void);
  * no larger than the layout it was reserved for: less RAM keeps it), RAM
  * made anew and the image's writable segments placed again; a run whose
  * layout does not fit reserves a new window (the old one stays reserved).
+ * The calling thread runs with the synchronous fault signals (SIGSEGV,
+ * SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked until the call returns, which
+ * restores its signal mask.
  */
 int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);

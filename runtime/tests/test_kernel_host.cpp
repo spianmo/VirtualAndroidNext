@@ -15,9 +15,13 @@
 // that, in child processes, a host thread faults while the image spins:
 // one the test starts, and one a thread of the device runtime's
 // (van::runtime::start_host_thread(), whose mask a renderer's threads
-// inherit) starts, as a renderer starts its own; each process dies of
-// SIGSEGV, and the host's report of the fault (its pc, address and
-// thread, by name for the second) is on standard error first.
+// inherit) starts, as a renderer starts its own; in a third the thread
+// that called van_kernel_host_run(), started with every signal blocked
+// (as van_vm_start() starts its boot thread before the process's first
+// run), faults in the host's log of the run's end, after the device
+// runtime's end and the window's release; each process dies of SIGSEGV,
+// and the host's report of the fault (its pc, address and thread, by
+// name for the second and the third) is on standard error first.
 //
 // runtime-kernel-host-smp ("smp"): the image's smp mode on 4 vCPUs (other
 // vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
@@ -164,25 +168,58 @@ void fault_now()
 }
 
 constexpr char kRendererThread[] = "van-fault-test";
+constexpr char kCallerThread[] = "van-caller-test";
+
+// The thread of a foreign fault: one of the process, one a renderer
+// starts, the thread that runs the kernel
+enum class Faulting { process, renderer, caller };
+
+void name_thread(const char* name)
+{
+#ifdef __APPLE__
+    pthread_setname_np(name);
+#else
+    pthread_setname_np(pthread_self(), name);
+#endif
+}
+
+// The host's log on standard error; the calling thread faults where the
+// host logs the run's window calls (after the device runtime's end and
+// the window's release)
+void fault_at_end_log(void*, const char* text, uint64_t len)
+{
+    if (write(2, text, len) < 0) return;
+    if (std::string(text, len).rfind("van-kernel: window calls:", 0) == 0) fault_now();
+}
 
 // A host thread that faults while the kernel spins (this file's
 // pthread_create() returns 300 ms after the thread started, the vCPU's
 // 300 ms later; the spin lasts 1.5 s): one this thread starts, or (from
-// a renderer) one that a thread of the runtime's starts
-[[noreturn]] void foreign_fault_child(van_kernel_host_options o, int err_fd, bool from_renderer)
+// a renderer) one that a thread of the runtime's starts; or the thread
+// that runs the kernel, at the run's end
+[[noreturn]] void foreign_fault_child(van_kernel_host_options o, int err_fd, Faulting who)
 {
     dup2(err_fd, 2);
+    if (who == Faulting::caller) {
+        // before the process's first run: a host thread with every signal
+        // blocked, as van_vm_start()'s boot thread
+        van::runtime::set_host_thread_faults(false);
+        o.log = fault_at_end_log;
+        van::runtime::start_host_thread([&o] {
+            name_thread(kCallerThread);
+            char error[512] = {};
+            van_kernel_host_run(&o, error, sizeof(error));
+        }).join();
+        _exit(0);  // the fault did not end the process
+    }
+    const bool from_renderer = who == Faulting::renderer;
     std::thread([from_renderer] {
         usleep(1000000);
         if (!from_renderer) fault_now();
         // the run has begun: the runtime's threads have their mask
         van::runtime::start_host_thread([] {
             std::thread([] {
-#ifdef __APPLE__
-                pthread_setname_np(kRendererThread);
-#else
-                pthread_setname_np(pthread_self(), kRendererThread);
-#endif
+                name_thread(kRendererThread);
                 fault_now();
             }).join();
         }).join();
@@ -192,14 +229,14 @@ constexpr char kRendererThread[] = "van-fault-test";
     _exit(0);  // the fault did not end the process
 }
 
-bool foreign_fault_test(const van_kernel_host_options& o, bool from_renderer)
+bool foreign_fault_test(const van_kernel_host_options& o, Faulting who)
 {
     int fds[2];
     if (pipe(fds) != 0) return false;
     const pid_t pid = fork();
     if (pid == 0) {
         close(fds[0]);
-        foreign_fault_child(o, fds[1], from_renderer);
+        foreign_fault_child(o, fds[1], who);
     }
     close(fds[1]);
     std::string err;
@@ -211,12 +248,15 @@ bool foreign_fault_test(const van_kernel_host_options& o, bool from_renderer)
     const size_t at = err.find("van-kernel: fatal SIGSEGV at pc ");
     const size_t end = at == std::string::npos ? std::string::npos : err.find('\n', at);
     const std::string line = at == std::string::npos ? std::string() : err.substr(at, end - at);
+    const char* name = who == Faulting::renderer ? kRendererThread : who == Faulting::caller ? kCallerThread : nullptr;
     const bool reported = line.find(", address 0x8,") != std::string::npos &&
                           line.find(", on a host thread (thread ") != std::string::npos &&
                           line.find("; lr 0x") != std::string::npos && line.find(", sp 0x") != std::string::npos &&
-                          (!from_renderer || line.find(std::string("\"") + kRendererThread + "\"") != std::string::npos);
+                          (!name || line.find(std::string("\"") + name + "\"") != std::string::npos);
     std::fprintf(stderr, "foreign fault (%s): child %s %d; report %s\n",
-                 from_renderer ? "a renderer's thread" : "a thread of the process",
+                 who == Faulting::renderer ? "a renderer's thread"
+                 : who == Faulting::caller ? "the thread that runs the kernel, at the run's end"
+                                           : "a thread of the process",
                  WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status),
                  reported ? "found" : "missing");
     if (!line.empty()) std::fprintf(stderr, "  %s\n", line.c_str());
@@ -227,8 +267,8 @@ int stall_test(van_kernel_host_options& o)
 {
     o.cmdline = "mem=4M stall";
     // first, before this process runs a kernel (once per process)
-    for (bool from_renderer : {false, true}) {
-        if (!foreign_fault_test(o, from_renderer)) {
+    for (Faulting who : {Faulting::process, Faulting::renderer, Faulting::caller}) {
+        if (!foreign_fault_test(o, who)) {
             std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died\n");
             return 1;
         }

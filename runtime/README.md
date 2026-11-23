@@ -87,7 +87,9 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) are the exception once
   `set_host_thread_faults(true)`, which the freestanding kernel's host
   sets at each run: blocked, a fault kills the process without running
-  any handler, so its report would be missing.
+  any handler, so its report would be missing. The thread that calls
+  `van_kernel_host_run()` (the in-process guest's boot thread, `van-run`'s
+  main thread) has them unblocked for the run, whatever its own mask.
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
@@ -714,8 +716,12 @@ The bridge's errors are Linux errno values on both.
   chain>`, the kernel text's range, then on Linux `/proc/self/maps` to map
   the addresses to their modules); a second thread's fatal fault waits up
   to 2 s for the first one's report. Every host thread of the run leaves
-  the fault signals unblocked (`set_host_thread_faults()`), so a fault of
-  the device runtime's or the renderer's threads is reported too; a
+  the fault signals unblocked (`set_host_thread_faults()`), and so does
+  the thread that called `van_kernel_host_run()` until it returns (its
+  mask restored then), so a fault of the device runtime's or the
+  renderer's threads, or of the calling thread's loading and clean-up
+  (the in-process guest's boot thread, which `van_vm_start()` starts
+  before the process's first run), is reported too; a
   thread whose stack overflowed without an alternate signal stack (the
   renderer's own threads have none) cannot run the handler and dies
   unreported.
@@ -838,11 +844,14 @@ vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
 the same) and a stall threshold of 1 s that nothing reaches;
 `runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
 that never takes the timer's pending bit), which the watchdog reports
-once, its first sample in that loop; before that two child processes
-whose host thread faults while the image spins must die of SIGSEGV with
-the host's report of the fault: a thread of the process, and a thread
-started by a thread of the runtime's (`start_host_thread()`), as a
-renderer starts its own, named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
+once, its first sample in that loop; before that three child processes
+with a faulting host thread must die of SIGSEGV with the host's report
+of the fault: a thread of the process and a thread started by a thread
+of the runtime's (`start_host_thread()`), as a renderer starts its own,
+while the image spins, and the thread that runs the kernel, started with
+every signal blocked as `van_vm_start()` starts its boot thread before
+the process's first run, when the host logs the run's end; the last two
+named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
 runs the image's smp mode with four vCPUs: the other three started (a
 start of vCPU 0, of one beyond the count and a second start refused),
 each one's idle wait ended by a kernel bit in its pending word and a

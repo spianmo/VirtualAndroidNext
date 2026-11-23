@@ -2191,6 +2191,29 @@ void reset_run()
     g_stop.ending = false;
 }
 
+// The calling thread's synchronous fault signals unblocked while it runs
+// the kernel, as a host thread's (host_thread_signal_mask()), and its own
+// mask back when the run returns: a fault of its host work (load(), the
+// device runtime's end, the window's release) is reported also where the
+// thread was started with them blocked (the in-process guest's first boot
+// thread, started before any run set set_host_thread_faults())
+class CallerFaultsUnblocked {
+public:
+    CallerFaultsUnblocked()
+    {
+        sigset_t faults;
+        sigemptyset(&faults);
+        for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) sigaddset(&faults, s);
+        pthread_sigmask(SIG_UNBLOCK, &faults, &old_);
+    }
+    ~CallerFaultsUnblocked() { pthread_sigmask(SIG_SETMASK, &old_, nullptr); }
+    CallerFaultsUnblocked(const CallerFaultsUnblocked&) = delete;
+    CallerFaultsUnblocked& operator=(const CallerFaultsUnblocked&) = delete;
+
+private:
+    sigset_t old_;
+};
+
 }  // namespace
 }  // namespace van::runtime::kernel
 
@@ -2216,8 +2239,10 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     reset_run();
     // this host's fault handler reports a fault of every other thread, so
     // the device runtime's and the renderer's threads leave the fault
-    // signals unblocked (blocked, they would end the process unreported)
+    // signals unblocked (blocked, they would end the process unreported),
+    // and so does the calling thread until the run returns
     van::runtime::set_host_thread_faults(true);
+    const CallerFaultsUnblocked caller_faults;
     if (!load(*options, &why) || !platform::timer_start(timer_expired, &why)) {
         set_error(error, error_size, why.c_str());
         std::lock_guard<std::mutex> lock(g_stop.lock);
