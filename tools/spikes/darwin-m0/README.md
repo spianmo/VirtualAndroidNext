@@ -147,7 +147,10 @@ Platform register:
 
 `M0Spike` (no entitlements), signed with a development team (Automatic
 signing), passes `codesign --verify --deep --strict`, installs with
-`devicectl` and runs every plan step. The entitled apps (`M0SpikeEVA`,
+`devicectl` and runs every plan step. The plan ran twice (two runs of each
+step on the same iPhone); every qualitative result below held in both, and
+the times are the range of the two runs' values, one value per run and
+section. The entitled apps (`M0SpikeEVA`,
 `M0SpikeMem`, `M0SpikeFull`) were not built: Xcode had no account of the
 team, so no provisioning profile with those capabilities could be made
 for their bundle ids. Everything below is therefore without
@@ -166,14 +169,16 @@ Packaging (iOS code signing and TXM, no debugger):
   `rwx`, the loader lowers the alias to `r-x`. Only the PIE image runs: the
   fixed image's link address (1 TiB) is outside the task's address space.
 - 16, 256 and 1024 MiB sections, each the only content of an embedded
-  framework: aliased in 3.4-5.3 us, the last page called through the alias
-  in 74-83 us (first touch) and returning the right value, every page
-  touched at 25-46 us per 16 KiB page, no footprint. The page query reports
+  framework: aliased in 3.8-6.8 us, the last page called through the alias
+  in 51-84 us (first touch) and returning the right value, every page
+  touched at 23-47 us per 16 KiB page (the 16 MiB section the slowest), no
+  footprint. The page query reports
   these pages `present external` without the `cs-validated` bit (the stand-in
   image's pages report it); they execute all the same.
-- Costs of the stand-in image: reservation 1.3-1.8 us, alias 8-14 us, RAM
-  entry 3-4 us, copying the data segments 0.16-0.32 ms, the first touch of
-  each text page 23-25 us.
+- Costs of the stand-in image (the fixed and the PIE image, both runs):
+  reservation 1.2-2.1 us, alias 8.4-14.1 us, RAM entry 2.3-4.1 us, copying
+  the data segments 0.20-0.32 ms, the first touch of each text page 22-25
+  us.
 - Negative controls (in the app, no fork): a `copy=TRUE` alias of the signed
   text runs (its pages `cs-validated`) and cannot be made writable;
   `mmap(PROT_EXEC)` of an unsigned file fails with `EPERM`; anonymous memory
@@ -193,23 +198,23 @@ Window and RAM:
   the address is invalid. Occupied: the shared region (`0x1_8000_0000`,
   about 56 GiB in four submaps) and system reservations at
   `0xf_c000_0000` (1 GiB) and `0x10_0000_0000` (384 GiB), as on macOS.
-- RAM entries of 1 and 2 GiB are created and mapped in 1-3 us (2 GiB is the
-  largest that fits the 3 GiB probe window); a second and a read-only view
-  are coherent.
+- RAM entries of 1 and 2 GiB are created and mapped in 3 and 2 us (both
+  runs; 2 GiB is the largest that fits the 3 GiB probe window); a second
+  and a read-only view are coherent.
 - Jetsam: at launch `os_proc_available_memory()` and `TASK_VM_INFO`
   `limit_bytes_remaining` both report 3369 MiB with a footprint of 6 MiB
   (a limit of about 3375 MiB) and fall together as RAM is committed. With
   one view the process is killed (`SIGKILL`) after 3328 MiB committed
   (footprint 3341 MiB, 34 MiB remaining); with a second view that reads
-  every page, after 1664 MiB (footprint 3341 MiB): every view that touched
-  a page is charged for it, as on macOS. The increased-memory-limit
-  entitlement's limit is not measured.
+  every page, after 1664 MiB (footprint 3341 MiB), in both runs: every
+  view that touched a page is charged for it, as on macOS. The
+  increased-memory-limit entitlement's limit is not measured.
 - Discard: `MADV_DONTNEED` and `MADV_FREE` lower nothing; `MADV_FREE_REUSABLE`
   on one view lowers the charge of all three views (192 MiB for 64 MiB) and
   keeps the contents. Anonymous memory shared by `vm_remap` is charged
   again for the second view; a `MAP_SHARED` file is not charged.
-- 16 KiB mappings in the window: map 0.73 us, unmap 0.60 us, remap 0.74 us;
-  no other allocation lands in the window.
+- 16 KiB mappings in the window: map 0.73-0.74 us, unmap 0.60-0.61 us,
+  remap 0.74 us; no other allocation lands in the window.
 
 16 KiB host pages: exactly as on macOS (the page size is 16 KiB; `mprotect`,
 `mmap(MAP_FIXED)` and `munmap` at a 4 KiB offset fail with `EINVAL`;
@@ -222,13 +227,16 @@ Faults (launched by `devicectl`, with and without `--console`; not
 debugged):
 
 - A load from a reserved page raises `SIGBUS` (`si_code` 1), from a hole
-  `SIGSEGV` (`si_code` 2); the frame has FAR and ESR `0x92000007`. Resuming
-  at a modified pc costs 0.81 us per fault (1.44 us in the launch without
-  `--console`), emulating the load 0.81-1.39 us, mapping the page and
-  retrying with the unmap 2.9-3.4 us; a Mach exception handler thread gets
-  precedence over the signal and takes 3.9-4.0 us. A thread with `SIGSEGV`
-  and `SIGBUS` blocked hangs on the fault.
+  `SIGSEGV` (`si_code` 2); the frame has FAR and ESR `0x92000007`. Per
+  fault, launched with `--console` and (in parentheses) without: resuming
+  at a modified pc 0.81 us (1.43-1.44 us), emulating the load 0.81-0.84 us
+  (1.38-1.39 us), mapping the page and retrying with the unmap 2.9 us
+  (3.4-3.5 us); a Mach exception handler thread gets precedence over the
+  signal and takes 3.9-4.0 us (4.0 us). A thread with `SIGSEGV` and
+  `SIGBUS` blocked hangs on the fault.
 
 Platform register: Darwin sets it to zero on every system call (3,000,000
-of 3,000,000), yield and signal delivery, and 1.7-2.2 times per ms in a busy
-loop.
+of 3,000,000 in each run), yield and signal delivery, and in a busy loop
+at a rate that varies widely between runs: 1.7 and 6.3 times per ms on
+one thread (135 changes in 79 ms, 993 in 158 ms), 0.54 and 1.9 times per
+ms while 12 other threads spin (75 in 140 ms, 372 in 191 ms).
