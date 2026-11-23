@@ -206,14 +206,12 @@ int64_t linux_errno(int e)
 
 uint64_t system_page() { return static_cast<uint64_t>(vm_page_size); }
 
-unsigned performance_cores()
+unsigned host_cores()
 {
-    for (const char* name : {"hw.perflevel0.physicalcpu", "hw.physicalcpu"}) {
-        int n = 0;
-        size_t len = sizeof(n);
-        if (sysctlbyname(name, &n, &len, nullptr, 0) == 0 && len == sizeof(n) && n > 0)
-            return static_cast<unsigned>(n);
-    }
+    int n = 0;
+    size_t len = sizeof(n);
+    if (sysctlbyname("hw.physicalcpu", &n, &len, nullptr, 0) == 0 && len == sizeof(n) && n > 0)
+        return static_cast<unsigned>(n);
     return 1;
 }
 

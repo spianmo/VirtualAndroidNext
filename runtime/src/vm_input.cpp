@@ -4,6 +4,7 @@
 #include "vm_input.h"
 
 #include <cmath>
+#include <thread>
 
 namespace van::runtime::vm {
 
@@ -107,5 +108,14 @@ std::vector<TextStep> plan_text(std::string_view utf8)
     }
     return steps;
 }
+
+std::unique_lock<std::mutex> ClipGate::turn()
+{
+    std::unique_lock lock(mu_);
+    std::this_thread::sleep_until(key_ + hold_);
+    return lock;
+}
+
+void ClipGate::pasted(const std::unique_lock<std::mutex>&) { key_ = std::chrono::steady_clock::now(); }
 
 }  // namespace van::runtime::vm

@@ -47,9 +47,10 @@ targetTemplates:
         embed: false
       - sdk: libz.tbd
       - sdk: libc++.tbd
-  # Model tests: the Core and Model sources compiled into a logic-test bundle
-  # (no host app), with the images profiles, the synthetic SDK repository of
-  # images/fixtures and a synthetic image archive as resources.
+  # Model tests: the Core, Model, Guest and GuestVM sources compiled into a
+  # logic-test bundle (no host app; GuestVM without VanVM), with the images
+  # profiles, the synthetic SDK repository of images/fixtures and a
+  # synthetic image archive as resources.
   ModelTests:
     templates: [Core]
     type: bundle.unit-test
@@ -58,6 +59,7 @@ targetTemplates:
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Model
       - path: VirtualAndroidNext/Guest
+      - path: VirtualAndroidNext/GuestVM
       - path: ../images/profiles
         type: folder
         buildPhase: resources
@@ -102,36 +104,48 @@ targets:
         # (scripts/install-device.sh --no-entitlements generates a project
         # without this line)
         CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
-    # The guest's frameworks and libraries for the device (README.md, The
-    # guest's frameworks), when scripts/build-core.sh --runtime made them:
-    # copied into Frameworks and signed with the app's identity (Xcode seals
-    # them into the app's signature afterwards), their notices into
-    # Acknowledgements (a core without them fails the build). Simulator
-    # builds and cores without the frameworks skip this.
+        # The guest (module VanVM) for builds whose core has it for the SDK
+        # (scripts/build-core.sh --runtime stages VanVM.framework there; the
+        # directories always exist); GuestVM compiles without it elsewhere
+        FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]: $(inherited) $(VAN_CORE_DIR)/ios-device-frameworks
+        FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]: $(inherited) $(VAN_CORE_DIR)/ios-simulator-frameworks
+    # The guest's frameworks and libraries of the SDK (README.md, The
+    # guest's frameworks), when scripts/build-core.sh --runtime made them
+    # for it: copied into Frameworks and signed with the app's identity
+    # (Xcode seals them into the app's signature afterwards; the Simulator's
+    # identity is ad hoc), their notices into Acknowledgements (a core with
+    # the frameworks but without them fails the build). Cores without the
+    # SDK's frameworks skip this. Swift links VanVM (GuestVM's
+    # `import VanVM`); the kernel package and the renderer are loaded at run
+    # time.
     postBuildScripts:
-      - name: Embed the guest's frameworks (device)
+      - name: Embed the guest's frameworks
         basedOnDependencyAnalysis: false
         script: |
           set -e
-          [ "$PLATFORM_NAME" = iphoneos ] || exit 0
-          if [ ! -d "$VAN_CORE_DIR/VanVM.xcframework" ]; then
-            echo "note: no guest frameworks in VAN_CORE_DIR (scripts/build-core.sh --runtime): none embedded"
+          case "$PLATFORM_NAME" in
+            iphoneos) sdk=device slice=ios-arm64 ;;
+            iphonesimulator) sdk=simulator slice=ios-arm64-simulator ;;
+            *) exit 0 ;;
+          esac
+          if [ ! -d "$VAN_CORE_DIR/ios-$sdk-frameworks/VanVM.framework" ]; then
+            echo "note: no guest frameworks for $PLATFORM_NAME in VAN_CORE_DIR (scripts/build-core.sh --runtime): none embedded"
             exit 0
           fi
-          if [ ! -f "$VAN_CORE_DIR/ios-device-notices/README.txt" ]; then
-            echo "error: no notices in VAN_CORE_DIR/ios-device-notices (run scripts/build-core.sh --runtime again)"
+          if [ ! -f "$VAN_CORE_DIR/ios-$sdk-notices/README.txt" ]; then
+            echo "error: no notices in VAN_CORE_DIR/ios-$sdk-notices (run scripts/build-core.sh --runtime again)"
             exit 1
           fi
           notices="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Acknowledgements"
           rm -rf "$notices"
-          cp -R "$VAN_CORE_DIR/ios-device-notices" "$notices"
+          cp -R "$VAN_CORE_DIR/ios-$sdk-notices" "$notices"
           dest="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
           mkdir -p "$dest"
           for fw in VanVM VanKernel; do
             rm -rf "$dest/$fw.framework"
-            cp -R "$VAN_CORE_DIR/$fw.xcframework/ios-arm64/$fw.framework" "$dest/"
+            cp -R "$VAN_CORE_DIR/$fw.xcframework/$slice/$fw.framework" "$dest/"
           done
-          cp -f "$VAN_CORE_DIR"/ios-device-renderer/*.dylib "$dest/"
+          cp -f "$VAN_CORE_DIR/ios-$sdk-renderer"/*.dylib "$dest/"
           if [ "${CODE_SIGNING_ALLOWED:-NO}" = YES ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
             for item in "$dest/VanVM.framework" "$dest/VanKernel.framework" "$dest"/*.dylib; do
               codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$item"
@@ -150,6 +164,7 @@ targets:
       - path: Viewer
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Guest
+      - path: VirtualAndroidNext/GuestVM
       - path: ../images/profiles
         type: folder
         buildPhase: resources

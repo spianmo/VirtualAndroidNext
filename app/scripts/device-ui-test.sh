@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The guest's UI test on the connected iPhone (Tests/UI/GuestUITests.swift;
+# README.md, The guest on the iPhone): builds the app (Debug unless
+# --configuration says Release, signed with
+# the team of Config/Signing.local.xcconfig, the guest's frameworks of
+# scripts/build-core.sh --runtime) and its UI-test runner in a fresh
+# derived-data directory, runs GuestUITests on the device with
+# TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the screenshots
+# it attached; --pinyin (the iPhone's current keyboard is Pinyin) also
+# checks a composition typed on it:
+#
+#   app/scripts/device-ui-test.sh <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin]
+#
+#   <output dir>/result.xcresult   the result bundle
+#   <output dir>/attachments/      the device screenshots (launcher, after the tap)
+#   <output dir>/xcodebuild.log    the build and test log (device identifiers replaced)
+#
+# The image must be in the app's store (scripts/push-image.sh) and the
+# iPhone unlocked. Installing the test build keeps the app's data. Every
+# step is bounded (the test: VAN_XCODEBUILD_TIMEOUT, default 3600 s).
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+app="$root/app"
+timeout="$root/tools/dev/timeout"
+usage="usage: $0 <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin] (the port: Debug only)"
+[ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
+out=$1
+shift
+port= configuration=Debug pinyin=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --adb-port) port=$2; shift 2 ;;
+        --pinyin) pinyin=1; shift ;;
+        --configuration) configuration=$2; shift 2 ;;
+        *) echo "$usage" >&2; exit 2 ;;
+    esac
+done
+if [ -n "${VAN_APP_BUILD_DIR:-}" ]; then
+    mkdir -p "$VAN_APP_BUILD_DIR"
+    base=$(cd "$VAN_APP_BUILD_DIR" && pwd)
+    core="$base/core" derived="$base/derived"
+else
+    core="$root/.build/app-core" derived="$root/.build/app-derived"
+fi
+[ -d "$core/ios-device-frameworks/VanVM.framework" ] || { echo "device-ui-test: run scripts/build-core.sh --runtime --gfx-prefix ... first ($core)" >&2; exit 2; }
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+rm -rf "$out/result.xcresult" "$out/attachments"
+"$timeout" 120 xcodegen generate --spec "$app/project.yml" --project "$app" </dev/null >"$out/xcodegen.log" 2>&1 ||
+    { cat "$out/xcodegen.log" >&2; exit 1; }
+dd="$derived/device-ui-test"
+rm -rf "$dd"
+set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -configuration "$configuration" \
+    -derivedDataPath "$dd" -allowProvisioningUpdates -resultBundlePath "$out/result.xcresult" \
+    -only-testing:VirtualAndroidNextUITests/GuestUITests VAN_CORE_DIR="$core"
+# TEST_RUNNER_<name> in xcodebuild's environment is <name> in the runner's
+export TEST_RUNNER_VAN_UI_GUEST=1
+[ -z "$port" ] || export TEST_RUNNER_VAN_UI_ADB_PORT="$port"
+[ "$pinyin" = 0 ] || export TEST_RUNNER_VAN_UI_PINYIN=1
+rc=0
+"$root/tools/dev/ios-device" xcodebuild "$@" test >"$out/xcodebuild.log" 2>&1 || rc=$?
+grep -E "Test Case|error:|Executed|Test skipped" "$out/xcodebuild.log" | sed -E 's/[A-Z0-9]{10}\./<team>./g' || true
+if [ -d "$out/result.xcresult" ]; then
+    mkdir -p "$out/attachments"
+    "$timeout" 300 xcrun xcresulttool export attachments --path "$out/result.xcresult" \
+        --output-path "$out/attachments" </dev/null >/dev/null 2>&1 || echo "device-ui-test: no attachments exported" >&2
+fi
+echo "device-ui-test: exit $rc ($out)"
+exit "$rc"

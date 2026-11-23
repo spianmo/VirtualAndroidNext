@@ -4,10 +4,14 @@
 // without a guest. Display pixels to the touchscreen's units, checked
 // against Android's own mapping back (TouchInputMapper: pixel = unit *
 // extent / (max + 1)); committed text to key strokes of the stock layout,
-// every one a key qwerty2.kl has, and everything else to paste.
+// every one a key qwerty2.kl has, and everything else to paste; the
+// clip's turns (ClipGate): one change at a time, none sooner than the hold
+// after a paste key, from any thread.
+#include <chrono>
 #include <cmath>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -142,3 +146,51 @@ TEST(plan_text_keys_and_paste)
     REQUIRE(steps.size() == 1);
     CHECK_EQ(steps[0].paste, std::string("\xf0\x9f\x98\x80"));
 }
+
+TEST(clip_gate_holds_a_paste_clip)
+{
+    using clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    const auto hold = milliseconds(300);
+    ClipGate gate(hold);
+    // before any paste: at once
+    auto t0 = clock::now();
+    {
+        auto turn = gate.turn();
+        CHECK(clock::now() - t0 < milliseconds(100));
+        gate.pasted(turn);
+    }
+    const auto key = clock::now();
+    // the next change, the host clipboard's on another thread: the hold after
+    // the paste key first
+    clock::time_point changed;
+    std::thread host([&] {
+        auto turn = gate.turn();
+        changed = clock::now();
+    });
+    host.join();
+    CHECK(changed - key >= hold);
+    // a change without a paste key leaves no hold
+    t0 = clock::now();
+    { auto turn = gate.turn(); }
+    CHECK(clock::now() - t0 < milliseconds(100));
+}
+
+TEST(clip_gate_one_change_at_a_time)
+{
+    using clock = std::chrono::steady_clock;
+    using std::chrono::milliseconds;
+    ClipGate gate(milliseconds(0));
+    auto first = gate.turn();
+    clock::time_point second;
+    std::thread other([&] {
+        auto turn = gate.turn();
+        second = clock::now();
+    });
+    std::this_thread::sleep_for(milliseconds(200));
+    const auto released = clock::now();
+    first.unlock();
+    other.join();
+    CHECK(second >= released);
+}
+

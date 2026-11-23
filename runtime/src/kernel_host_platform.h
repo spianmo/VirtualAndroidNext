@@ -35,11 +35,16 @@ int64_t linux_errno(int host_errno);
 
 // The system's page size (16 KiB on Apple hosts)
 uint64_t system_page();
-// The host's performance cores: Darwin the cores of its highest
-// performance level (hw.perflevel0.physicalcpu; hw.physicalcpu where the
-// system has no levels), Linux the online CPUs of the core type of the one
-// with the highest capacity (cpu_classes.h)
-unsigned performance_cores();
+// The host's cores, of every kind: Darwin its physical cores
+// (hw.physicalcpu: performance and efficiency cores), Linux its online
+// CPUs; at least 1
+unsigned host_cores();
+
+// The vCPUs a launcher offers by default on a host with `cores` cores
+// (van_kernel_host_default_vcpus()): 4 where it has at least 4, else 1 (the
+// counts the boot tests cover). A vCPU's carrier thread runs on any core,
+// so an iPhone's 2 performance and 4 efficiency cores carry 4 vCPUs.
+constexpr uint64_t default_vcpus(unsigned cores) { return cores >= 4 ? 4 : 1; }
 
 // The image: the bytes parse_image() reads and place_writable() copies,
 // and what the read-only part is mapped from (Linux: the image file;

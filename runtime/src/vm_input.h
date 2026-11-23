@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Input of the in-process guest (van/vm.h): display pixels to the virtio
-// touchscreen's units, and committed text to key presses of the stock
-// layout or a paste through the guest's clipboard.
+// touchscreen's units, committed text to key presses of the stock layout
+// or a paste through the guest's clipboard, and the turns of the guest's
+// clip between a paste and the next change of it.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,5 +42,26 @@ struct TextStep {
     bool operator==(const TextStep&) const = default;
 };
 std::vector<TextStep> plan_text(std::string_view utf8);
+
+// The guest's clip between a paste and the next change of it: the focused
+// field reads a paste's clip when it handles the paste key, and nothing
+// tells the host when, so the clip stays `hold` after the key (a fixed
+// time, not a confirmation: a field slower than that reads the next clip).
+// Every change of the clip (a paste's, the host clipboard's) takes a turn:
+// one at a time, each no sooner than `hold` after the last paste key.
+class ClipGate {
+public:
+    explicit constexpr ClipGate(std::chrono::steady_clock::duration hold) : hold_(hold) {}
+
+    // The caller's turn to change the clip, held while the lock is
+    std::unique_lock<std::mutex> turn();
+    // The paste key of this turn's clip went out now
+    void pasted(const std::unique_lock<std::mutex>& turn);
+
+private:
+    std::mutex mu_;
+    const std::chrono::steady_clock::duration hold_;
+    std::chrono::steady_clock::time_point key_{};
+};
 
 }  // namespace van::runtime::vm

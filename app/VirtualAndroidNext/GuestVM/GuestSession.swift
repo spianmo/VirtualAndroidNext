@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// One guest in this process through the runtime's C API (van/vm.h, module
+// VanVM), shared by the iOS app and the macOS viewer: an instance the
+// caller prepares (the images library), booted in this process; its state,
+// its frames to a display (GuestFrameSink), input (GuestInputLanes), the
+// clipboard both ways, the renderer's readback, a session log and the log
+// bundle. The guest's callbacks come on its threads and reach the main
+// thread through CallbackBox. A build without VanVM (a core without the
+// guest's frameworks for its SDK) has no guest: a start fails and says so.
+import CoreGraphics
+import Foundation
+import ImageIO
+import IOSurface
+import UniformTypeIdentifiers
+#if canImport(VanVM)
+import VanVM
+#endif
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+import os
+#endif
+
+/// What shows the guest's frames (main thread): the IOSurface of the frame
+/// the guest last posted, given only when a frame comes
+@MainActor
+protocol GuestFrameSink: AnyObject {
+    func show(_ surface: IOSurfaceRef)
+    func clear()
+}
+
+/// A value the C callbacks hand to the main thread
+struct SendableSurface: @unchecked Sendable {
+    let surface: IOSurfaceRef
+    let width: Int
+    let height: Int
+    let number: UInt64
+}
+
+struct VMHandle: @unchecked Sendable {
+    let pointer: OpaquePointer
+}
+
+/// What the guest's threads see: the session (main thread only) and the
+/// latest frame not yet shown, coalesced so the main queue never piles up.
+/// A frame's surface is in use (IOSurfaceIncrementUseCount) from the frame
+/// callback until the display was shown it, so the renderer writes no
+/// newer frame into it meanwhile (it skips surfaces in use); one replaced
+/// before the main thread took it is let go at once.
+final class CallbackBox: @unchecked Sendable {
+    weak var session: GuestSession?
+    private let lock = NSLock()
+    private var pending: SendableSurface?
+    private var scheduled = false
+
+    /// The renderer's frame thread
+    func frame(_ s: SendableSurface) {
+        IOSurfaceIncrementUseCount(s.surface)
+        lock.lock()
+        let replaced = pending
+        pending = s
+        let schedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if let replaced { IOSurfaceDecrementUseCount(replaced.surface) }
+        guard schedule else { return }
+        DispatchQueue.main.async {
+            self.lock.lock()
+            let s = self.pending
+            self.pending = nil
+            self.scheduled = false
+            self.lock.unlock()
+            guard let s else { return }
+            MainActor.assumeIsolated { self.session?.show(s) }
+            IOSurfaceDecrementUseCount(s.surface)
+        }
+    }
+}
+
+/// Where a guest's inputs are and how it runs
+struct GuestConfiguration: Equatable, Sendable {
+    /// The kernel package (libvan_kernel.dylib, VanKernel.framework's binary)
+    var kernel: URL
+    /// libvan_gfx.dylib
+    var gfx: URL
+    /// The prepared instance (boot.json)
+    var instance: URL
+    /// console.log, logcat.log, runtime.log, kernel.log (the runtime's),
+    /// session.log (this session's)
+    var logs: URL
+    /// What the log bundle names as the image
+    var image: String
+    /// vCPUs; 0: the runtime's default (4 where the host has at least 4 cores, else 1)
+    var vcpus: UInt64 = 0
+    /// Guest RAM; 0: boot.json's, on iOS capped under the memory limit
+    var ramMiB: UInt64 = 0
+    /// The adb forward's port on 127.0.0.1; 0: a free port
+    var adbPort: UInt32 = 0
+    /// Seconds between readbacks of the screen into <logs>/screen.png while
+    /// the guest runs; 0: none
+    var readbackPeriod: Double = 0
+
+    /// The kernel package and the renderer embedded in this application,
+    /// nil when it has none
+    static func bundledRuntime() -> (kernel: URL, gfx: URL)? {
+        guard GuestSession.hasGuest, let dir = Bundle.main.privateFrameworksURL else { return nil }
+#if os(macOS)
+        let kernel = dir.appendingPathComponent("libvan_kernel.dylib")
+#else
+        let kernel = dir.appendingPathComponent("VanKernel.framework/VanKernel")
+#endif
+        let gfx = dir.appendingPathComponent("libvan_gfx.dylib")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: kernel.path), fm.fileExists(atPath: gfx.path) else { return nil }
+        return (kernel, gfx)
+    }
+}
+
+struct GuestError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+@MainActor
+final class GuestSession: ObservableObject {
+    enum Phase: Equatable {
+        case stopped, starting, booting(run: Int64), running, rebooting, stopping, failed
+    }
+
+    /// The build has the in-process guest (module VanVM)
+    nonisolated static var hasGuest: Bool {
+#if canImport(VanVM)
+        true
+#else
+        false
+#endif
+    }
+
+    @Published private(set) var phase: Phase = .stopped {
+        didSet { holdActivity(isActive) }
+    }
+    @Published private(set) var detail = "Not started"
+    @Published private(set) var frames: UInt64 = 0
+    @Published private(set) var renderer = ""
+    /// vCPUs of the guest's runs (van_vm_info), 0 before the first
+    @Published private(set) var vcpus = 0
+    /// Seconds from the start to the guest's boot completion (this process's clock)
+    @Published private(set) var bootSeconds: Double?
+    /// The configuration of the last start
+    @Published private(set) var configuration: GuestConfiguration?
+
+    weak var display: (any GuestFrameSink)?
+    let box = CallbackBox()
+    private var vm: VMHandle?
+    private var vmConfiguration: GuestConfiguration?
+    // a start's instance is being prepared (no boot yet), and a stop was
+    // asked for meanwhile
+    private var preparing = false
+    private var stopWhilePreparing = false
+    // input off the main thread: touches, and keys and text in order (a
+    // paste waits for the guest)
+    private let input = GuestInputLanes()
+    private var displaySize = CGSize(width: 720, height: 1280)
+    private var startedAt: Date?
+    private var framesShown = 0
+    // frames reach the display only in the foreground; the last one that
+    // came meanwhile, in use until it is shown, and a clear asked for
+    private var foreground = true
+    private var held: SendableSurface?
+    private var clearHeld = false
+    private var framesHeld = 0
+    private var readback: Task<Void, Never>?
+#if os(macOS)
+    private var lastPasteboardChange = NSPasteboard.general.changeCount
+    // while a guest runs: no App Nap (its vCPU and device threads would be
+    // throttled while the window is hidden)
+    private var activity: NSObjectProtocol?
+#endif
+
+    var guestSize: CGSize { displaySize }
+    var isActive: Bool { phase != .stopped && phase != .failed }
+    var isBooting: Bool {
+        if case .booting = phase { return true }
+        return false
+    }
+
+    init() {
+        box.session = self
+    }
+
+    // ---- lifecycle ----
+
+    private func holdActivity(_ on: Bool) {
+#if os(macOS)
+        if on, activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "An Android guest runs")
+        } else if !on, let a = activity {
+            ProcessInfo.processInfo.endActivity(a)
+            activity = nil
+        }
+#else
+        // the device stays awake while a guest runs (a locked device
+        // suspends the application and the guest with it)
+        UIApplication.shared.isIdleTimerDisabled = on
+#endif
+    }
+
+    /// Prepares the instance (`prepare`, off the main actor) and boots it;
+    /// a stop asked for while it is prepared ends the start there
+    func start(_ config: GuestConfiguration, prepare: @escaping @Sendable () async throws -> Void) {
+        guard !isActive else { return }
+        configuration = config
+        bootSeconds = nil
+        phase = .starting
+        detail = "Preparing the instance"
+        preparing = true
+        stopWhilePreparing = false
+        Task {
+            do {
+                try FileManager.default.createDirectory(at: config.instance, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: config.logs, withIntermediateDirectories: true)
+                // a fresh session log for every start
+                try Data().write(to: config.logs.appendingPathComponent("session.log"))
+                log("start: image \(config.image), vCPUs \(config.vcpus == 0 ? "default" : String(config.vcpus))")
+                try await prepare()
+                log("prepared \(config.instance.lastPathComponent)")
+                if endIfStopped() { return }
+                boot(config)
+            } catch {
+                if endIfStopped() { return }
+                fail("Prepare: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// The prepare is over: true when a stop asked for meanwhile ended the
+    /// start (stopped, no boot)
+    private func endIfStopped() -> Bool {
+        preparing = false
+        guard stopWhilePreparing else { return false }
+        stopWhilePreparing = false
+        phase = .stopped
+        detail = "Stopped"
+        log("stopped before the boot")
+        return true
+    }
+
+    private func boot(_ config: GuestConfiguration) {
+#if canImport(VanVM)
+        if let vm, vmConfiguration != config {
+            van_vm_destroy(vm.pointer)
+            self.vm = nil
+        }
+        var error = [CChar](repeating: 0, count: 512)
+        if vm == nil {
+            var cb = van_vm_callbacks()
+            cb.size = UInt64(MemoryLayout<van_vm_callbacks>.size)
+            cb.opaque = Unmanaged.passUnretained(box).toOpaque()
+            cb.state = { opaque, state, detail in
+                let box = Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue()
+                DispatchQueue.main.async { MainActor.assumeIsolated { box.session?.stateChanged(state, detail) } }
+            }
+            cb.frame = { opaque, frame in
+                guard let frame, let ptr = frame.pointee.surface else { return }
+                let box = Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue()
+                let surface = Unmanaged<IOSurfaceRef>.fromOpaque(ptr).takeUnretainedValue()
+                box.frame(SendableSurface(surface: surface, width: Int(frame.pointee.width),
+                                          height: Int(frame.pointee.height), number: frame.pointee.frame_number))
+            }
+            cb.clipboard = { opaque, utf8, len in
+                let box = Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue()
+                let text = utf8.map { String(decoding: UnsafeRawBufferPointer(start: $0, count: len), as: UTF8.self) } ?? ""
+                DispatchQueue.main.async { MainActor.assumeIsolated { box.session?.guestCopied(text) } }
+            }
+            let rc = config.kernel.path.withCString { k in
+                config.instance.path.withCString { i in
+                    config.logs.path.withCString { l in
+                        config.gfx.path.withCString { g in
+                            var o = van_vm_options()
+                            o.size = UInt64(MemoryLayout<van_vm_options>.size)
+                            o.kernel = k
+                            o.instance = i
+                            o.logs = l
+                            o.gfx = g
+                            o.vcpus = config.vcpus
+                            o.ram_mib = config.ramMiB
+                            o.adb_port = config.adbPort
+                            var out: OpaquePointer?
+                            let rc = van_vm_create(&o, &cb, &out, &error, error.count)
+                            if rc == 0, let out { self.vm = VMHandle(pointer: out) }
+                            return rc
+                        }
+                    }
+                }
+            }
+            if rc != 0 {
+                fail(Self.text(error))
+                return
+            }
+            vmConfiguration = config
+        }
+        guard let vm else { return }
+        startedAt = Date()
+        if van_vm_start(vm.pointer, &error, error.count) != 0 {
+            fail(Self.text(error))
+        }
+#else
+        fail("This build has no guest (a core without the guest's frameworks)")
+#endif
+    }
+
+    func stop() {
+        guard isActive else { return }
+        if preparing {
+            // no boot yet: the start ends once the prepare is over
+            stopWhilePreparing = true
+            phase = .stopping
+            detail = "Stopping"
+            log("stop asked while the instance is prepared")
+            return
+        }
+        guard let handle = vm else { return }
+        phase = .stopping
+        detail = "Stopping"
+        log("stop asked")
+#if canImport(VanVM)
+        Task.detached {
+            _ = van_vm_stop(handle.pointer, 30000)
+        }
+#else
+        _ = handle
+#endif
+    }
+
+    /// The process ends: the guest stops (up to 30 s) and is freed
+    func shutdown() {
+        guard let handle = vm else { return }
+#if canImport(VanVM)
+        van_vm_destroy(handle.pointer)
+#else
+        _ = handle
+#endif
+        vm = nil
+    }
+
+    /// A NUL-terminated C string in a buffer
+    private static func text(_ buffer: [CChar]) -> String {
+        String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// The guest cannot start (the caller's reason)
+    func fail(_ message: String) {
+        phase = .failed
+        detail = message
+        log("failed: \(message)")
+    }
+
+    fileprivate func stateChanged(_ state: Int32, _ value: Int64) {
+#if canImport(VanVM)
+        switch Int(state) {
+        case Int(VAN_VM_STARTING.rawValue): phase = .starting; detail = "Loading the kernel"
+        case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
+        case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
+        case Int(VAN_VM_REBOOTING.rawValue): phase = .rebooting; detail = "Rebooting in this process"
+        case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
+        case Int(VAN_VM_FAILED.rawValue):
+            phase = .failed
+            detail = "Failed: \(info()?.error ?? "")"
+        default:
+            phase = .stopped
+            detail = value == 257 ? "Stopped" : "Halted (\(value))"
+            clearDisplay()
+        }
+#endif
+        let i = info()
+        if let i {
+            renderer = i.renderer
+            vcpus = i.vcpus
+            displaySize = CGSize(width: max(1, i.width), height: max(1, i.height))
+        }
+        framesShown = 0
+        var line = "state \(detail)"
+        if let startedAt { line += String(format: " at %.1f s", Date().timeIntervalSince(startedAt)) }
+        if let i, phase != .stopped, phase != .failed {
+            line += ", vCPUs \(i.vcpusStarted)/\(i.vcpus), adb 127.0.0.1:\(i.adbPort)"
+        }
+        log(line)
+        if phase == .running, bootSeconds == nil, let startedAt {
+            bootSeconds = Date().timeIntervalSince(startedAt)
+            log(String(format: "boot completed in %.1f s (from the start); %@", bootSeconds ?? 0, Self.memory()))
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard let self, self.phase == .running else { return }
+                self.log("60 s after the boot completed: \(Self.memory())")
+            }
+            startReadback()
+        }
+        if phase != .running {
+            readback?.cancel()
+            readback = nil
+        }
+    }
+
+    struct Info {
+        var renderer: String
+        var error: String
+        var width: Int
+        var height: Int
+        var vcpus: Int
+        var vcpusStarted: Int
+        var adbPort: Int
+    }
+
+    func info() -> Info? {
+#if canImport(VanVM)
+        guard let vm else { return nil }
+        var i = van_vm_info()
+        i.size = UInt64(MemoryLayout<van_vm_info>.size)
+        guard van_vm_get_info(vm.pointer, &i) == 0 else { return nil }
+        let renderer = withUnsafeBytes(of: i.renderer) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let error = withUnsafeBytes(of: i.error) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return Info(renderer: renderer, error: error, width: Int(i.display_width), height: Int(i.display_height),
+                    vcpus: Int(i.vcpus), vcpusStarted: Int(i.vcpus_started), adbPort: Int(i.adb_port))
+#else
+        return nil
+#endif
+    }
+
+    // ---- the session log ----
+
+    /// A line in <logs>/session.log and on standard error (an application
+    /// started from a terminal, or by devicectl with --console, shows them)
+    func log(_ line: String) {
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
+                                                formatOptions: [.withInternetDateTime, .withFractionalSeconds])
+        let text = "\(stamp) \(line)\n"
+        FileHandle.standardError.write(Data("guest: \(line)\n".utf8))
+        guard let logs = configuration?.logs else { return }
+        let url = logs.appendingPathComponent("session.log")
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile()
+            h.write(Data(text.utf8))
+            try? h.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
+    }
+
+    /// The process's footprint and, on an iPhone, what it may still use
+    /// (the Simulator's processes have no such limit)
+    nonisolated static func memory() -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        var text = kr == KERN_SUCCESS ? "footprint \(info.phys_footprint >> 20) MiB" : "footprint unknown"
+#if os(iOS) && !targetEnvironment(simulator)
+        text += ", available \(os_proc_available_memory() >> 20) MiB"
+#endif
+        return text
+    }
+
+    // ---- frames: only when the guest posted one ----
+
+    /// The app went to the background (false) or came back: no frame
+    /// reaches the display (its GPU work) in the background; the last frame
+    /// posted meanwhile is shown on return (or the display cleared, when
+    /// the guest stopped meanwhile)
+    func setForeground(_ on: Bool) {
+        guard on != foreground else { return }
+        foreground = on
+        guard on else {
+            framesHeld = 0
+            return
+        }
+        if isActive || framesHeld > 0 {
+            log("back in the foreground: \(framesHeld) frames came in the background, none presented")
+        }
+        if clearHeld {
+            clearHeld = false
+            display?.clear()
+        }
+        if let h = held {
+            held = nil
+            display?.show(h.surface)
+            IOSurfaceDecrementUseCount(h.surface)
+        }
+    }
+
+    private func clearDisplay() {
+        if let h = held {
+            held = nil
+            IOSurfaceDecrementUseCount(h.surface)
+        }
+        if foreground { display?.clear() } else { clearHeld = true }
+    }
+
+    fileprivate func show(_ s: SendableSurface) {
+        frames = s.number
+        displaySize = CGSize(width: s.width, height: s.height)
+        guard foreground else {
+            framesHeld += 1
+            IOSurfaceIncrementUseCount(s.surface)
+            if let h = held { IOSurfaceDecrementUseCount(h.surface) }
+            held = s
+            clearHeld = false
+            return
+        }
+        display?.show(s.surface)
+        framesShown += 1
+        if framesShown == 1 || framesShown % 1000 == 0 {
+            log("frame \(s.number) shown (\(s.width)x\(s.height), \(framesShown) since the last state)")
+        }
+    }
+
+    // ---- the renderer's readback ----
+
+    /// The last posted frame read back now, as a PNG file
+    func saveScreen(to url: URL) throws {
+#if canImport(VanVM)
+        guard let vm, let i = info(), i.width > 0, i.height > 0 else { throw GuestError("No guest display") }
+        var w: UInt32 = 0, h: UInt32 = 0
+        var pixels = [UInt8](repeating: 0, count: i.width * i.height * 4)
+        let rc = pixels.withUnsafeMutableBufferPointer {
+            van_vm_read_screen(vm.pointer, $0.baseAddress, $0.count, &w, &h)
+        }
+        guard rc == 0, w > 0, h > 0, Int(w) * Int(h) * 4 <= pixels.count else {
+            throw GuestError("The renderer has no frame to read back")
+        }
+        let data = Data(pixels.prefix(Int(w) * Int(h) * 4))
+        guard let provider = CGDataProvider(data: data as CFData),
+              let image = CGImage(width: Int(w), height: Int(h), bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: Int(w) * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { throw GuestError("Cannot encode the screen") }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { throw GuestError("Cannot write \(url.lastPathComponent)") }
+#else
+        throw GuestError("This build has no guest")
+#endif
+    }
+
+    private func startReadback() {
+        guard let config = configuration, config.readbackPeriod > 0 else { return }
+        readback?.cancel()
+        let period = UInt64(config.readbackPeriod * 1e9)
+        readback = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: period)
+                guard let self, !Task.isCancelled, self.phase == .running else { return }
+                do {
+                    try self.saveScreen(to: config.logs.appendingPathComponent("screen.png"))
+                } catch {
+                    self.log("readback: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    // ---- input ----
+
+    func touch(_ fingers: [GuestFinger]) {
+#if canImport(VanVM)
+        guard let vm, phase == .running || isBooting, !fingers.isEmpty else { return }
+        let points = fingers.map {
+            van_vm_touch_point(id: $0.id, down: $0.down ? 1 : 0, x: Float($0.x), y: Float($0.y), pressure: 0)
+        }
+        input.touch(fingers) {
+            _ = points.withUnsafeBufferPointer { van_vm_touch(vm.pointer, $0.baseAddress, UInt32($0.count)) }
+        }
+#endif
+    }
+
+    func releaseTouches() {
+#if canImport(VanVM)
+        guard let vm else { return }
+        input.release { _ = van_vm_release_touches(vm.pointer) }
+#endif
+    }
+
+    func key(_ code: UInt16, down: Bool) {
+#if canImport(VanVM)
+        guard let vm, phase == .running || isBooting else { return }
+        input.ordered { _ = van_vm_key(vm.pointer, UInt32(code), down ? 1 : 0) }
+#endif
+    }
+
+    /// A key pressed and released
+    func press(_ code: UInt16) {
+        key(code, down: true)
+        key(code, down: false)
+    }
+
+    /// Committed text (an input method's): US-layout keys, the rest pasted;
+    /// text committed while a paste runs goes out with the text before it
+    func text(_ s: String) {
+#if canImport(VanVM)
+        guard let vm, phase == .running, !s.isEmpty else { return }
+        input.text(s) { s in
+            let bytes = Array(s.utf8)
+            _ = bytes.withUnsafeBufferPointer {
+                $0.withMemoryRebound(to: CChar.self) { van_vm_text(vm.pointer, $0.baseAddress, $0.count, 5000) }
+            }
+        }
+#endif
+    }
+
+    /// Text into the guest's focused field at once (its clipboard and the paste key)
+    func paste(_ s: String) {
+#if canImport(VanVM)
+        guard let vm, phase == .running, !s.isEmpty else { return }
+        input.paste {
+            let bytes = Array(s.utf8)
+            _ = bytes.withUnsafeBufferPointer {
+                $0.withMemoryRebound(to: CChar.self) { van_vm_paste(vm.pointer, $0.baseAddress, $0.count, 5000) }
+            }
+        }
+#endif
+    }
+
+    /// The host's clipboard to the guest's
+    func setGuestClipboard(_ s: String) {
+#if canImport(VanVM)
+        guard let vm else { return }
+        input.ordered {
+            let bytes = Array(s.utf8)
+            _ = bytes.withUnsafeBufferPointer {
+                $0.withMemoryRebound(to: CChar.self) { van_vm_clipboard_set(vm.pointer, $0.baseAddress, $0.count) }
+            }
+        }
+#endif
+    }
+
+    // ---- the clipboard both ways ----
+
+#if os(macOS)
+    /// The host's clipboard pasted into the focused field of the guest
+    func pasteHostClipboard() {
+        guard phase == .running, let s = NSPasteboard.general.string(forType: .string) else { return }
+        lastPasteboardChange = NSPasteboard.general.changeCount
+        paste(s)
+    }
+
+    /// The host's pasteboard, when it changed since we last looked (the
+    /// application became active: another application may have copied)
+    func syncHostClipboard() {
+        let pb = NSPasteboard.general
+        guard vm != nil, pb.changeCount != lastPasteboardChange else { return }
+        lastPasteboardChange = pb.changeCount
+        guard let s = pb.string(forType: .string) else { return }
+        setGuestClipboard(s)
+    }
+
+    fileprivate func guestCopied(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        lastPasteboardChange = pb.changeCount  // not sent back
+    }
+#else
+    /// The host's clipboard pasted into the focused field of the guest (a
+    /// user's tap: iOS asks before an application reads the pasteboard)
+    func pasteHostClipboard() {
+        guard phase == .running, let s = UIPasteboard.general.string else { return }
+        paste(s)
+    }
+
+    fileprivate func guestCopied(_ text: String) {
+        UIPasteboard.general.string = text
+    }
+#endif
+
+    // ---- the log bundle ----
+
+    func exportLogs(to url: URL) throws {
+        guard let config = configuration else { throw GuestError("No guest has run") }
+        var versions = LogBundle.Versions.current(renderer: renderer.isEmpty ? "(not started)" : renderer,
+                                                  image: config.image)
+        if let bootSeconds { versions.extra.append(("boot", String(format: "%.1f s", bootSeconds))) }
+        versions.extra.append(("memory", Self.memory()))
+        try LogBundle.write(logs: config.logs, bootJSON: config.instance.appendingPathComponent("boot.json"),
+                            versions: versions, name: "VirtualAndroidNext-logs", to: url)
+    }
+}

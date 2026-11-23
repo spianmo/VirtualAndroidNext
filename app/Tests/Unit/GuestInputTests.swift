@@ -2,8 +2,10 @@
 //
 // Host input to the guest (Guest/): macOS and HID keys to the stock
 // qwerty2.kl's keys, the display's aspect-fit geometry and view points to
-// display pixels, a scroll as a drag, a pinch and a rotation as two
-// fingers; the log bundle's zip.
+// display pixels, host touches as fingers with ids of their own, a scroll
+// as a drag, a pinch and a rotation as two fingers; an input method's
+// composition and what it commits, the hardware keys that go to the guest;
+// the log bundle's zip.
 import CoreGraphics
 import Foundation
 import XCTest
@@ -76,6 +78,81 @@ final class GuestInputTests: XCTestCase {
         XCTAssertTrue(all.transitions(to: all).isEmpty)
     }
 
+    func testCompositionCommitsText() {
+        var c = GuestComposition()
+        // plain typing: each insert is committed text, Return the Enter key,
+        // Backspace the Backspace key
+        XCTAssertEqual(c.insert("a"), [.text("a")])
+        XCTAssertEqual(c.insert("\n"), [.key(GuestKeys.enter)])
+        XCTAssertEqual(c.deleteBackward(), [.key(GuestKeys.backspace)])
+        XCTAssertEqual(c.insert(""), [])
+        XCTAssertFalse(c.isComposing)
+        // a Pinyin composition: marked text, edited, then the candidate
+        // replaces it and is committed once
+        c.setMarked("n", selected: NSRange(location: 1, length: 0))
+        c.setMarked("ni", selected: NSRange(location: 2, length: 0))
+        c.setMarked("ni h", selected: NSRange(location: 4, length: 0))
+        XCTAssertTrue(c.isComposing)
+        XCTAssertEqual(c.marked, "ni h")
+        XCTAssertEqual(c.selection, NSRange(location: 4, length: 0))
+        XCTAssertEqual(c.deleteBackward(), [], "Backspace edits the composition")
+        XCTAssertEqual(c.marked, "ni ")
+        XCTAssertEqual(c.insert("你好"), [.text("你好")])
+        XCTAssertFalse(c.isComposing)
+        XCTAssertEqual(c.selection, NSRange(location: 0, length: 0))
+        // Return while composing replaces the composition (it is not Enter)
+        c.setMarked("abc", selected: NSRange(location: 3, length: 0))
+        XCTAssertEqual(c.insert("\n"), [.text("\n")])
+        // a kana composition committed as it stands (unmarkText)
+        c.setMarked("にほん", selected: NSRange(location: 1, length: 2))
+        XCTAssertEqual(c.selection, NSRange(location: 1, length: 2))
+        XCTAssertEqual(c.text(0, 2), "にほ")
+        XCTAssertEqual(c.unmark(), [.text("にほん")])
+        XCTAssertEqual(c.unmark(), [], "nothing to commit")
+        // replace edits the composition only; ranges and selections are clamped
+        c.setMarked("ab", selected: NSRange(location: 9, length: 9))
+        XCTAssertEqual(c.selection, NSRange(location: 2, length: 0))
+        c.replace(1, 7, with: "日本")
+        XCTAssertEqual(c.marked, "a日本")
+        XCTAssertEqual(c.text(-3, 99), "a日本")
+        c.select(3, 1)
+        XCTAssertEqual(c.selection, NSRange(location: 1, length: 2))
+        XCTAssertEqual(c.length, 3)
+        // an emoji is one character to Backspace, two UTF-16 units
+        c.setMarked("x😀", selected: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(c.length, 3)
+        XCTAssertEqual(c.selection, NSRange(location: 3, length: 0))
+        XCTAssertEqual(c.deleteBackward(), [])
+        XCTAssertEqual(c.marked, "x")
+        c.setMarked(nil, selected: NSRange(location: 0, length: 0))
+        XCTAssertFalse(c.isComposing)
+    }
+
+    func testHardwareKeysToTheGuest() {
+        // keys that are not text go to the guest; text, Return and
+        // Backspace to the input method
+        for usage in [0x29, 0x2B, 0x3A, 0x43, 0x4A, 0x4C, 0x4D, 0x4F, 0x50, 0x51, 0x52, 0x80, 0x81] {
+            XCTAssertTrue(GuestKeys.hidGoesToGuest(usage, control: false, composing: false), "\(usage)")
+        }
+        for usage in [0x04, 0x1E, 0x2C, 0x28, 0x2A, 0x36] {
+            XCTAssertFalse(GuestKeys.hidGoesToGuest(usage, control: false, composing: false), "\(usage)")
+        }
+        // with Control any key the layout has (the guest's shortcuts)
+        XCTAssertTrue(GuestKeys.hidGoesToGuest(0x04, control: true, composing: false))
+        XCTAssertTrue(GuestKeys.hidGoesToGuest(0x28, control: true, composing: false))
+        // while composing every key is the input method's (arrows choose,
+        // Escape cancels)
+        for usage in [0x29, 0x4F, 0x52, 0x04] {
+            XCTAssertFalse(GuestKeys.hidGoesToGuest(usage, control: true, composing: true), "\(usage)")
+        }
+        // a key the layout lacks never goes (F5, Grave)
+        XCTAssertFalse(GuestKeys.hidGoesToGuest(0x3E, control: true, composing: false))
+        XCTAssertFalse(GuestKeys.hidGoesToGuest(0x35, control: true, composing: false))
+        // every non-text key is one qwerty2.kl has
+        for usage in GuestKeys.hidNonText { XCTAssertNotNil(GuestKeys.fromHID(usage), "\(usage)") }
+        XCTAssertEqual(GuestKeys.hidControl.compactMap { GuestKeys.fromHID($0) }.sorted(), [29, 97])
+    }
+
     func testDisplayGeometryAspectFit() {
         // a tall guest in a wide view: pillarboxed
         let g = GuestDisplayGeometry(guest: CGSize(width: 720, height: 1280), view: CGSize(width: 1000, height: 640))
@@ -115,6 +192,34 @@ final class GuestInputTests: XCTestCase {
                        GuestFinger(id: 0, down: true, x: 720, y: 0))
         XCTAssertEqual(s.end(), GuestFinger(id: 0, down: false, x: 720, y: 0))
         XCTAssertNil(s.end())
+    }
+
+    func testTouchesAreFingers() {
+        var t = GuestTouchTracker<Int>()
+        // outside the display: not tracked
+        XCTAssertNil(t.began(1, at: nil))
+        XCTAssertNil(t.moved(1, to: CGPoint(x: 5, y: 5)))
+        XCTAssertNil(t.ended(1, at: nil))
+        // the lowest free id, kept until the touch ends
+        XCTAssertEqual(t.began(10, at: CGPoint(x: 100, y: 200)), GuestFinger(id: 0, down: true, x: 100, y: 200))
+        XCTAssertEqual(t.began(11, at: CGPoint(x: 300, y: 400)), GuestFinger(id: 1, down: true, x: 300, y: 400))
+        XCTAssertNil(t.began(10, at: CGPoint(x: 1, y: 1)))  // already down
+        XCTAssertEqual(t.moved(11, to: CGPoint(x: 310, y: 420)), GuestFinger(id: 1, down: true, x: 310, y: 420))
+        XCTAssertNil(t.moved(11, to: CGPoint(x: 310, y: 420)))  // no move: nothing
+        XCTAssertEqual(t.ended(10, at: CGPoint(x: 120, y: 220)), GuestFinger(id: 0, down: false, x: 120, y: 220))
+        // id 0 is free again
+        XCTAssertEqual(t.began(12, at: CGPoint(x: 1, y: 2))?.id, 0)
+        // an ended touch without a point lifts where it was
+        XCTAssertEqual(t.ended(11, at: nil), GuestFinger(id: 1, down: false, x: 310, y: 420))
+        // ten fingers at most
+        var many = GuestTouchTracker<Int>()
+        for k in 0..<10 { XCTAssertEqual(many.began(k, at: .zero)?.id, UInt32(k)) }
+        XCTAssertNil(many.began(10, at: .zero))
+        XCTAssertEqual(many.count, 10)
+        let lifted = many.liftAll()
+        XCTAssertEqual(lifted.map(\.id), Array(0..<10))
+        XCTAssertTrue(lifted.allSatisfy { !$0.down })
+        XCTAssertEqual(many.count, 0)
     }
 
     func testPinchAndRotateAreTwoFingers() {

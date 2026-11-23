@@ -41,6 +41,7 @@ enum GuestKeys {
     static let cut: UInt16 = 137
     static let menu: UInt16 = 139
     static let back: UInt16 = 158
+    static let appSwitch: UInt16 = 580  // qwerty2.kl: APP_SWITCH, Recents
     static let moveHome: UInt16 = 452  // qwerty2.kl: MOVE_HOME
     static let moveEnd: UInt16 = 453  // qwerty2.kl: MOVE_END
     static let a: UInt16 = 30

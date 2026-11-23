@@ -13,8 +13,13 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if TARGET_OS_IPHONE
+// an iPhone's jetsam limit (the Simulator's processes are macOS
+// processes without one)
+#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+#define VAN_VM_MEMORY_LIMIT 1
 #include <os/proc.h>
+#else
+#define VAN_VM_MEMORY_LIMIT 0
 #endif
 
 #include <atomic>
@@ -266,10 +271,16 @@ int type_keys(const std::vector<vmi::KeyStroke>& keys, uint32_t timeout_ms)
 // host's text (it sends no echo): the paste key waits this much more
 constexpr auto kClipSettle = std::chrono::milliseconds(300);
 
-// Pastes text: into the guest's clipboard, and once its monitor read it,
-// the paste key
+// A paste's clip stays this long after its key before the next change of
+// the guest's clip, a paste's or the host clipboard's (vm_input.h,
+// ClipGate: a fixed time; nothing confirms that the field read it)
+vmi::ClipGate g_clip(std::chrono::milliseconds(1000));
+
+// Pastes text: into the guest's clipboard in its turn, and once its
+// monitor read it, the paste key
 int paste(const std::string& text, uint32_t timeout_ms)
 {
+    auto turn = g_clip.turn();
     android::clipboard_to_guest(text);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (!android::clipboard_delivered()) {
@@ -277,7 +288,9 @@ int paste(const std::string& text, uint32_t timeout_ms)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     std::this_thread::sleep_for(kClipSettle);
-    return key_press({vmi::kKeyPaste, false});
+    const int rc = key_press({vmi::kKeyPaste, false});
+    g_clip.pasted(turn);
+    return rc;
 }
 
 }  // namespace
@@ -351,7 +364,7 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         return -1;
     }
     std::string ram_note;
-#if TARGET_OS_IPHONE
+#if VAN_VM_MEMORY_LIMIT
     // guest RAM under the jetsam limit, with room for the renderer, the
     // engine and the host (instance.h, fit_guest_ram()); a start that gets
     // less than an earlier one keeps its window (van_kernel_host_run())
@@ -528,6 +541,8 @@ VAN_VM_EXPORT int van_vm_paste(van_vm* vm, const char* utf8, size_t len, uint32_
 VAN_VM_EXPORT int van_vm_clipboard_set(van_vm* vm, const char* utf8, size_t len)
 {
     if (!vm || (!utf8 && len)) return -1;
+    // in its turn: a paste's clip is not replaced while it is held
+    auto turn = g_clip.turn();
     android::clipboard_to_guest(std::string_view(utf8 ? utf8 : "", len));
     return 0;
 }

@@ -6,9 +6,8 @@
 // moves, and on the platform's clocks), the platform timer
 // armed again from its own callback (as the host does when a deadline
 // armed before a suspension comes early), the vCPU hint's scheduling class
-// (vcpu_qos.h), the performance cores of Linux's per-CPU capacities and
-// core types (cpu_classes.h) and the working set's file, traces and RAM
-// residency (working_set.h).
+// (vcpu_qos.h), the default vCPUs of a host's cores (kernel_host_platform.h)
+// and the working set's file, traces and RAM residency (working_set.h).
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -20,7 +19,6 @@
 #include <vector>
 
 #include "check.h"
-#include "cpu_classes.h"
 #include "guest_clock.h"
 #include "kernel_host_platform.h"
 #include "van/kernel_host.h"
@@ -362,42 +360,22 @@ TEST(qos_of_hints)
     CHECK(vcpu_hint(0, rt, top) == (20 | (3ull << 8) | (1ull << 12)));
 }
 
-// The performance cores of Linux's per-CPU capacities and core types
-// (cpu_classes.h)
-TEST(performance_cores_of_capacities_and_types)
+// The default vCPUs of a host's cores (every kind counts): 4 from 4 cores
+// up, else 1
+TEST(default_vcpus_of_the_host_cores)
 {
-    constexpr int64_t kBig = 0x410fd851, kLittle = 0x410fd871;  // two Arm core types
-    auto cpus = [](std::initializer_list<std::pair<int64_t, int64_t>> l) {
-        std::vector<CpuDesc> v;
-        for (const auto& [cap, midr] : l) v.push_back(CpuDesc{cap, midr});
-        return v;
-    };
-    // 10 big cores reporting 997, 1017 and 1024, 10 little ones 718 and
-    // 731 (a 20-core aarch64 server): the 10 big ones
-    std::vector<CpuDesc> server;
-    for (int i = 0; i < 5; i++) server.push_back({718, kLittle});
-    for (int i = 0; i < 5; i++) server.push_back({997, kBig});
-    for (int i = 0; i < 5; i++) server.push_back({731, kLittle});
-    for (int i = 0; i < 4; i++) server.push_back({1017, kBig});
-    server.push_back({1024, kBig});
-    CHECK(performance_cores_of(server) == 10);
-    // the same without core types: those within a tenth of the highest
-    for (CpuDesc& c : server) c.midr = -1;
-    CHECK(performance_cores_of(server) == 10);
-    // another revision of the same part is the same type
-    CHECK(performance_cores_of(cpus({{1024, kBig}, {1000, kBig | 0x00100000}, {1000, kBig + 1}, {500, kLittle}})) == 3);
-    // a phone-like system: one prime core and three of another type a
-    // little below it, then little ones: one
-    CHECK(performance_cores_of(cpus({{1024, 0x410fd4e0}, {950, kBig}, {950, kBig}, {950, kBig}, {400, kLittle},
-                                     {400, kLittle}})) == 1);
-    // symmetric systems (one capacity, or none): every CPU
-    CHECK(performance_cores_of(cpus({{1024, kBig}, {1024, kBig}, {1024, kBig}, {1024, kBig}})) == 4);
-    CHECK(performance_cores_of(cpus({{-1, kBig}, {-1, kBig}, {-1, kBig}, {-1, kBig}, {-1, kBig}, {-1, kBig}})) == 6);
-    CHECK(performance_cores_of(cpus({{1024, -1}, {-1, -1}, {512, -1}})) == 3);
-    CHECK(performance_cores_of({}) == 1);
+    namespace plat = van::runtime::kernel::platform;
+    CHECK(plat::default_vcpus(1) == 1);
+    CHECK(plat::default_vcpus(2) == 1);
+    CHECK(plat::default_vcpus(3) == 1);
+    CHECK(plat::default_vcpus(4) == 4);   // 4 cores of one kind (a small Linux server)
+    CHECK(plat::default_vcpus(6) == 4);   // an iPhone 17 Pro Max: 2 performance, 4 efficiency
+    CHECK(plat::default_vcpus(12) == 4);  // an M2 Max: 8 and 4
+    CHECK(plat::default_vcpus(20) == 4);  // a 20-core aarch64 server
+    CHECK(plat::default_vcpus(0) == 1);
     // this host's, for the log
-    const unsigned here = van::runtime::kernel::platform::performance_cores();
-    std::fprintf(stderr, "this host: %u performance cores, %llu vCPUs by default\n", here,
+    const unsigned here = plat::host_cores();
+    std::fprintf(stderr, "this host: %u cores, %llu vCPUs by default\n", here,
                  static_cast<unsigned long long>(van_kernel_host_default_vcpus()));
     CHECK(here >= 1);
     CHECK(van_kernel_host_default_vcpus() == (here >= 4 ? 4u : 1u));

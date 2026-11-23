@@ -89,6 +89,9 @@ gfx/scripts/build-gfxstream.sh --work <dir> --sdk iphoneos --angle <angle dir>/p
 cmake --preset ios-device -B <build> -DVAN_ENABLE="devices;gfx" -DVAN_GFXSTREAM_PREFIX=<dir>/prefix-iphoneos
 ```
 
+and for the iOS Simulator with `--sdk iphonesimulator` (prefixes
+`prefix-iphonesimulator`) and the `ios-simulator` preset.
+
 `build-angle.sh` reads `angle.env`, fetches WebKit at that revision
 (sparse and shallow: `Source/ThirdParty/ANGLE`, `Configurations`,
 `Tools/ccache`; `--source` takes an existing tree), refuses a source whose
@@ -230,8 +233,9 @@ The download, the configure and the build are bounded
 (`VAN_GFX_FETCH_TIMEOUT`, `VAN_GFX_CONFIGURE_TIMEOUT`,
 `VAN_GFX_BUILD_TIMEOUT`); `--jobs` defaults to the CPU count and is capped
 at 16. `--check-pin` validates `source.env` only (`build-angle.sh
---check-pin`: `angle.env`). Linux, macOS and iOS (device; the Simulator's
-build is not tried). `libvan_gfx`
+--check-pin`: `angle.env`). Linux, macOS, iOS and the iOS Simulator
+(`--sdk iphonesimulator` for both scripts, the `ios-simulator` preset;
+ANGLE then renders on the Mac's GPU). `libvan_gfx`
 exports `van_gfx_*` only (version script; on macOS an exported symbols
 list), links `libgfxstream_backend` through its RUNPATH, and is built with
 `van_target_defaults`.
@@ -444,12 +448,13 @@ The same `van_gfx.h`, services and renderer glue. Done on macOS: gfxstream
 from the same pin as a dylib with ANGLE (Metal) beside it (Building), the
 surface present path (IOSurfaces by a GPU blit, Frames) and the readback
 path; API 37.0 boots to its launcher with it (runtime's
-`runtime-android-boot-darwin`). What remains:
+`runtime-android-boot-darwin`). On iOS ANGLE, gfxstream and `libvan_gfx`
+build for `iphoneos` and `iphonesimulator` (Building;
+`app/scripts/build-core.sh --runtime` stages them for the app), and the
+app draws API 37.0's launcher with them on an iPhone and in the iOS
+Simulator (`app/README.md`). What remains:
 
-1. iOS: ANGLE, gfxstream and `libvan_gfx` build for `iphoneos`
-   (Building; `app/scripts/build-core.sh --runtime` stages them for the
-   app); none of it has drawn on an iPhone yet.
-2. Package `van_gfx` as a framework (today three loose dylibs in the app's
+1. Package `van_gfx` as a framework (today three loose dylibs in the app's
    `Frameworks`); the runtime resolves the same symbols.
-3. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
+2. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
    guest through `map_user_memory`.

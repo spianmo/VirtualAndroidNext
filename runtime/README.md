@@ -332,14 +332,13 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 
 - The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
   offers the kernel N vCPUs; the default is 4 where the host has at least 4
-  performance cores, else 1 (`van_kernel_host_default_vcpus()`: Darwin
-  counts the cores of its highest performance level,
-  `hw.perflevel0.physicalcpu`, Linux the online CPUs of the core type
-  (MIDR_EL1's implementer and part) of the one with the highest
-  `cpu_capacity`: cores of one type report capacities a few percent
-  apart; within a tenth of the highest capacity where the types are not
-  known, all online CPUs where the capacities are not;
-  `src/cpu_classes.h`). boot.json
+  cores, else 1 (`van_kernel_host_default_vcpus()`,
+  `src/kernel_host_platform.h`: Darwin counts its physical cores,
+  `hw.physicalcpu`, performance and efficiency cores alike, Linux its
+  online CPUs: a vCPU's carrier thread runs on any core, so an iPhone's 2
+  performance and 4 efficiency cores run 4 vCPUs; that this beats 1 vCPU
+  there is not measured, docs/optimization-history.md; 1 and 4 are the
+  counts the boot tests cover). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
   vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`,
@@ -377,8 +376,8 @@ thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.
 
-- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On iOS, where
-  the system ends the process at its memory limit, it is at most what the
+- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On an iPhone,
+  where the system ends the process at its memory limit, it is at most what the
   process may use at `van_vm_start()` (`os_proc_available_memory()`) less
   1536 MiB for the renderer, the engine's translation cache and the host,
   in 256 MiB steps (`src/instance.h`, `fit_guest_ram()`; `runtime.log`
@@ -390,9 +389,11 @@ go on the kernel's command line quoted, as van-run's.
   the earlier run's window, whose reservation holds the smaller layout,
   and so does a later start with up to that window's RAM again; only a
   start with more RAM than the window holds reserves another, and the old
-  one stays reserved (The freestanding kernel, below).
+  one stays reserved (The freestanding kernel, below). The iOS
+  Simulator's processes have no such limit (`os_proc_available_memory()`
+  is 0 there): no cap.
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
-  where the host has at least 4 performance cores, else 1) for every run
+  where the host has at least 4 cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress
   (or the last) started.
 - Reboots are in-process: the guest's reboot (`VAN_BRIDGE_REBOOT`) makes
@@ -423,13 +424,20 @@ go on the kernel's command line quoted, as van-run's.
   the paste key (`KEY_PASTE`, a TextView's paste): the guest's clipboard
   service is set, and once the guest's clipboard monitor read the text,
   and 300 ms more for it to set the clip (it sends no echo), the key is
-  pressed (`van_vm_paste()` does the same for any text). The stock image
+  pressed (`van_vm_paste()` does the same for any text). The guest's clip
+  changes one at a time (a paste's, `van_vm_clipboard_set()`'s;
+  `vm_input.h`, `ClipGate`), each no sooner than 1 s after the last paste
+  key: the focused field reads the clip when it handles the key, and
+  nothing tells the host when (text committed character by character
+  would otherwise paste a later character twice). The 1 s is a fixed time,
+  not a confirmation: a field that handles the key later than that reads
+  the next clip. The stock image
   has no key path for such text (its input method is LatinIME, the
   emulator's ADB keyboard is not in it, and `input text` takes no
   non-ASCII text), so the paste is the input-method-safe way; the guest's
   clipboard keeps the text.
 - The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
-  later runs), the guest's copies to the clipboard callback; each side's
+  later runs; in its turn after a paste's clip), the guest's copies to the clipboard callback; each side's
   text is compared with what that side holds (services/README.md), so a
   host text the guest copied earlier is sent again once another replaced
   it, and the guest's copy reaches the host again after a host text.
@@ -457,7 +465,8 @@ over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
 through the paste, the host's clipboard
 pasted, the field's text copied back to the host's clipboard (Ctrl+A,
 `KEY_COPY`), the same copy again after a host text, a paste of that copy
-after the guest's clipboard held another text (in a fresh, focused search
+after the guest's clipboard held another text, not replaced by a host
+text set right after it (in a fresh, focused search
 activity; up to three times, again only after a failure while logcat shows
 the activity's window relaunched: a configuration change of the young
 system recreates it); an in-process reboot and a second
@@ -467,7 +476,9 @@ process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
-back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
+back, the US layout's keys (each one of qwerty2.kl's), the text plan and
+the clip's turns (one change at a time, none sooner than the hold after a
+paste key, from another thread too).
 
 ## The freestanding kernel (`van-kernel`)
 
@@ -798,7 +809,12 @@ Darwin platform (`kernel_host_darwin.cpp`, as on macOS), `van_runtime`,
 `van_runtime_instance`, `van_runtime_android`, the kernel package and
 `van_vm` as `VanVM.framework` (exporting only `van_vm_*`); not the
 launchers (`van-kernel`, `van-run`: an application can neither fork nor
-exec). The Simulator preset builds none of them. `van_host_check`
+exec). The `ios-simulator` preset builds the same libraries and
+frameworks for the iOS Simulator (`app/scripts/build-core.sh --runtime
+--gfx-prefix-simulator`, Release): its processes are macOS processes, so
+the host's macOS rules hold there (the window from 1 TiB up, no memory
+limit and so no cap on guest RAM, macOS's code signing;
+docs/architecture.md, Darwin host on iOS). `van_host_check`
 (`VanHostCheck.framework`, a test target, with `VanKernelTestText` and,
 with `-DVAN_KERNEL_TEST_IMAGE`, `VanKernelTestImage`) carries
 `runtime-kernel-host-darwin`'s and `-darwin-image`'s checks
@@ -900,8 +916,10 @@ beyond 2^48, and the window below 2^38. `runtime-host-lifecycle` (unit) checks t
 the test moves (no gap while running, a 10-minute stop left out and
 reported once, gaps before the heartbeat starts ignored, never backwards
 with readers on four threads), the platform timer armed again from its
-own callback, every vCPU hint class's QoS class, the working set file's
-format and refusals, the granule trace and RAM residency. `runtime-config` checks the option file and boot.json; `runtime-board`
+own callback, every vCPU hint class's QoS class, the default vCPUs of
+fake core counts (1 to 3 cores: 1, 4 and more: 4) and of the host's, the
+working set file's format and refusals, the granule trace and RAM
+residency. `runtime-config` checks the option file and boot.json; `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer

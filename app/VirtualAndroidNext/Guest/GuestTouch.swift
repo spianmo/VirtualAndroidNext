@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Host pointers to the guest's touchscreen: the guest display drawn
-// aspect-fit in a view, a view point to display pixels (row 0 = top), and
+// aspect-fit in a view, a view point to display pixels (row 0 = top), the
+// host's own touches (UIKit's) as guest fingers with ids of their own, and
 // the host gestures that have no fingers of their own (a scroll, a pinch,
 // a rotation) as one or two guest fingers. CoreGraphics only: the iOS app
 // and the macOS viewer share it.
@@ -131,5 +132,57 @@ struct TwoFingerGesture: Equatable, Sendable {
     mutating func end() -> [GuestFinger] {
         active = false
         return fingers(down: false)
+    }
+}
+
+/// Host touches (UIKit's: one key per touch) as guest fingers. A touch that
+/// begins on the display gets the lowest free id (0..9) until it ends; one
+/// that begins outside it, or an eleventh, is not tracked. A tracked touch
+/// that leaves the display stays on its edge (the caller clamps).
+struct GuestTouchTracker<Key: Hashable & Sendable>: Sendable {
+    static var maxFingers: Int { 10 }
+    private var fingers: [Key: GuestFinger] = [:]
+
+    var count: Int { fingers.count }
+
+    /// A touch went down at `p` (display pixels; nil: outside the display)
+    mutating func began(_ key: Key, at p: CGPoint?) -> GuestFinger? {
+        guard let p, fingers[key] == nil, fingers.count < Self.maxFingers else { return nil }
+        let used = Set(fingers.values.map(\.id))
+        guard let id = (0..<UInt32(Self.maxFingers)).first(where: { !used.contains($0) }) else { return nil }
+        let f = GuestFinger(id: id, down: true, x: p.x, y: p.y)
+        fingers[key] = f
+        return f
+    }
+
+    /// A tracked touch moved to `p`; nil for one that is not tracked or did not move
+    mutating func moved(_ key: Key, to p: CGPoint) -> GuestFinger? {
+        guard var f = fingers[key], f.x != p.x || f.y != p.y else { return nil }
+        f.x = p.x
+        f.y = p.y
+        fingers[key] = f
+        return f
+    }
+
+    /// A tracked touch ended (or was cancelled) at `p`: the finger lifted
+    mutating func ended(_ key: Key, at p: CGPoint?) -> GuestFinger? {
+        guard var f = fingers.removeValue(forKey: key) else { return nil }
+        if let p {
+            f.x = p.x
+            f.y = p.y
+        }
+        f.down = false
+        return f
+    }
+
+    /// Every tracked finger lifted where it is (the view went away)
+    mutating func liftAll() -> [GuestFinger] {
+        let out = fingers.values.sorted { $0.id < $1.id }.map { f -> GuestFinger in
+            var f = f
+            f.down = false
+            return f
+        }
+        fingers.removeAll()
+        return out
     }
 }

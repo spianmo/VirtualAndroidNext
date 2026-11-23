@@ -19,7 +19,7 @@
 import AppKit
 import IOSurface
 
-final class GuestDisplayView: NSView, @preconcurrency NSTextInputClient {
+final class GuestDisplayView: NSView, @preconcurrency NSTextInputClient, GuestFrameSink {
     weak var session: GuestSession?
     private let surfaceLayer = CALayer()
     private var shown: IOSurfaceRef?

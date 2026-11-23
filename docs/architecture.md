@@ -270,8 +270,8 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   faulted in on the next launch (`runtime/README.md`, Working set).
 - In-process guest (`runtime/include/van/vm.h`): an application runs the
   kernel in its own process (iOS can neither fork nor exec), on the
-  vCPUs it asks for (default 4 where the host has at least 4 performance
-  cores, else 1): a guest reboot runs the kernel again in the same process
+  vCPUs it asks for (default 4 where the host has at least 4 cores of any
+  kind, else 1): a guest reboot runs the kernel again in the same process
   (the window and the renderer stay, the device runtime, the engine and
   RAM are made anew), a stop parks every vCPU at a safe point and all of
   them leave the kernel once all are parked; every run gives its RAM back
@@ -367,6 +367,19 @@ shipping app's contract only once one is:
   as loose dylibs in `Frameworks`, and the notices of every embedded binary
   (the kernel's with its source) in `Acknowledgements/`
   (`app/README.md`, The guest's frameworks).
+
+The iOS Simulator runs the same host, built for its SDK (the
+`ios-simulator` preset, ANGLE and gfxstream for `iphonesimulator`), in a
+process that is a macOS process, so macOS's rules hold where the iPhone's
+differ (measured on an M2 Max with the iOS 26.1 Simulator): the task's
+address space is the Mac's, so the window lies from 1 TiB up and the
+guest's user address space is 512 GiB; there is no memory limit
+(`os_proc_available_memory()` is 0) and the in-process guest does not cap
+guest RAM; the app is signed ad hoc, without entitlements, and the alias
+of the kernel package's section executes under macOS's code signing; the
+Mac's cores count for the default vCPUs; ANGLE renders on the Mac's GPU;
+the guest's adb forward listens on the Mac's loopback. The Simulator
+checks the app (its screens, input and UI tests), not the iPhone's limits.
 
 ## Guest images
 
@@ -490,7 +503,7 @@ CPU reads of GPU buffers (`screencap`) work.
 | macOS arm64 | development, unit tests, performance work on Apple cores |
 | Linux aarch64 (build server) | kernel builds, differential tests against native execution |
 | iOS device arm64 | the product; needs increased-memory-limit and extended-virtual-addressing |
-| iOS Simulator arm64 | UI work |
+| iOS Simulator arm64 | UI work and the app's UI tests, with the guest (a macOS process: macOS's host rules) |
 
 Performance measurements count only on Apple cores; the build server is for
 correctness.
