@@ -569,6 +569,15 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
                 }
                 cfg.adb_forward = v;
             }
+        } else if (k == "net.backend") {
+            if (v == "none") {
+                cfg.net_backend.clear();
+            } else {
+                if (v.empty() || v.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) {
+                    return bad("none or a backend name");
+                }
+                cfg.net_backend = v;
+            }
         } else if (k == "log") {
             if (!Sink::parse(v, cfg.log)) return bad("null, stdout, stderr, file:<path> or append:<path>");
         } else if (k == "log.level") {

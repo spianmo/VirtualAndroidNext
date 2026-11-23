@@ -25,9 +25,9 @@ the fault hook).
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -50,6 +50,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ... or a port's name, `uwb`, `modem`, ...), on either console; default: Console ports |
 | `console.input` | `stdin` (copied to hvc0) or `none` |
 | `adb.forward` | `<IPv4 or localhost>:<port>` or `none`; port 0 picks a free port |
+| `net.backend` | `none` (default: virtio-net's link is down) or a network backend linked into the build: `slirp` (The slirp network); needs the `net` device |
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
@@ -100,10 +101,11 @@ models.
   backends, runs the extensions' `init`. No thread starts.
 - `van_um_host_start()` (core_initcall, before drivers probe): starts the
   two device loops (`van-virtio`: the transports' queue work; `van-devices`:
-  the models' scheduler and executor), the adb forward, the stdin pump and
-  the extensions' `start`.
+  the models' scheduler and executor), the adb forward, the network
+  backend (`net.backend`), the stdin pump and the extensions' `start`.
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
-  `stop`, forwards, the loops, then the board, then disk flushes.
+  `stop`, forwards, the network backend, the loops, then the board, then
+  disk flushes.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`
@@ -228,6 +230,57 @@ host memory of its own shown as a renderer's), a goldfish_sync
 host-wait handler, and echo endpoints on the console ports `bluetooth`
 and `modem` when the board has them. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).
+
+## The slirp network (`net.backend = slirp`)
+
+`net.backend` names a `HostNetBackend` (`include/van/runtime/runtime.h`:
+virtio-net's `NetBackend` with a `start()` and `stop()` the runtime calls
+with its own) from the build's list (`van_runtime_net_backends()`, weak
+and empty in the runtime). `van_runtime_net_slirp` (`src/net_slirp.*`)
+lists `slirp`, linked whole into `van-kernel` and `van-run`; the in-process
+guest (`libvan_vm`) and the Linux-host kernel's bundle do not link it yet,
+so no board has a network by default. It is built only when
+`VAN_LIBSLIRP_SOURCE` names the tree that `third_party/libslirp/fetch.sh`
+extracts (the default: that script's default destination, when present).
+
+The backend runs libslirp (`third_party/libslirp`), a user-mode TCP/IP
+stack: the guest's connections become ordinary sockets of the process, so
+it needs no tun device and no privilege. The guest's network is the stock
+emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
+10.0.2.2 reaches 127.0.0.1), DNS 10.0.2.3, DHCP leases from 10.0.2.15
+(`SlirpOptions`, the router 10.0.2.2, DNS 10.0.2.3, a /24 mask).
+
+- Outbound TCP and UDP to any address; ICMP echo: 10.0.2.2 and 10.0.2.3
+  answer themselves, other addresses through an unprivileged ICMP socket
+  where the host allows one (else libslirp's UDP echo, port 7, which is
+  rarely answered). No inbound connections (adb is the vsock forward's),
+  no IPv6, no TFTP, no exec or guest forwards (the GLib shim refuses to
+  spawn).
+- DNS: an A query (class IN, one question) to 10.0.2.3 or 10.0.2.2 port 53
+  is answered from `getaddrinfo()`, the host's resolver (on iOS and macOS
+  the system's: its hosts file, mDNS, VPN and per-interface DNS; no
+  `/etc/resolv.conf` read), loopback answers as 10.0.2.2, TTL 60 s, at most
+  16 answers; AAAA gets an empty NOERROR answer; each lookup runs on a
+  thread of its own (16 at once; more A queries go to libslirp). Any other
+  query goes to libslirp, which sends it to the host's first nameserver
+  (Apple: `res_ninit()`; Linux: `/etc/resolv.conf`).
+- Threads and locks: one thread (`start_host_thread()`) makes
+  the backend's libslirp calls, polling libslirp's sockets and a wake pipe
+  (at most 1 s at a time); every libslirp call in the process holds one
+  lock (libslirp has process-wide state). A write to a socket whose peer
+  closed fails with EPIPE, never a SIGPIPE (Apple: `SO_NOSIGPIPE` on each
+  of libslirp's sockets; Linux: the signal is the thread's, which blocks it). `send()` (the virtio thread,
+  under the transport lock) copies the frame into a queue of at most 1024
+  (more are dropped and counted) and wakes the thread. Frames reach the
+  guest from that thread and from the DNS lookups, never under a lock
+  `send()` takes; `stop()` and `attach(nullptr)` wait for those in
+  progress (10 s, then abort). `stop()` joins the thread and waits up to
+  2 s for DNS lookups; one still running then ends on its own and
+  delivers nothing.
+- libslirp's messages reach the runtime log as `net: slirp: Slirp
+  <level>: ...` (debug and info only with `log.level = debug`); the
+  backend logs `net: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from ...
+  (libslirp <version>)` at start and its frame counts at stop.
 
 ## Android extension (`extensions = android`)
 
@@ -1102,7 +1155,20 @@ with readers on four threads), the platform timer armed again from its
 own callback, every vCPU hint class's QoS class, the default vCPUs of
 fake core counts (1 to 3 cores: 1, 4 and more: 4) and of the host's, the
 working set file's format and refusals, the granule trace and RAM
-residency. `runtime-config` checks the option file and boot.json (the
+residency. `runtime-net-slirp` (unit, offline) puts a stand-in guest's
+frames through the slirp backend: DHCP DISCOVER, OFFER (10.0.2.15, and
+10.0.2.16 with `dhcp_start` so, the mask, router, DNS and server), REQUEST
+and ACK; ARP and ICMP echo of 10.0.2.2 and 10.0.2.3; DNS A of `localhost`
+from the host's resolver (10.0.2.2) and AAAA with EDNS (empty), with
+correct checksums; a UDP datagram to a socket on the host's loopback
+through 10.0.2.2 and its answer; a TCP connection to a listener there, a
+request one way and 20000 bytes and the close the other; frames after
+`stop()` dropped and no second start; and `net.backend` through
+`Runtime::create()` and the option file (default: the link down; an unknown
+backend or one without the net device refused). `runtime-slirp-fetch`
+(tooling) runs `third_party/libslirp/fetch.sh` with a stub `curl`: the pin,
+a wrong archive refused, a tree of the pin kept without a download.
+`runtime-config` checks the option file and boot.json (the
 second console, sound and Wi-Fi switches and the port tokens among them;
 a boot.json without those keys reads them as off); `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the

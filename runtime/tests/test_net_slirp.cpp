@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The slirp network (src/net_slirp.*) without a guest: a stand-in guest
+// speaks Ethernet, ARP, DHCP, DNS, ICMP, UDP and TCP to the backend, as the
+// guest's virtio-net would see it, and every peer is a socket on the host's
+// loopback (10.0.2.2), so the test needs no network. Then the option
+// through Runtime::create().
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "check.h"
+#include "net_slirp.h"
+#include "van/runtime/runtime.h"
+
+using namespace van::runtime;
+namespace virtio = van::devices::virtio;
+using Frame = std::vector<uint8_t>;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+constexpr uint32_t kHost = 0x0a000202;  // 10.0.2.2
+constexpr uint32_t kDns = 0x0a000203;   // 10.0.2.3
+constexpr uint8_t kGuestMac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
+constexpr auto kWait = std::chrono::seconds(10);
+
+uint16_t rd16(const uint8_t* p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
+uint32_t rd32(const uint8_t* p)
+{
+    return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 |
+           p[3];
+}
+void put16(Frame& f, uint16_t v)
+{
+    f.push_back(static_cast<uint8_t>(v >> 8));
+    f.push_back(static_cast<uint8_t>(v));
+}
+void put32(Frame& f, uint32_t v)
+{
+    put16(f, static_cast<uint16_t>(v >> 16));
+    put16(f, static_cast<uint16_t>(v));
+}
+void set16(uint8_t* p, uint16_t v)
+{
+    p[0] = static_cast<uint8_t>(v >> 8);
+    p[1] = static_cast<uint8_t>(v);
+}
+
+uint16_t csum(const uint8_t* data, size_t len, uint32_t sum = 0)
+{
+    for (size_t i = 0; i + 1 < len; i += 2) sum += rd16(data + i);
+    if (len & 1) sum += static_cast<uint32_t>(data[len - 1]) << 8;
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    return static_cast<uint16_t>(~sum);
+}
+
+std::string ip_text(uint32_t a)
+{
+    return std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xff) + "." + std::to_string((a >> 8) & 0xff) +
+           "." + std::to_string(a & 0xff);
+}
+
+// A parsed IPv4 frame from the backend
+struct Packet {
+    Frame raw;
+    uint16_t ethertype = 0;
+    uint8_t proto = 0;
+    uint32_t src = 0, dst = 0;
+    uint16_t sport = 0, dport = 0;
+    // TCP
+    uint32_t seq = 0, ack = 0;
+    uint8_t flags = 0;
+    Frame payload;  // UDP/TCP payload, ICMP message
+    bool ip_csum_ok = false;
+    bool l4_csum_ok = false;
+};
+
+Packet parse(const Frame& f)
+{
+    Packet p;
+    p.raw = f;
+    if (f.size() < 14) return p;
+    p.ethertype = rd16(&f[12]);
+    if (p.ethertype != 0x0800 || f.size() < 34) return p;
+    const uint8_t* ip = &f[14];
+    const size_t ihl = static_cast<size_t>(ip[0] & 0xf) * 4;
+    const size_t total = rd16(ip + 2);
+    if (total < ihl || 14 + total > f.size()) return p;
+    p.ip_csum_ok = csum(ip, ihl) == 0;
+    p.proto = ip[9];
+    p.src = rd32(ip + 12);
+    p.dst = rd32(ip + 16);
+    const uint8_t* l4 = ip + ihl;
+    const size_t l4len = total - ihl;
+    uint8_t pseudo[12];
+    std::memcpy(pseudo, ip + 12, 8);
+    pseudo[8] = 0;
+    pseudo[9] = p.proto;
+    set16(pseudo + 10, static_cast<uint16_t>(l4len));
+    uint32_t psum = 0;
+    for (size_t i = 0; i < 12; i += 2) psum += rd16(pseudo + i);
+    if (p.proto == IPPROTO_UDP && l4len >= 8) {
+        p.sport = rd16(l4);
+        p.dport = rd16(l4 + 2);
+        p.payload.assign(l4 + 8, l4 + std::min<size_t>(rd16(l4 + 4), l4len));
+        p.l4_csum_ok = rd16(l4 + 6) == 0 || csum(l4, l4len, psum) == 0;
+    } else if (p.proto == IPPROTO_TCP && l4len >= 20) {
+        p.sport = rd16(l4);
+        p.dport = rd16(l4 + 2);
+        p.seq = rd32(l4 + 4);
+        p.ack = rd32(l4 + 8);
+        const size_t off = static_cast<size_t>(l4[12] >> 4) * 4;
+        p.flags = l4[13];
+        if (off <= l4len) p.payload.assign(l4 + off, l4 + l4len);
+        p.l4_csum_ok = csum(l4, l4len, psum) == 0;
+    } else if (p.proto == IPPROTO_ICMP) {
+        p.payload.assign(l4, l4 + l4len);
+        p.l4_csum_ok = csum(l4, l4len) == 0;
+    }
+    return p;
+}
+
+// The guest side: what the device would deliver, and frames it sends
+class Guest final : public virtio::NetReceiver {
+public:
+    explicit Guest(SlirpNetBackend& backend) : backend_(backend) { backend_.attach(this); }
+    ~Guest() { backend_.attach(nullptr); }
+
+    uint32_t ip = 0x0a00020f;  // 10.0.2.15
+    uint8_t gateway_mac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+
+    bool receive(std::span<const uint8_t> frame) override
+    {
+        Frame f(frame.begin(), frame.end());
+        // Answer ARP requests for our address, as the guest's kernel does
+        if (f.size() >= 42 && rd16(&f[12]) == 0x0806 && rd16(&f[20]) == 1 && rd32(&f[38]) == ip) {
+            Frame r;
+            r.insert(r.end(), f.begin() + 6, f.begin() + 12);
+            r.insert(r.end(), kGuestMac, kGuestMac + 6);
+            put16(r, 0x0806);
+            put16(r, 1);
+            put16(r, 0x0800);
+            r.push_back(6);
+            r.push_back(4);
+            put16(r, 2);
+            r.insert(r.end(), kGuestMac, kGuestMac + 6);
+            put32(r, ip);
+            r.insert(r.end(), f.begin() + 22, f.begin() + 28);
+            r.insert(r.end(), f.begin() + 28, f.begin() + 32);
+            arp_answered.fetch_add(1);
+            backend_.send(r);
+            return true;
+        }
+        std::lock_guard lock(mutex_);
+        frames_.push_back(std::move(f));
+        cv_.notify_all();
+        return true;
+    }
+
+    // The first frame (in order) that matches, removed; none in kWait
+    std::optional<Packet> wait_for(const std::function<bool(const Packet&)>& match)
+    {
+        std::unique_lock lock(mutex_);
+        const auto deadline = Clock::now() + kWait;
+        for (;;) {
+            for (auto it = frames_.begin(); it != frames_.end(); ++it) {
+                Packet p = parse(*it);
+                if (match(p)) {
+                    frames_.erase(it);
+                    return p;
+                }
+            }
+            if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+                for (auto it = frames_.begin(); it != frames_.end(); ++it) {
+                    Packet p = parse(*it);
+                    if (match(p)) {
+                        frames_.erase(it);
+                        return p;
+                    }
+                }
+                return std::nullopt;
+            }
+        }
+    }
+
+    void send_raw(const Frame& f) { backend_.send(f); }
+
+    // An IPv4 frame from the guest to `dst`, protocol `proto`, with the
+    // L4 bytes (their checksum filled in for UDP and TCP)
+    void send_ip(uint32_t src, uint32_t dst, uint8_t proto, Frame l4, const uint8_t* dst_mac = nullptr)
+    {
+        Frame f;
+        const uint8_t* mac = dst_mac ? dst_mac : gateway_mac;
+        f.insert(f.end(), mac, mac + 6);
+        f.insert(f.end(), kGuestMac, kGuestMac + 6);
+        put16(f, 0x0800);
+        const size_t ip_off = f.size();
+        f.push_back(0x45);
+        f.push_back(0);
+        put16(f, static_cast<uint16_t>(20 + l4.size()));
+        put16(f, ident_++);
+        put16(f, 0x4000);  // DF
+        f.push_back(64);
+        f.push_back(proto);
+        put16(f, 0);
+        put32(f, src);
+        put32(f, dst);
+        set16(&f[ip_off + 10], csum(&f[ip_off], 20));
+        if (proto == IPPROTO_UDP || proto == IPPROTO_TCP) {
+            const size_t csum_at = proto == IPPROTO_UDP ? 6 : 16;
+            l4[csum_at] = l4[csum_at + 1] = 0;
+            uint8_t pseudo[12];
+            std::memcpy(pseudo, &f[ip_off + 12], 8);
+            pseudo[8] = 0;
+            pseudo[9] = proto;
+            set16(pseudo + 10, static_cast<uint16_t>(l4.size()));
+            uint32_t psum = 0;
+            for (size_t i = 0; i < 12; i += 2) psum += rd16(pseudo + i);
+            uint16_t c = csum(l4.data(), l4.size(), psum);
+            if (proto == IPPROTO_UDP && c == 0) c = 0xffff;
+            set16(&l4[csum_at], c);
+        } else if (proto == IPPROTO_ICMP) {
+            l4[2] = l4[3] = 0;
+            set16(&l4[2], csum(l4.data(), l4.size()));
+        }
+        f.insert(f.end(), l4.begin(), l4.end());
+        backend_.send(f);
+    }
+
+    void send_udp(uint32_t dst, uint16_t sport, uint16_t dport, const Frame& payload, uint32_t src = 0)
+    {
+        Frame u;
+        put16(u, sport);
+        put16(u, dport);
+        put16(u, static_cast<uint16_t>(8 + payload.size()));
+        put16(u, 0);
+        u.insert(u.end(), payload.begin(), payload.end());
+        send_ip(src ? src : ip, dst, IPPROTO_UDP, std::move(u));
+    }
+
+    void send_tcp(uint32_t dst, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags,
+                  const Frame& payload = {})
+    {
+        Frame t;
+        put16(t, sport);
+        put16(t, dport);
+        put32(t, seq);
+        put32(t, ack);
+        const bool syn = flags & 0x02;
+        t.push_back(static_cast<uint8_t>((syn ? 6 : 5) << 4));
+        t.push_back(flags);
+        put16(t, 65535);
+        put16(t, 0);
+        put16(t, 0);
+        if (syn) {  // MSS 1460
+            t.push_back(2);
+            t.push_back(4);
+            put16(t, 1460);
+        }
+        t.insert(t.end(), payload.begin(), payload.end());
+        send_ip(ip, dst, IPPROTO_TCP, std::move(t));
+    }
+
+    std::atomic<unsigned> arp_answered{0};
+
+private:
+    SlirpNetBackend& backend_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<Frame> frames_;
+    uint16_t ident_ = 1;
+};
+
+std::unique_ptr<SlirpNetBackend> make_backend(uint32_t dhcp_start = 0x0a00020f)
+{
+    SlirpOptions o;
+    o.dhcp_start = dhcp_start;
+    o.log = [](bool debug, const std::string& line) {
+        if (!debug) std::fprintf(stderr, "  backend: %s\n", line.c_str());
+    };
+    return std::make_unique<SlirpNetBackend>(std::move(o));
+}
+
+// A DHCP message from the guest (BOOTREQUEST, broadcast)
+Frame dhcp_message(uint8_t type, uint32_t xid, uint32_t requested)
+{
+    Frame b(236, 0);
+    b[0] = 1;  // BOOTREQUEST
+    b[1] = 1;
+    b[2] = 6;
+    b[4] = static_cast<uint8_t>(xid >> 24);
+    b[5] = static_cast<uint8_t>(xid >> 16);
+    b[6] = static_cast<uint8_t>(xid >> 8);
+    b[7] = static_cast<uint8_t>(xid);
+    std::memcpy(&b[28], kGuestMac, 6);
+    put32(b, 0x63825363);  // magic cookie
+    b.push_back(53);
+    b.push_back(1);
+    b.push_back(type);
+    if (requested) {
+        b.push_back(50);
+        b.push_back(4);
+        put32(b, requested);
+    }
+    b.push_back(55);  // parameter request list: mask, router, DNS
+    b.push_back(3);
+    b.push_back(1);
+    b.push_back(3);
+    b.push_back(6);
+    b.push_back(255);
+    return b;
+}
+
+struct Dhcp {
+    uint8_t type = 0;
+    uint32_t xid = 0, yiaddr = 0, mask = 0, router = 0, dns = 0, server = 0, lease = 0;
+};
+
+std::optional<Dhcp> parse_dhcp(const Packet& p)
+{
+    if (p.proto != IPPROTO_UDP || p.sport != 67 || p.dport != 68 || p.payload.size() < 240) return std::nullopt;
+    const Frame& b = p.payload;
+    if (b[0] != 2 || rd32(&b[236]) != 0x63825363) return std::nullopt;
+    Dhcp d;
+    d.xid = rd32(&b[4]);
+    d.yiaddr = rd32(&b[16]);
+    for (size_t i = 240; i < b.size();) {
+        const uint8_t opt = b[i];
+        if (opt == 255) break;
+        if (opt == 0) {
+            i++;
+            continue;
+        }
+        if (i + 2 > b.size()) break;
+        const size_t len = b[i + 1];
+        if (i + 2 + len > b.size()) break;
+        const uint8_t* v = &b[i + 2];
+        if (opt == 53 && len == 1) d.type = v[0];
+        if (opt == 1 && len == 4) d.mask = rd32(v);
+        if (opt == 3 && len >= 4) d.router = rd32(v);
+        if (opt == 6 && len >= 4) d.dns = rd32(v);
+        if (opt == 54 && len == 4) d.server = rd32(v);
+        if (opt == 51 && len == 4) d.lease = rd32(v);
+        i += 2 + len;
+    }
+    return d;
+}
+
+// DISCOVER, OFFER, REQUEST, ACK; the guest then knows the gateway's MAC
+void run_dhcp(Guest& g, uint32_t want)
+{
+    g.ip = 0;
+    g.send_udp(0xffffffff, 68, 67, dhcp_message(1, 0x1234, 0), /*src=*/0);
+    auto offer = g.wait_for([](const Packet& p) { return parse_dhcp(p).has_value(); });
+    REQUIRE(offer);
+    CHECK(offer->ip_csum_ok && offer->l4_csum_ok);
+    const Dhcp o = *parse_dhcp(*offer);
+    CHECK_EQ(o.type, uint8_t{2});  // OFFER
+    CHECK_EQ(o.xid, 0x1234u);
+    CHECK_EQ(ip_text(o.yiaddr), ip_text(want));
+    CHECK_EQ(ip_text(o.mask), std::string("255.255.255.0"));
+    CHECK_EQ(ip_text(o.router), ip_text(kHost));
+    CHECK_EQ(ip_text(o.dns), ip_text(kDns));
+    CHECK_EQ(ip_text(o.server), ip_text(kHost));
+    CHECK(o.lease > 0);
+    g.send_udp(0xffffffff, 68, 67, dhcp_message(3, 0x1235, o.yiaddr), /*src=*/0);
+    auto ack = g.wait_for([](const Packet& p) { return parse_dhcp(p).has_value(); });
+    REQUIRE(ack);
+    const Dhcp a = *parse_dhcp(*ack);
+    CHECK_EQ(a.type, uint8_t{5});  // ACK
+    CHECK_EQ(ip_text(a.yiaddr), ip_text(want));
+    std::memcpy(g.gateway_mac, ack->raw.data() + 6, 6);
+    g.ip = a.yiaddr;
+}
+
+// A DNS query of one question
+Frame dns_query(uint16_t id, const std::string& name, uint16_t qtype, bool edns = false)
+{
+    Frame m;
+    put16(m, id);
+    put16(m, 0x0100);  // RD
+    put16(m, 1);
+    put16(m, 0);
+    put16(m, 0);
+    put16(m, edns ? 1 : 0);
+    size_t start = 0;
+    while (start <= name.size()) {
+        const size_t dot = name.find('.', start);
+        const std::string label = name.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        m.push_back(static_cast<uint8_t>(label.size()));
+        m.insert(m.end(), label.begin(), label.end());
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    m.push_back(0);
+    put16(m, qtype);
+    put16(m, 1);
+    if (edns) {  // an OPT record, as Android's resolver sends
+        m.push_back(0);
+        put16(m, 41);
+        put16(m, 1232);
+        put32(m, 0);
+        put16(m, 0);
+    }
+    return m;
+}
+
+struct DnsAnswer {
+    uint16_t id = 0, flags = 0, ancount = 0;
+    std::vector<uint32_t> a;
+};
+
+std::optional<DnsAnswer> parse_dns(const Packet& p)
+{
+    if (p.proto != IPPROTO_UDP || p.sport != 53 || p.payload.size() < 12) return std::nullopt;
+    const Frame& m = p.payload;
+    DnsAnswer d;
+    d.id = rd16(&m[0]);
+    d.flags = rd16(&m[2]);
+    d.ancount = rd16(&m[6]);
+    size_t off = 12;
+    for (unsigned q = 0; q < rd16(&m[4]); q++) {
+        while (off < m.size() && m[off] != 0) off += m[off] + 1;
+        off += 5;
+    }
+    for (unsigned i = 0; i < d.ancount && off + 12 <= m.size(); i++) {
+        if ((m[off] & 0xc0) == 0xc0) {
+            off += 2;
+        } else {
+            while (off < m.size() && m[off] != 0) off += m[off] + 1;
+            off++;
+        }
+        const uint16_t type = rd16(&m[off]);
+        const uint16_t rdlen = rd16(&m[off + 8]);
+        if (type == 1 && rdlen == 4 && off + 14 <= m.size()) d.a.push_back(rd32(&m[off + 10]));
+        off += 10 + rdlen;
+    }
+    return d;
+}
+
+// A socket on the host's loopback, port chosen by the system
+int bound_socket(int type, uint16_t& port)
+{
+    const int s = ::socket(AF_INET, type, 0);
+    if (s < 0) return -1;
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(sa);
+    if (::bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0 ||
+        (type == SOCK_STREAM && ::listen(s, 4) != 0) ||
+        ::getsockname(s, reinterpret_cast<sockaddr*>(&sa), &len) != 0) {
+        ::close(s);
+        return -1;
+    }
+    port = ntohs(sa.sin_port);
+    return s;
+}
+
+bool readable(int fd, int ms)
+{
+    pollfd p{fd, POLLIN, 0};
+    return ::poll(&p, 1, ms) == 1;
+}
+
+}  // namespace
+
+TEST(dhcp_offers_the_first_address_with_router_and_dns)
+{
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    run_dhcp(g, 0x0a00020f);
+    b->stop();
+}
+
+TEST(dhcp_start_is_an_option)
+{
+    auto b = make_backend(0x0a000210);  // 10.0.2.16, the Wi-Fi's
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    run_dhcp(g, 0x0a000210);
+    b->stop();
+}
+
+TEST(arp_and_ping_of_the_gateway_and_the_dns_address)
+{
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    // ARP who-has 10.0.2.2 and 10.0.2.3
+    for (uint32_t target : {kHost, kDns}) {
+        Frame a;
+        for (int i = 0; i < 6; i++) a.push_back(0xff);
+        a.insert(a.end(), kGuestMac, kGuestMac + 6);
+        put16(a, 0x0806);
+        put16(a, 1);
+        put16(a, 0x0800);
+        a.push_back(6);
+        a.push_back(4);
+        put16(a, 1);
+        a.insert(a.end(), kGuestMac, kGuestMac + 6);
+        put32(a, g.ip);
+        for (int i = 0; i < 6; i++) a.push_back(0);
+        put32(a, target);
+        g.send_raw(a);
+        auto r = g.wait_for([&](const Packet& p) {
+            return p.ethertype == 0x0806 && p.raw.size() >= 42 && rd16(&p.raw[20]) == 2 && rd32(&p.raw[28]) == target;
+        });
+        REQUIRE(r);
+        CHECK(std::memcmp(r->raw.data(), kGuestMac, 6) == 0);
+        if (target == kHost) std::memcpy(g.gateway_mac, r->raw.data() + 22, 6);
+    }
+    // ICMP echo to each: answered with the same id, sequence and data
+    for (uint32_t target : {kHost, kDns}) {
+        Frame e = {8, 0, 0, 0, 0x12, 0x34, 0x00, 0x07};
+        for (int i = 0; i < 56; i++) e.push_back(static_cast<uint8_t>(i));
+        g.send_ip(g.ip, target, IPPROTO_ICMP, e);
+        auto r = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_ICMP && p.src == target; });
+        REQUIRE(r);
+        CHECK(r->ip_csum_ok && r->l4_csum_ok);
+        CHECK_EQ(r->dst, g.ip);
+        REQUIRE(r->payload.size() == e.size());
+        CHECK_EQ(r->payload[0], uint8_t{0});  // echo reply
+        CHECK(std::equal(e.begin() + 4, e.end(), r->payload.begin() + 4));
+    }
+    b->stop();
+}
+
+TEST(dns_of_a_local_name_from_the_host_resolver)
+{
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    run_dhcp(g, 0x0a00020f);
+    // A of localhost: the host's loopback, as the guest reaches it
+    g.send_udp(kDns, 40001, 53, dns_query(0x4242, "localhost", 1));
+    auto r = g.wait_for([](const Packet& p) { return parse_dns(p).has_value(); });
+    REQUIRE(r);
+    CHECK(r->ip_csum_ok && r->l4_csum_ok);
+    CHECK_EQ(r->src, kDns);
+    CHECK_EQ(r->dport, uint16_t{40001});
+    CHECK(std::memcmp(r->raw.data(), kGuestMac, 6) == 0);
+    const auto a = parse_dns(*r);
+    REQUIRE(a.has_value());
+    CHECK_EQ(a->id, uint16_t{0x4242});
+    CHECK_EQ(a->flags & 0x800f, 0x8000);  // a response, NOERROR
+    CHECK(a->flags & 0x0100);             // RD echoed
+    REQUIRE(a->a.size() >= 1);
+    CHECK_EQ(ip_text(a->a[0]), ip_text(kHost));
+    // AAAA (with EDNS, as Android asks): empty, NOERROR; a query to the
+    // gateway's address is answered from there
+    g.send_udp(kHost, 40002, 53, dns_query(0x4343, "LocalHost", 28, true));
+    r = g.wait_for([](const Packet& p) { return parse_dns(p).has_value(); });
+    REQUIRE(r);
+    CHECK_EQ(r->src, kHost);
+    const auto aaaa = parse_dns(*r);
+    REQUIRE(aaaa.has_value());
+    CHECK_EQ(aaaa->id, uint16_t{0x4343});
+    CHECK_EQ(aaaa->flags & 0x800f, 0x8000);
+    CHECK_EQ(aaaa->ancount, uint16_t{0});
+    CHECK(b->stats().dns_answered >= 2);
+    b->stop();
+}
+
+TEST(udp_to_a_host_socket_and_back)
+{
+    uint16_t port = 0;
+    const int s = bound_socket(SOCK_DGRAM, port);
+    REQUIRE(s >= 0);
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    run_dhcp(g, 0x0a00020f);
+    const std::string ping = "ping over udp";
+    g.send_udp(kHost, 40100, port, Frame(ping.begin(), ping.end()));
+    REQUIRE(readable(s, 10000));
+    char buf[256];
+    sockaddr_in from{};
+    socklen_t flen = sizeof(from);
+    const ssize_t n = ::recvfrom(s, buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from), &flen);
+    REQUIRE(n == static_cast<ssize_t>(ping.size()));
+    CHECK(std::string(buf, static_cast<size_t>(n)) == ping);
+    const std::string pong = "pong";
+    REQUIRE(::sendto(s, pong.data(), pong.size(), 0, reinterpret_cast<sockaddr*>(&from), flen) ==
+            static_cast<ssize_t>(pong.size()));
+    auto r = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_UDP && p.dport == 40100; });
+    REQUIRE(r);
+    CHECK(r->ip_csum_ok && r->l4_csum_ok);
+    CHECK_EQ(r->src, kHost);
+    CHECK_EQ(r->sport, port);
+    CHECK(std::string(r->payload.begin(), r->payload.end()) == pong);
+    b->stop();
+    ::close(s);
+}
+
+TEST(tcp_to_a_host_listener_both_ways)
+{
+    uint16_t port = 0;
+    const int ls = bound_socket(SOCK_STREAM, port);
+    REQUIRE(ls >= 0);
+    const std::string request = "GET / HTTP/1.0\r\n\r\n";
+    std::string reply(20000, 'x');  // more than one segment and window
+    for (size_t i = 0; i < reply.size(); i++) reply[i] = static_cast<char>('a' + i % 26);
+    std::atomic<bool> server_ok{false};
+    std::thread server([&] {
+        if (!readable(ls, 10000)) return;
+        const int c = ::accept(ls, nullptr, nullptr);
+        if (c < 0) return;
+        std::string got;
+        while (got.size() < request.size() && readable(c, 10000)) {
+            char buf[256];
+            const ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            got.append(buf, static_cast<size_t>(n));
+        }
+        server_ok = got == request;
+        size_t off = 0;
+        while (off < reply.size()) {
+            const ssize_t n = ::send(c, reply.data() + off, reply.size() - off, 0);
+            if (n <= 0) break;
+            off += static_cast<size_t>(n);
+        }
+        ::close(c);
+    });
+
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    {
+        Guest g(*b);
+        run_dhcp(g, 0x0a00020f);
+        const uint16_t sport = 40200;
+        uint32_t seq = 1000;
+        g.send_tcp(kHost, sport, port, seq, 0, 0x02);  // SYN
+        auto synack = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_TCP && p.dport == sport; });
+        REQUIRE(synack);
+        CHECK(synack->ip_csum_ok && synack->l4_csum_ok);
+        CHECK_EQ(synack->flags & 0x12, 0x12);  // SYN|ACK
+        CHECK_EQ(synack->ack, seq + 1);
+        seq++;
+        uint32_t ack = synack->seq + 1;
+        g.send_tcp(kHost, sport, port, seq, ack, 0x10);  // ACK
+        g.send_tcp(kHost, sport, port, seq, ack, 0x18, Frame(request.begin(), request.end()));  // PSH|ACK
+        seq += static_cast<uint32_t>(request.size());
+        std::string got;
+        bool fin = false;
+        const auto deadline = Clock::now() + kWait;
+        while (!fin && Clock::now() < deadline) {
+            auto p = g.wait_for([&](const Packet& q) { return q.proto == IPPROTO_TCP && q.dport == sport; });
+            if (!p) break;
+            CHECK(p->l4_csum_ok);
+            if (p->seq == ack && !p->payload.empty()) {
+                got.append(p->payload.begin(), p->payload.end());
+                ack += static_cast<uint32_t>(p->payload.size());
+            }
+            if ((p->flags & 0x01) && p->seq + p->payload.size() == ack) {  // FIN in order
+                ack++;
+                fin = true;
+            }
+            g.send_tcp(kHost, sport, port, seq, ack, 0x10);  // ACK what arrived in order
+        }
+        CHECK(fin);
+        CHECK_EQ(got.size(), reply.size());
+        CHECK(got == reply);
+        g.send_tcp(kHost, sport, port, seq, ack, 0x11);  // FIN|ACK
+        auto last = g.wait_for([&](const Packet& p) {
+            return p.proto == IPPROTO_TCP && p.dport == sport && (p.flags & 0x10) && p.ack == seq + 1;
+        });
+        CHECK(last.has_value());
+        server.join();
+        CHECK(server_ok.load());
+        b->stop();
+    }
+    ::close(ls);
+}
+
+TEST(frames_after_stop_are_dropped)
+{
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    Guest g(*b);
+    b->stop();
+    b->stop();  // idempotent
+    const auto before = b->stats().queue_dropped;
+    g.send_udp(kHost, 1, 2, Frame{1, 2, 3});
+    CHECK_EQ(b->stats().queue_dropped, before + 1);
+    std::string err2;
+    CHECK(!b->start(&err2));
+}
+
+TEST(the_option_selects_the_backend)
+{
+    constexpr uint64_t kRam = 64ull << 20;
+    void* ram = ::mmap(nullptr, kRam, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    Config base;
+    base.api_level = 37;
+    base.console_ports = stock_console_ports(37);
+    base.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+    base.log = Sink{Sink::Kind::Null, {}};
+    std::string err;
+    {
+        // the default: no backend, the link down
+        auto rt = Runtime::create(base, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        REQUIRE(rt->board().net());
+        CHECK(!rt->board().net()->link_up());
+    }
+    {
+        Config c = base;
+        c.net_backend = "slirp";
+        auto rt = Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err);
+        if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+        REQUIRE(rt);
+        REQUIRE(rt->board().net());
+        CHECK(rt->board().net()->link_up());
+        REQUIRE(rt->start(&err));
+        rt->stop();
+    }
+    {
+        Config c = base;
+        c.net_backend = "tap";
+        CHECK(!Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err));
+        CHECK(err.find("not in this build") != std::string::npos);
+    }
+    {
+        Config c = base;
+        c.net_backend = "slirp";
+        c.net = false;
+        CHECK(!Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err));
+    }
+    {
+        Config c;
+        std::string text = "format = 1\nnet.backend = slirp\n";
+        REQUIRE(parse_config(text, nullptr, c, &err));
+        CHECK(c.net_backend == "slirp");
+        text = "format = 1\nnet.backend = none\n";
+        REQUIRE(parse_config(text, nullptr, c, &err));
+        CHECK(c.net_backend.empty());
+        text = "format = 1\nnet.backend = Slirp!\n";
+        CHECK(!parse_config(text, nullptr, c, &err));
+    }
+    ::munmap(ram, kRam);
+}

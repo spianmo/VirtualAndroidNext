@@ -23,6 +23,12 @@ extern "C" __attribute__((weak)) const van::runtime::Extension* const* van_runti
     return nullptr;
 }
 
+// No network backends unless the build links a list.
+extern "C" __attribute__((weak)) const van::runtime::NetBackendProvider* const* van_runtime_net_backends(void)
+{
+    return nullptr;
+}
+
 namespace van::runtime {
 
 namespace dev = van::devices;
@@ -478,6 +484,7 @@ ranchu::BoardOptions Runtime::board_options()
         o.disks[i].config.read_only = config_.disks[i].read_only;
     }
     for (const auto& w : windows_) o.disks[w.slot].host_window = ranchu::MemoryRange{w.gpa, w.size};
+    o.net_backend = net_.get();
     // /firmware/android/fstab/<partition> nodes, properties in order.
     for (const auto& [key, value] : config_.dt_fstab) {
         const size_t dot = key.find('.');
@@ -534,6 +541,18 @@ bool Runtime::build(std::string* error)
 
     if (config_.address_space && !device_memory_.init(error)) return false;
     if (!open_disks(error)) return false;
+
+    if (!config_.net_backend.empty()) {
+        if (!config_.net) return fail(error, "net.backend " + config_.net_backend + " needs the net device");
+        const NetBackendProvider* const* providers = van_runtime_net_backends();
+        const NetBackendProvider* found = nullptr;
+        for (size_t i = 0; providers && providers[i]; i++) {
+            if (config_.net_backend == providers[i]->name) found = providers[i];
+        }
+        if (!found) return fail(error, "net.backend " + config_.net_backend + " is not in this build");
+        net_ = found->create(*this, error);
+        if (!net_) return false;
+    }
 
     virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
     device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
@@ -615,6 +634,7 @@ bool Runtime::start(std::string* error)
         battery->update(s);
     }
     if (adb_ && !adb_->start(error)) return false;
+    if (net_ && !net_->start(error)) return false;
     if (stdin_pump_) stdin_pump_->start();
     if (working_set_) working_set_->start(ram_);
     for (const Extension* ext : extensions_) {
@@ -635,6 +655,7 @@ void Runtime::stop()
     if (consoles_) consoles_->stop_endpoints();
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
+    if (net_) net_->stop();
     if (working_set_) working_set_->stop();
     // Host threads have stopped calling the models; now the workers, then
     // the board (its transports wait for host calls in flight), then the
@@ -643,6 +664,7 @@ void Runtime::stop()
     if (device_loop_) device_loop_->stop();
     adb_.reset();
     board_.reset();
+    net_.reset();  // after the board, which detaches from it
     for (auto& b : backends_) {
         if (b) b->flush();
     }

@@ -415,7 +415,7 @@ paths:
 
 | Device | Address | Notes |
 |---|---|---|
-| virtio-mmio slots | `0xa000000 + n*0x200`, SPI 32+n | rng a003200 (virtio0), net a003400 (virtio1), disks a003600..a003e00 (virtio2..6); extra devices only after a003e00 |
+| virtio-mmio slots | `0xa000000 + n*0x200`, SPI 32+n | rng a003200 (virtio0), net a003400 (virtio1; link down unless the option file names a network backend, runtime/README.md, The slirp network), disks a003600..a003e00 (virtio2..6); extra devices only after a003e00 |
 | extra virtio devices | a004000.. (virtio7+) | vsock (CID 77; port 5000 pipe services, others RST), console (hvc0, hvc1, "uwb" on 36+, "bluetooth"), `virtio_input_multi_touch_1`, `qwerty2` (`devices/README.md`); slots that are off until a profile turns them on: a second console after the first (the stock board's "modem" port, vport9p1), virtio-snd and virtio mac80211_hwsim after the keyboard; a named console port's host end is the option file's sink, the runtime's endpoint for its name, or read and discarded (`runtime/README.md`, Console ports) |
 | disks | vda system, vdb cache, vdc userdata, vdd metadata, vde vendor | `/dev/block/vdc` and `platform/a003c00.virtio_mmio/by-name/metadata` are in the fstab |
 | goldfish_battery | `0xa040000` | upstream driver |
@@ -520,6 +520,11 @@ the GPL-2.0-only kernel with Apache-2.0 components (gfxstream support code,
 MoltenVK) and BSD-3-Clause ANGLE (with the xxHash, BSD-2-Clause, and
 Chromium zlib wrapper, BSD-3-Clause, code it compiles in, and Apache-2.0
 font data; `gfx/README.md`, Licensing) in one process needs a licensing
-decision before distribution. The device build carries the licences and
+decision before distribution. The guest's user-mode network is libslirp
+(BSD-3-Clause and MIT, fetched at build time from a pinned release by
+`third_party/libslirp/fetch.sh`) built against the project's own GLib
+shim (`runtime/src/slirp_glib/`), so no GLib (LGPL) is linked or shipped;
+gVisor's netstack (Apache-2.0) and passt (Linux-only) are not used. The
+device build carries the licences and
 notices of everything it embeds, and the kernel's source location, in
 `Acknowledgements/` (`app/scripts/notices.py`).
