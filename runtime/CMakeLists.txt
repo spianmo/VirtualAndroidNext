@@ -4,8 +4,11 @@
 #
 #   van_runtime                 the board, its backends, device memory, the
 #                               interrupt kick and the C ABI of
-#                               include/van/um_host.h; linked into the Linux
-#                               kernel's host bundle by kernel/scripts/build.sh
+#                               include/van/um_host.h, the in-process
+#                               guest's host-peripheral checks and audio
+#                               rings (src/vm_host.*, src/host_audio.*);
+#                               linked into the Linux kernel's host bundle
+#                               by kernel/scripts/build.sh
 #   van_runtime_instance        an instance's boot planned (src/instance.h)
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
@@ -40,6 +43,9 @@
 #                               ios-host-check)
 #   van-kernel-test             the launcher with the test extension, for the
 #                               kernel's boot tests (a test target)
+#   van-run-bridges             van-run with a synthetic host for the guest's
+#                               peripherals, for the bridges boot test (a
+#                               test target)
 
 add_library(van_runtime STATIC
     src/config.cpp
@@ -49,6 +55,8 @@ add_library(van_runtime STATIC
     src/kernel_cmdline.cpp
     src/runtime.cpp
     src/um_host.cpp
+    src/host_audio.cpp
+    src/vm_host.cpp
     src/vm_input.cpp
     src/working_set.cpp
 )
@@ -72,7 +80,8 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp)
-    target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include")
+    target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
     van_target_defaults(van_runtime_android NO_EXCEPTIONS)
     target_compile_options(van_runtime_android PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
@@ -163,6 +172,19 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     endif()
     van_target_defaults(van-run)
+
+    # van-run-bridges: van-run with a synthetic host for the guest's
+    # peripherals (tests/bridges/test_host.cpp: a camera, sensors, a fix,
+    # battery steps, audio), the launcher of the bridges boot test (a test
+    # target)
+    if(TARGET van_runtime_android)
+        add_executable(van-run-bridges src/van_run_main.cpp tests/bridges/test_host.cpp)
+        target_include_directories(van-run-bridges PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
+        target_link_libraries(van-run-bridges PRIVATE van_kernel_host van_runtime_instance
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        van_target_defaults(van-run-bridges)
+    endif()
 
     add_executable(van-kernel-test src/van_kernel_main.cpp)
     target_link_libraries(van-kernel-test PRIVATE van_kernel_host
@@ -374,6 +396,22 @@ target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SO
 van_target_defaults(van-runtime-test-vm-input)
 van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
 
+# The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
+# its size and version, the battery, a camera's latest frame
+add_executable(van-runtime-test-vm-host tests/test_vm_host.cpp)
+target_link_libraries(van-runtime-test-vm-host PRIVATE van_runtime)
+target_include_directories(van-runtime-test-vm-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-vm-host)
+van_add_test(NAME runtime-vm-host SUITE unit COMMAND van-runtime-test-vm-host)
+
+# The host's side of the guest's sound (src/host_audio.h): the SPSC rings
+# and their streams, from threads (also under ThreadSanitizer)
+add_executable(van-runtime-test-audio-ring tests/test_audio_ring.cpp)
+target_link_libraries(van-runtime-test-audio-ring PRIVATE van_runtime)
+target_include_directories(van-runtime-test-audio-ring PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-audio-ring)
+van_add_test(NAME runtime-audio-ring SUITE unit COMMAND van-runtime-test-audio-ring)
+
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
 # the console guest of the devices' tests drives the console sinks
@@ -383,8 +421,10 @@ van_add_test(NAME runtime-board SUITE unit COMMAND van-runtime-test-runtime)
 
 # The Android extension without a kernel, with a stand-in renderer
 # (tests/android/fake_gfx.cpp, loaded with dlopen()): renderer threads and
-# the DMA hook's bounds. The extension is linked whole, as in the kernel's
-# bundle (its van_runtime_extensions() replaces the runtime's weak one).
+# the DMA hook's bounds; an embedder's host peripherals through the guest's
+# pipes (services/tests/support/fake_pipe.h). The extension is linked
+# whole, as in the kernel's bundle (its van_runtime_extensions() replaces
+# the runtime's weak one).
 if(TARGET van_runtime_android)
     find_package(Threads REQUIRED)
     add_library(van_runtime_test_fake_gfx MODULE tests/android/fake_gfx.cpp)
@@ -398,7 +438,8 @@ if(TARGET van_runtime_android)
     target_link_libraries(van-runtime-test-android PRIVATE
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     target_include_directories(van-runtime-test-android PRIVATE
-        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        "${PROJECT_SOURCE_DIR}/services/tests/support")
     target_compile_definitions(van-runtime-test-android PRIVATE
         "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
     add_dependencies(van-runtime-test-android van_runtime_test_fake_gfx)
@@ -429,6 +470,11 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # search activity.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
+
+# The bridges boot test's checks (tests/bridges/bridges-check.py) on
+# synthetic captures of the guest's tools, each also failing
+van_add_python_test(NAME runtime-bridges-check SUITE tooling TIMEOUT 120
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bridges_check.py")
 
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
@@ -541,4 +587,20 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
             REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
             RESOURCE_LOCK van-kernel-work)
     endforeach()
+endif()
+# The bridges boot test (tests/android-bridges-test.sh; README.md, Host
+# bridges): the freestanding kernel of VAN_KERNEL_WORK on 4 vCPUs in an
+# iPhone's low window, SELinux enforcing, the app's defaults, booted by
+# van-run-bridges (the synthetic host of tests/bridges/test_host.cpp): the
+# camera, the sensors, the fix, the battery, the guest's health, every
+# enable off at the run's end
+if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx AND TARGET van-run-bridges
+   AND VAN_PLATFORM STREQUAL "linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    van_add_test(NAME runtime-android-bridges-freestanding-smp SUITE integration TIMEOUT 3600
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-bridges-test.sh"
+            --work "${VAN_KERNEL_WORK}" --launcher "$<TARGET_FILE:van-run-bridges>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --vcpus 4 --low-window --selinux enforcing --timeout 2400
+        REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-kernel-work)
 endif()

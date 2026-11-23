@@ -2,11 +2,12 @@
 //
 // What an embedder of the Android extension (the in-process guest of
 // van/vm.h) gets from it beyond the option file: the frames, the guest's
-// clipboard and its boot, and the host side of the clipboard and the
-// screen. The extension keeps the renderer for the life of the process
-// (gfx/: one renderer per process), across guest reboots and boots in the
-// same process; the rest is per run (runtime/README.md, Android
-// extension).
+// clipboard and its boot, the host side of the clipboard and the screen,
+// and the host's peripherals (van_vm_host: sensors, location, cameras,
+// audio, battery, fingerprint). The extension keeps the renderer for the
+// life of the process (gfx/: one renderer per process), across guest
+// reboots and boots in the same process; the rest is per run
+// (runtime/README.md, Android extension and Host bridges).
 #pragma once
 
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <string_view>
 
 #include "van/gfx/van_gfx.h"
+#include "van/vm.h"
 
 namespace van::runtime::android {
 
@@ -29,6 +31,16 @@ struct Embedder {
     void (*clipboard)(void* opaque, const char* utf8, size_t len) = nullptr;
     // QemuMiscPipe reported the guest's boot completed
     void (*boot_completed)(void* opaque) = nullptr;
+    // The host's peripherals (van/vm.h; checked as van_vm_set_host() checks
+    // them: vm_host.h, copy_host()), copied at each run's init; null: none.
+    // Their callbacks follow vm.h's rules: on the pipe services' thread with
+    // the pipe lock held (the pushes below are allowed from them), each one
+    // still on called off when the run stops, before its stop returns.
+    const van_vm_host* host = nullptr;
+    // The renderer stays for the next run in this process (the in-process
+    // guest, which runs the kernel again in it); false: it is torn down at
+    // each stop, as without an embedder (a process that ends after its run)
+    bool keep_renderer = true;
 };
 
 // Before the first run of the process (the renderer is created then, with
@@ -45,5 +57,24 @@ bool clipboard_delivered();
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height);
 // The renderer's strings ("" without one)
 std::string renderer_name();
+
+// Pushes of the host's peripherals to the run in progress (van/vm.h): any
+// thread, the host's callbacks included; never wait for the guest. False
+// (dropped) without a run or for a bad value (vm_host.h's checks).
+bool sensor_event(int32_t sensor, const float* values, uint32_t count);
+bool location_update(const van_vm_location& fix);
+// A frame of a camera the guest started (NV21, full range, its started
+// size): into the camera's latest-frame buffer, which the guest reads
+bool camera_frame(uint32_t index, const uint8_t* nv21, size_t len, uint32_t width, uint32_t height,
+                  int64_t timestamp_ns);
+bool fingerprint_touch(int32_t finger_id);
+// The host's battery (a checked van_vm_battery): to the run in progress
+// and to every later run's board (after boot.json's)
+void battery_set(const van_vm_battery& battery);
+// The balanced off of a run that did not stop (van_kernel_host_run()
+// failed with a vCPU still in the kernel, so the run's device runtime and
+// its extension stay): every host enable still on is called off now and
+// nothing more reaches the host; nothing for a run that stopped
+void stop_host_peripherals();
 
 }  // namespace van::runtime::android

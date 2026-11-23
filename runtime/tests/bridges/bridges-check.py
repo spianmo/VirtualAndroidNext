@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The checks of the bridges boot test (runtime/tests/android-bridges-test.sh)
+on what it captured from the guest, against van-run-bridges' synthetic host
+(tests/bridges/test_host.cpp). Each prints what it found; exit status 0 when
+the check passes, 1 when it fails, 2 on usage or an unreadable input.
+
+    bridges-check.py ui <uiautomator.xml> <resource-id|text> [--nav-top Y]
+        the centre "x y" of the first node with that resource id or text, of
+        its part above Y (default the navigation bar's top in the dump: a
+        tap below it is the bar's); fails when there is none
+    bridges-check.py providers <dumpsys media.camera> <ranchu fqname> <google fqname>
+        the ranchu provider has 1 camera device, Google's emulated one 0
+    bridges-check.py bars <png> [--tolerance N] [--min-pixels N]
+        each of the seven colour bars (white, yellow, cyan, green, magenta,
+        red, blue) on at least --min-pixels pixels within --tolerance
+        (default 3) of every channel (the preview: 0 and 255 only)
+    bridges-check.py fps <dumpsys media.camera> <dumpsys media.camera> [--min N]
+        the preview stream's frames (SurfaceTexture) between two captures,
+        by their timestamps: at least --min (default 20) a second
+    bridges-check.py photo <jpeg> [--lat L --lon L]
+        (Pillow) full-range levels (luma down to 4 or less, up to 251 or
+        more), the bars within 8, the EXIF position of the fix if given
+    bridges-check.py sensors <dumpsys sensorservice> <probe output>
+        the host's values (test_host.cpp) in the guest's recent events and
+        at the sensor probe: gravity of 9.81 m/s^2 turning in the x-y plane,
+        gyroscope (0, 0, 2 pi / 20), magnetic field (22, -5, -40), pressure
+        1000.5
+    bridges-check.py location <dumpsys location> --lat L --lon L
+        the gps provider's last location is the fix (within 1e-5 degrees),
+        received from the GNSS HAL
+    bridges-check.py battery <dumpsys battery>...
+        the samples, in order, go through the host's four steps (80 %
+        discharging, 50 % charging, 100 % on external power, 15 %
+        discharging) in their cyclic order, each seen
+    bridges-check.py health <logcat> <crash log> <dumpsys window> <getprop>
+        no tombstone, ANR, crash or ANR dialog, restart loop (a service
+        that ended abnormally 3 times) or bug report, but the known ones of
+        PLAN items not done yet, which are listed (KNOWN)
+    bridges-check.py offs <runtime.log> [--at-end <what>]...
+        the first run ended (its runtime's "stopped"), every host camera,
+        location and sensor it turned on was off by then (by the guest, or
+        by the runtime at the run's end), it turned the camera and location
+        on, and each --at-end ("camera 0", "location", "sensor 7") was
+        turned off by the runtime at the run's end
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import math
+import re
+import sys
+from pathlib import Path
+from xml.etree import ElementTree
+
+HERE = Path(__file__).resolve().parent
+
+# The host's values (tests/bridges/test_host.cpp)
+G = 9.81
+GYRO_Z = 2 * math.pi / 20
+MAGNETIC = (22.0, -5.0, -40.0)
+PRESSURE = 1000.5
+BARS = {
+    "white": (255, 255, 255),
+    "yellow": (255, 255, 0),
+    "cyan": (0, 255, 255),
+    "green": (0, 255, 0),
+    "magenta": (255, 0, 255),
+    "red": (255, 0, 0),
+    "blue": (0, 0, 255),
+}
+BATTERY_STEPS = [(80, "3", "false"), (50, "2", "true"), (100, "5", "true"), (15, "3", "false")]
+
+# Failures of the stock image on this board that belong to PLAN items not
+# done yet: listed, not failed
+KNOWN_CRASHES = {
+    # the Bluetooth HAL (its init service and its command line) and app
+    "vendor.bluetooth-default": "BT",
+    "/vendor/bin/hw/android.hardware.bluetooth-service.default": "BT",
+    "com.android.bluetooth": "BT",
+    # its seccomp policy's SIGSYS
+    "android-hardware-media-c2-goldfish": "C2SYS",
+}
+KNOWN_ANRS = {"com.android.phone": "MDM"}
+KNOWN_LOOPS = {"vendor.radio-ranchu": "MDM", "vendor.bluetooth-default": "BT"}
+KNOWN_DIALOGS = {"com.android.bluetooth": "BT", "com.android.phone": "MDM"}
+KNOWN_BUGREPORT = "UWB"
+
+
+class Usage(Exception):
+    pass
+
+
+def read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError as e:
+        raise Usage(f"{path}: {e}") from e
+
+
+def say(msg: str) -> None:
+    print(f"bridges-check: {msg}", flush=True)
+
+
+# ---- ui ----
+
+BOUNDS = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+
+def check_ui(path: str, what: str, nav_top: int) -> int:
+    try:
+        root = ElementTree.fromstring(read_text(path))
+    except ElementTree.ParseError as e:
+        raise Usage(f"{path}: {e}") from e
+    if not nav_top:
+        for node in root.iter("node"):
+            m = BOUNDS.fullmatch(node.get("bounds", ""))
+            if node.get("resource-id") == "android:id/navigationBarBackground" and m:
+                nav_top = int(m.group(2))
+    for node in root.iter("node"):
+        if what not in (node.get("resource-id"), node.get("text")):
+            continue
+        m = BOUNDS.fullmatch(node.get("bounds", ""))
+        if not m:
+            continue
+        x0, y0, x1, y1 = (int(v) for v in m.groups())
+        if nav_top:
+            y1 = min(y1, nav_top)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        print(f"{(x0 + x1) // 2} {(y0 + y1) // 2}")
+        return 0
+    return 1
+
+
+# ---- camera ----
+
+def check_providers(path: str, ranchu: str, google: str) -> int:
+    text = read_text(path)
+    found = {}
+    for m in re.finditer(r"== Camera Provider HAL \S*?ICameraProvider/(\S+?)-\d+ \(.*?\) static info: (\d+) devices",
+                         text):
+        found[m.group(1)] = int(m.group(2))
+    say(f"camera providers: {found}")
+    ok = found.get(ranchu) == 1 and found.get(google) == 0
+    if not ok:
+        say(f"FAIL: want {ranchu} 1 device and {google} 0, the dumpsys has {found}")
+    return 0 if ok else 1
+
+
+def load_png(path: str):
+    spec = importlib.util.spec_from_file_location("png_compare", HERE.parent / "png-compare.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        w, h, ch, data = mod.read_png(path)
+    except (OSError, mod.PngError) as e:
+        raise Usage(str(e)) from e
+    return w, h, [tuple(data[i:i + 3]) for i in range(0, w * h * ch, ch)]
+
+
+def count_bars(pixels, tolerance: int) -> dict[str, int]:
+    counts = dict.fromkeys(BARS, 0)
+    for p in pixels:
+        for name, want in BARS.items():
+            if all(abs(p[c] - want[c]) <= tolerance for c in range(3)):
+                counts[name] += 1
+                break
+    return counts
+
+
+def check_bars(path: str, tolerance: int, min_pixels: int) -> int:
+    w, h, pixels = load_png(path)
+    counts = count_bars(pixels, tolerance)
+    say(f"bars in {w}x{h} (within {tolerance}): " + ", ".join(f"{k} {v}" for k, v in counts.items()))
+    short = [k for k, v in counts.items() if v < min_pixels]
+    if short:
+        say(f"FAIL: fewer than {min_pixels} pixels of {', '.join(short)}")
+        return 1
+    return 0
+
+
+STREAM = re.compile(r"Consumer name: (\S+).*?Frames produced: (\d+), last timestamp: (\d+) ns", re.S)
+
+
+def preview_stream(path: str) -> tuple[int, int]:
+    for m in STREAM.finditer(read_text(path)):
+        if m.group(1).startswith("SurfaceTexture"):
+            return int(m.group(2)), int(m.group(3))
+    raise Usage(f"{path}: no SurfaceTexture stream")
+
+
+def check_fps(a: str, b: str, minimum: float) -> int:
+    n0, t0 = preview_stream(a)
+    n1, t1 = preview_stream(b)
+    if t1 <= t0:
+        say(f"FAIL: no preview frame between the captures ({n0} then {n1})")
+        return 1
+    fps = (n1 - n0) / ((t1 - t0) / 1e9)
+    say(f"preview: {n1 - n0} frames in {(t1 - t0) / 1e9:.1f} s: {fps:.1f} a second")
+    if fps < minimum:
+        say(f"FAIL: fewer than {minimum:g} frames a second")
+        return 1
+    return 0
+
+
+def dms(value) -> float:
+    d, m, s = (float(v) for v in value)
+    return d + m / 60 + s / 3600
+
+
+def check_photo(path: str, lat: float | None, lon: float | None) -> int:
+    try:
+        from PIL import Image  # noqa: PLC0415 (the photo check only)
+    except ImportError:
+        say("FAIL: the photo check needs Pillow (python3 -c 'import PIL')")
+        return 1
+    try:
+        im = Image.open(path)
+        im.load()
+    except OSError as e:
+        raise Usage(f"{path}: {e}") from e
+    luma = list(im.convert("L").getdata())
+    lo, hi = min(luma), max(luma)
+    counts = count_bars(list(im.convert("RGB").getdata()), 8)
+    say(f"photo {im.size[0]}x{im.size[1]}: luma {lo}..{hi}; bars (within 8): " +
+        ", ".join(f"{k} {v}" for k, v in counts.items()))
+    rc = 0
+    if lo > 4 or hi < 251:
+        say(f"FAIL: luma {lo}..{hi}, not full range (0..255)")
+        rc = 1
+    short = [k for k, v in counts.items() if v < 1000]
+    if short:
+        say(f"FAIL: fewer than 1000 pixels of {', '.join(short)}")
+        rc = 1
+    if lat is not None and lon is not None:
+        gps = im.getexif().get_ifd(0x8825)
+        if 2 in gps and 4 in gps:
+            plat = dms(gps[2]) * (-1 if gps.get(1) == "S" else 1)
+            plon = dms(gps[4]) * (-1 if gps.get(3) == "W" else 1)
+            say(f"photo position {plat:.6f}, {plon:.6f}")
+            if abs(plat - lat) > 1e-4 or abs(plon - lon) > 1e-4:
+                say(f"FAIL: the photo's position is not the fix {lat}, {lon}")
+                rc = 1
+        else:
+            say("photo: no position in its EXIF")
+    return rc
+
+
+# ---- sensors ----
+
+def recent_events(text: str) -> dict[str, list[list[float]]]:
+    """'Recent Sensor events' of dumpsys sensorservice: name -> values"""
+    out: dict[str, list[list[float]]] = {}
+    section = text.split("Recent Sensor events:", 1)
+    if len(section) < 2:
+        return out
+    name = None
+    for line in section[1].splitlines():
+        head = re.match(r"^(\S.*?): last \d+ events", line)
+        if head:
+            name = head.group(1)
+            out[name] = []
+            continue
+        ev = re.match(r"^\s+\d+ \(ts=[^)]*\) (.*)$", line)
+        if ev and name:
+            out[name].append([float(v) for v in ev.group(1).split(",") if v.strip()])
+            continue
+        if line and not line[0].isspace():
+            break
+    return out
+
+
+def probe_lines(text: str) -> dict[int, tuple[int, list[float]]]:
+    out = {}
+    for m in re.finditer(r"^probe: type (\d+) events (\d+) last (\S+) (\S+) (\S+)", text, re.M):
+        out[int(m.group(1))] = (int(m.group(2)), [float(m.group(i)) for i in (3, 4, 5)])
+    return out
+
+
+def near(a: float, b: float, eps: float) -> bool:
+    return abs(a - b) <= eps
+
+
+SENSORS = [
+    # name in the dumpsys, probe type, check of one event's values (to
+    # eps: the dumpsys prints 2 decimals, the probe 4)
+    ("Goldfish 3-axis Accelerometer", 1,
+     lambda v, eps: len(v) >= 3 and near(math.hypot(v[0], v[1]), G, 0.05) and near(v[2], 0, eps)),
+    ("Goldfish 3-axis Gyroscope", 4,
+     lambda v, eps: len(v) >= 3 and near(v[0], 0, eps) and near(v[1], 0, eps) and near(v[2], GYRO_Z, eps)),
+    ("Goldfish 3-axis Magnetic field sensor", 2,
+     lambda v, eps: len(v) >= 3 and all(near(v[i], MAGNETIC[i], eps) for i in range(3))),
+    ("Goldfish Pressure sensor", 6, lambda v, eps: len(v) >= 1 and near(v[0], PRESSURE, eps)),
+]
+DUMPSYS_EPS = 0.006
+PROBE_EPS = 0.001
+
+
+def check_sensors(dumpsys: str, probe: str) -> int:
+    events = recent_events(read_text(dumpsys))
+    probed = probe_lines(read_text(probe))
+    rc = 0
+    for name, kind, ok in SENSORS:
+        evs = events.get(name, [])
+        good = [v for v in evs if ok(v, DUMPSYS_EPS)]
+        n, last = probed.get(kind, (0, []))
+        say(f"{name}: {len(good)} of {len(evs)} recent events with the host's values, last "
+            f"{evs[-1] if evs else None}; probe {n} events, last {last}")
+        if not evs or len(good) != len(evs):
+            say(f"FAIL: {name}: the guest's recent events are not all the host's")
+            rc = 1
+        if not n or not ok(last, PROBE_EPS):
+            say(f"FAIL: {name}: the probe did not read the host's values")
+            rc = 1
+    # the gravity turns: not one value
+    accel = events.get(SENSORS[0][0], [])
+    if len({(round(v[0], 2), round(v[1], 2)) for v in accel}) < 2:
+        say("FAIL: the acceleration does not turn")
+        rc = 1
+    return rc
+
+
+# ---- location ----
+
+def check_location(path: str, lat: float, lon: float) -> int:
+    text = read_text(path)
+    # the gps provider's block: its request and listeners, then its last location
+    at = text.find("gps provider:\n")
+    m = re.match(r"last location=Location\[gps (-?[\d.]+),(-?[\d.]+)",
+                 re.search(r"last location=.*", text[at:]).group(0)) if at >= 0 and "last location=" in text[at:] else None
+    received = len(re.findall(r"gps provider received location", text))
+    if not m:
+        say(f"FAIL: the gps provider has no last location ({received} received)")
+        return 1
+    plat, plon = float(m.group(1)), float(m.group(2))
+    say(f"gps provider: last location {plat}, {plon}; {received} received from the GNSS HAL in the log")
+    if abs(plat - lat) > 1e-5 or abs(plon - lon) > 1e-5:
+        say(f"FAIL: not the fix {lat}, {lon}")
+        return 1
+    return 0
+
+
+# ---- battery ----
+
+def battery_state(text: str):
+    level = re.search(r"^\s*level: (\d+)", text, re.M)
+    status = re.search(r"^\s*status: (\d+)", text, re.M)
+    ac = re.search(r"^\s*AC powered: (\w+)", text, re.M)
+    if not (level and status and ac):
+        return None
+    return int(level.group(1)), status.group(1), ac.group(1)
+
+
+def check_battery(paths: list[str]) -> int:
+    states = []
+    for p in paths:
+        s = battery_state(read_text(p))
+        if s and (not states or states[-1] != s):
+            states.append(s)
+    say(f"battery states in order: {states}")
+    # the guest's own state (boot.json's) only before the host's first step
+    first = next((i for i, s in enumerate(states) if s in BATTERY_STEPS), len(states))
+    seen = states[first:]
+    others = [s for s in seen if s not in BATTERY_STEPS]
+    if others:
+        say(f"FAIL: states that are not the host's after its first step: {others}")
+        return 1
+    for a, b in zip(seen, seen[1:]):
+        if BATTERY_STEPS.index(b) != (BATTERY_STEPS.index(a) + 1) % len(BATTERY_STEPS):
+            say(f"FAIL: {b} after {a}: not the host's order")
+            return 1
+    missing = [s for s in BATTERY_STEPS if s not in seen]
+    if missing:
+        say(f"FAIL: never seen: {missing}")
+        return 1
+    return 0
+
+
+# ---- health ----
+
+def check_health(logcat: str, crash: str, windows: str, props: str) -> int:
+    log = read_text(logcat)
+    crashes: dict[str, int] = {}
+    # tombstones: the debuggerd lines of the crash buffer and the log (the
+    # same line in both counted once)
+    lines = {m.group(0) for m in re.finditer(r"^.*F DEBUG\s*: Cmdline: \S+.*$", read_text(crash) + "\n" + log, re.M)}
+    for line in lines:
+        m = re.search(r"Cmdline: (\S+)", line)
+        if m:
+            crashes[m.group(1)] = crashes.get(m.group(1), 0) + 1
+    for m in re.finditer(r"init\s*: Service '([^']+)' \(pid \d+\) received (SIG\w+)", log):
+        if m.group(2) not in ("SIGKILL", "SIGTERM"):
+            crashes[m.group(1)] = crashes.get(m.group(1), 0) + 1
+    anrs: dict[str, int] = {}
+    for m in re.finditer(r"ActivityManager: ANR in (\S+)", log):
+        anrs[m.group(1)] = anrs.get(m.group(1), 0) + 1
+    exits: dict[str, int] = {}
+    for m in re.finditer(r"init\s*: Service '([^']+)' \(pid \d+\) (exited with status (\d+)|received (SIG\w+))(.*)", log):
+        if "oneshot" in m.group(5) or m.group(3) == "0" or m.group(4) in ("SIGKILL", "SIGTERM"):
+            continue
+        exits[m.group(1)] = exits.get(m.group(1), 0) + 1
+    loops = {k: v for k, v in exits.items() if v >= 3}
+    dialogs: dict[str, int] = {}
+    for m in re.finditer(r"Window\{\S+ u\d+ Application (?:Error|Not Responding): (\S+?)\}", read_text(windows)):
+        dialogs[m.group(1)] = dialogs.get(m.group(1), 0) + 1
+    bugreports = len(re.findall(r"init\s*: starting service 'bugreportd'|started service 'bugreportd'", log))
+    rc = 0
+
+    def report(kind: str, found: dict[str, int], known: dict[str, str]) -> None:
+        nonlocal rc
+        for name, n in sorted(found.items()):
+            if name in known:
+                say(f"KNOWN ({known[name]}): {kind} {name} x{n}")
+            else:
+                say(f"FAIL: {kind} {name} x{n}")
+                rc = 1
+
+    report("crash", crashes, KNOWN_CRASHES)
+    report("ANR", anrs, KNOWN_ANRS)
+    report("restart loop", loops, KNOWN_LOOPS)
+    report("dialog", dialogs, KNOWN_DIALOGS)
+    if bugreports:
+        say(f"KNOWN ({KNOWN_BUGREPORT}): bug reports x{bugreports}")
+    crashing = re.search(r"\[sys\.init\.updatable_crashing_process_name\]: \[([^\]]*)\]", read_text(props))
+    if crashing and crashing.group(1):
+        if crashing.group(1) in KNOWN_LOOPS:
+            say(f"KNOWN ({KNOWN_LOOPS[crashing.group(1)]}): sys.init.updatable_crashing {crashing.group(1)}")
+        else:
+            say(f"FAIL: sys.init.updatable_crashing {crashing.group(1)}")
+            rc = 1
+    if rc == 0:
+        say("health: nothing but the known failures")
+    return rc
+
+
+ON_OFF = [
+    # runtime.log line -> resource, on
+    (re.compile(r"^van-rt: android: host camera (\d+) started at "), "camera", True),
+    (re.compile(r"^van-rt: android: host camera (\d+) stopped"), "camera", False),
+    (re.compile(r"^van-rt: android: host location (on|off)"), "location", None),
+    (re.compile(r"^van-rt: android: host sensor (\d+) (on|off)"), "sensor", None),
+]
+
+
+def check_offs(path: str, want_at_end: list[str]) -> int:
+    runs = 0
+    ended = False
+    state: dict[str, bool] = {}
+    ever: set[str] = set()
+    at_end: set[str] = set()
+    for line in read_text(path).splitlines():
+        # a run's lines: from its host peripherals' line (the extension's
+        # init, before its board line) to its runtime's stop
+        if line.startswith("van-rt: android: host peripherals: "):
+            runs += 1
+            if runs == 2:
+                break
+            continue
+        if runs != 1:
+            continue
+        if line == "van-rt: stopped":
+            ended = True
+            break
+        m = re.match(r"^van-rt: android: host sensors 0x([0-9a-f]+) off at the run's end", line)
+        if m:
+            bits = int(m.group(1), 16)
+            for i in range(64):
+                if bits >> i & 1:
+                    state[f"sensor {i}"] = False
+                    at_end.add(f"sensor {i}")
+            continue
+        for pattern, kind, on in ON_OFF:
+            m = pattern.match(line)
+            if not m:
+                continue
+            if kind == "location":
+                key, value = "location", m.group(1) == "on"
+            elif kind == "sensor":
+                key, value = f"sensor {m.group(1)}", m.group(2) == "on"
+            else:
+                key, value = f"camera {m.group(1)}", bool(on)
+            state[key] = value
+            if value:
+                ever.add(key)
+            elif "at the run's end" in line:
+                at_end.add(key)
+            break
+    if not ended:
+        say(f"FAIL: {path} does not show the first run's end (its runtime's stop)")
+        return 1
+    still = sorted(k for k, v in state.items() if v)
+    say(f"the first run turned on {sorted(ever)}; off at the run's end: {sorted(at_end)}; still on: {still}")
+    rc = 0
+    if still:
+        say(f"FAIL: still on at the next run: {still}")
+        rc = 1
+    for want in ("camera 0", "location"):
+        if want not in ever:
+            say(f"FAIL: the first run never turned {want} on")
+            rc = 1
+    for want in want_at_end:
+        if want not in at_end:
+            say(f"FAIL: {want} was not turned off at the run's end")
+            rc = 1
+    return rc
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="op", required=True)
+    p = sub.add_parser("ui")
+    p.add_argument("xml")
+    p.add_argument("what")
+    p.add_argument("--nav-top", type=int, default=0)
+    p = sub.add_parser("providers")
+    p.add_argument("dumpsys")
+    p.add_argument("ranchu")
+    p.add_argument("google")
+    p = sub.add_parser("bars")
+    p.add_argument("png")
+    p.add_argument("--tolerance", type=int, default=3)
+    p.add_argument("--min-pixels", type=int, default=10000)
+    p = sub.add_parser("fps")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--min", type=float, default=20)
+    p = sub.add_parser("photo")
+    p.add_argument("jpeg")
+    p.add_argument("--lat", type=float)
+    p.add_argument("--lon", type=float)
+    p = sub.add_parser("sensors")
+    p.add_argument("dumpsys")
+    p.add_argument("probe")
+    p = sub.add_parser("location")
+    p.add_argument("dumpsys")
+    p.add_argument("--lat", type=float, required=True)
+    p.add_argument("--lon", type=float, required=True)
+    p = sub.add_parser("battery")
+    p.add_argument("samples", nargs="+")
+    p = sub.add_parser("health")
+    p.add_argument("logcat")
+    p.add_argument("crash")
+    p.add_argument("windows")
+    p.add_argument("props")
+    p = sub.add_parser("offs")
+    p.add_argument("runtime_log")
+    p.add_argument("--at-end", action="append", default=[])
+    a = ap.parse_args()
+    try:
+        if a.op == "ui":
+            return check_ui(a.xml, a.what, a.nav_top)
+        if a.op == "providers":
+            return check_providers(a.dumpsys, a.ranchu, a.google)
+        if a.op == "bars":
+            return check_bars(a.png, a.tolerance, a.min_pixels)
+        if a.op == "fps":
+            return check_fps(a.a, a.b, a.min)
+        if a.op == "photo":
+            return check_photo(a.jpeg, a.lat, a.lon)
+        if a.op == "sensors":
+            return check_sensors(a.dumpsys, a.probe)
+        if a.op == "location":
+            return check_location(a.dumpsys, a.lat, a.lon)
+        if a.op == "battery":
+            return check_battery(a.samples)
+        if a.op == "offs":
+            return check_offs(a.runtime_log, a.at_end)
+        return check_health(a.logcat, a.crash, a.windows, a.props)
+    except Usage as e:
+        print(f"bridges-check: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

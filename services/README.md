@@ -93,6 +93,10 @@ Behaviour that the stock image depends on:
   the YUV formats (NV12, NV21, YU12, YV12) pass its bytes, as the API 37
   HAL fills them into JFIF buffers (stills), and RGB32 (the preview) is
   their JFIF decode; black without a host frame is Y 0.
+- GPS: the API 37 GNSS HAL (`android.hardware.gnss-service.ranchu`) makes
+  a fix of `$GPGGA` and `$GPRMC` alone, which the framework's gps provider
+  reports with 0 satellites (no `$GPGSV` is sent; the runtime's bridges
+  boot test checks it end to end).
 - multidisplay: without the service `MultiDisplayProvider` crashes and
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).
@@ -108,21 +112,28 @@ for a thread that calls into the services. Service wakes only call
 the device's executor (lock order: transport lock, then pipe lock). No
 snapshot support: a restored guest pipe is closed and the guest reopens it.
 
-## What the iOS app provides (host.h)
+## The host side (host.h)
 
-| Callback / push | App side |
-|---|---|
-| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | Core Motion (accelerometer, gyro, magnetometer, attitude), barometer (CMAltimeter), proximity monitoring; values in Android units and axes |
-| `location_set_enabled`, `van_services_location_update` | Core Location, with the location permission |
-| `clipboard_from_guest`, `van_services_clipboard_from_host` | UIPasteboard (change notifications; paste permission prompts) |
-| `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 in full range (420f with U and V swapped) |
-| `address_space_write` | the runtime: check that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copy into its host memory |
-| `multidisplay_bind`, `van_services_display_set` | the renderer (secondary displays, external screens) |
-| `van_services_fingerprint_touch` | a Touch ID / Face ID button |
-| `boot_properties`, `van_services_boot_property_set` | screen density, time zone (TimeZone.current), locale-dependent values |
-| `guest_event` | boot progress in the UI |
-| `random_bytes` | optional (SecRandomCopyBytes); default `std::random_device` |
-| `lights_set_brightness` | older images only |
+The Android extension (`runtime/android/android_extension.cpp`) is the only
+`VanServicesHost`; it takes the host's peripherals from the in-process
+guest's `van_vm_host` (`runtime/include/van/vm.h`; runtime/README.md, Host
+bridges). The iOS app has no bridges yet: it passes no `van_vm_host`, so
+the guest gets the services' defaults for everything but the clipboard.
+
+| Callback / push | The runtime | `van/vm.h` | The app today |
+|---|---|---|---|
+| `guest_event` | boot progress in its log, boot completion to the state callback | `VAN_VM_RUNNING` | the session's state |
+| `boot_properties`, `van_services_boot_property_set` | not set: the profile's qemud properties after `default_boot_properties()` | — | — |
+| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | `kDefaultSensorsMask` and the host's sensors; enables forwarded for the host's sensors only | `van_vm_host.sensors`, `sensor_enable`, `van_vm_sensor_event()` | none (sensors at rest) |
+| `location_set_enabled`, `van_services_location_update` | forwarded when the host has location | `van_vm_host.location`, `location_enable`, `van_vm_location_update()` | none |
+| `clipboard_from_guest`, `van_services_clipboard_from_host` | both ways, kept for later runs | the clipboard callback, `van_vm_clipboard_set()`, `van_vm_text()`/`van_vm_paste()` | UIPasteboard |
+| `camera_count`/`_info`/`_start`/`_stop` | the host's cameras; start and stop forwarded | `van_vm_host.cameras`, `camera_start`, `camera_stop` | none (the guest's own test scene) |
+| `camera_read_frame` | the camera's latest-frame buffer in the runtime | `van_vm_camera_frame()` (NV21, full range) | none |
+| `address_space_write` | checks that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copies into its host memory | — | — |
+| `multidisplay_bind`, `van_services_display_set` | not set | — | — |
+| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | none |
+| `lights_set_brightness` | not set (older images only) | — | — |
+| `random_bytes` | not set: `std::random_device` | — | — |
 
 ## Build and test
 
