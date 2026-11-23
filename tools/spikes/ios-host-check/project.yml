@@ -7,8 +7,9 @@
 # VanKernelTestImage, VanKernel), which the apps embed and Xcode signs. Two
 # apps, by their entitlements:
 #
-#   VanHostCheck      none (the window's 2^39 floor is beyond its address
-#                     space: the checks that need a window fail)
+#   VanHostCheck      none (its address space ends at 0x71_8000_0000: the
+#                     checks' windows fit the 6 GiB from 0x70_0000_0000, an
+#                     Android instance's does not)
 #   VanHostCheckFull  extended-virtual-addressing and increased-memory-limit
 #                     (the application's set; needs a provisioning profile of
 #                     the team with both for its bundle id)
