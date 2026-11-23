@@ -3,7 +3,8 @@
 # gfx-prefix-check (cmake -P): cmake/VanGfxPrefix.cmake's check of a
 # gfxstream prefix against the checkout's patch sets, on prefixes made up
 # in SCRATCH from the checkout's gfx/patches (PATCH_DIR): a prefix with the
-# ids the build scripts record passes on Linux and macOS; on macOS one
+# ids the build scripts record passes on Linux, macOS and iOS (with the
+# iOS patches after the Apple ones; a macOS prefix fails there); on macOS one
 # without ANGLE, without ANGLE's notices, with a stale ANGLE patch id or
 # with no ANGLE patch id fails, and so does a stale gfxstream id; the ids
 # match what build-gfxstream.sh and build-angle.sh compute (sha256 of the
@@ -47,8 +48,11 @@ file(GLOB apple LIST_DIRECTORIES false "${PATCH_DIR}/apple/*.patch")
 list(SORT apple)
 file(GLOB angle LIST_DIRECTORIES false "${PATCH_DIR}/angle/*.patch")
 list(SORT angle)
+file(GLOB ios LIST_DIRECTORIES false "${PATCH_DIR}/ios/*.patch")
+list(SORT ios)
 shell_id(linux_id ${base})
 shell_id(macos_id ${base} ${apple})
+shell_id(ios_id ${base} ${apple} ${ios})
 shell_id(angle_id ${angle})
 van_gfx_patch_id(got ${angle})
 check("the ANGLE id is the shell scripts' (${angle_id})" got STREQUAL angle_id)
@@ -103,6 +107,19 @@ van_gfx_check_prefix(ok why PREFIX "${p}" PLATFORM macos PATCH_DIR "${PATCH_DIR}
 if(apple)
     check("macOS: a gfxstream id without the Apple patches fails" NOT ok)
 endif()
+
+# iOS: the Apple patches and then the iOS ones, with ANGLE as on macOS
+make_prefix("${p}" "${ios_id}" ANGLE_ID "${angle_id}")
+van_gfx_check_prefix(ok why PREFIX "${p}" PLATFORM ios PATCH_DIR "${PATCH_DIR}")
+check("iOS: the checkout's gfxstream (with the iOS patches) and ANGLE ids pass" ok)
+make_prefix("${p}" "${macos_id}" ANGLE_ID "${angle_id}")
+van_gfx_check_prefix(ok why PREFIX "${p}" PLATFORM ios PATCH_DIR "${PATCH_DIR}")
+if(ios)
+    check("iOS: a macOS prefix (no iOS patches) fails" NOT ok)
+endif()
+make_prefix("${p}" "${ios_id}" ANGLE_ID "${angle_id}" NO_ANGLE)
+van_gfx_check_prefix(ok why PREFIX "${p}" PLATFORM ios PATCH_DIR "${PATCH_DIR}")
+check("iOS: a prefix without ANGLE fails" NOT ok)
 
 file(REMOVE_RECURSE "${p}")
 if(failures)

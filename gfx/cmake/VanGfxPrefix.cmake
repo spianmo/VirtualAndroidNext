@@ -32,22 +32,31 @@ function(van_gfx_build_env out file key)
     set(${out} "${value}" PARENT_SCOPE)
 endfunction()
 
-# van_gfx_check_prefix(<ok> <reason> PREFIX <dir> PLATFORM <linux|macos>
+# van_gfx_check_prefix(<ok> <reason> PREFIX <dir>
+#                      PLATFORM <linux|macos|ios|ios-simulator>
 #                      PATCH_DIR <gfx/patches>): whether a gfxstream prefix
 # matches the checkout: GFXSTREAM_PATCHES of <prefix>/share/gfxstream/
-# build.env is the id of <patches>/*.patch (on macOS followed by
-# <patches>/apple/*.patch), and on macOS the prefix has ANGLE
-# (lib/libGLESv2.dylib, share/angle/third_party/) whose ANGLE_PATCHES
-# (share/angle/build.env) is the id of <patches>/angle/*.patch. <ok> is
-# TRUE or FALSE; <reason> says what differs.
+# build.env is the id of <patches>/*.patch (on Apple platforms followed by
+# <patches>/apple/*.patch, on iOS then by <patches>/ios/*.patch), and on
+# Apple platforms the prefix has ANGLE (lib/libGLESv2.dylib,
+# share/angle/third_party/) whose ANGLE_PATCHES (share/angle/build.env) is
+# the id of <patches>/angle/*.patch. <ok> is TRUE or FALSE; <reason> says
+# what differs.
 function(van_gfx_check_prefix ok reason)
     cmake_parse_arguments(A "" "PREFIX;PLATFORM;PATCH_DIR" "" ${ARGN})
     file(GLOB patches LIST_DIRECTORIES false "${A_PATCH_DIR}/*.patch")
     list(SORT patches)
-    if(A_PLATFORM STREQUAL "macos")
+    set(apple_platform FALSE)
+    if(A_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
+        set(apple_platform TRUE)
         file(GLOB apple LIST_DIRECTORIES false "${A_PATCH_DIR}/apple/*.patch")
         list(SORT apple)
         list(APPEND patches ${apple})
+    endif()
+    if(A_PLATFORM MATCHES "^ios")
+        file(GLOB ios LIST_DIRECTORIES false "${A_PATCH_DIR}/ios/*.patch")
+        list(SORT ios)
+        list(APPEND patches ${ios})
     endif()
     van_gfx_patch_id(want ${patches})
     van_gfx_build_env(have "${A_PREFIX}/share/gfxstream/build.env" GFXSTREAM_PATCHES)
@@ -56,7 +65,7 @@ function(van_gfx_check_prefix ok reason)
         set(${reason} "${A_PREFIX} has gfxstream patches '${have}', gfx/patches are '${want}'; rebuild it with gfx/scripts/build-gfxstream.sh" PARENT_SCOPE)
         return()
     endif()
-    if(A_PLATFORM STREQUAL "macos")
+    if(apple_platform)
         if(NOT EXISTS "${A_PREFIX}/lib/libGLESv2.dylib" OR NOT IS_DIRECTORY "${A_PREFIX}/share/angle/third_party")
             set(${ok} FALSE PARENT_SCOPE)
             set(${reason} "${A_PREFIX} has no ANGLE with its notices (build it with gfx/scripts/build-gfxstream.sh --angle <gfx/scripts/build-angle.sh prefix>)" PARENT_SCOPE)

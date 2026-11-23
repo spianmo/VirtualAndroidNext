@@ -11,7 +11,7 @@ set(VAN_GFXSTREAM_PREFIX "" CACHE PATH
     "gfxstream prefix made by gfx/scripts/build-gfxstream.sh (empty: no renderer)")
 set(VAN_GFX_EGL_VENDOR "" CACHE FILEPATH
     "glvnd EGL vendor file for the gfx integration tests (empty: Mesa's, if installed)")
-if(VAN_PLATFORM STREQUAL "macos")
+if(VAN_PLATFORM MATCHES "^(macos|ios)")
     set(van_gfx_default_renderer "ANGLE")
 else()
     set(van_gfx_default_renderer "llvmpipe")
@@ -41,7 +41,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/VanGfxPrefix.cmake")
 # (a patch added, removed or changed, or a rebuilt prefix, configures again)
 file(GLOB van_gfx_patches LIST_DIRECTORIES false CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/apple/*.patch"
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/angle/*.patch")
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/angle/*.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/ios/*.patch")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${van_gfx_patches})
 if(VAN_GFXSTREAM_PREFIX)
     foreach(f share/gfxstream/build.env share/angle/build.env)
@@ -51,13 +51,13 @@ if(VAN_GFXSTREAM_PREFIX)
     endforeach()
 endif()
 
-if(VAN_PLATFORM STREQUAL "macos")
+if(VAN_PLATFORM MATCHES "^(macos|ios)")
     set(van_gfx_backend "${VAN_GFXSTREAM_PREFIX}/lib/libgfxstream_backend.dylib")
 else()
     set(van_gfx_backend "${VAN_GFXSTREAM_PREFIX}/lib/libgfxstream_backend.so")
 endif()
 set(van_gfx_host OFF)
-if((VAN_PLATFORM STREQUAL "linux" OR VAN_PLATFORM STREQUAL "macos") AND VAN_GFXSTREAM_PREFIX
+if(VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$" AND VAN_GFXSTREAM_PREFIX
    AND EXISTS "${van_gfx_backend}")
     set(van_gfx_host ON)
 endif()
@@ -87,7 +87,7 @@ elseif(van_gfx_host AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/Ren
         BUILD_RPATH "${VAN_GFXSTREAM_PREFIX}/lib"
         INSTALL_RPATH "${VAN_GFXSTREAM_PREFIX}/lib"
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/van_gfx.map")
-    if(VAN_PLATFORM STREQUAL "macos")
+    if(VAN_PLATFORM MATCHES "^(macos|ios)")
         # the surface present path (gfx/patches/apple/0002-post-texture-hook.patch)
         target_sources(van_gfx PRIVATE src/present_surface.cpp)
         target_link_libraries(van_gfx PRIVATE "-framework IOSurface" "-framework CoreFoundation")
@@ -108,7 +108,7 @@ elseif(van_gfx_host AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/Ren
     endif()
     van_target_defaults(van_gfx)
     van_gfx_build_env(van_gfx_ids "${VAN_GFXSTREAM_PREFIX}/share/gfxstream/build.env" GFXSTREAM_PATCHES)
-    if(VAN_PLATFORM STREQUAL "macos")
+    if(VAN_PLATFORM MATCHES "^(macos|ios)")
         van_gfx_build_env(van_gfx_angle_ids "${VAN_GFXSTREAM_PREFIX}/share/angle/build.env" ANGLE_PATCHES)
         string(APPEND van_gfx_ids ", ANGLE patches ${van_gfx_angle_ids}")
     endif()

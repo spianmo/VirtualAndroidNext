@@ -1,0 +1,336 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: iOS: the host renderer
+
+The backend builds for iOS (CMake's iOS support, CMAKE_SYSTEM_NAME iOS):
+no AppKit, IOKit, libproc or desktop OpenGL there. common/base takes the
+executable's path from _NSGetExecutablePath() and reports no disk kind;
+the EGL translator's host engine is its EGL one (ANGLE, through
+apple/0001), with the window functions of mac_native.h for a CALayer or
+UIView window (ios_native.mm) and no host video frames; no native
+sub-windows (the host presents the IOSurfaces of apple/0002); UIKit,
+QuartzCore and IOSurface are linked, and the backend's symbols are
+resolved at link time (no flat namespace, no dynamic lookup). macOS
+builds are unchanged.
+
+VirtualAndroidNext (gfx/README.md, Patches); applied after apple/ in iOS
+builds only. Its code is under IOS or !TARGET_OS_OSX; the new files are
+iOS only.
+
+--- a/common/base/CMakeLists.txt
++++ b/common/base/CMakeLists.txt
+@@ -110,6 +110,9 @@
+     set(gfxstream_common_base_platform_deps
+         dl
+         rt)
++elseif(IOS)
++    set(gfxstream_common_base_platform_deps
++        "-framework Foundation")
+ elseif(APPLE)
+     set(gfxstream_common_base_platform_deps
+         "-framework Foundation"
+--- a/common/base/System.cpp
++++ b/common/base/System.cpp
+@@ -33,7 +33,12 @@
+ #endif
+ 
+ #ifdef __APPLE__
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <libproc.h>
++#else
++#include <mach-o/dyld.h>
++#endif
+ #include <mach/clock.h>
+ #include <mach/mach.h>
+ #endif  // __APPLE__
+@@ -341,8 +346,14 @@
+     }
+ #elif defined(__APPLE__)
+     char s[PATH_MAX];
++#if TARGET_OS_OSX
+     auto pid = getpid();
+     proc_pidpath(pid, s, sizeof(s));
++#else
++    // VirtualAndroidNext: iOS has no proc_pidpath()
++    uint32_t sSize = sizeof(s);
++    if (_NSGetExecutablePath(s, &sSize) != 0) s[0] = '\0';
++#endif
+     char* x = ::strrchr(s, '/');
+     if (x) {
+         // skip all slashes - there might be more than one
+--- a/common/base/system-native-mac.mm
++++ b/common/base/system-native-mac.mm
+@@ -17,12 +17,15 @@
+ #include "gfxstream/system/System.h"
+ 
+ #include <CoreFoundation/CoreFoundation.h>
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <IOKit/IOBSD.h>
+ #include <IOKit/IOKitLib.h>
+ #include <AppKit/AppKit.h>
+ 
+ #include <IOKit/kext/KextManager.h>
+ #include <IOKit/storage/IOBlockStorageDevice.h>
++#endif
+ 
+ #import <Foundation/Foundation.h>
+ #import <Foundation/NSProcessInfo.h>
+@@ -82,6 +85,11 @@
+ }
+ 
+ Optional<DiskKind> nativeDiskKind(int st_dev) {
++#if !TARGET_OS_OSX
++    // VirtualAndroidNext: iOS has no IOKit registry to ask
++    (void)st_dev;
++    return {};
++#else
+     const char* devName = devname(st_dev, S_IFBLK);
+     if (!devName) {
+         return {};
+@@ -151,17 +159,19 @@
+     IOObjectRelease(entryIterator);
+ 
+     return {};
++#endif
+ }
+ 
+ // From:
+ // https://stackoverflow.com/questions/6796028/start-a-gui-process-in-mac-os-x-without-dock-icon
+ void hideDockIcon_macImpl(void) {
++#if TARGET_OS_OSX
+     if (NSApp == nil) {
+         // Initialize the global variable "NSApp"
+         [NSApplication sharedApplication];
+     }
+     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+-
++#endif
+ }
+ 
+ }  // namespace base
+--- a/host/CMakeLists.txt
++++ b/host/CMakeLists.txt
+@@ -152,7 +152,9 @@
+         ${GFXSTREAM_REPO_ROOT}/host/vulkan/cereal/common
+         )
+ 
+-if (APPLE)
++if (IOS)
++    target_link_libraries(gfxstream_backend_static PUBLIC "-framework QuartzCore -framework IOSurface")
++elseif (APPLE)
+     target_link_libraries(gfxstream_backend_static PUBLIC "-framework AppKit -framework QuartzCore -framework IOSurface")
+ endif()
+ if (WIN32)
+@@ -194,7 +196,7 @@
+     PRIVATE
+     )
+ 
+-if (APPLE)
++if (APPLE AND NOT IOS)
+     set_target_properties(gfxstream_backend
+         PROPERTIES
+         LINK_FLAGS  "-undefined dynamic_lookup -flat_namespace")
+--- a/host/gl/glestranslator/egl/CMakeLists.txt
++++ b/host/gl/glestranslator/egl/CMakeLists.txt
+@@ -42,6 +42,11 @@
+     egl_os_api_egl.cpp
+     mac_native.m
+     mac_pixel_formats_attribs.m)
++# VirtualAndroidNext: iOS has no desktop OpenGL (CGL): EGL (ANGLE) only
++set(egl-translator-ios-sources
++    egl_os_api_egl.cpp
++    egl_os_api_ios.cpp
++    ios_native.mm)
+ set(egl-translator-linux-sources
+     core_profile_configs_linux.cpp
+     egl_os_api_egl.cpp
+@@ -54,6 +59,11 @@
+         EGL_translator_static
+         ${egl-translator-common-sources}
+         ${egl-translator-windows-sources})
++elseif (IOS)
++    add_library(
++        EGL_translator_static
++        ${egl-translator-common-sources}
++        ${egl-translator-ios-sources})
+ elseif (APPLE)
+     add_library(
+         EGL_translator_static
+@@ -94,6 +104,8 @@
+ endif()
+ 
+ if (WIN32)
++elseif (IOS)
++    target_link_libraries(EGL_translator_static PUBLIC "-framework UIKit -framework QuartzCore -framework IOSurface")
+ elseif (APPLE)
+     target_link_libraries(EGL_translator_static PUBLIC "-framework AppKit -framework IOSurface")
+ elseif (QNX)
+--- a/host/gl/glestranslator/egl/egl_os_api_ios.cpp
++++ b/host/gl/glestranslator/egl/egl_os_api_ios.cpp
+@@ -0,0 +1,21 @@
++// Copyright (C) 2026 The VirtualAndroidNext Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// VirtualAndroidNext: iOS has no desktop OpenGL; the translator's host
++// engine is the EGL one (ANGLE).
++#include "egl_os_api.h"
++
++EglOS::Engine* EglOS::Engine::createHostInstance() {
++    return EglOS::getEgl2EglHostInstance(false);
++}
+--- a/host/gl/glestranslator/egl/ios_native.mm
++++ b/host/gl/glestranslator/egl/ios_native.mm
+@@ -0,0 +1,55 @@
++// Copyright (C) 2026 The VirtualAndroidNext Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// VirtualAndroidNext: the window functions of mac_native.h that the EGL
++// engine (egl_os_api_egl.cpp) calls, for iOS: a window is a CALayer (a
++// CAMetalLayer for ANGLE), or a UIView whose layer is one.
++#import <QuartzCore/QuartzCore.h>
++#import <UIKit/UIKit.h>
++
++#include "mac_native.h"
++
++static CALayer* layerOf(void* win) {
++    id object = (__bridge id)win;
++    if ([object isKindOfClass:[CALayer class]]) return (CALayer*)object;
++    if ([object isKindOfClass:[UIView class]]) return [(UIView*)object layer];
++    return nil;
++}
++
++void* nsGetLayer(void* nativeWin) {
++    return (__bridge void*)layerOf(nativeWin);
++}
++
++bool nsGetWinDims(void* win, unsigned int* width, unsigned int* height) {
++    CALayer* layer = layerOf(win);
++    if (!layer) return false;
++    CGFloat scale = layer.contentsScale;
++    *width = (unsigned int)(layer.bounds.size.width * scale);
++    *height = (unsigned int)(layer.bounds.size.height * scale);
++    return true;
++}
++
++bool nsCheckColor(void* win, int colorSize) {
++    (void)win;
++    return colorSize <= 24;
++}
++
++// Video frames of the host's decoder as textures: macOS's CGL path; the
++// renderer on iOS has no host video decoder.
++void nsConvertVideoFrameToNV12Textures(void* context, void* iosurface, int Ytex, int UVtex) {
++    (void)context;
++    (void)iosurface;
++    (void)Ytex;
++    (void)UVtex;
++}
+--- a/host/gl/glestranslator/egl/mac_native.h
++++ b/host/gl/glestranslator/egl/mac_native.h
+@@ -17,7 +17,13 @@
+ #ifndef  MAC_NATIVE_H
+ #define  MAC_NATIVE_H
+ 
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <OpenGL/gl.h>
++#else
++// VirtualAndroidNext: iOS (ios_native.mm implements the window functions)
++#include <GLES2/gl2.h>
++#endif
+ 
+ typedef enum {                               // Mac equivalence
+                  MAC_HAS_DOUBLE_BUFFER = 5,  // NSOpenGLPFADoubleBuffer
+--- a/host/native_window/CMakeLists.txt
++++ b/host/native_window/CMakeLists.txt
+@@ -1,6 +1,9 @@
+ 
+ 
+-if (APPLE)
++if (IOS)
++    set(gfxstream_host_native_window_platform_sources
++        native_sub_window_ios.mm)
++elseif (APPLE)
+     set(gfxstream_host_native_window_platform_sources
+         native_sub_window_cocoa.mm)
+ elseif (WIN32)
+--- a/host/native_window/native_sub_window_ios.mm
++++ b/host/native_window/native_sub_window_ios.mm
+@@ -0,0 +1,53 @@
++// Copyright (C) 2026 The VirtualAndroidNext Authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// VirtualAndroidNext: iOS. The renderer makes no sub-windows there: the
++// application presents the IOSurfaces of the post hook. A window given to
++// the renderer is a CAMetalLayer, or a UIView whose layer is one.
++#import <QuartzCore/CAMetalLayer.h>
++#import <UIKit/UIKit.h>
++
++#include <stdio.h>
++
++#include "gfxstream/host/native_sub_window.h"
++
++EGLNativeWindowType createSubWindow(FBNativeWindowType p_window, int x, int y, int width,
++                                    int height, float dpr,
++                                    SubWindowRepaintCallback repaint_callback,
++                                    void* repaint_callback_param, int hideWindow) {
++    (void)p_window; (void)x; (void)y; (void)width; (void)height; (void)dpr;
++    (void)repaint_callback; (void)repaint_callback_param; (void)hideWindow;
++    return NULL;
++}
++
++void destroySubWindow(EGLNativeWindowType win) { (void)win; }
++
++int moveSubWindow(FBNativeWindowType p_parent_window, EGLNativeWindowType p_sub_window, int x,
++                  int y, int width, int height, float dpr) {
++    (void)p_parent_window; (void)p_sub_window; (void)x; (void)y; (void)width; (void)height; (void)dpr;
++    return 0;
++}
++
++void* getNativeDisplay() {
++    fprintf(stderr, "%s: Unimplemented\n", __func__);
++    return nullptr;
++}
++
++void* getMetalLayerFromView(void* view) {
++    id object = (__bridge id)view;
++    if ([object isKindOfClass:[CAMetalLayer class]]) return view;
++    if ([object isKindOfClass:[UIView class]] && [[object layer] isKindOfClass:[CAMetalLayer class]])
++        return (__bridge void*)[object layer];
++    return nullptr;
++}

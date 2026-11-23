@@ -12,7 +12,8 @@ for an explicit --jobs and for the CPU count; a --jobs that is not a
 positive integer is refused before anything runs. As a macOS host (uname
 Darwin), --angle installs ANGLE's library, LICENSE, build.env and the
 notices of the code it compiles in (share/angle/third_party/) beside the
-renderer, and an ANGLE prefix without those notices is refused.
+renderer, and an ANGLE prefix without those notices is refused, as are
+--sdk iphoneos with ANGLE that was not built for it and an unknown --sdk.
 
 usage: test_build_script.py --script <build-gfxstream.sh> --source-env <file>
 """
@@ -198,6 +199,16 @@ def main():
               os.path.exists(os.path.join(prefix, "share", "angle", "LICENSE")) and
               os.path.exists(os.path.join(prefix, "share", "angle", "build.env")) and os.path.exists(notice),
               "--angle installs ANGLE with its LICENSE, build.env and third-party notices", out)
+        # an iOS SDK needs ANGLE built for it (ANGLE_SDK in its build.env)
+        for env_line in ("ANGLE_PATCHES=none\n", "ANGLE_PATCHES=none\nANGLE_SDK=macosx\n"):
+            with open(os.path.join(angle, "share", "angle", "build.env"), "w") as f:
+                f.write(env_line)
+            rc, out, lines = rig.run(["--angle", angle, "--sdk", "iphoneos"], env={"STUB_UNAME": "Darwin"})
+            check(rc != 0 and "not iphoneos" in out and not lines,
+                  "--sdk iphoneos refuses ANGLE for macOS before anything runs (%s)" % env_line.strip(),
+                  out + str(lines))
+        rc, out, lines = rig.run(["--sdk", "tvos"], env={"STUB_UNAME": "Darwin"})
+        check(rc != 0 and "bad --sdk" in out and not lines, "an unknown --sdk is refused", out + str(lines))
         shutil.rmtree(os.path.join(angle, "share", "angle", "third_party"))
         rc, out, lines = rig.run(["--angle", angle], env={"STUB_UNAME": "Darwin"})
         check(rc != 0 and "share/angle/third_party" in out and not lines,
