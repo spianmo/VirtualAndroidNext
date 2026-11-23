@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Validates every images profile: an independent reading of the per-API
 contract (reports in docs/architecture.md and images/README.md), then the
-library's own validator through `vanimg profiles --check`."""
+library's own validator through `vanimg profiles --check`. Its own rules
+are checked too: a trailing comment and a guest Vulkan driver (a copy of
+the profiles with `vulkan = ranchu` in one of them) are refused."""
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -126,6 +129,14 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         for sw in OPTIONAL_DEVICE_SWITCHES:
             expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
         expect(problems, pid, devices.get("console2_ports", "") == "", "no console2 ports")
+        # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API
+        # override, may name the guest's Vulkan driver (it would wait for
+        # the renderer for good: images/README.md)
+        expect(problems, pid, get("defaults.vulkan", "") == "",
+               f"defaults.vulkan is '{get('defaults.vulkan', '')}': the renderer has no Vulkan")
+        for sec in ("props", "cmdline_props"):
+            v = vanprofile.section(p, sec).get("hardware.vulkan", "")
+            expect(problems, pid, v in ("", "${vulkan?}"), f"{sec} hardware.vulkan is '{v}', not the empty vulkan")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
         expect(problems, pid, "mac80211_hwsim.radios=0" in get("kernel.cmdline", "").split(),
                "mac80211_hwsim.radios=0 (the built-in hwsim makes no radio)")
@@ -198,6 +209,27 @@ def check_comment_rule(scratch: Path, vanimg: str) -> list[str]:
     return problems
 
 
+def check_vulkan_rule(scratch: Path, directory: Path) -> list[str]:
+    """A copy of the profiles with `vulkan = ranchu` in api36's defaults (a
+    per-API override) is refused, as the real images-unit-prepare test
+    checks API 37's only."""
+    problems = []
+    copy = scratch / "profiles"
+    shutil.rmtree(copy, ignore_errors=True)
+    copy.mkdir(parents=True)
+    for f in list(directory.glob("*.profile")) + list(directory.glob("*.inc")):
+        shutil.copy(f, copy / f.name)
+    api36 = copy / "api36.profile"
+    text = api36.read_text(encoding="utf-8")
+    if "\n[defaults]\n" not in text:
+        return ["api36.profile has no [defaults] section for the Vulkan rule's check"]
+    api36.write_text(text.replace("\n[defaults]\n", "\n[defaults]\nvulkan = ranchu\n", 1), encoding="utf-8")
+    found = [p for p in check(vanprofile.load_dir(copy), copy) if p.startswith("api36:") and "Vulkan" in p]
+    if not found:
+        problems.append("a profile with vulkan = ranchu passes")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--profiles", type=Path, required=True)
@@ -212,6 +244,7 @@ def main() -> int:
         problems.append(f"vanimg profiles --check failed ({r.returncode}): {r.stderr.strip()}")
     scratch = Path(os.environ.get("VAN_TEST_SCRATCH", "/tmp/vanimg-profiles"))
     problems += check_comment_rule(scratch / "comment-rule", args.vanimg)
+    problems += check_vulkan_rule(scratch / "vulkan-rule", args.profiles)
     for p in problems:
         print("error:", p, file=sys.stderr)
     print(f"{len(profiles)} profiles, {len(problems)} problems")

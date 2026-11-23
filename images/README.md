@@ -211,7 +211,12 @@ needs it, vsock transports need `devices.vsock`, the graphics pipes need
 `virtio_input`; `console2`, `sound` and `wifi` need `virtio_console`,
 `virtio_snd` and `mac80211_hwsim`), that `binder = devices` comes with `binder.misc_devices=1` on
 the command line and `binderfs` without it, the `[options]` tokens, known
-features and placeholders.
+features and placeholders. The tooling test `images-profiles`
+(`tests/tooling/check_profiles.py`) reads every profile again on its own
+against the per-API contract, which includes no guest Vulkan driver in
+any profile (`defaults.vulkan` empty, `hardware.vulkan` only as the empty
+`${vulkan?}`), and checks that its rules refuse a profile that breaks them
+(a trailing comment; `vulkan = ranchu` in one profile's defaults).
 
 ### Per API level
 
