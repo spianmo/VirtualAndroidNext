@@ -247,8 +247,8 @@ guest), development-signed with both kernel entitlements (Signing).
 - Start (Device tab, section Android) prepares the image's instance with
   the launch options of Settings (`AppModel.prepareBootPlan`; the device's
   data is kept) and boots it with the runtime's defaults: 4 vCPUs (an
-  iPhone with 2 performance and 4 efficiency cores has the 4 cores
-  for them), RAM 0 (boot.json's, capped under the memory limit), the
+  iPhone 17 Pro Max has 6 cores), RAM 0 (boot.json's, capped under the
+  memory limit), the
   read-only disks in host windows and the instance's working set;
   SELinux as delivered (enforcing unless the bring-up option is on). The
   guest screen opens full screen: the state while it starts and boots,

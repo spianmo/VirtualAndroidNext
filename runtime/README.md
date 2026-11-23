@@ -328,9 +328,9 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
   cores, else 1 (`van_kernel_host_default_vcpus()`,
   `src/kernel_host_platform.h`: Darwin counts its physical cores,
   `hw.physicalcpu`, performance and efficiency cores alike, Linux its
-  online CPUs; a vCPU's carrier thread runs on any core, and an iPhone
-  with 2 performance and 4 efficiency cores boots API 37 on 4 vCPUs in
-  about a quarter of its time on 1; 1 and 4 are the counts the boot tests
+  online CPUs: a vCPU's carrier thread runs on any core, so an iPhone's 2
+  performance and 4 efficiency cores carry 4 vCPUs (docs/
+  optimization-history.md); 1 and 4 are the counts the boot tests
   cover). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M

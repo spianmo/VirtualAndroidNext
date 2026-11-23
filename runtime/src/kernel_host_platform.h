@@ -42,9 +42,8 @@ unsigned host_cores();
 
 // The vCPUs a launcher offers by default on a host with `cores` cores
 // (van_kernel_host_default_vcpus()): 4 where it has at least 4, else 1 (the
-// counts the boot tests cover). A vCPU's carrier thread runs on any core:
-// an iPhone's 2 performance cores and 4 efficiency cores boot Android in
-// about a quarter of the time on 4 vCPUs that they need on 1.
+// counts the boot tests cover). A vCPU's carrier thread runs on any core,
+// so an iPhone's 2 performance and 4 efficiency cores carry 4 vCPUs.
 constexpr uint64_t default_vcpus(unsigned cores) { return cores >= 4 ? 4 : 1; }
 
 // The image: the bytes parse_image() reads and place_writable() copies,
