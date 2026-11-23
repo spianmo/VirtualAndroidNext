@@ -5,7 +5,7 @@
 //
 // On iOS the spike app (ios/) calls m0_main() from a background thread
 // after launch with its launch arguments: without any it runs every probe in
-// turn but those that may end the process (mem, image --controls, faults
+// turn but those that may end the process (mem, files, image --controls, faults
 // --blocked: launches of their own), and copies its output to
 // Documents/<name>.log (m0.log, or --log-name <name>).
 #include "m0.h"
@@ -31,6 +31,7 @@ static const struct {
     {"faults", m0_probe_faults, "SIGSEGV/SIGBUS and Mach exception handlers: resume, emulate, cost"},
     {"preg", m0_probe_x18, "does Darwin clear the platform register on preemption, syscalls, signals"},
     {"mem", m0_probe_mem, "commit RAM of a memory entry (one or two views) until the limit"},
+    {"files", m0_probe_files, "a read-only disk file mapped as the host's files area: footprint, limit"},
 #ifdef M0_APP
     {"big", m0_probe_big, "alias and run a large section of an embedded framework"},
 #endif
@@ -175,7 +176,7 @@ int m0_main(int argc, char** argv)
     printf("\n");
     if (argc < 2)
         return run_all();
-    if (!strcmp(argv[1], "mem")) {
+    if (!strcmp(argv[1], "mem") || !strcmp(argv[1], "files")) {
         /* the steps are also written with fsync: the system may end the process */
         static char log[1300];
         snprintf(log, sizeof(log), "%s/%s.sync.log", documents, name);

@@ -63,6 +63,7 @@ targetTemplates:
       - path: ${M0_SPIKE_DIR}/host/m0_x18.c
       - path: ${M0_SPIKE_DIR}/host/m0_x18.S
       - path: ${M0_SPIKE_DIR}/host/m0_mem.c
+      - path: ${M0_SPIKE_DIR}/host/m0_files.c
       - path: ${M0_SPIKE_DIR}/host/m0_bigtext.c
       - path: ${M0_SPIKE_DIR}/kimage/work.c
         compilerFlags: ["-DM0_WORK_NAME=m0_work_ref"]
