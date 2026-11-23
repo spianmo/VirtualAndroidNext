@@ -882,7 +882,9 @@ signal to the script stops the kernel and removes the scratch files.
 that stops answering adb fails it at once as unresponsive, with the host's
 stall lines shown; `--host-page` reaches the launcher; a kernel process the
 launcher left behind is stopped; a large answer read by `grep -q` passes
-its stage (with SIGPIPE at its default and ignored). The board
+its stage (with SIGPIPE at its default and ignored); a launcher that exits
+with status 139 before boot completion, nothing answering adb, fails it at
+once with the launcher's last line. The board
 boot test (`runtime-board-boot-{engine,ptrace,seccomp}`;
 `kernel/tests/run-boot-test.sh --suite board`) runs the kernel against the
 runtime on an aarch64 Linux host with `VAN_KERNEL_WORK`
@@ -910,7 +912,8 @@ capture again that failed or differed while one began. With
 no stall (the stall report's kernel locations are resolved with
 `addr2line` when the image is an ELF). adb.py failing twice in a row (a
 timeout, a refused or closed connection) fails the test at once: the
-guest is unresponsive.
+guest is unresponsive; so does a kernel (or launcher) that exits before
+`sys.boot_completed` (the launcher's last line: its exit status).
 With `--kernel` and `--launcher` the read-only disks are in host windows
 and vda's must be reported by the runtime and the kernel (`--host-windows
 off` boots without them); `--working-set <file>` gives van-run a working
