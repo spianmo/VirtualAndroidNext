@@ -47,9 +47,10 @@ targetTemplates:
         embed: false
       - sdk: libz.tbd
       - sdk: libc++.tbd
-  # Model tests: the Core and Model sources compiled into a logic-test bundle
-  # (no host app), with the images profiles, the synthetic SDK repository of
-  # images/fixtures and a synthetic image archive as resources.
+  # Model tests: the Core, Model, Guest and GuestVM sources compiled into a
+  # logic-test bundle (no host app; GuestVM without VanVM), with the images
+  # profiles, the synthetic SDK repository of images/fixtures and a
+  # synthetic image archive as resources.
   ModelTests:
     templates: [Core]
     type: bundle.unit-test
@@ -58,6 +59,7 @@ targetTemplates:
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Model
       - path: VirtualAndroidNext/Guest
+      - path: VirtualAndroidNext/GuestVM
       - path: ../images/profiles
         type: folder
         buildPhase: resources

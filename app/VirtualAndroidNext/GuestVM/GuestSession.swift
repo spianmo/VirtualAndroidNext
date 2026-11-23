@@ -148,6 +148,10 @@ final class GuestSession: ObservableObject {
     let box = CallbackBox()
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
+    // a start's instance is being prepared (no boot yet), and a stop was
+    // asked for meanwhile
+    private var preparing = false
+    private var stopWhilePreparing = false
     // input off the main thread: touches, and keys and text in order (a
     // paste waits for the guest)
     private let input = GuestInputLanes()
@@ -191,13 +195,16 @@ final class GuestSession: ObservableObject {
 #endif
     }
 
-    /// Prepares the instance (`prepare`, off the main actor) and boots it
+    /// Prepares the instance (`prepare`, off the main actor) and boots it;
+    /// a stop asked for while it is prepared ends the start there
     func start(_ config: GuestConfiguration, prepare: @escaping @Sendable () async throws -> Void) {
         guard !isActive else { return }
         configuration = config
         bootSeconds = nil
         phase = .starting
         detail = "Preparing the instance"
+        preparing = true
+        stopWhilePreparing = false
         Task {
             do {
                 try FileManager.default.createDirectory(at: config.instance, withIntermediateDirectories: true)
@@ -207,11 +214,25 @@ final class GuestSession: ObservableObject {
                 log("start: image \(config.image), vCPUs \(config.vcpus == 0 ? "default" : String(config.vcpus))")
                 try await prepare()
                 log("prepared \(config.instance.lastPathComponent)")
+                if endIfStopped() { return }
                 boot(config)
             } catch {
+                if endIfStopped() { return }
                 fail("Prepare: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// The prepare is over: true when a stop asked for meanwhile ended the
+    /// start (stopped, no boot)
+    private func endIfStopped() -> Bool {
+        preparing = false
+        guard stopWhilePreparing else { return false }
+        stopWhilePreparing = false
+        phase = .stopped
+        detail = "Stopped"
+        log("stopped before the boot")
+        return true
     }
 
     private func boot(_ config: GuestConfiguration) {
@@ -279,7 +300,16 @@ final class GuestSession: ObservableObject {
     }
 
     func stop() {
-        guard isActive, let handle = vm else { return }
+        guard isActive else { return }
+        if preparing {
+            // no boot yet: the start ends once the prepare is over
+            stopWhilePreparing = true
+            phase = .stopping
+            detail = "Stopping"
+            log("stop asked while the instance is prepared")
+            return
+        }
+        guard let handle = vm else { return }
         phase = .stopping
         detail = "Stopping"
         log("stop asked")

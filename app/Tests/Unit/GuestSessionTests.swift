@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The guest's input lanes (Guest/GuestInputLanes.swift): a touch never
-// waits behind a paste in progress, unless it puts a finger down after
-// text committed before it, and then no longer than its bound; text
-// committed while a paste runs joins the text queued before it, never
-// across a key or a tap.
+// The guest's input lanes (Guest/GuestInputLanes.swift) and the session's
+// lifecycle (GuestVM/GuestSession.swift, built here without VanVM: a start
+// that gets as far as the boot fails, "This build has no guest"). Lanes: a
+// touch never waits behind a paste in progress, unless it puts a finger
+// down after text committed before it, and then no longer than its bound;
+// text committed while a paste runs joins the text queued before it, never
+// across a key or a tap. Session: a stop while the instance is prepared
+// ends the start before the boot.
 import Foundation
 import XCTest
 
@@ -130,5 +133,42 @@ final class GuestInputLanesTests: XCTestCase {
         let done = expectation(description: "the lane drained")
         lanes.ordered { done.fulfill() }
         wait(for: [done], timeout: 10)
+    }
+}
+
+final class GuestSessionTests: XCTestCase {
+    /// Stop while the instance is prepared: the start ends there, stopped,
+    /// without a boot
+    @MainActor
+    func testStopWhilePreparingEndsTheStart() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("van-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let config = GuestConfiguration(
+            kernel: dir.appendingPathComponent("kernel"), gfx: dir.appendingPathComponent("gfx"),
+            instance: dir.appendingPathComponent("instance", isDirectory: true),
+            logs: dir.appendingPathComponent("logs", isDirectory: true), image: "test")
+        let session = GuestSession()
+        session.start(config) {
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        XCTAssertEqual(session.phase, .starting)
+        XCTAssertTrue(session.isActive, "Stop is offered while the instance is prepared")
+        session.stop()
+        let deadline = Date().addingTimeInterval(10)
+        while session.phase == .starting || session.phase == .stopping, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(session.phase, .stopped, "\(session.detail)")
+        XCTAssertFalse(session.isActive)
+        let log = try String(contentsOf: config.logs.appendingPathComponent("session.log"), encoding: .utf8)
+        XCTAssertFalse(log.contains("failed"), log)
+        // a start after it starts again
+        session.start(config) {}
+        XCTAssertEqual(session.phase, .starting)
+        while session.phase == .starting, Date() < deadline.addingTimeInterval(10) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.detail)")
     }
 }

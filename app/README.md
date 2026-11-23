@@ -100,10 +100,13 @@ kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key 
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
-without a composition, the hardware keys that go to the guest) and
+without a composition, the hardware keys that go to the guest),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
-runs but not across a key, a paste or a tap).
+runs but not across a key, a paste or a tap) and `GuestSessionTests`
+(`GuestSession` without VanVM: a stop while the instance is prepared ends
+the start); the model tests compile `Core`, `Model`, `Guest` and
+`GuestVM`.
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -269,11 +272,12 @@ guest), development-signed with both kernel entitlements (Signing).
   read-only disks in host windows and the instance's working set;
   SELinux as delivered (enforcing unless the bring-up option is on). The
   guest screen opens full screen: the state while it starts and boots,
-  then the display; Stop cuts the guest's power (`van_vm_stop()`); the
-  chevron closes the screen and leaves the guest running (Show Android on
-  the Device tab opens it again). Prepare, Prepare again and Reset are
-  disabled while a guest runs. A failure shows its reason and the log
-  bundle's export.
+  then the display; Stop cuts the guest's power (`van_vm_stop()`; while
+  the instance is still being prepared it ends the start there, before
+  the boot); the chevron closes the screen and leaves the guest running
+  (Show Android on the Device tab opens it again). Prepare, Prepare
+  again and Reset are disabled while a guest runs. A failure shows its
+  reason and the log bundle's export.
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
   the size of the guest's display, shown aspect-fit at the device's scale,
