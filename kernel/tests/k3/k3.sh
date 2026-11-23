@@ -16,10 +16,12 @@ check mount-binderfs mount -t binder binder /dev/binderfs -o stats=global
 k3_config_ok() {
 	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
 		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER \
-		 BT BT_HCIVHCI MAC80211_HWSIM; do
+		 MAC80211_HWSIM; do
 		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
 			{ echo "config: CONFIG_$o is not y"; return 1; }
 	done
+	# no Bluetooth until its port has a controller (kernel/README.md)
+	! zcat /proc/config.gz | grep -q '^CONFIG_BT=' || { echo "config: CONFIG_BT is set"; return 1; }
 	# BPF_JIT_ALWAYS_ON is not even offered with the JIT facade
 	! zcat /proc/config.gz | grep -q '^CONFIG_BPF_JIT_ALWAYS_ON=y'
 }
