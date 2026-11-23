@@ -13,7 +13,8 @@ facts can be measured again (on a new macOS or iOS, on an iPhone).
 |---|---|
 | `kimage/` | a stand-in kernel image, built like the kernel (gcc, GNU ld, `-ffreestanding -ffixed-x18`, frame pointers): a fixed-address `ET_EXEC` and a PIE whose only dynamic relocations are `R_AARCH64_RELATIVE` in writable segments; `build.sh` builds and checks both on the aarch64 Linux build server |
 | `host/` | the Darwin probes (`m0 <probe>`), the ELF loader into a window (`m0_elf.c`), the large-section probe (`m0_bigtext.c`), the engine probe (`m0_engine.c`) |
-| `ios/` | the probes as an iOS app (xcodegen): `M0Spike` without entitlements, `M0SpikeEVA` with extended-virtual-addressing and increased-memory-limit |
+| `ios/` | the probes as iOS apps (xcodegen): `M0Spike` without entitlements (with the 16, 256 and 1024 MiB sections as embedded frameworks), `M0SpikeEVA` with extended-virtual-addressing, `M0SpikeMem` with increased-memory-limit, `M0SpikeFull` with both; each embeds the stand-in images as `M0KImage.framework`; `build.sh` builds, installs, runs and collects them |
+| `host/m0_mem.c` | the `mem` probe: RAM committed in memory entries with one or two views until the system ends the process |
 | `linux-checks.sh` | the platform-register probe and the code-generation check on the build server |
 | `check_x18_codegen.py` | which compiler configurations allocate the platform register |
 
@@ -29,10 +30,19 @@ VAN_DGX_SRC=spike-m0-src tools/dev/dgx --sync \
 cmake -S tools/spikes/darwin-m0 -B .build/spike-m0 -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DM0_KIMAGE_DIR=<dir> -DM0_BIG_MIB="16;256"
 cmake --build .build/spike-m0 && ctest --test-dir .build/spike-m0
-# iPhone (needs a team in app/Config/Signing.local.xcconfig and a connected device)
-tools/spikes/darwin-m0/ios/build.sh --kimage-dir <dir> --out .build/spike-m0-ios \
-  [--device <devicectl id>]
+# iPhone (needs a team in app/Config/Signing.local.xcconfig and a connected,
+# unlocked device; tools/dev/ios-device picks it)
+tools/spikes/darwin-m0/ios/build.sh --kimage-dir <dir> --out .build/spike-m0-ios --run \
+  [--apps 'M0Spike M0SpikeFull'] [--plan 'all mem1 mem2 controls blocked detached']
 ```
+
+On the iPhone each step of the plan is one launch of the app (`all`: every
+probe that cannot end the process; `mem1`, `mem2`: `m0 mem` with one and
+two views until jetsam; `controls`: `image --controls`, which ends in a
+kill; `blocked`: `faults --blocked`; `detached`: `faults` launched without
+`--console`); the app writes `Documents/<step>.log` (the `mem` steps also
+`<step>.sync.log` with `fsync` after each step) and `build.sh` copies
+`Documents` to `<out>/results/<app>/`.
 
 `m0 image --cs-enforce` turns on, for its own process, the page-level
 code-signing enforcement that every iOS process has (`csops`
@@ -44,9 +54,7 @@ requirements, the rest are measurements.
 
 ## Results (macOS 26 on an M2 Max; Linux 6.17 aarch64 with gcc 13 and clang 18)
 
-Not yet measured on an iPhone: no device was available for the spike. The
-iOS apps build (Xcode 26.1, iOS 26.1 SDK); `M0SpikeEVA` runs every probe and
-writes `Documents/m0.log`.
+The iPhone's results follow in their own section (Results on an iPhone).
 
 Packaging:
 
@@ -121,3 +129,93 @@ Platform register:
 - gcc 13, clang 18 and Apple clang for an ELF target allocate it unless given
   `-ffixed-x18`; Apple clang for Darwin and iOS never does. The B1 kernel
   build has no instruction that names it.
+
+## Results on an iPhone (iPhone 17 Pro Max, iOS 27.2; Xcode 26.1, iOS 26.1 SDK)
+
+`M0Spike` (no entitlements), signed with a development team (Automatic
+signing), passes `codesign --verify --deep --strict`, installs with
+`devicectl` and runs every plan step. The entitled apps (`M0SpikeEVA`,
+`M0SpikeMem`, `M0SpikeFull`) were not built: Xcode had no account of the
+team, so no provisioning profile with those capabilities could be made
+for their bundle ids. Everything below is therefore without
+extended-virtual-addressing and without increased-memory-limit. The
+process's code-signing flags are `0x22003305` (valid, get-task-allow,
+`CS_HARD`, `CS_KILL`, `CS_ENFORCEMENT`; not debugged) for launches with
+and without `--console`; launches from the home screen were not made.
+
+Packaging (iOS code signing and TXM, no debugger):
+
+- The stand-in image in a 16 KiB-aligned `__TEXT` section of the
+  executable and of an embedded framework runs from a `vm_remap(copy=FALSE)`
+  alias in a window: `r-x`, the section's VM object shared, the executed
+  pages `cs-validated` and not tainted, the alias cannot be made writable
+  (protection failure). In the framework the section maps with maximum
+  `rwx`, the loader lowers the alias to `r-x`. Only the PIE image runs: the
+  fixed image's link address (1 TiB) is outside the task's address space.
+- 16, 256 and 1024 MiB sections, each the only content of an embedded
+  framework: aliased in 3.4-5.3 us, the last page called through the alias
+  in 74-83 us (first touch) and returning the right value, every page
+  touched at 25-46 us per 16 KiB page, no footprint. The page query reports
+  these pages `present external` without the `cs-validated` bit (the stand-in
+  image's pages report it); they execute all the same.
+- Costs of the stand-in image: reservation 1.3-1.8 us, alias 8-14 us, RAM
+  entry 3-4 us, copying the data segments 0.16-0.32 ms, the first touch of
+  each text page 23-25 us.
+- Negative controls (in the app, no fork): a `copy=TRUE` alias of the signed
+  text runs (its pages `cs-validated`) and cannot be made writable;
+  `mmap(PROT_EXEC)` of an unsigned file fails with `EPERM`; anonymous memory
+  made `r-x` with `mprotect` is allowed, executing it kills the process
+  (`SIGKILL`).
+- AAPCS64 code calling Darwin code: as on macOS (an 8-bit index with dirty
+  upper bits is used unextended, a variadic call returns garbage), and code
+  that allocates the platform register computes wrong results.
+
+Window and RAM:
+
+- The task's range is `0x1_0000_0000..0x71_8000_0000` (449 GiB), below
+  2^39: the freestanding kernel's window (above its user address space,
+  2^39) cannot be reserved (`no space available`), so the kernel cannot run
+  without extended virtual addressing. The largest reservation anywhere is
+  6 GiB; 16 GiB at fixed bases below 1 TiB find no space, at and above 1 TiB
+  the address is invalid. Occupied: the shared region (`0x1_8000_0000`,
+  about 56 GiB in four submaps) and system reservations at
+  `0xf_c000_0000` (1 GiB) and `0x10_0000_0000` (384 GiB), as on macOS.
+- RAM entries of 1 and 2 GiB are created and mapped in 1-3 us (2 GiB is the
+  largest that fits the 3 GiB probe window); a second and a read-only view
+  are coherent.
+- Jetsam: at launch `os_proc_available_memory()` and `TASK_VM_INFO`
+  `limit_bytes_remaining` both report 3369 MiB with a footprint of 6 MiB
+  (a limit of about 3375 MiB) and fall together as RAM is committed. With
+  one view the process is killed (`SIGKILL`) after 3328 MiB committed
+  (footprint 3341 MiB, 34 MiB remaining); with a second view that reads
+  every page, after 1664 MiB (footprint 3341 MiB): every view that touched
+  a page is charged for it, as on macOS. The increased-memory-limit
+  entitlement's limit is not measured.
+- Discard: `MADV_DONTNEED` and `MADV_FREE` lower nothing; `MADV_FREE_REUSABLE`
+  on one view lowers the charge of all three views (192 MiB for 64 MiB) and
+  keeps the contents. Anonymous memory shared by `vm_remap` is charged
+  again for the second view; a `MAP_SHARED` file is not charged.
+- 16 KiB mappings in the window: map 0.73 us, unmap 0.60 us, remap 0.74 us;
+  no other allocation lands in the window.
+
+16 KiB host pages: exactly as on macOS (the page size is 16 KiB; `mprotect`,
+`mmap(MAP_FIXED)` and `munmap` at a 4 KiB offset fail with `EINVAL`;
+`mprotect` of the first 4 KiB changes the whole host page;
+`vm_allocate(VM_FLAGS_FIXED)` at a 4 KiB offset maps the whole host page;
+`vm_map` of an entry at a 4 KiB offset fails; `vm_remap` of one 4 KiB frame
+maps the 16 KiB page that holds it; the four-frame grouping rule holds).
+
+Faults (launched by `devicectl`, with and without `--console`; not
+debugged):
+
+- A load from a reserved page raises `SIGBUS` (`si_code` 1), from a hole
+  `SIGSEGV` (`si_code` 2); the frame has FAR and ESR `0x92000007`. Resuming
+  at a modified pc costs 0.81 us per fault (1.44 us in the launch without
+  `--console`), emulating the load 0.81-1.39 us, mapping the page and
+  retrying with the unmap 2.9-3.4 us; a Mach exception handler thread gets
+  precedence over the signal and takes 3.9-4.0 us. A thread with `SIGSEGV`
+  and `SIGBUS` blocked hangs on the fault.
+
+Platform register: Darwin sets it to zero on every system call (3,000,000
+of 3,000,000), yield and signal delivery, and 1.7-2.2 times per ms in a busy
+loop.

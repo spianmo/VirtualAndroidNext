@@ -184,9 +184,9 @@ Kernel).
 
 The freestanding kernel image is one ELF for every host (built on the
 Linux build server); the Darwin host (`runtime/src/kernel_host_darwin.cpp`)
-runs it in-process on macOS, and the same code is meant for iOS (P2).
-Measured by `tools/spikes/darwin-m0` (results in its README) on macOS 26;
-the iPhone run is pending.
+runs it in-process on macOS, and the same code builds for iOS (P2; Darwin
+host on iOS, below). Measured by `tools/spikes/darwin-m0` (results in its
+README) on macOS 26 and on an iPhone (iOS 27.2).
 
 - Kernel package: the image ELF is the 16 KiB-aligned section
   `__TEXT,__van_kernel` of a signed Mach-O that holds nothing else but an
@@ -276,6 +276,44 @@ the iPhone run is pending.
 - Renderer: the same gfxstream pin and glue as on Linux (`gfx/`), with
   ANGLE on Metal (WebKit's ANGLE subset) loaded beside it; the guest gets
   GLES 3.0.
+
+### Darwin host on iOS
+
+The same host and contracts as above, measured on an iPhone
+(`tools/spikes/darwin-m0`, Results on an iPhone; `tools/spikes/ios-host-check`)
+where iOS differs or adds a rule:
+
+- Entitlements: `com.apple.developer.kernel.extended-virtual-addressing` is
+  required. Without it the task's address space ends at `0x71_8000_0000`,
+  below 2^39, where the window must begin, and the host's reservation
+  fails (`no space available`): the kernel cannot run. The largest
+  reservation there is 6 GiB. `increased-memory-limit` raises the jetsam
+  limit; without it the limit is about 3.3 GiB of footprint
+  (`os_proc_available_memory()` and `TASK_VM_INFO` `limit_bytes_remaining`
+  agree), and the process is killed when it is reached. Every view that
+  touched a page of RAM is charged, so the host's second view of RAM
+  counts against the same limit.
+- Packaging: the kernel package is an embedded framework
+  (`VanKernel.framework`, `van_kernel_package(... FRAMEWORK VanKernel)`),
+  signed by the application's identity with the rest of the app. Under
+  iOS's enforcement (`CS_ENFORCEMENT | CS_HARD | CS_KILL`, TXM, no
+  debugger) the alias of its `__TEXT` section executes, for sections of
+  16, 256 and 1024 MiB; nothing else may become executable: an unsigned
+  file's `PROT_EXEC` mapping fails with `EPERM`, executing anonymous memory
+  kills the process.
+- 16 KiB pages, the fault frame (`SIGBUS` for a reserved page, `SIGSEGV`
+  for a hole, FAR and ESR in the frame, resume at a modified pc, about
+  1 us per fault), the platform register cleared on every system call,
+  signal and preemption, `MADV_FREE_REUSABLE` as the only discard that
+  lowers the footprint: as on macOS.
+- Deployment target iOS 17.4 (the idle wait's `os_sync_wait_on_address`),
+  for the runtime's libraries (`cmake/toolchains/apple-ios.cmake`) and the
+  app; the launchers (`van-kernel`, `van-run`) are not built for iOS, the
+  in-process guest (`VanVM.framework`) is the only entry.
+- Renderer: gfxstream builds for iOS with `gfx/patches/ios/` (no AppKit,
+  IOKit or desktop OpenGL; the EGL translator on ANGLE), beside ANGLE for
+  `iphoneos`; the app embeds `libvan_gfx`, gfxstream's backend and ANGLE
+  as loose dylibs in `Frameworks`.
 
 ## Guest images
 

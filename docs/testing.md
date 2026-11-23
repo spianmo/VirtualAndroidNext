@@ -71,6 +71,17 @@ tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refr
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding'
 ```
 
+On an iPhone (macOS with a connected, unlocked device and a team in
+`app/Config/Signing.local.xcconfig`; `tools/dev/ios-device` picks the
+device and never prints its identifier), three scripted checks, not
+registered with CTest (they need the device): `tools/spikes/darwin-m0/ios/build.sh
+--run` (the M0 probes), `tools/spikes/ios-host-check/build.sh --run` (the
+kernel host's checks of `runtime-kernel-host-darwin` and
+`-darwin-image` in `VanHostCheck.framework`, and the kernel up to its
+console's end) and `app/scripts/install-device.sh --configuration Debug
+--check-runtime` (the app's device build, its signature, and every
+embedded framework loaded on the device).
+
 The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
 `--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use
 `TEST_RUNNER_VAN_APP_LIVE_REPOSITORY=<base>`.
