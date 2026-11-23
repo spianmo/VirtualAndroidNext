@@ -700,14 +700,16 @@ TEST(tcp_to_a_host_listener_both_ways)
     ::close(ls);
 }
 
-// Bursts of 1000 datagrams (under the queue's 1024), sent back to back, so
-// that sends land while the slirp thread takes the last ones: each burst
-// reaches the host's socket at once. A wake the thread lost (its flag left
-// set with nothing in the pipe) holds the rest of a burst until the poll's
-// timeout (about 0.5 s, libslirp's slow timer, up to 1 s).
+// Bursts of 200 datagrams, sent back to back, so that sends land while the
+// slirp thread takes the last ones: each burst reaches the host's socket
+// at once (200 small datagrams fit the receive buffer Linux allows,
+// net.core.rmem_max, while the reader keeps up in a debug build too). A
+// wake the thread lost (its flag left set with nothing in the pipe) holds
+// the rest of a burst until the poll's timeout (about 0.5 s, libslirp's
+// slow timer, up to 1 s).
 TEST(bursts_reach_the_host_at_once)
 {
-    constexpr unsigned kRounds = 5, kFrames = 1000;
+    constexpr unsigned kRounds = 10, kFrames = 200;
     uint16_t port = 0;
     const int s = bound_socket(SOCK_DGRAM, port);
     REQUIRE(s >= 0);
