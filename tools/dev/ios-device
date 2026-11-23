@@ -13,6 +13,10 @@
 #                                              (not installed: nothing to do)
 #   tools/dev/ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]
 #   tools/dev/ios-device pull <bundle id> <path in the data container> <local dir>
+#   tools/dev/ios-device push [--timeout S] <bundle id> <local file or dir> <path in the data container>
+#                                              (devicectl copy to: files that were not
+#                                              modified are skipped; default bound 1800 s)
+#   tools/dev/ios-device files <bundle id> [<path in the data container>]
 #   tools/dev/ios-device pull-logs <bundle id> <local dir> <since> <log>...
 #                                              Documents to <local dir>/Documents;
 #                                              each <log> must be there and
@@ -25,6 +29,9 @@
 #                                              go to <local dir>/stale/; exits 1
 #                                              when a log is missing or stale
 #   tools/dev/ios-device info                  model and OS version
+#   tools/dev/ios-device xcodebuild <arguments>  xcodebuild with -destination the
+#                                              device (its UDID), bounded by
+#                                              VAN_XCODEBUILD_TIMEOUT (default 3600 s)
 #
 # A launch that fails because the device is locked is tried again up to
 # VAN_IOS_LOCK_RETRIES times (default 10), 15 s apart. Every devicectl call
@@ -65,29 +72,31 @@ for x in d.get("result", {}).get("devices", []):
 if len(found) == 1:
     print(found[0]["identifier"])
     print(found[0].get("deviceProperties", {}).get("name", ""))
+    print(found[0].get("hardwareProperties", {}).get("udid", ""))
 EOF
 }
 
 device=
 name=
+udid=
 resolve() {
 	pick >"$tmp/pick"
 	device=$(sed -n 1p "$tmp/pick")
 	name=$(sed -n 2p "$tmp/pick")
+	udid=$(sed -n 3p "$tmp/pick")
 	[ -n "$device" ] || die "no single available paired iPhone (or VAN_IOS_DEVICE not found)"
 }
 
 # devicectl output without the device's identifier and name
 scrub() {
 	case "$name" in iPhone | iPad) name= ;; esac # the default names identify nothing
-	if [ -n "$name" ]; then
-		sed -e "s/$device/<device>/g" -e "s/$name/<device name>/g"
-	else
-		sed -e "s/$device/<device>/g"
-	fi
+	set -- -e "s/$device/<device>/g"
+	[ -z "$udid" ] || set -- "$@" -e "s/$udid/<device>/g"
+	[ -z "$name" ] || set -- "$@" -e "s/$name/<device name>/g"
+	sed "$@"
 }
 
-[ $# -gt 0 ] || die "usage: ios-device check|info|install|uninstall|launch|pull|pull-logs ..."
+[ $# -gt 0 ] || die "usage: ios-device check|info|install|uninstall|launch|pull|push|files|pull-logs|xcodebuild ..."
 cmd=$1
 shift
 case "$cmd" in
@@ -162,6 +171,32 @@ pull)
 	}
 	scrub <"$tmp/out"
 	;;
+push)
+	limit=1800
+	if [ $# -gt 0 ] && [ "$1" = --timeout ]; then limit=$2; shift 2; fi
+	[ $# -eq 3 ] || die "usage: ios-device push [--timeout S] <bundle id> <local file or dir> <path in the data container>"
+	[ -e "$2" ] || die "$2 does not exist"
+	resolve
+	"$to" "$limit" xcrun devicectl device copy to --device "$device" --domain-type appDataContainer \
+		--domain-identifier "$1" --source "$2" --destination "$3" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		die "copy failed"
+	}
+	scrub <"$tmp/out"
+	;;
+files)
+	[ $# -ge 1 ] && [ $# -le 2 ] || die "usage: ios-device files <bundle id> [<path in the data container>]"
+	resolve
+	set -- "$1" ${2:+--subdirectory "$2"}
+	bid=$1
+	shift
+	"$to" 120 xcrun devicectl device info files --device "$device" --domain-type appDataContainer \
+		--domain-identifier "$bid" "$@" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		die "listing failed"
+	}
+	scrub <"$tmp/out"
+	;;
 pull-logs)
 	[ $# -ge 3 ] || die "usage: ios-device pull-logs <bundle id> <local dir> <since> <log>..."
 	bid=$1 dir=$2 since=$(($3 - 120))
@@ -197,6 +232,15 @@ pull-logs)
 		echo "ios-device: $name is not this run's: moved to stale/" >&2
 	done
 	exit "$bad"
+	;;
+xcodebuild)
+	resolve
+	[ -n "$udid" ] || die "the device has no UDID"
+	rc=0
+	"$to" "${VAN_XCODEBUILD_TIMEOUT:-3600}" xcodebuild "$@" -destination "platform=iOS,id=$udid" </dev/null \
+		>"$tmp/out" 2>&1 || rc=$?
+	scrub <"$tmp/out"
+	exit "$rc"
 	;;
 *)
 	die "unknown command $cmd"
