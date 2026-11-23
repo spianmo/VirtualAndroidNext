@@ -5,7 +5,8 @@
 
 set(CMAKE_SYSTEM_NAME iOS)
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "" FORCE)
-set(CMAKE_OSX_DEPLOYMENT_TARGET 17.0 CACHE STRING "Minimum iOS version" FORCE)
+# 17.4: the kernel host's idle wait (os_sync_wait_on_address)
+set(CMAKE_OSX_DEPLOYMENT_TARGET 17.4 CACHE STRING "Minimum iOS version" FORCE)
 
 if(NOT DEFINED VAN_IOS_SDK)
     set(VAN_IOS_SDK iphoneos)

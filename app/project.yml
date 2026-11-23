@@ -9,7 +9,7 @@
 name: VirtualAndroidNext
 options:
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "17.4"
     macOS: "14.0"
   createIntermediateGroups: true
   developmentLanguage: en
@@ -22,7 +22,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     GCC_TREAT_WARNINGS_AS_ERRORS: YES
-    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.4"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     ARCHS: arm64
@@ -99,7 +99,44 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         # Device builds only; the Simulator needs no entitlement.
+        # (scripts/install-device.sh --no-entitlements generates a project
+        # without this line)
         CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
+    # The guest's frameworks and libraries for the device (README.md, The
+    # guest's frameworks), when scripts/build-core.sh --runtime made them:
+    # copied into Frameworks and signed with the app's identity (Xcode seals
+    # them into the app's signature afterwards), their notices into
+    # Acknowledgements (a core without them fails the build). Simulator
+    # builds and cores without the frameworks skip this.
+    postBuildScripts:
+      - name: Embed the guest's frameworks (device)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          [ "$PLATFORM_NAME" = iphoneos ] || exit 0
+          if [ ! -d "$VAN_CORE_DIR/VanVM.xcframework" ]; then
+            echo "note: no guest frameworks in VAN_CORE_DIR (scripts/build-core.sh --runtime): none embedded"
+            exit 0
+          fi
+          if [ ! -f "$VAN_CORE_DIR/ios-device-notices/README.txt" ]; then
+            echo "error: no notices in VAN_CORE_DIR/ios-device-notices (run scripts/build-core.sh --runtime again)"
+            exit 1
+          fi
+          notices="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Acknowledgements"
+          rm -rf "$notices"
+          cp -R "$VAN_CORE_DIR/ios-device-notices" "$notices"
+          dest="${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+          mkdir -p "$dest"
+          for fw in VanVM VanKernel; do
+            rm -rf "$dest/$fw.framework"
+            cp -R "$VAN_CORE_DIR/$fw.xcframework/ios-arm64/$fw.framework" "$dest/"
+          done
+          cp -f "$VAN_CORE_DIR"/ios-device-renderer/*.dylib "$dest/"
+          if [ "${CODE_SIGNING_ALLOWED:-NO}" = YES ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            for item in "$dest/VanVM.framework" "$dest/VanKernel.framework" "$dest"/*.dylib; do
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$item"
+            done
+          fi
 
   # The macOS development viewer (README.md, The macOS viewer): the guest
   # in this process through the runtime's C API (module VanVM over van/vm.h

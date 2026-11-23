@@ -207,20 +207,61 @@ static void blocked_child(uint64_t addr)
         m0_kv("blocked_sigsegv", "exit %d (3: the handler ran anyway, 4: the load returned)",
               WEXITSTATUS(status));
 }
+#else
+/* No fork: a thread of this process faults with the two signals blocked;
+   the process is not usable afterwards when the thread hangs (the app runs
+   this as the last step of a launch of its own). */
+static atomic_int blocked_done;
+static void* blocked_thread(void* arg)
+{
+    sigset_t s;
+    sigemptyset(&s);
+    sigaddset(&s, SIGSEGV);
+    sigaddset(&s, SIGBUS);
+    pthread_sigmask(SIG_BLOCK, &s, NULL);
+    handler_mode = MODE_FIXUP;
+    volatile uint64_t v = m0_fault_load((uint64_t)(uintptr_t)arg);
+    (void)v;
+    atomic_store(&blocked_done, handled ? 3 : 4);
+    return NULL;
+}
+
+static void blocked_in_thread(uint64_t addr)
+{
+    m0_kv("next", "fault with SIGSEGV and SIGBUS blocked");
+    m0_flush();
+    handled = 0;
+    pthread_t t;
+    pthread_create(&t, NULL, blocked_thread, (void*)(uintptr_t)addr);
+    pthread_detach(t);
+    uint64_t deadline = m0_now_ns() + 3000000000ull;
+    while (!atomic_load(&blocked_done) && m0_now_ns() < deadline)
+        usleep(1000);
+    int r = atomic_load(&blocked_done);
+    if (!r)
+        m0_kv("blocked_sigsegv", "the faulting thread hangs (still in the fault after 3 s)");
+    else
+        m0_kv("blocked_sigsegv", "the thread went on (%s)", r == 3 ? "the handler ran anyway" : "the load returned");
+}
 #endif
 
 int m0_probe_faults(int argc, char** argv)
 {
     uint64_t iters = 100000;
+    int blocked = 0;
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--iters") && i + 1 < argc)
             iters = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--blocked"))
+            blocked = 1;
         else {
             fprintf(stderr, "faults: unknown argument %s\n", argv[i]);
             return 2;
         }
     }
     m0_probe = "faults";
+    /* debugged 1: a debugger is attached, which takes the faults first */
+    m0_csflags("csflags");
 
     /* A window: page 0 reserved (PROT_NONE), page 1 a hole after deallocate. */
     uint64_t win = 0;
@@ -325,7 +366,11 @@ int m0_probe_faults(int argc, char** argv)
     mach_port_deallocate(mach_task_self(), exc_port);
 
 #if TARGET_OS_OSX
+    (void)blocked; /* a child process always runs it */
     blocked_child(win);
+#else
+    if (blocked)
+        blocked_in_thread(win);
 #endif
     sigaction(SIGSEGV, &old_segv, NULL);
     sigaction(SIGBUS, &old_bus, NULL);

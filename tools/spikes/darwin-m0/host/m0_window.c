@@ -118,6 +118,16 @@ int m0_probe_window(int argc, char** argv)
     if (kr == KERN_SUCCESS)
         vm_deallocate(mach_task_self(), (vm_address_t)a, (vm_size_t)lo);
 
+    /* 1b. The freestanding kernel's window lies above its user address
+       space, 2^39 (runtime: kUserTop): a 16 GiB reservation searched from
+       there (VM_FLAGS_ANYWHERE starts at the given address). */
+    a = 1ull << 39;
+    kr = m0_reserve(&a, 16 * GIB, 0, 0);
+    m0_kv("reserve_16g_from_2p39", "%s at %#llx", m0_kr(kr), (unsigned long long)(kr == KERN_SUCCESS ? a : 0));
+    if (kr == KERN_SUCCESS)
+        vm_deallocate(mach_task_self(), (vm_address_t)a, (vm_size_t)(16 * GIB));
+    m0_kv("kernel_window_possible", "%s", kr == KERN_SUCCESS && a >= (1ull << 39) ? "yes" : "no");
+
     /* 2. Fixed bases (16 GiB each) a link address could use. */
     static const uint64_t bases[] = {0x300000000ull, 0x400000000ull, 0x800000000ull, 0x1000000000ull,
                                      0x4000000000ull, 0x10000000000ull, 0x400000000000ull};
@@ -135,6 +145,9 @@ int m0_probe_window(int argc, char** argv)
 
     /* 3. The probe window: 64 GiB (or less) anywhere. */
     uint64_t wsize = lo < 64 * GIB ? M0_ALIGN_DOWN(lo / 2, GIB) : 64 * GIB, win = 0;
+    /* RAM views at window + 1 GiB, 16 KiB maps in the last 320 MiB */
+    if (!m0_check("window_at_least_2_gib", wsize >= 2 * GIB))
+        return 1;
     if (!m0_check("reserve_window", m0_reserve(&win, wsize, 0, GIB - 1) == KERN_SUCCESS))
         return 1;
     m0_kv("window", "%#llx +%llu GiB", (unsigned long long)win, (unsigned long long)(wsize / GIB));
@@ -223,7 +236,11 @@ int m0_probe_window(int argc, char** argv)
 
     /* 7. 16 KiB mappings inside the window, vmalloc-style: map one entry page
        at a time and give it back to the reservation. */
-    uint64_t n = 20000, vm = win + 8 * GIB;
+    /* at the window's end, after the RAM view (the window is small on iOS
+       without extended virtual addressing) */
+    uint64_t n = 20000, vm = win + wsize - n * M0_HOST_PAGE;
+    m0_kv("vmalloc_area", "window + %llu MiB, %llu pages", (unsigned long long)((vm - win) / MIB),
+          (unsigned long long)n);
     t0 = m0_now_ns();
     int ok = 1;
     for (uint64_t i = 0; i < n; i++) {

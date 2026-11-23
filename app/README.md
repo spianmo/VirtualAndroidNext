@@ -1,12 +1,14 @@
 # app
 
-The iOS application (SwiftUI, iOS 17+, iPhone and iPad) and the macOS
+The iOS application (SwiftUI, iOS 17.4+, iPhone and iPad) and the macOS
 development viewer (The macOS viewer). The iOS application today is the
 image library: browse every stock Android emulator image of Google's SDK
 repository, any API level, with Android 17 (API 37.0, `default`) selected by
 default; accept the licence; download, verify and install; prepare the boot
-inputs of a virtual device. It cannot boot Android yet: the kernel and the
-A64 engine are not part of the app, and the Device screen says so.
+inputs of a virtual device. It cannot boot Android yet: device builds
+embed the kernel package, the in-process guest (with the A64 engine) and
+the renderer (The guest's frameworks), but the app does not call them,
+and the Device screen says so.
 
 ## What this component owns
 
@@ -23,7 +25,10 @@ A64 engine are not part of the app, and the Device screen says so.
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator) |
-| `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework` |
+| `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device (The guest's frameworks) |
+| `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
+| `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
+| `Tests/Scripts/` | `test_notices.py` (`app-notices`) |
 | `scripts/test.sh` | the build and test entry point |
 | `scripts/make-test-image.py` | synthetic image archive for the model tests (from `images/tests/pylib/synthimage.py`) |
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
@@ -77,7 +82,10 @@ binary dir: `app-build-and-model-tests` (`--no-simulator`) and
 iPhone Simulator); `app-viewer-build` (integration, macOS, a build with
 `van_vm`, the kernel package and the renderer) runs `build-viewer.sh` on
 the same build directory; `app-key-table` (tooling) compares the key
-lists. The model tests include `GuestInputTests` (the key maps against the
+lists; `app-notices` (tooling) runs `notices.py` on a made-up prefix,
+kernel image and bundles: `stage` writes every notice and refuses a prefix
+that lacks one, `check` fails a bundle without them (or without the
+kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip).
 
@@ -167,6 +175,55 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   the instance's boot.json and `versions.txt` (the viewer, macOS, the
   renderer, the image).
 
+## The guest's frameworks (iPhone)
+
+The device build embeds the in-process guest and the renderer when the
+core has them:
+
+```sh
+app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
+    --gfx-prefix <gfxstream prefix for iphoneos with ANGLE>   # gfx/README.md, Building
+app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-entitlements]
+```
+
+- `build-core.sh --runtime` builds one `ios-device` tree
+  (`<core>/ios-device-runtime`, runtime/README.md, iOS) and makes
+  `<core>/VanVM.xcframework` (`VanVM.framework` with `van/vm.h` and the
+  module `VanVM`), `<core>/VanKernel.xcframework` (the kernel package),
+  `<core>/ios-device-renderer/` (`libvan_gfx.dylib` with an `@loader_path`
+  run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`) and
+  `<core>/ios-device-notices/` (`notices.py stage`; it refuses a prefix
+  without ANGLE's or gfxstream's licence or one of `gfx/angle.env`'s
+  `ANGLE_NOTICES`).
+- The app's post-build phase copies them into `Frameworks` of a device
+  build and signs each with the app's identity; Xcode then seals them into
+  the app's signature. Simulator builds and a core without them embed
+  nothing. Swift does not link them yet (the Device screen does not boot).
+- Notices: the same phase copies `<core>/ios-device-notices` to
+  `Acknowledgements/` in the bundle (sealed with it; a core that has the
+  frameworks but no notices fails the build): `README.txt` (which notice
+  covers which binary); `VirtualAndroidNext/` (the project's GPL-2.0
+  `LICENSE`, `LICENSES.md`, `SOURCE`: the revision built) for the app,
+  `VanVM.framework` and `libvan_gfx.dylib`; `linux/NOTICE` for
+  `VanKernel.framework` (GPL-2.0; the upstream tarball and its SHA-256 of
+  `kernel/source.env`, the patch series' count and last tree, the
+  configuration fragments, the revision, the image's SHA-256 and version
+  banner); `gfxstream/` (Apache-2.0 `LICENSE`, `third_party/` licences,
+  `patches/`, `source.env`, `build.env`) for `libgfxstream_backend.dylib`;
+  `angle/` (BSD-3-Clause `LICENSE`, `third_party/<name>/` for each
+  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`. The app does not
+  show them yet.
+- `install-device.sh` builds in a fresh derived-data directory, requires
+  `codesign --verify --deep --strict`, every embedded item signed by the
+  app's team and every embedded binary's notices (`notices.py check`),
+  installs with `tools/dev/ios-device` and with
+  `--check-runtime` (Debug) launches the app with
+  `-VANCheckEmbeddedRuntime YES`: it loads each framework and library on
+  the device, looks up one symbol of each and exits 0 when all are there.
+  `--no-entitlements` builds without the kernel memory entitlements, under
+  the bundle id `<VAN_BUNDLE_ID>.noentitlements` (the guest cannot run
+  there: docs/architecture.md, Darwin host on iOS).
+
 ## Signing
 
 - Simulator: no team, no entitlements; the defaults work.
@@ -176,8 +233,11 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   `com.apple.developer.kernel.increased-memory-limit` and
   `com.apple.developer.kernel.extended-virtual-addressing`
   (`Support/VirtualAndroidNext.entitlements`); both need a paid Apple
-  Developer team with the capabilities enabled on the App ID. No Team ID or
-  signing identity goes into a tracked file.
+  Developer team with the capabilities enabled on the App ID, and a
+  provisioning profile for the bundle id that carries them (Xcode makes one
+  with `-allowProvisioningUpdates` when it has the team's account in
+  Settings > Accounts; without an account only existing profiles are
+  used). No Team ID or signing identity goes into a tracked file.
 
 ## Contracts
 
@@ -292,6 +352,7 @@ instance at a time; asking again while it runs shows that run's progress.
 |---|---|
 | `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
+| `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
@@ -314,7 +375,7 @@ and install; installed list with delete; storage usage; boot plan from
 and the launch options.
 
 Not yet in the iOS app: booting (the in-process guest runs in the macOS
-viewer; the iOS build of the runtime and the renderer is P2), display,
-input and the host bridges. Downloads run in a foreground URLSession: leaving the app for
+viewer; the device build embeds the guest's frameworks, which load on an
+iPhone, but nothing calls them), display, input and the host bridges. Downloads run in a foreground URLSession: leaving the app for
 long can interrupt a transfer, which then resumes from its saved data where
 the server allowed it. There is no app icon.

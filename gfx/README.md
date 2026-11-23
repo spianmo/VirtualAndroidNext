@@ -31,14 +31,14 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `angle.env` | the pinned ANGLE (WebKit's ANGLE subset) for Apple hosts: revision, tree digest, the notices of what it compiles in |
 | `third_party/chromium/LICENSE` | Chromium's licence (BSD-3-Clause), unchanged from chromium/src, the notice of the zlib wrapper ANGLE compiles in |
 | `cmake/VanGfxPrefix.cmake` | the check of a gfxstream prefix against the checkout's patch sets (gfxstream, ANGLE) |
-| `patches/` | our patches to the pinned gfxstream (below), applied by the build script; `patches/apple/` on Apple hosts only; `patches/angle/` to ANGLE |
-| `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on macOS) |
-| `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS) |
+| `patches/` | our patches to the pinned gfxstream (below), applied by the build script; `patches/apple/` on Apple hosts only; `patches/ios/` for iOS SDKs only; `patches/angle/` to ANGLE |
+| `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
+| `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
 | `tests/` | `gfx-services`, `gfx-frame-pacing` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
-(`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS, when
+(`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
 `VAN_GFXSTREAM_PREFIX` names a built prefix). No third-party code is in the
 repository (only Chromium's licence text); gfxstream and ANGLE are fetched
 at build time and patched with `patches/`.
@@ -80,6 +80,15 @@ gfx/scripts/build-gfxstream.sh --work <dir> --angle <angle dir>/prefix-macosx
 cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
 ```
 
+For an iPhone (on a Mac) the same with the iOS SDK:
+
+```sh
+gfx/scripts/build-angle.sh --work <angle dir> --sdk iphoneos      # -> <angle dir>/prefix-iphoneos
+gfx/scripts/build-gfxstream.sh --work <dir> --sdk iphoneos --angle <angle dir>/prefix-iphoneos
+                                                                   # -> <dir>/prefix-iphoneos
+cmake --preset ios-device -B <build> -DVAN_ENABLE="devices;gfx" -DVAN_GFXSTREAM_PREFIX=<dir>/prefix-iphoneos
+```
+
 `build-angle.sh` reads `angle.env`, fetches WebKit at that revision
 (sparse and shallow: `Source/ThirdParty/ANGLE`, `Configurations`,
 `Tools/ccache`; `--source` takes an existing tree), refuses a source whose
@@ -102,33 +111,46 @@ the SDK. A source the build compiles from a `third_party/` directory
 outside `ANGLE_THIRD_PARTY_DIRS` (each with its notice) fails the build, as
 does a build log that names no compiled source (`xcodebuild`'s `CompileC`
 lines; `<work>/build-<sdk>.compiled` lists them). It needs Xcode's Metal
-toolchain and runs the `xcodebuild` on `PATH`. `--sdk iphoneos|iphonesimulator` builds for iOS
-(P2).
+toolchain and runs the `xcodebuild` on `PATH`. `--sdk iphoneos|iphonesimulator` builds the
+same scheme for iOS (arm64, the libraries' minimum iOS 15), into
+`<work>/prefix-<sdk>`.
 
 The script reads `source.env`, downloads GitHub's archive of the pinned
 commit, checks its SHA-256 and the commit id recorded in the archive,
 extracts it once per patch set and applies `patches/*.patch` in name order
-(`patch -p1`; on macOS then `patches/apple/*.patch`), builds the
-`gfxstream_backend` target (CMake, Ninja, clang when present, `-j` at most
-16; on Linux with gfxstream's bundled X11/xcb headers), and installs into
-the prefix:
+(`patch -p1`; on macOS then `patches/apple/*.patch`, and for an iOS SDK
+then `patches/ios/*.patch`), builds the `gfxstream_backend` target (CMake,
+Ninja, clang when present, `-j` at most 16; on Linux with gfxstream's
+bundled X11/xcb headers), and installs into the prefix. `--sdk
+iphoneos|iphonesimulator` (on a Mac) cross-compiles for iOS arm64 with
+CMake's iOS support and Apple's clang for that SDK, deployment target 17.4
+(the application's), into `build-<type>-<sdk>-p<patches>/` and
+`<work>/prefix-<sdk>`; its `--angle` must be ANGLE built for the same SDK
+(`ANGLE_SDK` of its `build.env`; a macOS prefix may lack the key):
 
 ```text
-<prefix>/lib/libgfxstream_backend.so (Linux), libgfxstream_backend.dylib (macOS)
-<prefix>/lib/libGLESv2.dylib (macOS, --angle: ANGLE, which also implements EGL)
+<prefix>/lib/libgfxstream_backend.so (Linux), libgfxstream_backend.dylib (macOS, iOS)
+<prefix>/lib/libGLESv2.dylib (Apple hosts, --angle: ANGLE, which also implements EGL)
 <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/features.h
 <prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env, patches/}
-<prefix>/share/angle/{LICENSE, third_party/<name>/, build.env} (macOS, --angle)
+<prefix>/share/angle/{LICENSE, third_party/<name>/, build.env} (Apple hosts, --angle)
 ```
 
 `build.env` records the patch set (`GFXSTREAM_PATCHES`: the first 12 hex
 digits of the SHA-256 of the patches' SHA-256 lines, in name order, on
-macOS followed by those of `patches/apple/`); CMake builds `libvan_gfx`
-only on a prefix with the patch set of the checkout and, on macOS, with
-ANGLE and its notices in it whose `ANGLE_PATCHES` (`share/angle/build.env`,
-the same kind of id of `patches/angle/*.patch`) is the checkout's
-(`cmake/VanGfxPrefix.cmake`), and otherwise warns that the prefix needs
-rebuilding.
+macOS followed by those of `patches/apple/`, for iOS then by those of
+`patches/ios/`) and the SDK (`GFXSTREAM_SDK`: `linux`, `macosx`,
+`iphoneos`, `iphonesimulator`); CMake builds `libvan_gfx` (on iOS too:
+`libvan_gfx.dylib` of the `ios-device` preset)
+only on a prefix built for the platform's SDK (`GFXSTREAM_SDK`, and on
+Apple platforms ANGLE's `ANGLE_SDK`: `iphoneos` for `ios`,
+`iphonesimulator` for `ios-simulator`, which share a patch set; `macosx`
+for `macos` and `linux` for `linux`, or for these two no key, as in
+prefixes from before it) with the patch set of the checkout and, on
+Apple platforms, with ANGLE and its notices in it whose `ANGLE_PATCHES`
+(`share/angle/build.env`, the same kind of id of `patches/angle/*.patch`)
+is the checkout's (`cmake/VanGfxPrefix.cmake`), and otherwise warns that
+the prefix needs rebuilding.
 
 ### Patches
 
@@ -162,6 +184,15 @@ rebuilding.
   context current and the color buffer's sync waited, with the posted
   color buffer's texture as ANGLE names it (the translator's
   `glGetGlobalTexName`) and its size (Frames).
+- `ios/0001-host-renderer-for-ios.patch` (Apache-2.0; iOS builds only,
+  after the Apple ones): the backend builds for iOS, which has no AppKit,
+  IOKit, libproc or desktop OpenGL: the executable's path from
+  `_NSGetExecutablePath()`, no disk kind, the EGL translator's host engine
+  is its EGL one (ANGLE) with the window functions for a `CALayer` or
+  `UIView` (`ios_native.mm`) and no host video frames, no native
+  sub-windows (the host presents the IOSurfaces), UIKit, QuartzCore and
+  IOSurface linked, and every symbol resolved at link time (no flat
+  namespace). macOS builds are unchanged.
 - `angle/0001-metal-wait-for-committed-buffers-only.patch` (BSD-3-Clause,
   as the ANGLE file), from libva_gfx: before a CPU access ANGLE's Metal
   command queue waits only for committed command buffers up to the
@@ -173,7 +204,8 @@ The download, the configure and the build are bounded
 (`VAN_GFX_FETCH_TIMEOUT`, `VAN_GFX_CONFIGURE_TIMEOUT`,
 `VAN_GFX_BUILD_TIMEOUT`); `--jobs` defaults to the CPU count and is capped
 at 16. `--check-pin` validates `source.env` only (`build-angle.sh
---check-pin`: `angle.env`). Linux and macOS (iOS with P2). `libvan_gfx`
+--check-pin`: `angle.env`). Linux, macOS and iOS (device; the Simulator's
+build is not tried). `libvan_gfx`
 exports `van_gfx_*` only (version script; on macOS an exported symbols
 list), links `libgfxstream_backend` through its RUNPATH, and is built with
 `van_target_defaults`.
@@ -302,9 +334,9 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-frame-pacing` | unit (every host) | the frame thread's pacing without a renderer: no frame without a post, one frame per post when the thread keeps up, coalesced posts with the last one presented, none while idle, a prompt stop; the surface ring never picks the last written surface or one in use while another is free |
 | `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
 | `gfx-source-pin` | tooling | `source.env` is well formed |
-| `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them |
+| `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them, `--sdk iphoneos` with ANGLE not built for it, and an unknown `--sdk` |
 | `gfx-angle-script` | tooling | `scripts/build-angle.sh` with stub tools on a made-up pinned tree: a `--source` tree with the pinned files builds, one with a changed file or without `Tools/ccache`, and a git checkout at another commit, are refused before the build; every notice is installed, `build.env` records the tree digest; a compiled third-party source without a notice, or a log naming no compiled source, fails |
-| `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux and macOS; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, or a gfxstream id without `patches/apple/` fail; the ids are the shell scripts' |
+| `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS, iOS and the iOS Simulator, on Linux and macOS also without a recorded SDK; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, a gfxstream id without `patches/apple/`, an `iphoneos` prefix or ANGLE for `iphoneos` fail, on iOS a macOS prefix (no `patches/ios/`), no ANGLE, an `iphonesimulator` prefix (and the reverse for the Simulator), ANGLE for the other SDK or no recorded SDK; the ids are the shell scripts' |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
@@ -387,8 +419,10 @@ surface present path (IOSurfaces by a GPU blit, Frames) and the readback
 path; API 37.0 boots to its launcher with it (runtime's
 `runtime-android-boot-darwin`). What remains:
 
-1. iOS: gfxstream and ANGLE for `iphoneos`/`iphonesimulator`
-   (`build-angle.sh --sdk`; gfxstream's iOS build is not done).
-2. Package `van_gfx` as a framework; the runtime resolves the same symbols.
+1. iOS: ANGLE, gfxstream and `libvan_gfx` build for `iphoneos`
+   (Building; `app/scripts/build-core.sh --runtime` stages them for the
+   app); none of it has drawn on an iPhone yet.
+2. Package `van_gfx` as a framework (today three loose dylibs in the app's
+   `Frameworks`); the runtime resolves the same symbols.
 3. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
    guest through `map_user_memory`.

@@ -5,9 +5,9 @@
 # (in name order), builds its host renderer library and installs what
 # libvan_gfx needs into a private prefix:
 #
-#   <prefix>/lib/libgfxstream_backend.so (Linux), .dylib (macOS)
+#   <prefix>/lib/libgfxstream_backend.so (Linux), .dylib (macOS, iOS)
 #   <prefix>/lib/libGLESv2.dylib       ANGLE (with its EGL) beside it
-#                                      (macOS, --angle)
+#                                      (Apple hosts, --angle)
 #   <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/
 #                                      the RenderLib API headers
 #   <prefix>/share/gfxstream/          LICENSE, third_party/<name>/LICENSE*,
@@ -19,17 +19,23 @@
 # usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
 #            [--archive <file>] [--cc <cc>] [--cxx <c++>]
 #            [--build-type Release|RelWithDebInfo|Debug] [--angle <ANGLE prefix>]
+#            [--sdk macosx|iphoneos|iphonesimulator]
 #        build-gfxstream.sh --check-pin
 #
 # Layout of <work>: dl/ (the archive), src-<commit>-p<patches>/ (extracted
 # and patched once per patch set), build-<build type>-p<patches>/ (CMake,
-# incremental); the prefix defaults to <work>/prefix. <patches> is the patch
+# incremental; build-<build type>-<sdk>-p<patches>/ for iOS); the prefix
+# defaults to <work>/prefix (<work>/prefix-<sdk> for iOS). <patches> is the patch
 # set's id (gfx_patch_id below, also in build.env as GFXSTREAM_PATCHES;
 # gfx/CMakeLists.txt builds libvan_gfx only on a prefix with the same id).
 # Linux aarch64 and macOS arm64. On macOS gfx/patches/apple/*.patch follow
 # (in name order, part of the patch set's id there), and --angle names the
 # prefix of gfx/scripts/build-angle.sh, whose libraries are installed beside
-# the renderer (it loads them from its own directory). Ninja runs with
+# the renderer (it loads them from its own directory). --sdk iphoneos or
+# iphonesimulator (on macOS) cross-compiles for iOS arm64 (deployment target
+# 17.4, as the application) with CMake's iOS support and Apple's clang,
+# with gfx/patches/ios/*.patch after the Apple ones (part of the id); --angle
+# then names ANGLE built for the same SDK (build-angle.sh --sdk). Ninja runs with
 # --jobs (default: the CPU count), at most 16 (the shared build server's
 # limit). The download, the configure and the build are bounded by
 # VAN_GFX_FETCH_TIMEOUT (default 600 s), VAN_GFX_CONFIGURE_TIMEOUT (default
@@ -69,7 +75,8 @@ sha256_of() {
 
 # The patch set's id: the first 12 hex digits of the SHA-256 of the lines
 # "<SHA-256 of the patch>" of gfx/patches/*.patch in name order, then on
-# macOS of gfx/patches/apple/*.patch in name order ("none" without
+# macOS of gfx/patches/apple/*.patch in name order, for an iOS SDK then of
+# gfx/patches/ios/*.patch in name order ("none" without
 # patches).
 gfx_patches() {
 	for f in "$gfx"/patches/*.patch; do
@@ -77,6 +84,11 @@ gfx_patches() {
 	done | LC_ALL=C sort
 	if [ "$(uname -s)" = Darwin ]; then
 		for f in "$gfx"/patches/apple/*.patch; do
+			[ -f "$f" ] && echo "$f"
+		done | LC_ALL=C sort
+	fi
+	if [ "${ios:-no}" = yes ]; then
+		for f in "$gfx"/patches/ios/*.patch; do
 			[ -f "$f" ] && echo "$f"
 		done | LC_ALL=C sort
 	fi
@@ -96,7 +108,7 @@ gfx_patch_id() {
 	rm -f "$ids"
 }
 
-work= prefix= jobs= archive= cc= cxx= build_type=Release angle=
+work= prefix= jobs= archive= cc= cxx= build_type=Release angle= sdk=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--check-pin)
@@ -112,7 +124,8 @@ while [ $# -gt 0 ]; do
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
 	--angle) angle=$2; shift 2 ;;
-	-h | --help) sed -n '3,36p' "$0"; exit 0 ;;
+	--sdk) sdk=$2; shift 2 ;;
+	-h | --help) sed -n '3,41p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -123,11 +136,28 @@ Linux) libname=libgfxstream_backend.so ;;
 Darwin) libname=libgfxstream_backend.dylib ;;
 *) die "only Linux and macOS hosts are supported" ;;
 esac
+case "$sdk" in
+'') ;;
+macosx | iphoneos | iphonesimulator)
+	[ "$(uname -s)" = Darwin ] || die "--sdk is for macOS hosts"
+	;;
+*) die "bad --sdk $sdk" ;;
+esac
+# the iOS SDKs cross-compile: their own build tree and prefix
+sdk_name=$sdk
+[ -n "$sdk_name" ] || { [ "$(uname -s)" = Darwin ] && sdk_name=macosx || sdk_name=linux; }
+ios=no
+case "$sdk" in iphoneos | iphonesimulator) ios=yes ;; esac
 if [ -n "$angle" ]; then
 	[ "$(uname -s)" = Darwin ] || die "--angle is for macOS"
 	[ -f "$angle/lib/libGLESv2.dylib" ] && [ -d "$angle/share/angle/third_party" ] ||
 		die "$angle has no lib/libGLESv2.dylib or share/angle/third_party (gfx/scripts/build-angle.sh)"
 	angle=$(cd "$angle" && pwd)
+	# ANGLE for the same SDK (a macOS prefix may predate ANGLE_SDK)
+	angle_sdk=$(sed -n 's/^ANGLE_SDK=//p' "$angle/share/angle/build.env" 2>/dev/null)
+	if [ "$angle_sdk" != "$sdk_name" ] && { [ -n "$angle_sdk" ] || [ "$ios" = yes ]; }; then
+		die "$angle is ANGLE for '${angle_sdk:-macosx}', not $sdk_name (build-angle.sh --sdk $sdk_name)"
+	fi
 fi
 case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
 for tool in cmake ninja curl tar gzip patch; do
@@ -148,7 +178,9 @@ build_timeout=${VAN_GFX_BUILD_TIMEOUT:-3600}
 
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-[ -n "$prefix" ] || prefix="$work/prefix"
+if [ -z "$prefix" ]; then
+	if [ "$ios" = yes ]; then prefix="$work/prefix-$sdk"; else prefix="$work/prefix"; fi
+fi
 case "$prefix" in /*) ;; *) prefix="$(pwd)/$prefix" ;; esac
 short=$(echo "$GFXSTREAM_COMMIT" | cut -c1-12)
 t0=$(date +%s)
@@ -197,25 +229,37 @@ if [ ! -f "$src/.van-extracted" ]; then
 fi
 
 # ---- configure and build ---------------------------------------------------------
-build="$work/build-$build_type-p$patch_id"
+tag=
+[ "$ios" = no ] || tag="-$sdk"
+if [ "$ios" = yes ]; then
+	build="$work/build-$build_type-$sdk-p$patch_id"
+else
+	build="$work/build-$build_type-p$patch_id"
+fi
 # On Linux the standalone build uses the X11/xcb headers gfxstream bundles;
 # no system X11 development packages are needed. The Vulkan decoder is
 # always built at this revision; van_gfx keeps it off at run time.
 if [ "$(uname -s)" = Linux ]; then
 	set -- "-DCMAKE_C_FLAGS=-I$src/third_party/x11/include" \
 		"-DCMAKE_CXX_FLAGS=-I$src/third_party/xcb/include -I$src/third_party/x11/include"
+elif [ "$ios" = yes ]; then
+	# Apple's clang for the iOS SDK (not a clang on PATH)
+	cc=$(xcrun --sdk "$sdk" --find clang)
+	cxx=$(xcrun --sdk "$sdk" --find clang++)
+	set -- -DCMAKE_SYSTEM_NAME=iOS "-DCMAKE_OSX_SYSROOT=$sdk" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+		-DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER
 else
 	set --
 fi
 bounded "$configure_timeout" cmake -S "$src" -B "$build" -G Ninja -Wno-dev \
 	-DCMAKE_BUILD_TYPE="$build_type" \
 	-DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" "$@" \
-	>"$work/configure-$build_type.log" 2>&1 ||
-	{ tail -20 "$work/configure-$build_type.log" >&2; die "configure failed ($work/configure-$build_type.log)"; }
+	>"$work/configure-$build_type$tag.log" 2>&1 ||
+	{ tail -20 "$work/configure-$build_type$tag.log" >&2; die "configure failed ($work/configure-$build_type$tag.log)"; }
 t2=$(date +%s)
 bounded "$build_timeout" ninja -C "$build" -j "$jobs" gfxstream_backend \
-	>"$work/build-$build_type.log" 2>&1 ||
-	{ tail -30 "$work/build-$build_type.log" >&2; die "build failed ($work/build-$build_type.log)"; }
+	>"$work/build-$build_type$tag.log" 2>&1 ||
+	{ tail -30 "$work/build-$build_type$tag.log" >&2; die "build failed ($work/build-$build_type$tag.log)"; }
 t3=$(date +%s)
 lib="$build/$libname"
 [ -f "$lib" ] || die "$lib was not built"
@@ -250,6 +294,7 @@ gfx_patches | while IFS= read -r p; do cp "$p" "$stage/share/gfxstream/patches/"
 	echo "GFXSTREAM_ARCHIVE_SHA256=$digest"
 	echo "GFXSTREAM_PATCHES=$patch_id"
 	echo "BUILD_TYPE=$build_type"
+	echo "GFXSTREAM_SDK=$sdk_name"
 	echo "CC=\"$($cc --version | head -1)\""
 	echo "CXX=\"$($cxx --version | head -1)\""
 	echo "BUILT_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)"

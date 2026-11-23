@@ -2,10 +2,8 @@
 #include "van/devices/virtio/rng.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <unistd.h>
-#if defined(__APPLE__)
-#include <sys/random.h>
-#endif
 
 #include "van/devices/virtio/split_queue.h"
 
@@ -13,12 +11,17 @@ namespace van::devices::virtio {
 
 bool SystemEntropySource::fill(uint8_t* data, size_t len)
 {
+#if defined(__APPLE__)
+    // the kernel's generator (the iOS SDK declares no getentropy())
+    ::arc4random_buf(data, len);
+#else
     while (len) {
         const size_t n = std::min<size_t>(len, 256);  // getentropy() limit
         if (::getentropy(data, n) != 0) return false;
         data += n;
         len -= n;
     }
+#endif
     return true;
 }
 

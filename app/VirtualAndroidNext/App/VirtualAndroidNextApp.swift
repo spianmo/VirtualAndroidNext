@@ -5,6 +5,12 @@ import SwiftUI
 struct VirtualAndroidNextApp: App {
     @StateObject private var model = AppModel.live()
 
+    init() {
+#if os(iOS) && DEBUG
+        EmbeddedRuntimeCheck.runIfAsked()
+#endif
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
