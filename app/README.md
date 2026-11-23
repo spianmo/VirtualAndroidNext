@@ -325,7 +325,11 @@ guest), development-signed with both kernel entitlements (Signing).
   has it held; `GuestKeys.hidGoesToGuest`), except while the input method
   composes, which then gets them; the other keys reach the input method.
   Command-V pastes the host's clipboard, Command-C and Command-X copy and
-  cut in the guest, Command-A selects all (Control-A).
+  cut in the guest, Command-A selects all (Control-A). The text input
+  takes user interaction (UIKit sends presses only to such a view) and no
+  touches (its `hitTest` returns nil). That a hardware keyboard's presses
+  reach it has not been seen (the Simulator's XCUITest `typeKey` reaches
+  neither its presses nor its text input).
 - The menu: Export log bundle (the share sheet), Save screenshot (the
   renderer's readback, `van_vm_read_screen()`, as a PNG), Paste the
   clipboard (the host's text through the guest's paste).

@@ -14,6 +14,8 @@
 // Shift around them as held) while nothing is composed; the other keys
 // reach the input method. Command-V pastes the host's clipboard,
 // Command-C and Command-X copy and cut in the guest, Command-A selects all.
+// The view takes user interaction (UIKit sends presses only to such a
+// view) and no touches (hitTest: they stay the display's).
 import SwiftUI
 import UIKit
 
@@ -48,6 +50,9 @@ final class GuestTextInputView: UIView, UITextInput {
     private var controlDown = false
 
     override var canBecomeFirstResponder: Bool { true }
+
+    // no touches (the display's); interaction stays enabled for the presses
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
@@ -309,7 +314,6 @@ struct GuestTextInput: UIViewRepresentable {
     func makeUIView(context: Context) -> GuestTextInputView {
         let view = GuestTextInputView(frame: .zero)
         view.session = session
-        view.isUserInteractionEnabled = false
         view.accessibilityIdentifier = "guest.textInput"
         let text = $composition, on = $active
         view.onComposition = { text.wrappedValue = $0 }
