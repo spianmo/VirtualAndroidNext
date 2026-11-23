@@ -2,8 +2,8 @@
 //
 // Host input to the guest (Guest/): macOS and HID keys to the stock
 // qwerty2.kl's keys, the display's aspect-fit geometry and view points to
-// display pixels, a scroll as a drag, a pinch and a rotation as two
-// fingers; the log bundle's zip.
+// display pixels, host touches as fingers with ids of their own, a scroll
+// as a drag, a pinch and a rotation as two fingers; the log bundle's zip.
 import CoreGraphics
 import Foundation
 import XCTest
@@ -115,6 +115,34 @@ final class GuestInputTests: XCTestCase {
                        GuestFinger(id: 0, down: true, x: 720, y: 0))
         XCTAssertEqual(s.end(), GuestFinger(id: 0, down: false, x: 720, y: 0))
         XCTAssertNil(s.end())
+    }
+
+    func testTouchesAreFingers() {
+        var t = GuestTouchTracker<Int>()
+        // outside the display: not tracked
+        XCTAssertNil(t.began(1, at: nil))
+        XCTAssertNil(t.moved(1, to: CGPoint(x: 5, y: 5)))
+        XCTAssertNil(t.ended(1, at: nil))
+        // the lowest free id, kept until the touch ends
+        XCTAssertEqual(t.began(10, at: CGPoint(x: 100, y: 200)), GuestFinger(id: 0, down: true, x: 100, y: 200))
+        XCTAssertEqual(t.began(11, at: CGPoint(x: 300, y: 400)), GuestFinger(id: 1, down: true, x: 300, y: 400))
+        XCTAssertNil(t.began(10, at: CGPoint(x: 1, y: 1)))  // already down
+        XCTAssertEqual(t.moved(11, to: CGPoint(x: 310, y: 420)), GuestFinger(id: 1, down: true, x: 310, y: 420))
+        XCTAssertNil(t.moved(11, to: CGPoint(x: 310, y: 420)))  // no move: nothing
+        XCTAssertEqual(t.ended(10, at: CGPoint(x: 120, y: 220)), GuestFinger(id: 0, down: false, x: 120, y: 220))
+        // id 0 is free again
+        XCTAssertEqual(t.began(12, at: CGPoint(x: 1, y: 2))?.id, 0)
+        // an ended touch without a point lifts where it was
+        XCTAssertEqual(t.ended(11, at: nil), GuestFinger(id: 1, down: false, x: 310, y: 420))
+        // ten fingers at most
+        var many = GuestTouchTracker<Int>()
+        for k in 0..<10 { XCTAssertEqual(many.began(k, at: .zero)?.id, UInt32(k)) }
+        XCTAssertNil(many.began(10, at: .zero))
+        XCTAssertEqual(many.count, 10)
+        let lifted = many.liftAll()
+        XCTAssertEqual(lifted.map(\.id), Array(0..<10))
+        XCTAssertTrue(lifted.allSatisfy { !$0.down })
+        XCTAssertEqual(many.count, 0)
     }
 
     func testPinchAndRotateAreTwoFingers() {
