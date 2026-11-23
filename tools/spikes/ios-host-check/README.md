@@ -38,10 +38,20 @@ app's `Documents/<check>.log`).
 ## Results (iPhone 17 Pro Max, iOS 27.2)
 
 `VanHostCheck` (no entitlements) builds, passes `codesign --verify --deep
---strict`, installs and runs: `darwin` and `image` fail at once with
-"cannot reserve the window: (os/kern) no space available": the task's
-address space ends at `0x71_8000_0000` (`tools/spikes/darwin-m0`), below
-the window's floor of 2^39. `VanHostCheckFull` was not built: Xcode had no
-account of the team, and no profile of the team carries
-extended-virtual-addressing for its bundle id. The checks with a window
-and the kernel's boot on the iPhone are therefore not run yet.
+--strict`, installs and runs. The task's address space ends at
+`0x71_8000_0000` (`tools/spikes/darwin-m0`), below the window's floor of
+2^39, so the window cannot be reserved ("(os/kern) no space available").
+`darwin` then runs its other checks on a reservation below 2^39, and all of
+them pass on the iPhone: `VanKernelTestText.framework` found by its
+anchor, its alias run and `r-x` for current and maximum protection, never
+writable; RAM's memory entry, a second and a read-only view, protection,
+unmapping to the reservation, a 4 KiB offset refused, a discard reading
+zero in every view; the clocks, the kqueue timer and the
+`os_sync_wait_on_address` idle wait; the fault frame; RAM faulted in
+ahead; the QoS classes; errno, entropy, the executable's path and the
+stack guard. Three checks fail, all of the window's place: the
+reservation from 2^39, the window's address, and the file window, which
+the platform reserves from 1 TiB up (its mapping is not tried). `image`,
+`smp`, `release`, `stop` and `kernel` fail at the reservation.
+`VanHostCheckFull` was not built: Xcode had no account of the team, and no
+profile of the team carries extended-virtual-addressing for its bundle id.
