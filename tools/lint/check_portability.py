@@ -3,7 +3,9 @@
 """Tracked files carry no personal or site-specific values.
 
 Generic rules reject home-directory and volume paths, private network
-addresses, Apple Team IDs in build settings, and coding-session trailers.
+addresses (but the Android emulator's guest network 10.0.2.0/24, a fixed
+address plan of the guest, not a site's), Apple Team IDs in build settings,
+and coding-session trailers.
 A private denylist kept outside the repository adds the site's own values
 (account names, host names, addresses): one literal per line in
 $VAN_PRIVATE_DENYLIST or ~/.config/virtualandroidnext/denylist.txt. The check
@@ -22,7 +24,7 @@ GENERIC = [
     ("home path", re.compile(r"/Users/(?!<)[A-Za-z0-9._-]+|/home/(?!<)[A-Za-z0-9._-]+")),
     ("volume path", re.compile(r"/Volumes/(?!<)[A-Za-z0-9._ -]+")),
     ("private IPv4 address", re.compile(
-        r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
+        r"\b(?:10\.(?!0\.2\.\d)\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
     ("Apple Team ID", re.compile(r"DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10}\b")),
     ("session trailer", re.compile(r"^Claude-Session:", re.MULTILINE)),
 ]

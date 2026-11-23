@@ -39,7 +39,8 @@ registers, flags and memory.
 
 - `repository-license-headers`: SPDX header by location (`LICENSES/README.md`).
 - `repository-environment-portability`: no personal or site values
-  (`--list-rules` describes them).
+  (`--list-rules` describes them); the emulator's guest network
+  10.0.2.0/24 is not a site's address.
 - `repository-cmake-tests`: no raw `add_test`.
 - `repository-no-x18`: no host source names x18 or w18 outside a comment;
   the added lines of the kernel patches are checked by `kernel-series`
