@@ -3,8 +3,10 @@
 // The Android extension (android/android_extension.cpp) in a runtime
 // without a kernel, with a stand-in renderer (android/fake_gfx.cpp): the
 // renderer is started and torn down on threads with the kernel's host
-// signals blocked, and its DMA hook reaches no more than the one
-// goldfish_address_space allocation behind an access.
+// signals blocked and, as the freestanding kernel's host reports their
+// faults (set_host_thread_faults()), SIGSEGV unblocked, and its DMA hook
+// reaches no more than the one goldfish_address_space allocation behind
+// an access.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -58,12 +60,14 @@ TEST(renderer_threads_and_dma_bounds)
     sigaddset(&kernel, SIGALRM);
     sigaddset(&kernel, SIGIO);
     pthread_sigmask(SIG_UNBLOCK, &kernel, nullptr);
+    set_host_thread_faults(true);
     REQUIRE(rt->start(&err));
     FakeGfxState* fake = fake_state();
     REQUIRE(fake);
     CHECK_EQ(fake->inits, 1);
     CHECK(fake->init_caller.recorded && fake->init_caller.sigalrm_blocked && fake->init_caller.sigio_blocked);
     CHECK(fake->init_thread.recorded && fake->init_thread.sigalrm_blocked && fake->init_thread.sigio_blocked);
+    CHECK(!fake->init_caller.sigsegv_blocked && !fake->init_thread.sigsegv_blocked);
 
     // The DMA hook: two adjacent shared slots, adjacent host memory too.
     const VanGfxConfig& cfg = fake->config;
@@ -122,6 +126,8 @@ TEST(renderer_threads_and_dma_bounds)
           fake->teardown_caller.sigio_blocked);
     CHECK(fake->teardown_thread.recorded && fake->teardown_thread.sigalrm_blocked &&
           fake->teardown_thread.sigio_blocked);
+    CHECK(!fake->teardown_caller.sigsegv_blocked && !fake->teardown_thread.sigsegv_blocked);
+    set_host_thread_faults(false);
     rt.reset();
     ::munmap(ram, kRamSize);
 }

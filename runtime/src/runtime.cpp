@@ -250,11 +250,24 @@ private:
     std::thread thread_;
 };
 
+namespace {
+std::atomic<bool> g_host_thread_faults{false};
+}  // namespace
+
+void set_host_thread_faults(bool reported) { g_host_thread_faults.store(reported, std::memory_order_release); }
+
+void host_thread_signal_mask(sigset_t* set)
+{
+    sigfillset(set);
+    if (g_host_thread_faults.load(std::memory_order_acquire))
+        for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) sigdelset(set, s);
+}
+
 std::thread start_host_thread(std::function<void()> fn)
 {
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old);
+    sigset_t mask, old;
+    host_thread_signal_mask(&mask);
+    pthread_sigmask(SIG_SETMASK, &mask, &old);
     std::thread t(std::move(fn));
     pthread_sigmask(SIG_SETMASK, &old, nullptr);
     return t;
@@ -570,9 +583,9 @@ bool Runtime::start(std::string* error)
     if (started_) return true;
     if (stopped_) return fail(error, "the runtime has stopped");
     {
-        // The loops' threads inherit a mask with every signal blocked.
+        // The loops' threads inherit the host threads' mask.
         sigset_t all, old;
-        sigfillset(&all);
+        host_thread_signal_mask(&all);
         pthread_sigmask(SIG_SETMASK, &all, &old);
         virtio_loop_->start();
         device_loop_->start();

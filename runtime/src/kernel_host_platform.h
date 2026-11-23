@@ -103,7 +103,7 @@ uint64_t monotonic_ns();
 uint64_t continuous_ns();
 uint64_t realtime_ns();
 
-// The timer: a thread of its own (every signal blocked) calls expired()
+// The timer: a host thread of its own (start_host_thread()) calls expired()
 // at each deadline (monotonic ns), without the timer's lock (expired() may
 // call timer_set()); a period re-arms it, deadline 0 disarms it.
 // timer_set() may run on any thread.
@@ -138,6 +138,10 @@ bool read_memory(uint64_t addr, void* out, size_t len);
 // Writes what a fatal fault's report needs to map its addresses to code
 // to fd (async-signal-safe): Linux, /proc/self/maps; Darwin, nothing
 void write_maps(int fd);
+
+// The calling thread's system id and name, for a fatal fault's report
+// (async-signal-safe; the name may be empty)
+void thread_identity(uint64_t* id, char* name, size_t size);
 
 // The running executable's path (the launcher executes itself again on a
 // guest reboot)

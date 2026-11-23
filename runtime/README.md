@@ -82,8 +82,12 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   and clipboard): shared while they use it, exclusive while it is made
   and deleted.
 - Every runtime thread runs with every signal blocked
-  (`start_host_thread()`): the kernel's host signals reach only its own
-  thread.
+  (`start_host_thread()`, `host_thread_signal_mask()`): the kernel's host
+  signals reach only its own thread. The synchronous fault signals
+  (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) are the exception once
+  `set_host_thread_faults(true)`, which the freestanding kernel's host
+  sets at each run: blocked, a fault kills the process without running
+  any handler, so its report would be missing.
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
@@ -218,11 +222,12 @@ shared slots) and the renderer's own memory in the area
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
 
-The renderer is created and torn down on threads with every signal blocked
+The renderer is created and torn down on host threads
 (`start_host_thread()`), so all of its threads block the kernel's host
-signals, and every callback into it from the kernel's thread (pipe
-callbacks, goldfish_sync's host-wait trigger) runs with every signal
-blocked. The services' writes into the area (`address_space_write`,
+signals (with the freestanding kernel's host, not the fault signals:
+the host reports their faults), and every callback into it from the
+kernel's thread (pipe callbacks, goldfish_sync's host-wait trigger) runs
+with the same mask. The services' writes into the area (`address_space_write`,
 camera frames) go through `host_range()` too. Before loading it the extension
 puts the C library's `libm.so.6` into the global scope (llvmpipe's JIT
 resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
@@ -678,9 +683,16 @@ The bridge's errors are Linux errno values on both.
   and V registers it returns, the platform register left as the host's;
   any other fault takes the default action, after the host wrote one
   report of it to standard error (`van-kernel: fatal SIGSEGV at pc ...,
-  address ..., code ..., on vCPU 0x<n>|on a host thread`, the kernel
-  text's range, then on Linux `/proc/self/maps` to map the pc to its
-  module).
+  address ..., code ..., on vCPU 0x<n>|on a host thread (thread <system
+  id> "<name>"); lr ..., sp ..., frames <return addresses of the frame
+  chain>`, the kernel text's range, then on Linux `/proc/self/maps` to map
+  the addresses to their modules); a second thread's fatal fault waits up
+  to 2 s for the first one's report. Every host thread of the run leaves
+  the fault signals unblocked (`set_host_thread_faults()`), so a fault of
+  the device runtime's or the renderer's threads is reported too; a
+  thread whose stack overflowed without an alternate signal stack (the
+  renderer's own threads have none) cannot run the handler and dies
+  unreported.
 - Engine profile (`engine_profile = <dir>`): the engine is created with
   `VAN_ENGINE_F_PROFILE` (block entry counts by content hash,
   `engine/README.md`), and the host counts each vCPU's runs' exits by kind
@@ -797,9 +809,11 @@ vCPU's identity 300 ms late (the vCPU's first faults reach the hook all
 the same) and a stall threshold of 1 s that nothing reaches;
 `runtime-kernel-host-stall` runs the image's stall mode (1.5 s in a loop
 that never takes the timer's pending bit), which the watchdog reports
-once, its first sample in that loop; before that a child process whose
-host thread faults while the image spins must die of SIGSEGV with the
-host's report of the fault. `runtime-kernel-host-smp` (16 KiB host pages)
+once, its first sample in that loop; before that two child processes
+whose host thread faults while the image spins must die of SIGSEGV with
+the host's report of the fault: a thread of the process, and a thread
+started by a thread of the runtime's (`start_host_thread()`), as a
+renderer starts its own, named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
 runs the image's smp mode with four vCPUs: the other three started (a
 start of vCPU 0, of one beyond the count and a second start refused),
 each one's idle wait ended by a kernel bit in its pending word and a
@@ -857,7 +871,8 @@ adb forward's port line, and the C ABI as the kernel calls it.
 `runtime-android` runs the Android extension in a runtime on fake RAM with
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
-calling thread does not, and its DMA hook answers only ranges inside one
+calling thread does not, and leave SIGSEGV unblocked
+(`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
 shared slot (not into the adjacent slot, the free space or past the area).
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a

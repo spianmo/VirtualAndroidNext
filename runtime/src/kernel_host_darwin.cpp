@@ -489,6 +489,13 @@ bool read_memory(uint64_t addr, void* out, size_t len)
 
 void write_maps(int) {}
 
+void thread_identity(uint64_t* id, char* name, size_t size)
+{
+    *id = 0;
+    pthread_threadid_np(nullptr, id);
+    if (size && pthread_getname_np(pthread_self(), name, size) != 0) name[0] = 0;
+}
+
 std::string self_executable()
 {
     uint32_t size = 0;

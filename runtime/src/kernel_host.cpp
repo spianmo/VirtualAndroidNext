@@ -70,6 +70,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <mutex>
 #include <string>
@@ -1395,11 +1396,14 @@ HostServices g_services;
 
 // ---- faults of kernel code ----
 
+// return addresses of a fatal fault's frame chain in its report
+constexpr int kFatalFrames = 16;
+
 void set_fault_hook(van_bridge_fault_fn hook) { g_host.fault_hook.store(hook, std::memory_order_release); }
 
-// Async-signal-safe text: a string, a number in hex
+// Async-signal-safe text: a string, a number in hex or decimal
 struct FaultLine {
-    char buf[256];
+    char buf[1024];
     size_t len = 0;
     void put(const char* s)
     {
@@ -1418,20 +1422,48 @@ struct FaultLine {
         d[2 + n] = 0;
         put(d);
     }
+    void dec(uint64_t v)
+    {
+        char rev[21];
+        int n = 0;
+        do {
+            rev[n++] = static_cast<char>('0' + v % 10);
+            v /= 10;
+        } while (v && n < 20);
+        char d[21];
+        for (int i = 0; i < n; i++) d[i] = rev[n - 1 - i];
+        d[n] = 0;
+        put(d);
+    }
 };
 
 // A fault that kills the process: its signal, pc, fault address, the
-// thread (a vCPU or another), the kernel's text, and the process's
-// mappings (Linux), to kernel.log; once
-void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
+// thread (a vCPU or another, with its system id and name), lr, sp and the
+// frame chain's return addresses, the kernel's text, and the process's
+// mappings (Linux), to kernel.log; once. A second thread's fatal fault
+// waits for the first one's report (up to 2 s) before it ends the process.
+void report_fatal_fault(int sig, const siginfo_t* si, const void* ctx)
 {
-    static std::atomic<bool> reported{false};
-    if (reported.exchange(true)) return;
+    // 0: none, 1: being written, 2: written
+    static std::atomic<int> state{0};
+    int none = 0;
+    if (!state.compare_exchange_strong(none, 1, std::memory_order_acq_rel)) {
+        for (int i = 0; i < 200 && state.load(std::memory_order_acquire) != 2; i++) {
+            timespec ts{0, 10000000};
+            nanosleep(&ts, nullptr);
+        }
+        return;
+    }
+    van_bridge_fault f{};
+    plat::fault_read(ctx, si, f);
     const int cpu = vcpu_of_thread();
+    uint64_t tid = 0;
+    char name[32] = {};
+    plat::thread_identity(&tid, name, sizeof(name));
     FaultLine l;
     l.put(sig == SIGBUS ? "van-kernel: fatal SIGBUS" : "van-kernel: fatal SIGSEGV");
     l.put(" at pc ");
-    l.hex(pc);
+    l.hex(f.pc);
     l.put(", address ");
     l.hex(reinterpret_cast<uint64_t>(si->si_addr));
     l.put(", code ");
@@ -1443,6 +1475,24 @@ void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
     } else {
         l.put(", on a host thread");
     }
+    l.put(" (thread ");
+    l.dec(tid);
+    l.put(" \"");
+    l.put(name);
+    l.put("\"); lr ");
+    l.hex(f.x[30]);
+    l.put(", sp ");
+    l.hex(f.sp);
+    l.put(", frames");
+    uint64_t fp = f.x[29];
+    for (int i = 0; i < kFatalFrames && fp && (fp & 7) == 0; i++) {
+        uint64_t record[2];
+        if (!plat::read_memory(fp, record, sizeof(record)) || !record[1]) break;
+        l.put(" ");
+        l.hex(record[1] & ((1ull << 48) - 1));
+        if (record[0] == fp) break;
+        fp = record[0];
+    }
     l.put("; kernel text ");
     l.hex(reinterpret_cast<uint64_t>(g_host.base));
     l.put("+");
@@ -1450,6 +1500,7 @@ void report_fatal_fault(int sig, const siginfo_t* si, uint64_t pc)
     l.put("; mappings follow\n");
     write_all(2, l.buf, l.len);
     plat::write_maps(2);
+    state.store(2, std::memory_order_release);
 }
 
 void on_fault(int sig, siginfo_t* si, void* ctx)
@@ -1469,7 +1520,7 @@ void on_fault(int sig, siginfo_t* si, void* ctx)
     }
     // not a fault the kernel handles: reported, then the default action
     // (the fault again, at once, on return)
-    report_fatal_fault(sig, si, pc);
+    report_fatal_fault(sig, si, ctx);
     signal(sig, SIG_DFL);
 }
 
@@ -2153,6 +2204,10 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         g_host.stop_requested.store(false, std::memory_order_release);
     }
     reset_run();
+    // this host's fault handler reports a fault of every other thread, so
+    // the device runtime's and the renderer's threads leave the fault
+    // signals unblocked (blocked, they would end the process unreported)
+    van::runtime::set_host_thread_faults(true);
     if (!load(*options, &why) || !platform::timer_start(timer_expired, &why)) {
         set_error(error, error_size, why.c_str());
         std::lock_guard<std::mutex> lock(g_stop.lock);

@@ -12,9 +12,12 @@
 // runtime-kernel-host-stall ("stall"): the image spins 1.5 s without
 // taking the timer's pending bit; the watchdog reports one stall whose
 // first sample's innermost kernel frame is in the image's spin(). Before
-// that, in a child process, a host thread faults while the image spins: the
-// process dies of SIGSEGV, and the host's report of the fault (its pc,
-// address and thread) is on standard error first.
+// that, in child processes, a host thread faults while the image spins:
+// one the test starts, and one a thread of the device runtime's
+// (van::runtime::start_host_thread(), whose mask a renderer's threads
+// inherit) starts, as a renderer starts its own; each process dies of
+// SIGSEGV, and the host's report of the fault (its pc, address and
+// thread, by name for the second) is on standard error first.
 //
 // runtime-kernel-host-smp ("smp"): the image's smp mode on 4 vCPUs (other
 // vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
@@ -75,6 +78,7 @@
 #include <thread>
 
 #include "van/kernel_host.h"
+#include "van/runtime/runtime.h"
 
 #ifdef __linux__
 #include <ucontext.h>
@@ -148,32 +152,51 @@ bool platform_register_kept()
 }
 #endif
 
+// The fault of a host thread: an unmapped address the optimizer cannot see
+// (a constant one is diagnosed by GCC's -Warray-bounds in optimized builds)
+void fault_now()
+{
+    static volatile uintptr_t unmapped = 8;
+    *reinterpret_cast<volatile int*>(unmapped) = 1;
+}
+
+constexpr char kRendererThread[] = "van-fault-test";
+
 // A host thread that faults while the kernel spins (this file's
 // pthread_create() returns 300 ms after the thread started, the vCPU's
-// 300 ms later; the spin lasts 1.5 s)
-[[noreturn]] void foreign_fault_child(van_kernel_host_options o, int err_fd)
+// 300 ms later; the spin lasts 1.5 s): one this thread starts, or (from
+// a renderer) one that a thread of the runtime's starts
+[[noreturn]] void foreign_fault_child(van_kernel_host_options o, int err_fd, bool from_renderer)
 {
     dup2(err_fd, 2);
-    std::thread([] {
+    std::thread([from_renderer] {
         usleep(1000000);
-        // An unmapped address the optimizer cannot see (a constant one is
-        // diagnosed by GCC's -Warray-bounds in optimized builds).
-        static volatile uintptr_t unmapped = 8;
-        *reinterpret_cast<volatile int*>(unmapped) = 1;
+        if (!from_renderer) fault_now();
+        // the run has begun: the runtime's threads have their mask
+        van::runtime::start_host_thread([] {
+            std::thread([] {
+#ifdef __APPLE__
+                pthread_setname_np(kRendererThread);
+#else
+                pthread_setname_np(pthread_self(), kRendererThread);
+#endif
+                fault_now();
+            }).join();
+        }).join();
     }).detach();
     char error[512] = {};
     van_kernel_host_run(&o, error, sizeof(error));
     _exit(0);  // the fault did not end the process
 }
 
-bool foreign_fault_test(const van_kernel_host_options& o)
+bool foreign_fault_test(const van_kernel_host_options& o, bool from_renderer)
 {
     int fds[2];
     if (pipe(fds) != 0) return false;
     const pid_t pid = fork();
     if (pid == 0) {
         close(fds[0]);
-        foreign_fault_child(o, fds[1]);
+        foreign_fault_child(o, fds[1], from_renderer);
     }
     close(fds[1]);
     std::string err;
@@ -183,14 +206,17 @@ bool foreign_fault_test(const van_kernel_host_options& o)
     int status = 0;
     waitpid(pid, &status, 0);
     const size_t at = err.find("van-kernel: fatal SIGSEGV at pc ");
-    const bool reported = at != std::string::npos && err.find(", address 0x8", at) != std::string::npos &&
-                          err.find(", on a host thread", at) != std::string::npos;
-    std::fprintf(stderr, "foreign fault: child %s %d; report %s\n", WIFSIGNALED(status) ? "signal" : "status",
-                 WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status), reported ? "found" : "missing");
-    if (at != std::string::npos) {
-        const size_t end = err.find('\n', at);
-        std::fprintf(stderr, "  %s\n", err.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str());
-    }
+    const size_t end = at == std::string::npos ? std::string::npos : err.find('\n', at);
+    const std::string line = at == std::string::npos ? std::string() : err.substr(at, end - at);
+    const bool reported = line.find(", address 0x8,") != std::string::npos &&
+                          line.find(", on a host thread (thread ") != std::string::npos &&
+                          line.find("; lr 0x") != std::string::npos && line.find(", sp 0x") != std::string::npos &&
+                          (!from_renderer || line.find(std::string("\"") + kRendererThread + "\"") != std::string::npos);
+    std::fprintf(stderr, "foreign fault (%s): child %s %d; report %s\n",
+                 from_renderer ? "a renderer's thread" : "a thread of the process",
+                 WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status),
+                 reported ? "found" : "missing");
+    if (!line.empty()) std::fprintf(stderr, "  %s\n", line.c_str());
     return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && reported;
 }
 
@@ -198,9 +224,11 @@ int stall_test(van_kernel_host_options& o)
 {
     o.cmdline = "mem=4M stall";
     // first, before this process runs a kernel (once per process)
-    if (!foreign_fault_test(o)) {
-        std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died\n");
-        return 1;
+    for (bool from_renderer : {false, true}) {
+        if (!foreign_fault_test(o, from_renderer)) {
+            std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died\n");
+            return 1;
+        }
     }
     char error[512] = {};
     const int64_t got = van_kernel_host_run(&o, error, sizeof(error));

@@ -29,10 +29,11 @@
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
 // thread the renderer starts inherits the mask of the thread that starts
-// it, so the renderer is created and torn down on a thread with every
-// signal blocked, and each of its pipe callbacks and goldfish_sync's
-// trigger handler, which run on the kernel's thread, runs with every signal
-// blocked as well.
+// it, so the renderer is created and torn down on a host thread
+// (start_host_thread(): every signal blocked but, where the kernel's host
+// reports them, the synchronous fault signals), and each of its pipe
+// callbacks and goldfish_sync's trigger handler, which run on the kernel's
+// thread, runs with that mask as well.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -72,7 +73,7 @@ public:
     SignalsBlocked()
     {
         sigset_t all;
-        sigfillset(&all);
+        van::runtime::host_thread_signal_mask(&all);
         pthread_sigmask(SIG_SETMASK, &all, &old_);
     }
     ~SignalsBlocked() { pthread_sigmask(SIG_SETMASK, &old_, nullptr); }
@@ -83,7 +84,7 @@ private:
     sigset_t old_;
 };
 
-// ---- the renderer's pipe services, called with every signal blocked ----
+// ---- the renderer's pipe services, called with the host threads' mask ----
 
 struct WrappedService {
     const AndroidPipeFuncs* funcs;
@@ -322,7 +323,7 @@ void sync_destroy_timeline(void*, uint64_t timeline)
     });
 }
 
-// gfxstream's handler on a run's device, called with every signal blocked
+// gfxstream's handler on a run's device, called with the host threads' mask
 void register_trigger_wait(gf::GoldfishSync& sync, VanGfxTriggerWaitFn fn)
 {
     if (!fn) {
@@ -402,8 +403,8 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
     return true;
 }
 
-// On a thread with every signal blocked (start_host_thread): the library's
-// static constructors and every renderer thread inherit that mask.
+// On a host thread (start_host_thread()): the library's static
+// constructors and every renderer thread inherit its mask.
 bool start_renderer(State& s, std::string* error)
 {
     Runtime& rt = *s.rt;
@@ -678,8 +679,8 @@ void android_stop(Runtime& rt)
         p.rt = nullptr;
     }
     if (p.gfx.up && !p.embedder) {
-        // On a thread with every signal blocked: the renderer may start
-        // threads to stop itself (gfx/README.md), which inherit that mask.
+        // On a host thread: the renderer may start threads to stop itself
+        // (gfx/README.md), which inherit its mask.
         int rc = 0;
         van::runtime::start_host_thread([&] { rc = p.gfx.teardown(5000); }).join();
         if (rc != 0) rt.log("android: the renderer did not stop within 5 s");
