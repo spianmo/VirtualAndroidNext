@@ -370,6 +370,15 @@ thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.
 
+- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On iOS, where
+  the system ends the process at its memory limit, it is at most what the
+  process may use at `van_vm_start()` (`os_proc_available_memory()`) less
+  1536 MiB for the renderer, the engine's translation cache and the host,
+  in 256 MiB steps (`src/instance.h`, `fit_guest_ram()`; `runtime.log`
+  says so when it lowers it: `van-vm: guest RAM N MiB of the M MiB
+  asked`); a start with less than 1024 MiB for the guest fails. With
+  increased-memory-limit (6136 MiB available at launch) the API 37
+  default of 4096 MiB fits unchanged.
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 performance cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress

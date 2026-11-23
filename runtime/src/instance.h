@@ -41,6 +41,15 @@ struct InstancePlan {
 // with the reason
 bool plan_instance(const InstanceOptions& options, InstancePlan* plan, std::string* error);
 
+// Guest RAM under a process memory limit (an iPhone's jetsam limit, which
+// ends the process: docs/architecture.md, Darwin host on iOS): the
+// requested MiB when they and kGuestRamMarginMiB (the renderer, the
+// engine's translation cache of at most 256 MiB, the host) fit in
+// available_mib, else the most that does in 256 MiB steps; 0 when that is
+// less than kMinGuestRamMiB
+inline constexpr unsigned long long kGuestRamMarginMiB = 1536, kMinGuestRamMiB = 1024;
+unsigned long long fit_guest_ram(unsigned long long requested_mib, unsigned long long available_mib);
+
 // The logs of a boot, emptied: console.log, logcat.log, runtime.log,
 // kernel.log (the runtime and the host append to them across reboots)
 void empty_logs(const std::string& logs);

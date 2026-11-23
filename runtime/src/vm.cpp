@@ -10,6 +10,12 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -17,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -343,6 +350,31 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         vm->error = why;
         return -1;
     }
+    std::string ram_note;
+#if TARGET_OS_IPHONE
+    // guest RAM under the jetsam limit, with room for the renderer, the
+    // engine and the host (instance.h, fit_guest_ram())
+    const unsigned long long available = os_proc_available_memory() >> 20;
+    const unsigned long long fit = van::runtime::fit_guest_ram(plan.mem_mib, available);
+    if (!fit) {
+        why = "the process may use " + std::to_string(available) + " MiB: too little for a guest (" +
+              std::to_string(van::runtime::kMinGuestRamMiB) + " MiB and " +
+              std::to_string(van::runtime::kGuestRamMarginMiB) + " MiB for the renderer, the engine and the host)";
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
+    }
+    if (fit < plan.mem_mib) {
+        ram_note = "van-vm: guest RAM " + std::to_string(fit) + " MiB of the " + std::to_string(plan.mem_mib) +
+                   " MiB asked: the process may use " + std::to_string(available) + " MiB\n";
+        io.mem_mib = fit;
+        if (!van::runtime::plan_instance(io, &plan, &why)) {
+            set_error(error, error_size, why);
+            vm->error = why;
+            return -1;
+        }
+    }
+#endif
     van::runtime::Config cfg;
     if (van::runtime::load_config(plan.option_file, cfg, &why)) {
         vm->display_width = cfg.display.width ? cfg.display.width : 720;
@@ -350,6 +382,7 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         vm->display_dpi = cfg.display.density ? cfg.display.density : 320;
     }
     van::runtime::empty_logs(plan.logs);
+    if (!ram_note.empty()) std::ofstream(plan.logs + "/runtime.log", std::ios::app) << ram_note;
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;

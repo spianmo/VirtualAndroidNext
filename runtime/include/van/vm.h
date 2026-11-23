@@ -77,7 +77,10 @@ typedef struct van_vm_options {
 	 * (emptied at van_vm_start(), appended to across reboots), vanrt.conf */
 	const char *logs;
 	const char *gfx;	/* libvan_gfx; NULL: no renderer (the guest's graphics stop its boot) */
-	uint64_t ram_mib;	/* 0: boot.json's */
+	/* 0: boot.json's; on iOS at most what the process may use
+	 * (os_proc_available_memory()) less 1536 MiB, in 256 MiB steps
+	 * (runtime/README.md, The in-process guest) */
+	uint64_t ram_mib;
 	uint32_t adb_port;	/* the adb forward on 127.0.0.1: 0 for a free port (van_vm_info.adb_port) */
 	uint32_t reserved;
 	uint64_t host_page;	/* the host page the bridge enforces: 0 for the system's */

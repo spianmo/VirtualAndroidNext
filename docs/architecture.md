@@ -326,8 +326,11 @@ shipping app's contract only once one is:
   (K4) are not charged: a 4 GiB file mapped and read in full left the
   footprint and the available memory as they were, also under the 3.3 GiB
   limit. The budget under the limit: guest RAM (4096 MiB by default, all
-  of it charged once the guest's page cache fills it), the engine's
-  translation cache (at most 256 MiB), the renderer and the host.
+  of it charged once the guest's page cache fills it) and 1536 MiB for
+  the renderer, the engine's translation cache (at most 256 MiB) and the
+  host; the in-process guest lowers guest RAM to fit it
+  (`runtime/README.md`, The in-process guest). The renderer's share on an
+  iPhone is not measured yet.
 - Packaging: the kernel package is an embedded framework
   (`VanKernel.framework`, `van_kernel_package(... FRAMEWORK VanKernel)`),
   signed by the application's identity with the rest of the app. Under

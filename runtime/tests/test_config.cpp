@@ -337,6 +337,23 @@ TEST(kernel_cmdline_words)
 }
 
 // An instance's boot (src/instance.h): boot.json to the kernel's command
+// Guest RAM under a process memory limit: as requested when it fits with
+// the margin, else the most that does in 256 MiB steps, none below the minimum
+TEST(guest_ram_under_a_memory_limit)
+{
+    using van::runtime::fit_guest_ram;
+    // an iPhone with increased-memory-limit (6136 MiB available at launch)
+    CHECK_EQ(fit_guest_ram(4096, 6136), 4096ull);
+    CHECK_EQ(fit_guest_ram(6144, 6136), 4352ull);
+    // without it (3369 MiB)
+    CHECK_EQ(fit_guest_ram(4096, 3369), 1792ull);
+    CHECK_EQ(fit_guest_ram(1500, 3369), 1500ull);
+    // the margin and the minimum
+    CHECK_EQ(fit_guest_ram(4096, 1536 + 1024), 1024ull);
+    CHECK_EQ(fit_guest_ram(4096, 1536 + 1023), 0ull);
+    CHECK_EQ(fit_guest_ram(4096, 0), 0ull);
+}
+
 // line and the option file; paths with whitespace in double quotes
 TEST(instance_plan_and_paths_with_spaces)
 {

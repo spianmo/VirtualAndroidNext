@@ -131,6 +131,15 @@ bool plan_instance(const InstanceOptions& o, InstancePlan* plan, std::string* er
     return true;
 }
 
+unsigned long long fit_guest_ram(unsigned long long requested_mib, unsigned long long available_mib)
+{
+    if (available_mib < kGuestRamMarginMiB + kMinGuestRamMiB) return 0;
+    const unsigned long long most = available_mib - kGuestRamMarginMiB;
+    if (requested_mib <= most) return requested_mib;
+    const unsigned long long fit = most & ~255ull;
+    return fit < kMinGuestRamMiB ? 0 : fit;
+}
+
 void empty_logs(const std::string& logs)
 {
     for (const char* name : {"console.log", "logcat.log", "runtime.log", "kernel.log"})
