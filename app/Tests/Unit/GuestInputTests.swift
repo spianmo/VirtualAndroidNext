@@ -124,6 +124,22 @@ final class GuestInputTests: XCTestCase {
         XCTAssertEqual(c.selection, NSRange(location: 3, length: 0))
         XCTAssertEqual(c.deleteBackward(), [])
         XCTAssertEqual(c.marked, "x")
+        // Backspace deletes the selection, else the character before the
+        // caret, wherever it is in the composition, and leaves the caret there
+        c.setMarked("にほん", selected: NSRange(location: 1, length: 2))
+        XCTAssertEqual(c.deleteBackward(), [])
+        XCTAssertEqual(c.marked, "に", "the selected ほん deleted")
+        XCTAssertEqual(c.selection, NSRange(location: 1, length: 0))
+        c.setMarked("にほん", selected: NSRange(location: 1, length: 0))
+        XCTAssertEqual(c.deleteBackward(), [])
+        XCTAssertEqual(c.marked, "ほん", "the に before the caret deleted")
+        XCTAssertEqual(c.selection, NSRange(location: 0, length: 0))
+        XCTAssertEqual(c.deleteBackward(), [], "nothing before the caret: nothing deleted, no key")
+        XCTAssertEqual(c.marked, "ほん")
+        c.setMarked("a😀b", selected: NSRange(location: 3, length: 0))
+        XCTAssertEqual(c.deleteBackward(), [])
+        XCTAssertEqual(c.marked, "ab", "the emoji before the caret, both its UTF-16 units")
+        XCTAssertEqual(c.selection, NSRange(location: 1, length: 0))
         c.setMarked(nil, selected: NSRange(location: 0, length: 0))
         XCTAssertFalse(c.isComposing)
     }
