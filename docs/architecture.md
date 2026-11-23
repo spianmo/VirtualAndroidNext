@@ -281,7 +281,12 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
 
 The same host and contracts as above, measured on an iPhone
 (`tools/spikes/darwin-m0`, Results on an iPhone; `tools/spikes/ios-host-check`)
-where iOS differs or adds a rule:
+where iOS differs or adds a rule. The measured processes were
+development-signed (Automatic signing), launched by `devicectl` and not
+debugged, with `get-task-allow` (code-signing flags `0x22003305`); builds
+re-signed without it (`build.sh --no-get-task-allow`) and
+distribution-signed exports (App Store, ad hoc) have not been measured, so
+the rules below are the app's contract only once such a build is:
 
 - Entitlements: `com.apple.developer.kernel.extended-virtual-addressing` is
   required. Without it the task's address space ends at `0x71_8000_0000`,
@@ -297,7 +302,7 @@ where iOS differs or adds a rule:
   (`VanKernel.framework`, `van_kernel_package(... FRAMEWORK VanKernel)`),
   signed by the application's identity with the rest of the app. Under
   iOS's enforcement (`CS_ENFORCEMENT | CS_HARD | CS_KILL`, TXM, no
-  debugger) the alias of its `__TEXT` section executes, for sections of
+  debugger attached) the alias of its `__TEXT` section executes, for sections of
   16, 256 and 1024 MiB; nothing else may become executable: an unsigned
   file's `PROT_EXEC` mapping fails with `EPERM`, executing anonymous memory
   kills the process.
