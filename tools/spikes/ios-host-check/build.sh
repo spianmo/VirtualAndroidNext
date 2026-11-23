@@ -7,6 +7,7 @@
 #
 #   tools/spikes/ios-host-check/build.sh --build <iOS CMake build> --out <dir>
 #       [--apps '<app> ...'] [--run] [--plan '<step> ...'] [--no-get-task-allow]
+#       [--bundle-id <id>]
 #
 # <iOS CMake build>: a build tree of the ios-device preset configured with
 # -DVAN_KERNEL_TEST_IMAGE=<the stand-in image of a Linux build> and
@@ -22,6 +23,11 @@
 # signing takes from the profile), as a distribution build is signed; the
 # app can then not be debugged. Each app's get-task-allow is reported.
 #
+# --bundle-id gives the one app of --apps that bundle id instead of
+# project.yml's: one the team already has a profile with the app's
+# entitlements for, where Xcode cannot make one (no account signed in, or
+# the Mac locked).
+#
 # --run installs each app and runs the steps of --plan, one launch each
 # (default: darwin image smp release stop kernel):
 #
@@ -34,7 +40,12 @@
 #             disks it panics at mounting root
 #
 # then copies the app's Documents (<check>.log each) into
-# <out>/results/<app>/. The app is uninstalled before it is installed, so
+# <out>/results/<app>/ and lists each step as pass or FAIL in
+# <out>/results/<app>/steps.txt: a check passes with its report's
+# "host-check: exit 0", the kernel step when its console shows Linux's
+# banner, every vCPU brought up and the panic at mounting root (the
+# bridge's fatal end then ends the process); a step that did not pass
+# makes the script exit 1. The app is uninstalled before it is installed, so
 # its data container (Documents) holds only this run's logs; the copy
 # (tools/dev/ios-device pull-logs) requires every step's log written during
 # the run (<out>/results/<app>/logs.txt: fresh, missing or stale; a stale
@@ -51,6 +62,7 @@ apps="VanHostCheck VanHostCheckFull"
 run=no
 gta=yes
 plan="darwin image smp release stop kernel"
+bundle_id=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--build) build=$2; shift 2 ;;
@@ -59,10 +71,17 @@ while [ $# -gt 0 ]; do
 	--run) run=yes; shift ;;
 	--plan) plan=$2; shift 2 ;;
 	--no-get-task-allow) gta=no; shift ;;
+	--bundle-id) bundle_id=$2; shift 2 ;;
 	*) echo "build.sh: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
 [ -n "$build" ] && [ -n "$out" ] || { echo "build.sh: --build and --out are required" >&2; exit 2; }
+if [ -n "$bundle_id" ]; then
+	# shellcheck disable=SC2086
+	set -- $apps
+	[ $# -eq 1 ] || { echo "build.sh: --bundle-id needs exactly one app in --apps" >&2; exit 2; }
+	case "$bundle_id" in *[!A-Za-z0-9.-]* | '') echo "build.sh: --bundle-id takes a bundle id" >&2; exit 2 ;; esac
+fi
 build=$(cd "$build" && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -109,6 +128,24 @@ step() {
 	grep -E 'host-check: exit|^ok$|FAIL' "$res/$name.console" || true
 }
 
+# pass or FAIL of a plan step, from its log in <dir>/Documents
+step_result() {
+	d=$1 name=$2
+	log="$d/Documents/$(step_logs "$name")"
+	[ -f "$log" ] || { echo FAIL; return; }
+	case "$name" in
+	kernel)
+		if grep -q '^\[ *[0-9.]*\] Linux version ' "$log" &&
+			grep -q 'smp: Brought up 1 node, 4 CPUs' "$log" &&
+			grep -q 'Kernel panic - not syncing: VFS: Unable to mount root fs' "$log"; then
+			echo pass
+		else
+			echo FAIL
+		fi ;;
+	*) if grep -q '^host-check: exit 0$' "$log"; then echo pass; else echo FAIL; fi ;;
+	esac
+}
+
 # the log a plan step writes in Documents
 step_logs() {
 	case "$1" in
@@ -138,7 +175,7 @@ resign_without_get_task_allow() {
 	echo "build.sh: $(basename "$b"): signed again without get-task-allow"
 }
 
-failed= stale=
+failed= stale= bad=
 for app in $apps; do
 	dd="$out/dd-$app"
 	rm -rf "$dd"
@@ -149,6 +186,7 @@ for app in $apps; do
 	else
 		set -- "$@" CODE_SIGNING_ALLOWED=NO
 	fi
+	[ -z "$bundle_id" ] || set -- "$@" "PRODUCT_BUNDLE_IDENTIFIER=$bundle_id"
 	if ! "$to" 1800 xcodebuild "$@" build </dev/null >"$out/$app.build.log" 2>&1; then
 		echo "build.sh: $app failed to build, see $out/$app.build.log" >&2
 		grep -E 'error:' "$out/$app.build.log" | sed -E 's/[A-Z0-9]{10}\./<team>./g' >&2 || true
@@ -190,6 +228,14 @@ for app in $apps; do
 		cat "$out/results/$app/pull.log" >&2
 		stale="$stale $app"
 	}
+	: >"$out/results/$app/steps.txt"
+	for s in $plan; do
+		r=$(step_result "$out/results/$app" "$s")
+		echo "$s $r" >>"$out/results/$app/steps.txt"
+		echo "build.sh: $app: $s: $r"
+		[ "$r" = pass ] || case " $bad " in *" $app "*) ;; *) bad="$bad $app" ;; esac
+	done
 done
 [ -z "$failed" ] || { echo "build.sh: not built:$failed" >&2; exit 1; }
 [ -z "$stale" ] || { echo "build.sh: steps without a fresh log:$stale" >&2; exit 1; }
+[ -z "$bad" ] || { echo "build.sh: steps that did not pass:$bad" >&2; exit 1; }

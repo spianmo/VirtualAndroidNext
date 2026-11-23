@@ -88,9 +88,11 @@ registered with CTest (they need the device): `tools/spikes/darwin-m0/ios/build.
 --run` (the M0 probes), `tools/spikes/ios-host-check/build.sh --run` (the
 kernel host's checks of `runtime-kernel-host-darwin` and
 `-darwin-image` in `VanHostCheck.framework`, and the kernel up to its
-console's end; both uninstall each app first, so its data container holds
-only the run's logs, and fail when a step's log is missing or older than
-the run) and `app/scripts/install-device.sh --configuration Debug
+console's end: each step pass or FAIL in `steps.txt`, the kernel step's by
+its console (Linux's banner, every vCPU brought up, the panic at mounting
+root); both uninstall each app first, so its data container holds only
+the run's logs, and fail when a step's log is missing or older than the
+run, the host check also when a step did not pass) and `app/scripts/install-device.sh --configuration Debug
 --check-runtime` (the app's device build, its signature, the embedded
 binaries' notices, and every embedded framework loaded on the device).
 

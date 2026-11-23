@@ -295,8 +295,13 @@ where iOS differs or adds a rule. The measured processes were signed
 with a development certificate and profile (Automatic signing) and
 launched by `devicectl`, not debugged: with `get-task-allow` (code-signing
 flags `0x22003305`), and for the M0 probes (without the 1024 MiB section)
-and `VanHostCheck`'s `darwin`, `image` and `kernel` also re-signed without
-it (`build.sh --no-get-task-allow`, `0x22003301`), with the same results.
+and `VanHostCheck`'s `darwin`, `image` and `kernel`, and `VanHostCheckFull`
+(both entitlements) also re-signed without it (`build.sh
+--no-get-task-allow`, `0x22003301`), with the same results. On the iPhone
+the whole host passes the macOS tests' checks (4 vCPU carriers, TLB
+shootdowns, the RAM given back, the stop) and the freestanding Android
+kernel runs on 4 vCPUs to the mounting of root
+(`tools/spikes/ios-host-check`, Results).
 A distribution-signed export (App Store, ad hoc: a distribution
 certificate and profile) has not been measured; the rules below are the
 shipping app's contract only once one is:
