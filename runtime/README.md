@@ -83,8 +83,9 @@ model's host end of a port, added by name with
 close, buffer space after a short write; under the console's transport
 lock, never blocking) that `attached()` hands its port, which it may write
 to from any thread until its `stop()` returns. `Runtime::stop()` calls
-`stop()` of every endpoint after the extensions' `stop` and before the
-board goes. Adding fails for a name no port has, a port the option file
+`stop()` of every endpoint after the extensions' `stop` and after the
+board's workers stopped, whose tasks run the console's queues (so no
+handler callback comes after it), and before the board goes. Adding fails for a name no port has, a port the option file
 gives a sink, or a port that has an endpoint. The runtime adds none of its
 own yet.
 

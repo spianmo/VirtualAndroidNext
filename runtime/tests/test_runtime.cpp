@@ -8,12 +8,15 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <netinet/in.h>
 #include <poll.h>
@@ -414,11 +417,33 @@ public:
         opens.push_back(open);
     }
     void attached(dev::virtio::ConsolePort& port) override { this->port = &port; }
-    void stop() override { stops++; }
+    void stop() override
+    {
+        stops++;
+        if (!loop) return;
+        // a task posted to the runtime's workers now must not run: they
+        // stopped before the endpoints (no callback after stop())
+        struct Probe {
+            std::mutex mu;
+            std::condition_variable cv;
+            bool ran = false;
+        };
+        auto probe = std::make_shared<Probe>();
+        loop->post([probe] {
+            std::lock_guard lock(probe->mu);
+            probe->ran = true;
+            probe->cv.notify_all();
+        });
+        std::unique_lock lock(probe->mu);
+        probe->cv.wait_for(lock, std::chrono::milliseconds(500), [&] { return probe->ran; });
+        worker_ran_after_stop = probe->ran;
+    }
     dev::virtio::ConsolePort* port = nullptr;
     std::string data_;
     std::vector<bool> opens;
     int stops = 0;
+    dev::EventLoop* loop = nullptr;  // the runtime's, to check at stop()
+    bool worker_ran_after_stop = false;
 };
 
 }  // namespace
@@ -468,11 +493,13 @@ TEST(board_second_console_and_port_endpoints)
     auto bt = std::make_shared<RecordingEndpoint>();
     REQUIRE(rt->add_port_endpoint("bluetooth", bt, &err));
     CHECK(bt->port == rt->board().console()->find_port("bluetooth"));
+    bt->loop = &rt->loop();
     REQUIRE(rt->start(&err));
     CHECK(!rt->add_port_endpoint("bluetooth", std::make_shared<RecordingEndpoint>(), &err));
     rt->stop();
     CHECK_EQ(ep->stops, 1);
     CHECK_EQ(bt->stops, 1);
+    CHECK(!bt->worker_ran_after_stop);
     rt->stop();
     CHECK_EQ(ep->stops, 1);
     rt.reset();

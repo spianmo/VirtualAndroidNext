@@ -652,16 +652,17 @@ void Runtime::stop()
     for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
         if ((*it)->stop) (*it)->stop(*this);
     }
-    if (consoles_) consoles_->stop_endpoints();
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
     if (net_) net_->stop();
     if (working_set_) working_set_->stop();
     // Host threads have stopped calling the models; now the workers, then
-    // the board (its transports wait for host calls in flight), then the
-    // backends.
+    // the port endpoints (no handler callback follows their stop: the
+    // console's queue work runs on the workers), then the board (its
+    // transports wait for host calls in flight), then the backends.
     if (virtio_loop_) virtio_loop_->stop();
     if (device_loop_) device_loop_->stop();
+    if (consoles_) consoles_->stop_endpoints();
     adb_.reset();
     board_.reset();
     net_.reset();  // after the board, which detaches from it
