@@ -532,6 +532,7 @@ TEST(prepare, api30_cmdline_props)
     CHECK(boot.at("devices").at("pipe").as_bool());
     CHECK(has(r.boot.kernel_cmdline, "qemu.skin=720x1280"));
     CHECK(!has(r.boot.kernel_cmdline, "binder.misc_devices=1"));
+    CHECK(has(r.boot.kernel_cmdline, "mac80211_hwsim.radios=0"));
     // The same instance always gets the same serial, generated once and kept
     // in instance.json, also when the instance directory moves.
     PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), s);
@@ -565,8 +566,8 @@ TEST(prepare, api37_b1_options)
     s.hw_timeout_multiplier = 20;
     s.debug_props["persist.example"] = "x y";
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
-    CHECK_EQ(r.boot.kernel_cmdline,
-             std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on bootconfig"));
+    CHECK_EQ(r.boot.kernel_cmdline, std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 "
+                                                "printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig"));
     // research R1 section 6: the exact bootconfig.
     const std::map<std::string, std::string> want = {
         {"androidboot.boot_devices", "a003600.virtio_mmio"},

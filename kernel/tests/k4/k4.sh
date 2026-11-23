@@ -38,6 +38,25 @@ k4_board_ok() {
 }
 check board k4_board_ok
 
+# The drivers of the image's peripheral modules, built in, before the board
+# has their devices: /dev/vhci (bt_vhci_forwarder), the ALSA core without a
+# card, virtio-snd's and mac80211_hwsim's virtio drivers, and no hwsim radio
+# (mac80211_hwsim.radios=0, as the profiles pass)
+k4_peripherals_ok() {
+	r=0
+	[ -c /dev/vhci ] || { echo "peripherals: no /dev/vhci"; r=1; }
+	[ -d /sys/class/sound ] || { echo "peripherals: no /sys/class/sound"; r=1; }
+	grep -q 'no soundcards' /proc/asound/cards ||
+		{ echo "peripherals: /proc/asound/cards:"; cat /proc/asound/cards; r=1; }
+	for d in virtio_snd mac80211_hwsim; do
+		[ -d /sys/bus/virtio/drivers/$d ] || { echo "peripherals: no virtio driver $d"; r=1; }
+	done
+	[ -z "$(ls /sys/class/ieee80211 2>/dev/null)" ] ||
+		{ echo "peripherals: radios $(ls /sys/class/ieee80211 | tr '\n' ' ')"; r=1; }
+	return $r
+}
+check k4-peripherals k4_peripherals_ok
+
 # An argument with whitespace is one word of the kernel's command line
 # (quoted there) and reaches init's environment whole
 k4_cmdline_ok() {

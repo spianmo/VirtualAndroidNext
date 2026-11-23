@@ -121,6 +121,8 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
+        expect(problems, pid, "mac80211_hwsim.radios=0" in get("kernel.cmdline", "").split(),
+               "mac80211_hwsim.radios=0 (the built-in hwsim makes no radio)")
         expect(problems, pid, misc == (major <= 29), "binder.misc_devices=1 on 28/29 only")
         # 29-31 first-stage init also needs /userdebug_plat_sepolicy.cil.
         expect(problems, pid, get("boot.debug_ramdisk") == ("none" if major <= 31 else "force_debuggable"),

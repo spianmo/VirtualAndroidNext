@@ -321,8 +321,9 @@ adds quota, project, encrypt and verity with tune2fs at mount.
 `vanimg prepare <image> --out <vm> --no-boot-anim --selinux permissive
 --hw-timeout-multiplier 20` on `system-images;android-37.0;default;arm64-v8a`
 r6 gives the command line `cgroup_disable=pressure 8250.nr_uarts=1
-loop.max_part=7 printk.devkmsg=on bootconfig` (plus the runtime's console and
-memory words) and this bootconfig (`androidboot.` omitted):
+loop.max_part=7 printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig` (plus
+the runtime's console and memory words) and this bootconfig (`androidboot.`
+omitted):
 
 ```text
 boot_devices=a003600.virtio_mmio              dalvik.vm.heapsize=576m
@@ -358,7 +359,7 @@ Differences from the stock emulator 37.2.13 on the same image
 | none | `verifiedbootstate=orange` | the debug ramdisk (`ro.hw_timeout_multiplier=20`) |
 | `console=ttynull`, `console=ttyAMA0,38400`, `keep_bootcon`, `earlyprintk=ttyAMA0` | absent | no PL011; the runtime chooses the console |
 | `stack_depot_disable=on`, `kasan.stacktrace=off`, `kvm-arm.mode=protected` | absent | GKI debug and KVM options our kernel does not have |
-| `no_timer_check`, `ndns=2`, `mac80211_hwsim.radios=0` | absent | not an arm64 option; no consumer of `ndns` in the image; no Wi-Fi |
+| `no_timer_check`, `ndns=2` | absent | not an arm64 option; no consumer of `ndns` in the image |
 | `cgroup_disable=pressure` (built in) | on the command line | our kernel has no built-in command line |
 
 ## vanimg
