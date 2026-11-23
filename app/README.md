@@ -338,7 +338,7 @@ guest), development-signed with both kernel entitlements (Signing).
   every state with the time since the start, the vCPUs and the adb port,
   the boot time with the footprint and `os_proc_available_memory()` at
   boot completion and 60 s later, the frames shown, the app's scene phase
-  changes while a guest runs; `screen.png` with `-VANReadbackPeriod`),
+  changes while a guest runs and the frames that came in the background; `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
 
 The developer path to a booting app, with a Mac that has the image

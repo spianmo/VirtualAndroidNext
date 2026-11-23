@@ -171,6 +171,7 @@ final class GuestSession: ObservableObject {
     private var foreground = true
     private var held: SendableSurface?
     private var clearHeld = false
+    private var framesHeld = 0
     private var readback: Task<Void, Never>?
 #if os(macOS)
     private var lastPasteboardChange = NSPasteboard.general.changeCount
@@ -475,7 +476,13 @@ final class GuestSession: ObservableObject {
     func setForeground(_ on: Bool) {
         guard on != foreground else { return }
         foreground = on
-        guard on else { return }
+        guard on else {
+            framesHeld = 0
+            return
+        }
+        if isActive || framesHeld > 0 {
+            log("back in the foreground: \(framesHeld) frames came in the background, none presented")
+        }
         if clearHeld {
             clearHeld = false
             display?.clear()
@@ -499,6 +506,7 @@ final class GuestSession: ObservableObject {
         frames = s.number
         displaySize = CGSize(width: s.width, height: s.height)
         guard foreground else {
+            framesHeld += 1
             IOSurfaceIncrementUseCount(s.surface)
             if let h = held { IOSurfaceDecrementUseCount(h.surface) }
             held = s
