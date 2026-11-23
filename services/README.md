@@ -89,7 +89,10 @@ Behaviour that the stock image depends on:
   `[0, Config::address_space_size)` is refused before the callback, which
   must still check that one allocated block backs the whole range. Protocol
   0 returns frames through the pipe. Sizes are at most 1280x1280 (the list
-  offers no larger one).
+  offers no larger one). The host's frames are NV21 in full range (JFIF):
+  the YUV formats (NV12, NV21, YU12, YV12) pass its bytes, as the API 37
+  HAL fills them into JFIF buffers (stills), and RGB32 (the preview) is
+  their JFIF decode; black without a host frame is Y 0.
 - multidisplay: without the service `MultiDisplayProvider` crashes and
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).
@@ -112,7 +115,7 @@ snapshot support: a restored guest pipe is closed and the guest reopens it.
 | `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | Core Motion (accelerometer, gyro, magnetometer, attitude), barometer (CMAltimeter), proximity monitoring; values in Android units and axes |
 | `location_set_enabled`, `van_services_location_update` | Core Location, with the location permission |
 | `clipboard_from_guest`, `van_services_clipboard_from_host` | UIPasteboard (change notifications; paste permission prompts) |
-| `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 |
+| `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 in full range (420f with U and V swapped) |
 | `address_space_write` | the runtime: check that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copy into its host memory |
 | `multidisplay_bind`, `van_services_display_set` | the renderer (secondary displays, external screens) |
 | `van_services_fingerprint_touch` | a Touch ID / Face ID button |
