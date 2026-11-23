@@ -9,6 +9,7 @@ authentication: the stock images set ro.adb.secure=0), so the build server
 needs no Android SDK.
 
     adb.py --port N shell '<command>'            run a command, print its output
+    adb.py --port N push <file> <guest path>     copy a file (mode 0755) to the guest
     adb.py --port N wait-boot [--timeout S]      poll sys.boot_completed until 1
     adb.py --runtime-log <runtime.log> ...       take the port from the runtime's log
 
@@ -33,6 +34,8 @@ A_WRTE = 0x45545257
 A_AUTH = 0x48545541
 A_VERSION = 0x01000001
 MAX_PAYLOAD = 256 * 1024
+# the sync protocol's largest DATA chunk
+SYNC_DATA_MAX = 64 * 1024
 
 
 class AdbError(Exception):
@@ -59,6 +62,7 @@ class Connection:
         self.deadline = deadline
         timeout = max(0.1, min(20.0, deadline - time.monotonic()))
         self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.max_payload = 4096
 
     def close(self) -> None:
         self.sock.close()
@@ -89,11 +93,57 @@ class Connection:
     def connect(self) -> str:
         self.send(A_CNXN, A_VERSION, MAX_PAYLOAD, b"host::\0")
         while True:
-            command, _a0, _a1, data = self.recv()
+            command, _a0, a1, data = self.recv()
             if command == A_CNXN:
+                # the smaller of the two maximum payloads (4096 for an old adbd)
+                self.max_payload = max(4096, min(MAX_PAYLOAD, a1))
                 return data.decode("utf-8", "replace").rstrip("\0")
             if command == A_AUTH:
                 raise AdbError("the device wants authentication (ro.adb.secure=1)")
+
+    def push(self, data: bytes, path: str, mode: int) -> None:
+        """The sync service's SEND: the file in DATA chunks, then DONE; the
+        device answers OKAY, or FAIL with a message."""
+        local = 2
+        self.send(A_OPEN, local, 0, b"sync:\0")
+        remote = 0
+        while not remote:
+            command, arg0, arg1, _data = self.recv()
+            if command == A_OKAY and arg1 == local:
+                remote = arg0
+            elif command == A_CLSE:
+                raise AdbError("the device refused the sync service")
+        name = f"{path},{mode}".encode()
+        stream = bytearray(b"SEND" + struct.pack("<I", len(name)) + name)
+        for i in range(0, len(data), SYNC_DATA_MAX):
+            chunk = data[i:i + SYNC_DATA_MAX]
+            stream += b"DATA" + struct.pack("<I", len(chunk)) + chunk
+        stream += b"DONE" + struct.pack("<I", int(time.time()))
+        reply = bytearray()
+        for i in range(0, len(stream), self.max_payload):
+            self.send(A_WRTE, local, remote, bytes(stream[i:i + self.max_payload]))
+            # each write waits for the device's OKAY (adb's flow control)
+            while True:
+                command, arg0, arg1, payload = self.recv()
+                if command == A_OKAY and arg1 == local:
+                    break
+                if command == A_WRTE and arg1 == local:
+                    reply += payload
+                    self.send(A_OKAY, local, arg0)
+                elif command == A_CLSE:
+                    raise AdbError("the device closed the sync service during the transfer")
+        while len(reply) < 8:
+            command, arg0, arg1, payload = self.recv()
+            if command == A_WRTE and arg1 == local:
+                reply += payload
+                self.send(A_OKAY, local, arg0)
+            elif command == A_CLSE:
+                raise AdbError("the device closed the sync service before its answer")
+        status, length = bytes(reply[:4]), struct.unpack("<I", reply[4:8])[0]
+        if status != b"OKAY":
+            raise AdbError(f"push {path}: {bytes(reply[8:8 + length]).decode('utf-8', 'replace')}")
+        self.send(A_WRTE, local, remote, b"QUIT" + struct.pack("<I", 0))
+        self.send(A_CLSE, local, remote)
 
     def shell(self, cmd: str) -> bytes:
         local = 1
@@ -122,6 +172,15 @@ def shell(host: str, port: int, cmd: str, timeout: float) -> bytes:
         conn.close()
 
 
+def push(host: str, port: int, data: bytes, path: str, timeout: float) -> None:
+    conn = Connection(host, port, time.monotonic() + timeout)
+    try:
+        conn.connect()
+        conn.push(data, path, 0o100755)
+    finally:
+        conn.close()
+
+
 def port_from_log(path: str) -> int:
     pattern = re.compile(r"^van-rt: adb: listening on [^:]+:(\d+) -> ")
     port = 0
@@ -144,6 +203,9 @@ def main() -> int:
     sub = ap.add_subparsers(dest="op", required=True)
     sp = sub.add_parser("shell")
     sp.add_argument("command")
+    pp = sub.add_parser("push")
+    pp.add_argument("file")
+    pp.add_argument("path")
     wp = sub.add_parser("wait-boot")
     wp.add_argument("--interval", type=float, default=5.0)
     args = ap.parse_args()
@@ -154,6 +216,11 @@ def main() -> int:
             return 2
         if args.op == "shell":
             sys.stdout.buffer.write(shell(args.host, port, args.command, args.timeout))
+            return 0
+        if args.op == "push":
+            with open(args.file, "rb") as f:
+                data = f.read()
+            push(args.host, port, data, args.path, args.timeout)
             return 0
         start = time.monotonic()
         deadline = start + args.timeout

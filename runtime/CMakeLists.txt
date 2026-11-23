@@ -468,6 +468,13 @@ endif()
 # sys.boot_completed with the renderer and SELinux enforcing, in engine and
 # ptrace mode; the kernel is built from the series in VAN_KERNEL_WORK.
 set(VAN_ANDROID_IMAGE "" CACHE PATH "An installed image (vanimg install) for the Android boot test")
+# The webview stage's guest probe (tests/guest/vkprobe.c built with the
+# NDK); without it the stage skips the probe and says so.
+set(VAN_TEST_VKPROBE "" CACHE FILEPATH "A guest build of runtime/tests/guest/vkprobe.c for the Android boot test")
+set(vkprobe_args)
+if(VAN_TEST_VKPROBE)
+    set(vkprobe_args --vkprobe "${VAN_TEST_VKPROBE}")
+endif()
 # On macOS: the freestanding image of VAN_KERNEL_IMAGE (common, android,
 # board and freestanding fragments, built on the build server), packaged,
 # booted by van-run with the renderer on ANGLE Metal.
@@ -477,14 +484,14 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 2400
+            --selinux enforcing --timeout 2400 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # on 4 vCPUs (SMP)
     van_add_test(NAME runtime-android-boot-darwin-smp SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 2400 --vcpus 4
+            --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # The same boot on 4 vCPUs (van-run's default on a Mac), then the kernel
     # process stopped for 10 minutes (an application in the background): no
@@ -494,7 +501,7 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 3200 --suspend 600 --vcpus 4
+            --selinux enforcing --timeout 3200 --suspend 600 --vcpus 4 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 # The in-process guest (include/van/vm.h): the same image booted inside
@@ -528,7 +535,7 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
                 --work "${VAN_KERNEL_WORK}" --image "${VAN_ANDROID_IMAGE}"
                 --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-                ${boot_mode} --selinux enforcing --timeout 2400
+                ${boot_mode} --selinux enforcing --timeout 2400 ${vkprobe_args}
             REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
             RESOURCE_LOCK van-kernel-work)
     endforeach()

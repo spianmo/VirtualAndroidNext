@@ -79,6 +79,7 @@ STOCK_37_CMDLINE = ("console=ttynull stack_depot_disable=on cgroup_disable=press
 # where absent; images/README.md gives the reason of each.
 B1_37_DIFF = {
     "androidboot.debug.sf.nobootanimation": ("1", None),
+    "androidboot.hardware.vulkan": (None, "ranchu"),
     "androidboot.logcat": ("*:I", "*:V"),
     "androidboot.opengles.version": ("196608", "196609"),
     "androidboot.qemu.camera_hq_edge_processing": (None, "0"),

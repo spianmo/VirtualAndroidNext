@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -236,7 +236,15 @@ resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
 renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
 The runtime log has `android: renderer <GL_RENDERER> ..., read color buffer
 DMA on|off` once it runs and `android: guest boot completed` when
-`QemuMiscPipe` reports it. `gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
+`QemuMiscPipe` reports it. At each start it logs `android: warning:
+androidboot.hardware.vulkan=<value> but the renderer has no Vulkan ...`
+when the instance's bootconfig names the guest's Vulkan driver while the
+renderer's Vulkan is off (gfxstream's default, unless the last `Vulkan:`
+item of `gfx_features` or `VAN_GFX_FEATURES` enables it): that driver's
+first call never gets an answer, so WebView and Vulkan apps hang. Profiles
+leave `hardware.vulkan` out (`images/README.md`); the bootconfig is
+prepare's, so an instance prepared before that is prepared again.
+`gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
 turns read color buffer DMA off (gralloc then uses the host-memory
 allocator, and `screencap` aborts in mapper.ranchu). The services are not
 destroyed at stop (the board may still hold guest pipes); the next run's
@@ -310,7 +318,8 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   the first vendor (the NVIDIA EGL device on the build server).
 - `adb.py` speaks the adb protocol on the forwarded port itself (the image
   sets `ro.adb.secure=0`; no Android SDK on the server) and takes the port
-  from the runtime's `adb: listening on` line.
+  from the runtime's `adb: listening on` line; `push <file> <guest path>`
+  copies a file with mode 0755 (the sync service's `SEND`).
 - The kernel's console (`console=hvc0`) is the image's `/dev/console`; a
   debuggable image starts its console shell there, which `--stdin` feeds
   from the script's stdin (a pipe or a file: the kernel runs in a process
@@ -932,7 +941,9 @@ a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
 calling thread does not, and leave SIGSEGV unblocked
 (`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
-shared slot (not into the adjacent slot, the free space or past the area).
+shared slot (not into the adjacent slot, the free space or past the area);
+with a bootconfig that names the guest's Vulkan driver and overrides whose
+last `Vulkan:` item turns it off, the run logs the Vulkan warning once.
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.
@@ -961,7 +972,17 @@ and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
 of Running Android, then `screencap -p` in the guest against the
 renderer's readback of the same screen, pixel for pixel
 (`tests/png-compare.py`; the screenshot period is 1 s, and a capture
-that differs while the screen changed is taken again). The guest asks for
+that differs while the screen changed is taken again). Its webview stage
+(once no bug report runs) requires `ro.hardware.vulkan` empty, opens
+Settings' third-party licences (`am start -a android.settings.LICENSE`,
+HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
+20 s and no `am_anr` of HTML Viewer or WebView in the 15 s after, and with
+`--vkprobe <file>` (`-DVAN_TEST_VKPROBE`, or `VAN_TEST_VKPROBE`: a guest
+build of `tests/guest/vkprobe.c`, pushed to `/data/local/tmp`)
+`vkEnumerateInstanceVersion` answered within 1 s; without it the stage
+says that it skipped the probe. `--hw-timeout-multiplier N` prepares the
+instance with `ro.hw_timeout_multiplier` N (default 20; 0: none, as the
+application). The guest asks for
 a bug report soon after boot (`UwbServiceCore`, when the UWB HAL keeps
 timing out on this board), and `dumpstate` then redraws the status bar
 and holds SurfaceFlinger for minutes: the screencap stage waits until no
