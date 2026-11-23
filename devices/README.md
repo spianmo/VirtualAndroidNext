@@ -14,7 +14,7 @@ engine or the runtime.
 | `include/van/devices/guest_memory.h` | `GuestMemory` (guest-physical regions, bounds-checked access) |
 | `include/van/devices/clock.h`, `event_loop.h` | `Clock`, `Scheduler`, `Timer`, `Executor`, `EventLoop` |
 | `include/van/devices/fdt.h` | FDT tree, writer (version 17) and strict reader (16 and 17) |
-| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard) |
+| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard); the device IDs, virtio-snd's and mac80211_hwsim's among them |
 | `include/van/devices/goldfish/` | goldfish_battery, goldfish_sync, goldfish_pipe v2 + pipe core, goldfish_address_space |
 | `include/van/devices/android_pipe.h` | the AndroidPipe service ABI (C) |
 | `include/van/devices/pl031.h` | PL031 RTC |
@@ -87,7 +87,7 @@ paths (fstab, ueventd, SELinux genfscon):
 | `virtio_mmio@a003200` | | `<0 57 1>` | virtio-rng, probes as virtio0 |
 | `virtio_mmio@a003400` | | `<0 58 1>` | virtio-net, virtio1 |
 | `virtio_mmio@a003600` .. `@a003e00` | | `<0 59..63 1>` | disks vda system, vdb cache, vdc userdata, vdd metadata, vde vendor = virtio2..6; a read-only disk with `DiskSpec::host_window` has `van,host-window = <base size>` (2 + 2 cells): the embedder maps the disk's contents read-only at that guest-physical range |
-| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, touchscreens 1..N, keyboard, then `BoardOptions::extra_virtio` (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`) |
+| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, console2, touchscreens 1..N, keyboard, sound (virtio-snd, ID 25), wifi (virtio mac80211_hwsim, ID 29), then `BoardOptions::extra_virtio`; an absent device takes no slot (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`; with console2, as the stock board's second virtio-serial device: a004400 console2 = virtio9, its port 1 `vport9p1`) |
 | `goldfish_sync@a070000` | 0x2000 | `<0 21 4>` | `google,goldfish-sync` |
 | `goldfish_pipe@a060000` | 0x2000 | `<0 20 4>` | `google,android-pipe`; when `BoardOptions::pipe` is set |
 | `goldfish_battery@a040000` | 0x1000 | `<0 17 4>` | `google,goldfish-battery` |
@@ -218,6 +218,8 @@ memory the device does not own); the device calls it with its lock held.
   ports 0, 1) and "bluetooth"; 36+ also "uwb" (console port 2, hvc2) before
   it. hvcN follows CONSOLE_PORT order (port id order) as long as no other
   hvc backend registers first. A device reset drops buffered host data.
+  Port ids need not start at 0: the stock board's second device has only
+  "modem", id 1.
 - **virtio-input**: the config selectors (ID_NAME, ID_SERIAL, ID_DEVIDS,
   PROP_BITS, EV_BITS, ABS_INFO), the event queue (bounded FIFO, whole
   frames dropped when full or when the driver is not live;
@@ -302,10 +304,10 @@ memory the device does not own); the device calls it with its lock held.
 Everything that varies by API level (support tier, pipe transport, DT fstab,
 default RAM) is owned by the image profiles (`images/profiles/`). The
 runtime joins the two: it sets `BoardOptions`' device switches (`pipe`,
-`address_space`, `vsock`, `console` and `console_ports`, `touchscreens`,
-`keyboard`, ...) and `dt_fstab` entries (the profile's `[dt_fstab]`
-section, variables expanded) from the profile; devices does not depend on
-images. RAM is not a board option: physmem is set up by the kernel, and
+`address_space`, `vsock`, `console` and `console_ports`, `console2` and
+`console2_ports`, `touchscreens`, `keyboard`, ...) and `dt_fstab` entries
+(the profile's `[dt_fstab]` section, variables expanded) from the profile;
+devices does not depend on images. RAM is not a board option: physmem is set up by the kernel, and
 `memory_node` only adds an explicit `/memory` node. `net_backend` (null: no
 network), `vsock_guest_cid` (77), `vsock_pipe` (serve `pipe_core` on port
 5000), `virtio_executor` (the transports' queue notifications; null: on the
@@ -318,13 +320,21 @@ a backend, page aligned, at least the disk's size, above the device
 windows and outside the goldfish_address_space area (`create()` fails
 otherwise); the board only names it in the device tree.
 
+The peripheral slots are off by default (`for_api_level()` included), so
+the default boards' layout and device tree do not change: `console2` with
+`console2_ports` is a second virtio-console the board owns, right after
+the first (qemu-props names a port's device by its name, so a name may
+appear on one console only; `create()` fails otherwise); `sound` and
+`wifi` are the embedder's virtio-snd and virtio mac80211_hwsim models,
+whose device IDs `create()` checks (25 and 29).
+
 `BoardOptions::for_api_level(api)` is a default for tools and tests, not a
 second profile: the MMIO pipe on 28-32, goldfish_address_space and
 virtio-input (one touchscreen and the keyboard) from 29, vsock and
 virtio-serial with `VirtioConsole::stock_ports(api)` from 31, without minor
-versions, fstab entries or RAM. `van-devices-dtb` uses it (without pipe
-services: it runs nothing) and takes `--pipe`, `--memory BASE SIZE` and
-`--dt-fstab NAME.PROP=VALUE` on top.
+versions, fstab entries, RAM, console2, sound or wifi. `van-devices-dtb`
+uses it (without pipe services: it runs nothing) and takes `--pipe`,
+`--memory BASE SIZE` and `--dt-fstab NAME.PROP=VALUE` on top.
 
 ## Build and test
 
@@ -336,8 +346,9 @@ ctest --test-dir .build/devices -L tooling --output-on-failure
 ```
 
 Unit tests drive each model as its Linux driver does, against fake guest
-memory (`tests/support/`: the virtio-mmio driver and split rings, and the
-vsock guest of `virtio_transport.c`, which also checks the host's credit).
+memory (`tests/support/`: the virtio-mmio driver and split rings, the
+console guest of `virtio_console.c`, and the vsock guest of
+`virtio_transport.c`, which also checks the host's credit).
 The vsock, pipe-over-vsock, net and console tests also run host threads
 against the device, and `devices-teardown` destroys transports and the
 board under host threads; run them under ThreadSanitizer on the build

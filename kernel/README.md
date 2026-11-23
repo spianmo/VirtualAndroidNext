@@ -646,7 +646,7 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   config binder ashmem bpf bpf-android module tagged dm misc
   android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
   k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock k4-input
-  k4-battery k4-rtc k4-adb k4-dmesg`, then `all-passed
+  k4-battery k4-rtc k4-ports k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
   is shut down, so instead of `reboot: Power down` it requires the
   runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
@@ -799,8 +799,13 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
   a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
   (the option file's capacity, then a host update); `rtc` (PL031 within
-  5 s of the system clock); `adb-listen` (the guest's vsock listener for
-  the host's adb forward); then the kernel log has no warning.
+  5 s of the system clock); `ports` (the board's option file adds the
+  stock board's second console with its `modem` port: the test
+  extension's echo endpoints return what the guest writes on `bluetooth`,
+  `vport8p3`, and `modem`, `vport9p1`, and 256 KiB written to `hvc2`, a
+  port without an endpoint, complete within 10 s); `adb-listen` (the
+  guest's vsock listener for the host's adb forward); then the kernel log
+  has no warning.
 
 ## Devices of the host runtime (`vanrt=`, `board.fragment`)
 

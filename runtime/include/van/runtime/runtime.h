@@ -30,6 +30,7 @@
 #include "van/devices/ranchu_board.h"
 #include "van/runtime/config.h"
 #include "van/runtime/device_memory.h"
+#include "van/runtime/port_endpoint.h"
 
 namespace van::runtime {
 
@@ -114,6 +115,12 @@ public:
     // thread of the extension's own (start_host_thread()).
     devices::EventLoop& loop() { return *device_loop_; }
     const std::vector<uint8_t>& dtb() const { return dtb_; }
+
+    // The endpoint for the console port of this name (on either console),
+    // in place of its default sink; from an extension's init() or before
+    // start(). False with the reason when no port has the name, the option
+    // file gives the port a sink (console.<name>) or it has an endpoint.
+    bool add_port_endpoint(const std::string& name, std::shared_ptr<PortEndpoint> endpoint, std::string* error);
 
     // The interrupt kick (van_um_host_irq_*). By default a line that becomes
     // pending while unmasked writes a byte to a pipe (irq_fd(), the Linux-host

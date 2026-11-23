@@ -128,6 +128,18 @@ std::string BootInputs::to_json() const
         ports.push(std::move(o));
     }
     dev.set("console_ports", std::move(ports));
+    dev.set("console2", devices.console2);
+    json::Value ports2 = json::Value::array();
+    for (const auto &cp : devices.console2_ports) {
+        json::Value o = json::Value::object();
+        o.set("id", cp.id);
+        o.set("name", cp.name);
+        o.set("console", cp.console);
+        ports2.push(std::move(o));
+    }
+    dev.set("console2_ports", std::move(ports2));
+    dev.set("sound", devices.sound);
+    dev.set("wifi", devices.wifi);
     dev.set("touchscreens", devices.touchscreens);
     dev.set("keyboard", devices.keyboard);
     dev.set("goldfish_events", devices.goldfish_events);
@@ -231,6 +243,21 @@ BootInputs BootInputs::from_json(std::string_view text)
             cp.console = read_bool(o, "console");
             b.devices.console_ports.push_back(std::move(cp));
         }
+        // Absent from boot.json files older than these keys: off
+        if (dev.find("console2"))
+            b.devices.console2 = read_bool(dev, "console2");
+        if (dev.find("sound"))
+            b.devices.sound = read_bool(dev, "sound");
+        if (dev.find("wifi"))
+            b.devices.wifi = read_bool(dev, "wifi");
+        if (dev.find("console2_ports"))
+            for (const auto &o : dev.at("console2_ports").items()) {
+                ConsolePortSpec cp;
+                cp.id = read_u32(o, "id");
+                cp.name = read_string(o, "name");
+                cp.console = read_bool(o, "console");
+                b.devices.console2_ports.push_back(std::move(cp));
+            }
         b.devices.touchscreens = read_u32(dev, "touchscreens");
         b.devices.keyboard = read_bool(dev, "keyboard");
         b.devices.goldfish_events = read_bool(dev, "goldfish_events");

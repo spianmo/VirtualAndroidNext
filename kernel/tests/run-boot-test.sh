@@ -183,7 +183,7 @@ tagged dm misc android-bionic"
 [ "$suite" != android ] || MARKERS="$MARKERS $SUITE_MARKERS"
 # ... in the board suite (tests/k4/k4.sh)
 BOARD_MARKERS="board k4-peripherals k4-cmdline k4-pipe k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer
-k4-vsock k4-input k4-battery k4-rtc k4-adb k4-dmesg"
+k4-vsock k4-input k4-battery k4-rtc k4-ports k4-adb k4-dmesg"
 [ "$suite" != board ] || MARKERS="$MARKERS $BOARD_MARKERS"
 # ... in a freestanding boot with several vCPUs (k1vcpus=)
 [ "${vcpus:-1}" -le 1 ] || MARKERS=${MARKERS/smptest/smptest cpu-hotplug suspend}
@@ -442,12 +442,15 @@ for run in $(seq 1 "$runs"); do
 	log=$dir/console.log
 	# k1mode= (and the board suite's k4*=) reach /init's environment
 	if [ "$suite" = board ]; then
-		# The runtime's option file: the disk on vda, hvc0 to stdout,
-		# hvc1 (logcat) to a file, the test extension's services, the
-		# adb forward on a free port
+		# The runtime's option file: the disk on vda, the stock board's
+		# second console with its "modem" port, hvc0 to stdout, hvc1
+		# (logcat) to a file, the test extension's services, the adb
+		# forward on a free port
 		cat >"$dir/vanrt.conf" <<EOF
 format = 1
 api_level = 37
+devices = rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard
+console2_ports = - port:modem
 disk.vda = $dir/disk.img
 console.hvc0 = stdout
 console.hvc1 = file:$dir/hvc1.txt

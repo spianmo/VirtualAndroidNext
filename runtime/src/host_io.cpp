@@ -78,18 +78,18 @@ int ConsoleSinks::open_sink(const Sink& sink, std::string* error)
     return -1;
 }
 
-bool ConsoleSinks::attach(devices::virtio::VirtioConsole& console, std::string* error)
+bool ConsoleSinks::attach_one(devices::virtio::VirtioConsole& console, const std::vector<ConsolePortSpec>& specs,
+                              unsigned& hvc, std::string* error)
 {
-    const Config& cfg = runtime_.config();
-    unsigned hvc = 0;
-    for (const auto& spec : cfg.console_ports) {
+    for (const auto& spec : specs) {
         ConsolePort* port = console.port(spec.id);
         if (!port) continue;
         std::string key = spec.console ? "hvc" + std::to_string(hvc++) : spec.name;
         Sink sink;
-        auto it = cfg.console_sinks.find(key);
-        if (it == cfg.console_sinks.end() && !spec.name.empty()) it = cfg.console_sinks.find(spec.name);
-        if (it != cfg.console_sinks.end()) {
+        auto it = config_.console_sinks.find(key);
+        if (it == config_.console_sinks.end() && !spec.name.empty()) it = config_.console_sinks.find(spec.name);
+        const bool configured = it != config_.console_sinks.end();
+        if (configured) {
             sink = it->second;
         } else if (key == "hvc0") {
             sink = Sink{Sink::Kind::Stdout, {}};
@@ -99,13 +99,56 @@ bool ConsoleSinks::attach(devices::virtio::VirtioConsole& console, std::string* 
         auto handler = std::make_shared<Handler>(fd);
         port->set_handler(handler);
         handlers_.push_back(std::move(handler));
-        runtime_.debug("console port %u (%s) -> %s", spec.id, key.c_str(),
-                       sink.kind == Sink::Kind::File || sink.kind == Sink::Kind::Append ? sink.path.c_str()
-                       : sink.kind == Sink::Kind::Stdout ? "stdout"
-                       : sink.kind == Sink::Kind::Stderr ? "stderr"
-                                                         : "null");
+        ports_.push_back(Port{port, configured, nullptr});
+        if (debug_) {
+            const std::string to = sink.kind == Sink::Kind::File || sink.kind == Sink::Kind::Append ? sink.path
+                                   : sink.kind == Sink::Kind::Stdout                                ? "stdout"
+                                   : sink.kind == Sink::Kind::Stderr                                ? "stderr"
+                                                                                                    : "null";
+            debug_("console port " + std::to_string(spec.id) + " (" + key + ") -> " + to);
+        }
     }
     return true;
+}
+
+bool ConsoleSinks::attach(devices::virtio::VirtioConsole* console, devices::virtio::VirtioConsole* console2,
+                          std::string* error)
+{
+    // hvcN counts the first console's console ports; the second holds
+    // generic ports only (Config)
+    unsigned hvc = 0;
+    if (console && !attach_one(*console, config_.console_ports, hvc, error)) return false;
+    if (console2 && !attach_one(*console2, config_.console2_ports, hvc, error)) return false;
+    return true;
+}
+
+bool ConsoleSinks::add_endpoint(const std::string& name, std::shared_ptr<PortEndpoint> endpoint,
+                                std::string* error)
+{
+    for (Port& p : ports_) {
+        if (name.empty() || p.port->name() != name) continue;
+        if (p.configured) {
+            if (error) *error = "console port " + name + ": the option file gives it a sink";
+            return false;
+        }
+        if (p.endpoint) {
+            if (error) *error = "console port " + name + " has an endpoint";
+            return false;
+        }
+        p.endpoint = endpoint;
+        endpoints_.push_back(endpoint);
+        p.port->set_handler(endpoint);
+        endpoint->attached(*p.port);
+        if (debug_) debug_("console port " + std::to_string(p.port->id()) + " (" + name + ") -> endpoint");
+        return true;
+    }
+    if (error) *error = "no console port is named " + name;
+    return false;
+}
+
+void ConsoleSinks::stop_endpoints()
+{
+    for (auto& e : endpoints_) e->stop();
 }
 
 // ---- stdin -> hvc0 ----

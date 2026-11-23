@@ -38,6 +38,7 @@ inline constexpr uint32_t kDeviceIdEntropy = 4;
 inline constexpr uint32_t kDeviceIdInput = 18;
 inline constexpr uint32_t kDeviceIdVsock = 19;
 inline constexpr uint32_t kDeviceIdSound = 25;
+inline constexpr uint32_t kDeviceIdMac80211Hwsim = 29;
 
 class SplitVirtqueue;
 

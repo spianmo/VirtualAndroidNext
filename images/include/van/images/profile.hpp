@@ -82,10 +82,14 @@ const std::vector<std::string_view> &known_placeholders();
 // The 0/1 switches of the [devices] section (besides touchscreens and
 // console_ports).
 const std::vector<std::string_view> &known_device_switches();
+// The optional 0/1 switches of the [devices] section (absent: 0), for the
+// devices the board has a slot for but no profile turns on yet.
+const std::vector<std::string_view> &optional_device_switches();
 
-// One virtio-serial port of devices.console_ports. Tokens: "hvc" (an unnamed
-// console port), "hvc:<name>" (a named console port), "port:<name>" (a
-// generic port); the port id is the token's position.
+// One virtio-serial port of devices.console_ports or console2_ports.
+// Tokens: "hvc" (an unnamed console port), "hvc:<name>" (a named console
+// port), "port:<name>" (a generic port), "-" (no port with this id); the
+// port id is the token's position.
 struct ConsolePortSpec {
     std::uint32_t id = 0;
     std::string name;     // empty: no PORT_NAME

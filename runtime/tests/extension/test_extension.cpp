@@ -5,6 +5,9 @@
 // test build of the kernel only (kernel/scripts/build.sh
 // --test-extension), never into the production runtime.
 //
+// Console ports "bluetooth" and "modem" (when the board has them): echo
+// endpoints, which return every byte the guest writes.
+//
 // Pipe services (goldfish pipe and vsock port 5000 alike):
 //   echo   returns every byte it receives
 //   k4ctl  one command line in, one reply line out:
@@ -37,6 +40,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <map>
+#include <memory>
 #include <sys/mman.h>
 #include <condition_variable>
 #include <cstdio>
@@ -368,6 +372,16 @@ const AndroidPipeFuncs kPipeFuncs = {pipe_init, pipe_close, pipe_send, pipe_recv
 
 int g_ctl_tag;
 
+// A console port's host end that returns what the guest writes
+class EchoEndpoint final : public van::runtime::PortEndpoint {
+public:
+    size_t on_data(van::devices::virtio::ConsolePort& port, const uint8_t* data, size_t len) override
+    {
+        return port.write(data, len);  // the rest once the guest has taken it
+    }
+    void on_writable(van::devices::virtio::ConsolePort& port) override { port.resume_read(); }
+};
+
 bool test_init(Runtime& rt, std::string* error)
 {
     (void)error;
@@ -390,7 +404,18 @@ bool test_init(Runtime& rt, std::string* error)
                                   [sync, timeline] { sync->timeline_inc(timeline, 1); });
         });
     }
-    rt.log("test extension: pipe services echo, k4ctl");
+    // Echo endpoints on the ports the board suite names (k4test ports);
+    // a board without them has none
+    std::string ports;
+    for (const char* name : {"bluetooth", "modem"}) {
+        std::string why;
+        if (rt.add_port_endpoint(name, std::make_shared<EchoEndpoint>(), &why)) {
+            ports += std::string(" ") + name;
+        } else {
+            rt.log("test extension: %s", why.c_str());
+        }
+    }
+    rt.log("test extension: pipe services echo, k4ctl; echo ports%s", ports.empty() ? " none" : ports.c_str());
     return true;
 }
 
