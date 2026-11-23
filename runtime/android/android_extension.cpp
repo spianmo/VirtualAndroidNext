@@ -50,6 +50,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -170,6 +171,7 @@ struct Process {
     std::string gfx_path;            // the renderer's library
     uint32_t width = 0, height = 0;  // its display
     std::string renderer_name;
+    bool renderer_vulkan = false;  // renderer_has_vulkan() of its overrides
     // gfxstream's goldfish_sync handler, registered on each run's device
     std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
     const van::runtime::android::Embedder* embedder = nullptr;
@@ -403,6 +405,40 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
     return true;
 }
 
+// Whether the renderer has Vulkan: off in van_gfx's feature set
+// (gfx/README.md) unless an override turns it on. The overrides apply in
+// order (VanGfxConfig.feature_overrides, then VAN_GFX_FEATURES), so the
+// last "Vulkan:" item wins.
+bool renderer_has_vulkan(const std::string& overrides)
+{
+    bool on = false;
+    const char* env = std::getenv("VAN_GFX_FEATURES");
+    for (std::string_view rest : {std::string_view(overrides), std::string_view(env ? env : "")}) {
+        while (!rest.empty()) {
+            const size_t comma = rest.find(',');
+            const std::string_view item = rest.substr(0, comma);
+            if (item == "Vulkan:enabled") on = true;
+            else if (item == "Vulkan:disabled") on = false;
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+        }
+    }
+    return on;
+}
+
+// The guest's Vulkan driver (androidboot.hardware.vulkan names its HAL)
+// sends its first call to the renderer and waits for the answer, which a
+// renderer without Vulkan never gives: WebView and every app that probes
+// Vulkan hang. The bootconfig is the instance's, made by prepare.
+void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
+{
+    const auto& boot = rt.config().androidboot;
+    const auto it = boot.find("androidboot.hardware.vulkan");
+    if (it == boot.end() || it->second.empty() || renderer_vulkan) return;
+    rt.log("android: warning: androidboot.hardware.vulkan=%s but the renderer has no Vulkan: the guest's Vulkan "
+           "driver waits forever for its first answer (WebView, Vulkan apps); prepare the instance again",
+           it->second.c_str());
+}
+
 // On a host thread (start_host_thread()): the library's static
 // constructors and every renderer thread inherit its mask.
 bool start_renderer(State& s, std::string* error)
@@ -490,6 +526,7 @@ bool start_renderer(State& s, std::string* error)
     p.gfx_path = s.gfx_path;
     p.width = s.width;
     p.height = s.height;
+    p.renderer_vulkan = renderer_has_vulkan(s.gfx_features);
     x.up = true;
     return true;
 }
@@ -656,6 +693,7 @@ bool android_start(Runtime& rt, std::string* error)
             return false;
         }
     }
+    check_guest_vulkan(rt, p.renderer_vulkan);
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
     return true;
 }

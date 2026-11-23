@@ -188,7 +188,7 @@ inherited entry is removed by setting it empty.
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
 | `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens; port id = position; set exactly when `console = 1`) |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
-| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan`, `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
+| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan`, the host renderer has no Vulkan), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
 | `board` | `hardware` (`/firmware/android/hardware`), `disk_mmio_base` and `disk_mmio_stride` (`0x...`: slot n of vda..vde is at base + n * stride; `common.inc` has `0xa003600` and `0x200`, the table in docs/architecture.md) |
 | `dt_fstab` | `<partition>.<property>` nodes under `/firmware/android/fstab` (API 28) |
@@ -321,17 +321,18 @@ adds quota, project, encrypt and verity with tune2fs at mount.
 `vanimg prepare <image> --out <vm> --no-boot-anim --selinux permissive
 --hw-timeout-multiplier 20` on `system-images;android-37.0;default;arm64-v8a`
 r6 gives the command line `cgroup_disable=pressure 8250.nr_uarts=1
-loop.max_part=7 printk.devkmsg=on bootconfig` (plus the runtime's console and
-memory words) and this bootconfig (`androidboot.` omitted):
+loop.max_part=7 printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig` (plus
+the runtime's console and memory words) and this bootconfig (`androidboot.`
+omitted):
 
 ```text
 boot_devices=a003600.virtio_mmio              dalvik.vm.heapsize=576m
 debug.hwui.renderer=skiagl                    debug.sf.nobootanimation=1
 hardware=ranchu                               hardware.gltransport=pipe
-hardware.vulkan=ranchu                        logcat=*:I
-opengles.version=196608                       qemu=1
-qemu.camera_protocol_ver=1                    qemu.gltransport.drawFlushInterval=800
-qemu.gltransport.name=pipe                    qemu.settings.system.screen_off_timeout=2147483647
+logcat=*:I                                    opengles.version=196608
+qemu=1                                        qemu.camera_protocol_ver=1
+qemu.gltransport.drawFlushInterval=800        qemu.gltransport.name=pipe
+qemu.settings.system.screen_off_timeout=2147483647
 qemu.skin=720x1280                            qemu.vsync=60
 selinux=permissive                            serialno=<instance>
 vbmeta.digest=3f7c1a0d...d4ca84 (archive)     vbmeta.hash_alg=sha256
@@ -349,6 +350,7 @@ Differences from the stock emulator 37.2.13 on the same image
 | `logcat=*:V` | `*:I` | the log stream costs guest CPU |
 | `qemu.virtiowifi=1` | absent | no Wi-Fi device |
 | `qemu.hwcodec.{avcdec,hevcdec,vpxdec}=2` | absent | no host codec service; software codecs |
+| `hardware.vulkan=ranchu` | absent | host Vulkan is off: the guest's Vulkan driver would wait forever for the renderer (the stock emulator also sets it only with Vulkan on) |
 | `qemu.cpuvulkan.version=4210688` | absent | host Vulkan is off |
 | `qemu.camera_hq_edge_processing=0` | absent | camera HAL tuning; the camera is a stub |
 | `qemu.avd_name` | absent | no consumer in the image |
@@ -357,7 +359,7 @@ Differences from the stock emulator 37.2.13 on the same image
 | none | `verifiedbootstate=orange` | the debug ramdisk (`ro.hw_timeout_multiplier=20`) |
 | `console=ttynull`, `console=ttyAMA0,38400`, `keep_bootcon`, `earlyprintk=ttyAMA0` | absent | no PL011; the runtime chooses the console |
 | `stack_depot_disable=on`, `kasan.stacktrace=off`, `kvm-arm.mode=protected` | absent | GKI debug and KVM options our kernel does not have |
-| `no_timer_check`, `ndns=2`, `mac80211_hwsim.radios=0` | absent | not an arm64 option; no consumer of `ndns` in the image; no Wi-Fi |
+| `no_timer_check`, `ndns=2` | absent | not an arm64 option; no consumer of `ndns` in the image |
 | `cgroup_disable=pressure` (built in) | on the command line | our kernel has no built-in command line |
 
 ## vanimg

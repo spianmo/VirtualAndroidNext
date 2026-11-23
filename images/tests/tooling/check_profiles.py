@@ -24,11 +24,12 @@ DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_spac
 # The B1 bootconfig (research R1): every bootconfig-era profile delivers
 # exactly these keys (plus the optional adb key and first-stage console).
 B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
-            "hardware.vulkan", "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
+            "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
             "qemu.gltransport.drawFlushInterval", "qemu.gltransport.name",
             "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.vsync", "serialno", "vbmeta.digest",
             "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
-OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console"}
+# hardware.vulkan: set only for a host renderer with Vulkan (the `vulkan` default).
+OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console", "hardware.vulkan"}
 DISKS = {"vda": "system", "vdb": "cache", "vdc": "userdata", "vdd": "metadata", "vde": "vendor"}
 # docs/architecture.md, "Virtual hardware": disks a003600..a003e00.
 DISK_MMIO = [0xa003600, 0xa003800, 0xa003a00, 0xa003c00, 0xa003e00]
@@ -120,6 +121,8 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
+        expect(problems, pid, "mac80211_hwsim.radios=0" in get("kernel.cmdline", "").split(),
+               "mac80211_hwsim.radios=0 (the built-in hwsim makes no radio)")
         expect(problems, pid, misc == (major <= 29), "binder.misc_devices=1 on 28/29 only")
         # 29-31 first-stage init also needs /userdebug_plat_sepolicy.cil.
         expect(problems, pid, get("boot.debug_ramdisk") == ("none" if major <= 31 else "force_debuggable"),

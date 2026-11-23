@@ -182,8 +182,8 @@ SUITE_MARKERS="mount-cgroup2 mount-binderfs config binder ashmem bpf bpf-android
 tagged dm misc android-bionic"
 [ "$suite" != android ] || MARKERS="$MARKERS $SUITE_MARKERS"
 # ... in the board suite (tests/k4/k4.sh)
-BOARD_MARKERS="board k4-cmdline k4-pipe k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock
-k4-input k4-battery k4-rtc k4-adb k4-dmesg"
+BOARD_MARKERS="board k4-peripherals k4-cmdline k4-pipe k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer
+k4-vsock k4-input k4-battery k4-rtc k4-adb k4-dmesg"
 [ "$suite" != board ] || MARKERS="$MARKERS $BOARD_MARKERS"
 # ... in a freestanding boot with several vCPUs (k1vcpus=)
 [ "${vcpus:-1}" -le 1 ] || MARKERS=${MARKERS/smptest/smptest cpu-hotplug suspend}
@@ -461,12 +461,13 @@ EOF
 			cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} $low_window "$kernel" "umlmode=$mode"
 			     "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
 			     "k1mode=$mode" "k1vcpus=${vcpus:-1}" k4battery=77 k4adb=5555 "k4words=two words"
-			     host_page_selftest irq_poll_selftest $append)
+			     mac80211_hwsim.radios=0 host_page_selftest irq_poll_selftest $append)
 		else
 			# shellcheck disable=SC2206
 			cmd=("$kernel" "umlmode=$mode" "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw
 			     init=/init "uml_dir=$dir/uml" con0=null con=null stderr=1 console=stderr
-			     console=hvc0 "k1mode=$mode" k4battery=77 k4adb=5555 "k4words=two words" $append)
+			     console=hvc0 "k1mode=$mode" k4battery=77 k4adb=5555 "k4words=two words"
+			     mac80211_hwsim.radios=0 $append)
 		fi
 	elif [ "$freestanding" -eq 1 ]; then
 		# The board without the test services: the disk on vda, the

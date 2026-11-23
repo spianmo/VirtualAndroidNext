@@ -70,7 +70,10 @@ skin = 720x1280
 vsync = 60
 # gfxstream over ANGLE reports OpenGL ES 3.0.
 opengles_version = 196608
-vulkan = ranchu
+# The guest's Vulkan HAL (vulkan.ranchu) only with a host renderer that has
+# Vulkan, as the stock emulator does: van_gfx has it off, and the guest
+# driver would wait forever for the host's first answer.
+vulkan =
 # Filter of the logcat stream on hvc1 (or the logcat pipe); the stock *:V
 # costs guest CPU.
 logcat = *:I

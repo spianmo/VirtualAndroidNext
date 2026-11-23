@@ -13,7 +13,9 @@ modules_overlay = lib/modules/modules.load
 
 [kernel]
 # cgroup_disable=pressure: the stock kernels' built-in command line.
-cmdline = cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on
+# mac80211_hwsim.radios=0: the built-in hwsim makes no radio of its own, as
+# the stock emulator passes it (kernel/config/android.fragment).
+cmdline = cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on mac80211_hwsim.radios=0
 features = ashmem selinux ext4 dm_linear dm_verity dm_default_key loop fuse fscrypt fsverity unicode quota binderfs bootconfig module_sink vsock virtio_console virtio_input dma_heap userfaultfd cgroup1_cpuset cgroup2_freezer goldfish_battery goldfish_sync goldfish_address_space goldfish_pipe
 
 [devices]

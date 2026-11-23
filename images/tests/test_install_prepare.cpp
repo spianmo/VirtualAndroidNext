@@ -350,9 +350,10 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(bc.at("androidboot.extra.key"), std::string("yes"));
     CHECK_EQ(bc.at("androidboot.dalvik.vm.heapsize"), std::string("576m"));
     CHECK_EQ(bc.at("androidboot.qemu.skin"), std::string("720x1280"));
-    // Not in the B1 set: the host has no Wi-Fi, codecs or CPU Vulkan; gralloc
+    // Not in the B1 set: the host has no Wi-Fi, codecs or Vulkan; gralloc
     // defaults to ranchu.
-    for (const char *k : {"androidboot.hardware.gralloc", "androidboot.qemu.cpuvulkan.version",
+    for (const char *k : {"androidboot.hardware.gralloc", "androidboot.hardware.vulkan",
+                          "androidboot.qemu.cpuvulkan.version",
                           "androidboot.qemu.virtiowifi", "androidboot.qemu.hwcodec.avcdec",
                           "androidboot.qemu.avd_name", "androidboot.qemu.camera_hq_edge_processing"})
         CHECK(!bc.count(k));
@@ -531,6 +532,7 @@ TEST(prepare, api30_cmdline_props)
     CHECK(boot.at("devices").at("pipe").as_bool());
     CHECK(has(r.boot.kernel_cmdline, "qemu.skin=720x1280"));
     CHECK(!has(r.boot.kernel_cmdline, "binder.misc_devices=1"));
+    CHECK(has(r.boot.kernel_cmdline, "mac80211_hwsim.radios=0"));
     // The same instance always gets the same serial, generated once and kept
     // in instance.json, also when the instance directory moves.
     PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), s);
@@ -564,8 +566,8 @@ TEST(prepare, api37_b1_options)
     s.hw_timeout_multiplier = 20;
     s.debug_props["persist.example"] = "x y";
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
-    CHECK_EQ(r.boot.kernel_cmdline,
-             std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on bootconfig"));
+    CHECK_EQ(r.boot.kernel_cmdline, std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 "
+                                                "printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig"));
     // research R1 section 6: the exact bootconfig.
     const std::map<std::string, std::string> want = {
         {"androidboot.boot_devices", "a003600.virtio_mmio"},
@@ -574,7 +576,6 @@ TEST(prepare, api37_b1_options)
         {"androidboot.debug.sf.nobootanimation", "1"},
         {"androidboot.hardware", "ranchu"},
         {"androidboot.hardware.gltransport", "pipe"},
-        {"androidboot.hardware.vulkan", "ranchu"},
         {"androidboot.logcat", "*:I"},
         {"androidboot.opengles.version", "196608"},
         {"androidboot.qemu", "1"},

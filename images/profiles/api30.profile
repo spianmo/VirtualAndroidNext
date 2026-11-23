@@ -19,7 +19,7 @@ modules_overlay = lib/modules/modules.load
 debug_ramdisk = none
 
 [kernel]
-cmdline = 8250.nr_uarts=1 printk.devkmsg=on loop.max_part=7
+cmdline = 8250.nr_uarts=1 printk.devkmsg=on loop.max_part=7 mac80211_hwsim.radios=0
 features += binderfs module_sink virtio_input goldfish_address_space dm_verity dm_default_key fscrypt fsverity unicode quota
 
 [transport]

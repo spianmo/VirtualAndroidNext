@@ -25,8 +25,10 @@ inline constexpr uint32_t kRgb32 = fourcc('R', 'G', 'B', '4');   // bytes R G B 
 bool format_supported(uint32_t format);
 // Bytes of a tightly packed frame, 0 for an unsupported format.
 size_t frame_size(uint32_t format, int width, int height);
-// src: NV21, width x height (even dimensions); dst: frame_size() bytes.
+// src: NV21, full range (JFIF), width x height (even dimensions); dst:
+// frame_size() bytes.
 void convert_nv21(const uint8_t* src, int width, int height, uint32_t format, uint8_t* dst);
+// Black in full range: Y 0, U and V 128
 void fill_black_nv21(uint8_t* dst, int width, int height);
 // Nearest-neighbour scaling of an NV21 frame (even dimensions).
 void scale_nv21(const uint8_t* src, int sw, int sh, uint8_t* dst, int dw, int dh);

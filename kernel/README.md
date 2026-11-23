@@ -165,11 +165,27 @@ fragment has to be updated. Pending in `android.fragment` today:
 
 | Absent upstream (port from ACK or not needed) | Dependencies not met |
 |---|---|
-| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
+| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil) |
+
+The peripherals' drivers, which the image loads as vendor modules that
+the module sink drops, are built in: `android.fragment` has Bluetooth (`BT`,
+`BT_BREDR`, `BT_LE`; `BT_HCIVHCI`, the `/dev/vhci` that
+`bt_vhci_forwarder` joins to the console port `bluetooth`) and
+`MAC80211_HWSIM` (with its virtio transport, virtio ID 29, where the board
+has virtio; the profiles pass `mac80211_hwsim.radios=0`, as the stock
+emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
+`board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
+`SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
+emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
+not `UML_SOUND`, the host-audio relay). The board has none of these devices
+yet (`devices/README.md`): the guest gets `/dev/vhci`, `/sys/class/sound`
+without a card and the two virtio drivers; in Android, bt_vhci_forwarder's
+open of `/dev/vhci` makes `hci0`, whose commands time out (the console port
+`bluetooth` has no controller yet).
 
 `android.fragment` follows AOSP `kernel/configs`
 `c/android-6.12/android-base.config` and `android-base-conditional.xml`; the
-options it does not set are not available on UML (no USB, sound, cpufreq,
+options it does not set are not available on UML (no USB, cpufreq,
 joystick or magic SysRq; MAGIC_SYSRQ and INPUT_JOYSTICK depend on `!UML`),
 toolchain options of a clang build, AArch32 options, ACK-only drivers
 (UID_SYS_STATS, CPU_FREQ_TIMES, xt_quota2), BPF_JIT_ALWAYS_ON (the JIT
@@ -610,7 +626,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `adb.forward = 127.0.0.1:0`, `extensions = test`) and boots `linux
   umlmode=<mode> mem=<mem> vanrt=<file> root=/dev/vda rw init=/init
   console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 "k4words=two words"
-  <--append>` (the last one argument with a space); a host
+  mac80211_hwsim.radios=0 <--append>` (`k4words` one argument with a
+  space); a host
   client reads the forwarded port from the runtime's log line
   (`van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555`)
   and exchanges `ping`/`pong` with the guest's listener, giving up when
@@ -627,9 +644,9 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-cmdline k4-pipe k4-sync k4-aspace
-  k4-aspace-shared k4-aspace-renderer k4-vsock k4-input k4-battery k4-rtc
-  k4-adb k4-dmesg`, then `all-passed
+  android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
+  k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock k4-input
+  k4-battery k4-rtc k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
   is shut down, so instead of `reboot: Power down` it requires the
   runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
@@ -710,7 +727,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `MIDR_EL1`, `ID_AA64ISAR0_EL1` and `ID_AA64PFR0_EL1`.
 - The android suite (`tests/k3/k3.sh`, after the common steps) mounts
   cgroup2 on `/sys/fs/cgroup` and binderfs on `/dev/binderfs`, checks the
-  Android options in `/proc/config.gz`, and runs: `k3binder` (binderfs, its
+  Android options in `/proc/config.gz` (Bluetooth, hci_vhci and
+  mac80211_hwsim among them), and runs: `k3binder` (binderfs, its
   control device and `BINDER_CTL_ADD`, a context manager and a client
   exchanging a transaction on several devices, and the misc devices only
   with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
@@ -752,7 +770,11 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
-  from `van-intc`; `k4words` reached init's environment as `two words`
+  from `van-intc`; the peripherals' drivers without their devices
+  (`k4-peripherals`): `/dev/vhci`, `/sys/class/sound` with
+  `/proc/asound/cards` reporting no card, the `virtio_snd` and
+  `mac80211_hwsim` virtio drivers, no `/sys/class/ieee80211` radio;
+  `k4words` reached init's environment as `two words`
   and `/proc/cmdline` has it quoted (`k4-cmdline`). `k4test` then checks: `pipe` (256 KiB through the
   `echo` service of the goldfish pipe, an unknown service refused, two
   connections at once); `sync` (64 host waits, each on a timeline of its

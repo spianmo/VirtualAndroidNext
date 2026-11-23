@@ -6,14 +6,19 @@
 // signals blocked and, as the freestanding kernel's host reports their
 // faults (set_host_thread_faults()), SIGSEGV unblocked, and its DMA hook
 // reaches no more than the one goldfish_address_space allocation behind
-// an access.
+// an access. The instance's bootconfig names the guest's Vulkan driver
+// while the overrides leave the renderer's Vulkan off: the run logs the
+// warning once.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 #include "android/fake_gfx.h"
@@ -48,9 +53,15 @@ TEST(renderer_threads_and_dma_bounds)
     c.api_level = 37;
     c.console_ports = stock_console_ports(37);
     c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
-    c.log = Sink{Sink::Kind::Null, {}};
+    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
+    const std::string log_path = std::string(scratch ? scratch : "/tmp") + "/van-rt-android.log";
+    ::unlink(log_path.c_str());
+    c.log = Sink{Sink::Kind::File, log_path};
     c.extensions = {"android"};
     c.extension_options["android.gfx"] = VAN_TEST_FAKE_GFX;
+    // the last item wins: off
+    c.extension_options["android.gfx_features"] = "Vulkan:enabled,HostComposition:disabled,Vulkan:disabled";
+    c.androidboot["androidboot.hardware.vulkan"] = "ranchu";
     std::string err;
     auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
     REQUIRE(rt);
@@ -68,6 +79,18 @@ TEST(renderer_threads_and_dma_bounds)
     CHECK(fake->init_caller.recorded && fake->init_caller.sigalrm_blocked && fake->init_caller.sigio_blocked);
     CHECK(fake->init_thread.recorded && fake->init_thread.sigalrm_blocked && fake->init_thread.sigio_blocked);
     CHECK(!fake->init_caller.sigsegv_blocked && !fake->init_thread.sigsegv_blocked);
+    {
+        std::ifstream in(log_path);
+        std::string line;
+        int warnings = 0;
+        while (std::getline(in, line)) {
+            if (line.rfind("van-rt: android: warning: androidboot.hardware.vulkan=ranchu but the renderer has no "
+                           "Vulkan",
+                           0) == 0)
+                warnings++;
+        }
+        CHECK_EQ(warnings, 1);
+    }
 
     // The DMA hook: two adjacent shared slots, adjacent host memory too.
     const VanGfxConfig& cfg = fake->config;
