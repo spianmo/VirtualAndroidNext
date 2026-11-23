@@ -271,10 +271,21 @@ int type_keys(const std::vector<vmi::KeyStroke>& keys, uint32_t timeout_ms)
 // host's text (it sends no echo): the paste key waits this much more
 constexpr auto kClipSettle = std::chrono::milliseconds(300);
 
-// Pastes text: into the guest's clipboard, and once its monitor read it,
-// the paste key
+// The focused field reads the clip when it handles the paste key, and
+// nothing tells the host when: the clip of a paste stays this long after
+// its key before the next paste replaces it (a paste right after another,
+// as an input method's characters committed one by one, would otherwise
+// paste the later text twice)
+constexpr auto kPasteHold = std::chrono::milliseconds(1000);
+std::mutex g_paste_lock;
+std::chrono::steady_clock::time_point g_paste_key{};
+
+// Pastes text: into the guest's clipboard (once the previous paste's hold
+// is over), and once its monitor read it, the paste key; one paste at a time
 int paste(const std::string& text, uint32_t timeout_ms)
 {
+    std::lock_guard<std::mutex> one(g_paste_lock);
+    std::this_thread::sleep_until(g_paste_key + kPasteHold);
     android::clipboard_to_guest(text);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (!android::clipboard_delivered()) {
@@ -282,7 +293,9 @@ int paste(const std::string& text, uint32_t timeout_ms)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     std::this_thread::sleep_for(kClipSettle);
-    return key_press({vmi::kKeyPaste, false});
+    const int rc = key_press({vmi::kKeyPaste, false});
+    g_paste_key = std::chrono::steady_clock::now();
+    return rc;
 }
 
 }  // namespace

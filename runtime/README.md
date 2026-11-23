@@ -411,7 +411,11 @@ go on the kernel's command line quoted, as van-run's.
   the paste key (`KEY_PASTE`, a TextView's paste): the guest's clipboard
   service is set, and once the guest's clipboard monitor read the text,
   and 300 ms more for it to set the clip (it sends no echo), the key is
-  pressed (`van_vm_paste()` does the same for any text). The stock image
+  pressed (`van_vm_paste()` does the same for any text). One paste runs
+  at a time, and a paste sets the clipboard no sooner than 1 s after the
+  previous paste's key: the focused field reads the clip when it handles
+  the key, and nothing tells the host when (text committed character by
+  character would otherwise paste a later character twice). The stock image
   has no key path for such text (its input method is LatinIME, the
   emulator's ADB keyboard is not in it, and `input text` takes no
   non-ASCII text), so the paste is the input-method-safe way; the guest's
