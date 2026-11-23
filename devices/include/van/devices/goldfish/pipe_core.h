@@ -16,6 +16,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -103,6 +104,9 @@ public:
     // with it held. Re-entrant for the owning thread. A transport holds it
     // across each guest command; host threads take it to signal or close.
     void lock();
+    // lock() within timeout (polled; at once for the owning thread): false,
+    // without the lock, when another thread held it all that time
+    bool try_lock_for(std::chrono::nanoseconds timeout);
     void unlock();
     bool held_by_current_thread() const;
 

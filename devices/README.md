@@ -244,7 +244,9 @@ memory the device does not own); the device calls it with its lock held.
   runs within the window; the bound itself is the kernel requirement above.
 - **goldfish_pipe v2** with `PipeCore`: `android_pipe.h` keeps the previous
   project's (aemu-compatible) ABI, so its services attach unchanged. Service
-  callbacks run under the re-entrant pipe lock.
+  callbacks run under the re-entrant pipe lock; `try_lock_for()` takes it
+  within a time limit (polled; false while another thread holds it that
+  long), for a host that must not wait for a stuck callback.
 - **goldfish_address_space**: blocks, handles, ping pages, and the
   emulator's host-memory sub-devices; `host_range(gpa, size)` for host
   accesses into the area (the renderer's DMA, the services' writes): the
