@@ -6,8 +6,8 @@
 // its frames to a display (GuestFrameSink), input, the clipboard both
 // ways, the renderer's readback, a session log and the log bundle. The
 // guest's callbacks come on its threads and reach the main thread through
-// CallbackBox. A build without VanVM (the iOS Simulator, a core without
-// the guest's frameworks) has no guest: a start fails and says so.
+// CallbackBox. A build without VanVM (a core without the guest's
+// frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -273,7 +273,7 @@ final class GuestSession: ObservableObject {
             fail(Self.text(error))
         }
 #else
-        fail("This build has no guest (the iOS Simulator, or a core without the guest's frameworks)")
+        fail("This build has no guest (a core without the guest's frameworks)")
 #endif
     }
 
@@ -405,7 +405,8 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    /// The process's footprint and, on iOS, what it may still use
+    /// The process's footprint and, on an iPhone, what it may still use
+    /// (the Simulator's processes have no such limit)
     nonisolated static func memory() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -415,7 +416,7 @@ final class GuestSession: ObservableObject {
             }
         }
         var text = kr == KERN_SUCCESS ? "footprint \(info.phys_footprint >> 20) MiB" : "footprint unknown"
-#if os(iOS)
+#if os(iOS) && !targetEnvironment(simulator)
         text += ", available \(os_proc_available_memory() >> 20) MiB"
 #endif
         return text

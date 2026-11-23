@@ -22,13 +22,13 @@ guest on the iPhone).
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (the Simulator), where a start fails |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` runs on an iPhone only (`scripts/device-ui-test.sh`) |
-| `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device (The guest's frameworks) |
+| `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
@@ -186,34 +186,42 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   the instance's boot.json and `versions.txt` (the viewer, macOS, the
   renderer, the image).
 
-## The guest's frameworks (iPhone)
+## The guest's frameworks
 
-The device build embeds the in-process guest and the renderer when the
-core has them:
+The app embeds the in-process guest and the renderer when the core has
+them for the SDK it is built for (the iPhone's, the Simulator's):
 
 ```sh
 app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
-    --gfx-prefix <gfxstream prefix for iphoneos with ANGLE>   # gfx/README.md, Building
+    [--gfx-prefix <gfxstream prefix for iphoneos with ANGLE>] \
+    [--gfx-prefix-simulator <gfxstream prefix for iphonesimulator with ANGLE>]   # gfx/README.md, Building
 app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-entitlements]
 ```
 
-- `build-core.sh --runtime` builds one `ios-device` tree
-  (`<core>/ios-device-runtime`, runtime/README.md, iOS) and makes
+- `build-core.sh --runtime` builds one Release tree per SDK it is given a
+  prefix for (`<core>/ios-device-runtime` with the `ios-device` preset,
+  `<core>/ios-simulator-runtime` with `ios-simulator`; runtime/README.md,
+  iOS), the same kernel image in both, and makes
   `<core>/VanVM.xcframework` (`VanVM.framework` with `van/vm.h` and the
-  module `VanVM`), `<core>/VanKernel.xcframework` (the kernel package),
-  `<core>/ios-device-renderer/` (`libvan_gfx.dylib` with an `@loader_path`
+  module `VanVM`) and `<core>/VanKernel.xcframework` (the kernel package),
+  each with the slices built (`ios-arm64`, `ios-arm64-simulator`), and
+  per SDK (`<sdk>`: `device` or `simulator`)
+  `<core>/ios-<sdk>-frameworks/` (the two frameworks),
+  `<core>/ios-<sdk>-renderer/` (`libvan_gfx.dylib` with an `@loader_path`
   run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`) and
-  `<core>/ios-device-notices/` (`notices.py stage`; it refuses a prefix
+  `<core>/ios-<sdk>-notices/` (`notices.py stage`; it refuses a prefix
   without ANGLE's or gfxstream's licence or one of `gfx/angle.env`'s
-  `ANGLE_NOTICES`).
-- The app's post-build phase copies them into `Frameworks` of a device
-  build and signs each with the app's identity; Xcode then seals them into
-  the app's signature. Simulator builds and a core without them embed
-  nothing. The device build's Swift links `VanVM.framework` (the framework
-  search path `<core>/ios-device-frameworks`, which `build-core.sh` always
-  creates, empty without `--runtime`) and loads the kernel package and
-  the renderer at run time (`GuestConfiguration.bundledRuntime()`).
-- Notices: the same phase copies `<core>/ios-device-notices` to
+  `ANGLE_NOTICES`). A run removes the slice it is not given, so a core's
+  guest frameworks are of one revision.
+- The app's post-build phase copies the SDK's frameworks and renderer
+  into `Frameworks` and signs each with the app's identity (ad hoc in the
+  Simulator); Xcode then seals them into the app's signature. A core
+  without them for the SDK embeds nothing. The app's Swift links
+  `VanVM.framework` (the framework search path
+  `<core>/ios-<sdk>-frameworks`, which `build-core.sh` always creates,
+  empty without the SDK's slice) and loads the kernel package and the
+  renderer at run time (`GuestConfiguration.bundledRuntime()`).
+- Notices: the same phase copies `<core>/ios-<sdk>-notices` to
   `Acknowledgements/` in the bundle (sealed with it; a core that has the
   frameworks but no notices fails the build): `README.txt` (which notice
   covers which binary); `VirtualAndroidNext/` (the project's GPL-2.0
@@ -448,8 +456,7 @@ settings are kept. Debug props (`debug_prop_*`) are passed by
 ### Device screen
 
 Android: Start, Stop and the guest's state (The guest on the iPhone); a
-build without the guest's frameworks (the Simulator) says so and Start
-is disabled. `van_img_prepare` writes the instance's boot inputs with the
+build without the guest's frameworks says so and Start is disabled. `van_img_prepare` writes the instance's boot inputs with the
 launch options above; the screen reads boot.json (format 2 only; another format is
 reported, not read) and shows the profile and tier, the SELinux mode as
 delivered (permissive marked as bring-up, or as ignored with a note on a

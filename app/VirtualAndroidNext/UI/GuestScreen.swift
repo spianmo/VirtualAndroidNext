@@ -221,7 +221,7 @@ extension AppModel {
     /// screen's prepare: its data is kept) and boots it in this process
     func startGuest(_ image: InstalledImage, session: GuestSession, resetData: Bool = false) {
         guard let runtime = GuestConfiguration.bundledRuntime() else {
-            alert = "This build has no guest: the iOS Simulator, or a build without the guest's frameworks "
+            alert = "This build has no guest: its core has no guest's frameworks for this SDK "
                 + "(app/scripts/build-core.sh --runtime)."
             return
         }

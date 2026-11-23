@@ -43,7 +43,7 @@ if [ -n "${VAN_APP_BUILD_DIR:-}" ]; then
 else
     core="$root/.build/app-core" derived="$root/.build/app-derived"
 fi
-[ -d "$core/VanVM.xcframework" ] || { echo "device-ui-test: run scripts/build-core.sh --runtime first ($core)" >&2; exit 2; }
+[ -d "$core/ios-device-frameworks/VanVM.framework" ] || { echo "device-ui-test: run scripts/build-core.sh --runtime --gfx-prefix ... first ($core)" >&2; exit 2; }
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 rm -rf "$out/result.xcresult" "$out/attachments"

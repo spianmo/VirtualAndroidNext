@@ -5,7 +5,7 @@
 // guest is GuestScreen) with its state, and the boot plan prepared by the
 // images library (display, board devices, pipe transports, kernel command
 // line, initrd, disks, launch options). A build without the guest's
-// frameworks (the iOS Simulator) says so and cannot start.
+// frameworks says so and cannot start.
 import SwiftUI
 
 struct DeviceView: View {
@@ -80,7 +80,7 @@ struct DeviceView: View {
                     .foregroundStyle(.orange)
                     .accessibilityIdentifier("device.engineUnavailable")
                 Text("This build does not contain the kernel, the A64 engine and the renderer that run Android "
-                     + "(the iOS Simulator, or a device build without app/scripts/build-core.sh --runtime).")
+                     + "(a build whose core has no guest for this SDK: app/scripts/build-core.sh --runtime).")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {

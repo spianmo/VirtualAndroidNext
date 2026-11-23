@@ -47,8 +47,8 @@ if [ -n "${VAN_APP_BUILD_DIR:-}" ]; then
 else
     core="$root/.build/app-core" derived="$root/.build/app-derived"
 fi
-[ -d "$core/VanVM.xcframework" ] && [ -d "$core/VanImages.xcframework" ] ||
-    { echo "install-device: run scripts/build-core.sh --runtime first ($core)" >&2; exit 2; }
+[ -d "$core/ios-device-frameworks/VanVM.framework" ] && [ -d "$core/VanImages.xcframework" ] ||
+    { echo "install-device: run scripts/build-core.sh --runtime --gfx-prefix ... first ($core)" >&2; exit 2; }
 logs="$derived/logs"
 mkdir -p "$logs"
 
