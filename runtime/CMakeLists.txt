@@ -35,6 +35,7 @@ add_library(van_runtime STATIC
     src/device_memory.cpp
     src/host_io.cpp
     src/json.cpp
+    src/kernel_cmdline.cpp
     src/runtime.cpp
     src/um_host.cpp
     src/vm_input.cpp
@@ -379,12 +380,13 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
             --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
-    # on 4 vCPUs (SMP)
+    # on 4 vCPUs (SMP), with spaces in the path of every file of a run (the
+    # option file on the kernel's command line, the disk, the console file)
     van_add_test(NAME runtime-board-boot-freestanding-smp SUITE integration TIMEOUT 1800
         COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
             --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --freestanding
             --host-page 16384 --vcpus 4
-            --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding-smp"
+            --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding-smp/with spaces"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
 endif()

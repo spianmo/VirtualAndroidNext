@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arm64/um: arm64's string routines in the freestanding kernel
+
+
+The freestanding kernel used lib/string.c's byte loops for memcpy(),
+memmove(), memset(), memcmp(), memchr(), strlen(), strnlen(), strcmp(),
+strncmp(), strchr() and strrchr(): about 5% (memcpy) and 2.4% (memset)
+of a vCPU's time in a profile of an Android boot. It now builds arm64's
+optimized routines from arch/arm64/lib, as x86's UML builds x86's
+(asm/string.h declares them, a small <asm/assembler.h> gives them the
+export macros and CPU_LE()/CPU_BE()); none of them names x18 or x28.
+The freestanding kernel links no C library, so strrchr is no longer
+renamed to kernel_strrchr there. The Linux-host builds, which link the
+C library, keep the generic functions.
+
+Their loads and stores are of the classes the host-page emulation
+decodes (pairs and single registers, also across two frames), but
+memset() zeroes blocks with DC ZVA where the host allows it: the
+emulation now does DC ZVA too, on the linear map of the block's frames.
+The emulation's self-test (host_page_selftest) runs DC ZVA and the
+string routines across the frames of a host page the host cannot map,
+against the same calls on ordinary memory.
+---
+ arch/arm64/um/Makefile         |   4 +
+ arch/arm64/um/asm/assembler.h  |  38 +++++++
+ arch/arm64/um/asm/string.h     |  45 ++++++++-
+ arch/arm64/um/host_page_emul.c | 174 ++++++++++++++++++++++++++++++++-
+ arch/um/Makefile               |   6 +-
+ 5 files changed, 261 insertions(+), 6 deletions(-)
+ create mode 100644 arch/arm64/um/asm/assembler.h
+
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index 9afc351bb6e8661024957fa20d7e28e79b11a80f..99e2f4e1e48c612032fec02abc26da9ca2be7821 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -11,6 +11,10 @@ ifdef CONFIG_UML_FREESTANDING
+ obj-y := bridge_entry.o cpuinfo.o delay.o freestanding.o ptrace.o setjmp.o \
+ 	 signal.o sigpage.o sys_call_table.o syscalls.o sysrq.o tls.o
+ CFLAGS_freestanding.o += -I$(UML_RUNTIME_INCLUDE)
++# arm64's optimized string routines (asm/string.h)
++obj-y += ../lib/memchr.o ../lib/memcmp.o ../lib/memcpy.o ../lib/memset.o \
++	 ../lib/strchr.o ../lib/strcmp.o ../lib/strlen.o ../lib/strncmp.o \
++	 ../lib/strnlen.o ../lib/strrchr.o
+ else
+ obj-y := bugs.o cpuinfo.o delay.o fault.o ptrace.o ptrace_user.o \
+ 	 setjmp.o signal.o sigpage.o stub_segv.o sys_call_table.o syscalls.o \
+diff --git a/arch/arm64/um/asm/assembler.h b/arch/arm64/um/asm/assembler.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..45241cbd2a62a23555c33255db6a2b5d409382c5
+--- /dev/null
++++ b/arch/arm64/um/asm/assembler.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * What arm64's string routines (arch/arm64/lib), which the freestanding
++ * kernel builds, take from <asm/assembler.h>: the export macros and the
++ * selection of code by endianness. The rest of arm64's header
++ * (alternatives, system registers, the kernel's own offsets) has no
++ * meaning on UML; the routines' MOPS variants, which need alternatives,
++ * are built only with CONFIG_AS_HAS_MOPS, an arm64 option.
++ *
++ * Derived from arch/arm64/include/asm/assembler.h:
++ * Copyright (C) 1996-2000 Russell King
++ * Copyright (C) 2012 ARM Ltd.
++ */
++#ifndef __ASSEMBLY__
++#error "Only include this from assembly code"
++#endif
++
++#ifndef __UM_ARM64_ASSEMBLER_H
++#define __UM_ARM64_ASSEMBLER_H
++
++#include <linux/export.h>
++
++/* Code for big-endian or little-endian configurations */
++#ifdef CONFIG_CPU_BIG_ENDIAN
++#define CPU_BE(code...) code
++#define CPU_LE(code...)
++#else
++#define CPU_BE(code...)
++#define CPU_LE(code...) code
++#endif
++
++#ifdef CONFIG_KASAN
++#define EXPORT_SYMBOL_NOKASAN(name)
++#else
++#define EXPORT_SYMBOL_NOKASAN(name)	EXPORT_SYMBOL(name)
++#endif
++
++#endif
+diff --git a/arch/arm64/um/asm/string.h b/arch/arm64/um/asm/string.h
+index c19cd640732acb2a0ea05ac41cf78ed3c386609c..7b8b89ce35a369ab5dccb74d922152024e035ce9 100644
+--- a/arch/arm64/um/asm/string.h
++++ b/arch/arm64/um/asm/string.h
+@@ -2,6 +2,49 @@
+ #ifndef __UM_ARM64_STRING_H
+ #define __UM_ARM64_STRING_H
+ 
+-/* The generic C string functions of lib/string.c. */
++/*
++ * The freestanding kernel takes arm64's optimized string routines
++ * (arch/arm64/lib, built by arch/arm64/um/Makefile); the Linux-host
++ * builds the generic C functions of lib/string.c.
++ */
++#ifdef CONFIG_UML_FREESTANDING
++
++#define __HAVE_ARCH_STRRCHR
++extern char *strrchr(const char *, int c);
++
++#define __HAVE_ARCH_STRCHR
++extern char *strchr(const char *, int c);
++
++#define __HAVE_ARCH_STRCMP
++extern int strcmp(const char *, const char *);
++
++#define __HAVE_ARCH_STRNCMP
++extern int strncmp(const char *, const char *, __kernel_size_t);
++
++#define __HAVE_ARCH_STRLEN
++extern __kernel_size_t strlen(const char *);
++
++#define __HAVE_ARCH_STRNLEN
++extern __kernel_size_t strnlen(const char *, __kernel_size_t);
++
++#define __HAVE_ARCH_MEMCMP
++extern int memcmp(const void *, const void *, size_t);
++
++#define __HAVE_ARCH_MEMCHR
++extern void *memchr(const void *, int, __kernel_size_t);
++
++#define __HAVE_ARCH_MEMCPY
++extern void *memcpy(void *, const void *, __kernel_size_t);
++extern void *__memcpy(void *, const void *, __kernel_size_t);
++
++#define __HAVE_ARCH_MEMMOVE
++extern void *memmove(void *, const void *, __kernel_size_t);
++extern void *__memmove(void *, const void *, __kernel_size_t);
++
++#define __HAVE_ARCH_MEMSET
++extern void *memset(void *, int, __kernel_size_t);
++extern void *__memset(void *, int, __kernel_size_t);
++
++#endif /* CONFIG_UML_FREESTANDING */
+ 
+ #endif
+diff --git a/arch/arm64/um/host_page_emul.c b/arch/arm64/um/host_page_emul.c
+index d5fcaa2d529c8e065702142b3358ae16b641abb8..d26456b46956733876327f5e929905a61926d940 100644
+--- a/arch/arm64/um/host_page_emul.c
++++ b/arch/arm64/um/host_page_emul.c
+@@ -15,7 +15,9 @@
+  * no-allocate; general, LDPSW and SIMD&FP), the exclusive and
+  * acquire/release single-register forms, and the AdvSIMD load/store
+  * multiple structures and single structure classes (LD1-LD4, ST1-ST4,
+- * LD1R-LD4R, with post-index). Other CPUs reach the same memory at once
++ * LD1R-LD4R, with post-index), and DC ZVA (the zeroing of a block of
++ * DCZID_EL0's size, which arm64's memset() uses). Other CPUs reach the
++ * same memory at once
+  * (no host thread does: it is never a DMA target): an aligned access of
+  * 1, 2, 4 or 8 bytes is one access of the linear map, single-copy atomic
+  * as the hardware's; an exclusive load records the address and value on
+@@ -27,7 +29,8 @@
+  *
+  * host_page_selftest on the command line runs a self-test at boot
+  * (late_initcall): every class above, on a host page the host cannot map,
+- * against the same instruction on ordinary memory (skipped when the
++ * against the same instruction on ordinary memory, and the kernel's
++ * string routines across the frames of such a page (skipped when the
+  * host's pages are the kernel's, which leaves no page unmappable); with
+  * more than one CPU online, threads on every CPU also map, access and
+  * unmap host pages the host maps and ones it cannot, and count on one
+@@ -425,6 +428,15 @@ static int exclusive(struct van_bridge_fault *f, unsigned long va, unsigned int
+ 	return 0;
+ }
+ 
++/* The block DC ZVA zeroes, in bytes; 0 when the host prohibits DC ZVA */
++static unsigned long dc_zva_block(void)
++{
++	u64 id;
++
++	asm volatile("mrs	%0, dczid_el0" : "=r"(id));
++	return (id & 0x10) ? 0 : 4UL << (id & 0xf);
++}
++
+ /* Emulates insn of the fault; 0 when it did (and pc moved on) */
+ static int emulate(struct van_bridge_fault *f, u32 insn)
+ {
+@@ -576,6 +588,26 @@ static int emulate(struct van_bridge_fault *f, u32 insn)
+ 		f->pc += 4;
+ 		return 0;
+ 	}
++
++	/* DC ZVA: the aligned block that holds the address in rt */
++	if ((insn & 0xffffffe0) == 0xd50b7420) {
++		unsigned long bs = dc_zva_block(), va;
++
++		if (!bs)
++			return -1;
++		va = xval(f, rt) & ~(bs - 1);
++		if (!kern_span_ok(va, bs, 1))
++			return -1;
++		while (bs) {
++			unsigned long n = min(bs, PAGE_SIZE - (va & ~PAGE_MASK));
++
++			memset(kern_linear(va, 1), 0, n);
++			va += n;
++			bs -= n;
++		}
++		f->pc += 4;
++		return 0;
++	}
+ 	return -1;
+ }
+ 
+@@ -727,6 +759,8 @@ EMUL_CASE(t_ld3r_4h, "ld3r {v0.4h-v2.4h}, [x0], #6")
+ EMUL_CASE(t_ld1_s2_post, "ld1 {v0.s}[2], [x0], #4")
+ EMUL_CASE(t_st1_d0_post_reg, "st1 {v3.d}[0], [x0], x1")
+ EMUL_CASE(t_st4_b9, "st4 {v0.b-v3.b}[9], [x0]")
++/* DC ZVA (skipped when the host prohibits it) */
++EMUL_CASE(t_dc_zva, "dc zva, x0")
+ 
+ struct emul_case {
+ 	const char *name;
+@@ -738,6 +772,7 @@ struct emul_case {
+ 
+ #define EMUL_X0_LOADED	0x1	/* x0 is loaded: compared as it is */
+ #define EMUL_EXCLUSIVE	0x2	/* x5 is a store-exclusive's status */
++#define EMUL_DC_ZVA	0x4	/* needs DC ZVA */
+ 
+ /* Offsets: 0xff8-0x1010 straddle the area's first two (separate) frames */
+ #define C(fn, off, index) { #fn, fn, off, index, 0 }
+@@ -774,6 +809,7 @@ static const struct emul_case emul_cases[] __initconst = {
+ 	C(t_ld1r_8b, 0x1001, 0), C(t_ld2_s1, 0xffc, 0), C(t_st3_h7, 0xffd, 0),
+ 	C(t_ld4r_2d, 0xff0, 0), C(t_ld3r_4h, 0x1ffd, 0), C(t_ld1_s2_post, 0xffe, 0),
+ 	C(t_st1_d0_post_reg, 0xffc, 7), C(t_st4_b9, 0x3ffc, 0),
++	CF(t_dc_zva, 0x1013, 0, EMUL_DC_ZVA), CF(t_dc_zva, 0x2ff9, 0, EMUL_DC_ZVA),
+ };
+ #undef C
+ #undef CF
+@@ -834,6 +870,9 @@ static int __init emul_run_case(const struct emul_case *c, unsigned long vbase,
+ 	unsigned int off;
+ 	int tries;
+ 
++	/* on a host that prohibits DC ZVA the instruction is undefined */
++	if ((c->flags & EMUL_DC_ZVA) && !dc_zva_block())
++		return 0;
+ 	/*
+ 	 * a store-exclusive fails when the task moved to another CPU after
+ 	 * its load-exclusive (an exclusive monitor is a CPU's)
+@@ -881,6 +920,131 @@ static int __init emul_run_case(const struct emul_case *c, unsigned long vbase,
+ 	return 0;
+ }
+ 
++/*
++ * The kernel's string routines across the frames of the vmap()ed area:
++ * each call on the area (emulated) against the same call on ordinary
++ * memory with the same bytes; the results, the bytes the call copied out
++ * and all of the area must agree. Copies and moves in both directions,
++ * fills (memset()'s DC ZVA path too), compares and searches; a region of
++ * letters with NULs at 0x1013 and 0x2011 for the string calls.
++ */
++#define EMUL_STR_CASES	17
++#define EMUL_STR_OUT	512
++
++static void __init emul_str_prep(u8 *ref, struct page *block, const unsigned int *order)
++{
++	unsigned int off;
++
++	for (off = 0xf00; off < 0x2100; off++) {
++		u8 v = off == 0x1013 || off == 0x2011 ? 0 : 'a' + off % 26;
++
++		ref[off] = *emul_vbyte(block, order, off) = v;
++	}
++}
++
++static long __init emul_str_ptr(const void *p, const u8 *b)
++{
++	return p ? (const u8 *)p - b : -1;
++}
++
++static long __init emul_str_op(unsigned int i, u8 *b, const u8 *src, const u8 *cmp, u8 *out)
++{
++	switch (i) {
++	case 0:
++		memcpy(b + 0xf9b, src, 333);
++		return 0;
++	case 1:
++		memcpy(out, b + 0x1ff1, 300);
++		return 0;
++	case 2:
++		memmove(b + 0xff0, b + 0x1003, 200);
++		return 0;
++	case 3:
++		memmove(b + 0x2007, b + 0x1ff0, 250);
++		return 0;
++	case 4:
++		memset(b + 0x2f81, 0x5a, 300);
++		return 0;
++	case 5:
++		memset(b + 0xfc4, 0, 700);
++		return 0;
++	case 6:
++		return memcmp(b + 0xf80, b + 0x1f80, 160);
++	case 7:
++		return memcmp(b + 0xfe1, cmp + 0xfe1, 64);
++	case 8:
++		return strlen((const char *)b + 0xf01);
++	case 9:
++		return strnlen((const char *)b + 0x1f05, 0x200);
++	case 10:
++		return strcmp((const char *)b + 0xfe5, (const char *)cmp + 0xfe5);
++	case 11:
++		return strcmp((const char *)b + 0xf03, (const char *)cmp + 0xf1d);
++	case 12:
++		return strncmp((const char *)b + 0x1ffd, (const char *)cmp + 0x1ffd, 40);
++	case 13:
++		return emul_str_ptr(strchr((const char *)b + 0xf10, 'a' + 0x1005 % 26), b);
++	case 14:
++		return emul_str_ptr(strrchr((const char *)b + 0xf10, 'a' + 0xf20 % 26), b);
++	case 15:
++		return emul_str_ptr(memchr(b + 0xfe0, 0, 100), b);
++	default:
++		return emul_str_ptr(memchr(b + 0x1f00, 'a' + 0x2003 % 26, 0x200), b);
++	}
++}
++
++static int __init emul_string_selftest(unsigned long vbase, u8 *ref, struct page *block,
++				       const unsigned int *order)
++{
++	u8 *src = kmalloc(3 * EMUL_STR_OUT + EMUL_AREA, GFP_KERNEL);
++	u8 *out_v, *out_r, *cmp;
++	unsigned int i, off, failed = 0;
++
++	if (!src) {
++		pr_err("host page emulation self-test: FAIL: no memory for the string checks\n");
++		return EMUL_STR_CASES;
++	}
++	out_v = src + EMUL_STR_OUT;
++	out_r = out_v + EMUL_STR_OUT;
++	cmp = out_r + EMUL_STR_OUT;
++	for (i = 0; i < EMUL_STR_OUT; i++)
++		src[i] = (u8)(i * 7 + 3);
++	for (i = 0; i < EMUL_STR_CASES; i++) {
++		unsigned long before;
++		long rv, rr;
++
++		emul_fill(ref, block, order, 1000 + i);
++		emul_str_prep(ref, block, order);
++		memcpy(cmp, ref, EMUL_AREA);
++		memset(out_v, 0, EMUL_STR_OUT);
++		memset(out_r, 0, EMUL_STR_OUT);
++		before = atomic_long_read(&emulated_count);
++		rv = emul_str_op(i, (u8 *)vbase, src, cmp, out_v);
++		if (atomic_long_read(&emulated_count) == before) {
++			pr_err("host page emulation self-test: FAIL: string case %u: no access was emulated\n", i);
++			failed++;
++			continue;
++		}
++		rr = emul_str_op(i, ref, src, cmp, out_r);
++		if (rv != rr || memcmp(out_v, out_r, EMUL_STR_OUT)) {
++			pr_err("host page emulation self-test: FAIL: string case %u: result %ld, the hardware's %ld\n",
++			       i, rv, rr);
++			failed++;
++			continue;
++		}
++		for (off = 0; off < EMUL_AREA; off++) {
++			if (*emul_vbyte(block, order, off) != ref[off]) {
++				pr_err("host page emulation self-test: FAIL: string case %u: memory at +0x%x is 0x%02x, the hardware wrote 0x%02x\n",
++				       i, off, *emul_vbyte(block, order, off), ref[off]);
++				failed++;
++				break;
++			}
++		}
++	}
++	kfree(src);
++	return failed;
++}
++
+ /* A host page whose PTEs are partly present stays unmapped */
+ static int __init emul_partial_page(struct page *block)
+ {
+@@ -941,13 +1105,15 @@ static int __init emul_selftest_run(void)
+ 	}
+ 	for (i = 0; i < ARRAY_SIZE(emul_cases); i++)
+ 		failed += emul_run_case(&emul_cases[i], (unsigned long)area, ref, block, order, i);
++	failed += emul_string_selftest((unsigned long)area, ref, block, order);
+ 	vunmap(area);
+ 	failed += emul_partial_page(block);
+ 	if (failed)
+ 		pr_err("host page emulation self-test: FAIL: %u of %zu checks\n", failed,
+-		       ARRAY_SIZE(emul_cases) + 1);
++		       ARRAY_SIZE(emul_cases) + EMUL_STR_CASES + 1);
+ 	else
+-		pr_info("host page emulation self-test: %zu checks ok\n", ARRAY_SIZE(emul_cases) + 1);
++		pr_info("host page emulation self-test: %zu checks ok\n",
++			ARRAY_SIZE(emul_cases) + EMUL_STR_CASES + 1);
+ out:
+ 	kfree(ref);
+ 	if (block)
+diff --git a/arch/um/Makefile b/arch/um/Makefile
+index 2e36cd45679493865edeedc30507c19bd6b85e54..5427f5b83ddaf3adb1a00ee6773807b80e290972 100644
+--- a/arch/um/Makefile
++++ b/arch/um/Makefile
+@@ -59,8 +59,12 @@ KBUILD_CFLAGS += $(CFLAGS) $(CFLAGS-y) -D__arch_um__ \
+ 	$(ARCH_INCLUDE) $(MODE_INCLUDE)	\
+ 	-Dlongjmp=kernel_longjmp -Dsetjmp=kernel_setjmp \
+ 	-Din6addr_loopback=kernel_in6addr_loopback \
+-	-Din6addr_any=kernel_in6addr_any -Dstrrchr=kernel_strrchr \
++	-Din6addr_any=kernel_in6addr_any \
+ 	-D__close_range=kernel__close_range
++# The freestanding kernel links no C library; its strrchr() is arm64's
++ifneq ($(CONFIG_UML_FREESTANDING),y)
++KBUILD_CFLAGS += -Dstrrchr=kernel_strrchr
++endif
+ 
+ KBUILD_RUSTFLAGS += -Crelocation-model=pie
+ 

@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: words with whitespace on the kernel's command line
+
+
+The freestanding kernel split the host's command line at every
+whitespace, so a path with a space (an application's "Application
+Support") broke vanrt=<option file> into two words. It now splits as
+Linux's next_arg() does: whitespace inside double quotes belongs to the
+word, and the quotes next_arg() leaves out of a parameter (a word's
+leading quote, or its value's after the first '=', and the quote that
+ends the word) are not part of it, so vanrt="/a b/c" reaches UML's setup
+functions as the word vanrt=/a b/c, as a shell passes it to the
+Linux-host kernel.
+
+UML's add_arg() joined such a word into the kernel's own command line
+unquoted, and Linux's parameter parsing then split it again (the rest
+became an argument of init). A word with whitespace now goes there with
+its value (or, without an '=' before the whitespace, the whole word) in
+double quotes.
+---
+ arch/um/kernel/um_arch.c  | 25 ++++++++++++++++++++-
+ arch/um/os-bridge/entry.c | 47 +++++++++++++++++++++++++++++++++++----
+ 2 files changed, 67 insertions(+), 5 deletions(-)
+
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index d4be38164bc640c832cdebddeb232203c06dc993..b83527d2819a2f62e667d73fb6d954dee9251dc5 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -45,9 +45,21 @@
+ /* Changed in add_arg and setup_arch, which run before SMP is started */
+ static char __initdata command_line[COMMAND_LINE_SIZE] = { 0 };
+ 
++/*
++ * One word of the command line. A word with whitespace (a path with a
++ * space, quoted on the freestanding kernel's command line) stays one word
++ * for Linux's parameter parsing: its value after the first '=', or the
++ * whole word, in double quotes, which next_arg() leaves out again.
++ */
+ static void __init add_arg(char *arg)
+ {
+-	if (strlen(command_line) + strlen(arg) + 1 > COMMAND_LINE_SIZE) {
++	char *space = arg, *eq;
++	size_t quotes;
++
++	while (*space && !isspace(*space))
++		space++;
++	quotes = *space ? 2 : 0;
++	if (strlen(command_line) + strlen(arg) + quotes + 1 > COMMAND_LINE_SIZE) {
+ 		os_warn("add_arg: Too many command line arguments!\n");
+ #ifdef CONFIG_UML_FREESTANDING
+ 		os_dump_core();
+@@ -57,7 +69,18 @@ static void __init add_arg(char *arg)
+ 	}
+ 	if (strlen(command_line) > 0)
+ 		strcat(command_line, " ");
++	if (!quotes) {
++		strcat(command_line, arg);
++		return;
++	}
++	eq = strchr(arg, '=');
++	if (eq && eq < space) {
++		strncat(command_line, arg, eq + 1 - arg);
++		arg = eq + 1;
++	}
++	strcat(command_line, "\"");
+ 	strcat(command_line, arg);
++	strcat(command_line, "\"");
+ }
+ 
+ /*
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index 1a20f4c94f4522f89968fd7d90c961b5df7de22a..44b7cc5057fcdfd91aa5761a6cd9fcf83fe04a7d 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -12,6 +12,7 @@
+  * Copyright (C) 2000 - 2007 Jeff Dike (jdike@{addtoit,linux.intel}.com)
+  */
+ #include <linux/build_bug.h>
++#include <linux/ctype.h>
+ #include <linux/elfnote.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
+@@ -41,7 +42,15 @@ unsigned long um_ram_end;
+ unsigned long um_files_end;
+ unsigned long um_window_end;
+ 
+-/* The command line, split into words: argv[0] is the program's name */
++/*
++ * The command line, split into words as Linux's next_arg() delimits them
++ * (whitespace outside double quotes) and without the quotes next_arg()
++ * leaves out of a parameter: a word's leading quote, or its value's after
++ * the first '=', and the quote that ends the word. "vanrt=/a b/c" and
++ * vanrt="/a b/c" are the word vanrt=/a b/c, as a shell would pass it;
++ * add_arg() quotes a word with whitespace again on the kernel's own
++ * command line. argv[0] is the program's name.
++ */
+ #define MAX_ARGS	256
+ static char cmdline[COMMAND_LINE_SIZE] __initdata;
+ static char *argv[MAX_ARGS + 2] __initdata;
+@@ -54,15 +63,45 @@ static int __init split_cmdline(const char *line)
+ 	strscpy(cmdline, line ? line : "", sizeof(cmdline));
+ 	argv[argc++] = "linux";
+ 	while (*p) {
+-		while (*p == ' ' || *p == '\t' || *p == '\n')
++		char *word, *eq = NULL;
++		bool quoted = false, in_quote = false, value_quoted;
++		size_t i, end;
++		char sep;
++
++		while (isspace(*p))
+ 			*p++ = '\0';
+ 		if (!*p)
+ 			break;
+ 		if (argc == MAX_ARGS + 1)
+ 			break;
+-		argv[argc++] = p;
+-		while (*p && *p != ' ' && *p != '\t' && *p != '\n')
++		if (*p == '"') {
++			quoted = in_quote = true;
+ 			p++;
++		}
++		word = p;
++		for (i = 0; word[i]; i++) {
++			if (isspace(word[i]) && !in_quote)
++				break;
++			if (!eq && word[i] == '=')
++				eq = word + i;
++			if (word[i] == '"')
++				in_quote = !in_quote;
++		}
++		sep = word[i];
++		end = i;
++		value_quoted = eq && eq + 1 < word + i && eq[1] == '"';
++		if ((quoted || value_quoted) && end > 0 && word[end - 1] == '"')
++			end--;
++		if (value_quoted) {
++			size_t from = eq + 2 - word;
++			size_t n = end > from ? end - from : 0;
++
++			memmove(eq + 1, eq + 2, n);
++			end = eq + 1 - word + n;
++		}
++		word[end] = '\0';
++		argv[argc++] = word;
++		p = word + i + (sep ? 1 : 0);
+ 	}
+ 	argv[argc] = NULL;
+ 	return argc;

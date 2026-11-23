@@ -16,7 +16,10 @@
 // raises a kernel bit in each one's pending word, lets each arm its own
 // timer, runs a guest loop on the engine on vCPU 1 and changes the page
 // that loop loads from 200 times with a TLB shootdown from vCPU 0, and
-// returns the SMP_* bits of the checks that passed.
+// returns the SMP_* bits of the checks that passed. With three vCPUs or
+// more, vCPU 2 meanwhile loads from that page in a run of the same address
+// space after each shootdown and then runs another address space, so its
+// TLB bank of the first is kept, not in use, at the next shootdown.
 //
 // With the word "fill" it writes every 4 KiB of RAM's upper half (the
 // image lies in the lower) and returns FILL_DONE and the MiB written in
@@ -57,6 +60,7 @@
 #define SMP_SHOOTDOWN 0x10u      // after every engine_flush_tlb() the running guest loaded from the new page
 #define SMP_STOPPED 0x20u        // the shootdowns ended the guest's runs with STOP, and no other exit came
 #define SMP_RETURNED 0x40u       // every other vCPU's entry returned
+#define SMP_KEPT 0x80u           // vCPU 2, which kept a bank of the space while it ran another, loaded from the new page
 
 static const char message[] = "kernel-host test image\n";
 // R_AARCH64_RELATIVE: the host relocates it when it loads the image
@@ -122,10 +126,14 @@ static volatile uint64_t alive[VAN_BRIDGE_MAX_CPUS], got_ipi[VAN_BRIDGE_MAX_CPUS
 static volatile int quit;
 static volatile uint64_t run_stops, run_bad;
 static void* volatile g_as;
+// vCPU 2's probes: a request number, the last one done, the value it
+// loaded from G_DATA in g_as, the exits that were not the probe's SVC
+static void* volatile g_as2;
+static volatile uint64_t probe_req, probe_done, probe_value, probe_bad;
 
-// The guest's pages: its code, two pages its load may map to, and the page
-// it stores to
-static uint8_t gpages[4][4096] __attribute__((aligned(4096)));
+// The guest's pages: its code, two pages its load may map to, the page it
+// stores to, and the data page of the second address space
+static uint8_t gpages[5][4096] __attribute__((aligned(4096)));
 static uint8_t* volatile data_page;
 #define G_CODE 0x10000ull
 #define G_DATA 0x20000ull
@@ -141,17 +149,18 @@ static uint64_t take(const struct van_bridge* b, uint64_t cpu)
     return __atomic_exchange_n(pending_word(b, cpu), 0, __ATOMIC_ACQ_REL);
 }
 
-// The page provider of the guest's address space
+// The page provider of the guest's address spaces (mm: gpages for the
+// first, gpages[4] for the second, whose G_DATA is that page)
 static int64_t translate(uint64_t cpu, void* mm, uint64_t va, uint64_t access, void** host, uint64_t* prot)
 {
-    (void)cpu, (void)mm, (void)access;
+    (void)cpu, (void)access;
     switch (va & ~0xfffull) {
     case G_CODE:
         *host = gpages[0];
         *prot = VAN_BRIDGE_PROT_READ | VAN_BRIDGE_PROT_EXEC;
         return 0;
     case G_DATA:
-        *host = __atomic_load_n(&data_page, __ATOMIC_ACQUIRE);
+        *host = mm == gpages[4] ? gpages[4] : __atomic_load_n(&data_page, __ATOMIC_ACQUIRE);
         *prot = VAN_BRIDGE_PROT_READ;
         return 0;
     case G_OUT:
@@ -196,6 +205,55 @@ static void guest_loop(const struct van_bridge* b)
     }
 }
 
+// vCPU 2, until quit: for each request a probe (x1 = [G_DATA]; svc) in
+// g_as, its value published, then one in g_as2, which selects that space
+// and keeps the bank of g_as
+static uint64_t probe(const struct van_bridge* b, void* as)
+{
+    static uint64_t regs[VAN_BRIDGE_CPU_SIZE / 8] __attribute__((aligned(16)));
+    struct van_bridge_exit ex;
+    for (int tries = 0; tries < 1000; tries++) {
+        for (unsigned i = 0; i < VAN_BRIDGE_CPU_SIZE / 8; i++) regs[i] = 0;
+        regs[0] = G_DATA;
+        regs[VAN_BRIDGE_CPU_PC / 8] = G_CODE + 0x100;
+        take(b, 2);
+        const uint64_t kind = b->engine_run(2, as, regs, 1u << 20, 0, &ex);
+        if (kind == VAN_BRIDGE_EXIT_SYSCALL) return regs[1];
+        if (kind != VAN_BRIDGE_EXIT_IRQ && kind != VAN_BRIDGE_EXIT_STOP) break;
+    }
+    probe_bad = probe_bad + 1;
+    return ~0ull;
+}
+
+static void probe_loop(const struct van_bridge* b)
+{
+    uint64_t done = 0;
+    while (!quit) {
+        const uint64_t req = __atomic_load_n(&probe_req, __ATOMIC_ACQUIRE);
+        if (req == done) {
+            b->idle_wait(2, b->time_monotonic() + 1000000);
+            continue;
+        }
+        probe_value = probe(b, g_as);
+        if (probe(b, g_as2) != 0x5157) probe_bad = probe_bad + 1;
+        done = req;
+        __atomic_store_n(&probe_done, done, __ATOMIC_RELEASE);
+    }
+}
+
+// Asks vCPU 2 for a probe and waits for it, for at most 2 s: its value, or
+// ~0 when it did not come
+static uint64_t ask_probe(const struct van_bridge* b)
+{
+    const uint64_t req = probe_req + 1;
+    __atomic_store_n(&probe_req, req, __ATOMIC_RELEASE);
+    b->vcpu_kick(2);
+    const uint64_t t0 = b->time_monotonic();
+    while (__atomic_load_n(&probe_done, __ATOMIC_ACQUIRE) != req)
+        if (b->time_monotonic() - t0 >= 2000000000ull) return ~0ull;
+    return probe_value;
+}
+
 static void secondary(uint64_t cpu)
 {
     const struct van_bridge* b = g_b;
@@ -204,6 +262,7 @@ static void secondary(uint64_t cpu)
     b->timer_set(cpu, b->time_monotonic() + 2000000, 0);
     if (wait_bits(b, cpu, VAN_BRIDGE_PENDING_TIMER) & VAN_BRIDGE_PENDING_TIMER) got_timer[cpu] = 1;
     if (cpu == 1) guest_loop(b);
+    if (cpu == 2) probe_loop(b);
     while (!quit) b->idle_wait(cpu, b->time_monotonic() + 100000000ull);
     returned[cpu] = 1;
 }
@@ -237,16 +296,21 @@ static int64_t smp(const struct van_bridge* b)
 {
     // ldr x1, [x0]; str x1, [x2]; add x3, x3, #1; stlr x3, [x4]; b .-16
     static const uint32_t code[] = {0xf9400001u, 0xf9000041u, 0x91000463u, 0xc89ffc83u, 0x17fffffcu};
+    // at +0x100, vCPU 2's probe: ldr x1, [x0]; svc #0
+    static const uint32_t probe_code[] = {0xf9400001u, 0xd4000001u};
     uint64_t result = 0;
 
     g_b = b;
     if (b->ncpus < 2) return -1;
     for (unsigned i = 0; i < sizeof(code) / sizeof(code[0]); i++) ((volatile uint32_t*)gpages[0])[i] = code[i];
+    for (unsigned i = 0; i < 2; i++) ((volatile uint32_t*)(gpages[0] + 0x100))[i] = probe_code[i];
     *(volatile uint64_t*)gpages[1] = 1;
+    *(volatile uint64_t*)gpages[4] = 0x5157;
     data_page = gpages[1];
     if (b->engine_init(translate) != 0) return -2;
     g_as = b->engine_aspace_create(gpages);
-    if (!g_as) return -3;
+    g_as2 = b->engine_aspace_create(gpages[4]);
+    if (!g_as || !g_as2) return -3;
 
     // vCPU 0, a vCPU beyond ncpus and a second start are refused
     int refused = b->vcpu_start(0, secondary) != 0 && b->vcpu_start(b->ncpus, secondary) != 0;
@@ -269,6 +333,8 @@ static int64_t smp(const struct van_bridge* b)
     // loads come from the page G_DATA maps to now, and the page it mapped
     // before may be reused at once
     int shot = wait_count(b, 1000);
+    const int probes = b->ncpus > 2;
+    int kept = probes && ask_probe(b) == 1;
     for (uint64_t k = 2; shot && k < 202; k++) {
         uint8_t* old = data_page;
         uint8_t* next = old == gpages[1] ? gpages[2] : gpages[1];
@@ -278,8 +344,10 @@ static int64_t smp(const struct van_bridge* b)
         *(volatile uint64_t*)old = 0xdead;
         const uint64_t c0 = guest_count();
         shot = wait_count(b, c0) && *(volatile uint64_t*)gpages[3] == k;
+        if (probes && ask_probe(b) != k) kept = 0;
     }
     if (shot) result |= SMP_SHOOTDOWN;
+    if (!probes || (kept && !probe_bad)) result |= SMP_KEPT;
     if (run_stops && !run_bad) result |= SMP_STOPPED;
 
     quit = 1;

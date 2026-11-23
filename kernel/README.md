@@ -201,7 +201,13 @@ kernel_bridge.h`).
   empty, no virtual area, a window that is not host-page aligned, not
   where the image lies, below 2^39 (the end of the user address space) or
   beyond 2^48 (the reach of the kernel's page tables)). The command line
-  is the table's.
+  is the table's, split into UML's arguments as Linux's `next_arg()`
+  delimits words (whitespace inside double quotes belongs to the word)
+  and without the quotes `next_arg()` leaves out of a parameter, so
+  `vanrt="/a b/c"` gives the setup of `vanrt=` the path `/a b/c`; UML's
+  `add_arg()` puts a word with whitespace on the kernel's own command
+  line with its value in double quotes again (also in the Linux-host
+  builds, whose arguments a shell split).
 - Layout: `arch/arm64/um` and `arch/um/os-bridge/` replace `os-Linux/` and
   the host objects (`USER_OBJS` refuse to build). The host's window is
   physical memory: guest-physical 0 is the image's first byte
@@ -228,7 +234,8 @@ kernel_bridge.h`).
   segment: no `DT_TEXTREL`, `DT_RELR`, `DT_JMPREL`, `DT_NEEDED` or
   `PT_INTERP`, no dynamic tag but those of `DT_RELA`, the hash and symbol
   tables, `DT_DEBUG` and flags, no undefined symbol, no SVC instruction
-  and no load or store the host-page emulation does not decode
+  and no load or store the host-page emulation does not decode, nor a
+  cache or zeroing operation by address but DC ZVA
   (`check-freestanding.py`, which mirrors its decoder). Empty writable input sections
   (`os-bridge/sections.S`) make the address tables of read-only data
   (`__ksymtab`, `__ksymtab_gpl`, `__param`, `__modver`) writable output
@@ -273,12 +280,28 @@ kernel_bridge.h`).
   has its parent's class); the idle task's hint says the vCPU has nothing
   to run. The host maps it to its thread's scheduling class
   (`runtime/README.md`).
+- String routines: `memcpy()`, `memmove()`, `memset()`, `memcmp()`,
+  `memchr()`, `strlen()`, `strnlen()`, `strcmp()`, `strncmp()`,
+  `strchr()` and `strrchr()` are arm64's optimized ones from
+  `arch/arm64/lib` (`arch/arm64/um/asm/string.h`; the routines' MOPS
+  variants are arm64-only), not `lib/string.c`'s byte loops, which the
+  Linux-host builds keep; none of them names x18 or x28, and `memset()`
+  zeroes with DC ZVA where `DCZID_EL0` allows it.
 - Logging: the "hostlog" console writes to the host's log (standard error
   on Linux) from `console_initcall` on, whatever `console=` says; `os_info`
   and `os_warn` format in the kernel (nothing variadic crosses the bridge).
 - Engine: the host owns the engine, its vCPU, its stack and its allocator;
   `os_engine_*` are bridge calls, and the kernel passes its page provider
-  to `engine_init`. Devices: `os_van_host_*` are bridge calls (physical
+  to `engine_init`. When the host profiles the engine (the table's
+  `engine_files`) the kernel names the file of every executable file
+  mapping (`engine_map_file`: the VMA's range, its file offset and the
+  file's `d_path()`) and forgets every file mapping that goes or changes
+  (`engine_unmap_file`), through the hooks of `ARCH_HAS_VMA_FILE_HOOKS`
+  (a topic of the series: `arch_vma_file_mapped()` and
+  `arch_vma_file_unmapped()` where uprobes follows file mappings, and
+  where mremap copies a VMA) and `arch_dup_mmap()` for a fork's copies;
+  only files of read-only mounts (the image's partitions, APEX payloads)
+  are named, so the names are the same in every boot. Devices: `os_van_host_*` are bridge calls (physical
   memory is the window, the kick is not a descriptor, device memory has no
   file). The fault hook (`arch/arm64/um/freestanding.c`) takes a
   synchronous fault of kernel code from the host's handler and runs
@@ -345,15 +368,18 @@ kernel_bridge.h`).
   (`arch/arm64/um/host_page_emul.c`: load/store register and pair with
   their addressing modes, general and SIMD&FP registers, PRFM, the
   exclusive and acquire/release single-register forms, and the AdvSIMD
-  multiple and single structure forms, LD1-LD4, ST1-ST4 and LD1R-LD4R;
-  an access not entirely in present pages, writable ones for a store, is
-  not emulated and nothing of it done; logged at every power of two,
-  `host pages: N kernel accesses emulated`). `host_page_selftest` on the
-  command line runs every form at boot on a host page the host cannot map
-  against the same instruction on ordinary memory, and checks that a
-  partly present host page stays unmapped (`host page emulation
-  self-test: N checks ok`; skipped with 4 KiB host pages, where every
-  present entry is mapped). `host_page_smp_selftest[=rounds]` (default
+  multiple and single structure forms, LD1-LD4, ST1-ST4 and LD1R-LD4R,
+  and DC ZVA, the zeroing of the block of `DCZID_EL0`'s size that holds
+  the address; an access not entirely in present pages, writable ones
+  for a store, is not emulated and nothing of it done; logged at every
+  power of two, `host pages: N kernel accesses emulated`).
+  `host_page_selftest` on the command line runs every form at boot on a
+  host page the host cannot map against the same instruction on ordinary
+  memory (DC ZVA where the host allows it), and the string routines
+  across the frames of such a host page against the same calls on
+  ordinary memory, and checks that a partly present host page stays
+  unmapped (`host page emulation self-test: N checks ok`; skipped with
+  4 KiB host pages, where every present entry is mapped). `host_page_smp_selftest[=rounds]` (default
   500), with several CPUs online: a thread on every CPU maps four frames
   with `vm_map_ram()` per round, in order and scattered, checks a word of
   each through the mapping and the linear map, unmaps them, and
@@ -436,7 +462,8 @@ stay uniprocessor (`NR_CPUS` 1, `SMP` off).
 - TLB: a flush of a user mm (`flush_tlb_page()`, `flush_tlb_range()`,
   `flush_tlb_mm()`) is synchronous on every vCPU (`um_flush_tlb_user()`):
   the host's shootdown (`engine_flush_tlb`: the engines that run the mm
-  stopped, their entries dropped) and then a wait until no other CPU is
+  stopped, and every vCPU's entries of the range dropped before its next
+  run of the mm, `runtime/README.md`) and then a wait until no other CPU is
   inside a user access of the mm (a warning after 5 s, a panic naming
   both CPUs after 120 s, as the host's shootdown ends the process;
   `uaccess_wait_selftest` on the command line, with several CPUs online,
@@ -571,7 +598,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   the console, hvc1 to a file, `battery.capacity = 77`,
   `adb.forward = 127.0.0.1:0`, `extensions = test`) and boots `linux
   umlmode=<mode> mem=<mem> vanrt=<file> root=/dev/vda rw init=/init
-  console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 <--append>`; a host
+  console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 "k4words=two words"
+  <--append>` (the last one argument with a space); a host
   client reads the forwarded port from the runtime's log line
   (`van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555`)
   and exchanges `ping`/`pong` with the guest's listener, giving up when
@@ -588,7 +616,7 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-pipe k4-sync k4-aspace
+  android-bionic`, in the board suite `board k4-cmdline k4-pipe k4-sync k4-aspace
   k4-aspace-shared k4-aspace-renderer k4-vsock k4-input k4-battery k4-rtc
   k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
@@ -713,7 +741,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
-  from `van-intc`. `k4test` then checks: `pipe` (256 KiB through the
+  from `van-intc`; `k4words` reached init's environment as `two words`
+  and `/proc/cmdline` has it quoted (`k4-cmdline`). `k4test` then checks: `pipe` (256 KiB through the
   `echo` service of the goldfish pipe, an unknown service refused, two
   connections at once); `sync` (64 host waits, each on a timeline of its
   own, so 64 timeline increments arrive at once, more than the driver's

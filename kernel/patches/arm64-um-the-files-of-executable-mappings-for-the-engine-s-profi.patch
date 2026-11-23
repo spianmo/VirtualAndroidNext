@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arm64/um: the files of executable mappings for the engine's
+ profile
+
+
+With the bridge's engine_files set (the host profiles the engine), the
+freestanding kernel names the file of every executable file mapping to
+the engine (engine_map_file: the range, the mapping's file offset and the
+file's path as the mapping task sees it) and forgets every file mapping
+that goes or changes (engine_unmap_file), through the hooks of
+ARCH_HAS_VMA_FILE_HOOKS, which it selects, and arch_dup_mmap() for the
+mappings a fork copies (UML takes asm-generic's other mm hooks). Only
+files of read-only mounts are named: the image's partitions and the
+APEX payloads, the same files in every boot, so hot-set entries of
+several boots merge; written data and memfd mappings (ART's JIT cache)
+stay anonymous.
+---
+ arch/arm64/um/engine.c             | 69 ++++++++++++++++++++++++++++++
+ arch/um/Kconfig                    |  1 +
+ arch/um/include/asm/Kbuild         |  1 -
+ arch/um/include/asm/mm_hooks.h     | 33 ++++++++++++++
+ arch/um/include/shared/um_engine.h |  7 +++
+ arch/um/os-bridge/engine.c         | 16 +++++++
+ 6 files changed, 126 insertions(+), 1 deletion(-)
+ create mode 100644 arch/um/include/asm/mm_hooks.h
+
+diff --git a/arch/arm64/um/engine.c b/arch/arm64/um/engine.c
+index e528ff1586c13e1647e49df06c5a31756ce9ef40..ada969361dba5ad5babdc72b0c0e9e8e480c2103 100644
+--- a/arch/arm64/um/engine.c
++++ b/arch/arm64/um/engine.c
+@@ -15,11 +15,21 @@
+  * when it grants an access, with a compare-and-exchange on the entry, as
+  * a hardware walker with hardware access-flag and dirty-state management
+  * would.
++ *
++ * The freestanding kernel also tells the engine which file an executable
++ * mapping maps, when the host asks for it (its engine profile): the file's
++ * path and the mapping's file offset, so the profile names the code by the
++ * file and the offset (ARCH_HAS_VMA_FILE_HOOKS, arch_dup_mmap() for forks).
++ * Only files of read-only mounts are named: the image's partitions and
++ * APEX payloads, the same files in every boot; a mapping of another file
++ * (written data, memfd) stays anonymous to the engine.
+  */
+ #include <linux/bitmap.h>
+ #include <linux/cacheflush.h>
++#include <linux/dcache.h>
+ #include <linux/irqflags.h>
+ #include <linux/mm.h>
++#include <linux/mount.h>
+ #include <linux/printk.h>
+ #include <linux/ptrace.h>
+ #include <linux/sched.h>
+@@ -275,6 +285,65 @@ void engine_destroy_context(struct mm_struct *mm)
+ 	mm->context.engine = NULL;
+ }
+ 
++#ifdef CONFIG_ARCH_HAS_VMA_FILE_HOOKS
++/* The engine's profile names the code of an executable mapping of a file */
++void arch_vma_file_mapped(struct vm_area_struct *vma)
++{
++	struct mm_struct *mm = vma->vm_mm;
++	struct file *f = vma->vm_file;
++	unsigned long flags;
++	char *buf, *path;
++
++	if (!using_engine || !f || !(vma->vm_flags & VM_EXEC) || !mm ||
++	    !mm->context.engine || !os_engine_files())
++		return;
++	/* the same file in every boot: a read-only mount's */
++	if (!__mnt_is_readonly(f->f_path.mnt))
++		return;
++	buf = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (!buf)
++		return;
++	path = d_path(&f->f_path, buf, PATH_MAX);
++	if (!IS_ERR(path)) {
++		local_irq_save(flags);
++		os_engine_map_file(mm->context.engine, vma->vm_start,
++				   vma->vm_end - vma->vm_start,
++				   (unsigned long)vma->vm_pgoff << PAGE_SHIFT, path,
++				   strlen(path));
++		local_irq_restore(flags);
++	}
++	kfree(buf);
++}
++
++/* Every file mapping that goes, executable or not (its protection may have changed) */
++void arch_vma_file_unmapped(struct vm_area_struct *vma, unsigned long start,
++			    unsigned long end)
++{
++	struct mm_struct *mm = vma->vm_mm;
++	unsigned long flags;
++
++	if (!using_engine || !mm || !mm->context.engine || end <= start ||
++	    !os_engine_files())
++		return;
++	local_irq_save(flags);
++	os_engine_unmap_file(mm->context.engine, start, end - start);
++	local_irq_restore(flags);
++}
++
++/* A fork: the new mm's file mappings (its mmap lock is held) */
++int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
++{
++	struct vm_area_struct *vma;
++	VMA_ITERATOR(vmi, mm, 0);
++
++	if (!using_engine || !mm->context.engine || !os_engine_files())
++		return 0;
++	for_each_vma(vmi, vma)
++		arch_vma_file_mapped(vma);
++	return 0;
++}
++#endif
++
+ /* The mappings of [start, end) changed: called by um_tlb_sync() */
+ void engine_flush_tlb(struct mm_struct *mm, unsigned long start,
+ 		      unsigned long end)
+diff --git a/arch/um/Kconfig b/arch/um/Kconfig
+index 51ed8f98b4cc83500da7d8e8cb04131eee605eba..9e87ef35d0f9b429dfe1d1789d2bb99e42b14dc5 100644
+--- a/arch/um/Kconfig
++++ b/arch/um/Kconfig
+@@ -165,6 +165,7 @@ config UML_FREESTANDING
+ 	depends on UML_ENGINE && UML_VAN_HOST && 64BIT
+ 	select SMP
+ 	select UML_HOST_PAGE_16K
++	select ARCH_HAS_VMA_FILE_HOOKS
+ 	help
+ 	  Build the kernel as a position-independent image without the C
+ 	  library and without host system calls: its only entry point,
+diff --git a/arch/um/include/asm/Kbuild b/arch/um/include/asm/Kbuild
+index b11b9e879367b1b3228df27be6b125efae98e1c2..794e35e2100054b33a65dbd8b12c9856a614dc88 100644
+--- a/arch/um/include/asm/Kbuild
++++ b/arch/um/include/asm/Kbuild
+@@ -26,6 +26,5 @@ generic-y += switch_to.h
+ generic-y += topology.h
+ generic-y += trace_clock.h
+ generic-y += kprobes.h
+-generic-y += mm_hooks.h
+ generic-y += vga.h
+ generic-y += video.h
+diff --git a/arch/um/include/asm/mm_hooks.h b/arch/um/include/asm/mm_hooks.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ffb7123e4b68a132c11baa53a69b8e5a1a32428c
+--- /dev/null
++++ b/arch/um/include/asm/mm_hooks.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * UML's mm hooks: those of asm-generic/mm_hooks.h, except that a kernel
++ * that follows file mappings (ARCH_HAS_VMA_FILE_HOOKS) tells its engine of
++ * every file-backed VMA a fork copied into the new mm.
++ *
++ * Derived from include/asm-generic/mm_hooks.h.
++ */
++#ifndef __UM_MM_HOOKS_H
++#define __UM_MM_HOOKS_H
++
++#ifdef CONFIG_ARCH_HAS_VMA_FILE_HOOKS
++int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm);
++#else
++static inline int arch_dup_mmap(struct mm_struct *oldmm,
++				struct mm_struct *mm)
++{
++	return 0;
++}
++#endif
++
++static inline void arch_exit_mmap(struct mm_struct *mm)
++{
++}
++
++static inline bool arch_vma_access_permitted(struct vm_area_struct *vma,
++		bool write, bool execute, bool foreign)
++{
++	/* by default, allow everything */
++	return true;
++}
++
++#endif	/* __UM_MM_HOOKS_H */
+diff --git a/arch/um/include/shared/um_engine.h b/arch/um/include/shared/um_engine.h
+index bb158355d6b8ff37c160930c7b5c76c943a521d7..024000fb140c1249bf2118681009e175b2d0f7ae 100644
+--- a/arch/um/include/shared/um_engine.h
++++ b/arch/um/include/shared/um_engine.h
+@@ -67,6 +67,13 @@ extern void os_engine_invalidate_code(void *host, unsigned long len);
+ #ifdef CONFIG_UML_FREESTANDING
+ /* Drops this vCPU's TLB entries (translations stay), between its runs */
+ extern void os_engine_flush_cpu_tlb(void);
++#ifdef CONFIG_UML_FREESTANDING
++/* File identity of code for the engine's profile (the bridge's engine_files) */
++extern int os_engine_files(void);
++extern void os_engine_map_file(void *as, unsigned long va, unsigned long len,
++			       unsigned long offset, const char *path, unsigned long path_len);
++extern void os_engine_unmap_file(void *as, unsigned long va, unsigned long len);
++#endif
+ #endif
+ extern unsigned int os_engine_run(void *as, struct uml_pt_regs *regs,
+ 				  unsigned long budget, int step,
+diff --git a/arch/um/os-bridge/engine.c b/arch/um/os-bridge/engine.c
+index 3e57ff2491db752b62be576f22397b1fc3bcd866..369b3b3869b9b9b59072b15098f084fbec5cd885 100644
+--- a/arch/um/os-bridge/engine.c
++++ b/arch/um/os-bridge/engine.c
+@@ -54,6 +54,22 @@ void os_engine_invalidate_code(void *host, unsigned long len)
+ 	um_bridge->engine_invalidate_code(host, len);
+ }
+ 
++int os_engine_files(void)
++{
++	return um_bridge->engine_files != 0;
++}
++
++void os_engine_map_file(void *as, unsigned long va, unsigned long len,
++			unsigned long offset, const char *path, unsigned long path_len)
++{
++	um_bridge->engine_map_file(as, va, len, offset, path, path_len);
++}
++
++void os_engine_unmap_file(void *as, unsigned long va, unsigned long len)
++{
++	um_bridge->engine_unmap_file(as, va, len);
++}
++
+ void os_engine_flush_cpu_tlb(void)
+ {
+ 	um_bridge->engine_flush_cpu_tlb(os_bridge_cpu());

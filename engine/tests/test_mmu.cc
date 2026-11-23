@@ -589,6 +589,105 @@ TEST(tlb_banks_compose_with_shootdowns_and_per_vcpu_flushes) {
     for (van_aspace* a : as) van_aspace_destroy(a);
 }
 
+TEST(deferred_flush_leaves_each_bank_to_its_vcpu) {
+    // A shootdown that leaves the banks of the vCPUs not running the space
+    // to their owners (van_aspace_flush_tlb_deferred, then
+    // van_cpu_flush_tlb_range on each vCPU before it runs the space
+    // again): until then a vCPU's bank keeps its entries; afterwards it
+    // sees the new mapping. Another space's banks are not touched, a
+    // remapped code page is translated again, and a flush of everything
+    // reaches every entry of the space.
+    std::vector<uint32_t> code;
+    li(code, 1, kData);
+    code.push_back(ldr_u(3, 2, 1, 0));
+    code.push_back(svc(0));
+    Guest g;
+    Guest other;
+    g.load(kCode, code);
+    g.map(kData);
+    g.wr64(kData, 1);
+    other.load(kCode, code);
+    other.map(kData);
+    other.wr64(kData, 100);
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* as2 = van_aspace_create(g.e, &ops, &other);
+    van_cpu* c2 = van_cpu_create(g.e);
+    van_cpu_state st2{};
+    auto run2 = [&](van_aspace* as) {
+        van_cpu_set_aspace(c2, as);
+        van_cpu_state_init(&st2);
+        st2.pc = kCode;
+        return van_run(c2, &st2, 0, nullptr) == VAN_EXIT_SYSCALL ? st2.x[2] : ~0ull;
+    };
+    // both vCPUs keep banks of g's space, c2 also one of the other space
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 1);
+    CHECK_EQ(run2(g.as), 1);
+    CHECK_EQ(run2(as2), 100);
+
+    // the data page of g's space remapped; the space's part of the flush
+    uint8_t* d = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(d, 0, 4096);
+    d[0] = 2;
+    g.owned.push_back(d);
+    g.pages[kData] = {d, VAN_PROT_READ | VAN_PROT_WRITE};
+    van_aspace_flush_tlb_deferred(g.as, kData, 4096);
+    // the banks keep their entries until each vCPU drops them
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 1);
+    van_cpu_flush_tlb_range(g.c, g.as, kData, 4096);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 2);
+    CHECK_EQ(run2(g.as), 1);
+    van_cpu_set_aspace(c2, as2);
+    // c2 drops the range of g's space from its kept bank, the other space's stays
+    van_cpu_flush_tlb_range(c2, g.as, kData, 4096);
+    const uint64_t fills = [&] { van_stats s{}; van_cpu_get_stats(c2, &s); return s.tlb_fills; }();
+    CHECK_EQ(run2(as2), 100);
+    {
+        van_stats s{};
+        van_cpu_get_stats(c2, &s);
+        CHECK_EQ(s.tlb_fills, fills);  // the other space's entry was kept
+    }
+    CHECK_EQ(run2(g.as), 2);
+
+    // a code page remapped to other code: the deferred flush makes the
+    // translation be checked again, so both vCPUs run the new code
+    const uint64_t translated = g.stats().blocks_translated;
+    std::vector<uint32_t> code2;
+    li(code2, 1, kData);
+    code2.push_back(ldr_u(3, 2, 1, 0));
+    code2.push_back(movz(2, 77));
+    code2.push_back(svc(0));
+    g.pages.erase(kCode);  // a new host page for the code
+    g.load(kCode, code2);
+    van_aspace_flush_tlb_deferred(g.as, kCode, 4096);
+    van_cpu_flush_tlb_range(g.c, g.as, kCode, 4096);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 77);
+    CHECK(g.stats().blocks_translated > translated);
+    van_cpu_flush_tlb_range(c2, g.as, kCode, 4096);
+    CHECK_EQ(run2(g.as), 77);
+
+    // everything: the data page again, flushed as all of the space
+    uint8_t* d3 = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096));
+    std::memset(d3, 0, 4096);
+    d3[0] = 3;
+    g.owned.push_back(d3);
+    g.pages[kData] = {d3, VAN_PROT_READ | VAN_PROT_WRITE};
+    van_aspace_flush_tlb_deferred(g.as, 0, UINT64_MAX);
+    van_cpu_flush_tlb_range(g.c, g.as, 0, UINT64_MAX);
+    van_cpu_flush_tlb_range(c2, g.as, 0, UINT64_MAX);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[2], 77);
+    CHECK_EQ(run2(g.as), 77);
+    CHECK_EQ(run2(as2), 100);
+
+    van_cpu_set_aspace(c2, nullptr);
+    van_cpu_destroy(c2);
+    van_aspace_destroy(as2);
+}
+
 TEST(flush_tlb_resets_links_into_the_page) {
     // A block on another page links into the flushed one; the link must go
     // through verification too.

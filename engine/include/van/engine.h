@@ -26,10 +26,12 @@
  *   - van_aspace_invalidate(), van_aspace_invalidate_all() and
  *     van_aspace_flush_tlb() write the address space's TLB banks of every
  *     vCPU (the selected one and those a vCPU keeps for a later
- *     selection); they may run on any thread, but only while no vCPU that
- *     has the space selected is inside van_run() and none selects it and
- *     enters van_run() before they return (the embedder stops and holds
- *     them, as a TLB shootdown would); vCPUs running other spaces may run.
+ *     selection); they and van_aspace_flush_tlb_deferred(), which writes
+ *     none, may run on any thread, but only while no vCPU that has the
+ *     space selected is inside van_run() and none selects it and enters
+ *     van_run() before they return (the embedder stops and holds them, as
+ *     a TLB shootdown would); vCPUs running other spaces may run.
+ *     van_cpu_flush_tlb_range() writes one vCPU's bank, on its thread.
  *   - van_aspace_destroy() may run on any thread while other vCPUs run
  *     other spaces, and while a vCPU that still has the space selected is
  *     outside van_run() (between runs, or in van_cpu_set_aspace() or
@@ -223,6 +225,14 @@ void van_aspace_invalidate_all(van_aspace* as);
    after translate(EXEC) of its page returned the same host page with
    execute permission, and is dropped otherwise. */
 void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len);
+/* The address space's part of van_aspace_flush_tlb(): the translations in
+   the range are entered again only after the check van_aspace_flush_tlb()
+   gives them, but no vCPU's TLB bank is written. The embedder drops the
+   range from each vCPU's bank of the space with van_cpu_flush_tlb_range()
+   before that vCPU runs the space again (a TLB shootdown that leaves the
+   vCPUs not running the space to flush their own banks when they next
+   run it). Same threading rule as van_aspace_flush_tlb(). */
+void van_aspace_flush_tlb_deferred(van_aspace* as, uint64_t va, uint64_t len);
 /* Host memory [host, host+len) changed under the guest (frame freed, ptrace
    write, ...): drops translations of code read from it in every address
    space, including translations being made concurrently. */
@@ -241,6 +251,11 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as);
    while the vCPU is not inside van_run() (on its own thread between runs,
    or stopped). Other vCPUs' entries stay. */
 void van_cpu_flush_tlb(van_cpu* c);
+/* Drops the vCPU's TLB entries of [va, va+len) of as (va and len as for
+   van_aspace_flush_tlb()), when it keeps a bank of as, selected or not;
+   the translations stay. Only on the vCPU's own thread outside
+   van_run(), or while it is stopped. Other vCPUs' entries stay. */
+void van_cpu_flush_tlb_range(van_cpu* c, van_aspace* as, uint64_t va, uint64_t len);
 /* Async-signal-safe: atomically sets pending bits. */
 void van_cpu_post(van_cpu* c, uint32_t bits);
 void van_cpu_clear(van_cpu* c, uint32_t bits);

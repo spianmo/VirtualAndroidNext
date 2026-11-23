@@ -33,7 +33,10 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     process boots once more;
   - every boot runs on all of the guest's vCPUs (--vcpus N, default the
     runtime's: 4 where the host has at least 4 performance cores, else 1):
-    van_vm_info's vCPUs started equal its vCPUs.
+    van_vm_info's vCPUs started equal its vCPUs;
+  - the instance and its logs lie in a directory with spaces in its path
+    (as an application's "Application Support"), so the initrd and the
+    option file reach the kernel's command line quoted.
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
@@ -586,7 +589,11 @@ def main() -> int:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
         return 2
     os.makedirs(args.scratch, exist_ok=True)
-    vm, logs = os.path.join(args.scratch, "vm"), os.path.join(args.scratch, "logs")
+    # the instance and its logs in a directory with spaces, as an
+    # application's data ("Application Support"): its paths go on the
+    # kernel's command line quoted
+    data = os.path.join(args.scratch, "Application Support", "VM one")
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

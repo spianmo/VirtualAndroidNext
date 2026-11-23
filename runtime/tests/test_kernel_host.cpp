@@ -232,7 +232,7 @@ int stall_test(van_kernel_host_options& o)
 }
 
 // The image's SMP_* bits (tests/kernel_host/image.c)
-constexpr int64_t kSmpAll = 0x7f;
+constexpr int64_t kSmpAll = 0xff;
 
 // The process's mapped memory: VmSize (Linux), the task's virtual size
 // (Darwin)

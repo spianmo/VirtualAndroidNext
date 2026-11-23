@@ -24,7 +24,7 @@ the fault hook).
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer |
 
@@ -335,7 +335,10 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
   `src/cpu_classes.h`). boot.json
   (format 2) gives RAM (`--mem` overrides it), the command line and the
   initrd; the kernel gets `initrd=<path> umlmode=engine mem=<MiB>M
-  vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`.
+  vanrt=<option file> console=hvc0 <boot.json's command line> <--append>`,
+  a path with whitespace in double quotes (`vanrt="<path>"`), as Linux's
+  parameter parsing reads them (`src/kernel_cmdline.h`; a path with a
+  double quote or a control character other than a tab is refused).
 - The option file is `--options <file>` as given, or `<logs>/vanrt.conf`
   written as `run-android.sh` writes it (boot.json, hvc0 to
   `console.log`, hvc1 to `logcat.log`, `runtime.log`, the adb forward on
@@ -362,11 +365,9 @@ own process: `libvan_vm` (a dylib on macOS, exporting only `van_vm_*`)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
 file with the logs, the Android extension with the renderer and
 `HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
-thread of its own. One guest per process. The kernel splits its command
-line at whitespace and an application's data has some ("Application
-Support"): the initrd and the option file then go on the command line as
-symbolic links in `<temporary directory>/van-vm-<pid>` (van-run refuses
-such paths).
+thread of its own. One guest per process. Its paths may have whitespace
+(an application's "Application Support"): the initrd and the option file
+go on the kernel's command line quoted, as van-run's.
 
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 performance cores, else 1) for every run
@@ -494,7 +495,11 @@ kernel's state is discarded.
 image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
 packages, below). The kernel arguments are the command line (`mem=`,
 `initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its
-host-file options). `src/kernel_host.cpp` is what both hosts share;
+host-file options), each one word: van-kernel puts an argument with
+whitespace in double quotes (`vanrt="/a b/c"`; one with a double quote
+goes as written), and the host reads `mem=`, `initrd=` and `vanrt=` as
+the kernel does, as Linux's `next_arg()` splits a command line
+(`src/kernel_cmdline.h`). `src/kernel_host.cpp` is what both hosts share;
 `src/kernel_host_platform.h` names what differs, which
 `src/kernel_host_linux.cpp` and `src/kernel_host_darwin.cpp` implement.
 The bridge's errors are Linux errno values on both.
@@ -564,25 +569,31 @@ The bridge's errors are Linux errno values on both.
   by `van_call_on_stack()`, never on a task's 16 KiB kernel stack;
   translations are the address space's, shared. A timer thread, the
   watchdog thread and the device runtime's threads block every signal.
-- TLB shootdowns: `engine_flush_tlb` on a vCPU holds every other vCPU
-  out of new engine runs (a run waits for the hold to end), posts
-  `VAN_PENDING_STOP` to those inside a run of the address space and waits
-  until they have left it (spinning, then yielding; a wait of 5 s on the
-  guest's clock is logged, one of 120 s ends the process), then the
-  engine drops the space's TLB entries in every vCPU's banks, the
-  selected one and those kept for a later selection
-  (`van_aspace_flush_tlb()`, `engine/README.md`), and the holds end. A
-  vCPU inside a run of another address space keeps running; one that was
-  not in a run cannot enter one, of this space through a kept bank or of
-  any other, before the flush is done. A vCPU stores its selection before
-  it enters a run, so the hold sees the address space of a run in
-  progress. `engine_flush_cpu_tlb` drops one vCPU's own entries, of every
-  address space it keeps a bank of, between its runs
-  (`van_cpu_flush_tlb()`; the kernel calls it when the device memory
-  changed). The counts of
-  shootdowns and of the runs they stopped are in
-  `van_kernel_host_get_stats()` and in the host's last lines (`van-kernel:
-  vCPUs: N of M started; TLB shootdowns N, N runs stopped`).
+- TLB shootdowns concern one address space: `engine_flush_tlb` on a vCPU
+  marks a flush of the space in progress (no run of it starts meanwhile:
+  a run waits for it), posts `VAN_PENDING_STOP` to the vCPUs inside a run
+  of the space and waits until they have left it (spinning, then
+  yielding; a wait of 5 s on the guest's clock is logged, one of 120 s
+  ends the process), has the engine check the range's translations again
+  before their next use (`van_aspace_flush_tlb_deferred()`), and records
+  the range in the space's flush log (its last 16 ranges) under a new
+  generation. Each vCPU knows the generation its TLB bank of a space has
+  seen (for the last eight spaces it ran) and, before a run of the space,
+  drops the ranges logged since from that bank (`van_cpu_flush_tlb_range()`;
+  everything of the space when it is further behind or does not know).
+  A vCPU running another address space, or one that keeps a bank of the
+  space without running it, is neither stopped nor held. The flush's mark
+  and its reads of the vCPUs' run states, and a run's store of its run
+  state and its reads of the mark and the generation, are sequentially
+  consistent, so a vCPU entering a run either sees the flush or is seen
+  in its run. A vCPU stores its selection before it enters a run.
+  `engine_flush_cpu_tlb` drops one vCPU's own entries, of every address
+  space it keeps a bank of, between its runs (`van_cpu_flush_tlb()`; the
+  kernel calls it when the device memory changed). The counts of
+  shootdowns, of the runs they stopped and of the logged ranges vCPUs
+  dropped before runs are in `van_kernel_host_get_stats()` (the first
+  two) and in the host's last lines (`van-kernel: vCPUs: N of M started;
+  TLB shootdowns N, N runs stopped, N ranges dropped before a run`).
 - Clocks and the timer: the host clock is Linux's `CLOCK_MONOTONIC` and
   Darwin's mach absolute time (neither counts system sleep), in ns. The
   guest's monotonic clock (`time_monotonic`, `src/guest_clock.h`) is the
@@ -624,7 +635,8 @@ The bridge's errors are Linux errno values on both.
   default class. At boot completion the host logs `van-kernel: boot
   completed: N of M vCPUs started; vCPU QoS: N changes; s in
   user-interactive ... (summed over the vCPUs); TLB shootdowns N (N runs
-  stopped); suspended N times, the system slept N times, M ms in all`
+  stopped, N ranges dropped before a run); suspended N times, the system
+  slept N times, M ms in all`
   (`KernelServices::report()`).
 - Interrupts: each vCPU's pending word (`pending[n * 16]`, 128 bytes
   apart). The timer thread sets the timer bit at a vCPU's armed deadline
@@ -684,8 +696,17 @@ The bridge's errors are Linux errno values on both.
   `<n> vCPUs, <s>/<s>/... s in the engine`, each vCPU's engine time) and
   writes the profile as a hot-set file
   `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
-  not taken; counts since the start; file ids 0, as the kernel passes no
-  file identity yet), logged as `van-kernel: engine profile: wrote <path>`.
+  not taken; counts since the start), logged as `van-kernel: engine
+  profile: wrote <path>`. The table's `engine_files` is set then: the
+  kernel names the file of every executable mapping of a file on a
+  read-only mount (`engine_map_file`: its range, file offset and path as
+  the mapping task sees it) and forgets every file mapping that goes or
+  changes (`engine_unmap_file`); the host declares them to the engine
+  (`van_aspace_map_file()`) with the file id `van::hotset::path_id()` of
+  the path, so blocks there carry the file and the offset, and lists the
+  files in the hot-set files (`file <id> <path>`), which
+  `van_hotset.py check --root <guest root>` checks against the image's
+  files.
   `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
   logs the same line (`van-kernel: engine stats at ...`) with an engine
   that does not profile, and writes no file.
@@ -750,8 +771,11 @@ kick, each one's own timer, and 200 TLB shootdowns from vCPU 0 while
 vCPU 1 runs a guest loop on the engine that loads from a page whose
 mapping each shootdown changes (the page it mapped before is
 overwritten at once): after every shootdown the loop's next stores hold
-the new page's value, its runs ended with `STOP`, and every carrier
-returned; the host counts 200 shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
+the new page's value, its runs ended with `STOP`, vCPU 2, which runs the
+same space for a load after each shootdown and then another space (so its
+bank of the first is kept, not in use, at the next shootdown), loads the
+new value every time, and every carrier returned; the host counts 200
+shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
@@ -853,7 +877,10 @@ after the kernel log's last one before the stop; the guest's boot time
 (`/proc/uptime`) grown by at least S, and its real time within 10 s of
 the host's. `--engine-profile <dir>` boots with `engine_profile = <dir>`
 and requires the host's profile line at boot completion and the boot's
-hot-set file there, which `engine/tools/van_hotset.py check` accepts.
+hot-set file there, which `engine/tools/van_hotset.py check` accepts, with
+blocks in files the kernel named; `--profile-root <dir>` (a guest root of
+the image, `make_android_sysroot.py`) checks their words against those
+files.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,

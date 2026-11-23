@@ -8,9 +8,11 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "../src/instance.h"
 #include "../src/json.h"
+#include "../src/kernel_cmdline.h"
 #include "check.h"
 #include "van/runtime/config.h"
 
@@ -286,9 +288,56 @@ TEST(boot_json_from_van_images)
 }
 #endif
 
+std::string first_word(const std::string& cmdline)
+{
+    const std::vector<std::string> w = cmdline_words(cmdline);
+    return w.empty() ? std::string() : w[0];
+}
+
+// The kernel's command line (src/kernel_cmdline.h) as Linux's next_arg()
+// splits it: whitespace outside double quotes, a word's leading quote or
+// its value's, and the quote that ends the word, left out
+TEST(kernel_cmdline_words)
+{
+    const std::vector<std::string> w =
+        cmdline_words("  a=1\tvanrt=\"/x/Application Support/vanrt.conf\" \"initrd=/a b/c\"  b  \"q r\" k=\"\" e=");
+    REQUIRE(w.size() == 7);
+    CHECK_EQ(w[0], "a=1");
+    CHECK_EQ(w[1], "vanrt=/x/Application Support/vanrt.conf");
+    CHECK_EQ(w[2], "initrd=/a b/c");
+    CHECK_EQ(w[3], "b");
+    CHECK_EQ(w[4], "q r");
+    CHECK_EQ(w[5], "k=");
+    CHECK_EQ(w[6], "e=");
+    // a quote inside a value stays, as next_arg() leaves it
+    CHECK_EQ(first_word("x=a\"b c\"d"), "x=a\"b c\"d");
+    CHECK(cmdline_words(" \t ").empty());
+    // the last word of a key
+    CHECK_EQ(cmdline_value("mem=1G vanrt=\"/a b/v.conf\" mem=2048M", "mem="), "2048M");
+    CHECK_EQ(cmdline_value("mem=1G vanrt=\"/a b/v.conf\" mem=2048M", "vanrt="), "/a b/v.conf");
+    CHECK_EQ(cmdline_value("vanrt=/v", "initrd="), "");
+    // words with whitespace in quotes, read back as they were
+    std::string out;
+    REQUIRE(cmdline_word("vanrt=/x/Application Support/vanrt.conf", &out));
+    CHECK_EQ(out, "vanrt=\"/x/Application Support/vanrt.conf\"");
+    CHECK_EQ(first_word(out), "vanrt=/x/Application Support/vanrt.conf");
+    REQUIRE(cmdline_word("a b=c", &out));
+    CHECK_EQ(out, "\"a b=c\"");
+    CHECK_EQ(first_word(out), "a b=c");
+    REQUIRE(cmdline_word("t=a\tb", &out));
+    CHECK_EQ(first_word(out), "t=a\tb");
+    REQUIRE(cmdline_word("mem=2048M", &out));
+    CHECK_EQ(out, "mem=2048M");
+    // what the command line cannot carry
+    out = "kept";
+    CHECK(!cmdline_word("vanrt=/a \"b\"", &out));
+    CHECK(!cmdline_word("vanrt=/a\nb", &out));
+    CHECK(!cmdline_word("", &out));
+    CHECK_EQ(out, "kept");
+}
+
 // An instance's boot (src/instance.h): boot.json to the kernel's command
-// line and the option file; paths with whitespace, which the kernel's
-// command line cannot carry, by links in a directory without any
+// line and the option file; paths with whitespace in double quotes
 TEST(instance_plan_and_paths_with_spaces)
 {
     char tmpl[] = "/tmp/van-instance-XXXXXX";
@@ -310,31 +359,23 @@ TEST(instance_plan_and_paths_with_spaces)
     o.working_set = "none";
     InstancePlan plan;
     std::string err;
-    // no link directory: refused
-    CHECK(!plan_instance(o, &plan, &err));
-    CHECK(err.find("whitespace") != std::string::npos);
-    o.link_dir = base + "/links";
     REQUIRE(plan_instance(o, &plan, &err));
     CHECK_EQ(plan.mem_mib, 2048ull);
-    CHECK_EQ(plan.cmdline(), "initrd=" + base + "/links/initrd.img umlmode=engine mem=2048M vanrt=" + base +
-                                 "/links/vanrt.conf console=hvc0 a=1 b=2");
+    CHECK_EQ(plan.cmdline(), "initrd=\"" + initrd + "\" umlmode=engine mem=2048M vanrt=\"" + vm +
+                                 "/logs/vanrt.conf\" console=hvc0 a=1 b=2");
     CHECK_EQ(plan.option_file, vm + "/logs/vanrt.conf");
-    for (const std::string name : {"initrd.img", "vanrt.conf"}) {
-        char target[1024] = {};
-        const ssize_t n = readlink((base + "/links/" + name).c_str(), target, sizeof(target) - 1);
-        CHECK(n > 0);
-        CHECK_EQ(std::string(target), name == "initrd.img" ? initrd : plan.option_file);
-    }
-    // the option file, read through its link, names the paths with their spaces
-    std::ifstream in(base + "/links/vanrt.conf");
+    // the kernel's host reads the paths back with their spaces
+    CHECK_EQ(cmdline_value(plan.cmdline(), "initrd="), initrd);
+    CHECK_EQ(cmdline_value(plan.cmdline(), "vanrt="), plan.option_file);
+    // the option file names the paths with their spaces
+    std::ifstream in(plan.option_file);
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(text.find("boot_json = " + vm + "/boot.json\n") != std::string::npos);
     CHECK(text.find("console.hvc0 = append:" + vm + "/logs/console.log\n") != std::string::npos);
     CHECK(text.find("ext.android.gfx = /lib/x\n") != std::string::npos);
-    // planned again: the links are replaced
-    REQUIRE(plan_instance(o, &plan, &err));
-    // a link directory with whitespace is no help
-    o.link_dir = base + "/links 2";
+    // a path the command line cannot carry is refused
+    o.logs = vm + "/logs \"2\"";
     CHECK(!plan_instance(o, &plan, &err));
+    CHECK(err.find("cannot carry") != std::string::npos);
     REQUIRE(std::system(("rm -rf '" + base + "'").c_str()) == 0);
 }

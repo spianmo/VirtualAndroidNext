@@ -10,7 +10,8 @@
 # that the kernel log has no warning. k4battery= and k4adb= on the kernel
 # command line (run-boot-test.sh), which reach init's environment, give the
 # battery capacity the option file sets and the guest vsock port the host
-# forwards a TCP port to; k1mode= names the userspace mode.
+# forwards a TCP port to; k1mode= names the userspace mode; k4words= is one
+# argument with a space, which must stay one word.
 
 # Root on vda, the console on hvc0, the devices of the stock layout
 k4_board_ok() {
@@ -36,6 +37,16 @@ k4_board_ok() {
 	return $r
 }
 check board k4_board_ok
+
+# An argument with whitespace is one word of the kernel's command line
+# (quoted there) and reaches init's environment whole
+k4_cmdline_ok() {
+	r=0
+	[ "${k4words:-}" = "two words" ] || { echo "cmdline: k4words is '${k4words:-}'"; r=1; }
+	grep -q 'k4words="two words"' /proc/cmdline || { echo "cmdline: $(cat /proc/cmdline)"; r=1; }
+	return $r
+}
+check k4-cmdline k4_cmdline_ok
 cat /proc/interrupts
 head -n 40 /proc/iomem
 

@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "json.h"
+#include "kernel_cmdline.h"
 
 namespace van::runtime {
 namespace {
@@ -41,8 +42,6 @@ bool fail(std::string* error, std::string what)
     if (error) *error = std::move(what);
     return false;
 }
-
-bool has_space(const std::string& s) { return s.find_first_of(" \t\n\r") != std::string::npos; }
 
 }  // namespace
 
@@ -113,23 +112,18 @@ bool plan_instance(const InstanceOptions& o, InstancePlan* plan, std::string* er
         if (!out) return fail(error, "cannot write " + p.option_file);
     }
 
-    // the kernel's command line, whose words have no whitespace: a path
-    // with some by a link in link_dir
-    std::string vanrt = p.option_file;
-    for (auto [path, name] : {std::pair{&initrd, "initrd.img"}, std::pair{&vanrt, "vanrt.conf"}}) {
-        if (!has_space(*path)) continue;
-        if (o.link_dir.empty() || has_space(o.link_dir))
-            return fail(error, *path + ": the kernel's command line cannot carry a path with whitespace");
-        mkdir(o.link_dir.c_str(), 0755);
-        const std::string link = o.link_dir + "/" + name;
-        unlink(link.c_str());
-        if (symlink(path->c_str(), link.c_str()) != 0) return fail(error, link + ": " + std::strerror(errno));
-        *path = link;
+    // the kernel's command line: a path with whitespace in double quotes
+    std::string word;
+    if (!initrd.empty()) {
+        if (!cmdline_word("initrd=" + initrd, &word))
+            return fail(error, initrd + ": the kernel's command line cannot carry this path");
+        p.kernel_args.push_back(word);
     }
-    if (!initrd.empty()) p.kernel_args.push_back("initrd=" + initrd);
     p.kernel_args.push_back("umlmode=engine");
     p.kernel_args.push_back("mem=" + std::to_string(p.mem_mib) + "M");
-    p.kernel_args.push_back("vanrt=" + vanrt);
+    if (!cmdline_word("vanrt=" + p.option_file, &word))
+        return fail(error, p.option_file + ": the kernel's command line cannot carry this path");
+    p.kernel_args.push_back(word);
     p.kernel_args.push_back("console=hvc0");
     for (const std::string& w : split_words(cmdline->as_string())) p.kernel_args.push_back(w);
     for (const std::string& w : split_words(o.append)) p.kernel_args.push_back(w);

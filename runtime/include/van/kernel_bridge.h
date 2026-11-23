@@ -50,7 +50,7 @@
 extern "C" {
 #endif
 
-#define VAN_BRIDGE_ABI_VERSION	3ull
+#define VAN_BRIDGE_ABI_VERSION	4ull
 #define VAN_BRIDGE_MAGIC	0x4744495242524156ull	/* "VANBRIDG" */
 
 /*
@@ -326,11 +326,13 @@ struct van_bridge {
 	/*
 	 * The mappings of [va, va + len) of aspace changed (len ~0: all of
 	 * them); called on vCPU cpu and synchronous on every vCPU, as a TLB
-	 * shootdown: the host stops the other vCPUs that run aspace (their
-	 * runs end at the next block boundary, VAN_BRIDGE_EXIT_STOP), drops
-	 * the entries of every vCPU that holds some of aspace and only then
-	 * lets them run aspace again. On return no vCPU uses a TLB entry of
-	 * the range made before the call.
+	 * shootdown: the host stops the other vCPUs in a run of aspace (their
+	 * runs end at the next block boundary, VAN_BRIDGE_EXIT_STOP) and
+	 * waits until they left it; no run of aspace starts while it flushes,
+	 * and every vCPU drops the range's entries from its TLB bank of
+	 * aspace before its next run of aspace (a vCPU that does not run
+	 * aspace is neither stopped nor held). On return no vCPU uses a TLB
+	 * entry of the range made before the call.
 	 */
 	void (*engine_flush_tlb)(uint64_t cpu, void *aspace, uint64_t va, uint64_t len);
 	/*
@@ -354,6 +356,23 @@ struct van_bridge {
 	 */
 	uint64_t (*engine_run)(uint64_t cpu, void *aspace, void *regs, uint64_t budget, uint64_t step,
 			       struct van_bridge_exit *exit);
+	/*
+	 * File identity of code, for the engine's profile: nonzero when the
+	 * host wants the kernel's engine_map_file() and engine_unmap_file()
+	 * calls (the kernel makes none otherwise)
+	 */
+	uint64_t engine_files;
+	/*
+	 * [va, va + len) of aspace (page aligned) maps the file at path
+	 * (path_len bytes, without a NUL) from file offset offset: the
+	 * engine's profile names code there by the file and its offset, which
+	 * replaces what was declared in the range before. Any vCPU, while
+	 * other vCPUs run.
+	 */
+	void (*engine_map_file)(void *aspace, uint64_t va, uint64_t len, uint64_t offset, const char *path,
+				uint64_t path_len);
+	/* [va, va + len) of aspace maps no file any more (any range) */
+	void (*engine_unmap_file)(void *aspace, uint64_t va, uint64_t len);
 
 	/* ---- the runtime's devices (runtime/include/van/um_host.h) ---- */
 

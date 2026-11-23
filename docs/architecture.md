@@ -68,13 +68,14 @@ Kernel).
   the kernel's bits of the target's pending word and a kick, taken where
   the host's are. The engine state (TLBs, return ring, stacks) is per
   vCPU, translations per address space. A TLB flush of a user mm is
-  synchronous: the host's shootdown holds every other vCPU out of new
-  engine runs, stops those in a run of the address space
-  (`VAN_PENDING_STOP`), waits (bounded) until they have left it, drops the
-  space's entries in every vCPU's TLB banks (the selected one and those
-  kept for a later selection) and lets them go; a vCPU's own flush after
-  a device-memory change drops its entries of every space it keeps; then the kernel waits until no CPU is inside a user
-  access of the mm (the walk and the access are one critical section,
+  synchronous: the host's shootdown holds new runs of the address space
+  off, stops the vCPUs in a run of it (`VAN_PENDING_STOP`) and waits
+  (bounded) until they have left it, and logs the range under a new
+  generation of the space, which each vCPU drops from its TLB bank of the
+  space before its next run of it (vCPUs running other spaces, or keeping
+  a bank of it without running it, go on); a vCPU's own flush after a
+  device-memory change drops its entries of every space it keeps; then
+  the kernel waits until no CPU is inside a user access of the mm (the walk and the access are one critical section,
   as through a hardware TLB). The page provider walks page tables only
   inside an engine run, which the shootdown waits for, and sets the
   access and dirty bits with a compare-and-exchange, so every
@@ -91,13 +92,13 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 3, also
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 4, also
   in the image's ELF note): the window (RAM, the files area of read-only
   host files, the virtual area) and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
   idle wait, the log, entropy, the engine (init with the kernel's page
   provider, address spaces, TLB flush, code invalidation, run with budget and single step,
-  kick), the device runtime (`um_host.h`'s calls), vCPU start and hints
+  kick, the files of executable mappings for its profile), the device runtime (`um_host.h`'s calls), vCPU start and hints
   of what a vCPU runs, the fault hook and the fatal end; every slot that
   acts on a vCPU (pending word, timer, idle wait, engine run, TLB flush,
   device-memory run) names it, each vCPU runs on a host carrier thread of
@@ -178,7 +179,9 @@ Kernel).
   EROFS LZ4 decompression, almost all of the accesses) stays unmapped, and
   the fault hook emulates the kernel's loads and stores there on the linear
   map (counted and logged). The image may hold only loads and stores the
-  emulation decodes (`check-freestanding.py`).
+  emulation decodes, and of the operations by address only DC ZVA, which
+  arm64's `memset()` uses (`check-freestanding.py`); the kernel's string
+  routines are arm64's optimized ones.
 
 ## Darwin host
 
