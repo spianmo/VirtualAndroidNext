@@ -100,7 +100,11 @@ mkdir -p "$fw"
 for f in VanHostCheck VanKernelTestText VanKernelTestImage VanKernel; do
 	cp -R "$build/runtime/$f.framework" "$fw/"
 done
-VAN_ROOT=$root VAN_HOST_CHECK_FRAMEWORKS=$fw "$to" 120 xcodegen generate --spec "$here/project.yml" \
+# the spec beside the project (project.yml: xcodegen writes the framework
+# dependencies' paths relative to the spec's directory, Xcode reads them
+# relative to the project's), wherever <out> is
+cp "$here/project.yml" "$out/project.yml"
+VAN_ROOT=$root VAN_HOST_CHECK_FRAMEWORKS=$fw "$to" 120 xcodegen generate --spec "$out/project.yml" \
 	--project "$out" --quiet </dev/null
 
 signed=no

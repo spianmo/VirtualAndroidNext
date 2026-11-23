@@ -31,6 +31,9 @@ tools/spikes/ios-host-check/build.sh --build .build/ios-device --out .build/host
     [--no-get-task-allow] [--bundle-id <id>]
 ```
 
+`--out` may be any directory, in the checkout or outside it: `build.sh`
+copies `project.yml` there and generates the project beside it.
+
 `--no-get-task-allow` signs the apps again without `get-task-allow`, as a
 distribution build is signed (`tools/spikes/darwin-m0`, Run).
 
