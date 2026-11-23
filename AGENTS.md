@@ -76,9 +76,12 @@ cmake --workflow --preset check-tooling
   sibling directories of `src`.
 - The mirror holds what git tracks or would track (untracked, not ignored)
   and `.git`; never what git ignores (build trees, caches, `*.local.*`
-  settings), `.claude/` or a nested git repository or worktree, which a
-  sync also removes from the mirror. The mirror's own `.build/`, `.local/`
-  and `images/cache/` stay.
+  settings; a path whose name holds a line break goes, with a warning), a
+  `.claude/` directory or a nested git repository or worktree, which a
+  sync also removes from the mirror with everything in them. Of a nested
+  repository that holds a tracked file only its `.git` stays out; a
+  `.claude/` that holds one is copied like any directory. The mirror's
+  own `.build/`, `.local/`, `images/cache/` and caches stay.
 - Docker Hub is not reachable from the server; fetch packages with
   `apt-get download` into the work directory.
 

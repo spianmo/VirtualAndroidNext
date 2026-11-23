@@ -17,11 +17,16 @@
 #
 # The mirror holds the checkout's files that git tracks or would track
 # (untracked and not ignored) and its .git; never what git ignores (build
-# trees, caches, *.local.* settings), .claude/ or a nested git repository or
-# worktree (a directory below the checkout with a .git of its own), which a
-# sync also removes from a mirror that holds them. The mirror's .build/,
-# .local/, images/cache/ and Python caches are the server's own: a sync
-# neither copies nor deletes them.
+# trees, caches, *.local.* settings), a .claude directory or a nested git
+# repository or worktree (a directory below the checkout with a .git of
+# its own), which a sync also removes from a mirror that holds them, with
+# everything in them. Of a nested repository that holds a file the
+# checkout tracks only the .git stays out, and a .claude that holds one is
+# copied like any other directory. An ignored path whose name holds a line
+# break, which no rsync rule can name, is copied, with a warning. The
+# mirror's .build/, .local/, images/cache/, Python caches, .DS_Store and
+# xcuserdata/ (but in a .claude or a nested repository) are the server's
+# own: a sync neither copies nor deletes them.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,31 +61,91 @@ literal_pattern() {
 	sed '/[[*?]/s/[][*?\\]/\\&/g'
 }
 
-# The sync's rsync filter rules, one per line (first match wins): the
-# server's own trees excluded on both sides (neither sent nor deleted);
-# hidden from the sender only, so that --delete removes them from the
-# mirror: .claude/, every nested repository or worktree (a directory with
-# a .git, valid or not, and no file the checkout tracks), and every path git
-# ignores (directories as a whole)
+# A path as the start of a pattern with wildcards of its own: every
+# wildcard and backslash escaped
+glob_prefix() {
+	sed 's/[][*?\\]/\\&/g'
+}
+
+# A path git printed C-quoted (a control character, a double quote or a
+# backslash in its name) as it is; fails for one with a line break, which
+# no rule (a line) can hold
+unquoted() {
+	body=$(printf '%s\n' "$1" | sed -e 's/^"//' -e 's/"$//')
+	# git's \n or \r, not an escaped backslash's n or r
+	if printf '%s\n' "$body" | sed 's/\\\\//g' | grep -q '\\[nr]'; then
+		return 1
+	fi
+	fmt=$(printf '%s\n' "$body" | sed -e 's/%/%%/g' -e 's/\\"/"/g')
+	# the "_" keeps a leading "-" from reading as an option
+	# shellcheck disable=SC2059
+	name=$(printf "_$fmt")
+	printf '%s\n' "${name#_}"
+}
+
+# Below $1 ("." for the whole checkout): every .claude directory and every
+# .git but the checkout's own, not looked into
+candidates() {
+	(cd "$root" && find "$1" -mindepth 1 \( -path ./.git -o -path ./.build -o -path ./.local \) -prune -o \
+		\( -name .claude -type d -o -name .git \) -prune -print)
+}
+
+# The rules for the .claude directories and nested repositories or
+# worktrees (a directory with a .git, valid or not) below $1, as "R" lines
+# (the receiver's: deleted from the mirror, caches included) and "H" lines
+# (hidden from the sender): each as a whole where it holds no file the
+# checkout tracks; else a nested repository's .git, and below a .claude
+# the same rules again
+nested_rules() {
+	candidates "$1" | while IFS= read -r path; do
+		path=${path#./}
+		case $path in
+		.claude|*/.claude) dir=$path ;;
+		*) dir=${path%/.git} ;;
+		esac
+		if [ -z "$(git -C "$root" ls-files -- ":(literal)$dir/" | head -n 1)" ]; then
+			printf 'R /%s/***\n' "$(printf '%s\n' "$dir" | glob_prefix)"
+			printf '%s\n' "$dir" | literal_pattern | sed -e 's|^|H /|' -e 's|$|/|'
+		elif [ "$dir" = "$path" ]; then
+			nested_rules "./$dir"
+		else
+			printf 'R /%s\nR /%s/***\n' "$(printf '%s\n' "$path" | glob_prefix)" \
+				"$(printf '%s\n' "$path" | glob_prefix)"
+			printf '%s\n' "$path" | literal_pattern | sed 's|^|H /|'
+		fi
+	done
+}
+
+# The sync's rsync filter rules, one per line (first match wins): on the
+# receiver, every .claude/ and every tree hidden below may be deleted
+# entirely; then the server's own trees and caches excluded on both sides
+# (neither sent nor deleted); then hidden from the sender only, so that
+# --delete removes them from the mirror: the .claude directories and
+# nested repositories (nested_rules()) and every path git ignores
+# (directories as a whole), but for one whose name holds a line break
 sync_rules() {
-	printf '%s\n' '- /.build/' '- /.local/' '- /images/cache/' '- .DS_Store' '- __pycache__/' '- xcuserdata/' \
-		'H /.claude/'
-	(cd "$root" && find . \( -path ./.git -o -path ./.claude -o -path ./.build -o -path ./.local \) -prune -o \
-		-name .git -prune -print) | sed -e 's|^\./||' -e 's|/\.git$||' |
-		while IFS= read -r dir; do
-			[ -n "$(git -C "$root" ls-files -- ":(literal)$dir/" | head -n 1)" ] || printf '%s\n' "$dir"
-		done | literal_pattern | sed -e 's|^|H /|' -e 's|$|/|'
+	nested=$(nested_rules .)
+	printf '%s\n' 'R .claude/***'
+	printf '%s\n' "$nested" | sed -n '/^R /p'
+	printf '%s\n' '- /.build/' '- /.local/' '- /images/cache/' '- .DS_Store' '- __pycache__/' '- xcuserdata/'
+	printf '%s\n' "$nested" | sed -n '/^H /p'
 	ignored=$(git -C "$root" -c core.quotePath=false ls-files --others --ignored --exclude-standard --directory) || {
 		echo "dgx: git cannot list the ignored files of $root" >&2
 		return 1
 	}
-	# git quotes a name it cannot print as it is (a control character, a
-	# double quote, a backslash): no rule could match it
-	if printf '%s\n' "$ignored" | grep -q '^"'; then
-		echo "dgx: cannot sync an ignored path with such a name: $(printf '%s\n' "$ignored" | grep -m 1 '^"')" >&2
-		return 1
-	fi
-	[ -z "$ignored" ] || printf '%s\n' "$ignored" | literal_pattern | sed 's|^|H /|'
+	printf '%s\n' "$ignored" | while IFS= read -r path; do
+		case $path in
+		'') ;;
+		\"*)
+			if name=$(unquoted "$path"); then
+				printf '%s\n' "$name"
+			else
+				printf 'dgx: an ignored path no rule can name (a line break) is sent: %s\n' "$path" >&2
+			fi
+			;;
+		*) printf '%s\n' "$path" ;;
+		esac
+	done | literal_pattern | sed 's|^|H /|'
 }
 
 if [ "${1:-}" = "--sync" ]; then
