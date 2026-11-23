@@ -117,18 +117,24 @@ void tlb_init(TlbEntry* t) {
     for (uint32_t i = 0; i < VAN_TLB_ENTRIES; ++i) tlb_set(&t[i], kInvalidTag, 0);
 }
 
+// The blocks of a host page (van_engine::frames) and of a guest page
+// (van_aspace::pages) are vectors in which each block knows its index.
 template <class K>
-void erase_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b) {
+void insert_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b, uint32_t Block::*idx) {
+    auto& v = m[key];
+    b->*idx = uint32_t(v.size());
+    v.push_back(b);
+}
+template <class K>
+void erase_block(std::unordered_map<K, std::vector<Block*>>& m, K key, Block* b, uint32_t Block::*idx) {
     auto it = m.find(key);
     if (it == m.end()) return;
     auto& v = it->second;
-    for (size_t i = 0; i < v.size(); ++i) {
-        if (v[i] == b) {
-            v[i] = v.back();
-            v.pop_back();
-            break;
-        }
-    }
+    const uint32_t i = b->*idx;
+    if (i >= v.size() || v[i] != b) std::abort();  // not where it was published
+    v[i] = v.back();
+    v[i]->*idx = i;
+    v.pop_back();
     if (v.empty()) m.erase(it);
 }
 
@@ -167,28 +173,69 @@ std::vector<Block*> blocks_in(van_aspace* as, const PageRange& r) {
 
 void retire(van_engine* e, Block* b) {
     b->dead = true;
-    b->retire_gen = ++e->gen;
+    b->retire_gen = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
     e->dead.push_back(b);
     e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
 }
 
 // Quiescent point of c (mutex held): c refers to no retired block from here
-// on, except one retired after this call.
+// on, except one retired after this call. The blocks it may free go to
+// c->freeable, freed once the mutex is dropped.
 void quiesce(van_cpu* c) {
     van_engine* e = c->e;
-    c->running.store(true, std::memory_order_relaxed);
-    if (c->qgen != e->gen) {
+    c->running.store(true, std::memory_order_seq_cst);
+    const uint64_t g = e->gen.load(std::memory_order_relaxed);
+    if (c->qgen.load(std::memory_order_relaxed) != g) {
         ring_clear(e, &c->a);
-        c->qgen = e->gen;
+        c->qgen.store(g, std::memory_order_seq_cst);
     }
-    if (!e->dead.empty()) free_dead(e);
+    if (!e->dead.empty()) free_dead(e, &c->freeable);
 }
 
+// 16-byte single-copy-atomic load (FEAT_LSE2), the gadgets' read of a ring,
+// table or link entry.
+inline void load_pair(const void* p, uint64_t* a, uint64_t* b) {
+    uint64_t x, y;
+    __asm__ volatile("ldp %0, %1, [%2]" : "=r"(x), "=r"(y) : "r"(p) : "memory");
+    *a = x;
+    *b = y;
+}
+
+// The first block of a run without the mutex: c passes a quiescent point
+// of its own (it marks itself running, then reads the retire generation,
+// both sequentially consistent: a free that did not see it running freed
+// only blocks retired before that read, which nothing it reaches from here
+// refers to, and it drops its ring if the generation moved), then looks up
+// the indirect table and the self link it holds as the gadgets do (their
+// loads, not the mutex, order it after the block's publication). Fills
+// *out and returns true for a live block at pc; false: enter through the
+// dispatcher. The block stays allocated until c's next quiescent point.
+struct FastEntry {
+    uint64_t gadget, op, ninsn;
+};
+bool enter_cached(van_cpu* c, van_aspace* as, uint64_t pc, FastEntry* out) {
+    van_engine* e = c->e;
+    c->running.store(true, std::memory_order_seq_cst);
+    const uint64_t g = e->gen.load(std::memory_order_seq_cst);
+    if (c->qgen.load(std::memory_order_relaxed) != g) {
+        ring_clear(e, &c->a);
+        c->qgen.store(g, std::memory_order_seq_cst);
+    }
+    uint64_t tpc, tl;
+    load_pair(&as->itab[itab_index(pc)], &tpc, &tl);
+    if (tpc != pc) return false;
+    // {gadget, op} and ninsn: the unresolved gadget and 0 once the block dies
+    load_pair(reinterpret_cast<const void*>(tl), &out->gadget, &out->op);
+    __asm__ volatile("ldr %0, [%1, #%c2]" : "=r"(out->ninsn) : "r"(tl), "i"(VAN_LK_NINSN) : "memory");
+    return out->gadget != reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]) && out->ninsn != 0;
+}
+
+// Every block of as (mutex held): the space's own indexes are emptied once
+// instead of block by block.
 void kill_all(van_engine* e, van_aspace* as) {
-    std::vector<Block*> all;
-    all.reserve(as->blocks.size());
-    for (auto& [k, b] : as->blocks) all.push_back(b);
-    for (Block* b : all) kill_block(e, b);
+    as->blocks.for_each([e](uint64_t, Block* b) { kill_block(e, b, true); });
+    as->blocks.clear();
+    as->pages.clear();
 }
 
 // Publishes c's new block (mutex held). A cache over its budget first drops
@@ -216,10 +263,10 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
             c->stats.cache_evictions++;
         }
     }
-    as->blocks.emplace(b->key, b);
-    if (b->key == b->pc) e->templates.try_emplace(template_key(b->key, b->host_page), b);
-    e->frames[b->host_page].push_back(b);
-    as->pages[page_of(b->pc)].push_back(b);
+    as->blocks.insert(b->key, b);
+    if (b->key == b->pc) b->tmpl = e->templates.insert(template_key(b->key, b->host_page), b);
+    insert_block(e->frames, b->host_page, b, &Block::frame_idx);
+    insert_block(as->pages, page_of(b->pc), b, &Block::page_idx);
     as->live_blocks++;
     e->live_bytes += b->bytes;
     // Exits to blocks the space has already are patched now rather than
@@ -227,9 +274,9 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
     if (b->key != b->pc) return;
     for (uint32_t i = 0; i < b->nexits; ++i) {
         Link* l = b->exits[i];
-        auto it = as->blocks.find(l->target_pc);
-        if (it == as->blocks.end() || it->second->verify || it->second->dead) continue;
-        link_patch(l, it->second);
+        Block* t = as->blocks.find(l->target_pc);
+        if (!t || t->verify || t->dead) continue;
+        link_patch(l, t);
         c->stats.links_prepatched++;
     }
 }
@@ -248,7 +295,7 @@ void mark_verify(Block* b) {
 // Asks the provider whether b's page still maps the same host page with
 // execute permission; keeps the page's blocks that match and kills the
 // others. Drops the mutex around the call.
-void verify_page(van_cpu* c, std::unique_lock<std::mutex>& lk, Block* b) {
+void verify_page(van_cpu* c, EngineLock& lk, Block* b) {
     van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t page = page_of(b->pc);
     const uint64_t fetch = b->pc & kPageMask;
@@ -392,14 +439,18 @@ void itab_clear(van_engine* e, PcLink* itab) {
         store_pair(&itab[i], 1, reinterpret_cast<uint64_t>(&e->sentinel));
 }
 
-bool kill_block(van_engine* e, Block* b) {
+bool kill_block(van_engine* e, Block* b, bool whole_space) {
     if (b->dead) return false;
     van_aspace* as = b->as;
-    as->blocks.erase(b->key);
-    if (auto it = e->templates.find(template_key(b->key, b->host_page)); it != e->templates.end() && it->second == b)
-        e->templates.erase(it);
-    erase_block(e->frames, b->host_page, b);
-    erase_block(as->pages, page_of(b->pc), b);
+    if (!whole_space) {
+        as->blocks.erase(b->key);
+        erase_block(as->pages, page_of(b->pc), b, &Block::page_idx);
+    }
+    if (b->tmpl) {
+        e->templates.erase(template_key(b->key, b->host_page));
+        b->tmpl = false;
+    }
+    erase_block(e->frames, b->host_page, b, &Block::frame_idx);
     for (uint32_t i = 0; i < b->nexits; ++i) link_reset(b->exits[i]);
     while (b->in_head) link_reset(b->in_head);
     b->self.ninsn = 0;
@@ -417,12 +468,16 @@ bool kill_block(van_engine* e, Block* b) {
     return true;
 }
 
-void free_dead(van_engine* e) {
+void free_dead(van_engine* e, std::vector<Block*>* out) {
     uint64_t safe = UINT64_MAX;
     for (van_cpu* c : e->cpus)
-        if (c->running.load(std::memory_order_seq_cst)) safe = std::min(safe, c->qgen);
+        if (c->running.load(std::memory_order_seq_cst))
+            safe = std::min(safe, c->qgen.load(std::memory_order_seq_cst));
     size_t n = 0;
-    while (n < e->dead.size() && e->dead[n]->retire_gen <= safe) free_block(e->dead[n++]);
+    for (; n < e->dead.size() && e->dead[n]->retire_gen <= safe; ++n) {
+        if (out) out->push_back(e->dead[n]);
+        else free_block(e->dead[n]);
+    }
     if (n) e->dead.erase(e->dead.begin(), e->dead.begin() + long(n));
     e->ndead.store(e->dead.size(), std::memory_order_seq_cst);
 }
@@ -460,7 +515,7 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
 void drop_code_range(van_aspace* as, uint64_t va, uint64_t len) {
     van_engine* e = as->e;
     const PageRange r = page_range(va, len);
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     if (r.all) kill_all(e, as);
     else
@@ -469,11 +524,12 @@ void drop_code_range(van_aspace* as, uint64_t va, uint64_t len) {
 }
 
 void drop_precompiled(van_engine* e, const PreReg* r) {
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     std::vector<Block*> victims;
     for (van_aspace* as : e->spaces)
-        for (auto& [k, b] : as->blocks)
+        as->blocks.for_each([&](uint64_t, Block* b) {
             if (b->pre == r) victims.push_back(b);
+        });
     for (Block* b : victims) kill_block(e, b);
     free_dead(e);
 }
@@ -499,15 +555,13 @@ bool no_files(van_engine* e, const van_aspace* a, const van_aspace* b) {
 // with the mutex dropped. *transient is set when the translation raced with
 // an invalidation of its page: it runs once and is never cached. Null with
 // *fx filled on an instruction-fetch fault.
-Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64_t mode,
+Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
                van_exit* fx, bool* transient) {
     van_engine* e = c->e;
     van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t key = block_key(pc, mode);
     for (;;) {
-        auto it = as->blocks.find(key);
-        if (it != as->blocks.end()) {
-            Block* b = it->second;
+        if (Block* b = as->blocks.find(key)) {
             if (!b->verify) return b;
             verify_page(c, lk, b);
             continue;
@@ -525,10 +579,9 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
                                code.host && (code.prot & VAN_PROT_EXEC);
         if (have_code) {
             lk.lock();
-            if (as->blocks.count(key)) continue;  // published meanwhile
+            if (as->blocks.find(key)) continue;  // published meanwhile
             const uintptr_t host = reinterpret_cast<uintptr_t>(code.host);
-            auto tt = e->templates.find(template_key(key, host));
-            Block* src = tt == e->templates.end() ? nullptr : tt->second;
+            Block* src = e->templates.find(template_key(key, host));
             if (src && src->key == key && src->host_page == host && !src->dead &&
                 as->map_gen.load(std::memory_order_relaxed) == mg && (!e->profile || no_files(e, as, src->as))) {
                 Block* nb = clone_block(as, c, src, e->code_gen[code_bucket(host)].load(std::memory_order_relaxed));
@@ -549,7 +602,7 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
         lk.lock();
         if (!nb) return nullptr;
         nb->key = key;
-        if (as->blocks.count(key)) {  // another vCPU published it meanwhile
+        if (as->blocks.find(key)) {  // another vCPU published it meanwhile
             free_block(nb);
             continue;
         }
@@ -564,13 +617,20 @@ Block* acquire(van_cpu* c, std::unique_lock<std::mutex>& lk, uint64_t pc, uint64
     }
 }
 
+// Whether select_block enters the block in the indirect table: never, always
+// (an indirect branch's target), or when it was cached already (a run's
+// first block: a PC entered again, such as the one after a system call).
+enum class Table { kNo, kYes, kIfCached };
+
 // Selects the block to enter at pc and passes a quiescent point. 'via' (the
-// link that led here) is patched to it and 'table' enters it in the indirect
-// table. Null with *fx filled on an instruction-fetch fault.
-Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* via, bool table) {
+// link that led here) is patched to it and 'table' may enter it in the
+// indirect table. Null with *fx filled on an instruction-fetch fault. The
+// retired blocks it may free are freed after the mutex is dropped.
+Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* via, Table table) {
     van_engine* e = c->e;
-    std::unique_lock<std::mutex> lk(e->mu);
+    EngineLock lk(e->mu);
     bool transient = false;
+    const uint64_t made = c->stats.blocks_translated + c->stats.blocks_cloned;
     Block* b = acquire(c, lk, pc, mode, fx, &transient);
     if (b && !transient) {
         // Links owned by live blocks; self links and the sentinel only
@@ -579,12 +639,16 @@ Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* 
             link_patch(via, b);
             c->stats.links_patched++;
         }
-        if (table)
+        if (table == Table::kYes ||
+            (table == Table::kIfCached && c->stats.blocks_translated + c->stats.blocks_cloned == made))
             store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
                        reinterpret_cast<uint64_t>(&b->self));
     }
     quiesce(c);
     if (b && transient) retire(e, b);  // after quiesce: freed only after the next one
+    lk.unlock();
+    for (Block* x : c->freeable) free_block(x);
+    c->freeable.clear();
     return b;
 }
 
@@ -849,7 +913,7 @@ extern "C" uint32_t van::van_h_ic_ivau(VcpuAsm* a, uint64_t va, uint64_t, uint32
     if (!h) return fault_exit(c, cursor, block, va, VAN_ACCESS_READ, fault, false, true);
     VAN_TEST_POINT(kIcIvau, c, va);
     {
-        std::lock_guard<std::mutex> lock(e->mu);
+        std::lock_guard<EngineMutex> lock(e->mu);
         kill_code_host(e, reinterpret_cast<uintptr_t>(h), VAN_GUEST_PAGE_SIZE);
     }
     VAN_TEST_POINT(kIcIvauDone, c, va);
@@ -898,7 +962,7 @@ van_aspace* van_aspace_create(van_engine* e, const van_mmu_ops* ops, void* ctx) 
     as->ops = *ops;
     as->ctx = ctx;
     itab_clear(e, as->itab);
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->asid = e->next_asid++;
     e->spaces.push_back(as);
     return as;
@@ -908,7 +972,7 @@ void van_aspace_destroy(van_aspace* as) {
     if (!as) return;
     van_engine* e = as->e;
     {
-        std::lock_guard<std::mutex> lock(e->mu);
+        std::lock_guard<EngineMutex> lock(e->mu);
         for (van_cpu* c : e->cpus)
             if (c->as.load(std::memory_order_relaxed) == as) {
                 c->as.store(nullptr, std::memory_order_relaxed);
@@ -948,7 +1012,7 @@ void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len) {
         return;
     }
     van_engine* e = as->e;
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     for (Block* b : blocks_in(as, r)) kill_block(e, b);
     for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
@@ -958,7 +1022,7 @@ void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len) {
 void van_aspace_invalidate_all(van_aspace* as) {
     if (!as) return;
     van_engine* e = as->e;
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     kill_all(e, as);
     flush_banks_for_all_of(e, as);
@@ -969,7 +1033,7 @@ void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len) {
     if (!as || len == 0) return;
     van_engine* e = as->e;
     const PageRange r = page_range(va, len);
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     for (Block* b : blocks_in(as, r)) mark_verify(b);
     if (r.all)
@@ -982,14 +1046,14 @@ void van_aspace_flush_tlb_deferred(van_aspace* as, uint64_t va, uint64_t len) {
     if (!as || len == 0) return;
     van_engine* e = as->e;
     const PageRange r = page_range(va, len);
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
     for (Block* b : blocks_in(as, r)) mark_verify(b);
 }
 
 void van_engine_invalidate_code(van_engine* e, const void* host, size_t len) {
     if (!e) return;
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     kill_code_host(e, reinterpret_cast<uintptr_t>(host), len);
     free_dead(e);
 }
@@ -1029,7 +1093,7 @@ van_cpu* van_cpu_create(van_engine* e) {
     c->pre_env.tlb_mask = VAN_TLB_ENTRIES - 1;
     c->a.pre_env = &c->pre_env;
     ring_clear(e, &c->a);
-    std::lock_guard<std::mutex> lock(e->mu);
+    std::lock_guard<EngineMutex> lock(e->mu);
     e->cpus.push_back(c);
     return c;
 }
@@ -1038,7 +1102,7 @@ void van_cpu_destroy(van_cpu* c) {
     if (!c) return;
     van_engine* e = c->e;
     {
-        std::lock_guard<std::mutex> lock(e->mu);
+        std::lock_guard<EngineMutex> lock(e->mu);
         for (size_t i = 0; i < e->cpus.size(); ++i)
             if (e->cpus[i] == c) {
                 e->cpus.erase(e->cpus.begin() + long(i));
@@ -1057,7 +1121,7 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     // the early check without the mutex: a destroy on another thread may
     // deselect the space meanwhile (it then holds neither value)
     if (!c || c->as.load(std::memory_order_relaxed) == as) return;
-    std::lock_guard<std::mutex> lock(c->e->mu);
+    std::lock_guard<EngineMutex> lock(c->e->mu);
     if (van_aspace* old = c->as.load(std::memory_order_relaxed)) old->last_used = ++c->e->use_clock;
     if (as) as->last_used = ++c->e->use_clock;
     c->stats.aspace_switches++;
@@ -1092,7 +1156,7 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
 
 void van_cpu_flush_tlb(van_cpu* c) {
     if (!c) return;
-    std::lock_guard<std::mutex> lock(c->e->mu);
+    std::lock_guard<EngineMutex> lock(c->e->mu);
     // every bank: the entries of the address spaces kept are as stale as
     // the selected one's (device memory unmapped without a page table
     // change)
@@ -1103,7 +1167,7 @@ void van_cpu_flush_tlb(van_cpu* c) {
 void van_cpu_flush_tlb_range(van_cpu* c, van_aspace* as, uint64_t va, uint64_t len) {
     if (!c || !as || len == 0) return;
     const PageRange r = page_range(va, len);
-    std::lock_guard<std::mutex> lock(c->e->mu);
+    std::lock_guard<EngineMutex> lock(c->e->mu);
     for (van_cpu::TlbBank& b : c->banks) {
         if (b.as != as) continue;
         if (r.all) bank_flush(c, b);
@@ -1150,7 +1214,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
         return make_exit(out, ex);
     }
     if (c->bank->stale.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(e->mu);
+        std::lock_guard<EngineMutex> lock(e->mu);
         if (c->bank->stale.load(std::memory_order_relaxed)) bank_flush(c, *c->bank);
     }
     VcpuAsm& a = c->a;
@@ -1171,6 +1235,9 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
     const uint64_t mode = step ? kModeStep : 0;
     bool first = true;
     Block* next = nullptr;  // block to enter without a lookup (selected by an exit below)
+    // the first block through the indirect table, without the mutex
+    FastEntry fe{};
+    bool fast = !step && !van_cpu_pending(c) && enter_cached(c, as, st->pc, &fe);
     for (;;) {
         if (step && !first) {  // the one instruction has run
             ex = {};
@@ -1189,30 +1256,42 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
         // retired after it): it stays allocated until the next one.
         Block* b = next;
         next = nullptr;
-        if (!b) {
-            van_exit fx{};
-            b = select_block(c, st->pc, mode, &fx, nullptr, false);
+        const void* gadget = nullptr;
+        const uint64_t* op = nullptr;
+        uint64_t ninsn = 0;
+        if (fast) {  // through its self link, as a table hit in a gadget enters it
+            gadget = reinterpret_cast<const void*>(fe.gadget);
+            op = reinterpret_cast<const uint64_t*>(fe.op);
+            ninsn = fe.ninsn;
+            fast = false;
+        } else {
             if (!b) {
-                ex = fx;
-                break;
+                van_exit fx{};
+                b = select_block(c, st->pc, mode, &fx, nullptr, first && !step ? Table::kIfCached : Table::kNo);
+                if (!b) {
+                    ex = fx;
+                    break;
+                }
             }
+            gadget = reinterpret_cast<const void*>(b->stream[0]);
+            op = &b->stream[1];
+            ninsn = b->ninsn;
         }
-        if (!first && a.budget < int64_t(b->ninsn)) {
+        if (!first && a.budget < int64_t(ninsn)) {
             ex.kind = VAN_EXIT_BUDGET;
             ex.pc = st->pc;
             break;
         }
-        a.budget -= b->ninsn;
+        a.budget -= int64_t(ninsn);
         if (a.budget < 0) a.budget = 0;
         first = false;
         c->stats.dispatches++;
 
         // Enter the stream itself: b->self is reset once b is killed.
         const int64_t budget_in = a.budget;
-        const uint32_t code =
-            van_enter(&a, st, reinterpret_cast<const void*>(b->stream[0]), &b->stream[1]);
+        const uint32_t code = van_enter(&a, st, gadget, op);
         st->zero_slot = 0;
-        c->stats.insns_entered += b->ninsn + uint64_t(budget_in - a.budget);
+        c->stats.insns_entered += ninsn + uint64_t(budget_in - a.budget);
 
         bool done = false;
         switch (code) {
@@ -1249,7 +1328,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             Link* l = a.exit_link;
             if (step) break;
             van_exit fx{};
-            Block* t = select_block(c, st->pc, mode, &fx, l, false);
+            Block* t = select_block(c, st->pc, mode, &fx, l, Table::kNo);
             if (!t) {
                 ex = fx;
                 done = true;
@@ -1263,7 +1342,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             if (step) break;
             van_exit fx{};
             const uint64_t made = c->stats.blocks_translated + c->stats.blocks_cloned;
-            Block* t = select_block(c, st->pc, mode, &fx, nullptr, true);
+            Block* t = select_block(c, st->pc, mode, &fx, nullptr, Table::kYes);
             if (t && c->stats.blocks_translated + c->stats.blocks_cloned == made) c->stats.indirect_cached++;
             if (!t) {
                 ex = fx;
@@ -1313,11 +1392,13 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
     }
 
     // No block reference survives this point; the ring is cleared before the
-    // next entry if anything was retired meanwhile.
+    // next entry if anything was retired meanwhile. The retired blocks this
+    // vCPU held back are freed here unless another thread holds the mutex
+    // (then by the next quiescent point of any vCPU, or the next run here).
     c->running.store(false, std::memory_order_seq_cst);
     if (e->ndead.load(std::memory_order_seq_cst) != 0) {
-        std::lock_guard<std::mutex> lock(e->mu);
-        free_dead(e);
+        std::unique_lock<EngineMutex> lock(e->mu, std::try_to_lock);
+        if (lock.owns_lock()) free_dead(e);
     }
 
     st->fpsr = uint32_t(read_fpsr()) & VAN_PROFILE_FPSR_WRITABLE;

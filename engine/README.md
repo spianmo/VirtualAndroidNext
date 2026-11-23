@@ -194,16 +194,23 @@ the generators, never their output.
   `{return pc, return link}` on a 16-entry per-vCPU return ring that RET
   pops; BR/BLR/RET misses go through a 16384-entry per-address-space target
   table (direct-mapped by the target's bits 2 and up xor its bits 16 and
-  up), then the dispatcher. A new block's links to blocks its address
-  space has already are patched when it is published. Killing a block
-  resets its own and its incoming links and its table entry. The return ring, pending word and
-  TLBs are per vCPU; the register file is per task.
+  up), then the dispatcher. A run starts at the block the table holds for
+  its PC when there is one; the dispatcher enters a run's first block in
+  the table when that block was cached already (a PC runs start at again,
+  such as the one after a system call). A new block's links to blocks its
+  address space has already are patched when it is published. Killing a
+  block resets its own and its incoming links and its table entry. The
+  return ring, pending word and TLBs are per vCPU; the register file is per
+  task.
 - The fault PC comes from a per-block map from instruction to stream word,
   so fused and multi-word entries need no special cases.
 - Threading: a vCPU runs on one thread at a time; several vCPUs may run the
   same address space at once. Block lookup, publication and link patching
-  hold the engine mutex; translation and provider calls run without it; a
-  link that several vCPUs resolve is patched once.
+  hold the engine mutex (a run's first block found in the target table
+  excepted); translation, provider calls and freeing retired blocks run
+  without it; a link that several vCPUs resolve is patched once. A
+  contended engine mutex spins a bounded while (128 tries) before its
+  thread sleeps.
   - IC IVAU on any vCPU and `van_engine_invalidate_code()` from any thread
     may run while vCPUs run; those stop using the dropped translations at
     their next block transition (an ISB always ends a block).
@@ -230,9 +237,16 @@ the generators, never their output.
 - Reclamation: a killed block is retired and freed once every vCPU inside
   `van_run` has passed a quiescent point since; a vCPU passes one (under
   the mutex) whenever it selects a block to enter, and then clears its own
-  return ring if anything was retired. Only the owner writes a vCPU's ring.
+  return ring if anything was retired. A run that starts at a block of the
+  target table passes one without the mutex: it marks itself running, then
+  reads the retire generation (both sequentially consistent, so a
+  concurrent free either saw it running or freed only what it can no
+  longer reach) and clears its ring if the generation moved. Only the
+  owner writes a vCPU's ring.
   A vCPU that runs chained blocks without returning to the dispatcher
-  delays freeing, not correctness.
+  delays freeing, not correctness. At the end of a run a vCPU frees what it
+  held back only if the mutex is free (else the next quiescent point of
+  any vCPU does).
 - Interleaving points (`VAN_TEST_POINT` in `src/internal.h`): around a
   translation's read of the code and its publication, and around IC IVAU's
   kill. Only `van_engine_hooked`, a test library built from the same sources
@@ -384,7 +398,13 @@ under a guest root, file-backed blocks whose words differ from the files. `van-u
 - The bank is AArch64 assembly from `gen/gen_gadgets.py`, one source for
   Mach-O and ELF. A translated block is a stream of `{gadget, operand}`
   pairs (plus data words); every gadget ends with
-  `ldp x16, x22, [x21], #16; br x16` or a branch to a shared tail.
+  `ldp x16, x22, [x21], #16; br x16` or a branch to a shared tail. A
+  gadget that takes a direct link (B, B.cond, BL, CBZ/CBNZ, TBZ/TBNZ, the
+  fused compare-and-branch heads, a return-ring or indirect-table hit)
+  carries its own copy of the link-follow sequence (poll the pending word,
+  charge the budget, `br` to the target's first gadget), so each has its
+  own indirect branch for the host's predictor; only the pending and
+  budget exits are shared.
 - Pinned: x20 `van_cpu_state*`, x21 stream cursor, x22 operand, x23/x24 read
   and write TLB, x25 the vCPU block (pending word, ring, exit record), x26
   remaining budget, x27 current block stream, x28 indirect table, x29 the
@@ -454,6 +474,18 @@ Fusions: CMP/CMN/TST (register or immediate) + B.cond, ADRP + ADD,
 ADRP + LDR (a TLB miss falls back to the unfused entries behind the head),
 and ART's LDAXR/CMP/B.NE/STLXR/CBNZ loop into one CAS gadget.
 
+Pair gadgets: the generator's `PAIRS` lists adjacent gadget pairs (the
+hottest of an API 37.0 boot and UI session on 4 vCPUs whose first gadget
+continues with the next entry); a pair gadget is the first gadget's body
+with the second's inlined where the first continues (its slow paths and
+exits are both gadgets' own). The translator replaces the first gadget of
+such an adjacent pair, left to right, with the pair gadget after the block
+is emitted; the second entry stays in the stream (the pair gadget steps
+over it, a block entered there or a fault there needs nothing special),
+so the per-instruction map, links and relocations are unchanged.
+Single-step blocks have none. Pairs of FP/SIMD stub calls are not listed:
+two stub calls in one gadget made the FMLA loop slower.
+
 `gen/gen_gadgets.py --check` prints the gadget and stub counts of the bank,
 and `engine-inventory` the form counts of the decode table.
 
@@ -472,7 +504,7 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget (the least recently used address space evicted first), copies of another address space's translations (same host page: copied with their own links; another host page: translated; host invalidation drops both), chaining, ring and table, fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, TLB banks across address space switches (kept, least recently used replaced, flushes of a space not running, whole-space flushes; three vCPUs on three spaces: flushes of a space while other vCPUs run theirs, and each vCPU's own flush, reach every kept bank), the engine's count of invalidated blocks (once per block, whichever vCPUs have its space selected; none for a destroyed space), cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, result forwarding (forward variants chosen, results with TLB misses, a block entered at the consumer), the public headers and API from C; the content hash's fixed values, profile counts (chained entries, sharing by content across addresses and address spaces, file identity with split and removed declarations, reset, single steps uncounted, off by default); precompiled code with a test-only precompiled block (`tests/test_codeid.cc`, implementing a ten-instruction block natively through the TLBs; expected states worked out from the architecture, the gadget path compared as well): cold and warm TLBs, a forced return at every instruction boundary (NEXT and FALLBACK), entry at every PC of the block and at another address, an uncovered instruction, precise page and permission faults in the middle, IC IVAU, host invalidation and unregistration dropping its use, no match for blocks cut differently, profile counting, an interrupt (a signal) while the code runs and the budget around it; a second block entered through a chained link sees the NZCV and FPSR the gadget code before it set |
+| `engine-unit` | unit | decoder and table, exits (SP alignment included), translation cache and its budget (the least recently used address space evicted first), its block maps (open addressing) against a reference map, copies of another address space's translations (same host page: copied with their own links; another host page: translated; host invalidation drops both), chaining, ring and table, a run started at the table's block without the engine mutex (another thread holds it; a killed block not entered that way), fusions, budget and pending, single step, TLB, TBI, invalidation ranges and TLB-only flushes, TLB banks across address space switches (kept, least recently used replaced, flushes of a space not running, whole-space flushes; three vCPUs on three spaces: flushes of a space while other vCPUs run theirs, and each vCPU's own flush, reach every kept bank), the engine's count of invalidated blocks (once per block, whichever vCPUs have its space selected; none for a destroyed space), cache maintenance faults, guest register 18, system registers, FP values, FPCR modes and FPSR flags, constants, structure accesses across pages, the monitor model, atomics' faults and alignment, LSE values, the CAS-loop fusion, result forwarding (forward variants chosen, results with TLB misses, a block entered at the consumer), pair gadgets (chosen left to right, results cold and warm, an SP alignment exit and faults in either entry of a pair), the public headers and API from C; the content hash's fixed values, profile counts (chained entries, sharing by content across addresses and address spaces, file identity with split and removed declarations, reset, single steps uncounted, off by default); precompiled code with a test-only precompiled block (`tests/test_codeid.cc`, implementing a ten-instruction block natively through the TLBs; expected states worked out from the architecture, the gadget path compared as well): cold and warm TLBs, a forced return at every instruction boundary (NEXT and FALLBACK), entry at every PC of the block and at another address, an uncovered instruction, precise page and permission faults in the middle, IC IVAU, host invalidation and unregistration dropping its use, no match for blocks cut differently, profile counting, an interrupt (a signal) while the code runs and the budget around it; a second block entered through a chained link sees the NZCV and FPSR the gadget code before it set |
 | `engine-native-diff` | unit | sequences per class run natively and in the engine from the same state; X and V registers, SP, NZCV, FPCR, FPSR, memory and exits must match; every form the inventory attributes to a class must be reached by it. Classes: alu, fuzz, pcrel, branch, loop, ldst, fault, align (also with SP misaligned; the class must raise SP alignment faults), sys (including DC/IC on guard pages), exc, simd (random FP/SIMD with FPCR changes), simd_sweep (every valid FP/SIMD encoding once), simd_fuzz (random words of the FP/SIMD space), simd_ldst, simd_fault, atomic, atomic_fault, excl (LL/SC retry loops, failing store-exclusives, and ART's CAS loop, whose fused head the class must reach); on Linux also sys_tpidr and svc |
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
 | `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting, completing each version with DC CVAU/DSB/IC IVAU/DSB/ISB and then publishing its number, while synchronized runners read that number, execute ISB behind a control dependency and call the function through the table (BLR) and a direct link (BL), another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, a runner never runs a version older than the newest it ran minus one (calls that ran the previous version are counted, not failed), a synchronized runner never one older than the number it read, and the last version is seen at the end (run it, the jitter variant and `engine-code-race` under ASan and ThreadSanitizer too, see below) |

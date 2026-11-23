@@ -109,11 +109,194 @@ UNTAG = "#0x00ffffffffffffff"
 PAGE_MASK = "#0xfffffffffffff000"
 
 NEXT = ["ldp x16, x22, [x21], #16", "br x16"]
+
+
+def follow() -> list[str]:
+    """Enter the target of the link in x22: poll the pending word, charge the
+    budget, branch to the target's first gadget. Inlined into every gadget
+    that takes a direct link, so that each has its own indirect branch;
+    uses local label 4."""
+    return [f"ldr w9, [x25, #{VC['VC_PENDING']}]",
+            f"ldr x10, [x22, #{LK['LK_NINSN']}]",
+            "cbnz w9, S(van_follow_pending)",
+            "sub x26, x26, x10",
+            "tbnz x26, #63, 4f",
+            f"ldp x16, x21, [x22, #{LK['LK_GADGET']}]",
+            "sub x27, x21, #8", "ldr x22, [x21], #8", "br x16",
+            "4:", "b S(van_follow_budget)"]
 FLAG_SETTERS = re.compile(
     r"^\s*(adds|subs|adcs|sbcs|ands|bics|negs|ngcs|cmp|cmn|tst|ccmp|ccmn|"
     r"fcmp|fcmpe|fccmp|fccmpe|setf8|setf16|rmif|cfinv|axflag|xaflag)\b|"
     r"^\s*msr\s+nzcv\b")
 X18 = re.compile(r"\b[xw]18\b")
+
+# Pair gadgets: the hottest adjacent pairs of gadgets of a boot's hot set
+# (an API 37.0 boot on 4 vCPUs, entries times executed pairs) whose first
+# gadget falls through to the next entry, each run as one gadget; pairs of
+# FP/SIMD stub calls are left out (two stub calls in one gadget made the
+# FMLA loop slower). Appended to the bank in this order.
+PAIRS: list[tuple[str, str]] = [
+    ("mov_x", "mov_x"),
+    ("ldpx_off_sp", "ldpx_off_sp"),
+    ("stpx_off_sp", "stpx_off_sp"),
+    ("ldrx_off", "ldrx_off"),
+    ("ldrx_off", "ldrx_off_f"),
+    ("mov_x", "ldrx_off"),
+    ("mov_x", "bl"),
+    ("subs_none_x", "mov_x"),
+    ("ldrx_off", "cbz_x_f"),
+    ("ldrx_off", "cbnz_x_f"),
+    ("ldrx_off", "add_imm_x"),
+    ("add_imm_x", "ret"),
+    ("ldpx_off_sp", "add_imm_x"),
+    ("movc", "ldrx_off"),
+    ("ldrb_off", "strb_off"),
+    ("add_imm_x", "br"),
+    ("lsr_amt_w", "sub_none_w"),
+    ("mov_x", "movc"),
+    ("ldrw_off", "tbnz_f"),
+    ("ldrx_off", "ldrw_reg_lsl_s2"),
+    ("ldrx_off", "sub_none_x"),
+    ("mov_w", "mov_w"),
+    ("strx_off", "ldrx_off"),
+    ("strb_off", "ldrb_off"),
+    ("ldrx_off", "mov_w"),
+    ("lsl_amt_w", "orr_lsl_w"),
+    ("ldrb_post", "lsl_amt_w"),
+    ("movc", "movc"),
+    ("ldrw_off", "ldrw_off"),
+    ("mov_x", "bcc_eq"),
+    ("ldrx_off", "mov_x"),
+    ("bfm_x", "br"),
+    ("ldrw_off", "ldrw_off_f"),
+    ("csel_w_cs", "csel_w_cs"),
+    ("ldrx_off", "ldrw_off"),
+    ("ldrw_off", "ldrx_off"),
+    ("add_imm_x", "add_imm_x"),
+    ("mov_w", "ldrx_off"),
+    ("lsrv_x", "lsrv_x"),
+    ("ldrx_off", "fcb_cmp_reg_x_ne"),
+    ("udiv_x", "msub_x"),
+    ("ldrx_off_f", "ldrx_off_f"),
+    ("ldpx_post_sp", "ret"),
+    ("movc", "b"),
+    ("movc", "mov_x"),
+    ("ldrw_reg_lsl_s2", "cbz_w_f"),
+    ("ldpx_off_sp_c", "ldpx_off_sp"),
+    ("sub_none_w", "subs_none_w"),
+    ("add_imm_w", "tbz"),
+    ("mov_w", "ldrw_reg_uxtw_s2"),
+    ("eor_none_w_f", "fcb_cmp_imm_w_ls_f"),
+    ("ldrw_reg_uxtw_s2", "eor_none_w_f"),
+    ("ldrh_pre", "bfm_x"),
+    ("ldrx_off", "blr"),
+    ("add_imm_x", "mov_x"),
+    ("sub_imm_x", "stpx_off_sp_c"),
+    ("subs_none_w", "csel_w_cs"),
+    ("mov_x", "strx_off"),
+    ("msub_x", "ldrx_off"),
+    ("ldrx_off", "movc"),
+    ("ldrx_off", "udiv_x"),
+    ("csel_w_cs", "cbnz_w"),
+    ("ldrx_off", "strx_off"),
+    ("lsrv_x", "and_none_w"),
+    ("orr_lsl_w", "lsr_amt_w"),
+    ("ldpw_off", "ldrx_off"),
+    ("and_none_w", "tbz_f"),
+    ("ldrx_reg_uxtw_s3", "lsrv_w"),
+    ("lsrv_w", "lsrv_x"),
+    ("and_none_w", "ldrx_reg_uxtw_s3"),
+    ("stpx_off_sp", "mov_x"),
+    ("add_imm_x", "and_none_w"),
+    ("strh_reg_lsl_s1", "lsr_amt_w"),
+    ("stpq_v_off", "stpq_v_off"),
+    ("sub_none_x", "lsr_amt_x_f"),
+    ("strw_reg_lsl_s0", "add_imm_x"),
+    ("ldrw_off", "cbz_w_f"),
+    ("ubfm_w", "ldrw_reg_uxtw_s2"),
+    ("strx_off", "bl"),
+    ("csel_w_cs", "csel_x_cs"),
+    ("strx_off_sp", "stpx_off_sp"),
+    ("ldrx_off_f", "fcb_cmp_reg_x_hi_f"),
+    ("add_imm_x", "cbz_w"),
+    ("stpx_off_sp", "add_imm_x"),
+    ("sub_imm_w", "strw_reg_lsl_s0"),
+    ("strb_off", "bcc_cc"),
+    ("ldrb_off", "fcb_cmp_imm_w_eq_f"),
+    ("strw_reg_uxtw_s2", "strw_reg_uxtw_s2"),
+    ("ldrx_off", "fcb_cmp_reg_x_hi_f"),
+    ("subs_imm_w", "add_imm_x"),
+    ("ldrw_off", "mov_x"),
+    ("mov_x", "mov_w"),
+    ("ldrw_reg_uxtw_s2", "ubfm_w"),
+    ("stpx_off_sp_c", "stpx_off_sp"),
+    ("orr_imm_x", "sub_none_w"),
+    ("ldrh_reg_lsl_s1", "csel_w_cs"),
+    ("csel_x_cs", "strh_reg_lsl_s1"),
+    ("sub_none_w", "ldrh_reg_lsl_s1"),
+    ("add_imm_x", "movc"),
+    ("mov_w", "mov_x"),
+    ("sub_imm_w", "add_imm_x"),
+    ("ldrx_off", "ldrw_off_f"),
+    ("strw_reg_lsl_s0", "sub_imm_w"),
+    ("ldrx_off", "b"),
+    ("mov_x", "bcc_ne"),
+    ("ldrb_off", "sub_imm_w"),
+    ("mov_x", "b"),
+    ("sub_imm_x", "ldrw_off_f"),
+    ("ldrw_off", "ldrx_off_f"),
+    ("add_imm_x", "subs_imm_w"),
+    ("ldrx_off_f", "blr"),
+    ("sub_none_w", "lsl_amt_x"),
+    ("lsl_amt_x", "sub_lsr_w"),
+    ("subs_imm_x", "bcc_hi"),
+    ("ldrx_off", "add_none_x_f"),
+    ("ldpx_off_sp_c", "ldrx_off_sp"),
+    ("add_imm_x", "mov_w"),
+    ("sub_lsr_w", "add_lsr_w"),
+    ("ldrb_off", "ldrw_off"),
+    ("mov_x", "ldrw_off"),
+    ("ldpx_off", "ldpx_off"),
+    ("ldrb_post", "subs_imm_x"),
+    ("ldpx_off", "subs_none_x"),
+    ("mov_w", "movc"),
+    ("add_none_x", "add_none_x"),
+    ("stpx_pre_sp_c", "strx_off_sp"),
+    ("add_imm_x", "mrs_tpidr"),
+    ("ldrw_off", "tbz_f"),
+    ("add_imm_x", "ldrb_off"),
+    ("ldrw_off_f", "tbnz_f"),
+    ("strw_off", "ldrx_off"),
+    ("madd_w", "subs_none_w"),
+    ("subs_none_w", "bcc_cs"),
+    ("ldrb_off", "fcb_cmp_imm_w_ne_f"),
+    ("movc", "bl"),
+    ("ldrx_off_sp", "ldpx_off_sp"),
+    ("ldrx_off", "fcb_cmp_reg_x_ls_f"),
+    ("lsr_amt_x_f", "lsr_amt_x"),
+    ("movc", "ldrb_off_f"),
+    ("lsr_amt_w", "ldrw_reg_uxtw_s2"),
+    ("stpx_off_sp", "ldrx_off"),
+    ("ldrb_off_f", "cbz_w_f"),
+    ("ldrw_off_f", "strx_pre_sp_c"),
+    ("rev_x", "rev_x"),
+    ("ldrx_off", "add_none_x"),
+    ("ldrx_off", "sub_imm_x"),
+    ("ldrx_off", "ldpx_off"),
+    ("add_none_x_f", "strx_off"),
+    ("ldrx_off_f", "subs_none_x"),
+    ("strx_off", "strx_off"),
+    ("ldrb_off", "tbnz_f"),
+    ("add_imm_x", "b"),
+    ("mov_x", "ldpx_off_sp_c"),
+    ("stpx_pre_sp_c", "stpx_off_sp"),
+    ("subs_imm_x", "add_imm_x"),
+    ("mov_x", "add_imm_x"),
+    ("add_lsr_w", "orr_imm_x"),
+    ("lslv_x", "add_imm_x"),
+    ("mov_w", "bl"),
+    ("lsr_amt_x", "lsr_amt_x"),
+]
 
 
 class Bank:
@@ -124,6 +307,7 @@ class Bank:
         self.producers: list[str] = []  # gadgets that leave their result in x19
         self.pending_fwd: list = []
         self.forwards: list[tuple[str, str, int]] = []  # (gadget, forward variant, source byte)
+        self.pairs: list[tuple[str, str, str]] = []  # (first, second, pair gadget)
 
     def add(self, name: str, lines: list[str], sets_flags: bool = False) -> str:
         if name in self.names:
@@ -155,6 +339,33 @@ class Bank:
             self.forwards.append((name, f"{name}_f", lsb // 8))
         self.pending_fwd = []
 
+    def add_pairs(self, pairs: list[tuple[str, str]]) -> None:
+        """A gadget per pair (a, b) that runs a's entry and then b's: a's
+        body with b's inlined where a continues on its main path (its other
+        continuations branch there), b's local labels renumbered."""
+        body = {n: (lines, sf) for n, lines, sf in self.gadgets}
+        for a, b in pairs:
+            la, fa = body[a]
+            lb, fb = body[b]
+            if "60:" in la or not any(la[i:i + 2] == NEXT for i in range(len(la))):
+                raise SystemExit(f"pair {a} + {b}: {a} has no continuation")
+            if any(x.startswith(("add x21", "sub x21", "mov x21")) for x in la):
+                raise SystemExit(f"pair {a} + {b}: {a} skips entries")
+            lb = [renumber(x) for x in lb]
+            out, inlined, i = [], False, 0
+            while i < len(la):
+                if la[i:i + 2] == NEXT:
+                    out += ["b 60b"] if inlined else ["60:", NEXT[0]] + lb
+                    inlined = True
+                    i += 2
+                else:
+                    out.append(la[i])
+                    i += 1
+            name = self.add(f"pair_{a}__{b}", out, fa or fb)
+            if b in self.producers:
+                self.producers.append(name)
+            self.pairs.append((a, b, name))
+
     def table(self, cname: str, dims: list[int], names) -> None:
         def init(x):
             if isinstance(x, list):
@@ -162,6 +373,14 @@ class Bank:
             return "G_" + x
         shape = "".join(f"[{d}]" for d in dims)
         self.tables.append((f"inline constexpr Gid {cname}{shape}", init(names)))
+
+
+def renumber(line: str) -> str:
+    """A gadget line with its numeric local labels N moved to 1N."""
+    if re.fullmatch(r"\d:", line):
+        return "1" + line
+    code, sep, comment = line.partition("//")
+    return re.sub(r"\b(\d)([fb])\b", r"1\1\2", code) + sep + comment
 
 
 def ldslot(dst: str, tmp: str, lsb: int) -> list[str]:
@@ -283,8 +502,8 @@ def gen_core(b: Bank) -> None:
         f"mov w0, #{CODE['VC_EXIT_SPALIGN']}",
         "b S(van_leave)"])
     # Direct branch / block-end goto: op = Link*.
-    b.add("b", ["b S(van_follow)"])
-    bcc = [b.add(f"bcc_{c}", [f"b.{c} S(van_follow)"] + NEXT) for c in CONDS]
+    b.add("b", follow())
+    bcc = [b.add(f"bcc_{c}", [f"b.{c} 1f"] + NEXT + ["1:"] + follow()) for c in CONDS]
     b.table("kBcc", [14], bcc)
 
     ring_push = [  # push {x10 ret_pc, x11 ret_link}
@@ -299,8 +518,7 @@ def gen_core(b: Bank) -> None:
     b.add("bl", [
         f"ldp x10, x11, [x22, #{REC['BL_RET_PC']}]",
         f"str x10, [x20, #{8 * 30}]"] + ring_push + [
-        f"add x22, x22, #{REC['BL_LINK']}",
-        "b S(van_follow)"])
+        f"add x22, x22, #{REC['BL_LINK']}"] + follow())
     # BR: op = rn slot.  BranchAddr: sign-extend from bit 55 (TBI).
     b.add("br", ldslot("x9", "x2", 0) + [
         "lsl x9, x9, #8", "asr x9, x9, #8", "b S(van_indirect)"])
@@ -323,8 +541,7 @@ def gen_core(b: Bank) -> None:
         f"str w11, [x25, #{VC['VC_RING_TOP']}]",
         "eor x13, x13, x9",
         "cbnz x13, 1f",
-        "mov x22, x14",
-        "b S(van_follow)",
+        "mov x22, x14"] + follow() + [
         "1:",
         "b S(van_indirect)"])
     # CBZ/CBNZ: op = (Link* << 8) | rt.
@@ -332,7 +549,7 @@ def gen_core(b: Bank) -> None:
         for name, insn in (("cbz", "cbz"), ("cbnz", "cbnz")):
             body = ldslot("x9", "x2", 0) + [
                 f"{insn} {r(sf, 9)}, 1f"] + NEXT + [
-                "1:", "lsr x22, x22, #8", "b S(van_follow)"]
+                "1:", "lsr x22, x22, #8"] + follow()
             b.add(f"{name}_{'x' if sf else 'w'}", body)
             b.forward(f"{name}_{'x' if sf else 'w'}", body, False, ("x9", 0))
     # TBZ/TBNZ: op = (Link* << 16) | (bit << 8) | rt.
@@ -340,7 +557,7 @@ def gen_core(b: Bank) -> None:
         body = ldslot("x9", "x2", 0) + [
             "ubfx x10, x22, #8, #8", "lsr x9, x9, x10",
             f"{name} x9, #0, 1f"] + NEXT + [
-            "1:", "lsr x22, x22, #16", "b S(van_follow)"]
+            "1:", "lsr x22, x22, #16"] + follow()
         b.add(name, body)
         b.forward(name, body, False, ("x9", 0))
 
@@ -854,7 +1071,7 @@ def gen_fused(b: Bank) -> None:
             elif src != "mask":
                 body += [src]
             body += [f"{insn} {r(sf, 9)}, {r(sf, 10)}", f"b.{c} 1f"] + NEXT + [
-                "1:", "mov x22, x13", "b S(van_follow)"]
+                "1:", "mov x22, x13"] + follow()
             row.append(b.add(f"fcb_{kname}_{c}", body, True))
             b.forward(f"fcb_{kname}_{c}", body, True, ("x9", 8))
         t.append(row)
@@ -1440,12 +1657,20 @@ def tails() -> list[str]:
             "tbnz x26, #63, 2f",
             f"ldp x16, x21, [x22, #{lk['LK_GADGET']}]",
             "sub x27, x21, #8", "ldr x22, [x21], #8", "br x16",
-            "1:", f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
+            "1:", "b S(van_follow_pending)",
+            "2:", "b S(van_follow_budget)",
+            "VEND S(van_follow)", ""]
+    out += ["VFUNC S(van_follow_pending)",
+            "// x22 = Link*: pending bits at a transition; state->pc = its target.",
+            f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_PENDING']}", "b S(van_leave)",
-            "2:", "add x26, x26, x10",
+            "VEND S(van_follow_pending)", ""]
+    out += ["VFUNC S(van_follow_budget)",
+            "// x22 = Link*, x10 = its charge: the budget ran out at a transition.",
+            "add x26, x26, x10",
             f"ldr x9, [x22, #{lk['LK_PC']}]", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_BUDGET']}", "b S(van_leave)",
-            "VEND S(van_follow)", ""]
+            "VEND S(van_follow_budget)", ""]
     out += ["VFUNC S(van_indirect)",
             "// x9 = branch target (canonical): alignment, then the per-mm table.",
             "and x10, x9, #3", "cbnz x10, 2f",
@@ -1454,7 +1679,7 @@ def tails() -> list[str]:
             "add x10, x28, x10, lsl #4",
             "ldp x11, x12, [x10]",
             "eor x11, x11, x9", "cbnz x11, 1f",
-            "mov x22, x12", "b S(van_follow)",
+            "mov x22, x12"] + follow() + [
             "1:", f"str x9, [x20, #{st['ST_PC']}]",
             f"mov w0, #{CODE['VC_EXIT_INDIRECT']}", "b S(van_leave)",
             "2:", f"str x9, [x20, #{st['ST_PC']}]",
@@ -1724,6 +1949,7 @@ def build() -> tuple[Bank, list[str]]:
     gen_block_head(b)
     gen_sp_access(b)
     b.add_forwards()
+    b.add_pairs(PAIRS)
     return b, tails()
 
 
@@ -1762,7 +1988,11 @@ def write_outputs(b: Bank, tail: list[str], out: Path, stubs: "Stubs") -> None:
             "inline constexpr Gid kFwdProducers[] = {" + ", ".join(f"G_{n}" for n in b.producers) + "};",
             "// {gadget, its forward variant, operand byte of the source it takes from x19}",
             "inline constexpr struct { Gid g, f; uint8_t byte; } kFwdVariants[] = {"
-            + ", ".join(f"{{G_{g}, G_{f}, {byte}}}" for g, f, byte in b.forwards) + "};"]
+            + ", ".join(f"{{G_{g}, G_{f}, {byte}}}" for g, f, byte in b.forwards) + "};",
+            "// {first gadget, second gadget, the pair gadget that runs both entries}",
+            "inline constexpr struct { Gid a, b, p; } kPairs[] = {"
+            + (", ".join(f"{{G_{x}, G_{y}, G_{p}}}" for x, y, p in b.pairs) or "{G_COUNT, G_COUNT, G_COUNT}")
+            + "};"]
     (out / "gadget_tables.inc").write_text("\n".join(tab) + "\n")
 
 

@@ -2,9 +2,13 @@
 //
 // Run loop: exits, translation cache, chaining, return ring, indirect table,
 // fusions, block limits, budget and pending polling.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <future>
+#include <map>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -29,18 +33,33 @@ std::string gadget_name(const void* addr) {
     return "?";
 }
 
-// Gadget names of the block translated at pc (stream entries only).
-std::vector<std::string> block_gadgets(Guest& g, uint64_t pc) {
+// The first gadget of a pair gadget, or g.
+const void* unpaired(const void* g) {
+    for (const auto& x : van::kPairs)
+        if (x.p != van::G_COUNT && van::kGadgetAddr[x.p] == g) return van::kGadgetAddr[x.a];
+    return g;
+}
+
+// Gadget names of the block translated at pc (stream entries only; a pair
+// gadget shows as its first gadget unless raw, the second keeps its entry).
+std::vector<std::string> block_gadgets(Guest& g, uint64_t pc, bool raw = false) {
     van_exit ex{};
     van::Block* b = van::translate_block(g.e, g.as, nullptr, pc, &ex);
     std::vector<std::string> out;
     if (!b) return out;
     for (size_t i = 0; i < b->nwords; i += 2) {
-        const std::string n = gadget_name(reinterpret_cast<const void*>(b->stream[i]));
-        out.push_back(n);
+        const void* a = reinterpret_cast<const void*>(b->stream[i]);
+        out.push_back(gadget_name(raw ? a : unpaired(a)));
     }
     van::free_block(b);
     return out;
+}
+
+bool has_pair(const char* a, const char* b) {
+    for (const auto& x : van::kPairs)
+        if (x.p != van::G_COUNT && !std::strcmp(van::kGadgetName[x.a], a) && !std::strcmp(van::kGadgetName[x.b], b))
+            return true;
+    return false;
 }
 
 }  // namespace
@@ -138,6 +157,44 @@ TEST(translation_cache_reuses_blocks) {
     h.load(kCode, {addi(0, 0, 2), svc(0)});
     h.run(kCode);
     CHECK_EQ(h.st.x[0], 2);
+}
+
+// A run whose PC has been entered before (as after a system call) enters its
+// first block through the indirect table without the engine mutex; a killed
+// block is never entered that way.
+TEST(run_entry_through_the_table) {
+    Guest g;
+    g.load(kCode, {addi(0, 0, 1), svc(0)});
+    // with the engine mutex held by another thread: the run must not need it
+    auto run_while_locked = [&g] {
+        g.e->mu.lock();
+        auto done = std::async(std::launch::async, [&g] { return g.run(kCode); });
+        const bool in_time = done.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        g.e->mu.unlock();
+        const uint32_t kind = done.get();
+        return in_time && kind == VAN_EXIT_SYSCALL;
+    };
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // translated
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // cached: entered in the table
+    CHECK(run_while_locked());
+    CHECK(run_while_locked());
+    CHECK_EQ(g.st.x[0], 4);
+    CHECK_EQ(g.stats().blocks_translated, 1);
+    // A new version of the code: the old block dies with its table entry.
+    g.load(kCode, {addi(0, 0, 10), svc(0)});
+    van_aspace_invalidate(g.as, kCode, VAN_GUEST_PAGE_SIZE);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 14);
+    CHECK_EQ(g.stats().blocks_translated, 2);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK(run_while_locked());
+    CHECK_EQ(g.st.x[0], 34);
+    CHECK_EQ(g.stats().blocks_translated, 2);
+    // Pending bits at the entry: reported before anything runs.
+    van_cpu_post(g.c, VAN_PENDING_KICK);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_IRQ);
+    CHECK_EQ(g.st.x[0], 34);
+    van_cpu_clear(g.c, VAN_PENDING_KICK);
 }
 
 TEST(two_aspaces_one_engine) {
@@ -847,4 +904,140 @@ TEST(guest_register_18) {
     CHECK_EQ(g.st.x[24], kData + 0x100 + 13);
     CHECK_EQ(g.st.x[18], 0);
     CHECK_EQ(g.st.x[25], 1);
+}
+
+// The translation cache's block maps (open addressing, deletion by backward
+// shift) against a std::map, with keys crowded into few home slots and
+// runs that wrap around the end of the table.
+TEST(block_map_against_a_reference) {
+    van::BlockMap m;
+    std::map<uint64_t, van::Block*> ref;
+    std::mt19937_64 rng(7);
+    auto fake = [](uint64_t k) { return reinterpret_cast<van::Block*>(uintptr_t(0x1000 + 16 * (k & 0xffff))); };
+    for (int round = 0; round < 6; ++round) {
+        const uint64_t span = round < 3 ? 300 : 40000;  // dense keys: long probe runs
+        for (int i = 0; i < 20000; ++i) {
+            const uint64_t k = (rng() % span) * (round & 1 ? 4 : 1) | (round == 5 ? (uint64_t(1) << 63) : 0);
+            const int op = int(rng() % 3);
+            if (op == 0) {
+                const bool added = m.insert(k, fake(k));
+                CHECK_EQ(added, ref.emplace(k, fake(k)).second);
+            } else if (op == 1) {
+                CHECK_EQ(m.erase(k), ref.erase(k) == 1);
+            } else {
+                auto it = ref.find(k);
+                CHECK(m.find(k) == (it == ref.end() ? nullptr : it->second));
+            }
+        }
+        CHECK_EQ(m.size(), ref.size());
+        size_t seen = 0;
+        bool all = true;
+        m.for_each([&](uint64_t k, van::Block* b) {
+            seen++;
+            auto it = ref.find(k);
+            all = all && it != ref.end() && it->second == b;
+        });
+        CHECK(all);
+        CHECK_EQ(seen, ref.size());
+        for (const auto& [k, b] : ref) CHECK(m.find(k) == b);
+        if (round == 2) {
+            m.clear();
+            ref.clear();
+            CHECK(m.empty());
+            CHECK(m.find(1) == nullptr);
+            CHECK(!m.erase(1));
+        }
+    }
+    // every key erased, in a shuffled order
+    std::vector<uint64_t> keys;
+    for (const auto& [k, b] : ref) keys.push_back(k);
+    std::shuffle(keys.begin(), keys.end(), rng);
+    for (uint64_t k : keys) {
+        CHECK(m.erase(k));
+        CHECK(m.find(k) == nullptr);
+    }
+    CHECK(m.empty());
+}
+
+// Pair gadgets: two adjacent entries the bank lists as a pair run as one
+// gadget (the second keeps its own entry); results, slow paths, faults in
+// either and SP alignment exits are those of the two entries.
+TEST(pair_gadgets) {
+    CHECK(has_pair("ldrx_off", "ldrx_off"));
+    CHECK(has_pair("mov_x", "mov_x"));
+    CHECK(has_pair("sub_imm_x", "stpx_off_sp_c"));
+    Guest g;
+    g.map(kData);
+    g.wr64(kData, 0x1111);
+    g.wr64(kData + 8, 0x2222);
+    std::vector<uint32_t> c;
+    li(c, 1, kData);
+    const size_t first = c.size();
+    c.push_back(madd(10, 10, 10, 10));  // a separator no pair starts or ends with
+    c.push_back(ldr_u(3, 2, 1, 0));
+    c.push_back(ldr_u(3, 3, 1, 8));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(mov(4, 2));
+    c.push_back(mov(5, 3));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(subi(31, 31, 16));  // sub sp, sp, #16
+    c.push_back(stp_x(2, 3, 31, 0));
+    c.push_back(madd(10, 10, 10, 10));
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    const auto raw = block_gadgets(g, kCode + 4 * first, true);
+    const std::vector<std::string> want = {"madd_x", "pair_ldrx_off__ldrx_off", "ldrx_off", "madd_x",
+                                           "pair_mov_x__mov_x", "mov_x", "madd_x",
+                                           "pair_sub_imm_x__stpx_off_sp_c", "stpx_off_sp_c", "madd_x", "exit_insn"};
+    CHECK(raw.size() >= want.size());  // then the exit's data word
+    for (size_t i = 0; i < want.size() && i < raw.size(); ++i)
+        if (raw[i] != want[i]) {
+            std::fprintf(stderr, "entry %zu: %s, expected %s\n", i, raw[i].c_str(), want[i].c_str());
+            CHECK(false);
+        }
+    for (int round = 0; round < 2; ++round) {  // cold TLB (the first load's slow path), then warm
+        g.st.sp = kData + 0x800;
+        g.st.x[2] = g.st.x[3] = g.st.x[4] = g.st.x[5] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[2], 0x1111);
+        CHECK_EQ(g.st.x[3], 0x2222);
+        CHECK_EQ(g.st.x[4], 0x1111);
+        CHECK_EQ(g.st.x[5], 0x2222);
+        CHECK_EQ(g.st.sp, kData + 0x800 - 16);
+        CHECK_EQ(g.rd64(kData + 0x800 - 16), 0x1111);
+        CHECK_EQ(g.rd64(kData + 0x800 - 8), 0x2222);
+    }
+    // SP misaligned: the pair's second entry exits at its own instruction,
+    // after the first one's effect
+    g.st.sp = kData + 0x808;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SP_ALIGNMENT);
+    CHECK_EQ(g.st.pc, kCode + 4 * (first + 8));
+    CHECK_EQ(g.st.sp, kData + 0x808 - 16);
+    // a fault in the second load of a pair, then in the first
+    constexpr uint64_t kHole = 0x20000000;
+    std::vector<uint32_t> f;
+    li(f, 7, kHole);
+    const size_t f0 = f.size();
+    f.push_back(madd(10, 10, 10, 10));
+    f.push_back(ldr_u(3, 2, 1, 0));
+    f.push_back(ldr_u(3, 3, 7, 0));
+    f.push_back(madd(10, 10, 10, 10));
+    f.push_back(ldr_u(3, 4, 7, 0));
+    f.push_back(ldr_u(3, 5, 1, 8));
+    f.push_back(svc(0));
+    g.load(kCode + 0x1000, f);
+    const auto rf = block_gadgets(g, kCode + 0x1000 + 4 * f0, true);
+    CHECK(rf.size() > 4 && rf[1] == "pair_ldrx_off__ldrx_off" && rf[4] == "pair_ldrx_off__ldrx_off");
+    g.st.x[1] = kData;
+    g.st.x[2] = g.st.x[3] = g.st.x[4] = g.st.x[5] = 0;
+    CHECK_EQ(g.run(kCode + 0x1000), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.pc, kCode + 0x1000 + 4 * (f0 + 2));
+    CHECK_EQ(g.ex.fault_addr, kHole);
+    CHECK_EQ(g.st.x[2], 0x1111);  // the first entry ran
+    CHECK_EQ(g.st.x[3], 0);
+    g.st.pc = kCode + 0x1000 + 4 * (f0 + 4);  // the next pair: its first load faults
+    CHECK_EQ(g.resume(), VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(g.st.pc, kCode + 0x1000 + 4 * (f0 + 4));
+    CHECK_EQ(g.st.x[4], 0);
+    CHECK_EQ(g.st.x[5], 0);  // the second entry did not run
 }
