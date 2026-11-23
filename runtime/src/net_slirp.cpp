@@ -367,8 +367,9 @@ struct SlirpNetBackend::Impl {
         const bool ok = start_detached([s, host, q = std::move(q)] {
             std::vector<uint32_t> addrs;
             const int rcode = resolve(q.name, host, addrs);
-            s->deliver(dns_reply_frame(q, rcode, addrs));
+            // counted before the guest can see the answer
             s->dns_answered.fetch_add(1, std::memory_order_relaxed);
+            s->deliver(dns_reply_frame(q, rcode, addrs));
             std::lock_guard lock(s->mutex);
             if (--s->lookups == 0) s->idle.notify_all();
         });
@@ -384,8 +385,8 @@ struct SlirpNetBackend::Impl {
     {
         if (auto q = parse_dns_query(frame, options.dns, options.host)) {
             if (q->qtype == kTypeAAAA) {
-                shared->deliver(dns_reply_frame(*q, 0, {}));
                 shared->dns_answered.fetch_add(1, std::memory_order_relaxed);
+                shared->deliver(dns_reply_frame(*q, 0, {}));
                 return;
             }
             if (start_lookup(std::move(*q))) return;
