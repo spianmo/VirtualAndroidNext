@@ -1,0 +1,371 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Keep a fence sync alive for every user of its handle
+
+An EmulatedEglFenceSync was deleted under a wait that still used it, and
+the wait's decRef() then decremented the count in freed memory (the upper
+half of the free-list pointer of glibc's heap chunk), which a later malloc
+of the heap followed into unmapped memory:
+
+- The guest's reference of a fence that is destroyed when signaled was
+  released twice: by rcDestroySyncKHR and by the timeline's sweep, whose
+  second decRef() assumed the guest had not destroyed it. Without a wait
+  in progress the first decRef() of the sweep deleted the fence and the
+  second was skipped; with one (a guest's eglClientWaitSyncKHR, or the
+  sync thread's wait, blocked on the renderer's driver lock behind a slow
+  wait), the second decRef() dropped the wait's reference.
+- getFromHandle() returned the fence without a reference: a concurrent
+  last decRef() could delete it between the lookup and its use.
+- decRef() tested mCount == 1 before the decrement, which a concurrent
+  incRef() invalidates.
+
+Now every user of a handle takes a reference under the registry's lock
+(acquireFromHandle(), which fails for a fence being destroyed; the
+destructor's removal from the registry waits for the lock) and releases it
+with decRef(), an atomic decrement; the sync thread's wait gets the
+reference of the rcTriggerWait / asyncWaitForGpuWithCb that queued it; the
+guest's reference is released at most once (releaseGuestRef(): by
+rcDestroySyncKHR, or by the sweep for a fence destroyed when signaled);
+the timeline's reference keeps a fence alive until the sweep drops it.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after 0001-bound-guest-dma.patch.
+---
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -4712,7 +4712,8 @@
+ }
+ 
+ void FrameBuffer::Impl::asyncWaitForGpuWithCb(uint64_t eglsync, FenceCompletionCallback cb) {
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(eglsync);
++    // With a reference, which the sync thread's wait releases
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(eglsync);
+ 
+     if (!fenceSync) {
+         GFXSTREAM_ERROR("err: fence sync 0x%llx not found", (unsigned long long)eglsync);
+diff --git a/host/gl/emulated_egl_fence_sync.cpp b/host/gl/emulated_egl_fence_sync.cpp
+--- a/host/gl/emulated_egl_fence_sync.cpp
++++ b/host/gl/emulated_egl_fence_sync.cpp
+@@ -58,19 +58,16 @@
+         sweep();
+     }
+ 
++    // A fence in mFences holds the timeline's reference, which keeps it
++    // alive until it is erased here.
+     void sweep() {
+         mFences.eraseIf([time = mTime.load()](EmulatedEglFenceSync* fence, int fenceTime) {
+-            EmulatedEglFenceSync* actual = EmulatedEglFenceSync::getFromHandle((uint64_t)(uintptr_t)fence);
+-            if (!actual) return true;
+-
+-            bool shouldErase = fenceTime <= time;
+-            if (shouldErase) {
+-                if (!actual->decRef() &&
+-                    actual->shouldDestroyWhenSignaled()) {
+-                    actual->decRef();
+-                }
+-            }
+-            return shouldErase;
++            if (fenceTime > time) return false;
++            // The guest's reference first (unless the guest released it),
++            // while the timeline's keeps the fence alive
++            if (fence->shouldDestroyWhenSignaled()) fence->releaseGuestRef();
++            fence->decRef();
++            return true;
+         });
+     }
+ 
+@@ -137,13 +134,9 @@
+ }
+ 
+ EGLint EmulatedEglFenceSync::wait(uint64_t timeout) {
+-    incRef();
+-    EGLint wait_res =
+-        s_egl.eglClientWaitSyncKHR(mDisplay, mSync,
+-                                   EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
+-                                   timeout);
+-    decRef();
+-    return wait_res;
++    return s_egl.eglClientWaitSyncKHR(mDisplay, mSync,
++                                      EGL_SYNC_FLUSH_COMMANDS_BIT_KHR,
++                                      timeout);
+ }
+ 
+ void EmulatedEglFenceSync::waitAsync() {
+@@ -209,8 +202,9 @@
+ }
+ 
+ // static
+-EmulatedEglFenceSync* EmulatedEglFenceSync::getFromHandle(uint64_t handle) {
+-    return sFenceRegistry()->getPtr(handle);
++EmulatedEglFenceSync* EmulatedEglFenceSync::acquireFromHandle(uint64_t handle) {
++    return sFenceRegistry()->getPtrIf(handle,
++                                      [](EmulatedEglFenceSync* fence) { return fence->tryIncRef(); });
+ }
+ 
+ }  // namespace gl
+diff --git a/host/gl/emulated_egl_fence_sync.h b/host/gl/emulated_egl_fence_sync.h
+--- a/host/gl/emulated_egl_fence_sync.h
++++ b/host/gl/emulated_egl_fence_sync.h
+@@ -72,9 +72,9 @@
+ 
+     ~EmulatedEglFenceSync();
+ 
+-    // wait() wraps eglClientWaitSyncKHR. During such a wait, we need
+-    // to increment the reference count while the wait is active,
+-    // in case there is a concurrent call to eglDestroySyncKHR (1).
++    // wait() wraps eglClientWaitSyncKHR. The caller holds a reference
++    // (acquireFromHandle()) for the whole wait, so a concurrent
++    // eglDestroySyncKHR (1) cannot destroy the object under it.
+     EGLint wait(uint64_t timeout);
+ 
+     // waitAsync wraps eglWaitSyncKHR.
+@@ -100,26 +100,38 @@
+     // We do not use shared_ptr or anything like that here because
+     // we need to explicitly manipulate the reference count in order to
+     // satisfy (1,2,3) above.
+-    void incRef() { assert(mCount > 0); ++mCount; }
++    //
++    // The references: the guest's (taken at creation, released once:
++    // by rcDestroySyncKHR, or for a fence destroyed when signaled by the
++    // timeline when it passes the fence, whichever comes first; see
++    // releaseGuestRef()), the timeline's (a native fence, until the
++    // timeline passes it), and one for each user of a handle
++    // (acquireFromHandle(), released with decRef()). Only a holder of a
++    // reference may call incRef(), decRef() or releaseGuestRef(); the last
++    // decRef() destroys the object.
++    void incRef() { mCount.fetch_add(1, std::memory_order_relaxed); }
+     bool decRef() {
+-        assert(mCount > 0);
+-        if (mCount == 1 || --mCount == 0) {
+-            // destroy() here would delay calls to eglDestroySyncKHR
+-            // in the host driver until all waits have completed,
+-            // which is a bit different from simply allowing concurrent calls.
+-            // But, from the guest's perspective, the contract of allowing
+-            // everything to finish is still fulfilled, and there is
+-            // no reason to think (theoretically or practically) that
+-            // is undesirable to destroy the underlying EGL sync object
+-            // a tiny bit later. We could have put in extra logic to allow
+-            // concurrent destruction, but this would have made the code
+-            // undesirably less simple.
+-            destroy();
+-            // This delete-then-return seems OK.
+-            delete this;
+-            return true;
+-        }
+-        return false;
++        if (mCount.fetch_sub(1, std::memory_order_acq_rel) != 1) return false;
++        // destroy() here would delay calls to eglDestroySyncKHR
++        // in the host driver until all waits have completed,
++        // which is a bit different from simply allowing concurrent calls.
++        // But, from the guest's perspective, the contract of allowing
++        // everything to finish is still fulfilled, and there is
++        // no reason to think (theoretically or practically) that
++        // is undesirable to destroy the underlying EGL sync object
++        // a tiny bit later.
++        destroy();
++        delete this;
++        return true;
++    }
++
++    // Releases the guest's reference unless it was released before: the
++    // guest's eglDestroySyncKHR and, for a fence destroyed when signaled,
++    // the timeline passing it both mean it, and a fence the guest
++    // destroyed first must not lose a reference that a wait still holds.
++    // The caller holds a reference of its own.
++    void releaseGuestRef() {
++        if (mGuestRef.exchange(false, std::memory_order_acq_rel)) decRef();
+     }
+ 
+     void setIsCompositionFence(bool isComposition) {
+@@ -134,7 +146,11 @@
+     void addToRegistry();
+     void removeFromRegistry();
+ 
+-    static EmulatedEglFenceSync* getFromHandle(uint64_t handle);
++    // The live fence of |handle| with a reference for the caller, who
++    // releases it with decRef(); null when the handle names none (never
++    // created, destroyed, or from before a snapshot). Taken under the
++    // registry's lock, which the destructor's removal waits for.
++    static EmulatedEglFenceSync* acquireFromHandle(uint64_t handle);
+ 
+     // Functions for snapshotting all fence state at once
+     static void onSave(gfxstream::Stream* stream);
+@@ -146,8 +162,20 @@
+                          bool hasNativeFence,
+                          bool destroyWhenSignaled);
+ 
++    // A reference unless the count is 0 (the object is being destroyed)
++    bool tryIncRef() {
++        int count = mCount.load(std::memory_order_relaxed);
++        do {
++            if (count == 0) return false;
++        } while (!mCount.compare_exchange_weak(count, count + 1, std::memory_order_acq_rel,
++                                               std::memory_order_relaxed));
++        return true;
++    }
++
+     bool mDestroyWhenSignaled;
+     std::atomic<int> mCount {1};
++    // The guest's reference (one of mCount) is still held
++    std::atomic<bool> mGuestRef {true};
+ 
+     // EGL state needed for calling OpenGL sync operations.
+     EGLDisplay mDisplay;
+diff --git a/host/gl/stale_ptr_registry.h b/host/gl/stale_ptr_registry.h
+--- a/host/gl/stale_ptr_registry.h
++++ b/host/gl/stale_ptr_registry.h
+@@ -73,6 +73,16 @@
+         return res;
+     }
+ 
++    // The pointer of |handle| if |acquire| returns true for it, called
++    // with the registry locked (so a removePtr() of it waits); else null.
++    template <class Acquire>
++    T* getPtrIf(uint64_t handle, Acquire&& acquire) {
++        gfxstream::base::AutoReadLock lock(mLock);
++        Entry* it = gfxstream::base::find(mPtrs, handle);
++        if (!it || !it->ptr || !acquire(it->ptr)) return nullptr;
++        return it->ptr;
++    }
++
+     void makeCurrentPtrsStale() {
+         gfxstream::base::AutoWriteLock lock(mLock);
+         for (auto& it : mPtrs) {
+diff --git a/host/render_control.cpp b/host/render_control.cpp
+--- a/host/render_control.cpp
++++ b/host/render_control.cpp
+@@ -1101,7 +1101,8 @@
+                        thread_ptr, timeline);
+         SyncThread::get()->triggerWaitVkQsri(vk::Boxed<VkImage>::fromRaw(eglsync_ptr), timeline);
+     } else {
+-        EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(eglsync_ptr);
++        // With a reference, which the sync thread's wait releases
++        EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(eglsync_ptr);
+         FrameBuffer* fb = FrameBuffer::getFB();
+         if (fb && fenceSync && fenceSync->isCompositionFence()) {
+             fb->scheduleVsyncTask([eglsync_ptr, fenceSync, timeline, thread_ptr](uint64_t) {
+@@ -1172,7 +1173,7 @@
+     EGLSYNC_DPRINT("handle=0x%lx flags=0x%x timeout=%" PRIu64,
+                 handle, flags, timeout);
+ 
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(handle);
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(handle);
+ 
+     if (!fenceSync) {
+         EGLSYNC_DPRINT("fenceSync null, return condition satisfied");
+@@ -1193,7 +1194,9 @@
+         // This context is then cleaned up when the render thread exits.
+     }
+ 
+-    return fenceSync->wait(timeout);
++    const EGLint result = fenceSync->wait(timeout);
++    fenceSync->decRef();
++    return result;
+ }
+ 
+ static void rcWaitSyncKHR(uint64_t handle,
+@@ -1207,7 +1210,7 @@
+ 
+     EGLSYNC_DPRINT("handle=0x%lx flags=0x%x", handle, flags);
+ 
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(handle);
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(handle);
+ 
+     if (!fenceSync) { return; }
+ 
+@@ -1226,11 +1229,13 @@
+     }
+ 
+     fenceSync->waitAsync();
++    fenceSync->decRef();
+ }
+ 
+ static int rcDestroySyncKHR(uint64_t handle) {
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(handle);
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(handle);
+     if (!fenceSync) return 0;
++    fenceSync->releaseGuestRef();
+     fenceSync->decRef();
+     return 0;
+ }
+@@ -1469,9 +1474,11 @@
+ }
+ 
+ static int rcIsSyncSignaled(uint64_t handle) {
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(handle);
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(handle);
+     if (!fenceSync) return 1; // assume destroyed => signaled
+-    return fenceSync->isSignaled() ? 1 : 0;
++    const int signaled = fenceSync->isSignaled() ? 1 : 0;
++    fenceSync->decRef();
++    return signaled;
+ }
+ 
+ static void rcCreateColorBufferWithHandle(
+@@ -1610,8 +1617,9 @@
+ }
+ 
+ static void rcDestroySyncKHRAsync(uint64_t handle) {
+-    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::getFromHandle(handle);
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(handle);
+     if (!fenceSync) return;
++    fenceSync->releaseGuestRef();
+     fenceSync->decRef();
+ }
+ 
+diff --git a/host/sync_thread.cpp b/host/sync_thread.cpp
+--- a/host/sync_thread.cpp
++++ b/host/sync_thread.cpp
+@@ -213,7 +213,9 @@
+ void SyncThread::doSyncWait(EmulatedEglFenceSync* fenceSync, std::function<void()> onComplete) {
+     DPRINT("enter");
+ 
+-    if (!EmulatedEglFenceSync::getFromHandle((uint64_t)(uintptr_t)fenceSync)) {
++    // |fenceSync| holds a reference for this wait (acquireFromHandle()),
++    // released at its end; null when the handle named no live fence.
++    if (!fenceSync) {
+         if (onComplete) {
+             onComplete();
+         }
+@@ -270,6 +272,7 @@
+         onComplete();
+     }
+     EmulatedEglFenceSync::incrementTimelineAndDeleteOldFences();
++    fenceSync->decRef();
+ 
+     DPRINT("done timeline increment");
+ 
+diff --git a/host/sync_thread.h b/host/sync_thread.h
+--- a/host/sync_thread.h
++++ b/host/sync_thread.h
+@@ -71,10 +71,13 @@
+     // which should signal the guest-side fence FD.
+     // This method is how the goldfish sync virtual device
+     // knows when to increment timelines / signal native fence FD's.
++    // |fenceSync| comes with a reference (EmulatedEglFenceSync::acquireFromHandle()),
++    // which the wait releases; null signals the timeline at once.
+     void triggerWait(gl::EmulatedEglFenceSync* fenceSync, uint64_t timeline);
+ 
+     // For use with virtio-gpu and async fence completion callback. This is async like triggerWait,
+     // but takes a fence completion callback instead of incrementing some timeline directly.
++    // |fenceSync| comes with a reference, as for triggerWait().
+     void triggerWaitWithCompletionCallback(gl::EmulatedEglFenceSync* fenceSync,
+                                            FenceCompletionCallback);
+ 
+diff --git a/host/testlibs/support/SampleApplication.cpp b/host/testlibs/support/SampleApplication.cpp
+--- a/host/testlibs/support/SampleApplication.cpp
++++ b/host/testlibs/support/SampleApplication.cpp
+@@ -318,7 +318,11 @@
+ EmulatedEglFenceSync* SampleApplication::getFenceSync() {
+     uint64_t sync;
+     mFb->createEmulatedEglFenceSync(EGL_SYNC_FENCE_KHR, false, &sync);
+-    return EmulatedEglFenceSync::getFromHandle(sync);
++    // The returned reference stands for the guest's, which the caller's
++    // decRef() releases.
++    EmulatedEglFenceSync* fenceSync = EmulatedEglFenceSync::acquireFromHandle(sync);
++    if (fenceSync) fenceSync->releaseGuestRef();
++    return fenceSync;
+ }
+ 
+ void SampleApplication::drawWorkerWithCompose(ColorBufferQueue& app2sfQueue,

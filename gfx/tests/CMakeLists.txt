@@ -86,11 +86,19 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
         "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp:print_suppressions=0")
 endif()
 
-foreach(case protocol processes teardown_open teardown_racing_opens environment dma dma_bounds dma_buffers)
+foreach(case protocol processes teardown_open teardown_racing_opens environment dma dma_bounds dma_buffers
+        sync_lifetime)
     string(REPLACE "_" "-" name "${case}")
+    set(case_env ${gfx_env})
+    if(case STREQUAL "sync_lifetime")
+        # A write to a freed fence must corrupt a free list that the next
+        # allocation of its size reads: glibc without its per-thread caches,
+        # Apple's malloc without the nano zone (checksummed free lists)
+        list(APPEND case_env "GLIBC_TUNABLES=glibc.malloc.tcache_count=0" "MallocNanoZone=0")
+    endif()
     van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300
         COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>
             --expect-renderer "${VAN_GFX_EXPECT_RENDERER}" ${case}
-        ENVIRONMENT ${gfx_env}
+        ENVIRONMENT ${case_env}
         REQUIRES "${van_gfx_backend}")
 endforeach()

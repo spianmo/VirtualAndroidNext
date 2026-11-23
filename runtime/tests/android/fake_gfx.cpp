@@ -24,6 +24,7 @@ FakeGfxMask current_mask()
     m.recorded = true;
     m.sigalrm_blocked = sigismember(&s, SIGALRM) == 1;
     m.sigio_blocked = sigismember(&s, SIGIO) == 1;
+    m.sigsegv_blocked = sigismember(&s, SIGSEGV) == 1;
     return m;
 }
 

@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -434,6 +435,16 @@ void write_maps(int fd)
         }
     }
     ::close(maps);
+}
+
+void thread_identity(uint64_t* id, char* name, size_t size)
+{
+    *id = static_cast<uint64_t>(syscall(SYS_gettid));
+    char comm[17] = {};
+    if (prctl(PR_GET_NAME, comm, 0, 0, 0) != 0) comm[0] = 0;
+    size_t i = 0;
+    for (; size && i + 1 < size && comm[i]; i++) name[i] = comm[i];
+    if (size) name[i] = 0;
 }
 
 std::string self_executable() { return "/proc/self/exe"; }

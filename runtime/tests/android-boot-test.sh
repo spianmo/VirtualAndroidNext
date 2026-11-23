@@ -61,7 +61,8 @@
 # when it can read the image), and every vCPU of --vcpus (default 1, or
 # VAN_TEST_VCPUS) ran at boot completion. A guest that does not answer adb twice in
 # a row (adb.py failing: a timeout, a refused or closed connection) fails
-# the test at once as unresponsive.
+# the test at once as unresponsive, and a kernel that exits before
+# sys.boot_completed fails it at once with the launcher's last line.
 #
 # With --kernel and --launcher the read-only disks are in host windows
 # (the host maps their files; the kernel maps file data from there), which
@@ -304,8 +305,22 @@ until grep -q '^van-rt: adb: listening on ' "$logs/runtime.log" 2>/dev/null; do
 	sleep 1
 done
 left=$((deadline - $(date +%s)))
+# the wait ends early when the kernel exits (a crash: nothing answers adb)
 timeout $((left + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
-	--timeout "$left" wait-boot --interval 10 </dev/null || fail "sys.boot_completed is not 1"
+	--timeout "$left" wait-boot --interval 10 </dev/null &
+booting=$!
+while kill -0 "$booting" 2>/dev/null; do
+	if ! kill -0 "$runner" 2>/dev/null; then
+		# adb.py, then its timeout (the macOS one does not pass the
+		# signal on)
+		pkill -TERM -P "$booting" 2>/dev/null || true
+		kill -TERM "$booting" 2>/dev/null || true
+		wait "$booting" 2>/dev/null || true
+		fail "the kernel exited before sys.boot_completed: $(tail -n 1 "$scratch/run-android.out")"
+	fi
+	sleep 1
+done
+wait "$booting" || fail "sys.boot_completed is not 1"
 uptime=$(sed -n 's/^\[ *\([0-9.]*\)\] init: processing action (sys.boot_completed=1).*/\1/p' "$logs/console.log" | head -n 1)
 kind=$mode
 [ "$freestanding" -eq 0 ] || kind="$mode, freestanding, host page $host_page, $vcpus vCPUs"

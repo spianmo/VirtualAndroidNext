@@ -11,6 +11,8 @@
 // code; the kernel calls it through the C ABI on its host thread.
 #pragma once
 
+#include <signal.h>
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -177,8 +179,21 @@ private:
     bool stopped_ = false;
 };
 
-// Runs fn on a new thread with every signal blocked (the UML kernel's host
-// signals must only reach its own thread). Returns a joinable thread.
+// The signal mask of a host thread (start_host_thread(), the loops, the
+// renderer and every thread it starts, which inherit it; the renderer's
+// calls on the kernel's thread): every signal, as the UML kernel's host
+// signals must only reach its own thread, but the synchronous fault
+// signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) once
+// set_host_thread_faults(true): blocked, such a fault kills the process
+// without running a handler (the system resets it to the default action),
+// so nothing reports where it was. The freestanding kernel's host sets it
+// (its handler reports a fault of any thread that is not the kernel's);
+// the Linux-host kernel's handler takes only its own thread's faults.
+void host_thread_signal_mask(sigset_t* set);
+void set_host_thread_faults(bool reported);
+
+// Runs fn on a new thread with host_thread_signal_mask(). Returns a
+// joinable thread.
 std::thread start_host_thread(std::function<void()> fn);
 
 // The process's runtime (set by the C ABI's van_um_host_init), or null.

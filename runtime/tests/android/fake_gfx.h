@@ -12,6 +12,7 @@ struct FakeGfxMask {
     bool recorded = false;
     bool sigalrm_blocked = false;
     bool sigio_blocked = false;
+    bool sigsegv_blocked = false;
 };
 
 struct FakeGfxState {

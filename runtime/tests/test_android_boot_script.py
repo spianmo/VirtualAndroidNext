@@ -18,7 +18,11 @@ writer ended by the reader's early exit must not fail it), and the script
 then fails at once with "the guest is unresponsive" at the next command
 (not at its deadline with an empty answer), shows the stall line, passes
 --host-page 16384 to the launcher, and stops the kernel process the
-launcher left behind. Runs on
+launcher left behind. A second stand-in launcher exits with status 139 a
+few seconds after its adb forward came up, with nothing answering adb (a
+kernel that crashed): the script fails at once with "the kernel exited
+before sys.boot_completed" and the launcher's last line, not at its
+deadline. Runs on
 an aarch64 Linux host with Mesa's EGL vendor file or an arm64 Mac (the
 script's own requirements); skipped (77) elsewhere. Works in
 $VAN_TEST_SCRATCH (or a temporary directory).
@@ -67,6 +71,20 @@ while :; do
 	echo "van-rt: android: screenshot $logs/screen.png" >>"$logs/runtime.log"
 	sleep 1
 done
+"""
+
+# The stand-in van-run of a kernel that crashes: the adb forward's line
+# (a port nothing listens on), then van-run's end line and status 139
+CRASHING_LAUNCHER = r"""#!/bin/bash
+set -eu
+logs=
+while [ $# -gt 0 ]; do case $1 in --logs) logs=$2; shift 2 ;; *) shift ;; esac; done
+mkdir -p "$logs"
+for f in console.log logcat.log kernel.log vanrt.conf; do : >"$logs/$f"; done
+echo "van-rt: adb: listening on 127.0.0.1:$STUB_ADB_PORT -> vsock:5555" >"$logs/runtime.log"
+sleep 3
+echo "van-run: kernel exited with status 139 after 3 s"
+exit 139
 """
 
 VANIMG = r"""#!/bin/bash
@@ -227,6 +245,43 @@ def run_case(base: str | None, host: tuple[str, str], port: int, ignore_sigpipe:
                 os.kill(kernel_pid, signal.SIGKILL)
 
 
+def run_crash_case(base: str | None, host: tuple[str, str]) -> None:
+    # a port nothing listens on: adb is refused
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    with tempfile.TemporaryDirectory(dir=base) as d:
+        tmp = Path(d)
+        stub = tmp / "stub"
+        stub.mkdir()
+        for name, text in (("van-run", CRASHING_LAUNCHER), ("vanimg", VANIMG)):
+            (stub / name).write_text(text, encoding="utf-8")
+            (stub / name).chmod(0o755)
+        (stub / "kernel").write_bytes(b"not an ELF image")
+        (stub / "libvan_gfx").write_bytes(b"")
+        (stub / "image").mkdir()
+        env = dict(os.environ)
+        env.update(STUB_DIR=str(stub), STUB_ADB_PORT=str(port), LC_ALL="C")
+        if shutil.which("timeout") is None and host[0] == "Linux":
+            (stub / "bin").mkdir()
+            (stub / "bin" / "timeout").write_text(TIMEOUT, encoding="utf-8")
+            (stub / "bin" / "timeout").chmod(0o755)
+            env["PATH"] = f"{stub / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+        start = time.monotonic()
+        p = subprocess.run(["bash", str(SCRIPT), "--kernel", str(stub / "kernel"), "--launcher",
+                            str(stub / "van-run"), "--image", str(stub / "image"), "--vanimg",
+                            str(stub / "vanimg"), "--gfx", str(stub / "libvan_gfx"), "--timeout", "150",
+                            "--scratch", str(tmp / "scratch")],
+                           stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=280)
+        out = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
+        took = time.monotonic() - start
+        check("a kernel that exits before boot completion fails the test at once, with van-run's last line",
+              p.returncode == 1 and "FAIL: the kernel exited before sys.boot_completed: van-run: kernel "
+              "exited with status 139" in out and took < 60,
+              f"status {p.returncode} after {took:.0f} s\n{out}")
+
+
 def main() -> int:
     host = (platform.system(), platform.machine())
     if host not in (("Linux", "aarch64"), ("Darwin", "arm64")) or (host[0] == "Linux" and not MESA.exists()):
@@ -238,6 +293,7 @@ def main() -> int:
     try:
         for ignore_sigpipe in (False, True):
             run_case(base, host, adbd.port, ignore_sigpipe)
+        run_crash_case(base, host)
     finally:
         adbd.stop = True
     print(f"{failures} failures")
