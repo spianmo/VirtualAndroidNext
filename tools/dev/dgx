@@ -14,6 +14,14 @@
 # below the work directory (default src); a second checkout, such as a git
 # worktree, uses its own so that the two never overwrite each other. A
 # worktree without its own dgx.local.env uses the main checkout's.
+#
+# The mirror holds the checkout's files that git tracks or would track
+# (untracked and not ignored) and its .git; never what git ignores (build
+# trees, caches, *.local.* settings), .claude/ or a nested git repository or
+# worktree (a directory below the checkout with a .git of its own), which a
+# sync also removes from a mirror that holds them. The mirror's .build/,
+# .local/, images/cache/ and Python caches are the server's own: a sync
+# neither copies nor deletes them.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -42,12 +50,50 @@ ssh_cmd() {
 		"$VAN_DGX_USER@$VAN_DGX_HOST" "$@"
 }
 
+# A path as an rsync pattern that matches only itself: wildcards escaped
+# where the path has one (a backslash is literal in a pattern without)
+literal_pattern() {
+	sed '/[[*?]/s/[][*?\\]/\\&/g'
+}
+
+# The sync's rsync filter rules, one per line (first match wins): the
+# server's own trees excluded on both sides (neither sent nor deleted);
+# hidden from the sender only, so that --delete removes them from the
+# mirror: .claude/, every nested repository or worktree (a directory with
+# a .git, valid or not, and no file the checkout tracks), and every path git
+# ignores (directories as a whole)
+sync_rules() {
+	printf '%s\n' '- /.build/' '- /.local/' '- /images/cache/' '- .DS_Store' '- __pycache__/' '- xcuserdata/' \
+		'H /.claude/'
+	(cd "$root" && find . \( -path ./.git -o -path ./.claude -o -path ./.build -o -path ./.local \) -prune -o \
+		-name .git -prune -print) | sed -e 's|^\./||' -e 's|/\.git$||' |
+		while IFS= read -r dir; do
+			[ -n "$(git -C "$root" ls-files -- ":(literal)$dir/" | head -n 1)" ] || printf '%s\n' "$dir"
+		done | literal_pattern | sed -e 's|^|H /|' -e 's|$|/|'
+	ignored=$(git -C "$root" -c core.quotePath=false ls-files --others --ignored --exclude-standard --directory) || {
+		echo "dgx: git cannot list the ignored files of $root" >&2
+		return 1
+	}
+	# git quotes a name it cannot print as it is (a control character, a
+	# double quote, a backslash): no rule could match it
+	if printf '%s\n' "$ignored" | grep -q '^"'; then
+		echo "dgx: cannot sync an ignored path with such a name: $(printf '%s\n' "$ignored" | grep -m 1 '^"')" >&2
+		return 1
+	fi
+	[ -z "$ignored" ] || printf '%s\n' "$ignored" | literal_pattern | sed 's|^|H /|'
+}
+
 if [ "${1:-}" = "--sync" ]; then
 	shift
+	git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || {
+		echo "dgx: --sync copies a git checkout; $root is not one" >&2
+		exit 2
+	}
+	rules=$(mktemp "${TMPDIR:-/tmp}/dgx-sync.XXXXXX")
+	trap 'rm -f "$rules"' EXIT
+	sync_rules >"$rules"
 	ssh_cmd "mkdir -p '$VAN_DGX_WORKDIR/$src'"
-	rsync -a --delete \
-		--exclude '/.build/' --exclude '/.local/' --exclude '/images/cache/' \
-		--exclude '.DS_Store' --exclude '__pycache__/' --exclude 'xcuserdata/' \
+	rsync -a --delete --filter=". $rules" \
 		-e "ssh -i $VAN_DGX_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15" \
 		"$root/" "$VAN_DGX_USER@$VAN_DGX_HOST:$VAN_DGX_WORKDIR/$src/"
 	[ $# -eq 0 ] && exit 0

@@ -74,6 +74,11 @@ cmake --workflow --preset check-tooling
   there. A second checkout (a git worktree) sets `VAN_DGX_SRC=<name>` so it
   mirrors into its own directory. Put large trees (kernel builds, images) in
   sibling directories of `src`.
+- The mirror holds what git tracks or would track (untracked, not ignored)
+  and `.git`; never what git ignores (build trees, caches, `*.local.*`
+  settings), `.claude/` or a nested git repository or worktree, which a
+  sync also removes from the mirror. The mirror's own `.build/`, `.local/`
+  and `images/cache/` stay.
 - Docker Hub is not reachable from the server; fetch packages with
   `apt-get download` into the work directory.
 

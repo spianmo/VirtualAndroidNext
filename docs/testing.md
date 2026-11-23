@@ -44,6 +44,12 @@ registers, flags and memory.
 - `repository-no-x18`: no host source names x18 or w18 outside a comment;
   the added lines of the kernel patches are checked by `kernel-series`
   (`kernel/scripts/series_common.py`).
+- `tools-dgx-sync`: `tools/dev/dgx --sync` into a local mirror through a
+  stub `ssh`: the tracked files, an untracked one and `.git` arrive; no
+  ignored file (a build tree, `*.local.env`), `.claude/`, nested git
+  repository or worktree (a valid one or a copied one) or deleted file
+  does, and a sync removes those an older sync left there; the mirror's
+  own `.build/` stays.
 - `tools-ios-device` (macOS): `tools/dev/ios-device` with a stub
   `devicectl`: `uninstall`, and `pull-logs` passing only logs written since
   the run began (a missing or older one fails and is listed; an earlier
