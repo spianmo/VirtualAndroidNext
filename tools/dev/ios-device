@@ -11,7 +11,9 @@
 #   tools/dev/ios-device install <app bundle>
 #   tools/dev/ios-device uninstall <bundle id>  the app and its data container
 #                                              (not installed: nothing to do)
-#   tools/dev/ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]
+#   tools/dev/ios-device launch [--console] [--timeout S] [--keep] <bundle id> [-- <arguments>]
+#                                              (--keep: a running instance is brought to
+#                                              the front, not ended first)
 #   tools/dev/ios-device pull <bundle id> <path in the data container> <local dir>
 #   tools/dev/ios-device push [--timeout S] <bundle id> <local file or dir> <path in the data container>
 #                                              (devicectl copy to: files that were not
@@ -128,15 +130,16 @@ uninstall)
 	scrub <"$tmp/out"
 	;;
 launch)
-	console= limit=600
+	console= limit=600 terminate=--terminate-existing
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--console) console=--console; shift ;;
 		--timeout) limit=$2; shift 2 ;;
+		--keep) terminate=; shift ;;
 		*) break ;;
 		esac
 	done
-	[ $# -ge 1 ] || die "usage: ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]"
+	[ $# -ge 1 ] || die "usage: ios-device launch [--console] [--timeout S] [--keep] <bundle id> [-- <arguments>]"
 	bid=$1
 	shift
 	if [ $# -gt 0 ] && [ "$1" = -- ]; then shift; fi
@@ -149,7 +152,7 @@ launch)
 		rc=0
 		# shellcheck disable=SC2086
 		"$to" "$limit" xcrun devicectl device process launch --device "$device" $console \
-			--terminate-existing "$bid" "$@" </dev/null >"$tmp/out" 2>&1 || rc=$?
+			$terminate "$bid" "$@" </dev/null >"$tmp/out" 2>&1 || rc=$?
 		if [ "$rc" -ne 0 ] && grep -qi 'locked' "$tmp/out" && [ "$tries" -gt 0 ]; then
 			echo "ios-device: the device is locked; trying again in 15 s ($tries left)" >&2
 			tries=$((tries - 1))
