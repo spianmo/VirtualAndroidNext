@@ -21,16 +21,18 @@
 #   van_kernel_host             the host of the freestanding kernel: the
 #                               window, the bridge table, the vCPU thread
 #                               (include/van/kernel_host.h; Linux, macOS,
-#                               iOS)
+#                               iOS, the iOS Simulator)
 #   van-kernel                  its launcher, with the Android extension when
 #                               services/ is built
 #   van_kernel_package()        a kernel package for Darwin hosts: the image
 #                               in a signed section of a dylib (on iOS a
 #                               framework) (include/van/kernel_package.h);
 #                               with VAN_KERNEL_IMAGE set, libvan_kernel.dylib
-#                               (macOS) or VanKernel.framework (iOS)
+#                               (macOS) or VanKernel.framework (iOS and the
+#                               iOS Simulator)
 #   van_vm                      the in-process guest (include/van/vm.h):
-#                               libvan_vm.dylib (macOS), VanVM.framework (iOS)
+#                               libvan_vm.dylib (macOS), VanVM.framework (iOS
+#                               and the iOS Simulator)
 #   van_host_check              VanHostCheck.framework (iOS, a test target):
 #                               the kernel host's checks of
 #                               runtime-kernel-host-darwin and -image for an
@@ -109,7 +111,7 @@ endfunction()
 
 set(VAN_KERNEL_IMAGE "" CACHE FILEPATH
     "A freestanding kernel image (ELF) to package as libvan_kernel.dylib (macOS) or VanKernel.framework (iOS)")
-if(VAN_PLATFORM MATCHES "^(macos|ios)$" AND VAN_KERNEL_IMAGE)
+if(VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$" AND VAN_KERNEL_IMAGE)
     if(NOT EXISTS "${VAN_KERNEL_IMAGE}")
         message(FATAL_ERROR "VAN_KERNEL_IMAGE ${VAN_KERNEL_IMAGE} does not exist")
     endif()
@@ -119,10 +121,11 @@ if(VAN_PLATFORM MATCHES "^(macos|ios)$" AND VAN_KERNEL_IMAGE)
     endif()
 endif()
 
-# The Darwin host also on iOS devices (not the Simulator, whose kernel
-# lacks the device's code signing and memory rules); the launchers that
-# need fork() and exec() (van-kernel, van-run) only on Linux and macOS.
-if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios)$")
+# The Darwin host also on iOS devices and in the iOS Simulator (a macOS
+# process: macOS's window placement, memory and code signing; docs/
+# architecture.md, Darwin host on iOS); the launchers that need fork() and
+# exec() (van-kernel, van-run) only on Linux and macOS.
+if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$")
     find_package(Threads REQUIRED)
     if(VAN_PLATFORM STREQUAL "linux")
         set(kernel_host_platform src/kernel_host_linux.cpp)
@@ -130,7 +133,7 @@ if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios)$")
         set(kernel_host_platform src/kernel_host_darwin.cpp)
     endif()
     set(van_kernel_launchers ON)
-    if(VAN_PLATFORM STREQUAL "ios")
+    if(VAN_PLATFORM MATCHES "^ios")
         set(van_kernel_launchers OFF)
     endif()
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
@@ -169,8 +172,8 @@ endif()
 if(TARGET van_kernel_host)
     # libvan_vm: the in-process guest of an application (include/van/vm.h;
     # README.md, The in-process guest), exporting only van_vm_*; macOS
-    # (libvan_vm.dylib) and iOS (VanVM.framework)
-    if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios)$")
+    # (libvan_vm.dylib), iOS and the iOS Simulator (VanVM.framework)
+    if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
         add_library(van_vm SHARED src/vm.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")

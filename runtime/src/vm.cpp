@@ -13,8 +13,13 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if TARGET_OS_IPHONE
+// an iPhone's jetsam limit (the Simulator's processes are macOS
+// processes without one)
+#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+#define VAN_VM_MEMORY_LIMIT 1
 #include <os/proc.h>
+#else
+#define VAN_VM_MEMORY_LIMIT 0
 #endif
 
 #include <atomic>
@@ -351,7 +356,7 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         return -1;
     }
     std::string ram_note;
-#if TARGET_OS_IPHONE
+#if VAN_VM_MEMORY_LIMIT
     // guest RAM under the jetsam limit, with room for the renderer, the
     // engine and the host (instance.h, fit_guest_ram())
     const unsigned long long available = os_proc_available_memory() >> 20;

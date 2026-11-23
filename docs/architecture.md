@@ -362,6 +362,19 @@ shipping app's contract only once one is:
   (the kernel's with its source) in `Acknowledgements/`
   (`app/README.md`, The guest's frameworks).
 
+The iOS Simulator runs the same host, built for its SDK (the
+`ios-simulator` preset, ANGLE and gfxstream for `iphonesimulator`), in a
+process that is a macOS process, so macOS's rules hold where the iPhone's
+differ (measured on an M2 Max with the iOS 26.1 Simulator): the task's
+address space is the Mac's, so the window lies from 1 TiB up and the
+guest's user address space is 512 GiB; there is no memory limit
+(`os_proc_available_memory()` is 0) and the in-process guest does not cap
+guest RAM; the app is signed ad hoc, without entitlements, and the alias
+of the kernel package's section executes under macOS's code signing; the
+Mac's cores count for the default vCPUs; ANGLE renders on the Mac's GPU;
+the guest's adb forward listens on the Mac's loopback. The Simulator
+checks the app (its screens, input and UI tests), not the iPhone's limits.
+
 ## Guest images
 
 - Source: Google's SDK repository (`sys-img2-*.xml` under
@@ -484,7 +497,7 @@ CPU reads of GPU buffers (`screencap`) work.
 | macOS arm64 | development, unit tests, performance work on Apple cores |
 | Linux aarch64 (build server) | kernel builds, differential tests against native execution |
 | iOS device arm64 | the product; needs increased-memory-limit and extended-virtual-addressing |
-| iOS Simulator arm64 | UI work |
+| iOS Simulator arm64 | UI work and the app's UI tests, with the guest (a macOS process: macOS's host rules) |
 
 Performance measurements count only on Apple cores; the build server is for
 correctness.

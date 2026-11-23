@@ -369,15 +369,16 @@ thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.
 
-- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On iOS, where
-  the system ends the process at its memory limit, it is at most what the
+- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On an iPhone,
+  where the system ends the process at its memory limit, it is at most what the
   process may use at `van_vm_start()` (`os_proc_available_memory()`) less
   1536 MiB for the renderer, the engine's translation cache and the host,
   in 256 MiB steps (`src/instance.h`, `fit_guest_ram()`; `runtime.log`
   says so when it lowers it: `van-vm: guest RAM N MiB of the M MiB
   asked`); a start with less than 1024 MiB for the guest fails. With
   increased-memory-limit (6136 MiB available at launch) the API 37
-  default of 4096 MiB fits unchanged.
+  default of 4096 MiB fits unchanged. The iOS Simulator's processes have
+  no such limit (`os_proc_available_memory()` is 0 there): no cap.
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress
@@ -770,7 +771,12 @@ Darwin platform (`kernel_host_darwin.cpp`, as on macOS), `van_runtime`,
 `van_runtime_instance`, `van_runtime_android`, the kernel package and
 `van_vm` as `VanVM.framework` (exporting only `van_vm_*`); not the
 launchers (`van-kernel`, `van-run`: an application can neither fork nor
-exec). The Simulator preset builds none of them. `van_host_check`
+exec). The `ios-simulator` preset builds the same libraries and
+frameworks for the iOS Simulator (`app/scripts/build-core.sh --runtime
+--gfx-prefix-simulator`, Release): its processes are macOS processes, so
+the host's macOS rules hold there (the window from 1 TiB up, no memory
+limit and so no cap on guest RAM, macOS's code signing;
+docs/architecture.md, Darwin host on iOS). `van_host_check`
 (`VanHostCheck.framework`, a test target, with `VanKernelTestText` and,
 with `-DVAN_KERNEL_TEST_IMAGE`, `VanKernelTestImage`) carries
 `runtime-kernel-host-darwin`'s and `-darwin-image`'s checks
