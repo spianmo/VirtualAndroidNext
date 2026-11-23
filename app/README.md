@@ -419,17 +419,21 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
   Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
   `nproc`); the launcher with the input focus (no dialog over it) and its
-  Phone icon laid out (uiautomator; a screenshot); a tap on that icon
+  Phone icon laid out (uiautomator, every read from a dump written anew; a
+  screenshot); the guest screen closed (the chevron) and opened again
+  (Show Android), its display not black 2 s later though the idle launcher
+  posts no frame (a screenshot); a tap on the Phone icon
   through the display's touches, the dialer with the focus (a
   screenshot); a tap on the dialer's search field, a focused text field;
   the keyboard button, the iOS keyboard shown; `android` typed on it, the
-  field's text (keys); `你好` typed on it, the field's text then
-  `android你好` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
+  field's text (keys); `世界` typed on it, the field's text then
+  `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
   (the current keyboard Pinyin, as `test.sh` sets it; `device-ui-test.sh
   --pinyin` on an iPhone whose keyboard is) the keys n, i, h, a, o tapped
   on the keyboard, their composition (`ni hao`) shown over the display and
-  nothing more in the field, then the candidate 你好 tapped, the
-  composition gone and the field `android你好你好` (screenshots; when the
+  nothing more in the field (three reads a second apart), then the
+  candidate 你好 tapped, the composition gone and the field
+  `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
   keys compose nothing the test fails and names what the keyboard shows),
   without it a note that the composition was not checked; the keyboard
   button again, the keyboard hidden. A hardware keyboard is
