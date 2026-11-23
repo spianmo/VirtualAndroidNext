@@ -6,9 +6,9 @@
 // needs no tun device and no privilege (iOS).
 //
 // The guest's network (the stock emulator's): 10.0.2.0/24; 10.0.2.2 the
-// host (connections to it reach the host's loopback), 10.0.2.3 the DNS
-// server, DHCP leases from dhcp_start (10.0.2.15; the router 10.0.2.2, DNS
-// 10.0.2.3).
+// host (connections to it reach the host's loopback, but its
+// refused_host_ports), 10.0.2.3 the DNS server, DHCP leases from
+// dhcp_start (10.0.2.15; the router 10.0.2.2, DNS 10.0.2.3).
 //  - Outbound TCP and UDP to any address, and ICMP echo: 10.0.2.2 and
 //    10.0.2.3 answer themselves, other addresses through an unprivileged
 //    ICMP socket where the host allows one (else libslirp's UDP echo,
@@ -38,7 +38,8 @@
 //  - A DNS lookup runs on a thread of its own (at most 16 at once, more go
 //    to libslirp): getaddrinfo() has the system's deadline, not ours. stop()
 //    waits up to 2 s for them; a lookup still running then finishes on its
-//    own and delivers nothing.
+//    own, after stop() and even after the backend is gone, and delivers
+//    nothing (it holds only its own shared state).
 #pragma once
 
 #include <cstddef>
@@ -47,6 +48,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "van/runtime/runtime.h"
 
@@ -60,6 +62,11 @@ struct SlirpOptions {
     uint32_t dns = 0x0a000203;         // 10.0.2.3
     uint32_t dhcp_start = 0x0a00020f;  // 10.0.2.15
     size_t max_queued_frames = 1024;   // guest frames waiting for the thread
+    // TCP ports of the host's loopback the guest may not connect to through
+    // the host's address (its SYNs are dropped and counted), asked at
+    // start(): the runtime's own listeners (make_slirp_backend(): the adb
+    // forward). Null: none.
+    std::function<std::vector<uint16_t>()> refused_host_ports;
     // Log lines (one per call, no newline); debug lines only with debug
     // set. Null: stderr.
     std::function<void(bool debug, const std::string& line)> log;
@@ -74,6 +81,7 @@ public:
         uint64_t guest_dropped = 0;   // frames the guest's device dropped
         uint64_t dns_answered = 0;    // DNS queries answered here
         uint64_t dns_forwarded = 0;   // A queries given to libslirp because too many lookups ran
+        uint64_t refused = 0;         // guest SYNs to a refused port of the host
     };
 
     explicit SlirpNetBackend(SlirpOptions options);

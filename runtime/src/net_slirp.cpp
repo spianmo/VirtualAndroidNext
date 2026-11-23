@@ -343,13 +343,19 @@ struct SlirpNetBackend::Impl {
         [[maybe_unused]] const ssize_t n = ::write(wake_fd[1], &b, 1);
     }
 
-    // The guest's frames since the last call (the slirp thread)
+    // The guest's frames since the last call (the slirp thread). The pipe
+    // is drained before wake_pending is cleared: a send() whose wake byte
+    // this drain eats queued its frame before it, so the swap below takes
+    // that frame; cleared the other way round, the drain could eat the
+    // byte of a send() that set wake_pending after the clear, leave the
+    // flag set with an empty pipe, and every later send() would skip its
+    // wake until the poll's timeout.
     void take_frames(std::vector<std::vector<uint8_t>>& batch)
     {
-        wake_pending.store(false);
         char buf[64];
         while (::read(wake_fd[0], buf, sizeof(buf)) > 0) {
         }
+        wake_pending.store(false);
         batch.clear();
         std::lock_guard lock(queue_mutex);
         batch.swap(queue);
@@ -383,6 +389,13 @@ struct SlirpNetBackend::Impl {
     // A frame from the guest (the slirp thread, under the slirp lock)
     void handle(std::span<const uint8_t> frame)
     {
+        if (const int port = refused_syn(frame); port >= 0) {
+            if (refused_count.fetch_add(1, std::memory_order_relaxed) == 0) {
+                log(false, "net: slirp: refused the guest's connection to the host's port " + std::to_string(port) +
+                               " (a port of the runtime's own)");
+            }
+            return;
+        }
         if (auto q = parse_dns_query(frame, options.dns, options.host)) {
             if (q->qtype == kTypeAAAA) {
                 shared->dns_answered.fetch_add(1, std::memory_order_relaxed);
@@ -488,9 +501,26 @@ struct SlirpNetBackend::Impl {
     std::atomic<uint64_t> to_network{0};
     std::atomic<uint64_t> queue_dropped{0};
     std::atomic<uint64_t> dns_forwarded{0};
+    std::atomic<uint64_t> refused_count{0};
     // the slirp thread's
     std::vector<std::unique_ptr<Timer>> timers;
     std::vector<pollfd> pollfds;
+    std::vector<uint16_t> refused_ports;  // set at start()
+
+    // The TCP port of a connection the guest opens (a SYN without ACK, IPv4,
+    // not a fragment) to a refused port of the host's address; -1 otherwise
+    int refused_syn(std::span<const uint8_t> f) const
+    {
+        if (refused_ports.empty() || f.size() < kEthHeader + 20 + 20 || rd16(&f[12]) != 0x0800) return -1;
+        const uint8_t* ip = f.data() + kEthHeader;
+        const size_t ihl = static_cast<size_t>(ip[0] & 0xf) * 4;
+        if ((ip[0] >> 4) != 4 || ihl < 20 || f.size() < kEthHeader + ihl + 20 || ip[9] != IPPROTO_TCP) return -1;
+        if ((rd16(ip + 6) & 0x1fff) != 0 || rd32(ip + 16) != options.host) return -1;
+        const uint8_t* tcp = ip + ihl;
+        if ((tcp[13] & 0x12) != 0x02) return -1;  // SYN, not SYN|ACK
+        const uint16_t port = rd16(tcp + 2);
+        return std::find(refused_ports.begin(), refused_ports.end(), port) != refused_ports.end() ? port : -1;
+    }
 };
 
 namespace {
@@ -625,6 +655,7 @@ bool SlirpNetBackend::start(std::string* error)
         return false;
     }
     if (d.started) return true;
+    if (d.options.refused_host_ports) d.refused_ports = d.options.refused_host_ports();
     if (::pipe(d.wake_fd) != 0) {
         if (error) *error = std::string("net: slirp: pipe: ") + std::strerror(errno);
         return false;
@@ -720,6 +751,7 @@ SlirpNetBackend::Stats SlirpNetBackend::stats() const
     s.guest_dropped = d.shared->guest_dropped.load(std::memory_order_relaxed);
     s.dns_answered = d.shared->dns_answered.load(std::memory_order_relaxed);
     s.dns_forwarded = d.dns_forwarded.load(std::memory_order_relaxed);
+    s.refused = d.refused_count.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -728,6 +760,13 @@ std::unique_ptr<HostNetBackend> make_slirp_backend(Runtime& runtime, std::string
     (void)error;
     SlirpOptions o;
     Runtime* rt = &runtime;
+    // the adb forward (on the host's loopback, whose adbd this image runs
+    // without authentication) is not the guest's to reach
+    o.refused_host_ports = [rt] {
+        std::vector<uint16_t> ports;
+        if (const uint16_t adb = rt->adb_port()) ports.push_back(adb);
+        return ports;
+    };
     o.log = [rt](bool debug, const std::string& line) {
         if (debug) {
             rt->debug("%s", line.c_str());

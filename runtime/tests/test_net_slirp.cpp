@@ -3,8 +3,10 @@
 // The slirp network (src/net_slirp.*) without a guest: a stand-in guest
 // speaks Ethernet, ARP, DHCP, DNS, ICMP, UDP and TCP to the backend, as the
 // guest's virtio-net would see it, and every peer is a socket on the host's
-// loopback (10.0.2.2), so the test needs no network. Then the option
-// through Runtime::create().
+// loopback (10.0.2.2), so the test needs no network: also single
+// datagrams one at a time, each at the host's socket at once (no wake of
+// the slirp thread lost), and a host port the backend refuses. Then the
+// option through Runtime::create().
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -12,6 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -287,10 +290,11 @@ private:
     uint16_t ident_ = 1;
 };
 
-std::unique_ptr<SlirpNetBackend> make_backend(uint32_t dhcp_start = 0x0a00020f)
+std::unique_ptr<SlirpNetBackend> make_backend(uint32_t dhcp_start = 0x0a00020f, std::vector<uint16_t> refused = {})
 {
     SlirpOptions o;
     o.dhcp_start = dhcp_start;
+    if (!refused.empty()) o.refused_host_ports = [refused] { return refused; };
     o.log = [](bool debug, const std::string& line) {
         if (!debug) std::fprintf(stderr, "  backend: %s\n", line.c_str());
     };
@@ -694,6 +698,73 @@ TEST(tcp_to_a_host_listener_both_ways)
         b->stop();
     }
     ::close(ls);
+}
+
+// Single datagrams, one at a time, each reaches the host's socket at once:
+// a wake the slirp thread lost (its flag left set with nothing in the
+// pipe) holds a frame until the poll's timeout (about 0.5 s, libslirp's
+// slow timer, up to 1 s)
+TEST(single_frames_reach_the_host_at_once)
+{
+    uint16_t port = 0;
+    const int s = bound_socket(SOCK_DGRAM, port);
+    REQUIRE(s >= 0);
+    auto b = make_backend();
+    std::string err;
+    REQUIRE(b->start(&err));
+    {
+        Guest g(*b);
+        run_dhcp(g, 0x0a00020f);
+        int64_t worst_us = 0;
+        unsigned slow = 0, lost = 0;
+        for (unsigned i = 0; i < 1000; i++) {
+            const auto t0 = Clock::now();
+            g.send_udp(kHost, 40300, port, Frame{static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)});
+            if (!readable(s, 2000)) {
+                lost++;
+                continue;
+            }
+            char buf[16];
+            [[maybe_unused]] const ssize_t n = ::recv(s, buf, sizeof(buf), 0);
+            const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count();
+            worst_us = std::max(worst_us, us);
+            slow += us > 250000;
+        }
+        std::fprintf(stderr, "  1000 single datagrams: worst %lld us, %u over 250 ms, %u lost\n",
+                     static_cast<long long>(worst_us), slow, lost);
+        CHECK_EQ(slow, 0u);
+        CHECK_EQ(lost, 0u);
+    }
+    b->stop();
+    ::close(s);
+}
+
+// A host port the backend refuses (the runtime's adb forward): the guest's
+// SYN goes nowhere, counted, while another port of the host connects
+TEST(a_refused_host_port)
+{
+    uint16_t refused_port = 0, open_port = 0;
+    const int refused = bound_socket(SOCK_STREAM, refused_port);
+    const int open = bound_socket(SOCK_STREAM, open_port);
+    REQUIRE(refused >= 0 && open >= 0);
+    auto b = make_backend(0x0a00020f, {refused_port});
+    std::string err;
+    REQUIRE(b->start(&err));
+    {
+        Guest g(*b);
+        run_dhcp(g, 0x0a00020f);
+        g.send_tcp(kHost, 40400, refused_port, 1000, 0, 0x02);  // SYN
+        g.send_tcp(kHost, 40401, open_port, 2000, 0, 0x02);
+        auto synack = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_TCP && p.dport == 40401; });
+        REQUIRE(synack);
+        CHECK_EQ(synack->flags & 0x12, 0x12);
+        CHECK(readable(open, 2000));
+        CHECK(!readable(refused, 1000));  // no connection reached it
+        CHECK_EQ(b->stats().refused, uint64_t{1});
+    }
+    b->stop();
+    ::close(refused);
+    ::close(open);
 }
 
 TEST(frames_after_stop_are_dropped)

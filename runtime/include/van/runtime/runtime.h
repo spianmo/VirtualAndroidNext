@@ -58,8 +58,11 @@ class HostNetBackend : public devices::virtio::NetBackend {
 public:
     // In Runtime::start(): its threads (start_host_thread())
     virtual bool start(std::string* error) = 0;
-    // In Runtime::stop(), before the board goes: its threads have ended and
-    // no frame reaches the guest once it returns. Idempotent.
+    // In Runtime::stop(), before the board goes: the threads it runs have
+    // ended and no frame reaches the guest once it returns. A helper thread
+    // it detached (the slirp network's DNS lookups) may still run, after
+    // the backend is gone too, but touches neither the board nor the
+    // Runtime. Idempotent.
     virtual void stop() = 0;
 };
 

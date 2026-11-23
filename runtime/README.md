@@ -250,6 +250,16 @@ emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
 10.0.2.2 reaches 127.0.0.1), DNS 10.0.2.3, DHCP leases from 10.0.2.15
 (`SlirpOptions`, the router 10.0.2.2, DNS 10.0.2.3, a /24 mask).
 
+- The host's loopback through 10.0.2.2: every TCP and UDP port the host
+  listens on, but the runtime's own adb forward (`refused_host_ports`:
+  the guest's SYNs to its port are dropped, counted and logged once,
+  `net: slirp: refused the guest's connection to the host's port N`),
+  since this image's adbd takes the forward's connections without
+  authentication, as the shell user, which a guest app must not become.
+  Every other service on the host's loopback is the guest's to reach, as
+  with the stock emulator; an adb forward bound to another address than
+  the loopback (`adb.forward`) is reachable by that address.
+
 - Outbound TCP and UDP to any address; ICMP echo: 10.0.2.2 and 10.0.2.3
   answer themselves, other addresses through an unprivileged ICMP socket
   where the host allows one (else libslirp's UDP echo, port 7, which is
@@ -275,8 +285,12 @@ emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
   guest from that thread and from the DNS lookups, never under a lock
   `send()` takes; `stop()` and `attach(nullptr)` wait for those in
   progress (10 s, then abort). `stop()` joins the thread and waits up to
-  2 s for DNS lookups; one still running then ends on its own and
-  delivers nothing.
+  2 s for DNS lookups; one still running then ends on its own, after
+  `stop()` and after the backend is gone too, and delivers nothing (it
+  holds only its own shared state; `HostNetBackend::stop()` allows such
+  detached helpers). The slirp thread clears the wake flag only after it
+  drained the wake pipe, so a `send()` never finds the flag set with no
+  wake pending (its frame would wait for the poll's timeout).
 - libslirp's messages reach the runtime log as `net: slirp: Slirp
   <level>: ...` (debug and info only with `log.level = debug`); the
   backend logs `net: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from ...
@@ -1186,8 +1200,11 @@ and ACK; ARP and ICMP echo of 10.0.2.2 and 10.0.2.3; DNS A of `localhost`
 from the host's resolver (10.0.2.2) and AAAA with EDNS (empty), with
 correct checksums; a UDP datagram to a socket on the host's loopback
 through 10.0.2.2 and its answer; a TCP connection to a listener there, a
-request one way and 20000 bytes and the close the other; frames after
-`stop()` dropped and no second start; and `net.backend` through
+request one way and 20000 bytes and the close the other; 1000 single
+datagrams, one at a time, none longer than 250 ms from `send()` to the
+host's socket (a lost wake would hold one for the poll's timeout); a
+refused host port, whose listener sees no connection while another port
+connects; frames after `stop()` dropped and no second start; and `net.backend` through
 `Runtime::create()` and the option file (default: the link down; an unknown
 backend or one without the net device refused). `runtime-slirp-fetch`
 (tooling) runs `third_party/libslirp/fetch.sh` with a stub `curl`: the pin,
