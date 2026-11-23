@@ -353,7 +353,8 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     std::string ram_note;
 #if TARGET_OS_IPHONE
     // guest RAM under the jetsam limit, with room for the renderer, the
-    // engine and the host (instance.h, fit_guest_ram())
+    // engine and the host (instance.h, fit_guest_ram()); a start that gets
+    // less than an earlier one keeps its window (van_kernel_host_run())
     const unsigned long long available = os_proc_available_memory() >> 20;
     const unsigned long long fit = van::runtime::fit_guest_ram(plan.mem_mib, available);
     if (!fit) {

@@ -378,7 +378,12 @@ go on the kernel's command line quoted, as van-run's.
   says so when it lowers it: `van-vm: guest RAM N MiB of the M MiB
   asked`); a start with less than 1024 MiB for the guest fails. With
   increased-memory-limit (6136 MiB available at launch) the API 37
-  default of 4096 MiB fits unchanged.
+  default of 4096 MiB fits unchanged. A start soon after a stop may get
+  less (the process still holds some of the last run's memory): it keeps
+  the earlier run's window, whose reservation holds the smaller layout,
+  and so does a later start with up to that window's RAM again; only a
+  start with more RAM than the window holds reserves another, and the old
+  one stays reserved (The freestanding kernel, below).
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 performance cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress
@@ -480,11 +485,15 @@ again and RAM's memory object freed with its linear mapping (Linux: the
 shared memory file closed; Darwin: the memory entry and the host's view
 of it, so that its compressed pages go too), logged as `van-kernel: the
 window's RAM given back in N ms`; a stopped guest holds none of it. The
-next run reuses the window when the image (its path) and the layout (RAM,
-files area, virtual area, host page, low window) are the same (RAM made
-anew, the writable segments placed again), else reserves another (the old
-one stays reserved). The guest's clock goes on across runs: the time between them
-and the system's sleep then are not suspended time (`GuestClock::resume()`).
+next run reuses the window when the image (its path), the host page and
+the placement (low window) are the same and the window's reservation
+holds the run's layout (RAM, files area and virtual area from its base,
+together no larger than the layout the window was reserved for: less
+RAM, as the in-process guest's under an iPhone's memory limit may be,
+keeps it; RAM made anew, the writable segments placed again), else
+reserves another (the old one stays reserved). The guest's clock goes on
+across runs: the time between them and the system's sleep then are not
+suspended time (`GuestClock::resume()`).
 A stop request makes every vCPU park at its next stop point: its idle
 wait, engine run or timer change (none of them holds a host lock). A
 vCPU parked waits up to 2 ms for the others; once every vCPU that runs
