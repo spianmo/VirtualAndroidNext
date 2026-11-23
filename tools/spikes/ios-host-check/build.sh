@@ -6,7 +6,7 @@
 # them there (README.md).
 #
 #   tools/spikes/ios-host-check/build.sh --build <iOS CMake build> --out <dir>
-#       [--apps '<app> ...'] [--run] [--plan '<step> ...']
+#       [--apps '<app> ...'] [--run] [--plan '<step> ...'] [--no-get-task-allow]
 #
 # <iOS CMake build>: a build tree of the ios-device preset configured with
 # -DVAN_KERNEL_TEST_IMAGE=<the stand-in image of a Linux build> and
@@ -16,6 +16,11 @@
 # default both). Each app is built in a fresh derived-data directory and
 # must pass `codesign --verify --deep --strict`; an app whose entitlements
 # the team's profiles lack fails to build, the others still run.
+#
+# --no-get-task-allow signs the app again after the build, with the same
+# certificate and its entitlements less get-task-allow (which development
+# signing takes from the profile), as a distribution build is signed; the
+# app can then not be debugged. Each app's get-task-allow is reported.
 #
 # --run installs each app and runs the steps of --plan, one launch each
 # (default: darwin image smp release stop kernel):
@@ -44,6 +49,7 @@ build=
 out=
 apps="VanHostCheck VanHostCheckFull"
 run=no
+gta=yes
 plan="darwin image smp release stop kernel"
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -52,6 +58,7 @@ while [ $# -gt 0 ]; do
 	--apps) apps=$2; shift 2 ;;
 	--run) run=yes; shift ;;
 	--plan) plan=$2; shift 2 ;;
+	--no-get-task-allow) gta=no; shift ;;
 	*) echo "build.sh: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -110,6 +117,27 @@ step_logs() {
 	esac
 }
 
+# resign_without_get_task_allow <app bundle> <work prefix>: the bundle's
+# executable signed again with the certificate that signed it and its
+# entitlements without get-task-allow (the nested frameworks keep their
+# signatures, which the app's seal covers); nothing is printed of the
+# certificate
+resign_without_get_task_allow() {
+	b=$1 w=$2
+	rm -rf "$w.certs"
+	mkdir -p "$w.certs"
+	(cd "$w.certs" && "$to" 60 codesign -d --extract-certificates "$b" </dev/null >/dev/null 2>&1)
+	[ -f "$w.certs/codesign0" ] || { echo "build.sh: $b: no signing certificate" >&2; exit 1; }
+	identity=$(shasum -a 1 "$w.certs/codesign0" | cut -d' ' -f1)
+	"$to" 60 codesign -d --entitlements :- "$b" </dev/null >"$w.resign.plist" 2>/dev/null
+	/usr/libexec/PlistBuddy -c 'Delete :get-task-allow' "$w.resign.plist" >/dev/null 2>&1 || true
+	"$to" 300 codesign --force --sign "$identity" --timestamp=none --generate-entitlement-der \
+		--entitlements "$w.resign.plist" "$b" </dev/null >"$w.resign.log" 2>&1 ||
+		{ echo "build.sh: $b: signing without get-task-allow failed ($w.resign.log)" >&2; exit 1; }
+	rm -rf "$w.certs"
+	echo "build.sh: $(basename "$b"): signed again without get-task-allow"
+}
+
 failed= stale=
 for app in $apps; do
 	dd="$out/dd-$app"
@@ -130,8 +158,15 @@ for app in $apps; do
 	bundle="$dd/Build/Products/Release-iphoneos/$app.app"
 	echo "build.sh: built $bundle (signed: $signed)"
 	[ "$signed" = yes ] || continue
+	if [ "$gta" = no ]; then
+		resign_without_get_task_allow "$bundle" "$out/$app"
+	fi
 	"$to" 300 codesign --verify --deep --strict "$bundle" </dev/null
 	echo "build.sh: $app: codesign --verify --deep --strict passed"
+	"$to" 60 codesign -d --entitlements :- "$bundle" </dev/null >"$out/$app.entitlements.plist" 2>/dev/null || true
+	tv=$(plutil -extract get-task-allow raw -o - "$out/$app.entitlements.plist" 2>/dev/null) || tv=absent
+	echo "build.sh: $app: get-task-allow $tv"
+	[ "$gta" = yes ] || [ "$tv" != true ] || { echo "build.sh: $app is signed with get-task-allow" >&2; exit 1; }
 	[ "$run" = yes ] || continue
 	bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")
 	# a fresh data container: Documents survives a reinstall

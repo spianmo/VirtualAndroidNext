@@ -33,8 +33,16 @@ cmake --build .build/spike-m0 && ctest --test-dir .build/spike-m0
 # iPhone (needs a team in app/Config/Signing.local.xcconfig and a connected,
 # unlocked device; tools/dev/ios-device picks it)
 tools/spikes/darwin-m0/ios/build.sh --kimage-dir <dir> --out .build/spike-m0-ios --run \
-  [--apps 'M0Spike M0SpikeFull'] [--plan 'all mem1 mem2 controls blocked detached']
+  [--apps 'M0Spike M0SpikeFull'] [--plan 'all mem1 mem2 controls blocked detached'] \
+  [--no-get-task-allow] [--big-mib '16 256 1024']
 ```
+
+`--no-get-task-allow` signs each app again after the build with the same
+certificate and its entitlements less `get-task-allow` (development signing
+takes it from the profile), as a distribution build is signed: the process
+cannot be debugged. `--big-mib` picks the large sections `M0Spike` embeds
+(the app reports the others as skipped); the 1024 MiB one needs about 5 GB
+of free disk to build.
 
 On the iPhone each step of the plan is one launch of the app (`all`: every
 probe that cannot end the process; `mem1`, `mem2`: `m0 mem` with one and

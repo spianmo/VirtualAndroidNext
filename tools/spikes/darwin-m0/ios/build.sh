@@ -5,12 +5,22 @@
 # install and run them on the connected one (tools/dev/ios-device).
 #
 #   tools/spikes/darwin-m0/ios/build.sh --kimage-dir <dir> --out <dir>
-#       [--apps '<app> ...'] [--run] [--plan '<step> ...']
+#       [--apps '<app> ...'] [--run] [--plan '<step> ...'] [--no-get-task-allow]
+#       [--big-mib '<MiB> ...']
 #
 # Apps: M0Spike M0SpikeEVA M0SpikeMem M0SpikeFull (project.yml; default all).
 # Without a team in app/Config/Signing.local.xcconfig the apps are built
 # unsigned (a compile and link check only). Each app is built in a fresh
 # derived-data directory and must pass `codesign --verify --deep --strict`.
+#
+# --big-mib picks the large sections M0Spike embeds (16, 256, 1024; default
+# all; the app reports the others as skipped): the 1024 MiB one needs about
+# 5 GB of free disk to build.
+#
+# --no-get-task-allow signs the app again after the build, with the same
+# certificate and its entitlements less get-task-allow (which development
+# signing takes from the profile), as a distribution build is signed; the
+# app can then not be debugged. Each app's get-task-allow is reported.
 #
 # --run installs each app and runs the steps of --plan, one launch each, in
 # order (default: all mem1 mem2 controls blocked detached):
@@ -39,6 +49,8 @@ kimage=
 out=
 apps="M0Spike M0SpikeEVA M0SpikeMem M0SpikeFull"
 run=no
+gta=yes
+big="16 256 1024"
 plan="all mem1 mem2 controls blocked detached"
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -47,6 +59,8 @@ while [ $# -gt 0 ]; do
 	--apps) apps=$2; shift 2 ;;
 	--run) run=yes; shift ;;
 	--plan) plan=$2; shift 2 ;;
+	--no-get-task-allow) gta=no; shift ;;
+	--big-mib) big=$2; shift 2 ;;
 	*) echo "build.sh: unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -71,8 +85,24 @@ for mib in 16 256 1024; do
 		mv "$out/bigtext_$mib.S.tmp" "$out/bigtext_$mib.S"
 	fi
 done
-M0_BUILD_DIR=$out M0_SPIKE_DIR=$spike "$to" 120 xcodegen generate --spec "$here/project.yml" \
-	--project "$out" --quiet </dev/null
+# the project, without the large sections --big-mib leaves out (M0Spike's
+# dependency on them removed, so their targets are not built; the variant
+# spec sits beside project.yml for its relative paths, and is removed)
+for mib in $big; do
+	case "$mib" in 16 | 256 | 1024) ;; *) echo "build.sh: --big-mib takes 16, 256 and 1024" >&2; exit 2 ;; esac
+done
+spec="$here/.project-big.yml"
+cp "$here/project.yml" "$spec"
+for mib in 16 256 1024; do
+	case " $big " in *" $mib "*) continue ;; esac
+	sed "/- target: M0Big$mib\$/,+2d" "$spec" >"$spec.tmp"
+	mv "$spec.tmp" "$spec"
+done
+rc=0
+M0_BUILD_DIR=$out M0_SPIKE_DIR=$spike "$to" 120 xcodegen generate --spec "$spec" \
+	--project "$out" --quiet </dev/null || rc=$?
+rm -f "$spec"
+[ "$rc" -eq 0 ] || exit "$rc"
 
 signed=no
 if [ -f "$root/app/Config/Signing.local.xcconfig" ] &&
@@ -112,6 +142,27 @@ step_logs() {
 	esac
 }
 
+# resign_without_get_task_allow <app bundle> <work prefix>: the bundle's
+# executable signed again with the certificate that signed it and its
+# entitlements without get-task-allow (the nested frameworks keep their
+# signatures, which the app's seal covers); nothing is printed of the
+# certificate
+resign_without_get_task_allow() {
+	b=$1 w=$2
+	rm -rf "$w.certs"
+	mkdir -p "$w.certs"
+	(cd "$w.certs" && "$to" 60 codesign -d --extract-certificates "$b" </dev/null >/dev/null 2>&1)
+	[ -f "$w.certs/codesign0" ] || { echo "build.sh: $b: no signing certificate" >&2; exit 1; }
+	identity=$(shasum -a 1 "$w.certs/codesign0" | cut -d' ' -f1)
+	"$to" 60 codesign -d --entitlements :- "$b" </dev/null >"$w.resign.plist" 2>/dev/null
+	/usr/libexec/PlistBuddy -c 'Delete :get-task-allow' "$w.resign.plist" >/dev/null 2>&1 || true
+	"$to" 300 codesign --force --sign "$identity" --timestamp=none --generate-entitlement-der \
+		--entitlements "$w.resign.plist" "$b" </dev/null >"$w.resign.log" 2>&1 ||
+		{ echo "build.sh: $b: signing without get-task-allow failed ($w.resign.log)" >&2; exit 1; }
+	rm -rf "$w.certs"
+	echo "build.sh: $(basename "$b"): signed again without get-task-allow"
+}
+
 failed= stale=
 for app in $apps; do
 	dd="$out/dd-$app"
@@ -134,8 +185,15 @@ for app in $apps; do
 	bundle="$dd/Build/Products/Release-iphoneos/$app.app"
 	echo "build.sh: built $bundle (signed: $signed)"
 	[ "$signed" = yes ] || continue
+	if [ "$gta" = no ]; then
+		resign_without_get_task_allow "$bundle" "$out/$app"
+	fi
 	"$to" 300 codesign --verify --deep --strict "$bundle" </dev/null
 	echo "build.sh: $app: codesign --verify --deep --strict passed"
+	"$to" 60 codesign -d --entitlements :- "$bundle" </dev/null >"$out/$app.entitlements.plist" 2>/dev/null || true
+	tv=$(plutil -extract get-task-allow raw -o - "$out/$app.entitlements.plist" 2>/dev/null) || tv=absent
+	echo "build.sh: $app: get-task-allow $tv"
+	[ "$gta" = yes ] || [ "$tv" != true ] || { echo "build.sh: $app is signed with get-task-allow" >&2; exit 1; }
 	[ "$run" = yes ] || continue
 	bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Info.plist")
 	# a fresh data container: Documents survives a reinstall

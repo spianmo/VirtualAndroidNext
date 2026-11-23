@@ -26,8 +26,12 @@ tools/dev/dgx --sync 'cmake --preset host -B ../hc -DCMAKE_BUILD_TYPE=Release \
 # (the kernel: kernel/README.md, The freestanding image; copy both to the Mac)
 cmake --preset ios-device -B .build/ios-device -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
     -DVAN_KERNEL_TEST_IMAGE=<van_kernel_test_image> -DVAN_KERNEL_IMAGE=<kernel ELF>
-tools/spikes/ios-host-check/build.sh --build .build/ios-device --out .build/host-check --run
+tools/spikes/ios-host-check/build.sh --build .build/ios-device --out .build/host-check --run \
+    [--no-get-task-allow]
 ```
+
+`--no-get-task-allow` signs the apps again without `get-task-allow`, as a
+distribution build is signed (`tools/spikes/darwin-m0`, Run).
 
 Signing comes from `app/Config/Signing.local.xcconfig`; `VanHostCheckFull`
 needs a provisioning profile of the team with both entitlements for its
