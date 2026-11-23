@@ -4,7 +4,8 @@
 // the IOSurface of the renderer's ring: it is copied on the GPU into the
 // next drawable of a CAMetalLayer the size of the guest's display, which
 // is shown aspect-fit (Core Animation scales it to the device's pixels),
-// and presented; this happens only when a frame comes (no redraw timer).
+// and presented; this happens only when a frame comes and when the view
+// is made or put on screen (the session's last frame; no redraw timer).
 // The surface is in use from the frame callback (CallbackBox) until the
 // GPU copied it, so the renderer writes newer frames into the others
 // meanwhile. Touches: every UIKit touch that
@@ -54,6 +55,13 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // the last frame again once the view is on screen (the session showed
+        // it when the view was made, before it had a window)
+        if window != nil, let session, session.display === self { session.redisplay() }
+    }
 
     private var geometry: GuestDisplayGeometry {
         GuestDisplayGeometry(guest: session?.guestSize ?? CGSize(width: 720, height: 1280), view: bounds.size)

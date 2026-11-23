@@ -24,7 +24,8 @@ import os
 #endif
 
 /// What shows the guest's frames (main thread): the IOSurface of the frame
-/// the guest last posted, given only when a frame comes
+/// the guest last posted, given when a frame comes and when the display is
+/// attached (the last frame again)
 @MainActor
 protocol GuestFrameSink: AnyObject {
     func show(_ surface: IOSurfaceRef)
@@ -152,7 +153,13 @@ final class GuestSession: ObservableObject {
     /// The configuration of the last start
     @Published private(set) var configuration: GuestConfiguration?
 
-    weak var display: (any GuestFrameSink)?
+    /// The display; one attached is shown the last frame at once (the guest
+    /// screen opened again while the guest posts nothing)
+    weak var display: (any GuestFrameSink)? {
+        didSet {
+            if display !== oldValue { redisplay() }
+        }
+    }
     let box = CallbackBox()
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
@@ -166,10 +173,13 @@ final class GuestSession: ObservableObject {
     private var displaySize = CGSize(width: 720, height: 1280)
     private var startedAt: Date?
     private var framesShown = 0
-    // frames reach the display only in the foreground; the last one that
-    // came meanwhile, in use until it is shown, and a clear asked for
+    // frames reach the display only in the foreground. The last frame that
+    // came stays in use until a newer one comes or the guest stops, for a
+    // display attached later and for the return from the background (whether
+    // the display was shown it); and a clear asked for in the background
     private var foreground = true
-    private var held: SendableSurface?
+    private var last: SendableSurface?
+    private var lastShown = true
     private var clearHeld = false
     private var framesHeld = 0
     private var readback: Task<Void, Never>?
@@ -370,6 +380,7 @@ final class GuestSession: ObservableObject {
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed
             detail = "Failed: \(info()?.error ?? "")"
+            keep(nil)
         default:
             phase = .stopped
             detail = value == 257 ? "Stopped" : "Halted (\(value))"
@@ -487,33 +498,48 @@ final class GuestSession: ObservableObject {
             clearHeld = false
             display?.clear()
         }
-        if let h = held {
-            held = nil
-            display?.show(h.surface)
-            IOSurfaceDecrementUseCount(h.surface)
-        }
+        showLast()
+    }
+
+    /// The last frame to the display again (it is on screen now)
+    func redisplay() {
+        lastShown = false
+        showLast()
+    }
+
+    /// The last frame to the display, unless it was shown it (foreground only)
+    private func showLast() {
+        guard foreground, !lastShown, let l = last, let display else { return }
+        lastShown = true
+        display.show(l.surface)
+    }
+
+    /// The frame kept as the last one (in use while kept), nil for none
+    private func keep(_ s: SendableSurface?) {
+        if let s { IOSurfaceIncrementUseCount(s.surface) }
+        if let l = last { IOSurfaceDecrementUseCount(l.surface) }
+        last = s
+        lastShown = false
     }
 
     private func clearDisplay() {
-        if let h = held {
-            held = nil
-            IOSurfaceDecrementUseCount(h.surface)
-        }
+        keep(nil)
         if foreground { display?.clear() } else { clearHeld = true }
     }
 
     fileprivate func show(_ s: SendableSurface) {
         frames = s.number
         displaySize = CGSize(width: s.width, height: s.height)
-        guard foreground else {
-            framesHeld += 1
-            IOSurfaceIncrementUseCount(s.surface)
-            if let h = held { IOSurfaceDecrementUseCount(h.surface) }
-            held = s
-            clearHeld = false
+        keep(s)
+        guard foreground, let display else {
+            if !foreground {
+                framesHeld += 1
+                clearHeld = false
+            }
             return
         }
-        display?.show(s.surface)
+        lastShown = true
+        display.show(s.surface)
         framesShown += 1
         if framesShown == 1 || framesShown % 1000 == 0 {
             log("frame \(s.number) shown (\(s.width)x\(s.height), \(framesShown) since the last state)")

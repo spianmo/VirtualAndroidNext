@@ -161,9 +161,10 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
 - The guest is the shared `GuestSession` (`VirtualAndroidNext/GuestVM/`),
   as in the iOS app; the viewer's prepare is its own (above).
 - Display: a layer whose contents are the IOSurface of the frame the guest
-  last posted, set only when a frame comes (no redraw timer; the guest's
-  vsync stays 60 Hz), aspect-fit on black; the shown surface's use count
-  is held so the renderer writes another one.
+  last posted, set only when a frame comes and when the display is
+  attached (the session's last frame; no redraw timer; the guest's vsync
+  stays 60 Hz), aspect-fit on black; the shown surface's use count is
+  held so the renderer writes another one.
 - Pointer: the mouse is one finger (a drag that leaves the display stays on
   its edge); a scroll (two fingers on a trackpad, or a wheel notch) a
   one-finger drag from the pointer; a pinch and a rotation two fingers
@@ -282,14 +283,18 @@ guest), development-signed with both kernel entitlements (Signing).
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
   the size of the guest's display, shown aspect-fit at the device's scale,
-  and presented, only when a frame comes; the surface is in use
-  (`IOSurfaceIncrementUseCount`) from the frame callback (`CallbackBox`)
-  until the copy completed, so the renderer writes no newer frame into
-  it; a frame replaced before the main thread took it is let go at once.
-  In the background no frame is presented (iOS refuses a background app's
-  GPU work): the last one that came meanwhile is held and shown on
-  return. The device stays awake while a guest runs (the idle timer is
-  off).
+  and presented, only when a frame comes and, with the last frame that
+  came, when the display is made or put on screen (the guest screen
+  opened again with Show Android while the guest posts nothing); the
+  surface is in use (`IOSurfaceIncrementUseCount`) from the frame callback
+  (`CallbackBox`) until the copy completed, so the renderer writes no
+  newer frame into it; a frame replaced before the main thread took it is
+  let go at once. The session keeps the last frame in use until a newer
+  one comes or the guest stops or fails (the renderer never writes the
+  last posted surface anyway). In the background no frame is presented
+  (iOS refuses a background app's GPU work): the last one that came
+  meanwhile is shown on return. The device stays awake while a guest runs
+  (the idle timer is off).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
