@@ -336,7 +336,6 @@ TEST(kernel_cmdline_words)
     CHECK_EQ(out, "kept");
 }
 
-// An instance's boot (src/instance.h): boot.json to the kernel's command
 // Guest RAM under a process memory limit: as requested when it fits with
 // the margin, else the most that does in 256 MiB steps, none below the minimum
 TEST(guest_ram_under_a_memory_limit)
@@ -354,6 +353,7 @@ TEST(guest_ram_under_a_memory_limit)
     CHECK_EQ(fit_guest_ram(4096, 0), 0ull);
 }
 
+// An instance's boot (src/instance.h): boot.json to the kernel's command
 // line and the option file; paths with whitespace in double quotes
 TEST(instance_plan_and_paths_with_spaces)
 {
