@@ -267,6 +267,13 @@ uint8_t* reserve_window(uint64_t size, uint64_t align, uint64_t lo, uint64_t hi,
 bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why)
 {
     if (len > image.size) return why && (*why = "the text runs past the kernel section", false);
+    // the alias of the last call, which nothing unmaps (a package is never
+    // unloaded, the host never maps over the text): kept for the same
+    // section, base and length, as iOS refuses to overwrite it
+    static const uint8_t* last_src = nullptr;
+    static uint8_t* last_dst = nullptr;
+    static uint64_t last_len = 0;
+    if (last_src == image.data && last_dst == base && last_len == len) return true;
     vm_address_t dst = reinterpret_cast<vm_address_t>(base);
     vm_prot_t cur = 0, max = 0;
     kern_return_t kr = vm_remap(mach_task_self(), &dst, static_cast<vm_size_t>(len), 0,
@@ -282,6 +289,9 @@ bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* 
     if (kr == KERN_SUCCESS) kr = vm_protect(mach_task_self(), dst, static_cast<vm_size_t>(len), FALSE, want);
     if (kr != KERN_SUCCESS)
         return why && (*why = std::string("protecting the text: ") + mach_error_string(kr), false);
+    last_src = image.data;
+    last_dst = base;
+    last_len = len;
     return true;
 }
 

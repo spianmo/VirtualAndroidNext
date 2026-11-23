@@ -471,10 +471,10 @@ again and RAM's memory object freed with its linear mapping (Linux: the
 shared memory file closed; Darwin: the memory entry and the host's view
 of it, so that its compressed pages go too), logged as `van-kernel: the
 window's RAM given back in N ms`; a stopped guest holds none of it. The
-next run reuses the window when the image and the layout (RAM, files
-area, virtual area, host page, low window) are the same (RAM made anew, the writable
-segments placed again), else reserves another (the old one stays
-reserved). The guest's clock goes on across runs: the time between them
+next run reuses the window when the image (its path) and the layout (RAM,
+files area, virtual area, host page, low window) are the same (RAM made
+anew, the writable segments placed again), else reserves another (the old
+one stays reserved). The guest's clock goes on across runs: the time between them
 and the system's sleep then are not suspended time (`GuestClock::resume()`).
 A stop request makes every vCPU park at its next stop point: its idle
 wait, engine run or timer change (none of them holds a host lock). A
@@ -525,7 +525,8 @@ The bridge's errors are Linux errno values on both.
   1 GiB, at most 2^39: `VAN_BRIDGE_USER_TOP_*`), and its page tables reach
   2^48. The host logs `van-kernel: window at <base>, <N> MiB; the kernel's
   user address space ends at <top>`. `[0, mem_start)` the text, read-only
-  and executable; `[mem_start, ram_end)` RAM, one memory object mapped
+  and executable (a reused window keeps it: iOS refuses to replace an
+  executable mapping); `[mem_start, ram_end)` RAM, one memory object mapped
   writable; RAM's size is `mem=` (64 MiB without it) rounded up to the
   host page; `[ram_end, files_end)` the files area: room for every
   read-only disk of the option file (`vanrt=`, read before the window is
@@ -825,10 +826,11 @@ shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
-and maximum protection and never writable; the window as `place_window()` places it, without
+and maximum protection and never writable, kept when it is mapped again
+for the same image; the window as `place_window()` places it, without
 access, the iPhone's placement (`low`) and the end of the user address
-space for a base; RAM's memory entry, a second and a read-only view of it, protection
-and back, unmapping to the reservation, a 4 KiB offset refused by the
+space for a base; RAM's memory entry, a second and a read-only view of it,
+protection and back, unmapping to the reservation, a 4 KiB offset refused by the
 system, a discard reading zero in every view (also with a read-only page
 of the linear mapping in its range); the clocks, the kqueue timer
 (one shot, re-armed later, periodic, disarmed) and the idle wait (its

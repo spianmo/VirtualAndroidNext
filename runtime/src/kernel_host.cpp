@@ -309,6 +309,7 @@ struct Host {
     // whether its RAM exists (from a load to the end of the run)
     uint64_t layout_files = 0, layout_vmalloc = 0;
     bool layout_low = false;  // the window placed as on an iPhone (low_window)
+    std::string image_path;   // the image of the window's text
     bool ram_live = false;
     // the log sink (options): null for standard error
     void (*log)(void*, const char*, uint64_t) = nullptr;
@@ -1858,11 +1859,13 @@ bool load(const van_kernel_host_options& o, std::string* why)
     // An earlier run's window: the same one for the same layout, else a
     // new one (the old stays reserved); its RAM went at the end of that run
     // (here only after a load that failed)
-    const bool reuse = g_host.base && previous_page == page && g_host.text_end == image.text_end &&
+    const bool reuse = g_host.base && g_host.image_path == o.image && previous_page == page &&
+                       g_host.text_end == image.text_end &&
                        g_host.mem_start == image.mem_start && g_host.ram_end == ram && g_host.layout_files == files &&
                        g_host.layout_vmalloc == vmalloc && g_host.layout_low == (o.low_window != 0);
     if (g_host.base && g_host.ram_live) release_window();
     g_host.host_page = page;
+    g_host.image_path = o.image;
     g_host.text_end = image.text_end;
     g_host.entry = image.entry;
     g_host.mem_start = image.mem_start;

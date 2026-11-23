@@ -7,6 +7,7 @@
 // - a kernel package (van_kernel_package() of a few instructions): found by
 //   its anchor, the section 16 KiB aligned; its alias in the window runs,
 //   is r-x for current and maximum protection and cannot be made writable;
+//   mapped again for the same image it stays;
 // - the window as place_window() places it: at or above 2^39, or where the
 //   task's address space ends at 2^39 (an iPhone) below it, at or above
 //   2^38 and 1 GiB aligned; host-page aligned, without access; the iPhone's
@@ -182,6 +183,10 @@ void test_package_and_text(const char* package, uint8_t* window)
     auto second = reinterpret_cast<uint64_t (*)(uint64_t)>(window + kPage);
     CHECK(first() == 42);
     CHECK(second(41) == 42);
+    // mapped again for the same image (a reused window): kept, still runs
+    // (iOS refuses to replace the executable alias)
+    CHECK(plat::map_text(image, window, 2 * kPage, &why));
+    CHECK(first() == 42);
     // and never becomes writable
     CHECK(faults_on_write(reinterpret_cast<uint64_t>(window)));
     CHECK(vm_protect(mach_task_self(), reinterpret_cast<vm_address_t>(window), kPage, FALSE,

@@ -86,7 +86,9 @@ inline constexpr uint64_t user_top(uint64_t base)
 }
 
 // Maps the image's [0, len) at base, read-only and executable, never
-// writable later
+// writable later; a window reused for the same image keeps the text the
+// last call mapped there (Darwin: iOS refuses to replace an executable
+// mapping, KERN_PROTECTION_FAILURE)
 bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why);
 
 // Maps [0, len) of the open file fd at at, read-only, shared and never

@@ -214,7 +214,9 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   2^38 up, 1 GiB aligned; the guest's user address space ends at the
   window (at 2^39 at most). Never returned while the process lives;
   mappings replace parts of it with `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`
-  and a released part is reserved again, never deallocated. Layout: the image (guest-physical 0), RAM directly after it,
+  and a released part is reserved again, never deallocated; the text's
+  alias stays in a reused window (iOS refuses to replace an executable
+  mapping). Layout: the image (guest-physical 0), RAM directly after it,
   the files area, the vmalloc area. No fixed link address (macOS 26
   reserves varying ranges below 1 TiB).
 - RAM is one named memory entry (`mach_make_memory_entry_64`,
@@ -338,7 +340,9 @@ shipping app's contract only once one is:
   for a hole, FAR and ESR in the frame, resume at a modified pc, about
   1 us per fault), the platform register cleared on every system call,
   signal and preemption, `MADV_FREE_REUSABLE` as the only discard that
-  lowers the footprint: as on macOS.
+  lowers the footprint: as on macOS. `vm_remap` with
+  `VM_FLAGS_OVERWRITE` over the text's executable alias fails
+  (`KERN_PROTECTION_FAILURE`): a reused window keeps its alias.
 - Deployment target iOS 17.4 (the idle wait's `os_sync_wait_on_address`),
   for the runtime's libraries (`cmake/toolchains/apple-ios.cmake`) and the
   app; the launchers (`van-kernel`, `van-run`) are not built for iOS, the
