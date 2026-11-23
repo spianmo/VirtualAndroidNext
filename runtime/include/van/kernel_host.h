@@ -50,6 +50,14 @@ struct van_kernel_host_options {
 	 */
 	void (*log)(void *opaque, const char *text, uint64_t len);
 	void *log_opaque;
+	/*
+	 * Nonzero: the window below 2^39 as on an iPhone, whose address space
+	 * ends there (from 2^38 up, 1 GiB aligned; the kernel's user address
+	 * space ends at it: van/kernel_bridge.h), also where there is room from
+	 * 1 TiB up. 0: from 1 TiB up, and below 2^39 only where the host has
+	 * no room there (runtime/README.md, The freestanding kernel).
+	 */
+	uint64_t low_window;
 };
 
 /*
@@ -74,10 +82,12 @@ uint64_t van_kernel_host_default_vcpus(void);
  * it in the process's footprint; the files area and the virtual area
  * reserved again), so it may be called again in the same process (an
  * in-process reboot, another boot after a stop), one run at a time: the
- * window is reused when the image and the memory layout (RAM, files area,
- * virtual area) are the same, RAM made anew and the image's writable
- * segments placed again; a run of another layout reserves a new window
- * (the old one stays reserved).
+ * window is reused when the image, the host page and the placement
+ * (low_window) are the same and its reservation holds the run's memory
+ * layout (RAM, files area and virtual area from the window's base, together
+ * no larger than the layout it was reserved for: less RAM keeps it), RAM
+ * made anew and the image's writable segments placed again; a run whose
+ * layout does not fit reserves a new window (the old one stays reserved).
  */
 int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);

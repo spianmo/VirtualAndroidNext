@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # VanHostCheck (xcodegen): the kernel host's checks on an iPhone
-# (README.md). build.sh generates the project into a build directory;
-# VAN_ROOT is the checkout, VAN_HOST_CHECK_FRAMEWORKS the directory with the
-# frameworks of the iOS CMake build (VanHostCheck, VanKernelTestText,
-# VanKernelTestImage, VanKernel), which the apps embed and Xcode signs. Two
-# apps, by their entitlements:
+# (README.md). build.sh copies this spec into the build directory and
+# generates the project beside it (xcodegen writes a framework
+# dependency's path relative to the spec's directory, Xcode reads it
+# relative to the project's); as the copy lies away from the sources,
+# every path here is absolute. VAN_ROOT is the checkout,
+# VAN_HOST_CHECK_FRAMEWORKS the directory with the frameworks of the iOS
+# CMake build (VanHostCheck, VanKernelTestText, VanKernelTestImage,
+# VanKernel), which the apps embed and Xcode signs. Two apps, by their
+# entitlements:
 #
-#   VanHostCheck      none (the window's 2^39 floor is beyond its address
-#                     space: the checks that need a window fail)
+#   VanHostCheck      none (its address space ends at 0x71_8000_0000: the
+#                     checks' windows fit the 6 GiB from 0x70_0000_0000, an
+#                     Android instance's does not)
 #   VanHostCheckFull  extended-virtual-addressing and increased-memory-limit
 #                     (the application's set; needs a provisioning profile of
 #                     the team with both for its bundle id)
@@ -20,8 +25,8 @@ options:
   deploymentTarget:
     iOS: "17.4"
 configFiles:
-  Debug: ../../../app/Config/Signing.xcconfig
-  Release: ../../../app/Config/Signing.xcconfig
+  Debug: ${VAN_ROOT}/app/Config/Signing.xcconfig
+  Release: ${VAN_ROOT}/app/Config/Signing.xcconfig
 settings:
   base:
     CODE_SIGN_STYLE: Automatic

@@ -199,8 +199,15 @@ kernel_bridge.h`).
   more than 64, a host page
   that is not a power of two from 4 KiB to 16 KiB, RAM off host pages or
   empty, no virtual area, a window that is not host-page aligned, not
-  where the image lies, below 2^39 (the end of the user address space) or
-  beyond 2^48 (the reach of the kernel's page tables)). The command line
+  where the image lies, below 2^38 or beyond 2^48 (the reach of the
+  kernel's page tables)). The user address space (`TASK_SIZE`) ends at the
+  window's base rounded down to 1 GiB, at most at 2^39
+  (`VAN_BRIDGE_USER_TOP_*`), so the kernel's own addresses never look like
+  user addresses: 2^39 on macOS and Linux, `0x70_0000_0000` on an iPhone,
+  whose address space ends at 2^39. A window below 2^39 shares the page
+  tables' first top-level entry with userspace; user page tables never
+  copy that entry from `swapper_pg_dir` and the host-page sync reads
+  `init_mm`'s tables only, so nothing there is shared. The command line
   is the table's, split into UML's arguments as Linux's `next_arg()`
   delimits words (whitespace inside double quotes belongs to the word)
   and without the quotes `next_arg()` leaves out of a parameter, so
@@ -522,7 +529,8 @@ tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refr
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --freestanding'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding'
 tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite board --freestanding --vcpus 4'
-kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--host-page N] [--vcpus N] [--scratch <dir>]
+tools/dev/dgx --sync 'kernel/tests/run-boot-test.sh --work ../kernel-test --refresh --runs 3 --suite android --android-sysroot ../harness-sysroot-37 --freestanding --low-window'
+kernel/tests/run-boot-test.sh --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>] [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE] [--mode engine|ptrace|seccomp] [--append "<arguments>"] [--host-page N] [--vcpus N] [--low-window] [--scratch <dir>]
 python3 -I -B kernel/tests/test_kernel_scripts.py      # any host with git
 python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 ```
@@ -855,7 +863,9 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   `SA_RESTORER` return to its second instruction. `AT_SYSINFO_EHDR` is not
   set; `AT_MINSIGSTKSZ` is.
 - Address space: 4 KiB pages, 39-bit user space (`TASK_SIZE` =
-  `1 << 39`), top-down mmap with randomisation, PIE base `2/3 TASK_SIZE`.
+  `1 << 39`; the freestanding kernel's ends at its host's window, at most
+  there: The freestanding image), top-down mmap with randomisation, PIE
+  base `2/3 TASK_SIZE`.
 - CPU identity: `AT_HWCAP` = `CONFIG_UML_ARM64_ELF_HWCAP` (default
   `0x32bfff`, the project CPU profile) and `AT_HWCAP2` =
   `CONFIG_UML_ARM64_ELF_HWCAP2` (default 0), exactly in engine mode (with

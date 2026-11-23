@@ -3,11 +3,12 @@
 // van-kernel-table-test: the freestanding kernel refuses a bridge table it
 // cannot use (kernel/README.md, "The freestanding image"): its entry point
 // returns -EPROTO and calls none of the table's slots. The real image is
-// loaded twice, as the loader would (src/kernel_image.h), once with a
-// window at or above 2^40 and once below 2^39 (where the kernel's own
-// addresses would look like user addresses), and each case calls the entry
-// in a child process with a table that differs from a usable one in one
-// field. Run by kernel/tests/run-boot-test.sh --freestanding.
+// loaded three times, as the loader would (src/kernel_image.h): with a
+// window at 2^41, with one at 0x70_0000_0000 (below 2^39, where an
+// iPhone's host places it), both usable, and with one below 2^38 (where
+// the kernel's user address space would be too small); each case calls the
+// entry in a child process with a table that differs from a usable one in
+// one field. Run by kernel/tests/run-boot-test.sh --freestanding.
 //
 //   van-kernel-table-test <image>
 #include <sys/mman.h>
@@ -30,8 +31,9 @@ namespace {
 using van::runtime::kernel::Image;
 
 constexpr uint64_t kPage = 16384;
-constexpr uint64_t kHigh = 1ull << 41;  // a usable window base
-constexpr uint64_t kLow = 1ull << 36;   // below the kernel's user address space's end (2^39)
+constexpr uint64_t kHigh = 1ull << 41;          // a usable window base
+constexpr uint64_t kPhone = 0x7000000000ull;     // usable, below 2^39 (an iPhone's)
+constexpr uint64_t kLow = 1ull << 36;            // below VAN_BRIDGE_USER_TOP_MIN (2^38)
 constexpr uint64_t kVmalloc = 1ull << 30;
 
 // Slots the kernel called (it must call none when it refuses the table)
@@ -165,7 +167,7 @@ van_bridge usable(const Loaded& l)
 
 // Calls the entry with b in a child (bounded): true when it returned
 // -EPROTO without calling a slot
-bool refused(const char* what, const Loaded& l, const van_bridge& b)
+bool refused(const std::string& what, const Loaded& l, const van_bridge& b)
 {
     std::fflush(nullptr);
     const pid_t pid = fork();
@@ -182,16 +184,17 @@ bool refused(const char* what, const Loaded& l, const van_bridge& b)
     }
     int status = 0;
     if (pid < 0 || waitpid(pid, &status, 0) != pid) {
-        std::fprintf(stderr, "FAIL: %s: cannot run the case\n", what);
+        std::fprintf(stderr, "FAIL: %s: cannot run the case\n", what.c_str());
         return false;
     }
     const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
     if (ok)
-        std::fprintf(stderr, "ok: %s: refused\n", what);
+        std::fprintf(stderr, "ok: %s: refused\n", what.c_str());
     else if (WIFSIGNALED(status))
-        std::fprintf(stderr, "FAIL: %s: the kernel died of signal %d\n", what, WTERMSIG(status));
+        std::fprintf(stderr, "FAIL: %s: the kernel died of signal %d\n", what.c_str(), WTERMSIG(status));
     else
-        std::fprintf(stderr, "FAIL: %s: not refused (exit %d)\n", what, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        std::fprintf(stderr, "FAIL: %s: not refused (exit %d)\n", what.c_str(),
+                     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
     return ok;
 }
 
@@ -220,8 +223,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "van-kernel-table-test: cannot read %s\n", argv[1]);
         return 2;
     }
-    Loaded high, low;
-    if (!load(file, kHigh, high) || !load(file, kLow, low)) return 2;
+    Loaded high, phone, low;
+    if (!load(file, kHigh, high) || !load(file, kPhone, phone) || !load(file, kLow, low)) return 2;
     if (high.image.bridge_abi != VAN_BRIDGE_ABI_VERSION) {
         std::fprintf(stderr, "van-kernel-table-test: the image's bridge ABI is %llu, not %llu\n",
                      static_cast<unsigned long long>(high.image.bridge_abi),
@@ -230,34 +233,43 @@ int main(int argc, char** argv)
     }
 
     int failed = 0, cases = 0;
-    auto check = [&](const char* what, const Loaded& l, auto change) {
+    auto check = [&](const std::string& what, const Loaded& l, auto change) {
         van_bridge b = usable(l);
         change(b);
         cases++;
         if (!refused(what, l, b)) failed++;
     };
-    check("another magic", high, [](van_bridge& b) { b.magic ^= 1; });
-    check("another ABI version", high, [](van_bridge& b) { b.abi_version = VAN_BRIDGE_ABI_VERSION + 1; });
-    check("a smaller table", high, [](van_bridge& b) { b.size = sizeof(b) - 8; });
-    check("no pending word", high, [](van_bridge& b) { b.pending = nullptr; });
-    check("no vCPU", high, [](van_bridge& b) { b.ncpus = 0; });
-    check("more vCPUs than the bridge allows", high, [](van_bridge& b) { b.ncpus = VAN_BRIDGE_MAX_CPUS + 1; });
-    check("a host page that is not a power of two", high, [](van_bridge& b) { b.host_page_size = 0x3000; });
-    check("a host page larger than 16 KiB", high, [](van_bridge& b) {
-        b.host_page_size = 0x8000;
-        b.mem_start = (b.mem_start + 0x7fff) & ~0x7fffull;
-        b.ram_end = (b.ram_end + 0x7fff) & ~0x7fffull;
-        b.files_end = b.ram_end;
-    });
-    check("RAM's start off a host page", high, [](van_bridge& b) { b.mem_start += 0x1000; });
-    check("RAM's end at its start", high, [](van_bridge& b) { b.ram_end = b.mem_start; });
-    check("a files area that ends before RAM", high, [](van_bridge& b) { b.files_end = b.ram_end - kPage; });
-    check("a files area off host pages", high, [](van_bridge& b) { b.files_end += 0x1000; });
-    check("a window without a virtual area", high, [](van_bridge& b) { b.window_size = b.files_end; });
-    check("a window that is not the image's", high, [](van_bridge& b) { b.window_base += kPage; });
-    check("a window beyond the kernel's page tables (2^48)", high,
-          [](van_bridge& b) { b.window_size = (1ull << 48) - b.window_base + kPage; });
-    check("a window below the end of the user address space (2^39)", low, [](van_bridge&) {});
+    for (const Loaded* at : {&high, &phone}) {
+        const Loaded& l = *at;
+        const std::string w = at == &high ? " (window at 2^41)" : " (window at 0x7000000000)";
+        check(std::string("another magic") + w, l, [](van_bridge& b) { b.magic ^= 1; });
+        check(std::string("another ABI version") + w, l,
+              [](van_bridge& b) { b.abi_version = VAN_BRIDGE_ABI_VERSION + 1; });
+        check(std::string("a smaller table") + w, l, [](van_bridge& b) { b.size = sizeof(b) - 8; });
+        check(std::string("no pending word") + w, l, [](van_bridge& b) { b.pending = nullptr; });
+        check(std::string("no vCPU") + w, l, [](van_bridge& b) { b.ncpus = 0; });
+        check(std::string("more vCPUs than the bridge allows") + w, l,
+              [](van_bridge& b) { b.ncpus = VAN_BRIDGE_MAX_CPUS + 1; });
+        check(std::string("a host page that is not a power of two") + w, l,
+              [](van_bridge& b) { b.host_page_size = 0x3000; });
+        check(std::string("a host page larger than 16 KiB") + w, l, [](van_bridge& b) {
+            b.host_page_size = 0x8000;
+            b.mem_start = (b.mem_start + 0x7fff) & ~0x7fffull;
+            b.ram_end = (b.ram_end + 0x7fff) & ~0x7fffull;
+            b.files_end = b.ram_end;
+        });
+        check(std::string("RAM's start off a host page") + w, l, [](van_bridge& b) { b.mem_start += 0x1000; });
+        check(std::string("RAM's end at its start") + w, l, [](van_bridge& b) { b.ram_end = b.mem_start; });
+        check(std::string("a files area that ends before RAM") + w, l,
+              [](van_bridge& b) { b.files_end = b.ram_end - kPage; });
+        check(std::string("a files area off host pages") + w, l, [](van_bridge& b) { b.files_end += 0x1000; });
+        check(std::string("a window without a virtual area") + w, l,
+              [](van_bridge& b) { b.window_size = b.files_end; });
+        check(std::string("a window that is not the image's") + w, l, [](van_bridge& b) { b.window_base += kPage; });
+        check(std::string("a window beyond the kernel's page tables (2^48)") + w, l,
+              [](van_bridge& b) { b.window_size = (1ull << 48) - b.window_base + kPage; });
+    }
+    check("a window below 2^38 (VAN_BRIDGE_USER_TOP_MIN)", low, [](van_bridge&) {});
     if (failed) {
         std::fprintf(stderr, "van-kernel-table-test: FAIL: %d of %d tables were not refused\n", failed, cases);
         return 1;

@@ -28,6 +28,8 @@
 #   all       every probe (m0_main.c), with --console    -> Documents/m0.log
 #   mem1      mem --views 1 until the system ends it    -> mem1.sync.log
 #   mem2      mem --views 2                              -> mem2.sync.log
+#   files     files: a 4 GiB read-only disk file mapped as the host's
+#             files area and read twice (may be killed) -> files.sync.log
 #   controls  image --variant pie --controls (may be killed) -> controls.log
 #   blocked   faults --blocked (a thread that hangs)     -> blocked.log
 #   detached  faults, launched without --console         -> detached.log
@@ -120,6 +122,7 @@ step() {
 	all) set -- --console --timeout 1200 "$bid" ;;
 	mem1) set -- --console --timeout 900 "$bid" -- --log-name mem1 mem --views 1 ;;
 	mem2) set -- --console --timeout 900 "$bid" -- --log-name mem2 mem --views 2 ;;
+	files) set -- --console --timeout 900 "$bid" -- --log-name files files ;;
 	controls) set -- --console --timeout 300 "$bid" -- --log-name controls image --variant pie --controls ;;
 	blocked) set -- --console --timeout 120 "$bid" -- --log-name blocked faults --blocked --iters 1000 ;;
 	detached) set -- --timeout 120 "$bid" -- --log-name detached faults ;;
@@ -137,7 +140,7 @@ step() {
 step_logs() {
 	case "$1" in
 	all) echo m0.log ;;
-	mem1 | mem2) echo "$1.log $1.sync.log" ;;
+	mem1 | mem2 | files) echo "$1.log $1.sync.log" ;;
 	controls | blocked | detached) echo "$1.log" ;;
 	esac
 }

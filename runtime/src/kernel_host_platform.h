@@ -54,12 +54,41 @@ struct ImageData {
 // Opens the image at path; false with the reason
 bool open_image(const char* path, ImageData& out, std::string* why);
 
-// Reserves size bytes without access, host-page aligned, inside [lo, hi);
-// never released while the process lives. nullptr with the reason.
-uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, std::string* why);
+// Reserves size bytes without access, aligned to align (a power of two of
+// at least the host page), searched from lo up and inside [lo, hi); never
+// released while the process lives. nullptr with the reason.
+uint8_t* reserve_window(uint64_t size, uint64_t align, uint64_t lo, uint64_t hi, std::string* why);
+
+// The window's place (van/kernel_bridge.h: the kernel's user address space
+// ends at the window, at 2^39 at most): from 1 TiB up, inside [2^39, 2^48),
+// where userspace keeps the whole 39-bit space; where the host's address
+// space has no room there (an iPhone's ends at 2^39), or with low (the
+// launchers' --low-window), from 2^38 up, 1 GiB aligned, inside [2^38,
+// 2^48), the user address space ending at the window's base.
+inline constexpr uint64_t kWindowHint = 1ull << 40;
+inline constexpr uint64_t kWindowTop = 1ull << 48;
+inline uint8_t* place_window(uint64_t size, uint64_t page, bool low, std::string* why)
+{
+    std::string high_why;
+    if (!low)
+        if (uint8_t* p = reserve_window(size, page, kWindowHint, kWindowTop, &high_why)) return p;
+    const uint64_t align = page > VAN_BRIDGE_USER_TOP_ALIGN ? page : VAN_BRIDGE_USER_TOP_ALIGN;
+    uint8_t* p = reserve_window(size, align, VAN_BRIDGE_USER_TOP_MIN, kWindowTop, why);
+    if (!p && why && !high_why.empty()) *why = "from 1 TiB: " + high_why + "; from 2^38: " + *why;
+    return p;
+}
+
+// The end of the kernel's user address space for a window at base
+inline constexpr uint64_t user_top(uint64_t base)
+{
+    const uint64_t top = base & ~(VAN_BRIDGE_USER_TOP_ALIGN - 1);
+    return top < VAN_BRIDGE_USER_TOP_MAX ? top : VAN_BRIDGE_USER_TOP_MAX;
+}
 
 // Maps the image's [0, len) at base, read-only and executable, never
-// writable later
+// writable later; a window reused for the same image keeps the text the
+// last call mapped there (Darwin: iOS refuses to replace an executable
+// mapping, KERN_PROTECTION_FAILURE)
 bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why);
 
 // Maps [0, len) of the open file fd at at, read-only, shared and never

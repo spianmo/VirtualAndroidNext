@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Mon, 23 Nov 2026 00:00:00 +0000
+Subject: [PATCH] um: the user address space ends at the host's window
+ (freestanding kernel)
+
+
+The freestanding kernel required its host's window at or above 2^39, the
+end of its 39-bit user address space, so that its own addresses never
+look like user addresses. An iPhone's address space ends at 2^39 (with
+the extended-virtual-addressing or increased-memory-limit entitlement;
+lower without), so no window can lie there. The kernel's user address
+space now ends at the window instead: TASK_SIZE is the window's base
+rounded down to 1 GiB, at most 2^39, and the kernel refuses a window
+below 2^38 (VAN_BRIDGE_USER_TOP_* of the bridge, ABI version 5). A window
+at or above 2^39 leaves userspace all of [0, 2^39), as before.
+
+A window below 2^39 lies in the first top-level entry of the page tables
+with userspace. User page tables never copy that entry from
+swapper_pg_dir (USER_PTRS_PER_PGD rounds up), and the kernel's own
+mappings are synced from init_mm only, so exit_mmap() frees only user
+page tables there and TASK_SIZE needs no PGDIR_SIZE alignment in the
+freestanding kernel.
+---
+ arch/arm64/um/shared/sysdep/ptrace.h |  5 ++++-
+ arch/um/include/shared/um_bridge.h   |  6 ++++++
+ arch/um/kernel/um_arch.c             | 11 +++++++++++
+ arch/um/os-bridge/entry.c            | 12 +++++++++---
+ 4 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
+index 1fca8e0739b4dbddfa697bfc78ae5f402e2016ca..ee62a8c44a2b8f09499e084d6e66b8135a6b0d1e 100644
+--- a/arch/arm64/um/shared/sysdep/ptrace.h
++++ b/arch/arm64/um/shared/sysdep/ptrace.h
+@@ -38,7 +38,10 @@
+ /* Number of gp[] words in the host's NT_PRSTATUS regset */
+ #define UM_PRSTATUS_NR	34
+ 
+-/* 39-bit user address space, as the stock arm64 Android kernels */
++/*
++ * 39-bit user address space, as the stock arm64 Android kernels (the
++ * freestanding kernel's ends at its host's window, at 2^39 at most)
++ */
+ #define UM_TASK_SIZE_MAX	(1UL << 39)
+ 
+ #define HOST_IP		HOST_PC
+diff --git a/arch/um/include/shared/um_bridge.h b/arch/um/include/shared/um_bridge.h
+index 795fe846ced926512691f05231f23859246aef61..ef778444951a17422673a927ce48b909265885c1 100644
+--- a/arch/um/include/shared/um_bridge.h
++++ b/arch/um/include/shared/um_bridge.h
+@@ -28,6 +28,12 @@ extern unsigned long um_ram_end;
+ extern unsigned long um_files_end;
+ extern unsigned long um_window_end;
+ 
++/*
++ * The end of the user address space (TASK_SIZE): the window's base
++ * rounded down to 1 GiB, at most 2^39 (the bridge's VAN_BRIDGE_USER_TOP_*)
++ */
++extern unsigned long um_user_top;
++
+ /* Protections of os_bridge_map() and os_bridge_protect() */
+ #define UM_BRIDGE_PROT_READ	0x1
+ #define UM_BRIDGE_PROT_WRITE	0x2
+diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
+index b83527d2819a2f62e667d73fb6d954dee9251dc5..0acb6ea1e66d52258f8d3d1c0d0b36ac45366047 100644
+--- a/arch/um/kernel/um_arch.c
++++ b/arch/um/kernel/um_arch.c
+@@ -393,11 +393,22 @@ int __init linux_main(int argc, char **argv, char **envp)
+ 		task_size = UM_TASK_SIZE_MAX;
+ #endif
+ 
++#ifdef CONFIG_UML_FREESTANDING
++	/*
++	 * The user address space ends at the host's window, at 2^39 at most.
++	 * A window below 2^39 lies in the page tables' first top-level entry
++	 * with userspace: user page tables never copy that entry from
++	 * swapper_pg_dir (USER_PTRS_PER_PGD rounds up), so exit_mmap() frees
++	 * only user page tables there.
++	 */
++	task_size = um_user_top;
++#else
+ 	/*
+ 	 * TASK_SIZE needs to be PGDIR_SIZE aligned or else exit_mmap craps
+ 	 * out
+ 	 */
+ 	task_size = task_size & PGDIR_MASK;
++#endif
+ 
+ #ifdef CONFIG_UML_FREESTANDING
+ 	/* the kernel's own addresses must not look like user addresses */
+diff --git a/arch/um/os-bridge/entry.c b/arch/um/os-bridge/entry.c
+index 44b7cc5057fcdfd91aa5761a6cd9fcf83fe04a7d..04ae884b84b8076ce9566aef203078ffd3fc2b55 100644
+--- a/arch/um/os-bridge/entry.c
++++ b/arch/um/os-bridge/entry.c
+@@ -16,6 +16,7 @@
+ #include <linux/elfnote.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
++#include <linux/minmax.h>
+ #include <linux/pgtable.h>
+ #include <linux/sched/task.h>
+ #include <linux/string.h>
+@@ -41,6 +42,7 @@ unsigned long um_mem_start;
+ unsigned long um_ram_end;
+ unsigned long um_files_end;
+ unsigned long um_window_end;
++unsigned long um_user_top;
+ 
+ /*
+  * The command line, split into words as Linux's next_arg() delimits them
+@@ -132,10 +134,11 @@ static int __init bridge_usable(const struct van_bridge *b)
+ 		return 0;
+ #endif
+ 	/*
+-	 * The kernel's own addresses lie above its user address space and
+-	 * within the reach of its page tables
++	 * The kernel's own addresses lie above its user address space, which
++	 * ends at the window (um_user_top), and within the reach of its page
++	 * tables
+ 	 */
+-	if (b->window_base < UM_TASK_SIZE_MAX || b->window_base >= BRIDGE_VA_END ||
++	if (b->window_base < VAN_BRIDGE_USER_TOP_MIN || b->window_base >= BRIDGE_VA_END ||
+ 	    b->window_size > BRIDGE_VA_END - b->window_base)
+ 		return 0;
+ 	/* the image is linked at 0, so __binary_start is the window's base */
+@@ -143,6 +146,7 @@ static int __init bridge_usable(const struct van_bridge *b)
+ }
+ 
+ static_assert(sizeof(struct um_cpu) == 1 << UM_CPU_SHIFT);
++static_assert(UM_TASK_SIZE_MAX == VAN_BRIDGE_USER_TOP_MAX);
+ static_assert(offsetof(struct van_bridge_fault, cpu) == UM_BRIDGE_FAULT_CPU);
+ static_assert(offsetof(struct um_cpu, task) == 0);
+ 
+@@ -165,6 +169,8 @@ int64_t __init um_kernel_entry(const struct van_bridge *b)
+ 	um_ram_end = b->ram_end;
+ 	um_files_end = b->files_end;
+ 	um_window_end = b->window_base + b->window_size;
++	um_user_top = min_t(unsigned long, b->window_base & ~(VAN_BRIDGE_USER_TOP_ALIGN - 1),
++			    VAN_BRIDGE_USER_TOP_MAX);
+ 
+ 	b->set_fault_hook(um_kernel_fault_entry);
+ 	argc = split_cmdline(b->cmdline);

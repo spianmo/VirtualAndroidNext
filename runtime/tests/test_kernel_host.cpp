@@ -26,10 +26,13 @@
 // thread).
 //
 // runtime-kernel-host-release ("release"): the image writes half of its
-// 64 MiB of RAM; once the run returned, the process's resident memory
-// (Linux: VmRSS; Darwin: the physical footprint) is back to within a
-// quarter of that of what it was before the run (the host gave RAM back),
-// and a second run in the process gives the same.
+// RAM; once the run returned, the process's resident memory (Linux: VmRSS;
+// Darwin: the physical footprint) is back to within a quarter of that of
+// what it was before the run (the host gave RAM back). Six runs in the
+// process, of 64, 64, 48, 64, 96 and 64 MiB of RAM: the host reserves a
+// window for the first and the fifth only (its log's "van-kernel: window
+// at" lines), as a window whose reservation holds a later run's layout is
+// reused for it, also when that run has more RAM than the one before.
 //
 // runtime-kernel-host-stop ("stop"): runs of the image's stop mode on 4
 // and then 2 vCPUs, each ended by van_kernel_host_request_stop() once its
@@ -335,10 +338,54 @@ uint64_t resident()
 
 constexpr int64_t kFillDone = 1ll << 42;
 
+// The host's log lines, on standard error (write(2): from any thread, no
+// lock), and the windows it reserved: its "van-kernel: window at 0x..."
+// lines
+std::atomic<int> g_windows{0};
+std::atomic<uint64_t> g_window_base{0};
+
+void log_windows(void*, const char* text, uint64_t len)
+{
+    for (uint64_t done = 0; done < len;) {
+        const ssize_t n = write(2, text + done, static_cast<size_t>(len - done));
+        if (n <= 0) break;
+        done += static_cast<uint64_t>(n);
+    }
+    static constexpr char kWindow[] = "van-kernel: window at 0x";
+    constexpr uint64_t kPrefix = sizeof(kWindow) - 1;
+    if (len <= kPrefix || std::memcmp(text, kWindow, kPrefix) != 0) return;
+    uint64_t base = 0;
+    for (uint64_t i = kPrefix; i < len; i++) {
+        const char c = text[i];
+        const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (digit < 0) break;
+        base = base << 4 | static_cast<uint64_t>(digit);
+    }
+    g_window_base.store(base);
+    g_windows.fetch_add(1);
+}
+
 int release_test(van_kernel_host_options o)
 {
-    o.cmdline = "mem=64M fill";
-    for (int run = 1; run <= 2; run++) {
+    o.log = log_windows;
+    // RAM of each run, and whether the host reserves a window for it (the
+    // first; the fifth, larger than the window there is; the fourth grows
+    // back into the first's reservation)
+    constexpr struct {
+        const char* cmdline;
+        bool new_window;
+    } kRuns[] = {{"mem=64M fill", true},
+                 {"mem=64M fill", false},
+                 {"mem=48M fill", false},
+                 {"mem=64M fill", false},
+                 {"mem=96M fill", true},
+                 {"mem=64M fill", false}};
+    int run = 0;
+    for (const auto& r : kRuns) {
+        run++;
+        o.cmdline = r.cmdline;
+        const int windows = g_windows.load();
+        const uint64_t window = g_window_base.load();
         const uint64_t before = resident();
         char error[512] = {};
         const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
@@ -356,6 +403,15 @@ int release_test(van_kernel_host_options o)
         if (filled < (16ull << 20) || grew > static_cast<int64_t>(filled / 4)) {
             std::fprintf(stderr, "FAIL: run %d: the run's RAM stayed resident (%lld KiB more)\n", run,
                          static_cast<long long>(grew >> 10));
+            return 1;
+        }
+        const int reserved = g_windows.load() - windows;
+        std::fprintf(stderr, "run %d (%s): %d windows reserved, the window at 0x%llx\n", run, r.cmdline, reserved,
+                     static_cast<unsigned long long>(g_window_base.load()));
+        if (reserved != (r.new_window ? 1 : 0) || (!r.new_window && g_window_base.load() != window)) {
+            std::fprintf(stderr, "FAIL: run %d: %s\n", run,
+                         r.new_window ? "no new window for a larger layout"
+                                      : "a new window although the one there is holds the layout");
             return 1;
         }
     }

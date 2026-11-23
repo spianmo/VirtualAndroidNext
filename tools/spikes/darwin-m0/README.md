@@ -15,6 +15,7 @@ facts can be measured again (on a new macOS or iOS, on an iPhone).
 | `host/` | the Darwin probes (`m0 <probe>`), the ELF loader into a window (`m0_elf.c`), the large-section probe (`m0_bigtext.c`), the engine probe (`m0_engine.c`) |
 | `ios/` | the probes as iOS apps (xcodegen): `M0Spike` without entitlements (with the 16, 256 and 1024 MiB sections as embedded frameworks), `M0SpikeEVA` with extended-virtual-addressing, `M0SpikeMem` with increased-memory-limit, `M0SpikeFull` with both; each embeds the stand-in images as `M0KImage.framework`; `build.sh` builds, installs, runs and collects them |
 | `host/m0_mem.c` | the `mem` probe: RAM committed in memory entries with one or two views until the system ends the process |
+| `host/m0_files.c` | the `files` probe: a read-only disk file mapped as the kernel's host maps the files area (K4), every page read; footprint and limit |
 | `linux-checks.sh` | the platform-register probe and the code-generation check on the build server |
 | `check_x18_codegen.py` | which compiler configurations allocate the platform register |
 
@@ -33,7 +34,7 @@ cmake --build .build/spike-m0 && ctest --test-dir .build/spike-m0
 # iPhone (needs a team in app/Config/Signing.local.xcconfig and a connected,
 # unlocked device; tools/dev/ios-device picks it)
 tools/spikes/darwin-m0/ios/build.sh --kimage-dir <dir> --out .build/spike-m0-ios --run \
-  [--apps 'M0Spike M0SpikeFull'] [--plan 'all mem1 mem2 controls blocked detached'] \
+  [--apps 'M0Spike M0SpikeFull'] [--plan 'all mem1 mem2 files controls blocked detached'] \
   [--no-get-task-allow] [--big-mib '16 256 1024']
 ```
 
@@ -46,9 +47,10 @@ of free disk to build.
 
 On the iPhone each step of the plan is one launch of the app (`all`: every
 probe that cannot end the process; `mem1`, `mem2`: `m0 mem` with one and
-two views until jetsam; `controls`: `image --controls`, which ends in a
+two views until jetsam; `files`: `m0 files`, a 4 GiB read-only file mapped
+as the host's files area and read twice; `controls`: `image --controls`, which ends in a
 kill; `blocked`: `faults --blocked`; `detached`: `faults` launched without
-`--console`); the app writes `Documents/<step>.log` (the `mem` steps also
+`--console`); the app writes `Documents/<step>.log` (the `mem` and `files` steps also
 `<step>.sync.log` with `fsync` after each step) and `build.sh` copies
 `Documents` to `<out>/results/<app>/`. The app is uninstalled before it is
 installed, so its data container starts empty (Documents survives a
@@ -153,12 +155,9 @@ with the 1024 MiB section (`--big-mib '16 256'` for the others), `mem1`
 and `mem2` three times; one run of each was signed without
 get-task-allow (`--no-get-task-allow`). Every qualitative result below
 held in every run; a time is the range of the runs' values (one value
-per run, image and section). The entitled apps (`M0SpikeEVA`,
-`M0SpikeMem`, `M0SpikeFull`) were not built: Xcode had no account of the
-team, so no provisioning profile with those capabilities could be made
-for their bundle ids. Everything below is therefore without
-extended-virtual-addressing and without increased-memory-limit. The
-process's code-signing flags are `0x22003305` (valid, get-task-allow,
+per run, image and section). Everything in this section is of
+`M0Spike`, without the kernel entitlements; the entitled apps follow in
+With the kernel entitlements. The process's code-signing flags are `0x22003305` (valid, get-task-allow,
 `CS_HARD`, `CS_KILL`, `CS_ENFORCEMENT`; not debugged), or `0x22003301`
 signed without get-task-allow, for launches with and without
 `--console`; launches from the home screen and distribution-signed
@@ -196,10 +195,9 @@ Packaging (iOS code signing and TXM, no debugger):
 Window and RAM:
 
 - The task's range is `0x1_0000_0000..0x71_8000_0000` (449 GiB), below
-  2^39: the freestanding kernel's window (above its user address space,
-  2^39) cannot be reserved (`no space available`), so the kernel cannot run
-  without extended virtual addressing. The largest reservation anywhere is
-  6 GiB; 16 GiB at fixed bases below 1 TiB find no space, at and above 1 TiB
+  2^39: nothing can be reserved at or above 2^39 (`no space available`).
+  The largest reservation anywhere is 6 GiB, from `0x70_0000_0000` to the
+  end; 16 GiB at fixed bases below 1 TiB find no space, at and above 1 TiB
   the address is invalid. Occupied: the shared region (`0x1_8000_0000`,
   about 56 GiB in four submaps) and system reservations at
   `0xf_c000_0000` (1 GiB) and `0x10_0000_0000` (384 GiB), as on macOS.
@@ -212,8 +210,7 @@ Window and RAM:
   one view the process is killed (`SIGKILL`) after 3328 MiB committed
   (footprint 3341 MiB, 34 MiB remaining); with a second view that reads
   every page, after 1664 MiB (footprint 3341 MiB), in all three runs:
-  every view that touched a page is charged for it, as on macOS. The
-  increased-memory-limit entitlement's limit is not measured.
+  every view that touched a page is charged for it, as on macOS.
 - Discard: `MADV_DONTNEED` and `MADV_FREE` lower nothing; `MADV_FREE_REUSABLE`
   on one view lowers the charge of all three views (192 MiB for 64 MiB) and
   keeps the contents. Anonymous memory shared by `vm_remap` is charged
@@ -246,3 +243,56 @@ at a rate that varies widely between runs: 1.7-6.3 times per ms on one
 thread (135 changes in 79 ms, 993 in 158 ms, 534 in 107 ms, 135 in 78
 ms), 0.54-2.6 times per ms while 12 other threads spin (75 in 140 ms, 372
 in 191 ms, 462 in 178 ms, 81 in 110 ms).
+
+### With the kernel entitlements
+
+`M0SpikeEVA` (`com.apple.developer.kernel.extended-virtual-addressing`),
+`M0SpikeMem` (`com.apple.developer.kernel.increased-memory-limit`) and
+`M0SpikeFull` (both), built with Automatic signing for a team whose
+profiles carry the two capabilities (`-allowProvisioningUpdates` makes
+them for new bundle ids), each signed with exactly its entitlements and
+get-task-allow, pass `codesign --verify --deep --strict` and ran the steps
+`all`, `mem1` and `mem2` twice each on the same iPhone, `files` once
+(`M0SpikeEVA`, `M0SpikeFull`), with `M0Spike` run again between them as
+the control (its results as above). Code-signing flags `0x22003305` as
+without them. Every result below held in every run; packaging, the
+controls, 16 KiB pages, faults and the platform register were as without
+the entitlements.
+
+- Address space: either entitlement alone, or both, ends the task's range
+  at `0x80_0000_0000` (2^39; `0x1_0000_0000..0x80_0000_0000`, 507 GiB),
+  against `0x71_8000_0000` without them; nothing larger. The occupied
+  ranges are the same (the shared region from `0x1_8000_0000`, the system
+  reservations at `0xf_c000_0000` and `0x10_0000_0000`, which covers up to
+  `0x70_0000_0000`), so the largest reservation is the top 64 GiB,
+  `0x70_0000_0000..0x80_0000_0000` (6 GiB of it without the entitlements),
+  reserved in under 1 us; a search from 2^39 finds no space, 16 GiB at a
+  fixed base below 1 TiB no space, at and above 1 TiB the address is
+  invalid. A window at or above 2^39 therefore cannot be reserved even
+  with the entitlements; on an iPhone the freestanding kernel's window lies
+  at `0x70_0000_0000` and its user address space ends there
+  (`docs/architecture.md`, Darwin host on iOS).
+- RAM entries of 1 to 64 GiB are created and mapped in the 64 GiB probe
+  window in 1-4 us; a second and a third view, each read through, add
+  their own charge (256 MiB each for 256 MiB); 16 KiB maps, unmaps and
+  remaps in the window cost 0.72-0.80, 0.60-0.70 and 0.74-0.84 us.
+- Jetsam with increased-memory-limit (`M0SpikeMem`, `M0SpikeFull`): at
+  launch `os_proc_available_memory()` and `TASK_VM_INFO`
+  `limit_bytes_remaining` both report 6136-6137 MiB with a footprint of
+  6-7 MiB (a limit of about 6143 MiB) and fall together as RAM is
+  committed. With one view the process is killed (`SIGKILL`) after 6080
+  MiB committed (footprint 6094 MiB, 49 MiB remaining); with a second
+  view that reads every page, after 3008 MiB (footprint 6030 MiB, 113 MiB
+  remaining). Extended-virtual-addressing alone (`M0SpikeEVA`) leaves the
+  limit as without entitlements: 3368-3369 MiB at launch, killed after
+  3328 and 1664 MiB.
+- Read-only files (`files`, K4's files area): a 4 GiB file written in the
+  app's temporary directory, opened again read-only, mapped `MAP_SHARED`
+  and `PROT_READ` over a reservation (`VM_INHERIT_NONE`) and read a word
+  per 16 KiB page twice: the contents right, the footprint and the
+  available memory moved by 13 MiB (the probe's write buffer) while
+  3.2-3.35 GiB of the file were resident (`mincore`), also in
+  `M0SpikeEVA`, whose limit (3369 MiB) is below the file's size; the
+  process was not killed. Clean file pages of a shared mapping are not
+  charged to the process. Writing the file took 2.0-3.7 s, the two passes
+  of reads 10.2-10.3 s.

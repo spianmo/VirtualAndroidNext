@@ -41,8 +41,9 @@ Kernel).
   backported from Linux 6.19 (094e94d13b60). ashmem is the C
   driver from `android15-6.6` (later ACK lines are Rust-only).
 - 4 KiB guest pages on every host (the Apple host page is 16 KiB), 39-bit
-  user address space, no AArch32: every default arm64 image from API 21 to 37
-  is 64-bit only.
+  user address space (the freestanding kernel's ends at its host's window,
+  `0x70_0000_0000` on an iPhone: Darwin host on iOS), no AArch32: every
+  default arm64 image from API 21 to 37 is 64-bit only.
 - BPF: `HAVE_EBPF_JIT` with `BPF_JIT=y`, `BPF_JIT_ALWAYS_ON=n`, and a non-zero
   reported `jited_prog_len` for interpreted programs. API 34+ `bpfloader`
   writes the JIT sysctls and API 36+ rejects programs that report no JIT
@@ -92,9 +93,11 @@ Kernel).
   (`CONFIG_UML_FREESTANDING`, `kernel/config/freestanding.fragment`) is an
   image that links no library and makes no system call. Its one entry
   point, `van_kernel_entry()`, takes the bridge table
-  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 4, also
+  (`runtime/include/van/kernel_bridge.h`, `VAN_BRIDGE_ABI_VERSION` 5, also
   in the image's ELF note): the window (RAM, the files area of read-only
-  host files, the virtual area) and its mappings in whole host pages,
+  host files, the virtual area; the user address space ends at its base,
+  rounded down to 1 GiB, at most at 2^39, and it lies at or above 2^38)
+  and its mappings in whole host pages,
   clocks (with the host's suspended and slept time), the timer, the
   idle wait, the log, entropy, the engine (init with the kernel's page
   provider, address spaces, TLB flush, code invalidation, run with budget and single step,
@@ -206,11 +209,15 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   (`CS_ENFORCEMENT | CS_HARD | CS_KILL`, the spike), where anonymous or
   unsigned file pages made executable kill the process.
 - Window: reserved once per process (`vm_map` of no object, protection none
-  for current and maximum, `VM_INHERIT_NONE`, searched from 1 TiB up),
-  never returned while the process lives; mappings replace parts of it with
-  `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE` and a released part is reserved
-  again, never deallocated. Layout: the image (guest-physical 0), RAM
-  directly after it, the vmalloc area. No fixed link address (macOS 26
+  for current and maximum, `VM_INHERIT_NONE`), searched from 1 TiB up and,
+  where the task's address space has no room there (an iPhone's), from
+  2^38 up, 1 GiB aligned; the guest's user address space ends at the
+  window (at 2^39 at most). Never returned while the process lives;
+  mappings replace parts of it with `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`
+  and a released part is reserved again, never deallocated; the text's
+  alias stays in a reused window (iOS refuses to replace an executable
+  mapping). Layout: the image (guest-physical 0), RAM directly after it,
+  the files area, the vmalloc area. No fixed link address (macOS 26
   reserves varying ranges below 1 TiB).
 - RAM is one named memory entry (`mach_make_memory_entry_64`,
   `MAP_MEM_NAMED_CREATE`) from the image's first writable page: data, BSS
@@ -288,22 +295,53 @@ where iOS differs or adds a rule. The measured processes were signed
 with a development certificate and profile (Automatic signing) and
 launched by `devicectl`, not debugged: with `get-task-allow` (code-signing
 flags `0x22003305`), and for the M0 probes (without the 1024 MiB section)
-and `VanHostCheck`'s `darwin`, `image` and `kernel` also re-signed without
-it (`build.sh --no-get-task-allow`, `0x22003301`), with the same results.
+and `VanHostCheck`'s `darwin`, `image` and `kernel`, and `VanHostCheckFull`
+(both entitlements) also re-signed without it (`build.sh
+--no-get-task-allow`, `0x22003301`), with the same results. On the iPhone
+the whole host passes the macOS tests' checks (4 vCPU carriers, TLB
+shootdowns, the RAM given back, the stop) and the freestanding Android
+kernel runs on 4 vCPUs to the mounting of root
+(`tools/spikes/ios-host-check`, Results).
 A distribution-signed export (App Store, ad hoc: a distribution
 certificate and profile) has not been measured; the rules below are the
 shipping app's contract only once one is:
 
-- Entitlements: `com.apple.developer.kernel.extended-virtual-addressing` is
-  required. Without it the task's address space ends at `0x71_8000_0000`,
-  below 2^39, where the window must begin, and the host's reservation
-  fails (`no space available`): the kernel cannot run. The largest
-  reservation there is 6 GiB. `increased-memory-limit` raises the jetsam
-  limit; without it the limit is about 3.3 GiB of footprint
-  (`os_proc_available_memory()` and `TASK_VM_INFO` `limit_bytes_remaining`
-  agree), and the process is killed when it is reached. Every view that
-  touched a page of RAM is charged, so the host's second view of RAM
-  counts against the same limit.
+- Entitlements: the application has both
+  `com.apple.developer.kernel.extended-virtual-addressing` and
+  `com.apple.developer.kernel.increased-memory-limit`. With either one the
+  task's address space ends at 2^39 (`0x80_0000_0000`), without them at
+  `0x71_8000_0000`; the system's reservations end at `0x70_0000_0000`, so
+  the largest free range is the top 64 GiB, `0x70_0000_0000` to 2^39 (6
+  GiB of it without the entitlements). The window lies there, at
+  `0x70_0000_0000` (the host's search from 1 TiB fails, the one from 2^38
+  finds it), and the guest's user address space is
+  `[0, 0x70_0000_0000)`, 448 GiB (512 GiB on macOS and Linux). An Android
+  instance's window (RAM, the files area of its read-only disks, 4 GiB of
+  virtual area: about 10 GiB for the API 37 default of 4 GiB of RAM)
+  needs the 64 GiB; only a kernel without disks and with less than about
+  1.5 GiB of RAM fits the 6 GiB without the entitlement: besides its
+  window (RAM and 4 GiB of virtual area) the host maps a view of RAM of
+  its own elsewhere in the address space (`VanHostCheck`'s kernel step
+  with `mem=1280M`: the 5376 MiB window and the view are placed and the
+  kernel boots to the root-mount panic; with `mem=1536M` the 5632 MiB
+  window is placed and the view finds no room, `RAM's host view:
+  (os/kern) no space available`).
+- Memory: increased-memory-limit raises the jetsam limit from about 3.3
+  GiB of footprint to about 6 GiB (6136 MiB available at launch;
+  `os_proc_available_memory()` and `TASK_VM_INFO` `limit_bytes_remaining`
+  agree); the process is killed when it reaches it. Every view that
+  touched a page of RAM is charged (one view: killed at 6080 MiB of RAM
+  committed, two views: at 3008 MiB), so a page the kernel also maps in
+  its virtual area counts twice; the host's own read-write view of RAM is
+  only discarded through, never read. The read-only disks' file windows
+  (K4) are not charged: a 4 GiB file mapped and read in full left the
+  footprint and the available memory as they were, also under the 3.3 GiB
+  limit. The budget under the limit: guest RAM (4096 MiB by default, all
+  of it charged once the guest's page cache fills it) and 1536 MiB for
+  the renderer, the engine's translation cache (at most 256 MiB) and the
+  host; the in-process guest lowers guest RAM to fit it
+  (`runtime/README.md`, The in-process guest). The renderer's share on an
+  iPhone is not measured yet.
 - Packaging: the kernel package is an embedded framework
   (`VanKernel.framework`, `van_kernel_package(... FRAMEWORK VanKernel)`),
   signed by the application's identity with the rest of the app. Under
@@ -316,7 +354,9 @@ shipping app's contract only once one is:
   for a hole, FAR and ESR in the frame, resume at a modified pc, about
   1 us per fault), the platform register cleared on every system call,
   signal and preemption, `MADV_FREE_REUSABLE` as the only discard that
-  lowers the footprint: as on macOS.
+  lowers the footprint: as on macOS. `vm_remap` with
+  `VM_FLAGS_OVERWRITE` over the text's executable alias fails
+  (`KERN_PROTECTION_FAILURE`): a reused window keeps its alias.
 - Deployment target iOS 17.4 (the idle wait's `os_sync_wait_on_address`),
   for the runtime's libraries (`cmake/toolchains/apple-ios.cmake`) and the
   app; the launchers (`van-kernel`, `van-run`) are not built for iOS, the

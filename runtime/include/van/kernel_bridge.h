@@ -50,7 +50,7 @@
 extern "C" {
 #endif
 
-#define VAN_BRIDGE_ABI_VERSION	4ull
+#define VAN_BRIDGE_ABI_VERSION	5ull
 #define VAN_BRIDGE_MAGIC	0x4744495242524156ull	/* "VANBRIDG" */
 
 /*
@@ -60,6 +60,18 @@ extern "C" {
  */
 #define VAN_BRIDGE_NOTE_NAME	"VirtualAndroidNext"
 #define VAN_BRIDGE_NOTE_ABI	1
+
+/*
+ * The kernel's user address space is [0, user top): the window's base
+ * rounded down to VAN_BRIDGE_USER_TOP_ALIGN, at most VAN_BRIDGE_USER_TOP_MAX
+ * (the 39-bit user address space of the stock arm64 Android kernels). A
+ * window at or above 2^39 leaves userspace all of it; a host whose address
+ * space ends lower (an iPhone's ends at 2^39) places the window below, at
+ * or above VAN_BRIDGE_USER_TOP_MIN.
+ */
+#define VAN_BRIDGE_USER_TOP_MAX		(1ull << 39)
+#define VAN_BRIDGE_USER_TOP_MIN		(1ull << 38)
+#define VAN_BRIDGE_USER_TOP_ALIGN	(1ull << 30)
 
 /* van_kernel_entry() results */
 #define VAN_BRIDGE_REBOOT	256ll	/* the guest asked for a reboot */
@@ -237,7 +249,8 @@ struct van_bridge {
 	uint64_t host_page_size;
 	/*
 	 * Host address of guest-physical 0, host-page aligned and at or above
-	 * 2^39: the kernel's user address space is [0, 2^39), and its own
+	 * VAN_BRIDGE_USER_TOP_MIN (2^38): the kernel's user address space ends
+	 * at it (VAN_BRIDGE_USER_TOP_*, at most at 2^39), and its own
 	 * addresses must not lie there; the window ends at or below 2^48, the
 	 * reach of the kernel's page tables (the kernel refuses another window)
 	 */

@@ -320,7 +320,7 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
         [--timeout S] [--adb-port N] [--extensions "<names>"] [--ext <name>.<key>=<value>]...
         [--option <key>=<value>]... [--working-set <file>|none]
         [--append "<kernel arguments>"] [--max-reboots N] [--stdin] [--host-page N] [--vmalloc-mib N]
-        [--vcpus N]
+        [--vcpus N] [--low-window]
 ```
 
 - The image is a kernel package on Darwin and the ELF on Linux. `--vcpus N`
@@ -370,6 +370,20 @@ thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.
 
+- Guest RAM: `van_vm_options.ram_mib`, else boot.json's. On iOS, where
+  the system ends the process at its memory limit, it is at most what the
+  process may use at `van_vm_start()` (`os_proc_available_memory()`) less
+  1536 MiB for the renderer, the engine's translation cache and the host,
+  in 256 MiB steps (`src/instance.h`, `fit_guest_ram()`; `runtime.log`
+  says so when it lowers it: `van-vm: guest RAM N MiB of the M MiB
+  asked`); a start with less than 1024 MiB for the guest fails. With
+  increased-memory-limit (6136 MiB available at launch) the API 37
+  default of 4096 MiB fits unchanged. A start soon after a stop may get
+  less (the process still holds some of the last run's memory): it keeps
+  the earlier run's window, whose reservation holds the smaller layout,
+  and so does a later start with up to that window's RAM again; only a
+  start with more RAM than the window holds reserves another, and the old
+  one stays reserved (The freestanding kernel, below).
 - vCPUs: `van_vm_options.vcpus` (0: `van_kernel_host_default_vcpus()`, 4
   where the host has at least 4 performance cores, else 1) for every run
   of the guest; `van_vm_info` gives them and how many the run in progress
@@ -451,7 +465,7 @@ back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
 ## The freestanding kernel (`van-kernel`)
 
 ```sh
-van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] <image> [kernel arguments...]
+van-kernel [--host-page N] [--vmalloc-mib N] [--vcpus N] [--low-window] <image> [kernel arguments...]
 ```
 
 `van_kernel_host_run()` (`include/van/kernel_host.h`; Linux and macOS)
@@ -471,11 +485,15 @@ again and RAM's memory object freed with its linear mapping (Linux: the
 shared memory file closed; Darwin: the memory entry and the host's view
 of it, so that its compressed pages go too), logged as `van-kernel: the
 window's RAM given back in N ms`; a stopped guest holds none of it. The
-next run reuses the window when the image and the layout (RAM, files
-area, virtual area, host page) are the same (RAM made anew, the writable
-segments placed again), else reserves another (the old one stays
-reserved). The guest's clock goes on across runs: the time between them
-and the system's sleep then are not suspended time (`GuestClock::resume()`).
+next run reuses the window when the image (its path), the host page and
+the placement (low window) are the same and the window's reservation
+holds the run's layout (RAM, files area and virtual area from its base,
+together no larger than the layout the window was reserved for: less
+RAM, as the in-process guest's under an iPhone's memory limit may be,
+keeps it; RAM made anew, the writable segments placed again), else
+reserves another (the old one stays reserved). The guest's clock goes on
+across runs: the time between them and the system's sleep then are not
+suspended time (`GuestClock::resume()`).
 A stop request makes every vCPU park at its next stop point: its idle
 wait, engine run or timer change (none of them holds a host lock). A
 vCPU parked waits up to 2 ms for the others; once every vCPU that runs
@@ -515,10 +533,18 @@ The bridge's errors are Linux errno values on both.
   relocation table, initializers or a dynamic tag the loader does not know
   is refused); the image's `VAN_BRIDGE_NOTE_ABI` note must name this
   host's `VAN_BRIDGE_ABI_VERSION`.
-- Window: reserved once without access from 1 TiB up, inside `[2^39,
-  2^48)` (above the kernel's user address space, within its page tables'
-  reach), never released: `[0, mem_start)` the text, read-only and
-  executable; `[mem_start, ram_end)` RAM, one memory object mapped
+- Window: reserved once without access, never released
+  (`kernel_host_platform.h`, `place_window()`): from 1 TiB up inside
+  `[2^39, 2^48)`, and where the host has no room there (an iPhone, whose
+  address space ends at 2^39) or with `van_kernel_host_options.low_window`
+  (`--low-window` of van-kernel and van-run, the iPhone's placement on
+  any host) from 2^38 up, 1 GiB aligned, inside `[2^38, 2^48)`; the
+  kernel's user address space ends at the window's base (rounded down to
+  1 GiB, at most 2^39: `VAN_BRIDGE_USER_TOP_*`), and its page tables reach
+  2^48. The host logs `van-kernel: window at <base>, <N> MiB; the kernel's
+  user address space ends at <top>`. `[0, mem_start)` the text, read-only
+  and executable (a reused window keeps it: iOS refuses to replace an
+  executable mapping); `[mem_start, ram_end)` RAM, one memory object mapped
   writable; RAM's size is `mem=` (64 MiB without it) rounded up to the
   host page; `[ram_end, files_end)` the files area: room for every
   read-only disk of the option file (`vanrt=`, read before the window is
@@ -770,9 +796,12 @@ cmake --preset ios-device -B <build> -DVAN_ENABLE="engine;images;devices;service
 cmake --build <build>
 ```
 
-On an iPhone the window needs `com.apple.developer.kernel.extended-virtual-addressing`:
-without it the task's address space ends below 2^39, where the window
-must begin (docs/architecture.md, Darwin host on iOS).
+On an iPhone the window lies at `0x70_0000_0000`, in the top 64 GiB of the
+task's address space, which ends at 2^39 with
+`com.apple.developer.kernel.extended-virtual-addressing` (at
+`0x71_8000_0000`, 6 GiB above the system's reservations, without it): the
+guest's user address space is 448 GiB there (docs/architecture.md, Darwin
+host on iOS).
 
 ## Build and test
 
@@ -815,9 +844,11 @@ shootdowns. `runtime-kernel-host-darwin` (unit, macOS)
 checks the Darwin platform piece by piece without an image: a kernel
 package of two pages of instructions (`tests/kernel_host/make_text.py`)
 found by its anchor, aliased into the window, run there, `r-x` for current
-and maximum protection and never writable; the window above 2^39 without
-access; RAM's memory entry, a second and a read-only view of it, protection
-and back, unmapping to the reservation, a 4 KiB offset refused by the
+and maximum protection and never writable, kept when it is mapped again
+for the same image; the window as `place_window()` places it, without
+access, the iPhone's placement (`low`) and the end of the user address
+space for a base; RAM's memory entry, a second and a read-only view of it,
+protection and back, unmapping to the reservation, a 4 KiB offset refused by the
 system, a discard reading zero in every view (also with a read-only page
 of the linear mapping in its range); the clocks, the kqueue timer
 (one shot, re-armed later, periodic, disarmed) and the idle wait (its
@@ -836,12 +867,13 @@ build>`, packaged here, with the 16 KiB refusals, and
 modes. `van-kernel-table-test` (a test target that
 `kernel/scripts/build.sh --test-extension` installs beside the launcher
 and `kernel/tests/run-boot-test.sh --freestanding` runs on the real image)
-loads the image with a window from 2^41 and one below 2^39 and checks that
-its entry point refuses (`-EPROTO`, no slot called) a table with another
-magic, ABI version or size, no pending word, a host page that is not a
-power of two or is larger than 16 KiB, RAM off host pages or empty, no
-virtual area, a window that is not the image's, one beyond 2^48, and one
-below 2^39. `runtime-host-lifecycle` (unit) checks the guest's clock on a host clock
+loads the image with a window at 2^41, one at `0x70_0000_0000` (where an
+iPhone's host places it) and one below 2^38 and checks that its entry
+point refuses (`-EPROTO`, no slot called), for each of the first two, a
+table with another magic, ABI version or size, no pending word, a host
+page that is not a power of two or is larger than 16 KiB, RAM off host
+pages or empty, no virtual area, a window that is not the image's or one
+beyond 2^48, and the window below 2^38. `runtime-host-lifecycle` (unit) checks the guest's clock on a host clock
 the test moves (no gap while running, a 10-minute stop left out and
 reported once, gaps before the heartbeat starts ignored, never backwards
 with readers on four threads), the platform timer armed again from its

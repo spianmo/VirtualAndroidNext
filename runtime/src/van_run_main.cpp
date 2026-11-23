@@ -9,10 +9,12 @@
 //           [--extensions "<names>"] [--ext <name>.<key>=<value>]...
 //           [--option <key>=<value>]... [--working-set <file>]
 //           [--append "<kernel arguments>"] [--max-reboots N] [--stdin]
-//           [--host-page N] [--vmalloc-mib N] [--vcpus N]
+//           [--host-page N] [--vmalloc-mib N] [--vcpus N] [--low-window]
 //
 // --vcpus offers the kernel N vCPUs (default: 4 where the host has at least
 // 4 performance cores, else 1: van_kernel_host_default_vcpus()).
+// --low-window places the kernel's window below 2^39 as on an iPhone (the
+// guest's user address space then ends at it: van_kernel_host_options).
 //
 // The image is a kernel package on Darwin and the kernel ELF on Linux. The
 // instance's boot.json gives guest RAM (--mem overrides it), the command
@@ -67,7 +69,7 @@ const char kUsage[] =
     "               [--timeout S] [--adb-port N] [--extensions \"<names>\"] [--ext <name>.<key>=<value>]...\n"
     "               [--option <key>=<value>]... [--working-set <file>|none]\n"
     "               [--append \"<kernel arguments>\"] [--max-reboots N] [--stdin] [--host-page N]\n"
-    "               [--vmalloc-mib N] [--vcpus N]\n";
+    "               [--vmalloc-mib N] [--vcpus N] [--low-window]\n";
 
 // The child's first argument: run the kernel in this process
 const char kKernelProcess[] = "--kernel-process";
@@ -97,14 +99,15 @@ uint64_t now_s()
 
 // ---- the kernel process ----
 
-// van-run --kernel-process <host page> <vmalloc MiB> <vCPUs> <image> <kernel arguments...>
+// van-run --kernel-process <host page> <vmalloc MiB> <vCPUs> <low window 0|1> <image> <kernel arguments...>
 int kernel_process(int argc, char** argv)
 {
-    if (argc < 6) return usage();
-    unsigned long long page = 0, vmalloc = 0, vcpus = 0;
-    if (!number(argv[2], page) || !number(argv[3], vmalloc) || !number(argv[4], vcpus)) return usage();
+    if (argc < 7) return usage();
+    unsigned long long page = 0, vmalloc = 0, vcpus = 0, low = 0;
+    if (!number(argv[2], page) || !number(argv[3], vmalloc) || !number(argv[4], vcpus) || !number(argv[5], low))
+        return usage();
     std::string cmdline;
-    for (int i = 6; i < argc; i++) {
+    for (int i = 7; i < argc; i++) {
         if (!cmdline.empty()) cmdline += ' ';
         cmdline += argv[i];
     }
@@ -112,11 +115,12 @@ int kernel_process(int argc, char** argv)
     signal(SIGPIPE, SIG_IGN);
     van_kernel_host_options o{};
     o.size = sizeof(o);
-    o.image = argv[5];
+    o.image = argv[6];
     o.cmdline = cmdline.c_str();
     o.host_page_size = page;
     o.vmalloc_size = vmalloc << 20;
     o.vcpus = vcpus;
+    o.low_window = low;
     char error[512] = {};
     const int64_t rc = van_kernel_host_run(&o, error, sizeof(error));
     if (rc < 0) {
@@ -197,12 +201,14 @@ int main(int argc, char** argv)
     std::vector<std::string> ext_opts, rt_opts;
     unsigned long long mem = 0, timeout_s = 3600, adb_port = 0, max_reboots = 0, vmalloc_mib = 4096;
     unsigned long long host_page = 0, vcpus = 0;
-    bool use_stdin = false;
+    bool use_stdin = false, low_window = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         const bool has = i + 1 < argc;
         if (a == "--stdin") {
             use_stdin = true;
+        } else if (a == "--low-window") {
+            low_window = true;
         } else if (!has) {
             return usage(("unknown or incomplete argument " + a).c_str());
         } else if (a == "--kernel") {
@@ -265,8 +271,13 @@ int main(int argc, char** argv)
 
     // the kernel's command line
     const std::string self = van::runtime::kernel::platform::self_executable();
-    std::vector<std::string> args = {self,   kKernelProcess, std::to_string(host_page), std::to_string(vmalloc_mib),
-                                     std::to_string(vcpus), kernel};
+    std::vector<std::string> args = {self,
+                                     kKernelProcess,
+                                     std::to_string(host_page),
+                                     std::to_string(vmalloc_mib),
+                                     std::to_string(vcpus),
+                                     low_window ? "1" : "0",
+                                     kernel};
     args.insert(args.end(), plan.kernel_args.begin(), plan.kernel_args.end());
 
     std::string command = "van-run: timeout " + std::to_string(timeout_s) + "s:";

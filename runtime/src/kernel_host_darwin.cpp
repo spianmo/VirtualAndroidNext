@@ -50,6 +50,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -66,10 +67,6 @@ namespace van::runtime::kernel::platform {
 namespace {
 
 constexpr size_t kGuard = 64u << 10;
-// The window's search starts at 1 TiB: the kernel's user address space is
-// [0, 2^39), and macOS 26 reserves varying ranges below 1 TiB
-constexpr uint64_t kWindowHint = 1ull << 40;
-
 mach_port_t g_ram_entry = MACH_PORT_NULL;
 // RAM read-write, outside the window: the view discard() zeroes through
 uint8_t* g_ram_host = nullptr;
@@ -243,19 +240,25 @@ bool open_image(const char* path, ImageData& out, std::string* why)
     return true;
 }
 
-uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, std::string* why)
+uint8_t* reserve_window(uint64_t size, uint64_t align, uint64_t lo, uint64_t hi, std::string* why)
 {
-    vm_address_t a = static_cast<vm_address_t>(kWindowHint < lo ? lo : kWindowHint);
+    // VM_FLAGS_ANYWHERE searches from the address it is given
+    vm_address_t a = static_cast<vm_address_t>(lo);
     const kern_return_t kr = vm_map(mach_task_self(), &a, static_cast<vm_size_t>(size),
-                                    static_cast<vm_address_t>(page - 1), VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0,
+                                    static_cast<vm_address_t>(align - 1), VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0,
                                     FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) {
-        if (why) *why = std::string("cannot reserve the window: ") + mach_error_string(kr);
+        if (why) *why = mach_error_string(kr);
         return nullptr;
     }
     if (a < lo || a + size > hi) {
         vm_deallocate(mach_task_self(), a, static_cast<vm_size_t>(size));
-        if (why) *why = "the window lies outside the kernel's reach (above its user address space, below 2^48)";
+        if (why) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "no room for the window from 0x%llx to 0x%llx",
+                          static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi));
+            *why = text;
+        }
         return nullptr;
     }
     return reinterpret_cast<uint8_t*>(a);
@@ -264,6 +267,13 @@ uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, 
 bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* why)
 {
     if (len > image.size) return why && (*why = "the text runs past the kernel section", false);
+    // the alias of the last call, which nothing unmaps (a package is never
+    // unloaded, the host never maps over the text): kept for the same
+    // section, base and length, as iOS refuses to overwrite it
+    static const uint8_t* last_src = nullptr;
+    static uint8_t* last_dst = nullptr;
+    static uint64_t last_len = 0;
+    if (last_src == image.data && last_dst == base && last_len == len) return true;
     vm_address_t dst = reinterpret_cast<vm_address_t>(base);
     vm_prot_t cur = 0, max = 0;
     kern_return_t kr = vm_remap(mach_task_self(), &dst, static_cast<vm_size_t>(len), 0,
@@ -279,6 +289,9 @@ bool map_text(const ImageData& image, uint8_t* base, uint64_t len, std::string* 
     if (kr == KERN_SUCCESS) kr = vm_protect(mach_task_self(), dst, static_cast<vm_size_t>(len), FALSE, want);
     if (kr != KERN_SUCCESS)
         return why && (*why = std::string("protecting the text: ") + mach_error_string(kr), false);
+    last_src = image.data;
+    last_dst = base;
+    last_len = len;
     return true;
 }
 

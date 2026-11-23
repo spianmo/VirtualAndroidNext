@@ -46,11 +46,12 @@
 // destroyed, the engine destroyed and the window's RAM freed, so the
 // kernel may run again in the process (an in-process reboot, a boot after
 // a stop), on as many vCPUs as that run asks for: the window is reused when
-// the layout is the same, with RAM made anew and the image's writable
-// segments placed again. A stop request makes every vCPU park at its next
-// idle wait, engine run or timer change (none of them holds a host lock);
-// once all of them are parked at once, no kernel code runs and each one
-// leaves the kernel (a jump back to its carrier's start).
+// its reservation holds the run's layout (the same image, host page and
+// placement), with RAM made anew and the image's writable segments placed
+// again. A stop request makes every vCPU park at its next idle wait, engine
+// run or timer change (none of them holds a host lock); once all of them
+// are parked at once, no kernel code runs and each one leaves the kernel (a
+// jump back to its carrier's start).
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
@@ -128,10 +129,6 @@ static_assert(std::atomic<pthread_t>::is_always_lock_free && std::atomic<bool>::
 static_assert(VAN_BRIDGE_MAX_CPUS <= DeviceMemory::kRunSlots);
 
 constexpr uint64_t kDefaultVmalloc = 4ull << 30;
-// The kernel's user address space is [0, 2^39): its own addresses lie
-// above it, and its page tables reach 2^48.
-constexpr uint64_t kUserTop = 1ull << 39;
-constexpr uint64_t kWindowTop = 1ull << 48;
 constexpr size_t kVcpuStack = 8u << 20;
 constexpr size_t kEngineStack = 512u << 10;
 constexpr size_t kDeviceStack = 1u << 20;
@@ -309,9 +306,12 @@ struct Host {
     // deadline
     std::mutex timer_lock;
 
-    // the window's layout beyond RAM, for a later run in the process, and
-    // whether its RAM exists (from a load to the end of the run)
-    uint64_t layout_files = 0, layout_vmalloc = 0;
+    // the window's reservation (window_size is the run's layout in it,
+    // from its base), for a later run in the process, and whether its RAM
+    // exists (from a load to the end of the run)
+    uint64_t reserved_size = 0;
+    bool layout_low = false;  // the window placed as on an iPhone (low_window)
+    std::string image_path;   // the image of the window's text
     bool ram_live = false;
     // the log sink (options): null for standard error
     void (*log)(void*, const char*, uint64_t) = nullptr;
@@ -1858,26 +1858,36 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.profile_start = plat::monotonic_ns();
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
 
-    // An earlier run's window: the same one for the same layout, else a
-    // new one (the old stays reserved); its RAM went at the end of that run
-    // (here only after a load that failed)
-    const bool reuse = g_host.base && previous_page == page && g_host.text_end == image.text_end &&
-                       g_host.mem_start == image.mem_start && g_host.ram_end == ram && g_host.layout_files == files &&
-                       g_host.layout_vmalloc == vmalloc;
+    // An earlier run's window: the same one for the same image, host page
+    // and placement where its reservation holds this layout (RAM, files
+    // area and virtual area from the same base; smaller RAM, as the
+    // in-process guest's under a memory limit may be, keeps it), else a
+    // new one (the old stays reserved); its RAM went at the end of that
+    // run (here only after a load that failed)
+    const uint64_t window_size = ram + files + vmalloc;
+    const bool reuse = g_host.base && g_host.image_path == o.image && previous_page == page &&
+                       g_host.text_end == image.text_end && g_host.mem_start == image.mem_start &&
+                       g_host.layout_low == (o.low_window != 0) && window_size <= g_host.reserved_size;
     if (g_host.base && g_host.ram_live) release_window();
     g_host.host_page = page;
+    g_host.image_path = o.image;
     g_host.text_end = image.text_end;
     g_host.entry = image.entry;
     g_host.mem_start = image.mem_start;
     g_host.ram_end = ram;
-    g_host.layout_files = files;
-    g_host.layout_vmalloc = vmalloc;
+    g_host.layout_low = o.low_window != 0;
     g_host.files_end = ram + files;
     g_host.files_next = ram;
-    g_host.window_size = ram + files + vmalloc;
+    g_host.window_size = window_size;
     if (!reuse) {
-        g_host.base = plat::reserve_window(g_host.window_size, page, kUserTop, kWindowTop, why);
-        if (!g_host.base) return false;
+        g_host.reserved_size = 0;
+        g_host.base = plat::place_window(g_host.window_size, page, g_host.layout_low, why);
+        if (!g_host.base) return why && (*why = "cannot reserve the window: " + *why, false);
+        g_host.reserved_size = window_size;
+        const uint64_t base = reinterpret_cast<uint64_t>(g_host.base);
+        log_line("van-kernel: window at 0x%llx, %llu MiB; the kernel's user address space ends at 0x%llx\n",
+                 static_cast<unsigned long long>(base), static_cast<unsigned long long>(g_host.window_size >> 20),
+                 static_cast<unsigned long long>(plat::user_top(base)));
     }
     van::runtime::set_kernel_services(&g_services);
 

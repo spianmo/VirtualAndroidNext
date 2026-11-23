@@ -90,6 +90,7 @@ int m0_probe_pages(int argc, char** argv);
 int m0_probe_faults(int argc, char** argv);
 int m0_probe_x18(int argc, char** argv);
 int m0_probe_mem(int argc, char** argv);
+int m0_probe_files(int argc, char** argv);
 int m0_probe_big(int argc, char** argv);
 
 #ifdef __cplusplus

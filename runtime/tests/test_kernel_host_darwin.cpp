@@ -7,7 +7,11 @@
 // - a kernel package (van_kernel_package() of a few instructions): found by
 //   its anchor, the section 16 KiB aligned; its alias in the window runs,
 //   is r-x for current and maximum protection and cannot be made writable;
-// - the window: above 2^39, host-page aligned, without access;
+//   mapped again for the same image it stays;
+// - the window as place_window() places it: at or above 2^39, or where the
+//   task's address space ends at 2^39 (an iPhone) below it, at or above
+//   2^38 and 1 GiB aligned; host-page aligned, without access; the iPhone's
+//   placement (low) and the end of the user address space for a base;
 // - RAM: one memory entry, a second view in the window is the same memory,
 //   protection, unmapping back to the reservation, a 4 KiB offset refused
 //   by the system, discard reading zero in every view (also where part of
@@ -65,7 +69,15 @@ int g_failures = 0;
     } while (0)
 
 constexpr uint64_t kPage = 16384;
-constexpr uint64_t kUserTop = 1ull << 39, kTop = 1ull << 48;
+constexpr uint64_t kUserTop = VAN_BRIDGE_USER_TOP_MAX, kTop = 1ull << 48;
+constexpr uint64_t kGiB = 1ull << 30;
+
+// A window where the host may place one (van/kernel_bridge.h)
+bool placed(uint64_t base, uint64_t size)
+{
+    return base % kPage == 0 && base + size <= kTop &&
+           (base >= kUserTop || (base >= VAN_BRIDGE_USER_TOP_MIN && base % kGiB == 0));
+}
 
 // ---- probing an address: did an access fault? ----
 
@@ -171,6 +183,10 @@ void test_package_and_text(const char* package, uint8_t* window)
     auto second = reinterpret_cast<uint64_t (*)(uint64_t)>(window + kPage);
     CHECK(first() == 42);
     CHECK(second(41) == 42);
+    // mapped again for the same image (a reused window): kept, still runs
+    // (iOS refuses to replace the executable alias)
+    CHECK(plat::map_text(image, window, 2 * kPage, &why));
+    CHECK(first() == 42);
     // and never becomes writable
     CHECK(faults_on_write(reinterpret_cast<uint64_t>(window)));
     CHECK(vm_protect(mach_task_self(), reinterpret_cast<vm_address_t>(window), kPage, FALSE,
@@ -183,7 +199,7 @@ void test_package_and_text(const char* package, uint8_t* window)
 void test_window_and_ram(uint8_t* window, uint64_t window_size, uint64_t ram_off, uint64_t ram_size)
 {
     const uint64_t base = reinterpret_cast<uint64_t>(window);
-    CHECK(base >= kUserTop && base + window_size <= kTop && base % kPage == 0);
+    CHECK(placed(base, window_size));
     CHECK(faults_on_read(base + ram_off));
 
     std::string why;
@@ -510,6 +526,27 @@ void test_file_window(uint8_t* window, uint64_t window_size)
     close(fd);
 }
 
+// The iPhone's placement (low: below 2^39 where there is room, at or
+// above 2^38, 1 GiB aligned) and the end of the user address space
+void test_placement()
+{
+    CHECK(plat::user_top(1ull << 41) == kUserTop);
+    CHECK(plat::user_top(kUserTop) == kUserTop);
+    CHECK(plat::user_top(0x7000000000ull) == 0x7000000000ull);
+    CHECK(plat::user_top(0x7000004000ull) == 0x7000000000ull);
+    std::string why;
+    uint8_t* low = plat::place_window(4 * kPage, kPage, true, &why);
+    CHECK(low != nullptr);
+    if (!low) {
+        std::fprintf(stderr, "no low window: %s\n", why.c_str());
+        return;
+    }
+    const uint64_t b = reinterpret_cast<uint64_t>(low);
+    std::fprintf(stderr, "a low window at %p\n", static_cast<void*>(low));
+    CHECK(b >= VAN_BRIDGE_USER_TOP_MIN && b % kGiB == 0 && b + 4 * kPage <= kTop);
+    CHECK(faults_on_read(b));
+}
+
 void test_prefault(uint8_t* window, uint64_t window_size)
 {
     // RAM as the host makes it (one memory entry), four untouched host
@@ -601,14 +638,15 @@ int VAN_TEST_MAIN(int argc, char** argv)
     // [0, 2 pages) text, [2, 6) RAM, the rest a kernel virtual area
     const uint64_t window_size = 64 * kPage, ram_off = 2 * kPage, ram_size = 4 * kPage;
     std::string why;
-    uint8_t* window = plat::reserve_window(window_size, kPage, kUserTop, kTop, &why);
-    if (!window) {
-        // (an iPhone without extended virtual addressing: the task's
-        // addresses end below 2^39) a failure; the other checks still run,
-        // on a window anywhere
-        std::fprintf(stderr, "FAIL: %s; the other checks on a window below 2^39\n", why.c_str());
+    uint8_t* window = plat::place_window(window_size, kPage, false, &why);
+    if (window) {
+        std::fprintf(stderr, "the window at %p; the user address space ends at 0x%llx\n", static_cast<void*>(window),
+                     static_cast<unsigned long long>(plat::user_top(reinterpret_cast<uint64_t>(window))));
+    } else {
+        // (no room from 2^38 up) a failure; the other checks still run, on
+        // a window anywhere
+        std::fprintf(stderr, "FAIL: %s; the other checks on a window anywhere\n", why.c_str());
         g_failures++;
-        // (the platform's search starts at 1 TiB) a reservation as its own
         vm_address_t a = 0;
         if (vm_map(mach_task_self(), &a, window_size, kPage - 1, VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE,
                    VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) != KERN_SUCCESS) {
@@ -621,6 +659,7 @@ int VAN_TEST_MAIN(int argc, char** argv)
     test_window_and_ram(window, window_size, ram_off, ram_size);
     test_prefault(window, window_size);
     test_file_window(window, window_size);
+    test_placement();
     test_qos();
     test_time();
     test_fault_frame(reinterpret_cast<uint64_t>(window) + window_size - kPage);

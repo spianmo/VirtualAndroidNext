@@ -13,7 +13,7 @@
 #                    [--launcher <van-kernel>] [--suite common|android|board] [options]
 #   options: [--runs N] [--timeout S] [--mem SIZE]
 #            [--mode ptrace|seccomp|engine] [--append "<kernel arguments>"]
-#            [--host-page N] [--vcpus N] [--scratch <dir>]
+#            [--host-page N] [--vcpus N] [--low-window] [--scratch <dir>]
 #
 # Suites: common (the default) is the K1 boot test on the kernel of
 # common.fragment. android runs it on the kernel of common.fragment and
@@ -65,7 +65,9 @@
 # sleeping task run),
 # which must pass, and passes only if the
 # host refused no window call and the kernel made at most
-# WINDOW_CALL_LIMIT of them (maps and unmaps).
+# WINDOW_CALL_LIMIT of them (maps and unmaps). --low-window has the
+# launcher place the window below 2^39 as on an iPhone (the kernel's user
+# address space ending at it), which every run's host report must show.
 #
 # Each run boots a fresh copy of the rootfs with umlmode=<mode> and the
 # --append arguments; all scratch files (disk copy, umid directory, TMPDIR)
@@ -84,9 +86,10 @@ usage="usage: run-boot-test.sh --work <dir> [--refresh] [--rebuild] [--freestand
        | --kernel <linux> --rootfs <image> [--android] [--launcher <van-kernel>]
        [--suite common|android|board] [--runs N] [--timeout S] [--mem SIZE]
        [--mode ptrace|seccomp|engine] [--append \"<kernel arguments>\"] [--host-page N] [--vcpus N]
-       [--scratch <dir>]"
+       [--low-window] [--scratch <dir>]"
 work= kernel= rootfs= scratch= runs=1 timeout_s= mem= rebuild=0 refresh=0 mode=engine
 android_sysroot= android=0 suite=common append= freestanding=0 launcher= host_page=16384 vcpus=
+low_window=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -107,6 +110,7 @@ while [ $# -gt 0 ]; do
 	--launcher) launcher=$2; freestanding=1; shift 2 ;;
 	--host-page) host_page=$2; shift 2 ;;
 	--vcpus) vcpus=$2; shift 2 ;;
+	--low-window) low_window=--low-window; shift ;;
 	-h|--help) echo "$usage"; exit 0 ;;
 	*) echo "run-boot-test: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
 	esac
@@ -154,7 +158,10 @@ if [ "$freestanding" -eq 1 ]; then
 		echo "run-boot-test: --freestanding with --kernel needs --launcher <van-kernel>" >&2
 		exit 2
 	fi
-	fs_label=", freestanding, host page $host_page${vcpus:+, $vcpus vCPUs}"
+	fs_label=", freestanding, host page $host_page${vcpus:+, $vcpus vCPUs}${low_window:+, window below 2^39}"
+elif [ -n "$low_window" ]; then
+	echo "run-boot-test: --low-window needs the freestanding kernel" >&2
+	exit 2
 fi
 # The freestanding kernel's window calls per boot (maps and unmaps): its
 # page-table sync calls the host only for host pages that changed (about
@@ -326,6 +333,14 @@ check_log() {
 				echo "run-boot-test: the interrupt polling self-test did not run" >&2
 			return 1
 		}
+		if [ -n "$low_window" ]; then
+			local top
+			top=$(sed -n "s/^van-kernel: window at 0x[0-9a-f]*, [0-9]* MiB; the kernel's user address space ends at 0x\([0-9a-f]*\)$/\1/p" "$log" | head -n 1)
+			[ -n "$top" ] && [ $((0x$top)) -lt $((1 << 39)) ] || {
+				echo "run-boot-test: no window below 2^39 (--low-window)${top:+: the user address space ends at 0x$top}" >&2
+				return 1
+			}
+		fi
 		local calls
 		calls=$(sed -n 's/^van-kernel: window calls: \([0-9]*\) map, \([0-9]*\) unmap, [0-9]* protect, [0-9]* discard; \([0-9]*\) refused$/\1 \2 \3/p' "$log")
 		[ -n "$calls" ] || { echo "run-boot-test: the launcher reported no window calls" >&2; return 1; }
@@ -443,7 +458,7 @@ extensions = test
 EOF
 		if [ "$freestanding" -eq 1 ]; then
 			# shellcheck disable=SC2206
-			cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} "$kernel" "umlmode=$mode"
+			cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} $low_window "$kernel" "umlmode=$mode"
 			     "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
 			     "k1mode=$mode" "k1vcpus=${vcpus:-1}" k4battery=77 k4adb=5555 "k4words=two words"
 			     host_page_selftest irq_poll_selftest $append)
@@ -464,7 +479,7 @@ console.hvc0 = stdout
 log = stderr
 EOF
 		# shellcheck disable=SC2206
-		cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} "$kernel" "umlmode=$mode"
+		cmd=("$launcher" --host-page "$host_page" ${vcpus:+--vcpus "$vcpus"} $low_window "$kernel" "umlmode=$mode"
 		     "mem=$mem" "vanrt=$dir/vanrt.conf" root=/dev/vda rw init=/init console=hvc0
 		     "k1mode=$mode" "k1vcpus=${vcpus:-1}" host_page_selftest $smp_selftest
 		     irq_poll_selftest $append)
