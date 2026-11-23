@@ -38,7 +38,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -50,6 +53,7 @@
 #endif
 
 #include "a64_asm.h"
+#include "gadget_names.h"
 #include "internal.h"
 
 namespace {
@@ -860,6 +864,417 @@ void gen_ldst(Gen& g, int n, bool edges, bool align_faults) {
     }
 }
 
+// ---- pair gadgets ------------------------------------------------------------------------------
+//
+// The pairs class: each slot runs one entry of kPairs (gen/gen_gadgets.py's
+// PAIRS) as two instructions whose gadgets the translator pairs. A forward
+// variant (_f) reads the register the instruction before it wrote (an ADD
+// before a first); a second that has a forward variant but is not one never
+// reads the first's result, a second without one may. An SP gadget with the
+// alignment check (_c) is its block's first SP access (the slot starts a
+// block), one without follows an SP access. Branches go to the slot's end;
+// an indirect branch's target is computed or loaded by the first. A load
+// whose value the second uses as an address reads a pointer into the data
+// window that the slot stored, or an address below 0x8000 (unmapped on both
+// hosts: a page fault). Before each pair comes a separator that no pair
+// starts or ends with and whose result nothing reads. The class must
+// substitute every pair gadget in blocks that ran (on Darwin all but those
+// that read TPIDR_EL0, see pair_runs_here).
+
+constexpr uint32_t kNoReg = 99;
+
+bool forward_variant(van::Gid g) {
+    for (const auto& v : van::kFwdVariants)
+        if (v.f == g) return true;
+    return false;
+}
+bool has_forward(van::Gid g) {
+    for (const auto& v : van::kFwdVariants)
+        if (v.g == g) return true;
+    return false;
+}
+bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+bool ends(const std::string& s, const char* p) {
+    const size_t n = std::strlen(p);
+    return s.size() >= n && s.compare(s.size() - n, n, p) == 0;
+}
+
+// An entry of kPairs: its gadgets' names without the forward suffix.
+struct PairSpec {
+    size_t index;  // in kPairs
+    std::string a, b;
+    bool a_fwd, b_fwd;   // the forward variants
+    bool b_has_fwd;      // the second (not a forward variant) has one
+    bool tpidr;          // reads TPIDR_EL0
+};
+
+const std::vector<PairSpec>& pair_specs() {
+    static const std::vector<PairSpec> specs = [] {
+        std::vector<PairSpec> v;
+        auto base = [](van::Gid g) {
+            std::string n = van::kGadgetName[g];
+            if (forward_variant(g)) n.resize(n.size() - 2);  // "_f"
+            return n;
+        };
+        for (size_t i = 0; i < std::size(van::kPairs); ++i) {
+            const auto& p = van::kPairs[i];
+            if (p.a == van::G_COUNT) continue;
+            PairSpec s{i, base(p.a), base(p.b), forward_variant(p.a), forward_variant(p.b), has_forward(p.b), false};
+            s.tpidr = s.a == "mrs_tpidr" || s.b == "mrs_tpidr";
+            v.push_back(s);
+        }
+        return v;
+    }();
+    return specs;
+}
+
+// Whether the class can run the pair on this host: TPIDR_EL0 is the
+// guest's only in a case that sets it, which Darwin's harness cannot (the
+// host keeps its CPU number there).
+bool pair_runs_here(const PairSpec& p) {
+#if defined(__APPLE__)
+    return !p.tpidr;
+#else
+    (void)p;
+    return true;
+#endif
+}
+
+uint32_t ldst_reg(uint32_t size, bool load, uint32_t rt, uint32_t rn, uint32_t rm, uint32_t option, bool s) {
+    return (size << 30) | (load ? 0x38600800u : 0x38200800u) | (rm << 16) | (option << 13) | (uint32_t(s) << 12) |
+           (rn << 5) | rt;
+}
+
+// Where a load with an unsigned offset loads from, relative to its base.
+uint32_t load_offset(uint32_t w) { return ((w >> 10) & 0xfff) << (w >> 30); }
+
+struct PairSlot {
+    Gen& g;
+    const Mem& m;
+    std::vector<uint32_t> setup;  // before the separator
+    std::vector<uint32_t> body;   // the pair (a fused second takes two words)
+    std::vector<size_t> to_end;   // body words that branch to the slot's end
+    std::vector<std::pair<size_t, int32_t>> adr_to_end;  // setup ADRs of the slot's end (+ bytes)
+};
+
+// A register of the pool (not avoided, not 31) other than those given.
+uint32_t pool(Gen& g, std::initializer_list<uint32_t> no) {
+    for (;;) {
+        const uint32_t n = g.reg(false);
+        bool bad = false;
+        for (uint32_t x : no) bad |= x == n;
+        if (!bad) return n;
+    }
+}
+
+// Emits the instruction of gadget `name` (no _f suffix) into s.body. src:
+// the register of its operand that a forward variant reads (kNoReg: B for a
+// load's address, any register but `avoid` otherwise); others: kNoReg, or a
+// register its other source operands may read (sometimes do). Returns the
+// register it writes first (kNoReg: none); *dst2 the second one of a pair
+// load.
+uint32_t emit_pair_insn(PairSlot& s, const std::string& name, uint32_t src, uint32_t avoid, uint32_t others,
+                        uint32_t* dst2) {
+    using namespace a64;
+    Gen& g = s.g;
+    const Mem& m = s.m;
+    const uint32_t B = m.bases[0];
+    const bool given = src != kNoReg;
+    if (!given) src = pool(g, {avoid});
+    auto other = [&] { return others != kNoReg && g.r.chance(30) ? others : pool(g, {avoid}); };
+    const uint32_t d = pool(g, {avoid, src});
+    auto put = [&](uint32_t w) { s.body.push_back(w); };
+    auto rrr = [&](uint32_t op) { put(op | (other() << 16) | (src << 5) | d); return d; };
+    const bool x = ends(name, "_x");
+    // data processing
+    if (name == "mov_x" || name == "mov_w") return put(mov(d, src, x)), d;
+    if (name == "movc") return put(g.r.chance(70) ? movz(d, uint32_t(g.r.below(65536)), uint32_t(g.r.below(4)))
+                                                  : movn(d, uint32_t(g.r.below(65536)))), d;
+    if (name == "mrs_tpidr") return put(mrs(d, TPIDR_EL0)), d;
+    if (name == "add_imm_x" || name == "add_imm_w") return put(addi(d, src, uint32_t(g.r.below(4096)), x)), d;
+    if (name == "sub_imm_x" || name == "sub_imm_w") return put(subi(d, src, uint32_t(g.r.below(4096)), x)), d;
+    if (name == "subs_imm_x" || name == "subs_imm_w") return put(subsi(d, src, uint32_t(g.r.below(4096)), x)), d;
+    static const struct { const char* name; uint32_t op; } kRRR[] = {
+        {"add_none_x", 0x8B000000u}, {"sub_none_x", 0xCB000000u}, {"sub_none_w", 0x4B000000u},
+        {"subs_none_x", 0xEB000000u}, {"subs_none_w", 0x6B000000u}, {"and_none_w", 0x0A000000u},
+        {"eor_none_w", 0x4A000000u}, {"lsrv_x", 0x9AC02400u}, {"lsrv_w", 0x1AC02400u}, {"lslv_x", 0x9AC02000u},
+        {"udiv_x", 0x9AC00800u}, {"csel_w_cs", 0x1A802000u}, {"csel_x_cs", 0x9A802000u},
+    };
+    for (const auto& k : kRRR)
+        if (name == k.name) return rrr(k.op);
+    static const struct { const char* name; uint32_t op; } kShifted[] = {  // shift amount 1-31
+        {"orr_lsl_w", 0x2A000000u}, {"add_lsr_w", 0x0B400000u}, {"sub_lsr_w", 0x4B400000u},
+    };
+    for (const auto& k : kShifted)
+        if (name == k.name) return rrr(k.op | (uint32_t(g.r.range(1, 31)) << 10));
+    if (name == "madd_w" || name == "msub_x") {  // never MUL/MNEG (ra is not ZR)
+        const uint32_t ra = other();
+        return rrr((name == "madd_w" ? 0x1B000000u : 0x9B008000u) | (ra << 10));
+    }
+    if (name == "orr_imm_x")
+        return put(0xB2400000u | (uint32_t(g.r.below(64)) << 16) | (uint32_t(g.r.below(63)) << 10) | (src << 5) | d), d;
+    if (name == "rev_x") return put(0xDAC00C00u | (src << 5) | d), d;
+    if (name == "lsl_amt_w" || name == "lsr_amt_w" || name == "lsl_amt_x" || name == "lsr_amt_x") {
+        const uint32_t bits = x ? 64 : 32, sh = uint32_t(g.r.range(1, bits - 1));
+        const bool lsl = name[2] == 'l';
+        const uint32_t immr = lsl ? bits - sh : sh, imms = lsl ? bits - 1 - sh : bits - 1;
+        return put((x ? 0xD3400000u : 0x53000000u) | (immr << 16) | (imms << 10) | (src << 5) | d), d;
+    }
+    if (name == "ubfm_w") {  // not an LSL, LSR, UXTB or UXTH
+        uint32_t immr, imms;
+        do {
+            immr = uint32_t(g.r.range(1, 30));
+            imms = uint32_t(g.r.range(1, 29));
+        } while (imms + 1 == immr);
+        return put(0x53000000u | (immr << 16) | (imms << 10) | (src << 5) | d), d;
+    }
+    if (name == "bfm_x")
+        return put(0xB3400000u | (uint32_t(g.r.below(64)) << 16) | (uint32_t(g.r.below(64)) << 10) | (src << 5) | d), d;
+    // loads and stores: through the data window's base B, a load also
+    // through a given address register
+    static const struct { const char* name; uint32_t size; bool load; } kOff[] = {
+        {"ldrx_off", 3, true}, {"ldrw_off", 2, true}, {"ldrb_off", 0, true},
+        {"strx_off", 3, false}, {"strw_off", 2, false}, {"strb_off", 0, false},
+    };
+    for (const auto& k : kOff)
+        if (name == k.name) {
+            const uint32_t off = uint32_t(g.r.below(512)) << k.size;
+            if (k.load) return put(ldr_u(k.size, d, given ? src : B, off)), d;
+            return put(str_u(k.size, src, B, off)), kNoReg;
+        }
+    if (name == "ldrb_post" || name == "ldrh_pre") {  // writeback to a base other than B
+        const uint32_t wb = m.bases[1 + g.r.below(2)];
+        const uint32_t imm = uint32_t(g.r.range(-64, 63)) & 0x1ff;
+        return put((name == "ldrb_post" ? 0x38400400u : 0x78400C00u) | (imm << 12) | (wb << 5) | d), d;
+    }
+    static const struct { const char* name; uint32_t size; bool load; uint32_t option; bool s; } kReg[] = {
+        {"ldrw_reg_lsl_s2", 2, true, 3, true}, {"ldrw_reg_uxtw_s2", 2, true, 2, true},
+        {"ldrx_reg_uxtw_s3", 3, true, 2, true}, {"ldrh_reg_lsl_s1", 1, true, 3, true},
+        {"strh_reg_lsl_s1", 1, false, 3, true}, {"strw_reg_lsl_s0", 2, false, 3, false},
+        {"strw_reg_uxtw_s2", 2, false, 2, true},
+    };
+    for (const auto& k : kReg)
+        if (name == k.name) {  // the index register holds 0-255 (set in the setup)
+            s.setup.push_back(movz(m.index, uint32_t(g.r.below(256))));
+            return put(ldst_reg(k.size, k.load, k.load ? d : src, B, m.index, k.option, k.s)), k.load ? d : kNoReg;
+        }
+    if (name == "ldpx_off" || name == "ldpw_off" || name == "ldpx_off_sp" || name == "ldpx_off_sp_c") {
+        const uint32_t t2 = pool(g, {avoid, src, d});
+        const uint32_t rn = ends(name, "_off") ? B : SP;
+        if (dst2) *dst2 = t2;
+        if (name == "ldpw_off")
+            return put(0x29400000u | ((uint32_t(g.r.range(-32, 31)) & 0x7f) << 15) | (t2 << 10) | (rn << 5) | d), d;
+        return put(ldp_x(d, t2, rn, int32_t(g.r.range(-32, 31)) * 8)), d;
+    }
+    if (name == "stpq_v_off")
+        return put(stp_q(uint32_t(g.r.below(32)), uint32_t(g.r.below(32)), B, int32_t(g.r.range(-32, 31)) * 16)),
+               kNoReg;
+    if (name == "stpx_off_sp" || name == "stpx_off_sp_c")
+        return put(stp_x(src, other(), SP, int32_t(g.r.range(-32, 31)) * 8)), kNoReg;
+    if (name == "stpx_pre_sp_c") return put(stp_pre(src, other(), -16)), kNoReg;
+    if (name == "strx_pre_sp_c") return put(0xF8000C00u | ((uint32_t(-16) & 0x1ff) << 12) | (31u << 5) | src), kNoReg;
+    if (name == "ldpx_post_sp") {
+        const uint32_t t2 = pool(g, {avoid, src, d});
+        if (dst2) *dst2 = t2;
+        return put(ldp_post(d, t2, 16)), d;
+    }
+    if (name == "ldrx_off_sp") return put(ldr_u(3, d, SP, uint32_t(g.r.below(64)) * 8)), d;
+    if (name == "strx_off_sp") return put(str_u(3, src, SP, uint32_t(g.r.below(64)) * 8)), kNoReg;
+    // branches to the slot's end
+    static const char* const kCond[] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs",
+                                        "vc", "hi", "ls", "ge", "lt", "gt", "le"};
+    auto cond_of = [&](const std::string& c) {
+        for (uint32_t i = 0; i < 14; ++i)
+            if (c == kCond[i]) return i;
+        std::fprintf(stderr, "pairs: no condition in %s\n", name.c_str());
+        std::abort();
+    };
+    auto branch = [&](uint32_t w) { s.to_end.push_back(s.body.size()); put(w); return kNoReg; };
+    if (name == "b") return branch(b(0));
+    if (name == "bl") return branch(bl(0));
+    if (starts(name, "bcc_")) return branch(bcond(cond_of(name.substr(4)), 0));
+    if (name == "cbz_x" || name == "cbz_w") return branch(cbz(src, 0, x));
+    if (name == "cbnz_x" || name == "cbnz_w") return branch(cbnz(src, 0, x));
+    if (name == "tbz" || name == "tbnz") {
+        const uint32_t bit = uint32_t(g.r.below(64));
+        return branch((name == "tbz" ? 0x36000000u : 0x37000000u) | ((bit >> 5) << 31) | ((bit & 31) << 19) | src);
+    }
+    if (starts(name, "fcb_cmp_reg_x_")) {
+        put(cmpr(src, other(), true));
+        return branch(bcond(cond_of(name.substr(14)), 0));
+    }
+    if (starts(name, "fcb_cmp_imm_w_")) {
+        put(cmpi(src, uint32_t(g.r.below(4096)), false));
+        return branch(bcond(cond_of(name.substr(14)), 0));
+    }
+    if (name == "ret") return put(ret(src)), kNoReg;
+    if (name == "br") return put(br(src)), kNoReg;
+    if (name == "blr") return put(blr(src)), kNoReg;
+    std::fprintf(stderr, "pairs: no encoding for gadget %s (gen_gadgets.py's PAIRS changed?)\n", name.c_str());
+    std::abort();
+}
+
+bool is_mem(const std::string& n) {
+    return starts(n, "ldr") || starts(n, "str") || starts(n, "ldp") || starts(n, "stp");
+}
+bool is_sp(const std::string& n) { return ends(n, "_sp") || ends(n, "_sp_c"); }
+
+void gen_pairs(Gen& g, int slots) {
+    using namespace a64;
+    g.avoid[30] = true;  // BL and BLR write it
+    Mem m;
+    setup_bases(g, m, false);
+    const uint32_t B = m.bases[0];
+    // TPIDR_EL0 is the guest's only in a case that sets it; such a case has
+    // only pairs that read it, which never fault (the harness's signal
+    // handler runs on the host's thread pointer). Linux only.
+#if defined(__APPLE__)
+    const bool tp_case = false;
+#else
+    const bool tp_case = g.r.chance(3);
+#endif
+    g.c.tpidr = tp_case;
+    static const auto lists = [] {
+        std::vector<const PairSpec*> l[2];
+        for (const PairSpec& p : pair_specs()) l[p.tpidr].push_back(&p);
+        return std::vector<std::vector<const PairSpec*>>{l[0], l[1]};
+    }();
+    const auto& list = lists[tp_case];
+    if (list.empty()) return;
+    static const auto alu = forms_where(is_alu);
+    const uint32_t Z = pool(g, {}), S = pool(g, {Z});
+    g.avoid[Z] = g.avoid[S] = true;
+    const uint32_t separator = 0xCA000000u | (S << 16) | (Z << 5) | Z;  // eor xZ, xZ, xS
+    for (int k = 0; k < slots && g.c.seq.size() < 500; ++k) {
+        const PairSpec& p = *list[g.r.below(list.size())];
+        PairSlot s{g, m, {}, {}, {}, {}};
+        // a checked SP access is the block's first, an unchecked one follows one
+        const bool sp_check = ends(p.a, "_sp_c") || ends(p.b, "_sp_c");
+        if (sp_check || g.r.chance(40)) s.setup.push_back(b(1));  // a new block starts behind it
+        if (!sp_check && (is_sp(p.a) || is_sp(p.b)))
+            s.setup.push_back(ldr_u(3, pool(g, {}), SP, uint32_t(g.r.below(64)) * 8));
+        // a forward variant first reads what an ADD (a producer) wrote: an
+        // address in the window for a load
+        std::vector<uint32_t> pre;
+        uint32_t pd = kNoReg, poff = 0;
+        if (p.a_fwd) {
+            pd = pool(g, {});
+            if (is_mem(p.a)) {
+                poff = uint32_t(g.r.below(64)) * 8;
+                pre.push_back(addi(pd, B, poff));
+            } else {
+                pre.push_back(addi(pd, pool(g, {pd}), uint32_t(g.r.below(4096))));
+            }
+        }
+        // the first; its result is the second's address or branch target when
+        // the second uses it so
+        const bool b_addr = p.b_fwd && is_mem(p.b);
+        const bool b_ind = p.b == "ret" || p.b == "br" || p.b == "blr";
+        const bool a_addsub = p.a == "add_imm_x" || p.a == "sub_imm_x";
+        uint32_t a2 = kNoReg;
+        const uint32_t ad = emit_pair_insn(s, p.a, p.a_fwd ? pd : b_addr && a_addsub ? B : kNoReg, kNoReg, pd, &a2);
+        if (s.body.size() != 1) {
+            std::fprintf(stderr, "pairs: %s is not one instruction\n", p.a.c_str());
+            std::abort();
+        }
+        uint32_t& aw = s.body[0];
+        const uint32_t a_rn = (aw >> 5) & 31;
+        // a load's address: [B + poff + its offset] (B or the producer's B + poff)
+        const uint32_t a_at = poff + (is_mem(p.a) ? load_offset(aw) : 0);
+        uint32_t target = ad;
+        if (b_addr) {
+            if (p.a == "ldrx_off") {  // a pointer into the window
+                s.setup.push_back(str_u(3, B, B, a_at));
+            } else if (p.a == "ldrw_off" || p.a == "ldrb_off") {  // an address below 0x8000
+                const uint32_t t = pool(g, {});
+                s.setup.push_back(movz(t, 0x1000 + uint32_t(g.r.below(0x5000))));
+                s.setup.push_back(str_u(aw >> 30, t, B, a_at));
+            } else if (p.a == "movc") {  // an address below 0x8000
+                aw = movz(ad, 0x1000 + uint32_t(g.r.below(0x5000)));
+            } else if (!a_addsub) {
+                std::fprintf(stderr, "pairs: no address from %s for %s\n", p.a.c_str(), p.b.c_str());
+                std::abort();
+            }
+        }
+        if (b_ind) {
+            if (p.a == "add_imm_x") {  // the target minus a multiple of 4 plus it
+                const uint32_t k4 = 4 * uint32_t(g.r.range(1, 8));
+                aw = addi(ad, a_rn, k4);
+                s.adr_to_end.push_back({s.setup.size(), -int32_t(k4)});
+                s.setup.push_back(adr(a_rn, 0));
+            } else if (p.a == "bfm_x") {  // a copy of the target (BFXIL #0, #64)
+                aw = 0xB3400000u | (63u << 10) | (a_rn << 5) | ad;
+                s.adr_to_end.push_back({s.setup.size(), 0});
+                s.setup.push_back(adr(a_rn, 0));
+            } else if (p.a == "ldrx_off") {  // the target in memory
+                const uint32_t t = pool(g, {});
+                s.adr_to_end.push_back({s.setup.size(), 0});
+                s.setup.push_back(adr(t, 0));
+                s.setup.push_back(str_u(3, t, B, a_at));
+            } else if (p.a == "ldpx_post_sp") {  // the target pushed, its second register
+                const uint32_t t = pool(g, {});
+                s.adr_to_end.push_back({s.setup.size(), 0});
+                s.setup.push_back(adr(t, 0));
+                s.setup.push_back(stp_pre(t, t, -16));
+                target = a2;
+            } else {
+                std::fprintf(stderr, "pairs: no branch target from %s for %s\n", p.a.c_str(), p.b.c_str());
+                std::abort();
+            }
+        } else if (p.a == "ldpx_post_sp") {  // the pair it loads pushed first
+            s.setup.push_back(stp_pre(pool(g, {}), pool(g, {}), -16));
+        }
+        // the second: a forward variant reads the first's result, a gadget
+        // with a forward variant never reads it, one without may
+        if (p.b_fwd || b_ind) {
+            emit_pair_insn(s, p.b, p.b_fwd ? ad : target, kNoReg, kNoReg, nullptr);
+        } else if (p.b_has_fwd || ad == kNoReg) {
+            emit_pair_insn(s, p.b, kNoReg, ad, kNoReg, nullptr);
+        } else {
+            emit_pair_insn(s, p.b, g.r.chance(50) ? ad : kNoReg, kNoReg, ad, nullptr);
+        }
+        // instructions a taken branch skips
+        std::vector<uint32_t> fill;
+        for (int i = int(g.r.below(3)); i > 0; --i) fill.push_back(random_alu(g, alu, 31, 0));
+        // setup, separator, producer, the pair, fillers; branches to the end
+        std::vector<uint32_t> words = s.setup;
+        words.push_back(separator);
+        words.insert(words.end(), pre.begin(), pre.end());
+        const size_t at = words.size();
+        words.insert(words.end(), s.body.begin(), s.body.end());
+        words.insert(words.end(), fill.begin(), fill.end());
+        const size_t end = words.size();
+        for (size_t f : s.to_end) {
+            uint32_t& w = words[at + f];
+            const uint32_t delta = uint32_t(end - (at + f));
+            if ((w & 0x7C000000u) == 0x14000000u) w |= delta & 0x3ffffff;          // B, BL
+            else if ((w & 0x7E000000u) == 0x36000000u) w |= (delta & 0x3fff) << 5;  // TBZ, TBNZ
+            else w |= (delta & 0x7ffff) << 5;                                      // B.cond, CBZ, CBNZ
+        }
+        for (const auto& [i, adj] : s.adr_to_end) words[i] = adr(words[i] & 31, int32_t(end - i) * 4 + adj);
+        for (uint32_t w : words) g.put(w);
+    }
+}
+
+// The pair gadgets in the blocks of the address space (the blocks the case
+// ran): counts per kPairs entry.
+void count_pairs(van_aspace* as, std::vector<uint64_t>& hits) {
+    static const auto by_addr = [] {
+        std::vector<std::pair<uint64_t, uint32_t>> v;
+        for (const PairSpec& p : pair_specs()) v.push_back({van::gaddr(van::kPairs[p.index].p), uint32_t(p.index)});
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    hits.resize(std::size(van::kPairs));
+    std::lock_guard<van::EngineMutex> lock(as->e->mu);
+    as->blocks.for_each([&](uint64_t, const van::Block* b) {
+        for (uint32_t i = 0; i < b->nwords; ++i) {
+            const auto it = std::lower_bound(by_addr.begin(), by_addr.end(), std::make_pair(b->stream[i], 0u));
+            if (it != by_addr.end() && it->first == b->stream[i]) hits[it->second]++;
+        }
+    });
+}
+
 // ---- system instructions -----------------------------------------------------------------------
 
 void gen_sys(Gen& g, int n, bool tpidr) {
@@ -1382,6 +1797,7 @@ struct Stats {
     uint64_t cases = 0, insns = 0, mismatches = 0, native_faults = 0, native_sigill = 0,
              host_only = 0, fused_cas = 0, sp_align = 0;
     std::vector<uint64_t> reached = std::vector<uint64_t>(van::F_COUNT, 0);  // per form
+    std::vector<uint64_t> pair_hits;  // pairs class: per kPairs entry, its gadget in the blocks that ran
 };
 
 void dump(const Case& c, size_t end) {
@@ -1453,6 +1869,7 @@ bool compare_case(const Case& c, const char* cls, van_cpu* cpu, van_aspace* as, 
         dump(c, end);
         std::exit(1);
     }
+    if (!std::strcmp(cls, "pairs")) count_pairs(as, s.pair_hits);
 
     s.cases++;
     s.insns += c.seq.size();
@@ -1496,8 +1913,9 @@ bool compare_case(const Case& c, const char* cls, van_cpu* cpu, van_aspace* as, 
 #if defined(__APPLE__)
         // Darwin reports alignment faults and accesses to PROT_NONE pages both
         // as SIGBUS/BUS_ADRALN, so in the guard either exit is accepted (the
-        // build server's run checks the kind strictly).
-        const bool native_align = !in_guard(nr.addr);
+        // build server's run checks the kind strictly); unmapped addresses
+        // give SIGSEGV.
+        const bool native_align = nr.sig == SIGBUS && !in_guard(nr.addr);
         const bool either = nr.sig == SIGBUS && in_guard(nr.addr) && kind == VAN_EXIT_ALIGNMENT;
 #else
         const bool native_align = nr.sig == SIGBUS && nr.code == BUS_ADRALN;
@@ -1756,6 +2174,7 @@ int main(int argc, char** argv) {
         {"atomic_fault", [](Gen& g) { gen_atomic(g, int(g.r.range(1, 6)), true); }},
         {"excl", [](Gen& g) { gen_excl(g, int(g.r.range(1, 12)), false); }},
         {"svc", [](Gen& g) { gen_svc(g, int(g.r.range(1, 16))); }},
+        {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
     };
     Rng pool_rng(seed ^ 0x5eed);
     int failed = 0;
@@ -1785,6 +2204,19 @@ int main(int argc, char** argv) {
             failed = 1;
         } else if (!std::strcmp(k.name, "excl")) {
             std::printf("excl       fused CAS-loop heads translated: %" PRIu64 "\n", s.fused_cas);
+        }
+        if (!std::strcmp(k.name, "pairs")) {  // every pair gadget this host can run, substituted
+            size_t listed = 0, hit = 0;
+            s.pair_hits.resize(std::size(van::kPairs));
+            for (const PairSpec& p : pair_specs()) {
+                if (!pair_runs_here(p)) continue;
+                ++listed;
+                if (s.pair_hits[p.index]) ++hit;
+                else if (s.cases >= 100)
+                    std::fprintf(stderr, "pairs: %s never substituted\n", van::kGadgetName[van::kPairs[p.index].p]);
+            }
+            std::printf("pairs      pair gadgets substituted: %zu of %zu\n", hit, listed);
+            if (s.cases >= 100 && hit < listed) failed = 1;
         }
         if (!std::strcmp(k.name, "align") && s.cases >= 100 && s.sp_align == 0) {
             std::fprintf(stderr, "align: no case raised an SP alignment fault\n");
