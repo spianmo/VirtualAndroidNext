@@ -243,8 +243,11 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   state, and the thread and NEON states, to the kernel's fault hook and
   resumes at the pc it returns (fixup, emulated access, or retry after
   mapping); about 2 us per fault. No Mach exception port is installed for
-  them. The vCPU thread never blocks the two signals (a blocked synchronous
-  fault hangs).
+  them, but an attached debugger gets each one first as a Mach exception
+  (`EXC_BAD_ACCESS`), whatever the signal mask, and stops on it unless
+  told to pass it on (app/README.md, The guest on the Simulator: the
+  scheme's LLDB init file). The vCPU thread never blocks the two signals
+  (a blocked synchronous fault hangs).
 - Time: mach absolute time (uptime: it stops in system sleep, as Linux's
   `CLOCK_MONOTONIC`), a kqueue timer thread with an absolute
   `EVFILT_TIMER` on it without coalescing, the idle wait

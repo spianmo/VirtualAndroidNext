@@ -434,6 +434,17 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac the
   boot can take minutes and a system ANR dialog can cover the launcher,
   where the test then fails.
+- Under a debugger (a run from Xcode: the scheme launches the app under
+  LLDB) every fault the guest's kernel takes and handles itself (its
+  fault hook, `SIGSEGV` and `SIGBUS` in kernel code) first stops the
+  debugger as a Mach exception (`EXC_BAD_ACCESS`), whatever the signal
+  mask. The scheme's Run and Test name `Config/Guest.lldbinit` as their
+  LLDB init file (instead of `~/.lldbinit`), which passes them on
+  (`settings set platform.plugin.darwin.ignored-exceptions
+  EXC_BAD_ACCESS|EXC_BAD_INSTRUCTION`, `process handle SIGSEGV SIGBUS -n
+  false -s false -p true`); the debugger then stops on no crash of the
+  app either (the host's report of a fault outside the kernel is on the
+  console). `simctl launch` (below) attaches no debugger.
 - By hand (Debug): `xcrun simctl launch <udid> <bundle id> -VANAutoStart
   YES -VANAdbPort N [-VANResetData YES] [-VANReadbackPeriod 10]`; the logs
   are in the data container's `Documents/logs/<image>/`, the guest's adb

@@ -232,14 +232,18 @@ targets:
         TEST_TARGET_NAME: VirtualAndroidNext
 
 schemes:
+  # Run and Test under LLDB pass the guest kernel's handled faults on
+  # (Config/Guest.lldbinit; README.md, The guest on the Simulator)
   VirtualAndroidNext:
     build:
       targets:
         VirtualAndroidNext: all
     run:
       config: Debug
+      customLLDBInit: $(SRCROOT)/Config/Guest.lldbinit
     test:
       config: Debug
+      customLLDBInit: $(SRCROOT)/Config/Guest.lldbinit
       gatherCoverageData: false
       targets:
         - VirtualAndroidNextTests

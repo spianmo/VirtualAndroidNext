@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# LLDB init file of the VirtualAndroidNext scheme's Run and Test
+# (project.yml, customLLDBInit; Xcode reads it instead of ~/.lldbinit): the
+# faults the guest's kernel takes and handles itself (its fault hook, on
+# SIGSEGV and SIGBUS in kernel code) go on to the app without stopping, as
+# the Mach exception and as the signal. No crash of the app stops the
+# debugger either: the host reports a fault outside the kernel on the
+# console.
+settings set platform.plugin.darwin.ignored-exceptions EXC_BAD_ACCESS|EXC_BAD_INSTRUCTION
+process handle SIGSEGV SIGBUS -n false -s false -p true
