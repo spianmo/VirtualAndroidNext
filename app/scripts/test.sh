@@ -26,9 +26,15 @@
 # English, emoji; QuickPath's introduction marked as shown, which would
 # cover the keys; the Simulator booted again when they changed), the app
 # installed, the image cloned into its store, the guest's adb forward on
-# 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac. The result bundle
-# and its attachments (screenshots) go to
-# <derived>/logs/simulator-tests.xcresult and simulator-attachments/.
+# 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
+# must then show GuestUITests passed (not skipped) with the composition
+# checked (scripts/check-ui-results.py), and the guest's own Simulator is
+# shut down at the end when this run booted it. Step 5 runs while this
+# user's other runs of it wait (an flock(2) on
+# $TMPDIR/VirtualAndroidNext-simulator.lock, up to VAN_SIMULATOR_LOCK_WAIT
+# seconds, default 3600). The result bundle and its attachments
+# (screenshots) go to <derived>/logs/simulator-tests.xcresult and
+# simulator-attachments/.
 # Exit status: 0 all steps passed, 1 a step failed, 2 no iPhone Simulator is
 # available for step 5.
 set -euo pipefail
@@ -103,6 +109,56 @@ if [ "$with_simulator" = 0 ]; then
     exit 0
 fi
 
+# One Simulator step at a time for this user: checkouts and sessions share
+# the guest's Simulator, which a run shuts down, installs into and tests
+# on. A helper process holds the lock while this script runs (it ends with
+# it); the wait is bounded.
+lock_file="${TMPDIR:-/tmp}/VirtualAndroidNext-simulator.lock"
+lock_state="$logs/simulator-lock.state"
+rm -f "$lock_state"
+python3 -I -c '
+import fcntl, os, sys, time
+path, wait, parent, state = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+def say(text):
+    with open(state + ".tmp", "w") as out:
+        out.write(text + "\n")
+    os.replace(state + ".tmp", state)
+f = open(path, "a+")
+deadline = time.monotonic() + wait
+while True:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline or os.getppid() != parent:
+            f.seek(0)
+            say("busy " + (f.read().strip() or "a run"))
+            sys.exit(1)
+        time.sleep(2)
+f.seek(0)
+f.truncate()
+f.write("pid %d\n" % parent)
+f.flush()
+say("locked")
+while os.getppid() == parent:
+    time.sleep(1)
+' "$lock_file" "${VAN_SIMULATOR_LOCK_WAIT:-3600}" "$$" "$lock_state" </dev/null >/dev/null 2>&1 &
+lock_pid=$!
+trap 'kill "$lock_pid" 2>/dev/null || true' EXIT
+waited=0
+while :; do
+    if [ -f "$lock_state" ]; then
+        read -r lock_what lock_rest <"$lock_state"
+        [ "$lock_what" = locked ] && break
+        echo "$0: the Simulator step of another run ($lock_rest) still holds $lock_file" >&2
+        exit 1
+    fi
+    kill -0 "$lock_pid" 2>/dev/null || { echo "$0: the Simulator lock failed ($lock_file)" >&2; exit 1; }
+    [ "$waited" != 5 ] || echo "== waiting for another run's Simulator step ($lock_file)"
+    sleep 1
+    waited=$((waited + 1))
+done
+
 # The Simulator's UDID: VAN_SIMULATOR (a UDID or a name); else the guest's
 # tests' own Simulator, created when it is missing; else the first
 # available iPhone of the newest iOS runtime
@@ -135,6 +191,7 @@ elif not want or create:
         print(("create %s %s" % (iphone[1]["deviceTypeIdentifier"], iphone[0])) if create else iphone[1]["udid"])
 ' "$want" "$create")
 simulator=$pick
+own=$create
 if [ "${pick%% *}" = create ]; then
     read -r _ device_type runtime <<<"$pick"
     echo "== Simulator \"$guest_simulator\" created ($device_type, $runtime)"
@@ -163,7 +220,11 @@ if [ -n "$image" ]; then
     [ -f "$image/manifest.json" ] || { echo "$0: $image is not an installed image" >&2; exit 1; }
     image=$(cd "$image" && pwd)
     # the Simulator booted (an error when it runs already), the app
-    # installed (its data is kept), the image in the app's store
+    # installed (its data is kept), the image in the app's store; the
+    # guest's own Simulator shut down at the end when this run booted it
+    if [ "$own" = 1 ] && "$timeout" 120 xcrun simctl list devices booted </dev/null | grep -F "($simulator)" >/dev/null; then
+        own=0
+    fi
     "$timeout" 300 xcrun simctl boot "$simulator" </dev/null >/dev/null 2>&1 || true
     run simulator-boot 600 xcrun simctl bootstatus "$simulator" -b
     # the keyboards of the composition test (GuestUITests): Pinyin first
@@ -211,6 +272,7 @@ if [ -n "$image" ]; then
     export TEST_RUNNER_VAN_UI_GUEST=1 TEST_RUNNER_VAN_UI_ADB_PORT=${VAN_UI_ADB_PORT:-15571} \
         TEST_RUNNER_VAN_UI_PINYIN=1
 else
+    own=0
     echo "== GuestUITests skipped (no VAN_UI_GUEST_IMAGE)"
 fi
 result="$logs/simulator-tests.xcresult"
@@ -224,6 +286,23 @@ if [ -d "$result" ]; then
     "$timeout" 300 xcrun xcresulttool export attachments --path "$result" \
         --output-path "$logs/simulator-attachments" </dev/null >/dev/null 2>&1 ||
         echo "test.sh: no attachments exported" >&2
+fi
+# xcodebuild counts a skipped test as passed: the guest's test ran and
+# checked what it checks
+if [ "$rc" = 0 ] && [ -n "$image" ]; then
+    guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
+    set --
+    for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" composing \
+        "composition committed"; do
+        set -- "$@" --attached "$guest_test=$a"
+    done
+    echo "== simulator-results"
+    "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$result" --passed "$guest_test" \
+        "$@" --not-noted "$guest_test=no composition checked" </dev/null || rc=1
+fi
+if [ "$own" = 1 ]; then
+    echo "== Simulator \"$guest_simulator\" shut down"
+    "$timeout" 300 xcrun simctl shutdown "$simulator" </dev/null >/dev/null 2>&1 || true
 fi
 [ "$rc" = 0 ] || exit "$rc"
 echo "== all app checks passed"

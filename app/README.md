@@ -355,7 +355,7 @@ app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
 app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
-app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port 5555]
+app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -368,8 +368,9 @@ app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port
   place.
 - On the phone: open VirtualAndroid, tap the Device tab, then Start;
   Android shows its boot, then the launcher.
-- `device-ui-test.sh` builds the app (Debug, or `--configuration
-  Release`) and `GuestUITests` in a fresh derived-data directory and runs
+- `device-ui-test.sh` builds the app (Debug: Release builds ignore the
+  launch argument that sets the guest's adb port, `-VANAdbPort`) and
+  `GuestUITests` in a fresh derived-data directory and runs
   it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
   guest on the Simulator below, with the guest's adb forward on the
   device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
@@ -436,13 +437,24 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
   keys compose nothing the test fails and names what the keyboard shows),
   without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden. A hardware keyboard is
+  button again, the keyboard hidden. `test.sh` then reads the result
+  bundle (`scripts/check-ui-results.py`): the run fails unless
+  `GuestUITests` passed, not skipped, with every screenshot and no note
+  that the composition was left out (xcodebuild counts a skipped test as
+  passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
   `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac the
   boot can take minutes and a system ANR dialog can cover the launcher,
   where the test then fails.
+- One Simulator step of `test.sh` runs at a time for the user (an
+  `flock(2)` on `$TMPDIR/VirtualAndroidNext-simulator.lock`, held while
+  the script runs; another run waits up to `VAN_SIMULATOR_LOCK_WAIT`
+  seconds, default 3600, then fails), as runs from several checkouts share
+  the guest's Simulator; `test.sh` shuts that Simulator down at the end
+  when it booted it (its data, about 4 GB with the image's instance,
+  stays).
 - Under a debugger (a run from Xcode: the scheme launches the app under
   LLDB) every fault the guest's kernel takes and handles itself (its
   fault hook, `SIGSEGV` and `SIGBUS` in kernel code) first stops the
