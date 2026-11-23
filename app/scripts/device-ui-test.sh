@@ -8,9 +8,10 @@
 # scripts/build-core.sh --runtime) and its UI-test runner in a fresh
 # derived-data directory, runs GuestUITests on the device with
 # TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the screenshots
-# it attached:
+# it attached; --pinyin (the iPhone's current keyboard is Pinyin) also
+# checks a composition typed on it:
 #
-#   app/scripts/device-ui-test.sh <output dir> [--configuration Debug|Release] [--adb-port N]
+#   app/scripts/device-ui-test.sh <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin]
 #
 #   <output dir>/result.xcresult   the result bundle
 #   <output dir>/attachments/      the device screenshots (launcher, after the tap)
@@ -24,14 +25,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 app="$root/app"
 timeout="$root/tools/dev/timeout"
-usage="usage: $0 <output dir> [--configuration Debug|Release] [--adb-port N] (the port: Debug only)"
+usage="usage: $0 <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin] (the port: Debug only)"
 [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
 out=$1
 shift
-port= configuration=Debug
+port= configuration=Debug pinyin=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --adb-port) port=$2; shift 2 ;;
+        --pinyin) pinyin=1; shift ;;
         --configuration) configuration=$2; shift 2 ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
@@ -57,6 +59,7 @@ set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -
 # TEST_RUNNER_<name> in xcodebuild's environment is <name> in the runner's
 export TEST_RUNNER_VAN_UI_GUEST=1
 [ -z "$port" ] || export TEST_RUNNER_VAN_UI_ADB_PORT="$port"
+[ "$pinyin" = 0 ] || export TEST_RUNNER_VAN_UI_PINYIN=1
 rc=0
 "$root/tools/dev/ios-device" xcodebuild "$@" test >"$out/xcodebuild.log" 2>&1 || rc=$?
 grep -E "Test Case|error:|Executed|Test skipped" "$out/xcodebuild.log" | sed -E 's/[A-Z0-9]{10}\./<team>./g' || true

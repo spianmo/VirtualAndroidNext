@@ -13,9 +13,12 @@
 // uiautomator has it) focuses a text field, the keyboard button shows the
 // iOS keyboard, and text typed on it reaches the field: "android" as keys,
 // then CJK text through the guest's clipboard and paste (a screenshot);
-// with a Pinyin keyboard (a Chinese language) a composition typed on its
-// keys is shown over the display, nothing reaches the guest until its
-// candidate is chosen, and then the candidate does (screenshots). The
+// with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1: scripts/test.sh sets
+// it once it set the Simulator's keyboard to Pinyin; device-ui-test.sh
+// --pinyin) a composition typed on the Pinyin keyboard's keys is shown over
+// the display, nothing reaches the guest until its candidate is chosen,
+// and then the candidate does (screenshots); without it the test says it
+// did not check that. The
 // guest's state is read through its adb forward on
 // 127.0.0.1:VAN_UI_ADB_PORT (default 15555; GuestAdb). Each wait is
 // bounded.
@@ -28,6 +31,7 @@ final class GuestUITests: XCTestCase {
     private static let cjk = "你好"
 
     private var port: UInt16 = 15555
+    private var pinyin = false
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -36,6 +40,7 @@ final class GuestUITests: XCTestCase {
             throw XCTSkip("set TEST_RUNNER_VAN_UI_GUEST=1 to boot the guest (a build with its frameworks)")
         }
         if let p = env["VAN_UI_ADB_PORT"].flatMap(UInt16.init) { port = p }
+        pinyin = env["VAN_UI_PINYIN"] == "1"
     }
 
     @MainActor
@@ -110,15 +115,17 @@ final class GuestUITests: XCTestCase {
         XCTAssertEqual(state.label, "Running")
     }
 
-    /// An input method's composition: where the Simulator's (or the
-    /// iPhone's) language is Chinese its default keyboard is Pinyin, whose
-    /// keys n, i, h, a, o compose "ni hao" (marked text: shown over the
-    /// display, nothing sent), and whose candidate 你好 commits it (pasted).
-    /// Elsewhere the test notes that it did not run this.
+    /// An input method's composition, with VAN_UI_PINYIN=1: the current
+    /// keyboard is Pinyin, whose keys n, i, h, a, o compose "ni hao"
+    /// (marked text: shown over the display, nothing sent), and whose
+    /// candidate 你好 commits it (pasted). Without it the test notes that it
+    /// did not run this.
     @MainActor
     private func compose(_ app: XCUIApplication, after typed: String) throws {
-        guard Locale.preferredLanguages.first?.hasPrefix("zh") == true else {
-            XCTContext.runActivity(named: "no Pinyin keyboard (the language is not Chinese): no composition") { _ in }
+        guard pinyin else {
+            let note = "no composition checked: VAN_UI_PINYIN is not 1 (scripts/test.sh sets it with the Simulator's keyboard)"
+            print("GuestUITests: \(note)")
+            XCTContext.runActivity(named: note) { _ in }
             return
         }
         let keyboard = app.keyboards.firstMatch
@@ -127,7 +134,13 @@ final class GuestUITests: XCTestCase {
             keyboard.keys[k].tap()
         }
         let overlay = app.staticTexts["guest.composition"]
-        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "the composition over the display")
+        if !overlay.waitForExistence(timeout: 10) {
+            attach(XCUIScreen.main.screenshot(), "no composition")
+            XCTFail("the composition over the display: the keys composed nothing, so the current keyboard is "
+                    + "not Pinyin or something covers its keys (scripts/test.sh sets the Simulator's keyboards); "
+                    + "the keyboard shows: \(Self.labels(keyboard))")
+            return
+        }
         // (the input method separates the syllables with a space of its own)
         XCTAssertEqual(String(overlay.label.filter(\.isLetter)), "nihao")
         attach(XCUIScreen.main.screenshot(), "composing")
@@ -141,6 +154,15 @@ final class GuestUITests: XCTestCase {
         }
         XCTAssertTrue(committed.ok, "the field holds \(typed)你好: \(Self.focusedText(committed.last) ?? committed.last)")
         attach(XCUIScreen.main.screenshot(), "composition committed")
+    }
+
+    /// What a keyboard shows (its keys' and other elements' labels), for a
+    /// failure's message
+    @MainActor
+    private static func labels(_ keyboard: XCUIElement) -> String {
+        let all = keyboard.descendants(matching: .any).allElementsBoundByIndex.prefix(80)
+        let labels = all.map(\.label).filter { !$0.isEmpty }
+        return labels.isEmpty ? "(nothing)" : labels.joined(separator: ", ")
     }
 
     // ---- the guest, through its adb forward ----

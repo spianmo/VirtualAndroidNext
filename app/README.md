@@ -393,6 +393,18 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
     app/scripts/test.sh --simulator-only
 ```
 
+- The Simulator is `VAN_SIMULATOR`, else one of the guest's tests' own,
+  named `VirtualAndroidNext guest` (`test.sh` creates it at the first run,
+  of the device type and runtime of the first available iPhone of the
+  newest iOS runtime; delete it with `xcrun simctl delete`). Its keyboards
+  are set for the composition before the tests: `test.sh` writes Pinyin
+  first and current, English and emoji (`defaults` in the Simulator:
+  `AppleKeyboards`, `ApplePasscodeKeyboards`,
+  `com.apple.keyboard.preferences` `KeyboardsCurrentAndNext`) and marks
+  QuickPath's introduction as shown (`DidShowContinuousPathIntroduction`,
+  else it covers the keys), boots the Simulator again when it changed
+  them, and passes `VAN_UI_PINYIN=1` to the test; the Simulator's
+  language is not changed.
 - `test.sh` boots the Simulator, installs the app, clones the image
   into its store (`Library/Application Support/VirtualAndroidNext/images/
   <name>` of the data container, `xcrun simctl get_app_container <udid>
@@ -407,12 +419,15 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   screenshot); a tap on the dialer's search field, a focused text field;
   the keyboard button, the iOS keyboard shown; `android` typed on it, the
   field's text (keys); `你好` typed on it, the field's text then
-  `android你好` (the guest's clipboard and paste); where the Simulator's
-  language is Chinese (its default keyboard Pinyin) the keys n, i, h, a,
-  o tapped on the keyboard, their composition (`ni hao`) shown over the
-  display and nothing more in the field, then the candidate 你好 tapped,
-  the composition gone and the field `android你好你好` (screenshots);
-  the keyboard button again, the keyboard hidden. A hardware keyboard is
+  `android你好` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
+  (the current keyboard Pinyin, as `test.sh` sets it; `device-ui-test.sh
+  --pinyin` on an iPhone whose keyboard is) the keys n, i, h, a, o tapped
+  on the keyboard, their composition (`ni hao`) shown over the display and
+  nothing more in the field, then the candidate 你好 tapped, the
+  composition gone and the field `android你好你好` (screenshots; when the
+  keys compose nothing the test fails and names what the keyboard shows),
+  without it a note that the composition was not checked; the keyboard
+  button again, the keyboard hidden. A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in

@@ -12,16 +12,22 @@
 #                                  UI tests on an iPhone Simulator
 #
 # Options: --no-simulator runs steps 1-4, --simulator-only steps 1, 2 and 5.
-# The Simulator is VAN_SIMULATOR (a UDID or a device name), else the first
-# available iPhone. Build trees and logs go below VAN_APP_BUILD_DIR (core/,
-# derived/) when it is set, else to .build/app-core and .build/app-derived.
-# The UI tests expect the guest's frameworks when the core has them for the
-# Simulator (build-core.sh --runtime --gfx-prefix-simulator, run before);
-# with them and VAN_UI_GUEST_IMAGE (an installed image directory, as
-# vanimg install makes it) step 5 also boots the guest (GuestUITests): the
-# Simulator booted, the app installed, the image cloned into its store,
-# the guest's adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of
-# the Mac. The result bundle and its attachments (screenshots) go to
+# The Simulator is VAN_SIMULATOR (a UDID or a device name); else, for the
+# guest's tests, one of their own named "VirtualAndroidNext guest" (created
+# at the first run, of the device type and runtime of the first available
+# iPhone of the newest iOS runtime); else that first iPhone. Build trees
+# and logs go below VAN_APP_BUILD_DIR (core/, derived/) when it is set,
+# else to .build/app-core and .build/app-derived. The UI tests expect the
+# guest's frameworks when the core has them for the Simulator
+# (build-core.sh --runtime --gfx-prefix-simulator, run before); with them
+# and VAN_UI_GUEST_IMAGE (an installed image directory, as vanimg install
+# makes it) step 5 also boots the guest (GuestUITests): the Simulator
+# booted, its keyboards set for the composition (Pinyin first and current,
+# English, emoji; QuickPath's introduction marked as shown, which would
+# cover the keys; the Simulator booted again when they changed), the app
+# installed, the image cloned into its store, the guest's adb forward on
+# 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac. The result bundle
+# and its attachments (screenshots) go to
 # <derived>/logs/simulator-tests.xcresult and simulator-attachments/.
 # Exit status: 0 all steps passed, 1 a step failed, 2 no iPhone Simulator is
 # available for step 5.
@@ -97,22 +103,43 @@ if [ "$with_simulator" = 0 ]; then
     exit 0
 fi
 
-# The Simulator's UDID: VAN_SIMULATOR (a UDID or a name), else the first
+# The Simulator's UDID: VAN_SIMULATOR (a UDID or a name); else the guest's
+# tests' own Simulator, created when it is missing; else the first
 # available iPhone of the newest iOS runtime
-simulator=$("$timeout" 120 xcrun simctl list devices available --json </dev/null | python3 -I -c '
+image=${VAN_UI_GUEST_IMAGE:-}
+guest_simulator="VirtualAndroidNext guest"
+want=${VAN_SIMULATOR:-}
+create=0
+if [ -z "$want" ] && [ -n "$image" ]; then
+    want=$guest_simulator
+    create=1
+fi
+# prints the UDID, or "create <device type> <runtime>" of the first iPhone
+pick=$("$timeout" 120 xcrun simctl list devices available --json </dev/null | python3 -I -c '
 import json, sys
-want = sys.argv[1]
+want, create = sys.argv[1], sys.argv[2] == "1"
 devices = json.load(sys.stdin)["devices"]
-for runtime in sorted(devices, reverse=True):
-    if "iOS" not in runtime:
-        continue
-    for d in devices[runtime]:
-        if not d.get("isAvailable"):
-            continue
-        if want in (d["udid"], d["name"]) or (not want and d["name"].startswith("iPhone")):
-            print(d["udid"])
-            sys.exit(0)
-' "${VAN_SIMULATOR:-}")
+runtimes = [r for r in sorted(devices, reverse=True) if "iOS" in r]
+def first(match):
+    for runtime in runtimes:
+        for d in devices[runtime]:
+            if d.get("isAvailable") and match(d):
+                return runtime, d
+    return None
+found = first(lambda d: want in (d["udid"], d["name"])) if want else None
+if found:
+    print(found[1]["udid"])
+elif not want or create:
+    iphone = first(lambda d: d["name"].startswith("iPhone"))
+    if iphone:
+        print(("create %s %s" % (iphone[1]["deviceTypeIdentifier"], iphone[0])) if create else iphone[1]["udid"])
+' "$want" "$create")
+simulator=$pick
+if [ "${pick%% *}" = create ]; then
+    read -r _ device_type runtime <<<"$pick"
+    echo "== Simulator \"$guest_simulator\" created ($device_type, $runtime)"
+    simulator=$("$timeout" 300 xcrun simctl create "$guest_simulator" "$device_type" "$runtime" </dev/null)
+fi
 if [ -z "$simulator" ]; then
     echo "No iPhone Simulator is available${VAN_SIMULATOR:+ named $VAN_SIMULATOR}. Install the iOS platform" >&2
     echo "(Xcode > Settings > Components, or 'xcodebuild -downloadPlatform iOS', several GB) and run again," >&2
@@ -127,7 +154,6 @@ export TEST_RUNNER_VAN_UI_EXPECT_GUEST=$guest
 run simulator-build 2400 xcodebuild -project "$project" -scheme VirtualAndroidNext \
     -destination "$destination" -derivedDataPath "$derived/sim" VAN_CORE_DIR="$core" build-for-testing
 
-image=${VAN_UI_GUEST_IMAGE:-}
 if [ -n "$image" ]; then
     [ "$guest" = 1 ] || {
         echo "$0: VAN_UI_GUEST_IMAGE needs the Simulator's guest in the core" >&2
@@ -140,6 +166,31 @@ if [ -n "$image" ]; then
     # installed (its data is kept), the image in the app's store
     "$timeout" 300 xcrun simctl boot "$simulator" </dev/null >/dev/null 2>&1 || true
     run simulator-boot 600 xcrun simctl bootstatus "$simulator" -b
+    # the keyboards of the composition test (GuestUITests): Pinyin first
+    # and current, QuickPath's introduction shown; set once, then the
+    # Simulator booted again for them
+    pinyin='zh_Hans-Pinyin@sw=Pinyin-Simplified'
+    sim_defaults() { "$timeout" 60 xcrun simctl spawn "$simulator" defaults "$@" </dev/null; }
+    keyboards_set() {
+        sim_defaults read com.apple.keyboard.preferences KeyboardsCurrentAndNext 2>/dev/null |
+            sed -n 2p | grep -F "$pinyin;" >/dev/null &&
+            [ "$(sim_defaults read com.apple.keyboard.preferences DidShowContinuousPathIntroduction 2>/dev/null)" = 1 ] &&
+            sim_defaults read -g AppleKeyboards 2>/dev/null | grep -F "$pinyin;" >/dev/null
+    }
+    if ! keyboards_set; then
+        echo "== Simulator keyboards: Pinyin first"
+        sim_defaults write -g AppleKeyboards -array "$pinyin;hw=Automatic" 'en_US@sw=QWERTY;hw=Automatic' \
+            'emoji@sw=Emoji'
+        sim_defaults write -g ApplePasscodeKeyboards -array "$pinyin" en_US emoji
+        sim_defaults write -g AppleKeyboardsExpanded -int 1
+        sim_defaults write com.apple.keyboard.preferences KeyboardsCurrentAndNext -array "$pinyin;hw=Automatic" \
+            "$pinyin;hw=Automatic"
+        sim_defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
+        run simulator-shutdown 300 xcrun simctl shutdown "$simulator"
+        "$timeout" 300 xcrun simctl boot "$simulator" </dev/null >/dev/null 2>&1 || true
+        run simulator-boot-keyboards 600 xcrun simctl bootstatus "$simulator" -b
+        keyboards_set || { echo "$0: the Simulator's keyboards were not set" >&2; exit 1; }
+    fi
     app_bundle="$derived/sim/Build/Products/Debug-iphonesimulator/VirtualAndroidNext.app"
     run simulator-install 600 xcrun simctl install "$simulator" "$app_bundle"
     bundle_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app_bundle/Info.plist")
@@ -151,13 +202,14 @@ if [ -n "$image" ]; then
         mkdir -p "$store"
         rm -rf "${store:?}/$name.partial"
         # a clone where the volume has them (APFS), else a copy
-        cp -cR "$image" "$store/$name.partial" 2>/dev/null || {
+        "$timeout" 1800 cp -cR "$image" "$store/$name.partial" </dev/null 2>/dev/null || {
             rm -rf "${store:?}/$name.partial"
-            cp -R "$image" "$store/$name.partial"
+            "$timeout" 1800 cp -R "$image" "$store/$name.partial" </dev/null
         }
         mv "$store/$name.partial" "$store/$name"
     fi
-    export TEST_RUNNER_VAN_UI_GUEST=1 TEST_RUNNER_VAN_UI_ADB_PORT=${VAN_UI_ADB_PORT:-15571}
+    export TEST_RUNNER_VAN_UI_GUEST=1 TEST_RUNNER_VAN_UI_ADB_PORT=${VAN_UI_ADB_PORT:-15571} \
+        TEST_RUNNER_VAN_UI_PINYIN=1
 else
     echo "== GuestUITests skipped (no VAN_UI_GUEST_IMAGE)"
 fi
