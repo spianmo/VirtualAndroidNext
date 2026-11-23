@@ -149,14 +149,18 @@ int van_vm_key(van_vm *vm, uint32_t code, int down);
  * monitor read the text (up to timeout_ms each, then 300 ms for it to set
  * the clip); 0 when all of it went out, -1 otherwise (a key the device
  * dropped, a wait that timed out: what came before it went out). The
- * guest's clipboard keeps the pasted text. */
+ * guest's clipboard keeps the pasted text. One change of the guest's
+ * clipboard at a time (a paste, van_vm_clipboard_set()), each no sooner
+ * than 1 s after the last paste key: a fixed time for the focused field
+ * to read the clip, which nothing confirms. */
 int van_vm_text(van_vm *vm, const char *utf8, size_t len, uint32_t timeout_ms);
 
 /* Text into the guest's focused field at once: the guest's clipboard set
  * to it, then the paste key as van_vm_text() pastes; 0 or -1 */
 int van_vm_paste(van_vm *vm, const char *utf8, size_t len, uint32_t timeout_ms);
 
-/* The host's clipboard changed: to the guest (also to the next run's) */
+/* The host's clipboard changed: to the guest (also to the next run's), in
+ * its turn as van_vm_text() pastes (up to 1 s after a paste key) */
 int van_vm_clipboard_set(van_vm *vm, const char *utf8, size_t len);
 /* The last posted frame read back now: RGBA8, row 0 = top */
 int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, uint32_t *height);

@@ -271,21 +271,16 @@ int type_keys(const std::vector<vmi::KeyStroke>& keys, uint32_t timeout_ms)
 // host's text (it sends no echo): the paste key waits this much more
 constexpr auto kClipSettle = std::chrono::milliseconds(300);
 
-// The focused field reads the clip when it handles the paste key, and
-// nothing tells the host when: the clip of a paste stays this long after
-// its key before the next paste replaces it (a paste right after another,
-// as an input method's characters committed one by one, would otherwise
-// paste the later text twice)
-constexpr auto kPasteHold = std::chrono::milliseconds(1000);
-std::mutex g_paste_lock;
-std::chrono::steady_clock::time_point g_paste_key{};
+// A paste's clip stays this long after its key before the next change of
+// the guest's clip, a paste's or the host clipboard's (vm_input.h,
+// ClipGate: a fixed time; nothing confirms that the field read it)
+vmi::ClipGate g_clip(std::chrono::milliseconds(1000));
 
-// Pastes text: into the guest's clipboard (once the previous paste's hold
-// is over), and once its monitor read it, the paste key; one paste at a time
+// Pastes text: into the guest's clipboard in its turn, and once its
+// monitor read it, the paste key
 int paste(const std::string& text, uint32_t timeout_ms)
 {
-    std::lock_guard<std::mutex> one(g_paste_lock);
-    std::this_thread::sleep_until(g_paste_key + kPasteHold);
+    auto turn = g_clip.turn();
     android::clipboard_to_guest(text);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (!android::clipboard_delivered()) {
@@ -294,7 +289,7 @@ int paste(const std::string& text, uint32_t timeout_ms)
     }
     std::this_thread::sleep_for(kClipSettle);
     const int rc = key_press({vmi::kKeyPaste, false});
-    g_paste_key = std::chrono::steady_clock::now();
+    g_clip.pasted(turn);
     return rc;
 }
 
@@ -545,6 +540,8 @@ VAN_VM_EXPORT int van_vm_paste(van_vm* vm, const char* utf8, size_t len, uint32_
 VAN_VM_EXPORT int van_vm_clipboard_set(van_vm* vm, const char* utf8, size_t len)
 {
     if (!vm || (!utf8 && len)) return -1;
+    // in its turn: a paste's clip is not replaced while it is held
+    auto turn = g_clip.turn();
     android::clipboard_to_guest(std::string_view(utf8 ? utf8 : "", len));
     return 0;
 }

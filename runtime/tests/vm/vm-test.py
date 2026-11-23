@@ -25,7 +25,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     clipboard pasted, and the field's text copied back to the host's
     clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
     the host again, and a paste of that earlier copy pastes it (not the
-    host text the guest's clipboard held);
+    host text the guest's clipboard held, nor one set right after it);
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -526,8 +526,10 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     probe.text("世")
     field_holds(guest, "composed text over the selection", "世", 120)
     probe.paste(want)
+    # a host clipboard right after the paste waits for the paste's clip
+    probe.clip("Host-N")
     field_holds(guest, "a paste of the guest's earlier copy", "世" + want, 120)
-    log(f"host to guest: a paste of the guest's earlier copy: {'世' + want!r}")
+    log(f"host to guest: a paste of the guest's earlier copy, a host text right after it: {'世' + want!r}")
 
 
 def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:

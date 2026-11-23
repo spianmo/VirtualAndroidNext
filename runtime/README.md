@@ -411,17 +411,20 @@ go on the kernel's command line quoted, as van-run's.
   the paste key (`KEY_PASTE`, a TextView's paste): the guest's clipboard
   service is set, and once the guest's clipboard monitor read the text,
   and 300 ms more for it to set the clip (it sends no echo), the key is
-  pressed (`van_vm_paste()` does the same for any text). One paste runs
-  at a time, and a paste sets the clipboard no sooner than 1 s after the
-  previous paste's key: the focused field reads the clip when it handles
-  the key, and nothing tells the host when (text committed character by
-  character would otherwise paste a later character twice). The stock image
+  pressed (`van_vm_paste()` does the same for any text). The guest's clip
+  changes one at a time (a paste's, `van_vm_clipboard_set()`'s;
+  `vm_input.h`, `ClipGate`), each no sooner than 1 s after the last paste
+  key: the focused field reads the clip when it handles the key, and
+  nothing tells the host when (text committed character by character
+  would otherwise paste a later character twice). The 1 s is a fixed time,
+  not a confirmation: a field that handles the key later than that reads
+  the next clip. The stock image
   has no key path for such text (its input method is LatinIME, the
   emulator's ADB keyboard is not in it, and `input text` takes no
   non-ASCII text), so the paste is the input-method-safe way; the guest's
   clipboard keeps the text.
 - The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
-  later runs), the guest's copies to the clipboard callback; each side's
+  later runs; in its turn after a paste's clip), the guest's copies to the clipboard callback; each side's
   text is compared with what that side holds (services/README.md), so a
   host text the guest copied earlier is sent again once another replaced
   it, and the guest's copy reaches the host again after a host text.
@@ -449,7 +452,8 @@ over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
 through the paste, the host's clipboard
 pasted, the field's text copied back to the host's clipboard (Ctrl+A,
 `KEY_COPY`), the same copy again after a host text, a paste of that copy
-after the guest's clipboard held another text (in a fresh, focused search
+after the guest's clipboard held another text, not replaced by a host
+text set right after it (in a fresh, focused search
 activity; up to three times, again only after a failure while logcat shows
 the activity's window relaunched: a configuration change of the young
 system recreates it); an in-process reboot and a second
@@ -459,7 +463,9 @@ process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
-back, the US layout's keys (each one of qwerty2.kl's) and the text plan.
+back, the US layout's keys (each one of qwerty2.kl's), the text plan and
+the clip's turns (one change at a time, none sooner than the hold after a
+paste key, from another thread too).
 
 ## The freestanding kernel (`van-kernel`)
 
