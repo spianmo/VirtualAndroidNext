@@ -142,11 +142,15 @@ macOS followed by those of `patches/apple/`, for iOS then by those of
 `patches/ios/`) and the SDK (`GFXSTREAM_SDK`: `linux`, `macosx`,
 `iphoneos`, `iphonesimulator`); CMake builds `libvan_gfx` (on iOS too:
 `libvan_gfx.dylib` of the `ios-device` preset)
-only on a prefix with the patch set of the checkout and, on Apple
-platforms, with ANGLE and its notices in it whose `ANGLE_PATCHES` (`share/angle/build.env`,
-the same kind of id of `patches/angle/*.patch`) is the checkout's
-(`cmake/VanGfxPrefix.cmake`), and otherwise warns that the prefix needs
-rebuilding.
+only on a prefix built for the platform's SDK (`GFXSTREAM_SDK`, and on
+Apple platforms ANGLE's `ANGLE_SDK`: `iphoneos` for `ios`,
+`iphonesimulator` for `ios-simulator`, which share a patch set; `macosx`
+for `macos` and `linux` for `linux`, or for these two no key, as in
+prefixes from before it) with the patch set of the checkout and, on
+Apple platforms, with ANGLE and its notices in it whose `ANGLE_PATCHES`
+(`share/angle/build.env`, the same kind of id of `patches/angle/*.patch`)
+is the checkout's (`cmake/VanGfxPrefix.cmake`), and otherwise warns that
+the prefix needs rebuilding.
 
 ### Patches
 
@@ -332,7 +336,7 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-source-pin` | tooling | `source.env` is well formed |
 | `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them, `--sdk iphoneos` with ANGLE not built for it, and an unknown `--sdk` |
 | `gfx-angle-script` | tooling | `scripts/build-angle.sh` with stub tools on a made-up pinned tree: a `--source` tree with the pinned files builds, one with a changed file or without `Tools/ccache`, and a git checkout at another commit, are refused before the build; every notice is installed, `build.env` records the tree digest; a compiled third-party source without a notice, or a log naming no compiled source, fails |
-| `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS and iOS; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, or a gfxstream id without `patches/apple/` fail, on iOS a macOS prefix (no `patches/ios/`) or no ANGLE; the ids are the shell scripts' |
+| `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS, iOS and the iOS Simulator, on Linux and macOS also without a recorded SDK; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, a gfxstream id without `patches/apple/`, an `iphoneos` prefix or ANGLE for `iphoneos` fail, on iOS a macOS prefix (no `patches/ios/`), no ANGLE, an `iphonesimulator` prefix (and the reverse for the Simulator), ANGLE for the other SDK or no recorded SDK; the ids are the shell scripts' |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
