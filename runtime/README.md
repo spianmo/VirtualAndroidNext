@@ -1202,9 +1202,9 @@ from the host's resolver (10.0.2.2) and AAAA with EDNS (empty), with
 correct checksums; a UDP datagram to a socket on the host's loopback
 through 10.0.2.2 and its answer; a TCP connection to a listener there, a
 request one way and 20000 bytes and the close the other; ten bursts of
-200 datagrams sent back to back, each burst at the host's socket within
-250 ms, none lost (a lost wake would hold the rest of a burst for the
-poll's timeout); a refused host port, whose listener sees no connection
+200 datagrams sent back to back, none waiting more than 250 ms after the
+one before it at the host's socket, none lost (a lost wake would hold
+the rest of a burst for the poll's timeout); a refused host port, whose listener sees no connection
 while another port connects; frames after `stop()` dropped and no second start; and `net.backend` through
 `Runtime::create()` and the option file (default: the link down; an unknown
 backend or one without the net device refused). `runtime-slirp-fetch`

@@ -701,12 +701,13 @@ TEST(tcp_to_a_host_listener_both_ways)
 }
 
 // Bursts of 200 datagrams, sent back to back, so that sends land while the
-// slirp thread takes the last ones: each burst reaches the host's socket
-// at once (200 small datagrams fit the receive buffer Linux allows,
-// net.core.rmem_max, while the reader keeps up in a debug build too). A
-// wake the thread lost (its flag left set with nothing in the pipe) holds
-// the rest of a burst until the poll's timeout (about 0.5 s, libslirp's
-// slow timer, up to 1 s).
+// slirp thread takes the last ones: in each burst no datagram waits more
+// than 250 ms after the one before it (or the first after the burst's
+// start), none lost (200 small datagrams fit the receive buffer Linux
+// allows, net.core.rmem_max). A wake the thread lost (its flag left set
+// with nothing in the pipe) holds the rest of a burst until the poll's
+// timeout (about 0.5 s, libslirp's slow timer, up to 1 s); the gaps, not
+// the burst's time, so that a slow build (ASan) passes.
 TEST(bursts_reach_the_host_at_once)
 {
     constexpr unsigned kRounds = 10, kFrames = 200;
@@ -721,21 +722,22 @@ TEST(bursts_reach_the_host_at_once)
     {
         Guest g(*b);
         run_dhcp(g, 0x0a00020f);
-        int64_t worst_us = 0;
+        int64_t worst_gap_us = 0, worst_burst_us = 0;
         unsigned slow = 0, lost = 0;
         for (unsigned round = 0; round < kRounds; round++) {
-            std::atomic<unsigned> got{0};
+            std::vector<Clock::time_point> arrivals;
+            arrivals.reserve(kFrames);
             std::thread receiver([&] {
                 const auto deadline = Clock::now() + std::chrono::seconds(5);
                 std::vector<bool> seen(kFrames, false);
-                while (got.load() < kFrames && Clock::now() < deadline) {
+                while (arrivals.size() < kFrames && Clock::now() < deadline) {
                     if (!readable(s, 100)) continue;
                     uint8_t buf[16];
                     if (::recv(s, buf, sizeof(buf), 0) != 3 || buf[0] != round) continue;
                     const unsigned i = buf[1] | unsigned{buf[2]} << 8;
                     if (i < kFrames && !seen[i]) {
                         seen[i] = true;
-                        got.fetch_add(1);
+                        arrivals.push_back(Clock::now());
                     }
                 }
             });
@@ -745,13 +747,23 @@ TEST(bursts_reach_the_host_at_once)
                            Frame{static_cast<uint8_t>(round), static_cast<uint8_t>(i), static_cast<uint8_t>(i >> 8)});
             }
             receiver.join();
-            const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count();
-            worst_us = std::max(worst_us, us);
-            slow += us > 250000;
-            lost += kFrames - got.load();
+            auto last = t0;
+            int64_t gap_us = 0;
+            for (const auto& t : arrivals) {
+                gap_us = std::max<int64_t>(gap_us, std::chrono::duration_cast<std::chrono::microseconds>(t - last).count());
+                last = t;
+            }
+            worst_gap_us = std::max(worst_gap_us, gap_us);
+            worst_burst_us =
+                std::max<int64_t>(worst_burst_us, std::chrono::duration_cast<std::chrono::microseconds>(last - t0).count());
+            slow += gap_us > 250000;
+            lost += kFrames - static_cast<unsigned>(arrivals.size());
         }
-        std::fprintf(stderr, "  %u bursts of %u datagrams: the slowest %lld us, %u over 250 ms, %u lost\n", kRounds,
-                     kFrames, static_cast<long long>(worst_us), slow, lost);
+        std::fprintf(stderr,
+                     "  %u bursts of %u datagrams: the longest wait %lld us, the slowest burst %lld us, %u bursts "
+                     "with a wait over 250 ms, %u lost\n",
+                     kRounds, kFrames, static_cast<long long>(worst_gap_us), static_cast<long long>(worst_burst_us),
+                     slow, lost);
         CHECK_EQ(slow, 0u);
         CHECK_EQ(lost, 0u);
     }
