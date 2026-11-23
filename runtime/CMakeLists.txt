@@ -11,6 +11,12 @@
 #                               kernel's host bundle (no streams there)
 #   van_runtime_android         the Android extension: pipe services and the
 #                               host renderer (with services/)
+#   van_runtime_net_slirp       the slirp network (net.backend = slirp,
+#                               src/net_slirp.*) on van_slirp, libslirp of
+#                               third_party/libslirp/fetch.sh with the GLib
+#                               shim van_slirp_glib; built when
+#                               VAN_LIBSLIRP_SOURCE names the fetched tree;
+#                               linked whole into van-kernel and van-run
 #   van_runtime_test_extension  test pipe services for the kernel's board
 #                               boot test (a test target: only test kernels
 #                               link it)
@@ -83,6 +89,91 @@ target_link_libraries(van_runtime_test_extension PUBLIC van_runtime)
 van_target_defaults(van_runtime_test_extension NO_EXCEPTIONS)
 target_compile_options(van_runtime_test_extension PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
+# The slirp network (README.md, The slirp network): libslirp from the tree
+# third_party/libslirp/fetch.sh extracted (the pin of source.env; its
+# default destination is the default here), built with the GLib shim of
+# src/slirp_glib/, the upstream warning flags (meson's warning_level 1) and
+# its assert()s, and the backend on it. Without the tree neither is built.
+file(STRINGS "${PROJECT_SOURCE_DIR}/third_party/libslirp/source.env" slirp_pin REGEX "^LIBSLIRP_[A-Z0-9_]+=")
+foreach(line IN LISTS slirp_pin)
+    string(REGEX MATCH "^(LIBSLIRP_[A-Z0-9_]+)=\"?([^\"]*)\"?$" _ "${line}")
+    set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+endforeach()
+set(slirp_default "${PROJECT_SOURCE_DIR}/.build/third_party/libslirp/${LIBSLIRP_TOP}")
+if(NOT EXISTS "${slirp_default}")
+    set(slirp_default "")
+endif()
+set(VAN_LIBSLIRP_SOURCE "${slirp_default}" CACHE PATH
+    "The libslirp tree of third_party/libslirp/fetch.sh (empty: no slirp network)")
+if(VAN_LIBSLIRP_SOURCE)
+    set(slirp_src "${VAN_LIBSLIRP_SOURCE}/src")
+    set(slirp_pin_file "${VAN_LIBSLIRP_SOURCE}/.van-pin")
+    set(slirp_want "LIBSLIRP_VERSION=${LIBSLIRP_VERSION}\nLIBSLIRP_ARCHIVE_SHA256=${LIBSLIRP_ARCHIVE_SHA256}\n")
+    if(EXISTS "${slirp_pin_file}")
+        file(READ "${slirp_pin_file}" slirp_have)
+    else()
+        set(slirp_have "")
+    endif()
+    if(NOT slirp_have STREQUAL slirp_want)
+        message(FATAL_ERROR "VAN_LIBSLIRP_SOURCE ${VAN_LIBSLIRP_SOURCE} is not libslirp ${LIBSLIRP_VERSION} "
+            "of third_party/libslirp/source.env: run third_party/libslirp/fetch.sh")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/third_party/libslirp/source.env" "${slirp_pin_file}")
+
+    # libslirp's public header and its version header, alone in one directory
+    set(slirp_include "${CMAKE_CURRENT_BINARY_DIR}/slirp/include")
+    string(REPLACE "." ";" slirp_v "${LIBSLIRP_VERSION}")
+    list(GET slirp_v 0 SLIRP_MAJOR_VERSION)
+    list(GET slirp_v 1 SLIRP_MINOR_VERSION)
+    list(GET slirp_v 2 SLIRP_MICRO_VERSION)
+    set(SLIRP_VERSION_STRING "\"${LIBSLIRP_VERSION}\"")
+    configure_file("${slirp_src}/libslirp-version.h.in" "${slirp_include}/libslirp-version.h" @ONLY)
+    configure_file("${slirp_src}/libslirp.h" "${slirp_include}/libslirp.h" COPYONLY)
+
+    # The GLib shim (first-party)
+    add_library(van_slirp_glib STATIC src/slirp_glib/glib.c)
+    target_include_directories(van_slirp_glib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/slirp_glib")
+    van_target_defaults(van_slirp_glib)
+
+    # libslirp's sources, as its meson.build lists them
+    set(slirp_sources)
+    foreach(f arp_table bootp cksum dhcpv6 dnssearch if ip6_icmp ip6_input ip6_output ip_icmp ip_input
+            ip_output mbuf misc ncsi ndp_table sbuf slirp socket state stream tcp_input tcp_output tcp_subr
+            tcp_timer tftp udp udp6 util version vmstate)
+        list(APPEND slirp_sources "${slirp_src}/${f}.c")
+    endforeach()
+    add_library(van_slirp STATIC ${slirp_sources})
+    target_include_directories(van_slirp PUBLIC "${slirp_include}"
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/slirp_glib" "${slirp_src}")
+    target_compile_definitions(van_slirp PRIVATE "G_LOG_DOMAIN=\"Slirp\"" BUILDING_LIBSLIRP)
+    # its assert()s stay in every build type, as meson builds it (b_ndebug=false)
+    target_compile_options(van_slirp PRIVATE -Wall -Wmissing-prototypes -Wstrict-prototypes
+        -Wredundant-decls -Wundef -Wwrite-strings -fno-omit-frame-pointer -UNDEBUG)
+    if(VAN_PLATFORM STREQUAL "linux")
+        target_compile_options(van_slirp PRIVATE -ffixed-x18)
+    endif()
+    if(VAN_SANITIZE)
+        # all but the alignment check: libslirp's TCP reassembly queue
+        # (tcpip.h, tcpiphdr2qlink) overlays a struct qlink 4 bytes off its
+        # alignment in every mbuf, by design; plain loads and stores, which
+        # arm64 allows unaligned
+        target_compile_options(van_slirp PRIVATE -fsanitize=address,undefined -fno-sanitize=alignment
+            -fno-sanitize-recover=all)
+    endif()
+    target_link_libraries(van_slirp PRIVATE van_slirp_glib)
+    if(APPLE)
+        # res_ninit() and res_getservers() for the host's nameservers
+        target_link_libraries(van_slirp PUBLIC resolv)
+    endif()
+
+    find_package(Threads REQUIRED)
+    add_library(van_runtime_net_slirp STATIC src/net_slirp.cpp)
+    target_link_libraries(van_runtime_net_slirp PUBLIC van_runtime PRIVATE van_slirp Threads::Threads)
+    van_target_defaults(van_runtime_net_slirp NO_EXCEPTIONS)
+    target_compile_options(van_runtime_net_slirp PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+endif()
+
 # The freestanding kernel (README.md, "The freestanding kernel")
 add_library(van_kernel_image STATIC src/kernel_image.cpp)
 target_include_directories(van_kernel_image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -152,6 +243,9 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
         target_link_libraries(van-kernel PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     endif()
+    if(TARGET van_runtime_net_slirp)
+        target_link_libraries(van-kernel PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+    endif()
     van_target_defaults(van-kernel)
 
     # van-run: an instance (boot.json) booted in a child process, with its
@@ -161,6 +255,9 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
     if(TARGET van_runtime_android)
         target_link_libraries(van-run PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    endif()
+    if(TARGET van_runtime_net_slirp)
+        target_link_libraries(van-run PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
     endif()
     van_target_defaults(van-run)
 
@@ -373,6 +470,24 @@ target_link_libraries(van-runtime-test-vm-input PRIVATE van_runtime)
 target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 van_target_defaults(van-runtime-test-vm-input)
 van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
+
+# The slirp network without a guest: a stand-in guest's frames through the
+# backend (DHCP, DNS, ICMP, UDP and TCP to listeners on the host's
+# loopback), offline; and the option through Runtime::create(). The
+# library is linked whole, as in van-run (its van_runtime_net_backends()
+# replaces the runtime's weak one).
+if(TARGET van_runtime_net_slirp)
+    add_executable(van-runtime-test-net-slirp tests/test_net_slirp.cpp)
+    target_link_libraries(van-runtime-test-net-slirp PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>" Threads::Threads)
+    target_include_directories(van-runtime-test-net-slirp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    van_target_defaults(van-runtime-test-net-slirp)
+    van_add_test(NAME runtime-net-slirp SUITE unit COMMAND van-runtime-test-net-slirp)
+endif()
+# third_party/libslirp/fetch.sh: the pin's format, a wrong archive refused,
+# the cache's archive (when there) extracted for the pin
+van_add_python_test(NAME runtime-slirp-fetch SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_slirp_fetch.py")
 
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)

@@ -50,6 +50,27 @@ struct Extension {
     void (*stop)(Runtime& runtime);
 };
 
+// A host network behind virtio-net (the option file's net.backend): frames
+// to and from the guest (devices/include/van/devices/virtio/net.h) and the
+// threads that move them, started and stopped with the runtime.
+class HostNetBackend : public devices::virtio::NetBackend {
+public:
+    // In Runtime::start(): its threads (start_host_thread())
+    virtual bool start(std::string* error) = 0;
+    // In Runtime::stop(), before the board goes: its threads have ended and
+    // no frame reaches the guest once it returns. Idempotent.
+    virtual void stop() = 0;
+};
+
+// A network backend a library of the build provides, by name. The build
+// links the list (van_runtime_net_backends()); the runtime's weak
+// definition lists none.
+struct NetBackendProvider {
+    const char* name;
+    // In Runtime::create(), before the board is built (no threads yet)
+    std::unique_ptr<HostNetBackend> (*create)(Runtime& runtime, std::string* error);
+};
+
 struct RamInfo {
     void* host = nullptr;  // host address of guest-physical 0
     uint64_t size = 0;
@@ -162,6 +183,7 @@ private:
     std::vector<std::unique_ptr<devices::virtio::BlockBackend>> backends_;
     std::unique_ptr<ConsoleSinks> consoles_;
     std::unique_ptr<AdbForward> adb_;
+    std::unique_ptr<HostNetBackend> net_;
     std::unique_ptr<StdinPump> stdin_pump_;
     std::vector<const Extension*> extensions_;
     std::unique_ptr<devices::ranchu::RanchuBoard> board_;
@@ -215,3 +237,7 @@ std::shared_mutex& current_lock();
 // runtime's own definition is weak and lists none; a library that defines it
 // (linked whole into the kernel's host bundle) provides the list.
 extern "C" const van::runtime::Extension* const* van_runtime_extensions(void);
+
+// The network backends linked into this build, a null-terminated list (the
+// same scheme: van_runtime_net_slirp, linked whole, lists "slirp").
+extern "C" const van::runtime::NetBackendProvider* const* van_runtime_net_backends(void);

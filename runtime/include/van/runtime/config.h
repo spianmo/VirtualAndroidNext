@@ -90,6 +90,9 @@ struct Config {
     // adb: host TCP address "host:port" forwarded to guest vsock adb_port
     // (port 0: a free port, which the log names); empty: none.
     std::string adb_forward;
+    // virtio-net's network: a backend the build links (van_runtime_net_backends(),
+    // runtime.h) by name ("slirp"); empty: none (the link is down).
+    std::string net_backend;
     Sink log{Sink::Kind::Stderr, {}};
     bool log_debug = false;
     int battery_capacity = 100;
