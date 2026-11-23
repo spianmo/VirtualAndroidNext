@@ -47,9 +47,10 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         that ended abnormally 3 times) or bug report, but the known ones of
         PLAN items not done yet, which are listed (KNOWN); with --busy (two
         captures of "cat /proc/uptime /proc/[0-9]*/stat"), no process that
-        ran in both used more than 0.75 of a CPU between them (a busy loop,
-        such as a HAL polling for a device that never comes), the known
-        ones (KNOWN_BUSY) listed
+        ran in both used more than half a CPU between them (a busy loop,
+        such as a HAL polling for a device that never comes: 0.57 to 0.98;
+        the busiest otherwise, Camera2 with its preview, about 0.25), the
+        known ones (KNOWN_BUSY) listed
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -104,7 +105,7 @@ KNOWN_BUGREPORT = "UWB"
 # Processes allowed to keep a CPU busy: the bug report the UWB failure
 # starts (dumpstate gathers for minutes)
 KNOWN_BUSY = {"dumpstate": "UWB"}
-BUSY_CPU = 0.75
+BUSY_CPU = 0.5
 CLK_TCK = 100  # USER_HZ: /proc's clock ticks
 
 

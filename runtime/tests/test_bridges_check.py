@@ -239,11 +239,15 @@ def main() -> int:
         p1 = write(d, "proc-1.txt", proc_capture(220.0, spin))
         expect("health: a busy HAL", 1, ["health", logcat, crash, windows, props, "--busy", p0, p1],
                "FAIL: busy android.hardwar (2316): 0.98 of a CPU")
-        calm = [(1, "init", 51, 10), (605, "system_server", 1900, 300), (2316, "android.hardwar", 31, 4000),
+        calm = [(1, "init", 51, 10), (605, "system_server", 1800, 300), (2316, "android.hardwar", 31, 4000),
                 (2400, "android.hardwar", 1990, 18000)]  # not in the first capture
-        expect("health: half a CPU and a new process", 0,
+        expect("health: below half a CPU and a new process", 0,
                ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-calm.txt", proc_capture(220.0, calm))],
-               "busiest: system_server (605) 0.50")
+               "busiest: system_server (605) 0.45")
+        warm = [(1, "init", 51, 10), (605, "system_server", 2100, 300), (2316, "android.hardwar", 31, 4000)]
+        expect("health: 0.6 of a CPU", 1,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-warm.txt", proc_capture(220.0, warm))],
+               "FAIL: busy system_server (605): 0.60")
         restarted = [(1, "init", 51, 10), (2316, "android.hardwar", 1990, 19500)]  # the same pid, started again
         expect("health: a pid started again", 0,
                ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-re.txt", proc_capture(220.0, restarted))])

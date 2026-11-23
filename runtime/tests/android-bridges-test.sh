@@ -40,8 +40,9 @@
 #            (Bluetooth: no controller, so no Bluetooth in the kernel and
 #            the HAL fails and restarts; the modem, UWB, media.c2's
 #            SIGSYS), which are listed, and no process that keeps more
-#            than 0.75 of a vCPU busy over 20 s (/proc/<pid>/stat) but
-#            UWB's bug report
+#            than half a vCPU busy over 30 s (/proc/<pid>/stat), sampled
+#            from 90 s after boot completion on (the boot's own work
+#            settled), but UWB's bug report
 #   offs     with the camera and location on, a stop request (the
 #            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
 #            no guest shutdown) ends the run within 120 s; the runtime
@@ -215,6 +216,7 @@ while kill -0 "$booting" 2>/dev/null; do
 	sleep 1
 done
 wait "$booting" || fail "sys.boot_completed is not 1"
+booted=$(date +%s)
 say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux)"
 grep '^van-rt: android: host peripherals: ' "$logs/runtime.log" | head -n 1 | sed 's/^van-rt: /android-bridges-test: /' ||
 	fail "the runtime took no host peripherals"
@@ -426,9 +428,15 @@ stage_battery() {
 }
 
 stage_health() {
-	# every process's CPU time, 20 s apart: no busy loop
+	local t=$((booted + 90))
+	# every process's CPU time, 30 s apart, once the boot's own work
+	# settled: no busy loop
+	while before "$t"; do
+		alive
+		sleep 5
+	done
 	adb 'cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null' >"$out/proc-0.txt"
-	sleep 20
+	sleep 30
 	adb 'cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null' >"$out/proc-1.txt"
 	adb 'logcat -b crash -d' >"$out/crash.txt"
 	adb 'dumpsys window windows' >"$out/windows.txt"

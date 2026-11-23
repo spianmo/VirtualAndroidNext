@@ -735,9 +735,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   report but the known failures of items still open (Bluetooth, whose HAL
   and app fail and restart without the kernel's Bluetooth, the modem,
   UWB, `media.c2.goldfish`'s SIGSYS), which it lists, and no process
-  that keeps more than 0.75 of a vCPU busy over 20 s (`/proc/<pid>/stat`;
-  a busy loop such as the Bluetooth HAL's with the kernel's Bluetooth but
-  no controller) but UWB's bug report;
+  that keeps more than half a vCPU busy over 30 s (`/proc/<pid>/stat`,
+  from 90 s after boot completion on; a busy loop such as the Bluetooth
+  HAL's with the kernel's Bluetooth but no controller, 0.57 to 0.98 of a
+  vCPU) but UWB's bug report;
 - offs: with the camera and location on, a stop request (the synthetic
   host's `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
   `van_vm_stop()` asks; the guest gets no shutdown and closes nothing) ends
