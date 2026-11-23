@@ -28,6 +28,11 @@ extern int m0_failures;
 void m0_kv(const char* key, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 int m0_check(const char* name, int ok);
 uint64_t m0_now_ns(void);
+/* Flushes stdout; in the iOS app also waits until the copy to the log file
+   has caught up, before a step that may end the process. */
+void m0_flush(void);
+/* The code-signing status of this process (csops), as a key */
+void m0_csflags(const char* key);
 
 struct m0_vm_info {
     uint64_t footprint;   /* phys_footprint */
@@ -84,6 +89,8 @@ int m0_probe_window(int argc, char** argv);
 int m0_probe_pages(int argc, char** argv);
 int m0_probe_faults(int argc, char** argv);
 int m0_probe_x18(int argc, char** argv);
+int m0_probe_mem(int argc, char** argv);
+int m0_probe_big(int argc, char** argv);
 
 #ifdef __cplusplus
 }

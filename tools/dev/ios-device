@@ -1,0 +1,146 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The connected iPhone for on-device checks, through xcrun devicectl. The
+# device is VAN_IOS_DEVICE (a CoreDevice identifier) when set, else the one
+# paired iPhone whose tunnel is not unavailable (the "available (paired)"
+# row of `xcrun devicectl list devices`); its identifier is passed to
+# devicectl only, never printed by these commands.
+#
+#   tools/dev/ios-device check                 is there exactly one?
+#   tools/dev/ios-device install <app bundle>
+#   tools/dev/ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]
+#   tools/dev/ios-device pull <bundle id> <path in the data container> <local dir>
+#   tools/dev/ios-device info                  model and OS version
+#
+# A launch that fails because the device is locked is tried again up to
+# VAN_IOS_LOCK_RETRIES times (default 10), 15 s apart. Every devicectl call
+# is bounded (launch: --timeout, default 600 s). Output of devicectl goes to
+# standard output with the device's identifier and name replaced.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+to="$here/timeout"
+
+die() {
+	echo "ios-device: $*" >&2
+	exit 2
+}
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ios-device.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+# the identifier and name of the device (two lines), or nothing
+pick() {
+	"$to" 60 xcrun devicectl list devices --json-output "$tmp/devices.json" </dev/null >/dev/null 2>&1 || return 0
+	python3 -I -B - "$tmp/devices.json" "${VAN_IOS_DEVICE:-}" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+want = sys.argv[2]
+found = []
+for x in d.get("result", {}).get("devices", []):
+    cp = x.get("connectionProperties", {})
+    hp = x.get("hardwareProperties", {})
+    dp = x.get("deviceProperties", {})
+    if want:
+        if x.get("identifier") == want:
+            found.append(x)
+        continue
+    if (cp.get("pairingState") == "paired" and cp.get("tunnelState") not in (None, "unavailable")
+            and hp.get("deviceType") == "iPhone"):
+        found.append(x)
+if len(found) == 1:
+    print(found[0]["identifier"])
+    print(found[0].get("deviceProperties", {}).get("name", ""))
+EOF
+}
+
+device=
+name=
+resolve() {
+	pick >"$tmp/pick"
+	device=$(sed -n 1p "$tmp/pick")
+	name=$(sed -n 2p "$tmp/pick")
+	[ -n "$device" ] || die "no single available paired iPhone (or VAN_IOS_DEVICE not found)"
+}
+
+# devicectl output without the device's identifier and name
+scrub() {
+	case "$name" in iPhone | iPad) name= ;; esac # the default names identify nothing
+	if [ -n "$name" ]; then
+		sed -e "s/$device/<device>/g" -e "s/$name/<device name>/g"
+	else
+		sed -e "s/$device/<device>/g"
+	fi
+}
+
+[ $# -gt 0 ] || die "usage: ios-device check|info|install|launch|pull ..."
+cmd=$1
+shift
+case "$cmd" in
+check)
+	resolve
+	echo "ios-device: one device"
+	;;
+info)
+	resolve
+	"$to" 60 xcrun devicectl device info details --device "$device" </dev/null 2>&1 |
+		grep -E 'marketingName|productType|osVersionNumber|developerModeStatus|ddiServicesAvailable' | scrub
+	;;
+install)
+	[ $# -eq 1 ] || die "usage: ios-device install <app bundle>"
+	resolve
+	"$to" 600 xcrun devicectl device install app --device "$device" "$1" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		die "install failed"
+	}
+	scrub <"$tmp/out"
+	;;
+launch)
+	console= limit=600
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--console) console=--console; shift ;;
+		--timeout) limit=$2; shift 2 ;;
+		*) break ;;
+		esac
+	done
+	[ $# -ge 1 ] || die "usage: ios-device launch [--console] [--timeout S] <bundle id> [-- <arguments>]"
+	bid=$1
+	shift
+	if [ $# -gt 0 ] && [ "$1" = -- ]; then shift; fi
+	# devicectl needs -- before arguments that look like options, and passes
+	# a lone -- on to the application
+	[ $# -eq 0 ] || set -- -- "$@"
+	resolve
+	tries=${VAN_IOS_LOCK_RETRIES:-10}
+	while :; do
+		rc=0
+		# shellcheck disable=SC2086
+		"$to" "$limit" xcrun devicectl device process launch --device "$device" $console \
+			--terminate-existing "$bid" "$@" </dev/null >"$tmp/out" 2>&1 || rc=$?
+		if [ "$rc" -ne 0 ] && grep -qi 'locked' "$tmp/out" && [ "$tries" -gt 0 ]; then
+			echo "ios-device: the device is locked; trying again in 15 s ($tries left)" >&2
+			tries=$((tries - 1))
+			sleep 15
+			continue
+		fi
+		scrub <"$tmp/out"
+		exit "$rc"
+	done
+	;;
+pull)
+	[ $# -eq 3 ] || die "usage: ios-device pull <bundle id> <path in the data container> <local dir>"
+	resolve
+	mkdir -p "$3"
+	"$to" 300 xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
+		--domain-identifier "$1" --source "$2" --destination "$3" </dev/null >"$tmp/out" 2>&1 || {
+		scrub <"$tmp/out"
+		die "copy failed"
+	}
+	scrub <"$tmp/out"
+	;;
+*)
+	die "unknown command $cmd"
+	;;
+esac

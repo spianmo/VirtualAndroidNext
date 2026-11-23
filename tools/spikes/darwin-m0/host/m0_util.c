@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include <TargetConditionals.h>
 #include <mach/vm_map.h>
 
 const char* m0_probe = "m0";
@@ -38,6 +40,27 @@ int m0_check(const char* name, int ok)
 uint64_t m0_now_ns(void)
 {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+void m0_flush(void)
+{
+    fflush(stdout);
+#if TARGET_OS_IPHONE
+    usleep(300000); /* the tee thread (m0_main.c) copies to the log file */
+#endif
+}
+
+int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersize);
+
+void m0_csflags(const char* key)
+{
+    uint32_t f = 0;
+    if (csops(getpid(), 0 /* CS_OPS_STATUS */, &f, sizeof(f)) == 0)
+        m0_kv(key, "%#x (valid %d, get-task-allow %d, hard %d, kill %d, enforcement %d, runtime %d, debugged %d)",
+              f, !!(f & 0x1), !!(f & 0x4), !!(f & 0x100), !!(f & 0x200), !!(f & 0x1000), !!(f & 0x10000),
+              !!(f & 0x10000000));
+    else
+        m0_kv(key, "csops failed: %s", strerror(errno));
 }
 
 int m0_vm_info(struct m0_vm_info* out)

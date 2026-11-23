@@ -1,10 +1,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Spike M0 on iOS (xcodegen). ios/build.sh generates the project into a build
-# directory (M0_BUILD_DIR, which also holds the configured embed.S;
-# M0_SPIKE_DIR is tools/spikes/darwin-m0). Two apps:
-# M0Spike without entitlements and M0SpikeEVA with
-# extended-virtual-addressing and increased-memory-limit. Signing comes from
+# directory (M0_BUILD_DIR, which also holds the configured embed.S and
+# bigtext_<MiB>.S; M0_SPIKE_DIR is tools/spikes/darwin-m0). Four apps, by
+# their entitlements:
+#
+#   M0Spike      none; also the large-section frameworks M0Big16,
+#                M0Big256, M0Big1024
+#   M0SpikeEVA   extended-virtual-addressing
+#   M0SpikeMem   increased-memory-limit
+#   M0SpikeFull  both (the application's set)
+#
+# The entitled apps need a provisioning profile of the team with those
+# capabilities for their bundle ids (an Xcode account or downloaded
+# profiles); without one they fail to build and the others still run.
+#
+# Each embeds M0KImage.framework (the stand-in images in __TEXT of a
+# framework, as a kernel package ships). The frameworks are embedded, not
+# linked: the probes dlopen() them. Signing comes from
 # app/Config/Signing.xcconfig and the ignored Signing.local.xcconfig.
 name: M0Spike
 options:
@@ -22,7 +35,18 @@ settings:
     GCC_PREPROCESSOR_DEFINITIONS: "M0_APP=1"
     GCC_OPTIMIZATION_LEVEL: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
+    ARCHS: arm64
 targetTemplates:
+  M0Framework:
+    type: framework
+    platform: iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: NO
+        SKIP_INSTALL: YES
+        DEAD_CODE_STRIPPING: NO
+        STRIP_INSTALLED_PRODUCT: NO
   M0App:
     type: application
     platform: iOS
@@ -38,15 +62,60 @@ targetTemplates:
       - path: ${M0_SPIKE_DIR}/host/m0_fault.S
       - path: ${M0_SPIKE_DIR}/host/m0_x18.c
       - path: ${M0_SPIKE_DIR}/host/m0_x18.S
+      - path: ${M0_SPIKE_DIR}/host/m0_mem.c
+      - path: ${M0_SPIKE_DIR}/host/m0_bigtext.c
       - path: ${M0_SPIKE_DIR}/kimage/work.c
         compilerFlags: ["-DM0_WORK_NAME=m0_work_ref"]
       - path: ${M0_BUILD_DIR}/embed.S
+    dependencies:
+      - target: M0KImage
+        embed: true
+        link: false
     settings:
       base:
         INFOPLIST_FILE: ${M0_SPIKE_DIR}/ios/Info.plist
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/Frameworks"
 targets:
+  M0KImage:
+    templates: [M0Framework]
+    sources:
+      - path: ${M0_BUILD_DIR}/embed.S
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0kimage
+  M0Big16:
+    templates: [M0Framework]
+    sources:
+      - path: ${M0_BUILD_DIR}/bigtext_16.S
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0big16
+  M0Big256:
+    templates: [M0Framework]
+    sources:
+      - path: ${M0_BUILD_DIR}/bigtext_256.S
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0big256
+  M0Big1024:
+    templates: [M0Framework]
+    sources:
+      - path: ${M0_BUILD_DIR}/bigtext_1024.S
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0big1024
   M0Spike:
     templates: [M0App]
+    dependencies: # after the template's M0KImage
+      - target: M0Big16
+        embed: true
+        link: false
+      - target: M0Big256
+        embed: true
+        link: false
+      - target: M0Big1024
+        embed: true
+        link: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0spike
@@ -56,3 +125,15 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0spike.eva
         CODE_SIGN_ENTITLEMENTS: ${M0_SPIKE_DIR}/ios/M0SpikeEVA.entitlements
+  M0SpikeMem:
+    templates: [M0App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0spike.mem
+        CODE_SIGN_ENTITLEMENTS: ${M0_SPIKE_DIR}/ios/M0SpikeMem.entitlements
+  M0SpikeFull:
+    templates: [M0App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(VAN_BUNDLE_ID).m0spike.full
+        CODE_SIGN_ENTITLEMENTS: ${M0_SPIKE_DIR}/ios/M0SpikeFull.entitlements

@@ -154,7 +154,7 @@ static int control_anon_exec(void)
         return 1;
     }
     printf("m0.%s.control.anon_mprotect_exec=allowed\n", m0_probe);
-    fflush(stdout);
+    m0_flush();
     sys_icache_invalidate(p, sizeof(ret_insns));
     uint64_t (*fn)(uint64_t) = (uint64_t (*)(uint64_t))p;
     uint64_t v = fn(41);
@@ -426,6 +426,8 @@ int m0_probe_image(int argc, char** argv)
         for (int i = 0; i < nspin; i++)
             pthread_create(&spinners[i], NULL, noise_spinner, (void*)(uintptr_t)(i + 1));
     }
+    m0_kv("next", "enter the image through the alias");
+    m0_flush();
     t0 = m0_now_ns();
     m0_kimage_entry_fn entry = (m0_kimage_entry_fn)(uintptr_t)L.entry;
     uint64_t rc = entry(&b, &r);
@@ -527,11 +529,16 @@ int m0_probe_image(int argc, char** argv)
         }
 #else
         /* No fork: the ones that may kill the process come last. */
+        printf("m0.%s.control.next=copy_alias\n", m0_probe);
+        m0_flush();
         control_copy_alias(L.alias_exec_addr, L.alias_exec_size, tail_off);
         printf("m0.%s.control.next=unsigned_file_exec\n", m0_probe);
+        m0_flush();
         control_unsigned_file_exec();
         printf("m0.%s.control.next=anon_exec\n", m0_probe);
+        m0_flush();
         control_anon_exec();
+        m0_flush();
 #endif
     }
     m0_elf_unload(&L);

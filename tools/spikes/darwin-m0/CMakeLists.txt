@@ -55,7 +55,7 @@ van_target_defaults(m0_workref)
 target_compile_options(m0_workref PRIVATE -O2)
 
 set(M0_SOURCES host/m0_main.c host/m0_elf.c host/m0_image.c host/m0_window.c host/m0_pages.c
-    host/m0_faults.c host/m0_fault.S host/m0_x18.c host/m0_x18.S
+    host/m0_faults.c host/m0_fault.S host/m0_x18.c host/m0_x18.S host/m0_mem.c
     "${CMAKE_CURRENT_BINARY_DIR}/embed.S" $<TARGET_OBJECTS:m0_workref>)
 
 foreach(name m0 m0_hardened m0_enforced)
@@ -121,6 +121,7 @@ endif()
 
 van_add_test(NAME spike-m0-window SUITE unit COMMAND m0 window --max-entry-gib 64 TIMEOUT 300)
 van_add_test(NAME spike-m0-pages SUITE unit COMMAND m0 pages)
+van_add_test(NAME spike-m0-mem SUITE unit COMMAND m0 mem --views 2 --max-mib 512)
 van_add_test(NAME spike-m0-faults SUITE unit COMMAND m0 faults)
 van_add_test(NAME spike-m0-faults-hardened SUITE unit COMMAND m0_hardened faults)
 van_add_test(NAME spike-m0-faults-enforced SUITE unit COMMAND m0_enforced faults)
