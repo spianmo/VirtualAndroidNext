@@ -85,6 +85,9 @@ build_slice() {
 }
 
 mkdir -p "$out"
+# the device build's framework search path (project.yml): VanVM.framework
+# with --runtime, else empty, so the app compiles without the guest
+mkdir -p "$out/ios-device-frameworks"
 cd "$root"
 build_slice ios-device van_images --preset ios-device -DVAN_ENABLE=images
 build_slice ios-simulator van_images --preset ios-simulator -DVAN_ENABLE=images

@@ -83,7 +83,7 @@ requires the host's report of it.
 
 On an iPhone (macOS with a connected, unlocked device and a team in
 `app/Config/Signing.local.xcconfig`; `tools/dev/ios-device` picks the
-device and never prints its identifier), three scripted checks, not
+device and never prints its identifier), four scripted checks, not
 registered with CTest (they need the device): `tools/spikes/darwin-m0/ios/build.sh
 --run` (the M0 probes), `tools/spikes/ios-host-check/build.sh --run` (the
 kernel host's checks of `runtime-kernel-host-darwin` and
@@ -92,9 +92,14 @@ console's end: each step pass or FAIL in `steps.txt`, the kernel step's by
 its console (Linux's banner, every vCPU brought up, the panic at mounting
 root); both uninstall each app first, so its data container holds only
 the run's logs, and fail when a step's log is missing or older than the
-run, the host check also when a step did not pass) and `app/scripts/install-device.sh --configuration Debug
+run, the host check also when a step did not pass), `app/scripts/install-device.sh --configuration Debug
 --check-runtime` (the app's device build, its signature, the embedded
-binaries' notices, and every embedded framework loaded on the device).
+binaries' notices, and every embedded framework loaded on the device) and
+`app/scripts/device-ui-test.sh <dir>` (`GuestUITests` on the device, after
+`app/scripts/push-image.sh` put the image in the app's store: the stock
+image boots in the app to Running, the launcher in a device screenshot, a
+UIKit tap on the launcher's Phone icon and a screenshot after it;
+`app/README.md`, The guest on the iPhone).
 
 The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
 `--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use

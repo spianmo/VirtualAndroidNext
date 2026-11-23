@@ -1,14 +1,15 @@
 # app
 
 The iOS application (SwiftUI, iOS 17.4+, iPhone and iPad) and the macOS
-development viewer (The macOS viewer). The iOS application today is the
-image library: browse every stock Android emulator image of Google's SDK
+development viewer (The macOS viewer). The iOS application is the image
+library (browse every stock Android emulator image of Google's SDK
 repository, any API level, with Android 17 (API 37.0, `default`) selected by
 default; accept the licence; download, verify and install; prepare the boot
-inputs of a virtual device. It cannot boot Android yet: device builds
-embed the kernel package, the in-process guest (with the A64 engine) and
-the renderer (The guest's frameworks), but the app does not call them,
-and the Device screen says so.
+inputs of a virtual device) and, in a device build with the guest's
+frameworks (The guest's frameworks), the virtual device itself: Start on
+the Device tab boots the installed image in the app's own process
+(`runtime/include/van/vm.h`) and shows it full screen with touch (The
+guest on the iPhone).
 
 ## What this component owns
 
@@ -20,13 +21,17 @@ and the Device screen says so.
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, a scroll as a drag, a pinch and a rotation as two fingers), `LogBundle.swift` (the log bundle zip) |
-| `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, start and stop, log export), `GuestSession.swift` (the guest through `van/vm.h`), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (the Simulator), where a start fails |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift` | the running guest on iOS: the full-screen guest screen and the display view (Metal blit of the frame's IOSurface, touches) |
+| `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator) |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` runs on an iPhone only (`scripts/device-ui-test.sh`) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
+| `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
+| `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`) |
 | `scripts/test.sh` | the build and test entry point |
@@ -87,7 +92,7 @@ kernel image and bundles: `stage` writes every notice and refuses a prefix
 that lacks one, `check` fails a bundle without them (or without the
 kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
-the log bundle's zip).
+the log bundle's zip, the touch tracker's finger ids).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -138,6 +143,8 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   stays in the process. While a guest runs the viewer holds a
   user-initiated activity, so App Nap does not throttle the guest's
   threads when its window is hidden.
+- The guest is the shared `GuestSession` (`VirtualAndroidNext/GuestVM/`),
+  as in the iOS app; the viewer's prepare is its own (above).
 - Display: a layer whose contents are the IOSurface of the frame the guest
   last posted, set only when a frame comes (no redraw timer; the guest's
   vsync stays 60 Hz), aspect-fit on black; the shown surface's use count
@@ -165,8 +172,10 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   pasteboard goes to the guest when the viewer becomes active and on
   Command-V.
 - Started from a terminal (`Contents/MacOS/VirtualAndroidNextViewer -VANImage
-  <dir> -VANAutoStart YES`), it writes its state changes and the first
-  frame shown after each (and every thousandth) to standard error.
+  <dir> -VANAutoStart YES`), it writes its state changes (with the time
+  since the start), the boot time with the footprint, and the first frame
+  shown after each state (and every thousandth) to standard error
+  (`guest: ` lines) and to `session.log` in the log directory.
 - vCPUs: `-VANVcpus N` (a user default) offers the kernel N vCPUs; without
   it the runtime's default (4 where the Mac has at least 4 performance
   cores, else 1); the window's status line shows the count.
@@ -198,7 +207,10 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
 - The app's post-build phase copies them into `Frameworks` of a device
   build and signs each with the app's identity; Xcode then seals them into
   the app's signature. Simulator builds and a core without them embed
-  nothing. Swift does not link them yet (the Device screen does not boot).
+  nothing. The device build's Swift links `VanVM.framework` (the framework
+  search path `<core>/ios-device-frameworks`, which `build-core.sh` always
+  creates, empty without `--runtime`) and loads the kernel package and
+  the renderer at run time (`GuestConfiguration.bundledRuntime()`).
 - Notices: the same phase copies `<core>/ios-device-notices` to
   `Acknowledgements/` in the bundle (sealed with it; a core that has the
   frameworks but no notices fails the build): `README.txt` (which notice
@@ -223,6 +235,83 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   `--no-entitlements` builds without the kernel memory entitlements, under
   the bundle id `<VAN_BUNDLE_ID>.noentitlements` (the guest cannot run
   there: docs/architecture.md, Darwin host on iOS).
+
+## The guest on the iPhone
+
+A device build with the guest's frameworks boots an installed image in
+the app's process (`GuestSession`, `runtime/README.md`, The in-process
+guest), development-signed with both kernel entitlements (Signing).
+
+- Start (Device tab, section Android) prepares the image's instance with
+  the launch options of Settings (`AppModel.prepareBootPlan`; the device's
+  data is kept) and boots it with 4 vCPUs (an iPhone has fewer than 4
+  performance cores, where the runtime's default would be 1), RAM 0 (the
+  runtime caps boot.json's under the memory limit), the read-only disks in
+  host windows and the instance's working set (the runtime's defaults),
+  SELinux as delivered (enforcing unless the bring-up option is on). The
+  guest screen opens full screen: the state while it starts and boots,
+  then the display; Stop cuts the guest's power (`van_vm_stop()`); the
+  chevron closes the screen and leaves the guest running (Show Android on
+  the Device tab opens it again). Prepare, Prepare again and Reset are
+  disabled while a guest runs. A failure shows its reason and the log
+  bundle's export.
+- Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
+  Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
+  the size of the guest's display, shown aspect-fit at the device's scale,
+  and presented, only when a frame comes; the surface's use count is held
+  until the copy completed. The device stays awake while a guest runs (the
+  idle timer is off).
+- Touch: every UIKit touch that begins on the display is a guest finger
+  (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
+  (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
+  display stays on its edge. The screen edges' system gestures are
+  deferred. Below the display: Back, Home and Recents (the virtio keyboard's
+  KEY_BACK, KEY_HOME, KEY_APPSELECT).
+- The menu: Export log bundle (the share sheet), Save screenshot (the
+  renderer's readback, `van_vm_read_screen()`, as a PNG), Paste the
+  clipboard (the host's text through the guest's paste).
+- Logs: `Documents/logs/<image>/` (the runtime's `console.log`,
+  `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
+  every state with the time since the start, the vCPUs and the adb port,
+  the boot time with the footprint and `os_proc_available_memory()` at
+  boot completion and 60 s later, the frames shown; `screen.png` with
+  `-VANReadbackPeriod`), which `tools/dev/ios-device pull-logs` copies.
+
+The developer path to a booting app, with a Mac that has the image
+installed (`vanimg install`, the viewer's or the app's store):
+
+```sh
+app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
+    --gfx-prefix <gfxstream prefix for iphoneos with ANGLE>
+app/scripts/install-device.sh --configuration Debug     # Release also boots it
+app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
+tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
+app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port 5555]
+```
+
+- `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
+  into `Library/Application Support/VirtualAndroidNext/images/<name>` of
+  the app's data container (`tools/dev/ios-device push`, devicectl;
+  unchanged files are skipped); the app lists it at its next launch, and
+  the instance is prepared on the device at the first Start, so its
+  boot.json names the device's paths. The app's own download path
+  (Images tab, licence, download, install) puts the image in the same
+  place.
+- On the phone: open VirtualAndroid, tap the Device tab, then Start;
+  Android shows its boot, then the launcher.
+- `device-ui-test.sh` builds the app (Debug, or `--configuration
+  Release`) and `GuestUITests` in a fresh derived-data directory and runs
+  it on the iPhone (`tools/dev/ios-device xcodebuild`): it taps the Device
+  tab and Start as a user does, the state reaches Running (up to 900 s), a device screenshot of the launcher is attached,
+  a tap at the launcher's Phone icon goes through the display's UIKit
+  touches, and a screenshot after it is attached (exported to
+  `<output dir>/attachments/`); the guest's logcat (`pull-logs`) has the
+  dialer's activity started from the launcher. Installing the test build
+  keeps the app's data.
+- With `-VANAdbPort 5555` the guest's adb listens on the device's
+  127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
+  the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
+  reaches it.
 
 ## Signing
 
@@ -251,8 +340,10 @@ Application Support/VirtualAndroidNext/   (excluded from backup)
     <store-id>-r<rev>/     installed images
     downloads/             <store-id>-r<rev>.zip / .resume / .job.json while a job exists;
                            nothing else (other files are deleted at launch)
-  instances/<store-id>-r<rev>/   boot inputs of the image's virtual device (prepare)
+  instances/<store-id>-r<rev>/   boot inputs of the image's virtual device (prepare),
+                           its working set
 Caches/VirtualAndroidNext/catalog/   index files of the last successful fetch + catalog.json
+Documents/logs/<store-id>-r<rev>/    the guest's logs (The guest on the iPhone)
 ```
 
 ### Catalog
@@ -332,8 +423,10 @@ settings are kept. Debug props (`debug_prop_*`) are passed by
 
 ### Device screen
 
-`van_img_prepare` writes the instance's boot inputs with the launch options
-above; the screen reads boot.json (format 2 only; another format is
+Android: Start, Stop and the guest's state (The guest on the iPhone); a
+build without the guest's frameworks (the Simulator) says so and Start
+is disabled. `van_img_prepare` writes the instance's boot inputs with the
+launch options above; the screen reads boot.json (format 2 only; another format is
 reported, not read) and shows the profile and tier, the SELinux mode as
 delivered (permissive marked as bring-up, or as ignored with a note on a
 Play Store image), the display (size, density, vsync) and boot animation,
@@ -343,8 +436,8 @@ parts, the transports (graphics pipe device and services, the other
 services with their fallback, adb, vsock CIDs, binder), the debug ramdisk
 (timeout multiplier, `adb_debug.prop` lines) and the boot properties. With the timeout multiplier on, an image below API 32 gets a
 warning that names the setting, and a failed prepare adds it to the
-library's message. Start is disabled: no engine. One prepare runs per
-instance at a time; asking again while it runs shows that run's progress.
+library's message. One prepare runs per instance at a time; asking again
+while it runs shows that run's progress.
 
 ### Launch arguments (Debug builds only)
 
@@ -353,6 +446,11 @@ instance at a time; asking again while it runs shows that run's progress.
 | `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
+| `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |
+| `-VANVcpus N` | vCPUs offered to the kernel (default 4) |
+| `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
+| `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
+| `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
@@ -372,10 +470,17 @@ fallback; grouping, filters, default selection; detail view; licence sheet
 with warnings; download with progress, pause and resume; SHA-1 verification
 and install; installed list with delete; storage usage; boot plan from
 `prepare` (boot.json format 2); settings for repository, RAM, userdata size
-and the launch options.
+and the launch options; on an iPhone 17 Pro Max (iOS 27.2) the stock API
+37.0 r6 image boots in the app with SELinux enforcing on 4 vCPUs to the
+launcher, drawn on the phone's screen, and a tap on the launcher's Phone
+icon opens the dialer (`device-ui-test.sh`; times in
+docs/optimization-history.md).
 
-Not yet in the iOS app: booting (the in-process guest runs in the macOS
-viewer; the device build embeds the guest's frameworks, which load on an
-iPhone, but nothing calls them), display, input and the host bridges. Downloads run in a foreground URLSession: leaving the app for
-long can interrupt a transfer, which then resumes from its saved data where
-the server allowed it. There is no app icon.
+Not yet in the iOS app: the on-screen keyboard (text input), a hardware
+keyboard, the app's background (the guest is not quiesced when the app
+leaves the foreground; iOS suspends it), a rotation of the guest's
+display, the host bridges beyond the clipboard. The download path is not
+tested on the device with the full image (the pushed image is). Downloads
+run in a foreground URLSession: leaving the app for long can interrupt a
+transfer, which then resumes from its saved data where the server allowed
+it. There is no app icon.

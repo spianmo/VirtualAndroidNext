@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // A shareable log bundle of a guest: its logs (console.log, logcat.log,
-// runtime.log, kernel.log, the runtime's vanrt.conf), the instance's
+// runtime.log, kernel.log, the runtime's vanrt.conf, the session's
+// session.log and the last readback screen.png), the instance's
 // boot.json and versions.txt (the application, the system, the renderer,
 // the image) in one zip archive. The zip is the coordinated read of a
 // directory "for uploading" (NSFileCoordinator), which works on iOS and
@@ -10,7 +11,8 @@ import Foundation
 
 enum LogBundle {
     /// The files a bundle takes from the log directory, when they exist
-    static let logFiles = ["console.log", "logcat.log", "runtime.log", "kernel.log", "vanrt.conf", "command.txt"]
+    static let logFiles = ["console.log", "logcat.log", "runtime.log", "kernel.log", "vanrt.conf", "command.txt",
+                           "session.log", "screen.png"]
 
     struct Versions: Sendable {
         var app: String

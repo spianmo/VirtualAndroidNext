@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The guest display and its touches on iOS. A frame the guest posted is
+// the IOSurface of the renderer's ring: it is copied on the GPU into the
+// next drawable of a CAMetalLayer the size of the guest's display, which
+// is shown aspect-fit (Core Animation scales it to the device's pixels),
+// and presented; this happens only when a frame comes (no redraw timer).
+// The surface's use count is held until the GPU copied it, so the
+// renderer writes another one meanwhile. Touches: every UIKit touch that
+// begins on the display is a guest finger (GuestTouchTracker) in display
+// pixels; one that leaves the display stays on its edge.
+import IOSurface
+import Metal
+import QuartzCore
+import SwiftUI
+import UIKit
+
+/// An IOSurface handed to a Metal completion handler
+private struct HeldSurface: @unchecked Sendable {
+    let surface: IOSurfaceRef
+}
+
+final class GuestDisplayUIView: UIView, GuestFrameSink {
+    weak var session: GuestSession?
+    private let metalLayer = CAMetalLayer()
+    private let device = MTLCreateSystemDefaultDevice()
+    private var queue: MTLCommandQueue?
+    // textures of the renderer's surfaces (a ring of a few), by surface
+    private var textures: [IOSurfaceID: (surface: IOSurfaceRef, texture: MTLTexture)] = [:]
+    private var surfaceSize = CGSize.zero
+    private var tracker = GuestTouchTracker<ObjectIdentifier>()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isMultipleTouchEnabled = true
+        // one element whose touches go to the guest as they are
+        isAccessibilityElement = true
+        accessibilityIdentifier = "guest.display"
+        accessibilityLabel = "Android display"
+        accessibilityTraits = [.allowsDirectInteraction]
+        metalLayer.device = device
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false  // a blit destination
+        metalLayer.isOpaque = true
+        metalLayer.contentsGravity = .resize
+        metalLayer.maximumDrawableCount = 3
+        metalLayer.actions = ["bounds": NSNull(), "position": NSNull(), "contents": NSNull()]
+        metalLayer.backgroundColor = UIColor.black.cgColor
+        layer.addSublayer(metalLayer)
+        queue = device?.makeCommandQueue()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    private var geometry: GuestDisplayGeometry {
+        GuestDisplayGeometry(guest: session?.guestSize ?? CGSize(width: 720, height: 1280), view: bounds.size)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = geometry.displayRect
+        metalLayer.contentsScale = traitCollection.displayScale
+        CATransaction.commit()
+    }
+
+    // ---- frames ----
+
+    /// A frame the guest posted (main thread)
+    func show(_ surface: IOSurfaceRef) {
+        guard let device, let queue else { return }
+        let w = IOSurfaceGetWidth(surface), h = IOSurfaceGetHeight(surface)
+        guard w > 0, h > 0 else { return }
+        let size = CGSize(width: w, height: h)
+        if size != surfaceSize {
+            surfaceSize = size
+            metalLayer.drawableSize = size
+            textures.removeAll()
+            setNeedsLayout()
+        }
+        guard let texture = texture(for: surface, width: w, height: h, device: device),
+              let drawable = metalLayer.nextDrawable(),
+              let commands = queue.makeCommandBuffer(),
+              let blit = commands.makeBlitCommandEncoder() else { return }
+        let cw = min(w, drawable.texture.width), ch = min(h, drawable.texture.height)
+        IOSurfaceIncrementUseCount(surface)
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: cw, height: ch, depth: 1), to: drawable.texture,
+                  destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.endEncoding()
+        let held = HeldSurface(surface: surface)
+        commands.addCompletedHandler { _ in IOSurfaceDecrementUseCount(held.surface) }
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    private func texture(for surface: IOSurfaceRef, width: Int, height: Int, device: MTLDevice) -> MTLTexture? {
+        let id = IOSurfaceGetID(surface)
+        if let t = textures[id], t.surface === surface { return t.texture }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height,
+                                                         mipmapped: false)
+        d.usage = [.shaderRead]
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d, iosurface: surface, plane: 0) else { return nil }
+        if textures.count >= 8 { textures.removeAll() }
+        textures[id] = (surface, t)
+        return t
+    }
+
+    func clear() {
+        textures.removeAll()
+        guard let queue, let drawable = metalLayer.nextDrawable(), let commands = queue.makeCommandBuffer() else {
+            return
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+        commands.makeRenderCommandEncoder(descriptor: pass)?.endEncoding()
+        commands.present(drawable)
+        commands.commit()
+    }
+
+    // ---- touches: each one a finger ----
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let g = geometry
+        var fingers: [GuestFinger] = []
+        for t in touches {
+            if let f = tracker.began(ObjectIdentifier(t), at: g.guestPoint(t.location(in: self), clamp: false)) {
+                fingers.append(f)
+            }
+        }
+        session?.touch(fingers)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let g = geometry
+        var fingers: [GuestFinger] = []
+        for t in touches {
+            guard let p = g.guestPoint(t.location(in: self), clamp: true) else { continue }
+            if let f = tracker.moved(ObjectIdentifier(t), to: p) { fingers.append(f) }
+        }
+        session?.touch(fingers)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lift(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        lift(touches)
+    }
+
+    private func lift(_ touches: Set<UITouch>) {
+        let g = geometry
+        var fingers: [GuestFinger] = []
+        for t in touches {
+            if let f = tracker.ended(ObjectIdentifier(t), at: g.guestPoint(t.location(in: self), clamp: true)) {
+                fingers.append(f)
+            }
+        }
+        session?.touch(fingers)
+    }
+
+    /// Lifts every finger (the view goes away)
+    func liftAll() {
+        session?.touch(tracker.liftAll())
+    }
+}
+
+/// The display view in SwiftUI
+struct GuestDisplay: UIViewRepresentable {
+    @EnvironmentObject private var session: GuestSession
+
+    func makeUIView(context: Context) -> GuestDisplayUIView {
+        let view = GuestDisplayUIView(frame: .zero)
+        view.session = session
+        session.display = view
+        return view
+    }
+
+    func updateUIView(_ view: GuestDisplayUIView, context: Context) {
+        view.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ view: GuestDisplayUIView, coordinator: ()) {
+        view.liftAll()
+    }
+}

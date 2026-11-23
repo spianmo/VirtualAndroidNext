@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The virtual device: the installed image it boots, its profile tier, the
-// boot plan prepared by the images library (display, board devices, pipe
-// transports, kernel command line, initrd, disks, launch options) and the
-// engine status. This build cannot boot: the kernel and the A64 engine are
-// not part of the app yet.
+// The virtual device: the installed image it boots, its profile tier,
+// Start and Stop of the guest in this process (GuestSession; the running
+// guest is GuestScreen) with its state, and the boot plan prepared by the
+// images library (display, board devices, pipe transports, kernel command
+// line, initrd, disks, launch options). A build without the guest's
+// frameworks (the iOS Simulator) says so and cannot start.
 import SwiftUI
 
 struct DeviceView: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var guest: GuestSession
+    /// Shows the running guest (GuestScreen)
+    var openGuest: () -> Void = {}
     @State private var confirmReset = false
 
     var body: some View {
@@ -16,13 +20,13 @@ struct DeviceView: View {
             List {
                 if let image = model.vmImage {
                     imageSection(image)
-                    engineSection
+                    guestSection(image)
                     planSections(image)
                 } else {
                     ContentUnavailableView("No image installed", systemImage: "iphone.slash",
                                            description: Text("Download an image from the Images tab first."))
                         .accessibilityIdentifier("device.noImage")
-                    engineSection
+                    guestSection(nil)
                 }
             }
             .navigationTitle("Virtual device")
@@ -67,24 +71,69 @@ struct DeviceView: View {
         }
     }
 
-    private var engineSection: some View {
-        Section("Engine") {
-            Label("Engine not available yet", systemImage: "cpu")
-                .font(.headline)
-                .foregroundStyle(.orange)
-                .accessibilityIdentifier("device.engineUnavailable")
-            Text("This build contains the image library only. The User-Mode Linux kernel and the A64 userspace "
-                 + "engine that run Android are still in development, so the device cannot boot yet. The boot "
-                 + "plan below is what they will be given.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            Button {
-            } label: {
-                Label("Start", systemImage: "play.fill")
+    private func guestSection(_ image: InstalledImage?) -> some View {
+        let hasGuest = GuestConfiguration.bundledRuntime() != nil
+        return Section {
+            if !hasGuest {
+                Label("No guest in this build", systemImage: "cpu")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("device.engineUnavailable")
+                Text("This build does not contain the kernel, the A64 engine and the renderer that run Android "
+                     + "(the iOS Simulator, or a device build without app/scripts/build-core.sh --runtime).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                LabeledContent("State") {
+                    Text(guest.detail).lineLimit(2).accessibilityIdentifier("device.guestState")
+                }
+                if let s = guest.bootSeconds {
+                    LabeledContent("Boot", value: String(format: "%.0f s", s))
+                }
             }
-            .disabled(true)
-            .accessibilityIdentifier("device.start")
+            if hasGuest, guest.isActive || guest.phase == .failed {
+                Button {
+                    openGuest()
+                } label: {
+                    Label("Show Android", systemImage: "rectangle.portrait.on.rectangle.portrait")
+                }
+                .accessibilityIdentifier("device.show")
+            }
+            if hasGuest, guest.isActive {
+                Button(role: .destructive) {
+                    guest.stop()
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .disabled(guest.phase == .stopping)
+                .accessibilityIdentifier("device.stop")
+            } else {
+                Button {
+                    if let image {
+                        model.startGuest(image, session: guest)
+                        openGuest()
+                    }
+                } label: {
+                    Label("Start", systemImage: "play.fill")
+                }
+                .disabled(!hasGuest || image == nil || image?.tier == 0 || model.profiles == nil
+                          || bootPlanBusy(image))
+                .accessibilityIdentifier("device.start")
+            }
+        } header: {
+            Text("Android")
+        } footer: {
+            if hasGuest {
+                Text("Start prepares the boot inputs with the launch options of Settings (the device's data "
+                     + "is kept) and boots Android in this app. Keep the app in front while Android runs; Stop "
+                     + "cuts its power, as pulling a plug.")
+            }
         }
+    }
+
+    private func bootPlanBusy(_ image: InstalledImage?) -> Bool {
+        guard let image, model.bootPlanImage == image.id, case .preparing = model.bootPlan else { return false }
+        return true
     }
 
     @ViewBuilder
@@ -103,7 +152,7 @@ struct DeviceView: View {
             switch state {
             case .none:
                 Button("Prepare boot plan") { Task { await model.prepareBootPlan(for: image) } }
-                    .disabled(image.tier == 0 || model.profiles == nil)
+                    .disabled(image.tier == 0 || model.profiles == nil || guest.isActive)
                     .accessibilityIdentifier("device.prepare")
             case .preparing(let f):
                 ProgressView(value: f) { Text("Preparing the boot inputs…") }
@@ -111,9 +160,13 @@ struct DeviceView: View {
                 Text(message).font(.footnote).foregroundStyle(.red)
                     .accessibilityIdentifier("device.prepareError")
                 Button("Try again") { Task { await model.prepareBootPlan(for: image) } }
+                    .disabled(guest.isActive)
             case .ready:
+                // never under a running guest: prepare writes its disks
                 Button("Prepare again") { Task { await model.prepareBootPlan(for: image) } }
+                    .disabled(guest.isActive)
                 Button("Reset device data…", role: .destructive) { confirmReset = true }
+                    .disabled(guest.isActive)
             }
         } header: {
             Text("Boot plan")

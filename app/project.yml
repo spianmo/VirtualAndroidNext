@@ -102,12 +102,18 @@ targets:
         # (scripts/install-device.sh --no-entitlements generates a project
         # without this line)
         CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
+        # The guest (module VanVM) for device builds whose core has it
+        # (scripts/build-core.sh --runtime stages VanVM.framework there; the
+        # directory always exists); GuestVM compiles without it elsewhere
+        FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]: $(inherited) $(VAN_CORE_DIR)/ios-device-frameworks
     # The guest's frameworks and libraries for the device (README.md, The
     # guest's frameworks), when scripts/build-core.sh --runtime made them:
     # copied into Frameworks and signed with the app's identity (Xcode seals
     # them into the app's signature afterwards), their notices into
     # Acknowledgements (a core without them fails the build). Simulator
-    # builds and cores without the frameworks skip this.
+    # builds and cores without the frameworks skip this. Swift links
+    # VanVM (GuestVM's `import VanVM`); the kernel package and the renderer
+    # are loaded at run time.
     postBuildScripts:
       - name: Embed the guest's frameworks (device)
         basedOnDependencyAnalysis: false
@@ -150,6 +156,7 @@ targets:
       - path: Viewer
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Guest
+      - path: VirtualAndroidNext/GuestVM
       - path: ../images/profiles
         type: folder
         buildPhase: resources

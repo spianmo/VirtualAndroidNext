@@ -12,9 +12,12 @@ import Foundation
 ///         downloads/                archives being downloaded (*.zip, *.resume)
 ///       instances/<installed>/      boot inputs of one virtual device (prepare)
 ///     <cache>/                      Caches/VirtualAndroidNext/catalog: index files
+///     <logs>/<installed>/           Documents/logs: the guest's logs (console.log,
+///                                   logcat.log, runtime.log, kernel.log, session.log)
 struct AppPaths: Equatable, Sendable {
     var root: URL
     var cache: URL
+    var logs: URL
 
     var store: URL { root.appendingPathComponent("images", isDirectory: true) }
     var downloads: URL { store.appendingPathComponent("downloads", isDirectory: true) }
@@ -25,18 +28,21 @@ struct AppPaths: Equatable, Sendable {
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return AppPaths(root: support.appendingPathComponent("VirtualAndroidNext", isDirectory: true),
-                        cache: caches.appendingPathComponent("VirtualAndroidNext/catalog", isDirectory: true))
+                        cache: caches.appendingPathComponent("VirtualAndroidNext/catalog", isDirectory: true),
+                        logs: documents.appendingPathComponent("logs", isDirectory: true))
     }
 
     /// Everything below one directory (launch argument -VANDataRoot).
     static func rooted(at root: URL) -> AppPaths {
-        AppPaths(root: root, cache: root.appendingPathComponent("cache/catalog", isDirectory: true))
+        AppPaths(root: root, cache: root.appendingPathComponent("cache/catalog", isDirectory: true),
+                 logs: root.appendingPathComponent("logs", isDirectory: true))
     }
 
     func create() throws {
         let fm = FileManager.default
-        for dir in [root, store, downloads, instances, cache] {
+        for dir in [root, store, downloads, instances, cache, logs] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         var values = URLResourceValues()
@@ -48,6 +54,11 @@ struct AppPaths: Equatable, Sendable {
     /// The instance directory of an installed image.
     func instance(for image: InstalledImage) -> URL {
         instances.appendingPathComponent(image.dir.lastPathComponent, isDirectory: true)
+    }
+
+    /// The guest's log directory of an installed image.
+    func logs(for image: InstalledImage) -> URL {
+        logs.appendingPathComponent(image.dir.lastPathComponent, isDirectory: true)
     }
 }
 
@@ -248,14 +259,24 @@ enum LaunchOptionNotes {
 }
 
 /// Launch arguments of Debug builds (the argument domain of UserDefaults),
-/// for the UI tests; Release builds ignore them:
+/// for the UI tests and unattended runs; Release builds ignore them:
 ///   -VANDataRoot <path>        keep all data below <path>, a fresh state; a
 ///                              relative path is below the app's temporary
 ///                              directory
 ///   -VANRepositoryURL <url>    repository base for this run (https or file)
+///   -VANAutoStart YES          boot the Device tab's image at launch
+///   -VANVcpus N                vCPUs offered to the kernel (0: the runtime's default)
+///   -VANAdbPort N              the guest's adb forward on 127.0.0.1:N (0: a free port)
+///   -VANReadbackPeriod S       the screen read back into <logs>/screen.png every S s
+///   -VANResetData YES          the auto start resets userdata, cache and metadata first
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
+    var autoStart = false
+    var vcpus: UInt64 = 0
+    var adbPort: UInt32 = 0
+    var readbackPeriod: Double = 0
+    var resetData = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -273,6 +294,11 @@ struct LaunchOptions: Equatable, Sendable {
         if let repo = defaults.string(forKey: "VANRepositoryURL") {
             o.repositoryOverride = RepositorySetting.normalized(repo)
         }
+        o.autoStart = defaults.bool(forKey: "VANAutoStart")
+        o.vcpus = UInt64(min(max(defaults.integer(forKey: "VANVcpus"), 0), 64))
+        o.adbPort = UInt32(min(max(defaults.integer(forKey: "VANAdbPort"), 0), 65535))
+        o.readbackPeriod = max(defaults.double(forKey: "VANReadbackPeriod"), 0)
+        o.resetData = defaults.bool(forKey: "VANResetData")
         return o
 #else
         return LaunchOptions()
