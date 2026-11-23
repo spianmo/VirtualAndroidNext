@@ -21,7 +21,7 @@ guest on the iPhone).
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
@@ -100,7 +100,10 @@ kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key 
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
-without a composition, the hardware keys that go to the guest).
+without a composition, the hardware keys that go to the guest) and
+`GuestInputLanesTests` (touches past a paste in progress, a tap after the
+text before it and no longer than its bound, commits joined while a paste
+runs but not across a key, a paste or a tap).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -283,6 +286,17 @@ guest), development-signed with both kernel entitlements (Signing).
   display stays on its edge. The screen edges' system gestures are
   deferred. Below the display: Back, Home and Recents (the virtio keyboard's
   KEY_BACK, KEY_HOME, KEY_APPSELECT) and the keyboard button.
+- Input order and latency (`GuestInputLanes`): touches go to the guest on
+  a lane of their own and never wait behind a paste (about 1.3 s or more
+  each: the guest's clipboard, runtime/README.md, The in-process guest),
+  except that a touch that puts a finger down waits for the text and
+  pastes committed before it, up to 2 s (a tap lands after them, in the
+  field that had the focus). Keys (Back, Home, Recents, a hardware
+  keyboard's), text, pastes and the host's clipboard keep their order on
+  the other lane, so a key after a paste waits for it; text committed
+  while that lane is busy goes out with the text queued before it (a burst
+  of an input method's candidates is one paste), never across a key, a
+  paste or a tap.
 - Keyboard: the keyboard button makes the text input
   (`GuestTextInputView`, a `UITextInput`) the first responder, so the iOS
   keyboard shows (with a hardware keyboard only its bar), and again hides
@@ -570,8 +584,8 @@ on the Simulator): the library's, and the guest's with the dialer from a
 tap, text typed on the iOS keyboard (keys and pastes), a Pinyin
 composition shown and committed.
 
-The keyboard path (`GuestTextInput`, the paste hold) has not run on an
-iPhone yet, and a hardware keyboard's keys have not reached the guest in
+The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
+has not run on an iPhone yet, and a hardware keyboard's keys have not reached the guest in
 a test (only the decision which keys go is checked). Not yet in the iOS app: the app's background (the guest is
 not quiesced when the app leaves the foreground; iOS suspends it), a
 rotation of the guest's display, the host bridges beyond the clipboard.

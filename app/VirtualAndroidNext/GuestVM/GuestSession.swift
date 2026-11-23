@@ -3,11 +3,11 @@
 // One guest in this process through the runtime's C API (van/vm.h, module
 // VanVM), shared by the iOS app and the macOS viewer: an instance the
 // caller prepares (the images library), booted in this process; its state,
-// its frames to a display (GuestFrameSink), input, the clipboard both
-// ways, the renderer's readback, a session log and the log bundle. The
-// guest's callbacks come on its threads and reach the main thread through
-// CallbackBox. A build without VanVM (a core without the guest's
-// frameworks for its SDK) has no guest: a start fails and says so.
+// its frames to a display (GuestFrameSink), input (GuestInputLanes), the
+// clipboard both ways, the renderer's readback, a session log and the log
+// bundle. The guest's callbacks come on its threads and reach the main
+// thread through CallbackBox. A build without VanVM (a core without the
+// guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -148,8 +148,9 @@ final class GuestSession: ObservableObject {
     let box = CallbackBox()
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
-    // input in order, off the main thread (a paste waits for the guest)
-    private let input = DispatchQueue(label: "guest-input")
+    // input off the main thread: touches, and keys and text in order (a
+    // paste waits for the guest)
+    private let input = GuestInputLanes()
     private var displaySize = CGSize(width: 720, height: 1280)
     private var startedAt: Date?
     private var framesShown = 0
@@ -488,7 +489,7 @@ final class GuestSession: ObservableObject {
         let points = fingers.map {
             van_vm_touch_point(id: $0.id, down: $0.down ? 1 : 0, x: Float($0.x), y: Float($0.y), pressure: 0)
         }
-        input.async {
+        input.touch(fingers) {
             _ = points.withUnsafeBufferPointer { van_vm_touch(vm.pointer, $0.baseAddress, UInt32($0.count)) }
         }
 #endif
@@ -497,14 +498,14 @@ final class GuestSession: ObservableObject {
     func releaseTouches() {
 #if canImport(VanVM)
         guard let vm else { return }
-        input.async { _ = van_vm_release_touches(vm.pointer) }
+        input.release { _ = van_vm_release_touches(vm.pointer) }
 #endif
     }
 
     func key(_ code: UInt16, down: Bool) {
 #if canImport(VanVM)
         guard let vm, phase == .running || isBooting else { return }
-        input.async { _ = van_vm_key(vm.pointer, UInt32(code), down ? 1 : 0) }
+        input.ordered { _ = van_vm_key(vm.pointer, UInt32(code), down ? 1 : 0) }
 #endif
     }
 
@@ -514,11 +515,12 @@ final class GuestSession: ObservableObject {
         key(code, down: false)
     }
 
-    /// Committed text (an input method's): US-layout keys, the rest pasted
+    /// Committed text (an input method's): US-layout keys, the rest pasted;
+    /// text committed while a paste runs goes out with the text before it
     func text(_ s: String) {
 #if canImport(VanVM)
         guard let vm, phase == .running, !s.isEmpty else { return }
-        input.async {
+        input.text(s) { s in
             let bytes = Array(s.utf8)
             _ = bytes.withUnsafeBufferPointer {
                 $0.withMemoryRebound(to: CChar.self) { van_vm_text(vm.pointer, $0.baseAddress, $0.count, 5000) }
@@ -531,7 +533,7 @@ final class GuestSession: ObservableObject {
     func paste(_ s: String) {
 #if canImport(VanVM)
         guard let vm, phase == .running, !s.isEmpty else { return }
-        input.async {
+        input.paste {
             let bytes = Array(s.utf8)
             _ = bytes.withUnsafeBufferPointer {
                 $0.withMemoryRebound(to: CChar.self) { van_vm_paste(vm.pointer, $0.baseAddress, $0.count, 5000) }
@@ -544,7 +546,7 @@ final class GuestSession: ObservableObject {
     func setGuestClipboard(_ s: String) {
 #if canImport(VanVM)
         guard let vm else { return }
-        input.async {
+        input.ordered {
             let bytes = Array(s.utf8)
             _ = bytes.withUnsafeBufferPointer {
                 $0.withMemoryRebound(to: CChar.self) { van_vm_clipboard_set(vm.pointer, $0.baseAddress, $0.count) }
