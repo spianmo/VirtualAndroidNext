@@ -698,10 +698,12 @@ The bridge's errors are Linux errno values on both.
   `<dir>/boot.<n>.hotset` or `<dir>/exit.<n>.hotset` (n the first number
   not taken; counts since the start), logged as `van-kernel: engine
   profile: wrote <path>`. The table's `engine_files` is set then: the
-  kernel names the file of every executable mapping of a file on a
-  read-only mount (`engine_map_file`: its range, file offset and path as
-  the mapping task sees it) and forgets every file mapping that goes or
-  changes (`engine_unmap_file`); the host declares them to the engine
+  kernel names the file of every mapping of a file on a read-only mount
+  that is executable when it is mapped or its range changes (not one that
+  `mprotect()` makes executable later, until its range changes;
+  `engine_map_file`: its range, file offset and path as the mapping task
+  sees it) and forgets every file mapping that goes or changes
+  (`engine_unmap_file`); the host declares them to the engine
   (`van_aspace_map_file()`) with the file id `van::hotset::path_id()` of
   the path, so blocks there carry the file and the offset, and lists the
   files in the hot-set files (`file <id> <path>`), which

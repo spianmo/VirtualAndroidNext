@@ -6,16 +6,18 @@ Subject: [PATCH] arm64/um: the files of executable mappings for the engine's
 
 
 With the bridge's engine_files set (the host profiles the engine), the
-freestanding kernel names the file of every executable file mapping to
-the engine (engine_map_file: the range, the mapping's file offset and the
-file's path as the mapping task sees it) and forgets every file mapping
-that goes or changes (engine_unmap_file), through the hooks of
+freestanding kernel names to the engine the file of every file mapping
+that is executable when it is mapped or its range changes
+(engine_map_file: the range, the mapping's file offset and the file's
+path as the mapping task sees it) and forgets every file mapping that
+goes or changes (engine_unmap_file), through the hooks of
 ARCH_HAS_VMA_FILE_HOOKS, which it selects, and arch_dup_mmap() for the
-mappings a fork copies (UML takes asm-generic's other mm hooks). Only
-files of read-only mounts are named: the image's partitions and the
-APEX payloads, the same files in every boot, so hot-set entries of
-several boots merge; written data and memfd mappings (ART's JIT cache)
-stay anonymous.
+mappings a fork copies (UML takes asm-generic's other mm hooks); a
+mapping that mprotect() makes executable later is not named until its
+range changes. Only files of read-only mounts are named: the image's
+partitions and the APEX payloads, the same files in every boot, so
+hot-set entries of several boots merge; written data and memfd mappings
+(ART's JIT cache) stay anonymous.
 ---
  arch/arm64/um/engine.c             | 69 ++++++++++++++++++++++++++++++
  arch/um/Kconfig                    |  1 +

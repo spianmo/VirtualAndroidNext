@@ -13,7 +13,10 @@ changes, called where uprobes follows file mappings (mmap, splits,
 merges and expansions, munmap) and where an mremap copies a VMA (which
 uprobes leaves to the copy of its page tables). A merge's absorbed VMA
 gets no unmap call: the surviving VMA covers its range and is mapped
-again. Without the option the hooks are empty inline functions.
+again. A change of flags alone (mprotect()) calls no hook. munmap()
+calls the unmap hook after it downgraded the mmap lock to reading and
+cleared the range's page tables. Without the option the hooks are empty
+inline functions.
 ---
  include/linux/mm.h | 23 +++++++++++++++++++++++
  mm/Kconfig         |  7 +++++++
@@ -21,7 +24,7 @@ again. Without the option the hooks are empty inline functions.
  3 files changed, 51 insertions(+), 4 deletions(-)
 
 diff --git a/include/linux/mm.h b/include/linux/mm.h
-index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..f1c018cb2a96ccf627afe495d9ff9336e08e455c 100644
+index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..4dc7cb2e4a21bc81b6e07a65b1645b96894fec93 100644
 --- a/include/linux/mm.h
 +++ b/include/linux/mm.h
 @@ -4064,6 +4064,29 @@ extern int randomize_va_space;
@@ -31,12 +34,12 @@ index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..f1c018cb2a96ccf627afe495d9ff9336
 +
 +#ifdef CONFIG_ARCH_HAS_VMA_FILE_HOOKS
 +/*
-+ * The architecture follows the file mappings of user address spaces:
-+ * arch_vma_file_mapped() for a file-backed VMA that was mapped or whose
-+ * range changed (all of [vm_start, vm_end)), arch_vma_file_unmapped() for
-+ * [start, end) of a file-backed VMA before it goes away or changes. Both
-+ * run with the mmap lock held for writing and may sleep; an architecture
-+ * that follows forks too does so in arch_dup_mmap().
++ * The architecture follows user file mappings (forks in arch_dup_mmap()):
++ * arch_vma_file_mapped() for a file-backed VMA mapped or whose range changed
++ * (all of it, with its flags then; mprotect() calls it for its splits and
++ * merges only), arch_vma_file_unmapped() for [start, end) of one before it
++ * goes or changes. Both may sleep, with the mmap lock held for writing, or
++ * for reading after munmap()'s downgrade (the range's page tables cleared).
 + */
 +void arch_vma_file_mapped(struct vm_area_struct *vma);
 +void arch_vma_file_unmapped(struct vm_area_struct *vma, unsigned long start,

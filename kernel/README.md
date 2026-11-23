@@ -293,15 +293,18 @@ kernel_bridge.h`).
 - Engine: the host owns the engine, its vCPU, its stack and its allocator;
   `os_engine_*` are bridge calls, and the kernel passes its page provider
   to `engine_init`. When the host profiles the engine (the table's
-  `engine_files`) the kernel names the file of every executable file
-  mapping (`engine_map_file`: the VMA's range, its file offset and the
-  file's `d_path()`) and forgets every file mapping that goes or changes
-  (`engine_unmap_file`), through the hooks of `ARCH_HAS_VMA_FILE_HOOKS`
-  (a topic of the series: `arch_vma_file_mapped()` and
-  `arch_vma_file_unmapped()` where uprobes follows file mappings, and
-  where mremap copies a VMA) and `arch_dup_mmap()` for a fork's copies;
-  only files of read-only mounts (the image's partitions, APEX payloads)
-  are named, so the names are the same in every boot. Devices: `os_van_host_*` are bridge calls (physical
+  `engine_files`) the kernel names the file of every file mapping that is
+  executable when it is mapped or its range changes (`engine_map_file`:
+  the VMA's range, its file offset and the file's `d_path()`) and forgets
+  every file mapping that goes or changes (`engine_unmap_file`), through
+  the hooks of `ARCH_HAS_VMA_FILE_HOOKS` (a topic of the series:
+  `arch_vma_file_mapped()` and `arch_vma_file_unmapped()` where uprobes
+  follows file mappings, and where mremap copies a VMA) and
+  `arch_dup_mmap()` for a fork's copies; a mapping that `mprotect()`
+  makes executable later is not named until its range changes (a change
+  of flags alone calls no hook). Only files of read-only mounts (the
+  image's partitions, APEX payloads) are named, so the names are the same
+  in every boot. Devices: `os_van_host_*` are bridge calls (physical
   memory is the window, the kick is not a descriptor, device memory has no
   file). The fault hook (`arch/arm64/um/freestanding.c`) takes a
   synchronous fault of kernel code from the host's handler and runs
