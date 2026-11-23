@@ -35,9 +35,6 @@ namespace van::runtime::kernel::platform {
 namespace {
 
 constexpr size_t kGuard = 64u << 10;
-// The window is reserved from 1 TiB up (the kernel's user address space
-// is [0, 2^39))
-constexpr uint64_t kWindowHint = 1ull << 40;
 
 int g_ram_fd = -1;
 
@@ -182,24 +179,28 @@ bool open_image(const char* path, ImageData& out, std::string* why)
     return true;
 }
 
-uint8_t* reserve_window(uint64_t size, uint64_t page, uint64_t lo, uint64_t hi, std::string* why)
+uint8_t* reserve_window(uint64_t size, uint64_t align, uint64_t lo, uint64_t hi, std::string* why)
 {
-    // with room to align the base to the host page; from 1 TiB, or from lo
-    // when that is higher (a file above the window)
-    const uint64_t len = size + page;
-    const uint64_t hint = lo > kWindowHint ? (lo + page - 1) & ~(page - 1) : kWindowHint;
+    // at lo, else where the system has room, with room to align the base
+    const uint64_t len = size + align;
+    const uint64_t hint = (lo + align - 1) & ~(align - 1);
     void* p = mmap(reinterpret_cast<void*>(hint), len, PROT_NONE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED)
         p = mmap(reinterpret_cast<void*>(hint), len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) {
-        if (why) *why = "cannot reserve the window";
+        if (why) *why = std::strerror(errno);
         return nullptr;
     }
-    const uint64_t base = (reinterpret_cast<uint64_t>(p) + page - 1) & ~(page - 1);
+    const uint64_t base = (reinterpret_cast<uint64_t>(p) + align - 1) & ~(align - 1);
     if (base < lo || base + size > hi) {
         munmap(p, len);
-        if (why) *why = "the window lies outside the kernel's reach (above its user address space, below 2^48)";
+        if (why) {
+            char text[96];
+            std::snprintf(text, sizeof(text), "no room for the window from 0x%llx to 0x%llx",
+                          static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi));
+            *why = text;
+        }
         return nullptr;
     }
     return reinterpret_cast<uint8_t*>(base);

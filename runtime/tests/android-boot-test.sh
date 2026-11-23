@@ -13,7 +13,7 @@
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
 #                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
-#                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#                        [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -84,15 +84,17 @@
 # engine/tools/van_hotset.py check accepts, with blocks the kernel named
 # by their files; --profile-root <dir> (a guest root of the image, such as
 # engine/harness/tools/make_android_sysroot.py makes) checks their words
-# against those files too.
+# against those files too. --low-window has van-run place the kernel's
+# window below 2^39 as on an iPhone and requires the host's report of a
+# user address space that ends there.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
-profile_root=
+profile_root= low_window=0
 vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -114,6 +116,7 @@ while [ $# -gt 0 ]; do
 	--suspend) suspend_s=$2; shift 2 ;;
 	--engine-profile) profile_dir=$2; shift 2 ;;
 	--profile-root) profile_root=$2; shift 2 ;;
+	--low-window) low_window=1; shift ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -144,8 +147,8 @@ case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $host_windows in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
 [ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
-	[ -z "$profile_dir" ]; } ||
-	{ echo "android-boot-test: --suspend, --host-windows, --working-set and --engine-profile need --kernel and --launcher" >&2; exit 2; }
+	[ -z "$profile_dir" ] && [ "$low_window" -eq 0 ]; } ||
+	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile and --low-window need --kernel and --launcher" >&2; exit 2; }
 case $(uname -s)/$(uname -m) in
 Linux/aarch64) ;;
 Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only with --kernel and --launcher" >&2; exit 2; } ;;
@@ -210,6 +213,7 @@ exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=
 if [ "$prebuilt" -eq 1 ]; then
 	exts+=(--working-set "$working_set")
 	[ "$host_windows" = on ] || exts+=(--option host_windows=false)
+	[ "$low_window" -eq 0 ] || exts+=(--low-window)
 	if [ -n "$profile_dir" ]; then
 		mkdir -p "$profile_dir"
 		profile_dir=$(cd "$profile_dir" && pwd -P)
@@ -488,6 +492,13 @@ if [ -n "$profile_dir" ]; then
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"
+fi
+if [ "$low_window" -eq 1 ]; then
+	top=$(sed -n "s/^van-kernel: window at 0x[0-9a-f]*, [0-9]* MiB; the kernel's user address space ends at 0x\([0-9a-f]*\)$/\1/p" \
+		"$logs/kernel.log" | head -n 1)
+	[ -n "$top" ] && [ $((0x$top)) -lt $((1 << 39)) ] && [ $((0x$top)) -ge $((1 << 38)) ] ||
+		fail "no window below 2^39 (--low-window): ${top:+user address space ends at 0x$top}"
+	kind="$kind, the user address space ends at 0x$top"
 fi
 if [ "$freestanding" -eq 1 ] && grep -qh '^van-kernel: stall' "$logs"/*.log "$scratch/run-android.out"; then
 	fail "the freestanding kernel's host reported a stall"

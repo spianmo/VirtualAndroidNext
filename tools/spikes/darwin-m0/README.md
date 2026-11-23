@@ -195,10 +195,9 @@ Packaging (iOS code signing and TXM, no debugger):
 Window and RAM:
 
 - The task's range is `0x1_0000_0000..0x71_8000_0000` (449 GiB), below
-  2^39: the freestanding kernel's window (above its user address space,
-  2^39) cannot be reserved (`no space available`), so the kernel cannot run
-  without extended virtual addressing. The largest reservation anywhere is
-  6 GiB; 16 GiB at fixed bases below 1 TiB find no space, at and above 1 TiB
+  2^39: nothing can be reserved at or above 2^39 (`no space available`).
+  The largest reservation anywhere is 6 GiB, from `0x70_0000_0000` to the
+  end; 16 GiB at fixed bases below 1 TiB find no space, at and above 1 TiB
   the address is invalid. Occupied: the shared region (`0x1_8000_0000`,
   about 56 GiB in four submaps) and system reservations at
   `0xf_c000_0000` (1 GiB) and `0x10_0000_0000` (384 GiB), as on macOS.
@@ -269,8 +268,10 @@ the entitlements.
   `0x70_0000_0000..0x80_0000_0000` (6 GiB of it without the entitlements),
   reserved in under 1 us; a search from 2^39 finds no space, 16 GiB at a
   fixed base below 1 TiB no space, at and above 1 TiB the address is
-  invalid. The freestanding kernel's window, which begins at 2^39 or
-  above, therefore cannot be placed even with the entitlements.
+  invalid. A window at or above 2^39 therefore cannot be reserved even
+  with the entitlements; on an iPhone the freestanding kernel's window lies
+  at `0x70_0000_0000` and its user address space ends there
+  (`docs/architecture.md`, Darwin host on iOS).
 - RAM entries of 1 to 64 GiB are created and mapped in the 64 GiB probe
   window in 1-4 us; a second and a third view, each read through, add
   their own charge (256 MiB each for 256 MiB); 16 KiB maps, unmaps and

@@ -128,10 +128,6 @@ static_assert(std::atomic<pthread_t>::is_always_lock_free && std::atomic<bool>::
 static_assert(VAN_BRIDGE_MAX_CPUS <= DeviceMemory::kRunSlots);
 
 constexpr uint64_t kDefaultVmalloc = 4ull << 30;
-// The kernel's user address space is [0, 2^39): its own addresses lie
-// above it, and its page tables reach 2^48.
-constexpr uint64_t kUserTop = 1ull << 39;
-constexpr uint64_t kWindowTop = 1ull << 48;
 constexpr size_t kVcpuStack = 8u << 20;
 constexpr size_t kEngineStack = 512u << 10;
 constexpr size_t kDeviceStack = 1u << 20;
@@ -312,6 +308,7 @@ struct Host {
     // the window's layout beyond RAM, for a later run in the process, and
     // whether its RAM exists (from a load to the end of the run)
     uint64_t layout_files = 0, layout_vmalloc = 0;
+    bool layout_low = false;  // the window placed as on an iPhone (low_window)
     bool ram_live = false;
     // the log sink (options): null for standard error
     void (*log)(void*, const char*, uint64_t) = nullptr;
@@ -1863,7 +1860,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     // (here only after a load that failed)
     const bool reuse = g_host.base && previous_page == page && g_host.text_end == image.text_end &&
                        g_host.mem_start == image.mem_start && g_host.ram_end == ram && g_host.layout_files == files &&
-                       g_host.layout_vmalloc == vmalloc;
+                       g_host.layout_vmalloc == vmalloc && g_host.layout_low == (o.low_window != 0);
     if (g_host.base && g_host.ram_live) release_window();
     g_host.host_page = page;
     g_host.text_end = image.text_end;
@@ -1872,12 +1869,17 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.ram_end = ram;
     g_host.layout_files = files;
     g_host.layout_vmalloc = vmalloc;
+    g_host.layout_low = o.low_window != 0;
     g_host.files_end = ram + files;
     g_host.files_next = ram;
     g_host.window_size = ram + files + vmalloc;
     if (!reuse) {
-        g_host.base = plat::reserve_window(g_host.window_size, page, kUserTop, kWindowTop, why);
-        if (!g_host.base) return false;
+        g_host.base = plat::place_window(g_host.window_size, page, g_host.layout_low, why);
+        if (!g_host.base) return why && (*why = "cannot reserve the window: " + *why, false);
+        const uint64_t base = reinterpret_cast<uint64_t>(g_host.base);
+        log_line("van-kernel: window at 0x%llx, %llu MiB; the kernel's user address space ends at 0x%llx\n",
+                 static_cast<unsigned long long>(base), static_cast<unsigned long long>(g_host.window_size >> 20),
+                 static_cast<unsigned long long>(plat::user_top(base)));
     }
     van::runtime::set_kernel_services(&g_services);
 

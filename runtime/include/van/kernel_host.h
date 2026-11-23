@@ -50,6 +50,14 @@ struct van_kernel_host_options {
 	 */
 	void (*log)(void *opaque, const char *text, uint64_t len);
 	void *log_opaque;
+	/*
+	 * Nonzero: the window below 2^39 as on an iPhone, whose address space
+	 * ends there (from 2^38 up, 1 GiB aligned; the kernel's user address
+	 * space ends at it: van/kernel_bridge.h), also where there is room from
+	 * 1 TiB up. 0: from 1 TiB up, and below 2^39 only where the host has
+	 * no room there (runtime/README.md, The freestanding kernel).
+	 */
+	uint64_t low_window;
 };
 
 /*
