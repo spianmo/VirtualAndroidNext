@@ -620,7 +620,8 @@ checked). Not yet in the iOS app: the app's background beyond the
 display (no frame is presented there, but the guest is not quiesced when
 the app leaves the foreground, and nothing stops it when the app ends;
 iOS suspends it: H1), a rotation of the guest's display, the host bridges
-beyond the clipboard.
+beyond the clipboard (the session passes no `van_vm_host`, the runtime's
+interface for them: runtime/README.md, Host bridges).
 The download path is not
 tested on the device with the full image (the pushed image is). Downloads
 run in a foreground URLSession: leaving the app for long can interrupt a

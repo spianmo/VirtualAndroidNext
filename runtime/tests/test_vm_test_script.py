@@ -18,7 +18,11 @@ on a stand-in probe and guest with a simulated clock:
     the stop and the lowest counts: one that pauses at FREED_MIB below the
     running one and falls later is judged by the later value, one that
     falls by FREED_MIB only some seconds after the stop passes, and one
-    that never falls that far fails.
+    that never falls that far fails;
+  - check_host_off(): the host callbacks a run turned on (sensors,
+    location, cameras) all off before its REBOOTING or STOPPED line passes
+    (an off after STOPPING too), one still on there fails, and so does a
+    run without that state.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -222,6 +226,41 @@ def footprint(curve, running: int = 2000) -> tuple[str, float, int]:
     return verdict, clock.t - state["stopped_at"], last
 
 
+class EventProbe:
+    """the probe's state and host callback lines, as check_host_off() reads them"""
+
+    def __init__(self, events: list[str]) -> None:
+        import threading
+        self.lock = threading.Lock()
+        self.events = events
+
+
+def host_off(events: list[str], state: int, after: int) -> str:
+    try:
+        vt.check_host_off(EventProbe(events), state, after)
+        return ""
+    except vt.Failure as e:
+        return str(e)
+
+
+def host_offs() -> None:
+    run1 = ["state 1 0", "state 2 1", "host sensor 0 1 200", "host sensor 7 1 200", "host sensor 0 1 66",
+            "state 3 0", "host location 1", "host camera 0 start 640x480", "host camera 0 stop"]
+    offs = ["host location 0", "host sensor 0 0 0", "host sensor 7 0 0"]
+    got = host_off(run1 + offs + ["state 4 1", "state 2 2", "host sensor 0 1 200"], 4, 0)
+    check(got == "", f"every host callback off before REBOOTING ({got!r})")
+    got = host_off(run1 + offs[:2] + ["state 4 1"], 4, 0)
+    check("sensor 7" in got, f"a sensor still on at REBOOTING fails ({got!r})")
+    got = host_off(run1 + offs + ["state 4 1"] + ["state 2 2", "host camera 0 start 320x240", "state 5 0",
+                                                  "state 0 0"], 0, 4)
+    check("camera 0" in got, f"the second run's camera on at STOPPED fails ({got!r})")
+    got = host_off(run1 + offs + ["state 4 1", "state 2 2", "host camera 0 start 320x240", "state 5 0",
+                                  "host camera 0 stop", "state 0 0"], 0, 4)
+    check(got == "", f"off after STOPPING, before STOPPED, passes ({got!r})")
+    got = host_off(run1, 4, 0)
+    check("no state 4" in got, f"no REBOOTING fails ({got!r})")
+
+
 def main() -> int:
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
@@ -270,6 +309,7 @@ def main() -> int:
     check(got[0] == "", f"RAM given back only 12 s after the stop passes ({got!r})")
     got = footprint(lambda t: 1800)
     check("not 512" in got[0] and got[1] >= vt.SETTLE_S, f"RAM that stays fails after the settle ({got!r})")
+    host_offs()
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1

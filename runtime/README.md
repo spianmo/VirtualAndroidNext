@@ -19,14 +19,14 @@ the fault hook).
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
 | `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
-| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest) |
+| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols |
 | `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -244,16 +244,18 @@ destroyed at stop (the board may still hold guest pipes); the next run's
 its own.
 
 Runs and the renderer: the pipe services are a run's; the renderer is the
-process's (one per process, gfx/README.md). Without an embedder it is torn
-down at stop, as the process ends after the kernel. With one
-(`android/android_host.h`, set by the in-process guest) it stays and
-serves the next run's board, which must have the same display; its
-callbacks (goldfish_sync, DMA, renderer memory, the log) reach the run in
-progress and nothing between runs. The embedder gets the frames
-(`present_surface` on Apple hosts, else `present`), the guest's clipboard
-and its boot completion, and passes the host's clipboard to every run
+process's (one per process, gfx/README.md). Without an embedder, or with
+one that does not keep it (`Embedder::keep_renderer`, `van-run-bridges`'),
+it is torn down at stop, as the process ends after the kernel. With the
+in-process guest's (`android/android_host.h`) it stays and serves the
+next run's board, which must have the same display; its callbacks
+(goldfish_sync, DMA, renderer memory, the log) reach the run in progress
+and nothing between runs. The embedder gets the frames (`present_surface`
+on Apple hosts, else `present`), the guest's clipboard and its boot
+completion, passes the host's clipboard to every run
 (`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
-read it).
+read it), and gives the host's peripherals (`Embedder::host` and the
+pushes: Host bridges).
 
 ## Running Android
 
@@ -475,10 +477,152 @@ probe's footprint falls by at least 512 MiB) and a start in the same
 process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
+With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
+bridges, below), and the test also checks that the ranchu camera provider
+lists its camera (`vendor.qemu.sf.fake_camera` none), that its
+acceleration is in the recent events of the guest's sensor service, that
+`dumpsys battery` follows `van_vm_battery_set()`, and that every host
+callback a run turned on is off before the run's `REBOOTING` and `STOPPED`
+states.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
+
+## Host bridges (`van_vm_host`)
+
+The guest's peripherals that an application's bridges feed (`van/vm.h`,
+`VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
+(`VAN_VM_HOST_VERSION` 1), says what the host offers, and pushes feed the
+run in progress. The application itself has no bridges yet (its
+clipboard is the only host side it has: `app/README.md`); without a
+`van_vm_host` the guest sees the stock emulator's defaults (the sensors
+at rest, no location, its own test-scene camera, boot.json's battery).
+
+- `van_vm_set_host()` checks and copies it while no run is in progress
+  (`src/vm_host.*`, `copy_host()`: another version, a size below version
+  1's, a sensor bit past the last sensor, more than two cameras, a camera
+  without a size or with a size that is odd or above 1280 on a side, a
+  bad facing, orientation, audio or network value are refused with the
+  reason); `van_vm_start()` takes it for all of that start's runs. The
+  caller's `size` is its `sizeof`: the runtime reads the fields up to it
+  and the rest as 0, and a later version only appends fields.
+- The Android extension takes it at each run's init through the embedder
+  (`android/android_host.h`, `Embedder::host`) and gives the pipe services
+  (`services/`, `VanServicesHost`):
+  - sensors: the mask `kDefaultSensorsMask | host.sensors` (the stock set,
+    ids 0-10 and 17, and the host's); the guest's enables and periods
+    (the union of its clients, at least `sensors_min_period`) go to
+    `sensor_enable` only for the host's sensors; `van_vm_sensor_event()`
+    sets a sensor's values (a calibrated one also sets its uncalibrated
+    twin), which the services report at the guest's period;
+  - location: with `host.location` the guest's GNSS HAL's start and stop
+    go to `location_enable`; `van_vm_location_update()` gives the fix,
+    which the services send as `$GPGGA` and `$GPRMC` and repeat each
+    second (the API 37 GNSS HAL takes the fix from these two alone and the
+    framework's gps provider reports it, with 0 satellites);
+  - cameras: `host.cameras` are the qemud camera list (so the boot
+    property `qemu.sf.fake_camera` is `none`, the ranchu provider lists
+    them and Google's emulated camera lists none); the guest's start at
+    one of a camera's sizes goes to `camera_start` (-1 fails the guest's
+    open; a second guest client at the same size shares the start), its
+    stop to `camera_stop`; `van_vm_camera_frame()` copies a frame of the
+    started size (NV21, full range) into the camera's latest-frame buffer
+    (`vm_host.h`, `LatestFrame`: one copy under a short lock; another size,
+    or none started, is dropped), from which the services read each frame
+    the guest asks for, so no application code runs for a frame;
+  - the battery: `van_vm_battery_set()` updates the board's
+    goldfish_battery now and at every later run's start (after boot.json's;
+    `battery_state()`: a percent below 0 is unknown, shown as 100 % on
+    external power; charging implies external power);
+  - the fingerprint: `van_vm_fingerprint_touch()` to the guest's
+    fingerprint HAL;
+  - audio: `host.audio`'s directions to the process's rings
+    (`src/host_audio.h`); network: recorded only (the board has no Wi-Fi
+    yet).
+- Threads: the callbacks run on the pipe services' thread with the pipe
+  lock held, or on the sound device's; they must return at once and may
+  call the pushes. The pushes take any thread and never wait for the
+  guest; without a run they are dropped (-1), but the battery, which
+  later runs take too.
+- Balanced off: when a run stops (a stop, a failure, a guest reboot
+  between two runs), the extension's stop calls every callback still on
+  off, on the stopping thread, before the boot thread reports `STOPPED`,
+  `FAILED` or `REBOOTING`; a run that cannot stop (a vCPU left in the
+  kernel) keeps its device runtime, and the boot thread calls them off
+  (`stop_host_peripherals()`) before `FAILED`. That is each started
+  camera's `camera_stop` (its buffer freed and its counts logged:
+  `android: host camera <i> stopped at the run's end: N frames pushed (M
+  dropped), K read`), `location_enable` with 0, `sensor_enable` with 0
+  for each host sensor on, `audio_stream` with 0 for each stream; from
+  then on the pushes are dropped and the guest's own late stops are not
+  passed on. The runtime log has each on and off (`android: host camera
+  <i> started at WxH`, `android: host location on`, `android: host sensor
+  <id> on`, ...).
+- Audio (`src/host_audio.h`, `HostAudio`): one single-producer,
+  single-consumer ring of int16 samples per direction, 100 ms of the
+  stream (8-48 kHz, 1 or 2 channels), lock-free and allocation-free on the
+  host's side (`van_vm_audio_read()` drains what the guest played,
+  `van_vm_audio_write()` fills what it records, in whole frames of the
+  stream's channels). The sound device (a later item; the board has none
+  yet, so no stream starts) is the other side: `start(dir, rate,
+  channels)` (true when the host takes that direction, so the device
+  moves frames through the ring; false: it paces silence itself),
+  `stop(dir)`, `device_write()` and `device_read()`; the extension
+  attaches the run's directions and `audio_stream` at each start and
+  detaches at its stop, which stops each stream still on. Each start is a
+  new stream generation: neither side reads what the ring holds of the
+  last one.
+
+`van-run-bridges` (`tests/bridges/test_host.cpp`, a test target) is
+`van-run` with a synthetic host at the embedder level (vm.h is Apple's
+only): a back camera of NV21 full-range colour bars at 30 frames a
+second, gravity turning in the x-y plane with the matching gyroscope, a
+fixed magnetic field and pressure, a fixed GPS fix, battery steps every
+15 s, a microphone tone and a speaker counter. The bridges boot test
+(`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
+on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
+`vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
+the iPhone's low window with the app's defaults (no hardware timeout
+multiplier) and SELinux enforcing, and checks with the guest's tools
+(`tests/bridges/bridges-check.py`):
+
+- camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
+  (its VINTF instance) has 1 device and Google's 0; Camera2, with its
+  camera and location permissions granted and its first-run prompt
+  answered with photo locations on, shows the bars in its preview
+  (`screencap`, every bar within 3 per channel), the preview stream makes
+  at least 20 frames a second in one of up to six 10 s windows, and a
+  photo has full-range levels (0-255), the bars within 8 and the host's
+  fix as its EXIF position;
+- sensors: `guest_probe.c`, built at test time with `clang
+  --target=aarch64-linux-android30` and the system's `ld` against the
+  running guest's own `libc.so` and `libandroid.so`, reads the host's
+  accelerometer, gyroscope, magnetometer and barometer values, and
+  `dumpsys sensorservice` meanwhile has them in its recent events;
+- gps: Camera2's location request starts the GNSS HAL (the host's
+  location on) and the gps provider's last location in `dumpsys
+  location` is the host's fix;
+- battery: `dumpsys battery` goes through the host's steps in order;
+- health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
+  report but the known failures of items still open (Bluetooth, the
+  modem, UWB, `media.c2.goldfish`'s SIGSYS), which it lists;
+- offs: with the camera and location on, a stop request (the synthetic
+  host's `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
+  `van_vm_stop()` asks; the guest gets no shutdown and closes nothing) ends
+  the run, whose end turned both off, and nothing the run turned on is
+  left on (a guest reboot would not test it: the guest's pipes close when
+  its kernel restarts, so the guest stops everything first).
+
+`runtime-bridges-check` (tooling) runs those checks on synthetic captures,
+each also failing; `runtime-vm-host` (unit) checks `copy_host()`, the
+battery mapping, the fix and sensor checks and the latest-frame buffer
+(also from two threads); `runtime-audio-ring` (unit) the ring's units,
+limit, wrap and generations, an order-keeping producer and consumer, the
+streams' listener and balanced off, and both sides on threads of their
+own while streams restart; `runtime-android` (unit) the extension with a
+host of two cameras through the guest's pipes; these three also under
+ThreadSanitizer on the build server.
 
 ## The freestanding kernel (`van-kernel`)
 
@@ -933,6 +1077,19 @@ threads, at start and at teardown, block SIGALRM and SIGIO although the
 calling thread does not, and leave SIGSEGV unblocked
 (`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
 shared slot (not into the adjacent slot, the free space or past the area).
+With an embedder's `van_vm_host` of two cameras (the front one refusing
+its start), the acceleration and the heading, through the guest's pipes
+(`services/tests/support/fake_pipe.h` on the pipe core): both cameras
+listed and `qemu.sf.fake_camera=none`; the refused start failing the
+guest's; the back camera's frame read from its latest-frame buffer (one of
+another size, or of a camera not started, dropped); the sensor mask the
+stock set and the heading; only the acceleration's enable forwarded and
+its pushed values in the guest's report; the GNSS client's start
+forwarded and the fix in its NMEA; the fingerprint touch; the battery on
+the board; at the run's stop the camera, the location and the
+acceleration called off once, nothing passed on afterwards (the guest's
+late closes neither); the next run's battery the host's and its camera
+started and stopped anew; a host with three cameras refused at init.
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.

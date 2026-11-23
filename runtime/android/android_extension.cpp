@@ -21,10 +21,11 @@
 // Runs: the pipe services belong to one run (a Runtime: from init to its
 // stop; destroyed at the next init, when that run's board is gone). The
 // renderer belongs to the process (one per process): without an embedder
-// (android_host.h) it is torn down when the run stops, as the process
-// ends after it; with one (the in-process guest of van/vm.h, which runs
-// the kernel again in the process) it is kept and serves the next run's
-// board. Its callbacks reach the run in progress, or nothing between runs.
+// (android_host.h), or with one that does not keep it, it is torn down
+// when the run stops, as the process ends after it; with the in-process
+// guest of van/vm.h, which runs the kernel again in the process, it is
+// kept and serves the next run's board. Its callbacks reach the run in
+// progress, or nothing between runs.
 //
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
@@ -34,6 +35,15 @@
 // reports them, the synchronous fault signals), and each of its pipe
 // callbacks and goldfish_sync's trigger handler, which run on the kernel's
 // thread, runs with that mask as well.
+//
+// Host peripherals (runtime/README.md, Host bridges): the embedder's
+// van_vm_host (android_host.h), copied at each init, gives the services
+// their sensor mask (the stock set and the host's), sensor and location
+// enables (forwarded for what the host feeds), cameras (listed, started
+// and stopped by the host, frames read from the runtime's latest-frame
+// buffers that camera_frame() fills) and the audio directions
+// (host_audio.h). Every enable still on is called off when the run stops,
+// before the next run or the embedder's stop report.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -46,6 +56,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -54,6 +65,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "host_audio.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
@@ -61,12 +73,22 @@
 #include "van/gfx/van_gfx.h"
 #include "van/runtime/runtime.h"
 #include "van/services/services.h"
+#include "vm_host.h"
 
 namespace {
 
 using van::runtime::Runtime;
 namespace gf = van::devices::goldfish;
 namespace svc = van::services;
+namespace vmh = van::runtime::vm;
+namespace audio = van::runtime::audio;
+
+constexpr bool same(int a, int b) { return a == b; }
+static_assert(same(VAN_VM_SENSOR_COUNT, VAN_SENSOR_COUNT) && same(VAN_VM_SENSOR_PRESSURE, VAN_SENSOR_PRESSURE) &&
+                  same(VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED, VAN_SENSOR_ACCELERATION_UNCALIBRATED) &&
+                  same(VAN_VM_SENSOR_HEADING, VAN_SENSOR_HEADING),
+              "van/vm.h's sensor ids are the services'");
+static_assert(same(VAN_VM_AUDIO_OUT, audio::kOut) && same(VAN_VM_AUDIO_IN, audio::kIn), "the audio directions");
 
 class SignalsBlocked {
 public:
@@ -159,6 +181,20 @@ struct Gfx {
     bool down = false;  // torn down: the process cannot have another
 };
 
+// The run's host peripherals (the embedder's van_vm_host) and what of them
+// the guest turned on; under the pipe lock (the services' callbacks hold
+// it), but the host's struct, which is set at init only.
+struct Bridges {
+    bool have = false;  // the run has a host
+    van_vm_host host{};
+    bool forwarding = false;  // callbacks reach the host: init to the balanced off
+    uint64_t sensors_on = 0;
+    bool location_on = false;
+    unsigned camera_users[VAN_VM_MAX_CAMERAS] = {};  // the guest's starts, by camera
+    uint32_t camera_width[VAN_VM_MAX_CAMERAS] = {};
+    uint32_t camera_height[VAN_VM_MAX_CAMERAS] = {};
+};
+
 // The process's: the renderer and the run it serves. Never freed (the
 // renderer's threads and the board's pipes may outlive every run).
 struct Process {
@@ -173,12 +209,26 @@ struct Process {
     // gfxstream's goldfish_sync handler, registered on each run's device
     std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
     const van::runtime::android::Embedder* embedder = nullptr;
-    // the pipe services of the last run (until the next init), and the
-    // host's clipboard for every run's
-    std::mutex services_mu;
+    // the pipe services of the last run (until the next init): held
+    // exclusively only by init, which replaces them while no guest runs,
+    // shared by every host call into them, the host's callbacks' pushes
+    // under the pipe lock included
+    std::shared_mutex services_mu;
     std::unique_ptr<svc::Services> services;
+    // the host's clipboard for every run's
+    std::mutex clip_mu;
     bool host_clip_set = false;
     std::string host_clip;
+    // the host's peripherals (under the pipe lock, Bridges), the cameras'
+    // latest frames (their own locks), whether pushes reach a run (from
+    // its init to its balanced off)
+    Bridges bridges;
+    vmh::LatestFrame frames[VAN_VM_MAX_CAMERAS];
+    std::atomic<bool> pushes_open{false};
+    // the host's battery for every run's board
+    std::mutex battery_mu;
+    bool battery_set = false;
+    van_vm_battery battery{};
 };
 
 Process& proc()
@@ -267,6 +317,121 @@ bool address_space_write(void* opaque, uint64_t offset, const void* data, size_t
     return true;
 }
 
+// ---- the host's peripherals (opaque: the run's Runtime; the state is the
+// Process's Bridges, under the pipe lock the services hold) ----
+
+uint32_t sensor_mask(void*)
+{
+    return svc::kDefaultSensorsMask | static_cast<uint32_t>(proc().bridges.host.sensors);
+}
+
+void sensor_set_enabled(void* opaque, VanSensor sensor, bool on, uint32_t period_ms)
+{
+    Bridges& b = proc().bridges;
+    const int id = static_cast<int>(sensor);
+    if (!b.forwarding || id < 0 || id >= VAN_VM_SENSOR_COUNT || !((b.host.sensors >> id) & 1)) return;
+    const uint64_t bit = uint64_t{1} << id;
+    const bool was = (b.sensors_on & bit) != 0;
+    if (!on && !was) return;
+    if (on) b.sensors_on |= bit;
+    else b.sensors_on &= ~bit;
+    // on, off and every period change go to the host; the log has on and off
+    if (on != was) static_cast<Runtime*>(opaque)->log("android: host sensor %d %s", id, on ? "on" : "off");
+    if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, id, on ? 1 : 0, on ? period_ms : 0);
+}
+
+void location_set_enabled(void* opaque, bool on)
+{
+    Bridges& b = proc().bridges;
+    if (!b.forwarding || !b.host.location || on == b.location_on) return;
+    b.location_on = on;
+    static_cast<Runtime*>(opaque)->log("android: host location %s", on ? "on" : "off");
+    if (b.host.location_enable) b.host.location_enable(b.host.opaque, on ? 1 : 0);
+}
+
+int camera_count(void*) { return static_cast<int>(proc().bridges.host.camera_count); }
+
+bool camera_info(void*, int index, VanCameraInfo* out)
+{
+    const van_vm_host& h = proc().bridges.host;
+    if (index < 0 || static_cast<uint32_t>(index) >= h.camera_count) return false;
+    const van_vm_camera& c = h.cameras[index];
+    *out = VanCameraInfo{};
+    out->facing = c.facing == 1 ? VAN_CAMERA_FRONT : VAN_CAMERA_BACK;
+    out->orientation_deg = c.orientation_deg;
+    for (size_t i = 0; i < std::size(c.sizes) && (c.sizes[i].width || c.sizes[i].height); i++) {
+        out->sizes[i] = {static_cast<int>(c.sizes[i].width), static_cast<int>(c.sizes[i].height)};
+    }
+    return true;
+}
+
+bool camera_start(void* opaque, int index, int width, int height)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    auto* rt = static_cast<Runtime*>(opaque);
+    if (!b.forwarding || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count || width <= 0 ||
+        height <= 0) {
+        return false;
+    }
+    const auto w = static_cast<uint32_t>(width), h = static_cast<uint32_t>(height);
+    if (b.camera_users[index]) {
+        // another guest client has it at a size of its own: the host has one
+        if (w != b.camera_width[index] || h != b.camera_height[index]) return false;
+        b.camera_users[index]++;
+        return true;
+    }
+    p.frames[index].start(w, h);
+    if (b.host.camera_start && b.host.camera_start(b.host.opaque, static_cast<uint32_t>(index), w, h) != 0) {
+        p.frames[index].stop();
+        rt->log("android: host camera %d refused to start at %ux%u", index, w, h);
+        return false;
+    }
+    b.camera_users[index] = 1;
+    b.camera_width[index] = w;
+    b.camera_height[index] = h;
+    rt->log("android: host camera %d started at %ux%u", index, w, h);
+    return true;
+}
+
+// Stops camera index for the host (it was on); under the pipe lock
+void stop_camera(Runtime& rt, int index, const char* why)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    b.camera_users[index] = 0;
+    if (b.host.camera_stop) b.host.camera_stop(b.host.opaque, static_cast<uint32_t>(index));
+    p.frames[index].stop();
+    const vmh::LatestFrame::Counts n = p.frames[index].counts();
+    rt.log("android: host camera %d stopped%s: %llu frames pushed (%llu dropped), %llu read", index, why,
+           static_cast<unsigned long long>(n.pushed), static_cast<unsigned long long>(n.dropped),
+           static_cast<unsigned long long>(n.read));
+}
+
+void camera_stop(void* opaque, int index)
+{
+    Bridges& b = proc().bridges;
+    if (!b.forwarding || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count ||
+        !b.camera_users[index]) {
+        return;
+    }
+    if (--b.camera_users[index]) return;
+    stop_camera(*static_cast<Runtime*>(opaque), index, "");
+}
+
+bool camera_read_frame(void*, int index, uint8_t* nv21, size_t len, int64_t* timestamp_ns)
+{
+    return index >= 0 && index < static_cast<int>(VAN_VM_MAX_CAMERAS) &&
+           proc().frames[index].read(nv21, len, timestamp_ns);
+}
+
+// The sound device's stream changes (host_audio.h), on its thread
+void audio_stream(void* opaque, audio::Direction dir, bool on, uint32_t rate, uint32_t channels)
+{
+    const van_vm_host& h = static_cast<Process*>(opaque)->bridges.host;
+    if (h.audio_stream) h.audio_stream(h.opaque, dir, on ? 1 : 0, rate, channels);
+}
+
 VanServicesHost services_host(Runtime& rt)
 {
     VanServicesHost h{};
@@ -275,7 +440,78 @@ VanServicesHost services_host(Runtime& rt)
     h.guest_event = guest_event;
     h.address_space_write = address_space_write;
     h.clipboard_from_guest = clipboard_from_guest;
+    if (const Bridges& b = proc().bridges; b.have) {
+        h.sensor_available_mask = sensor_mask;
+        h.sensor_set_enabled = sensor_set_enabled;
+        h.location_set_enabled = location_set_enabled;
+        if (b.host.camera_count) {
+            // a host camera: the services set qemu.sf.fake_camera=none
+            h.camera_count = camera_count;
+            h.camera_info = camera_info;
+            h.camera_start = camera_start;
+            h.camera_stop = camera_stop;
+            h.camera_read_frame = camera_read_frame;
+        }
+    }
     return h;
+}
+
+// The run's host peripherals from the embedder's van_vm_host; false with
+// the reason for one copy_host() refuses
+bool take_host(Runtime& rt, std::string* error)
+{
+    Process& p = proc();
+    gf::PipeLockGuard guard(gf::PipeCore::global());
+    Bridges& b = p.bridges;
+    b = Bridges{};
+    if (!p.embedder || !p.embedder->host) return true;
+    std::string why;
+    if (!vmh::copy_host(*p.embedder->host, &b.host, &why)) {
+        if (error) *error = "android: the host's peripherals: " + why;
+        return false;
+    }
+    b.have = true;
+    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u",
+           static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
+           b.host.network);
+    return true;
+}
+
+// The run ends: pushes stop reaching it, and every enable still on is
+// called off (the host's callbacks in the guest's order: streams, cameras,
+// location, sensors), on the stopping thread
+void balanced_off(Runtime& rt)
+{
+    Process& p = proc();
+    p.pushes_open.store(false);
+    audio::host_audio().detach();
+    gf::PipeLockGuard guard(gf::PipeCore::global());
+    Bridges& b = p.bridges;
+    if (!b.forwarding) return;
+    for (int i = 0; i < static_cast<int>(VAN_VM_MAX_CAMERAS); i++) {
+        if (b.camera_users[i]) stop_camera(rt, i, " at the run's end");
+    }
+    if (b.location_on) {
+        b.location_on = false;
+        rt.log("android: host location off at the run's end");
+        if (b.host.location_enable) b.host.location_enable(b.host.opaque, 0);
+    }
+    if (b.sensors_on) rt.log("android: host sensors 0x%llx off at the run's end",
+                             static_cast<unsigned long long>(b.sensors_on));
+    for (int s = 0; s < VAN_VM_SENSOR_COUNT; s++) {
+        if (!((b.sensors_on >> s) & 1)) continue;
+        b.sensors_on &= ~(uint64_t{1} << s);
+        if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, s, 0, 0);
+    }
+    b.forwarding = false;
+}
+
+// The host's battery on this run's board (under battery_mu)
+void apply_battery(Runtime& rt)
+{
+    Process& p = proc();
+    if (!p.battery_set) return;
+    if (auto* battery = rt.board().battery()) battery->update(vmh::battery_state(p.battery));
 }
 
 // ---- renderer host (opaque: the Process; the run in progress, if any) ----
@@ -595,9 +831,11 @@ bool android_init(Runtime& rt, std::string* error)
         sc.primary_display.height = cfg.display.height;
         sc.primary_display.dpi = cfg.display.density ? cfg.display.density : sc.primary_display.dpi;
     }
+    // the host's peripherals of this run (the embedder's, taken now)
+    if (!take_host(rt, error)) return false;
     g->services_host = services_host(rt);
     {
-        std::lock_guard lock(p.services_mu);
+        std::unique_lock lock(p.services_mu);
         // the last run's services first (their names stubbed), then this run's
         p.services.reset();
         p.services = std::make_unique<svc::Services>(gf::PipeCore::global(), &g->services_host, sc, &rt.loop());
@@ -605,11 +843,19 @@ bool android_init(Runtime& rt, std::string* error)
             if (error) *error = "android: the pipe services did not install";
             return false;
         }
-        if (p.host_clip_set) p.services->clipboard_from_host(p.host_clip);
+        {
+            std::lock_guard clip(p.clip_mu);
+            if (p.host_clip_set) p.services->clipboard_from_host(p.host_clip);
+        }
         std::string names;
         for (const auto& n : p.services->installed()) names += (names.empty() ? "" : " ") + n;
         rt.log("android: pipe services %s", names.c_str());
     }
+    {
+        gf::PipeLockGuard guard(gf::PipeCore::global());
+        p.bridges.forwarding = p.bridges.have;
+    }
+    p.pushes_open.store(true);
     if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);
@@ -625,6 +871,16 @@ bool android_start(Runtime& rt, std::string* error)
         std::unique_lock lock(p.rt_mu);
         p.rt = &rt;
     }
+    {
+        // the host's battery, after boot.json's
+        std::lock_guard lock(p.battery_mu);
+        if (p.battery_set) {
+            apply_battery(rt);
+            rt.log("android: host battery %d%%%s%s", p.battery.percent, p.battery.charging ? ", charging" : "",
+                   p.battery.ac ? ", external power" : "");
+        }
+    }
+    if (p.bridges.have) audio::host_audio().attach(p.bridges.host.audio, audio_stream, &p);
     if (g->gfx_path.empty()) {
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
         return true;
@@ -664,6 +920,9 @@ void android_stop(Runtime& rt)
 {
     if (!g) return;
     Process& p = proc();
+    // first, while the board may still serve guest pipes: the host's
+    // enables still on are called off, and nothing more reaches the host
+    balanced_off(rt);
     if (g->screenshot_thread.joinable()) {
         {
             std::lock_guard lock(g->mu);
@@ -678,7 +937,7 @@ void android_stop(Runtime& rt)
         if (p.rt == &rt && rt.board().sync()) rt.board().sync()->register_trigger_wait(nullptr);
         p.rt = nullptr;
     }
-    if (p.gfx.up && !p.embedder) {
+    if (p.gfx.up && !(p.embedder && p.embedder->keep_renderer)) {
         // On a host thread: the renderer may start threads to stop itself
         // (gfx/README.md), which inherit its mask.
         int rc = 0;
@@ -706,17 +965,85 @@ void set_embedder(const Embedder* embedder) { proc().embedder = embedder; }
 void clipboard_to_guest(std::string_view utf8)
 {
     Process& p = proc();
-    std::lock_guard lock(p.services_mu);
-    p.host_clip.assign(utf8);
-    p.host_clip_set = true;
+    {
+        std::lock_guard lock(p.clip_mu);
+        p.host_clip.assign(utf8);
+        p.host_clip_set = true;
+    }
+    std::shared_lock lock(p.services_mu);
     if (p.services) p.services->clipboard_from_host(utf8);
 }
 
 bool clipboard_delivered()
 {
     Process& p = proc();
-    std::lock_guard lock(p.services_mu);
+    std::shared_lock lock(p.services_mu);
     return p.services && p.services->clipboard_delivered();
+}
+
+bool sensor_event(int32_t sensor, const float* values, uint32_t count)
+{
+    if (!vmh::valid_sensor_event(sensor, values, count)) return false;
+    Process& p = proc();
+    if (!p.pushes_open.load()) return false;
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->sensor_event(sensor, values, static_cast<int>(count));
+    return true;
+}
+
+bool location_update(const van_vm_location& fix)
+{
+    if (!vmh::valid_location(fix)) return false;
+    Process& p = proc();
+    if (!p.pushes_open.load()) return false;
+    const VanLocation l{fix.latitude_deg, fix.longitude_deg, fix.altitude_m,
+                        fix.speed_mps,    fix.bearing_deg,   fix.horizontal_accuracy_m};
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->location_update(l);
+    return true;
+}
+
+bool camera_frame(uint32_t index, const uint8_t* nv21, size_t len, uint32_t width, uint32_t height,
+                  int64_t timestamp_ns)
+{
+    Process& p = proc();
+    return index < VAN_VM_MAX_CAMERAS && p.pushes_open.load() &&
+           p.frames[index].push(nv21, len, width, height, timestamp_ns);
+}
+
+bool fingerprint_touch(int32_t finger_id)
+{
+    Process& p = proc();
+    if (finger_id < 0 || !p.pushes_open.load()) return false;
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->fingerprint_touch(finger_id);
+    return true;
+}
+
+void battery_set(const van_vm_battery& battery)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.battery_mu);
+    p.battery = battery;
+    p.battery_set = true;
+    std::shared_lock run(p.rt_mu);
+    if (p.rt) apply_battery(*p.rt);
+}
+
+void stop_host_peripherals()
+{
+    Process& p = proc();
+    Runtime* rt = nullptr;
+    {
+        std::shared_lock lock(p.rt_mu);
+        rt = p.rt;
+    }
+    // a run that stopped cleared it after its own balanced off; one that
+    // could not stop keeps its runtime for the life of the process
+    if (rt) balanced_off(*rt);
 }
 
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)

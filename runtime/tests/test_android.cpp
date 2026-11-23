@@ -6,7 +6,13 @@
 // signals blocked and, as the freestanding kernel's host reports their
 // faults (set_host_thread_faults()), SIGSEGV unblocked, and its DMA hook
 // reaches no more than the one goldfish_address_space allocation behind
-// an access.
+// an access. The host's peripherals of an embedder (van_vm_host), through
+// the guest's pipes: its cameras listed (the stock fake camera off),
+// started, refused and fed from the latest-frame buffer; the sensor mask
+// the stock set and the host's, only the host's sensors forwarded;
+// location forwarded and the fix to the guest; the fingerprint and the
+// battery; everything still on called off at the run's end, once; the
+// next run as new; a host with a bad value refused at init.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -14,12 +20,20 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "android/fake_gfx.h"
+#include "android_host.h"
 #include "check.h"
+#include "fake_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/runtime/runtime.h"
+#include "van/services/protocol.h"
+#include "van/services/services.h"
 
 using namespace van::runtime;
 namespace gf = van::devices::goldfish;
@@ -129,5 +143,236 @@ TEST(renderer_threads_and_dma_bounds)
     CHECK(!fake->teardown_caller.sigsegv_blocked && !fake->teardown_thread.sigsegv_blocked);
     set_host_thread_faults(false);
     rt.reset();
+    ::munmap(ram, kRamSize);
+}
+
+// ---- the host's peripherals (van_vm_host through the embedder) ----
+
+namespace {
+
+namespace android = van::runtime::android;
+namespace svc = van::services;
+using van_test::FakePipe;
+using van_test::qemud_frames;
+using van_test::qemud_send;
+
+// What the host's callbacks were called with, in order
+struct Calls {
+    std::mutex mu;
+    std::vector<std::string> list;
+    void add(const std::string& s)
+    {
+        std::lock_guard lock(mu);
+        list.push_back(s);
+    }
+    std::vector<std::string> take()
+    {
+        std::lock_guard lock(mu);
+        return std::exchange(list, {});
+    }
+} g_calls;
+
+void on_sensor(void*, int32_t sensor, int32_t on, uint32_t period_ms)
+{
+    g_calls.add("sensor " + std::to_string(sensor) + " " + std::to_string(on) + " " + std::to_string(period_ms));
+}
+void on_location(void*, int32_t on) { g_calls.add("location " + std::to_string(on)); }
+int32_t on_camera_start(void*, uint32_t index, uint32_t w, uint32_t h)
+{
+    g_calls.add("camera start " + std::to_string(index) + " " + std::to_string(w) + "x" + std::to_string(h));
+    return index == 1 ? -1 : 0;  // the front camera refuses
+}
+void on_camera_stop(void*, uint32_t index) { g_calls.add("camera stop " + std::to_string(index)); }
+
+van_vm_host bridges_host()
+{
+    van_vm_host h{};
+    h.size = sizeof(h);
+    h.version = VAN_VM_HOST_VERSION;
+    // the acceleration (in the stock set) and the heading (not in it)
+    h.sensors = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_HEADING;
+    h.sensor_enable = on_sensor;
+    h.location = 1;
+    h.location_enable = on_location;
+    h.camera_count = 2;
+    h.cameras[0].facing = 0;
+    h.cameras[0].orientation_deg = 90;
+    h.cameras[0].sizes[0] = {640, 480};
+    h.cameras[0].sizes[1] = {320, 240};
+    h.cameras[1].facing = 1;
+    h.cameras[1].orientation_deg = 270;
+    h.cameras[1].sizes[0] = {320, 240};
+    h.camera_start = on_camera_start;
+    h.camera_stop = on_camera_stop;
+    return h;
+}
+
+van_vm_host g_bridges_host = bridges_host();
+
+android::Embedder bridges_embedder()
+{
+    android::Embedder e;
+    e.host = &g_bridges_host;
+    e.keep_renderer = false;
+    return e;
+}
+
+const android::Embedder g_bridges_embedder = bridges_embedder();
+
+std::unique_ptr<Runtime> bridges_runtime(void* ram, std::string* err)
+{
+    Config c;
+    c.api_level = 37;
+    c.console_ports = stock_console_ports(37);
+    c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+    c.log = Sink{Sink::Kind::Null, {}};
+    c.extensions = {"android"};
+    // frames through the pipe (protocol 0), so the test reads them back
+    c.androidboot["androidboot.qemu.camera_protocol_ver"] = "0";
+    return Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, err);
+}
+
+std::unique_ptr<FakePipe> open_pipe(const std::string& name)
+{
+    auto p = std::make_unique<FakePipe>(gf::PipeCore::global());
+    if (!p->open(name)) return nullptr;
+    return p;
+}
+
+std::string camera_query(FakePipe& p, const std::string& q)
+{
+    p.write(std::string(q.c_str(), q.size() + 1));
+    return p.read_all();
+}
+
+bool has_frame_starting(const std::vector<std::string>& frames, const std::string& prefix)
+{
+    for (const auto& f : frames)
+        if (f.rfind(prefix, 0) == 0) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST(bridges_forwarded_and_balanced)
+{
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    android::set_embedder(&g_bridges_embedder);
+    g_calls.take();
+    std::string err;
+    auto rt = bridges_runtime(ram, &err);
+    REQUIRE(rt);
+    REQUIRE(rt->start(&err));
+    const std::string ok = svc::protocol::camera_reply(true, "");
+    {
+        // the cameras listed, the stock fake camera off
+        auto boot = open_pipe("pipe:qemud:boot-properties");
+        REQUIRE(boot);
+        qemud_send(*boot, "list");
+        CHECK(has_frame_starting(qemud_frames(boot->read_all()), "qemu.sf.fake_camera=none"));
+        auto factory = open_pipe("pipe:qemud:camera");
+        REQUIRE(factory);
+        const std::string list = camera_query(*factory, "list");
+        CHECK(list.find("name=webcam0 channel=0 pix=") != std::string::npos);
+        CHECK(list.find("dir=back sensor_orientation=90 framedims=640x480,320x240\n") != std::string::npos);
+        CHECK(list.find("name=webcam1 ") != std::string::npos);
+        CHECK(list.find("dir=front sensor_orientation=270 framedims=320x240\n") != std::string::npos);
+
+        // the front camera's host refuses: the guest's start fails
+        auto front = open_pipe("pipe:qemud:camera:name=webcam1");
+        REQUIRE(front);
+        CHECK(camera_query(*front, "connect") == ok);
+        CHECK(camera_query(*front, "start dim=320x240").find("ko:") != std::string::npos);
+        // the back camera: started at its size, frames from the latest-frame buffer
+        auto back = open_pipe("pipe:qemud:camera:name=webcam0");
+        REQUIRE(back);
+        CHECK(camera_query(*back, "connect") == ok);
+        const uint32_t nv21 = 0x3132564e;  // 'NV21'
+        CHECK(camera_query(*back, "start dim=640x480 pix=" + std::to_string(nv21)) == ok);
+        CHECK(g_calls.take() == (std::vector<std::string>{"camera start 1 320x240", "camera start 0 640x480"}));
+        std::vector<uint8_t> frame(640 * 480 * 3 / 2);
+        for (size_t i = 0; i < frame.size(); i++) frame[i] = static_cast<uint8_t>(i * 7);
+        CHECK(!android::camera_frame(0, frame.data(), frame.size(), 320, 240, 1));  // not its size
+        CHECK(!android::camera_frame(1, frame.data(), frame.size(), 320, 240, 1));  // not started
+        CHECK(android::camera_frame(0, frame.data(), frame.size(), 640, 480, 2));
+        const std::string got = camera_query(*back, "frame video=" + std::to_string(frame.size()) + " preview=0");
+        REQUIRE(got.size() == 8 + 3 + frame.size());
+        CHECK(std::memcmp(got.data() + 11, frame.data(), frame.size()) == 0);
+
+        // sensors: the stock set and the host's; only the host's forwarded
+        auto sensors = open_pipe("pipe:qemud:sensors");
+        REQUIRE(sensors);
+        qemud_send(*sensors, "list-sensors");
+        CHECK(qemud_frames(sensors->read_all()) ==
+              std::vector<std::string>{std::to_string(svc::kDefaultSensorsMask | 1u << VAN_VM_SENSOR_HEADING)});
+        const float accel[3] = {1.5f, -2.0f, 3.25f};
+        CHECK(android::sensor_event(VAN_VM_SENSOR_ACCELERATION, accel, 3));
+        CHECK(!android::sensor_event(VAN_VM_SENSOR_COUNT, accel, 3));
+        qemud_send(*sensors, "set-delay:50");
+        qemud_send(*sensors, "set:acceleration:1");
+        qemud_send(*sensors, "set:gyroscope:1");
+        CHECK(has_frame_starting(qemud_frames(sensors->read_all()), "acceleration:1.5:-2:3.25:"));
+        CHECK(g_calls.take() == std::vector<std::string>{"sensor 0 1 50"});
+
+        // location: forwarded, the fix to the guest's GNSS HAL
+        auto gps = open_pipe("pipe:qemud:gps");
+        REQUIRE(gps);
+        CHECK(g_calls.take() == std::vector<std::string>{"location 1"});
+        const van_vm_location fix = {51.5, -0.25, 10, 0, 0, 5};
+        CHECK(android::location_update(fix));
+        CHECK(!android::location_update(van_vm_location{91, 0, 0, 0, 0, 0}));
+        CHECK(gps->read_all().find(",5130.0000,N,00015.0000,W,") != std::string::npos);
+
+        // the fingerprint
+        auto fp = open_pipe("pipe:qemud:fingerprintlisten");
+        REQUIRE(fp);
+        qemud_send(*fp, "listen");
+        CHECK(android::fingerprint_touch(7));
+        CHECK(qemud_frames(fp->read_all()) == std::vector<std::string>{std::string("on:7\0", 5)});
+
+        // the battery, to the run's board
+        const van_vm_battery b{sizeof(van_vm_battery), 42, 0, 0, 0};
+        android::battery_set(b);
+        REQUIRE(rt->board().battery());
+        CHECK_EQ(rt->board().battery()->state().capacity_percent, 42u);
+        CHECK(!rt->board().battery()->state().ac_online);
+
+        // the run ends with all of it on: every one called off, at the stop
+        rt->stop();
+        CHECK(g_calls.take() == (std::vector<std::string>{"camera stop 0", "location 0", "sensor 0 0 0"}));
+        // nothing reaches the host or the guest after it
+        CHECK(!android::camera_frame(0, frame.data(), frame.size(), 640, 480, 3));
+        CHECK(!android::sensor_event(VAN_VM_SENSOR_ACCELERATION, accel, 3));
+        CHECK(!android::location_update(fix));
+        CHECK(!android::fingerprint_touch(7));
+    }
+    // the guest's pipes closed after the stop: no second off
+    CHECK(g_calls.take().empty());
+
+    // the next run: the host's battery from its start, its camera anew
+    rt.reset();
+    rt = bridges_runtime(ram, &err);
+    REQUIRE(rt);
+    REQUIRE(rt->start(&err));
+    CHECK_EQ(rt->board().battery()->state().capacity_percent, 42u);
+    {
+        auto back = open_pipe("pipe:qemud:camera:name=webcam0");
+        REQUIRE(back);
+        CHECK(camera_query(*back, "connect") == ok);
+        CHECK(camera_query(*back, "start dim=320x240") == ok);
+        CHECK(camera_query(*back, "stop") == ok);
+        CHECK(g_calls.take() == (std::vector<std::string>{"camera start 0 320x240", "camera stop 0"}));
+        rt->stop();
+        CHECK(g_calls.take().empty());  // nothing still on
+    }
+    rt.reset();
+
+    // a host the runtime refuses: the run does not start
+    g_bridges_host.camera_count = 3;
+    CHECK(!bridges_runtime(ram, &err));
+    CHECK(err.find("at most 2 cameras") != std::string::npos);
+    g_bridges_host.camera_count = 2;
+    android::set_embedder(nullptr);
     ::munmap(ram, kRamSize);
 }

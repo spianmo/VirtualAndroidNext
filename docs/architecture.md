@@ -275,7 +275,11 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   (the window and the renderer stay, the device runtime, the engine and
   RAM are made anew), a stop parks every vCPU at a safe point and all of
   them leave the kernel once all are parked; every run gives its RAM back
-  when it ends (runtime/README.md, The in-process guest).
+  when it ends (runtime/README.md, The in-process guest). The
+  application's peripherals reach the guest through one versioned struct,
+  `van_vm_host` (cameras, sensors, location, audio directions), and
+  pushes; the runtime calls every enable still on off when a run ends
+  (runtime/README.md, Host bridges).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

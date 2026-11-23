@@ -26,6 +26,12 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
     the host again, and a paste of that earlier copy pastes it (not the
     host text the guest's clipboard held, nor one set right after it);
+  - the probe's synthetic host peripherals (van-vm-probe --host,
+    van_vm_set_host()): the ranchu camera provider lists its camera and
+    vendor.qemu.sf.fake_camera is none, its acceleration is in the recent
+    events of the guest's sensor service, dumpsys battery follows
+    van_vm_battery_set(); every host callback a run turned on is off
+    before the run's REBOOTING or STOPPED state;
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -99,6 +105,8 @@ class Probe:
         self.seq = 0
         self.states: list[tuple[float, int, int]] = []
         self.clips: list[str] = []
+        # the state and host callback lines, in the order the probe wrote them
+        self.events: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -109,7 +117,13 @@ class Probe:
                 _, s, d = line.split()
                 with self.lock:
                     self.states.append((time.monotonic(), int(s), int(d)))
+                    self.events.append(line)
                 log(f"probe: {line}")
+            elif line.startswith("host "):
+                with self.lock:
+                    self.events.append(line)
+                if not line.startswith("host sensor ") or line.split()[3] == "0":
+                    log(f"probe: {line}")
             elif line.startswith("clipboard "):
                 text = bytes.fromhex(line.split(" ", 1)[1] if " " in line else "").decode("utf-8", "replace")
                 with self.lock:
@@ -550,6 +564,79 @@ def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
     guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 
 
+def check_host(probe: Probe, guest: Guest) -> None:
+    """The probe's synthetic van_vm_host (--host) in the guest: its camera
+    listed by the ranchu provider (the stock fake camera off), its
+    acceleration in the recent events of the guest's sensor service (the
+    window manager's orientation listener keeps the accelerometer on), its
+    battery in dumpsys battery"""
+    if guest.sh("getprop vendor.qemu.sf.fake_camera").strip() != "none":
+        raise Failure("vendor.qemu.sf.fake_camera is not none with a host camera")
+    ranchu = re.search(r"<fqname>ICameraProvider/(\S+?)</fqname>",
+                       guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml"))
+    if not ranchu:
+        raise Failure("no VINTF instance of the ranchu camera provider")
+    cameras = guest.sh("dumpsys media.camera")
+    m = re.search(rf"ICameraProvider/{re.escape(ranchu.group(1))}-\d+ \(.*?\) static info: (\d+) devices", cameras)
+    if not m or m.group(1) != "1":
+        raise Failure(f"the ranchu provider ({ranchu.group(1)}) does not list the host camera")
+    log(f"host: the ranchu provider {ranchu.group(1)} lists 1 camera, fake_camera none")
+
+    def accel() -> bool:
+        out = guest.sh("dumpsys sensorservice")
+        m = re.search(r"Goldfish 3-axis Accelerometer: last \d+ events\n((?:\s+\d+ \(ts=.*\n)+)", out)
+        return bool(m and "0.50, 9.50, 2.00" in m.group(1))
+    guest.wait("the host's acceleration in the sensor service's recent events", accel, 60, 3)
+    log("host: the acceleration (0.5, 9.5, 2.0) in the guest's recent sensor events")
+
+    def battery(level: str, ac: str):
+        def check() -> bool:
+            out = guest.sh("dumpsys battery")
+            return f"level: {level}" in out and f"AC powered: {ac}" in out
+        return check
+    probe.call("battery 42 0 0")
+    guest.wait("dumpsys battery at the host's 42 %", battery("42", "false"), 60, 2)
+    probe.call("battery -1 0 0")
+    guest.wait("dumpsys battery on external power, full", battery("100", "true"), 60, 2)
+    log("host: dumpsys battery followed 42 % and then the unknown battery (100 %, external power)")
+
+
+def check_host_off(probe: Probe, state: int, after: int) -> None:
+    """Every host callback the run turned on (sensors, location, cameras) is
+    off before the probe's state line `state` (REBOOTING or STOPPED): the
+    events after the after-th state line, in the probe's order"""
+    with probe.lock:
+        events = list(probe.events)
+    states = [i for i, e in enumerate(events) if e.startswith("state ")]
+    begin = states[after] if after < len(states) else len(events)
+    on: set[str] = set()
+    seen: set[str] = set()
+    for e in events[begin:]:
+        w = e.split()
+        if w[0] == "state":
+            if int(w[1]) == state:
+                if on:
+                    raise Failure(f"still on at state {state}: {sorted(on)}")
+                log(f"host: {sorted(seen)} on in the run, all off before state {state}")
+                return
+            continue
+        key = " ".join(w[1:3])
+        if w[1] == "sensor":
+            turned = w[3] != "0"
+        elif w[1] == "location":
+            key, turned = "location", w[2] != "0"
+        elif w[1] == "camera":
+            turned = w[3] == "start"
+        else:
+            continue
+        if turned:
+            on.add(key)
+            seen.add(key)
+        else:
+            on.discard(key)
+    raise Failure(f"no state {state} after the run's start")
+
+
 def stop_and_check_footprint(probe: Probe) -> None:
     """A stop of a booted guest: stopped, and its RAM out of the footprint
     within SETTLE_S (the system takes the freed pages back over tens of
@@ -604,7 +691,13 @@ def main() -> int:
         print(prep.stdout, file=sys.stderr)
         return 1
     probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
-                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+                   "--vcpus", str(args.vcpus), "--host"], os.path.join(args.scratch, "probe.err"))
+
+    def run_states(state: int) -> int:
+        """the state lines up to the first `state` line (the next run's
+        events follow them)"""
+        with probe.lock:
+            return next(i for i, s in enumerate(probe.states) if s[1] == state) + 1
 
     def check_vcpus(when: str) -> None:
         info = probe.info()
@@ -633,8 +726,10 @@ def main() -> int:
         check_idle(probe, guest)
         check_input(probe, guest)
         check_text_and_clipboard(probe, guest, logs)
+        check_host(probe, guest)
 
-        # a guest reboot: the kernel runs again in this process
+        # a guest reboot: the kernel runs again in this process; the host's
+        # callbacks the run turned on are off before REBOOTING
         t1 = time.monotonic()
         frames_before, _ = probe.frames()
         try:
@@ -642,6 +737,8 @@ def main() -> int:
         except Failure:
             pass  # the connection ends with the guest
         probe.wait_state(4, 300, t1)
+        check_host_off(probe, 4, 0)
+        second_run = run_states(4)
         st = probe.wait_state(2, 300, t1)
         if st[2] != 2:
             raise Failure(f"the run after the reboot is {st[2]}")
@@ -654,8 +751,10 @@ def main() -> int:
         log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
         check_surface(probe)
 
-        # a stop, then a start in the same process
+        # a stop (the host's callbacks off before STOPPED), then a start in
+        # the same process
         stop_and_check_footprint(probe)
+        check_host_off(probe, 0, second_run)
         t2 = time.monotonic()
         probe.call("start")
         probe.wait_state(3, args.timeout, t2)
