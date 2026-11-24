@@ -189,8 +189,8 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   Command-V.
 - Started from a terminal (`Contents/MacOS/VirtualAndroidNextViewer -VANImage
   <dir> -VANAutoStart YES`), it writes its state changes (with the time
-  since the start), the boot time with the footprint, and the first frame
-  shown after each state (and every thousandth) to standard error
+  since the start), the boot time with the footprint, its peak and the
+  thermal state, and the first frame shown after each state (and every thousandth) to standard error
   (`guest: ` lines) and to `session.log` in the log directory.
 - vCPUs: `-VANVcpus N` (a user default) offers the kernel N vCPUs; without
   it the runtime's default (4 where the Mac has at least 4 cores, else 1);
@@ -340,9 +340,12 @@ guest), development-signed with both kernel entitlements (Signing).
   clipboard (the host's text through the guest's paste).
 - Logs: `Documents/logs/<image>/` (the runtime's `console.log`,
   `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
-  every state with the time since the start, the vCPUs and the adb port,
-  the boot time with the footprint and `os_proc_available_memory()` at
-  boot completion and 60 s later, the frames shown, the app's scene phase
+  the thermal state at the start, every state with the time since the
+  start, the vCPUs and the adb port, the boot time, with the footprint,
+  the highest footprint since the process started (`TASK_VM_INFO`'s
+  ledger peak), `os_proc_available_memory()` and the thermal state
+  (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
+  frames shown, the app's scene phase
   changes while a guest runs and the frames that came in the background; `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
 

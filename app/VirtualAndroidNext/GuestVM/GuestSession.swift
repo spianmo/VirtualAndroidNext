@@ -235,7 +235,8 @@ final class GuestSession: ObservableObject {
                 try FileManager.default.createDirectory(at: config.logs, withIntermediateDirectories: true)
                 // a fresh session log for every start
                 try Data().write(to: config.logs.appendingPathComponent("session.log"))
-                log("start: image \(config.image), vCPUs \(config.vcpus == 0 ? "default" : String(config.vcpus))")
+                log("start: image \(config.image), vCPUs \(config.vcpus == 0 ? "default" : String(config.vcpus)), "
+                    + Self.thermal())
                 try await prepare()
                 log("prepared \(config.instance.lastPathComponent)")
                 if endIfStopped() { return }
@@ -402,11 +403,12 @@ final class GuestSession: ObservableObject {
         log(line)
         if phase == .running, bootSeconds == nil, let startedAt {
             bootSeconds = Date().timeIntervalSince(startedAt)
-            log(String(format: "boot completed in %.1f s (from the start); %@", bootSeconds ?? 0, Self.memory()))
+            log(String(format: "boot completed in %.1f s (from the start); %@, %@", bootSeconds ?? 0, Self.memory(),
+                       Self.thermal()))
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 guard let self, self.phase == .running else { return }
-                self.log("60 s after the boot completed: \(Self.memory())")
+                self.log("60 s after the boot completed: \(Self.memory()), \(Self.thermal())")
             }
             startReadback()
         }
@@ -461,8 +463,9 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    /// The process's footprint and, on an iPhone, what it may still use
-    /// (the Simulator's processes have no such limit)
+    /// The process's footprint, the highest it has been (the kernel's
+    /// ledger, since the process started) and, on an iPhone, what it may
+    /// still use (the Simulator's processes have no such limit)
     nonisolated static func memory() -> String {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -471,11 +474,28 @@ final class GuestSession: ObservableObject {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        var text = kr == KERN_SUCCESS ? "footprint \(info.phys_footprint >> 20) MiB" : "footprint unknown"
+        var text = kr == KERN_SUCCESS
+            ? "footprint \(info.phys_footprint >> 20) MiB, peak \(info.ledger_phys_footprint_peak >> 20) MiB"
+            : "footprint unknown"
 #if os(iOS) && !targetEnvironment(simulator)
         text += ", available \(os_proc_available_memory() >> 20) MiB"
 #endif
         return text
+    }
+
+    /// The device's thermal state (ProcessInfo), as the session log says it
+    nonisolated static func thermal() -> String {
+        "thermal \(thermalName(ProcessInfo.processInfo.thermalState))"
+    }
+
+    nonisolated static func thermalName(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
     }
 
     // ---- frames: only when the guest posted one ----
