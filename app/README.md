@@ -105,8 +105,9 @@ kernel image, libslirp tree and bundles: `stage` writes every notice and
 refuses a prefix that lacks one, `check` fails a bundle without them (or
 without the kernel's, one of ANGLE's, or libslirp's for a `VanVM` with
 libslirp in it). The model tests include `GuestInputTests` (the key maps against the
-stock keys, the display geometry, the scroll, pinch and rotation fingers,
-the log bundle's zip, the touch tracker's finger ids, an input method's
+stock keys, the display geometry (aspect-fit, and the guest screen's
+fill within a point with its touches), the scroll, pinch and rotation
+fingers, the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestBridgesTests` (the host bridges without a guest: the sensor ids
@@ -128,11 +129,14 @@ runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
 the start, a frame's surface in use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
-(Fit this screen for five screens and their safe areas, the window's
-metrics, the iPhone's default display, an explicit one kept and the old
-default migrated; the panel's collapse by its timer, at a touch on the
-display, never under VoiceOver; its track clamped above the keyboard and
-the composition, its position kept; its icons' angle;
+(Fit this screen for five screens filling their whole windows less
+than a point short, the next width up not fitting; the window's metrics
+and their old form, the safe area alone, read from `settings.json`; the
+guest screen's room and its safe area; the iPhone's default display, an
+explicit one kept and the old default migrated; the panel's collapse by
+its timer, at a touch on the display, never under VoiceOver; its track
+clamped above the keyboard and the composition, its position kept; its
+icons' angle;
 `-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
@@ -489,11 +493,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
   with the input focus (no dialog over it) and its Phone icon laid out
   (uiautomator, every read from a dump written anew; a screenshot); the
-  display where the guest's size (`wm size`) fits aspect-fit in the
-  guest screen's room, within a point, the room edge to edge between the
-  window's top and bottom insets, and the default display filling it (a
-  screenshot); the panel's keys, 44 points high at least, at the trailing
-  edge (a screenshot), collapsed into its handles after its idle time
+  guest screen's room the whole window and the default display filling
+  it edge to edge, each edge within a point of the window's, the panel's
+  room the window's safe area (a screenshot); the panel's keys, 44
+  points high at least, at the trailing edge (a screenshot), collapsed
+  into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
   collapsed at once by a touch on the display, moved 150 points by a
   vertical drag; the guest screen closed (Close in the power menu) and
@@ -842,17 +846,28 @@ prepare delivers exactly the current ones:
 | (no setting) | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
-display that fills the guest screen: as wide as the screen's portrait
-width in pixels, at most 1080, rounded down to a multiple of 8; as high as
-the portrait safe area's aspect makes it (without the status bar: the
-sensor housing and the home indicator stay black), rounded to a multiple
-of 8; at the standard density nearest to the one that makes Android as
-many dp wide as the safe area is points wide (an iPhone 17 Pro Max: 1080 ×
-2112 at 400 dpi; an iPhone 17 Pro: 1080 × 2088 at 420). The app measures
-its window in portrait (`ScreenMetricsReader`: the root view at launch,
-the guest screen) and keeps the metrics in `settings.json`; until then the
-fitted display is 720 × 1280 at 320 dpi. A display picked in Settings or
-in the guest screen's settings is kept (`displayChosen`); settings that
+display that fills the whole screen, edge to edge (under the sensor
+housing and the home indicator): the widest width of at most the screen's
+portrait width in pixels and 1080, a multiple of 8, whose height (a
+multiple of 8 next to the window's aspect) draws it aspect-fit less than a
+point short of the portrait window both ways; at the standard density
+nearest to the one that makes Android as many dp wide as the window is
+points wide (an iPhone 17 Pro Max: 1072 × 2328 at 400 dpi, 1080 wide
+would fall 1.04 points short; an iPhone 17 Pro: 1080 × 2352 at 420; an
+iPhone 16e: 1080 × 2336 at 440; an iPhone SE: 736 × 1312 at 320). The app
+measures its window in portrait (`ScreenMetricsReader`: the root view at
+launch, the guest screen): its size, its safe-area insets and the screen's
+pixels across, kept in `settings.json` (`screen`: `pixelWidth`, `width`,
+`height`, `top`, `left`, `bottom`, `right`; settings that stored the safe
+area alone, `safeWidth` and `safeHeight`, read as a window of that size
+without insets until the next measurement, at launch); until then the
+fitted display is 720 × 1280 at 320 dpi. An instance prepared with the
+earlier fitted size gets the new one at its next start in a new app
+process: a start of another display size in the process that already ran
+the guest does not work yet (the renderer keeps its first size), so after
+the display changes reopen the app before the start. A display picked
+in Settings or in the guest screen's settings is kept (`displayChosen`);
+settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
 start of the guest (prepare). A stored launch option of the wrong type, or
@@ -884,17 +899,21 @@ while it runs shows that run's progress.
 The running guest (`UI/GuestScreen.swift`, a full-screen cover over the
 tabs), as on a phone whose whole screen is Android's:
 
-- Display: the guest's display fills the screen's safe area (in
-  portrait the full width between the sensor housing and the home
-  indicator, which stay black), drawn aspect-fit and centred, never
-  stretched; the default display on an iPhone, Fit this screen (Launch
-  options), has the safe area's aspect, so it fills it but for its
-  rounding (within 4 of its pixels). There is no bar above or below it;
-  the status bar is hidden and the home indicator and the screen edges'
-  gestures deferred. The display's accessibility frame
-  (`guest.display`) is the drawn rectangle; the room it is drawn in is
-  `guest.screen`. With the iOS keyboard shown the room ends above the
-  keyboard and the display shrinks into it.
+- Display: edge to edge. The guest screen's room (`guest.screen`) is
+  the whole window, under the sensor housing and the home indicator;
+  the display is drawn in it aspect-fit and centred, never stretched,
+  and fills it where it falls less than a point short of it both ways
+  (`GuestDisplayGeometry.screenFill`, the touches mapped to the same
+  rectangle): the default display on an iPhone, Fit this screen (Launch
+  options), so leaves no black row. There is no bar above or below it;
+  the status bar is hidden, the home indicator hidden
+  (`persistentSystemOverlays(.hidden)`) and the screen edges' gestures
+  deferred. The display's accessibility
+  frame (`guest.display`) is the drawn rectangle. With the iOS keyboard
+  shown the room ends above the keyboard and the display shrinks into
+  it. The panel, the statistics and the composition stay in the
+  window's safe area (`GuestScreenRoom`; the panel's room is
+  `guest.panel.room`).
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by

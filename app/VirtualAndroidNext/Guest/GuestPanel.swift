@@ -4,8 +4,9 @@
 // without views: open or collapsed into its edge handles (after a time
 // without an interaction, at a touch on the guest display, never by itself
 // while VoiceOver runs), its place on a vertical track at the screen's
-// trailing edge (0 at the top, 1 at the bottom, clamped to the room it has),
-// and the angle that keeps its icons upright while the device is turned
+// trailing edge (0 at the top, 1 at the bottom, clamped to the room it has:
+// the guest screen's safe area, GuestScreenRoom), and the angle that keeps
+// its icons upright while the device is turned
 // (the guest screen itself stays in portrait). Foundation and CoreGraphics
 // only, for the model tests.
 import CoreGraphics
@@ -96,6 +97,32 @@ struct GuestPanelTrack: Equatable, Sendable {
     func position(forCenter y: CGFloat) -> Double {
         guard travel > 0, y.isFinite else { return 0.5 }
         return Double(min(max((y - top - height / 2) / travel, 0), 1))
+    }
+}
+
+/// The guest screen's room, the whole window above the keyboard where the
+/// display is drawn edge to edge, and its safe area (the window's insets:
+/// the sensor housing, the home indicator), where the panel, the
+/// statistics and the composition go
+struct GuestScreenRoom: Equatable, Sendable {
+    var size: CGSize
+    var top: CGFloat = 0
+    var leading: CGFloat = 0
+    var bottom: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    /// The safe area in the room's coordinates
+    var safe: CGRect {
+        let t = max(top, 0), l = max(leading, 0)
+        return CGRect(x: l, y: t, width: max(size.width - l - max(trailing, 0), 0),
+                      height: max(size.height - t - max(bottom, 0), 0))
+    }
+
+    /// The part of `rect` (the drawn display) in the safe area; the safe
+    /// area where they do not meet
+    func safePart(of rect: CGRect) -> CGRect {
+        let part = rect.intersection(safe)
+        return part.isNull || part.isEmpty ? safe : part
     }
 }
 

@@ -20,14 +20,26 @@ struct GuestFinger: Equatable, Sendable {
 /// The guest display shown aspect-fit and centred in a view of `view`
 /// size whose origin is its top-left corner (a flipped NSView, a UIView)
 struct GuestDisplayGeometry: Equatable, Sendable {
+    /// The iOS guest screen's `fill`: a display drawn aspect-fit less than
+    /// a point short of the view both ways (Fit this screen's,
+    /// ScreenMetrics.fit) fills it, edge to edge
+    static let screenFill: CGFloat = 1
+
     var guest: CGSize
     var view: CGSize
+    /// Points of the view an aspect-fit display may fall short of in each
+    /// direction (less than) and fill it instead, scaled by as much more in
+    /// one direction; 0: always aspect-fit
+    var fill: CGFloat = 0
 
     /// Where the display is drawn in the view
     var displayRect: CGRect {
         guard guest.width > 0, guest.height > 0, view.width > 0, view.height > 0 else { return .zero }
         let scale = min(view.width / guest.width, view.height / guest.height)
         let size = CGSize(width: guest.width * scale, height: guest.height * scale)
+        if view.width - size.width < fill && view.height - size.height < fill {
+            return CGRect(origin: .zero, size: view)
+        }
         return CGRect(x: (view.width - size.width) / 2, y: (view.height - size.height) / 2,
                       width: size.width, height: size.height)
     }

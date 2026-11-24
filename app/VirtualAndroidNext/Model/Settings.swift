@@ -136,15 +136,69 @@ struct DisplayChoice: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The screen a "Fit this screen" display is made for: the device's width
-/// in pixels and the guest screen's safe area (the status bar hidden), both
-/// in portrait, the guest screen's only orientation (UI/GuestOrientation.swift)
+/// The screen a "Fit this screen" display is made for, in portrait (the
+/// guest screen's only orientation, UI/GuestOrientation.swift): the screen's
+/// width in pixels, the window's size and its safe-area insets in points
+/// (the sensor housing at the top, the home indicator at the bottom) as the
+/// guest screen, the status bar hidden, has them
 struct ScreenMetrics: Codable, Equatable, Sendable {
     /// The screen's portrait width in pixels
     var pixelWidth: Int
-    /// The portrait safe area in points
-    var safeWidth: Double
-    var safeHeight: Double
+    /// The portrait window in points (an iPhone's whole screen)
+    var width: Double
+    var height: Double
+    /// The window's safe-area insets in points
+    var top: Double = 0
+    var left: Double = 0
+    var bottom: Double = 0
+    var right: Double = 0
+
+    init(pixelWidth: Int, width: Double, height: Double, top: Double = 0, left: Double = 0, bottom: Double = 0,
+         right: Double = 0) {
+        self.pixelWidth = pixelWidth
+        self.width = width
+        self.height = height
+        self.top = top
+        self.left = left
+        self.bottom = bottom
+        self.right = right
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pixelWidth, width, height, top, left, bottom, right
+        /// the safe area alone, which settings stored before the window
+        case safeWidth, safeHeight
+    }
+
+    /// Settings that stored the safe area alone (`safeWidth`, `safeHeight`)
+    /// read as a window of the safe area's size without insets, the display
+    /// they fitted, until the app measures its window again (at launch)
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pixelWidth = try c.decode(Int.self, forKey: .pixelWidth)
+        if let w = try c.decodeIfPresent(Double.self, forKey: .width) {
+            width = w
+            height = try c.decode(Double.self, forKey: .height)
+            top = try c.decodeIfPresent(Double.self, forKey: .top) ?? 0
+            left = try c.decodeIfPresent(Double.self, forKey: .left) ?? 0
+            bottom = try c.decodeIfPresent(Double.self, forKey: .bottom) ?? 0
+            right = try c.decodeIfPresent(Double.self, forKey: .right) ?? 0
+        } else {
+            width = try c.decode(Double.self, forKey: .safeWidth)
+            height = try c.decode(Double.self, forKey: .safeHeight)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pixelWidth, forKey: .pixelWidth)
+        try c.encode(width, forKey: .width)
+        try c.encode(height, forKey: .height)
+        try c.encode(top, forKey: .top)
+        try c.encode(left, forKey: .left)
+        try c.encode(bottom, forKey: .bottom)
+        try c.encode(right, forKey: .right)
+    }
 
     /// Android's standard densities (DisplayMetrics' DENSITY_*), the ones a
     /// fitted display picks from
@@ -152,21 +206,42 @@ struct ScreenMetrics: Codable, Equatable, Sendable {
     /// The widest fitted display: frames at most as wide as the stock
     /// emulator's
     static let maxWidth = 1080
+    /// Points the fitted display, drawn aspect-fit, may fall short of the
+    /// window in each direction (less than)
+    static let fitSlack = 1.0
 
-    /// The display that fills the safe area: as wide as the screen in pixels
-    /// (at most 1080, rounded down to a multiple of 8), as high as the safe
-    /// area's aspect makes it (rounded to a multiple of 8); its density the
-    /// standard one nearest to the density that gives Android as many dp
-    /// across as the safe area has points (the guest's controls as large as
-    /// iOS's). nil for an unusable size.
+    /// The display that fills the whole window, edge to edge: the widest
+    /// width of at most the screen's pixels and 1080, a multiple of 8, whose
+    /// height (the multiple of 8 nearest the window's aspect, else the
+    /// other neighbour) draws it aspect-fit less than a point short of the
+    /// window both ways; its density the standard one nearest to the
+    /// density that gives Android as many dp across as the window has
+    /// points (the guest's controls as large as iOS's). nil for an unusable
+    /// size.
     var fit: DisplayChoice? {
-        guard pixelWidth >= 320, safeWidth.isFinite, safeHeight.isFinite, safeWidth >= 100, safeHeight >= 100
-        else { return nil }
-        let width = min(pixelWidth, Self.maxWidth) / 8 * 8
-        let height = Int((Double(width) * safeHeight / safeWidth / 8).rounded()) * 8
-        let ideal = Double(width) * 160 / safeWidth
-        let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
-        return DisplayChoice(skin: "\(width)x\(height)", density: density, note: AppSettings.fitNote)
+        guard pixelWidth >= 320, width.isFinite, height.isFinite, width >= 100, height >= 100 else { return nil }
+        var w = min(pixelWidth, Self.maxWidth) / 8 * 8
+        while w >= 320 {
+            let exact = Double(w) * height / width
+            let below = Int(exact / 8) * 8
+            let heights = [below, below + 8].filter { $0 > 0 }
+                .sorted { abs(Double($0) - exact) < abs(Double($1) - exact) }
+            if let h = heights.first(where: { slack(width: w, height: $0) < Self.fitSlack }) {
+                let ideal = Double(w) * 160 / width
+                let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
+                return DisplayChoice(skin: "\(w)x\(h)", density: density, note: AppSettings.fitNote)
+            }
+            w -= 8
+        }
+        return nil
+    }
+
+    /// Points a display of w x h pixels drawn aspect-fit in the window falls
+    /// short of it, the larger of the two directions
+    func slack(width w: Int, height h: Int) -> Double {
+        guard w > 0, h > 0 else { return .infinity }
+        let scale = min(width / Double(w), height / Double(h))
+        return max(width - Double(w) * scale, height - Double(h) * scale)
     }
 
     /// The metrics of a portrait window: its size and safe-area insets in
@@ -179,8 +254,8 @@ struct ScreenMetrics: Codable, Equatable, Sendable {
                          pixelWidth: Int, statusBarShown: Bool) -> ScreenMetrics? {
         guard height >= width, width > 0 else { return nil }
         let top = statusBarShown && insets.top <= 24 ? 0 : insets.top
-        return ScreenMetrics(pixelWidth: pixelWidth, safeWidth: width - insets.left - insets.right,
-                             safeHeight: height - top - insets.bottom)
+        return ScreenMetrics(pixelWidth: pixelWidth, width: width, height: height, top: top, left: insets.left,
+                             bottom: insets.bottom, right: insets.right)
     }
 }
 

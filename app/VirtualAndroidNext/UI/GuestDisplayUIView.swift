@@ -3,7 +3,8 @@
 // The guest display and its touches on iOS. A frame the guest posted is
 // the IOSurface of the renderer's ring: it is copied on the GPU into the
 // next drawable of a CAMetalLayer the size of the guest's display, which
-// is shown aspect-fit (Core Animation scales it to the device's pixels),
+// is shown aspect-fit, or filling the view within a point of its aspect
+// (GuestDisplayGeometry.screenFill; Core Animation scales it to the device's pixels),
 // and presented; this happens only when a frame comes and when the view
 // is made or put on screen (the session's last frame; no redraw timer).
 // The surface is in use from the frame callback (CallbackBox) until the
@@ -76,10 +77,12 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
     }
 
     private var geometry: GuestDisplayGeometry {
-        GuestDisplayGeometry(guest: session?.guestSize ?? CGSize(width: 720, height: 1280), view: bounds.size)
+        GuestDisplayGeometry(guest: session?.guestSize ?? CGSize(width: 720, height: 1280), view: bounds.size,
+                             fill: GuestDisplayGeometry.screenFill)
     }
 
-    // the element is where the display is drawn (aspect-fit in the view)
+    // the element is where the display is drawn (aspect-fit in the view, or
+    // filling it)
     override var accessibilityFrame: CGRect {
         get { UIAccessibility.convertToScreenCoordinates(geometry.displayRect, in: self) }
         set {}

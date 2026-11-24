@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The guest screen's model (README.md, Guest screen): the "Fit this
-// screen" display for several screens and safe areas, the settings that
-// choose it (the iPhone's default, an explicit choice kept, the old default
-// migrated).
+// screen" display for several screens, the whole window edge to edge, and
+// the metrics it is made from (their old form, the safe area alone, read
+// back); the guest screen's room and its safe area; the settings that choose the display (the
+// iPhone's default, an explicit choice kept, the old default migrated).
 import CoreGraphics
 import Foundation
 import XCTest
@@ -16,6 +17,15 @@ final class GuestScreenTests: XCTestCase {
         return try decoder.decode(AppSettings.self, from: Data(json.utf8))
     }
 
+    /// Portrait windows of the guest screen (the status bar hidden): size,
+    /// insets (the sensor housing, the home indicator) and pixels across
+    static let pro17Max = ScreenMetrics(pixelWidth: 1320, width: 440, height: 956, top: 62, bottom: 34)
+    static let pro17 = ScreenMetrics(pixelWidth: 1206, width: 402, height: 874, top: 62, bottom: 34)
+    /// a notch
+    static let iPhone16e = ScreenMetrics(pixelWidth: 1170, width: 390, height: 844, top: 47, bottom: 34)
+    /// a home button: no insets
+    static let se = ScreenMetrics(pixelWidth: 750, width: 375, height: 667)
+
     func testFitThisScreen() throws {
         struct Case {
             var name: String
@@ -24,18 +34,15 @@ final class GuestScreenTests: XCTestCase {
             var density: UInt32
         }
         let cases = [
-            // portrait safe areas of the guest screen (the status bar hidden)
-            Case(name: "iPhone 17 Pro Max", metrics: ScreenMetrics(pixelWidth: 1320, safeWidth: 440, safeHeight: 860),
-                 skin: "1080x2112", density: 400),
-            Case(name: "iPhone 17 Pro", metrics: ScreenMetrics(pixelWidth: 1206, safeWidth: 402, safeHeight: 778),
-                 skin: "1080x2088", density: 420),
-            Case(name: "iPhone 16e", metrics: ScreenMetrics(pixelWidth: 1170, safeWidth: 390, safeHeight: 763),
-                 skin: "1080x2112", density: 440),
-            // narrower than 1080 pixels: the screen's width, a multiple of 8
-            Case(name: "iPhone SE", metrics: ScreenMetrics(pixelWidth: 750, safeWidth: 375, safeHeight: 667),
-                 skin: "744x1320", density: 320),
-            Case(name: "iPad Pro 13-inch", metrics: ScreenMetrics(pixelWidth: 2064, safeWidth: 1032, safeHeight: 1332),
-                 skin: "1080x1392", density: 160),
+            // 1080 wide falls 1.04 points short in height: 1072 is the widest
+            Case(name: "iPhone 17 Pro Max", metrics: Self.pro17Max, skin: "1072x2328", density: 400),
+            Case(name: "iPhone 17 Pro", metrics: Self.pro17, skin: "1080x2352", density: 420),
+            Case(name: "iPhone 16e", metrics: Self.iPhone16e, skin: "1080x2336", density: 440),
+            // narrower than 1080 pixels: at most the screen's width, a multiple of 8
+            Case(name: "iPhone SE", metrics: Self.se, skin: "736x1312", density: 320),
+            Case(name: "iPad Pro 13-inch", metrics: ScreenMetrics(pixelWidth: 2064, width: 1032, height: 1376,
+                                                                 top: 24, bottom: 20),
+                 skin: "1080x1440", density: 160),
         ]
         for c in cases {
             let fit = try XCTUnwrap(c.metrics.fit, c.name)
@@ -46,38 +53,103 @@ final class GuestScreenTests: XCTestCase {
             XCTAssertEqual(wh.count, 2, c.name)
             XCTAssertEqual(wh[0] % 8, 0, c.name)
             XCTAssertEqual(wh[1] % 8, 0, c.name)
-            XCTAssertLessThanOrEqual(wh[0], 1080, c.name)
-            // drawn aspect-fit in the safe area it fills it but for the
-            // rounding to multiples of 8: at most 4 of its pixels
-            let safe = CGSize(width: c.metrics.safeWidth, height: c.metrics.safeHeight)
-            let r = GuestDisplayGeometry(guest: CGSize(width: wh[0], height: wh[1]), view: safe).displayRect
-            let pixels = CGFloat(wh[0]) / r.width
-            XCTAssertLessThanOrEqual((safe.width - r.width) * pixels, 4, c.name)
-            XCTAssertLessThanOrEqual((safe.height - r.height) * pixels, 4, c.name)
+            XCTAssertLessThanOrEqual(wh[0], min(1080, c.metrics.pixelWidth), c.name)
+            // drawn aspect-fit in the whole window it falls less than a
+            // point short of it both ways, and the guest screen fills the
+            // window with it, edge to edge
+            let window = CGSize(width: c.metrics.width, height: c.metrics.height)
+            let guest = CGSize(width: wh[0], height: wh[1])
+            let r = GuestDisplayGeometry(guest: guest, view: window).displayRect
+            XCTAssertLessThan(window.width - r.width, 1, c.name)
+            XCTAssertLessThan(window.height - r.height, 1, c.name)
+            XCTAssertEqual(c.metrics.slack(width: wh[0], height: wh[1]),
+                           Double(max(window.width - r.width, window.height - r.height)), accuracy: 1e-9, c.name)
+            let filled = GuestDisplayGeometry(guest: guest, view: window, fill: GuestDisplayGeometry.screenFill)
+            XCTAssertEqual(filled.displayRect, CGRect(origin: .zero, size: window), c.name)
+            // the next width up (where the screen has the pixels) does not fit
+            if wh[0] + 8 <= min(1080, c.metrics.pixelWidth) {
+                let w = wh[0] + 8
+                let exact = Double(w) * c.metrics.height / c.metrics.width
+                for h in [Int(exact / 8) * 8, Int(exact / 8) * 8 + 8] {
+                    XCTAssertGreaterThanOrEqual(c.metrics.slack(width: w, height: h), 1, "\(c.name) \(w)x\(h)")
+                }
+            }
         }
-        XCTAssertNil(ScreenMetrics(pixelWidth: 100, safeWidth: 375, safeHeight: 667).fit, "too few pixels")
-        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, safeWidth: 0, safeHeight: 763).fit, "no safe area")
-        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, safeWidth: .nan, safeHeight: 763).fit)
-        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, safeWidth: 390, safeHeight: .infinity).fit)
+        XCTAssertNil(ScreenMetrics(pixelWidth: 100, width: 375, height: 667).fit, "too few pixels")
+        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: 0, height: 844).fit, "no window")
+        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: .nan, height: 844).fit)
+        XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: 390, height: .infinity).fit)
     }
 
     func testPortraitWindowMetrics() throws {
-        // a Dynamic Island: its inset with the status bar shown or not
+        // a Dynamic Island: the window and its insets, with the status bar
+        // shown or not
         let island = try XCTUnwrap(ScreenMetrics.portrait(width: 440, height: 956, insets: (62, 0, 34, 0),
                                                           pixelWidth: 1320, statusBarShown: true))
-        XCTAssertEqual(island, ScreenMetrics(pixelWidth: 1320, safeWidth: 440, safeHeight: 860))
+        XCTAssertEqual(island, Self.pro17Max)
+        XCTAssertEqual(ScreenMetrics.portrait(width: 440, height: 956, insets: (62, 0, 34, 0), pixelWidth: 1320,
+                                              statusBarShown: false), Self.pro17Max)
         // a home button: the status bar's inset alone, which the guest
         // screen does not have
         let se = try XCTUnwrap(ScreenMetrics.portrait(width: 375, height: 667, insets: (20, 0, 0, 0),
                                                       pixelWidth: 750, statusBarShown: true))
-        XCTAssertEqual(se.safeHeight, 667)
+        XCTAssertEqual(se, Self.se)
         let hidden = try XCTUnwrap(ScreenMetrics.portrait(width: 375, height: 667, insets: (20, 0, 0, 0),
                                                           pixelWidth: 750, statusBarShown: false))
-        XCTAssertEqual(hidden.safeHeight, 647)
+        XCTAssertEqual(hidden.top, 20)
+        XCTAssertEqual(hidden.height, 667, "the whole window")
         XCTAssertNil(ScreenMetrics.portrait(width: 956, height: 440, insets: (0, 62, 21, 62), pixelWidth: 1320,
                                             statusBarShown: false), "a landscape window")
     }
 
+    /// settings.json's `screen`: the window and its insets; the form
+    /// before them, the safe area alone, reads as a window of its size
+    /// without insets (the display the instance was prepared with) until the
+    /// app measures again
+    func testScreenMetricsInSettings() throws {
+        let old = try decode(#"{"skin": "fit", "screen": {"pixelWidth": 1320, "safeWidth": 440, "safeHeight": 860}, "#
+                             + #""panelPosition": 0.25, "statsOverlay": true}"#)
+        XCTAssertEqual(old.screen, ScreenMetrics(pixelWidth: 1320, width: 440, height: 860))
+        XCTAssertEqual(old.display.skin, "1080x2112", "the display of the safe area, as before")
+        XCTAssertEqual(old.display.density, 400)
+        XCTAssertEqual(old.panelPosition, 0.25, "the other settings kept")
+        XCTAssertTrue(old.statsOverlay)
+
+        let new = try decode(#"{"skin": "fit", "screen": {"pixelWidth": 1320, "width": 440, "height": 956, "#
+                             + #""top": 62, "left": 0, "bottom": 34, "right": 0}}"#)
+        XCTAssertEqual(new.screen, Self.pro17Max)
+        XCTAssertEqual(new.display.skin, "1072x2328")
+        // without the insets: none
+        XCTAssertEqual(try decode(#"{"screen": {"pixelWidth": 750, "width": 375, "height": 667}}"#).screen, Self.se)
+        // unreadable: not measured (the fitted display's default until the app measures)
+        XCTAssertNil(try decode(#"{"screen": {"pixelWidth": 750, "width": 375}}"#).screen)
+        XCTAssertNil(try decode(#"{"screen": {"width": 375, "height": 667}}"#).screen)
+        XCTAssertEqual(try decode(#"{"screen": {"pixelWidth": 750}}"#).display.skin, "720x1280")
+
+        // written in the new form, read back as it was
+        let data = try JSONEncoder().encode(Self.pro17Max)
+        let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys.sorted()
+        XCTAssertEqual(keys, ["bottom", "height", "left", "pixelWidth", "right", "top", "width"])
+        XCTAssertEqual(try JSONDecoder().decode(ScreenMetrics.self, from: data), Self.pro17Max)
+    }
+
+    /// The guest screen's room is the whole window; the panel, the
+    /// statistics and the composition go in its safe area
+    func testGuestScreenRoom() {
+        let room = GuestScreenRoom(size: CGSize(width: 440, height: 956), top: 62, bottom: 34)
+        XCTAssertEqual(room.safe, CGRect(x: 0, y: 62, width: 440, height: 860))
+        let drawn = CGRect(x: 0, y: 0, width: 440, height: 956)
+        XCTAssertEqual(room.safePart(of: drawn), room.safe)
+        // a 16:9 display below the island: all of it
+        let low = CGRect(x: 0, y: 87, width: 440, height: 782)
+        XCTAssertEqual(room.safePart(of: low), low)
+        // the keyboard up: the room ends above it, no bottom inset
+        let up = GuestScreenRoom(size: CGSize(width: 440, height: 600), top: 62)
+        XCTAssertEqual(up.safe, CGRect(x: 0, y: 62, width: 440, height: 538))
+        // insets larger than the room, a display outside it
+        XCTAssertEqual(GuestScreenRoom(size: CGSize(width: 100, height: 50), top: 40, bottom: 40).safe.height, 0)
+        XCTAssertEqual(room.safePart(of: CGRect(x: 500, y: 0, width: 10, height: 10)), room.safe)
+    }
     func testDisplayChoiceSettings() throws {
         var s = AppSettings()
         XCTAssertEqual(AppSettings.displaySkins, ["fit", "720x1280", "1080x1920", "1080x2340"])
@@ -86,10 +158,10 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(s.display.skin, "720x1280")
         XCTAssertEqual(s.display.density, 320)
         XCTAssertEqual(s.display.note, AppSettings.fitNote)
-        s.screen = ScreenMetrics(pixelWidth: 1320, safeWidth: 440, safeHeight: 860)
-        XCTAssertEqual(s.display.title, "1080 × 2112 · 400 dpi (fit this screen)")
+        s.screen = Self.pro17Max
+        XCTAssertEqual(s.display.title, "1072 × 2328 · 400 dpi (fit this screen)")
         var expected = Images.PrepareSettings()
-        expected.skin = "1080x2112"
+        expected.skin = "1072x2328"
         expected.lcdDensity = 400
         expected.timezone = TimeZone.current.identifier
         XCTAssertEqual(s.prepareSettings(), expected, "prepare gets the fitted size")
@@ -122,10 +194,10 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(AppSettings.load(from: file).skin, AppSettings.defaultSkin)
         var stored = AppSettings()
         stored.skin = AppSettings.fitSkin
-        stored.screen = ScreenMetrics(pixelWidth: 1206, safeWidth: 402, safeHeight: 778)
+        stored.screen = Self.pro17
         try stored.save(to: file)
         XCTAssertEqual(AppSettings.load(from: file), stored)
-        XCTAssertEqual(AppSettings.load(from: file).display.skin, "1080x2088")
+        XCTAssertEqual(AppSettings.load(from: file).display.skin, "1080x2352")
     }
 
     /// The panel collapses after its idle time and at a touch on the
