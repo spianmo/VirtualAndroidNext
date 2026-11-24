@@ -2,7 +2,8 @@
 //
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
-// (Camera, Microphone, Location, Network), the permissions settled before
+// (Camera, Microphone, Location, Network) and keyboard (the iOS keyboard or
+// the image's own Android keyboard), the permissions settled before
 // the boot (the guest lists its cameras and sensors once per boot, so a
 // later answer could not reach it), and the plan they make. Also the
 // Swift types of the pushes and the sink they go to (GuestSession's, over
@@ -99,6 +100,8 @@ protocol GuestPeripheralSink: AnyObject, Sendable {
     func cameraFrame(index: UInt32, nv21: UnsafeRawBufferPointer, width: UInt32, height: UInt32, timestampNs: Int64)
     func battery(_ state: GuestBattery)
     func fingerprint(_ finger: Int32)
+    /// The guest's keyboard from now on (van_vm_set_keyboard())
+    func keyboard(_ choice: GuestKeyboardChoice)
     /// The frames moved (the stream's channels each)
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int
@@ -144,6 +147,46 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         location = (try? c.decodeIfPresent(Bool.self, forKey: .location)) ?? true
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
     }
+}
+
+/// The keyboard an instance's guest text fields get (van/vm.h, enum
+/// van_vm_keyboard; README.md, Keyboard): the iOS keyboard (GuestTextInput:
+/// Android's own input method stays hidden, as it does with a hardware
+/// keyboard) or the image's own Android keyboard (LatinIME on the stock
+/// images), which shows itself inside the guest's display on a focused
+/// field; the runtime sets the guest's show_ime_with_hard_keyboard for it.
+/// An instance whose keyboard was never chosen gets the iOS keyboard and
+/// the runtime leaves that setting as the guest has it (nil: van/vm.h's
+/// VAN_VM_KEYBOARD_DEFAULT). A choice takes effect at once, during a run too.
+enum GuestKeyboardChoice: String, Codable, CaseIterable, Identifiable, Sendable {
+    case ios
+    case android
+
+    var id: String { rawValue }
+
+    /// The choice as the pickers show it
+    var title: LocalizedStringResource {
+        switch self {
+        case .ios: "iOS keyboard"
+        case .android: "Android keyboard"
+        }
+    }
+
+    /// The choice in the session log (English, as the log is)
+    var logName: String {
+        switch self {
+        case .ios: "the iOS keyboard"
+        case .android: "the Android keyboard"
+        }
+    }
+
+    /// van/vm.h's value of a choice made: VAN_VM_KEYBOARD_HOST (1) or
+    /// VAN_VM_KEYBOARD_GUEST (2)
+    var vmValue: UInt32 { self == .android ? 2 : 1 }
+
+    /// van/vm.h's value of an instance's keyboard: VAN_VM_KEYBOARD_DEFAULT
+    /// (0) when none was chosen
+    static func vmValue(_ choice: GuestKeyboardChoice?) -> UInt32 { choice?.vmValue ?? 0 }
 }
 
 /// A permission as the decision needs it (iOS's restricted is denied)

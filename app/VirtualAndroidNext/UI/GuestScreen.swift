@@ -8,7 +8,8 @@
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
 // statistics at the display's top leading corner (GuestStatsOverlay). Text goes to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
-// the display until it is committed. While the guest starts, boots or has
+// the display until it is committed, or at its top with the Android
+// keyboard, whose keys fill the display's bottom (GuestCompositionPlace). While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
 // again.
@@ -29,12 +30,14 @@ struct GuestScreen: View {
     @State private var iconAngle = 0.0
     @StateObject private var stats = GuestStatsMonitor()
 
-    /// The bottom of the room kept free while the input method composes
-    private static let compositionRoom: CGFloat = 64
+    /// Where the input method's composition goes
+    private var compositionPlace: GuestCompositionPlace { GuestCompositionPlace(keyboard: session.keyboard) }
 
     var body: some View {
         GeometryReader { geo in
             let drawn = GuestDisplayGeometry(guest: session.guestSize, view: geo.size).displayRect
+            let place = compositionPlace
+            let reserved = place.reserved(composing: !composition.isEmpty, displayTop: drawn.minY)
             ZStack(alignment: .topLeading) {
                 GuestDisplay(onTouch: { displayTouches += 1 })
                     .background {
@@ -45,10 +48,6 @@ struct GuestScreen: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 stateOverlay
                     .frame(width: geo.size.width, height: geo.size.height)
-                compositionOverlay
-                    .frame(width: drawn.width, height: drawn.height, alignment: .bottom)
-                    .offset(x: drawn.minX, y: drawn.minY)
-                    .allowsHitTesting(false)
                 if model.settings.statsOverlay {
                     // the display's top leading corner, under no control
                     GuestStatsOverlay()
@@ -56,8 +55,12 @@ struct GuestScreen: View {
                         .offset(x: drawn.minX, y: drawn.minY)
                         .allowsHitTesting(false)
                 }
+                compositionOverlay(atTop: place.atTop)
+                    .frame(width: drawn.width, height: drawn.height, alignment: place.atTop ? .top : .bottom)
+                    .offset(x: drawn.minX, y: drawn.minY)
+                    .allowsHitTesting(false)
                 GuestControlPanel(position: $model.settings.panelPosition, container: geo.size,
-                                  reserved: composition.isEmpty ? 0 : Self.compositionRoom,
+                                  reserved: reserved.bottom, reservedTop: reserved.top,
                                   displayTouches: displayTouches, holding: settingsShown,
                                   idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
                                   iconAngle: iconAngle, accessories: accessories,
@@ -107,15 +110,16 @@ struct GuestScreen: View {
                         enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
     }
 
+    /// The composition, at the display's bottom or (the Android keyboard) top
     @ViewBuilder
-    private var compositionOverlay: some View {
+    private func compositionOverlay(atTop: Bool) -> some View {
         if !composition.isEmpty {
             Text(verbatim: composition)
                 .font(.title3)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.bottom, 16)
+                .padding(atTop ? .top : .bottom, 16)
                 .accessibilityIdentifier("guest.composition")
         }
     }
@@ -272,6 +276,7 @@ extension AppModel {
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
         config.peripherals = peripherals(for: image)
+        config.keyboard = keyboard(for: image.dir.lastPathComponent)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)

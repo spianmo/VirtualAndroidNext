@@ -109,6 +109,24 @@
         }
       }
     },
+    "Android keyboard" : {
+      "comment" : "The keyboard choice: Android's own keyboard, shown inside the Android screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android keyboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 键盘"
+          }
+        }
+      }
+    },
     "At the next start" : {
       "comment" : "The display size of the guest's next start",
       "extractionState" : "manual",
@@ -213,6 +231,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法导出日志：%@"
+          }
+        }
+      }
+    },
+    "Chinese and other non-Latin input only through the iOS keyboard." : {
+      "comment" : "The keyboard section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chinese and other non-Latin input only through the iOS keyboard."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中文和其他非拉丁文字只能用 iOS 键盘输入。"
           }
         }
       }
@@ -519,6 +555,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解释器默认"
+          }
+        }
+      }
+    },
+    "iOS keyboard" : {
+      "comment" : "The keyboard choice: this device's own keyboard types into Android",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS keyboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 键盘"
+          }
+        }
+      }
+    },
+    "Keyboard" : {
+      "comment" : "The keyboard section of the Device tab and of the guest settings sheet",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keyboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "键盘"
           }
         }
       }

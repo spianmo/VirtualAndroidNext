@@ -3,7 +3,9 @@
 // The guest screen's model (README.md, Guest screen): the "Fit this
 // screen" display for several screens and safe areas, the settings that
 // choose it (the iPhone's default, an explicit choice kept, the old default
-// migrated).
+// migrated); the panel's track, the composition's place (at the display's
+// top with the Android keyboard, whose keys fill its bottom) and the room
+// the panel keeps free for it.
 import CoreGraphics
 import Foundation
 import XCTest
@@ -208,6 +210,13 @@ final class GuestScreenTests: XCTestCase {
         let composing = GuestPanelTrack(containerHeight: 440, height: 258, reserved: 64)
         XCTAssertEqual(composing.bottom, 368)
         XCTAssertEqual(composing.center(for: 1), 239)
+        // the composition shown at the top (the Android keyboard): its room
+        // kept free there
+        let top = GuestPanelTrack(containerHeight: 778, height: 258, reservedTop: 64)
+        XCTAssertEqual(top.top, 72)
+        XCTAssertEqual(top.bottom, 770)
+        XCTAssertEqual(top.center(for: 0), 201)
+        XCTAssertEqual(top.center(for: 1), 641)
         // a room lower than the panel: centred in it
         let small = GuestPanelTrack(containerHeight: 200, height: 258)
         XCTAssertEqual(small.travel, 0)
@@ -226,6 +235,24 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(try decode(#"{"panelPosition": -1}"#).panelPosition, 0)
         XCTAssertEqual(try decode(#"{"panelPosition": "top"}"#).panelPosition, 0.5)
         XCTAssertFalse(try decode("{}").statsOverlay)
+    }
+
+    /// The composition at the display's bottom, or at its top with the
+    /// Android keyboard (its keys fill the bottom: the two never overlap);
+    /// the panel keeps its room free only while it composes
+    func testCompositionPlace() {
+        let ios = GuestCompositionPlace(keyboard: .ios)
+        XCTAssertFalse(ios.atTop)
+        XCTAssertFalse(GuestCompositionPlace(keyboard: nil).atTop, "none chosen: the iOS keyboard")
+        XCTAssertEqual(ios.reserved(composing: true, displayTop: 30).top, 0)
+        XCTAssertEqual(ios.reserved(composing: true, displayTop: 30).bottom, GuestCompositionPlace.room)
+        XCTAssertEqual(ios.reserved(composing: false, displayTop: 30).bottom, 0)
+        let android = GuestCompositionPlace(keyboard: .android)
+        XCTAssertTrue(android.atTop)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: 30).top, 30 + GuestCompositionPlace.room)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: 30).bottom, 0)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: -4).top, GuestCompositionPlace.room)
+        XCTAssertEqual(android.reserved(composing: false, displayTop: 30).top, 0)
     }
 
     /// The panel's icons upright for the way the device is held

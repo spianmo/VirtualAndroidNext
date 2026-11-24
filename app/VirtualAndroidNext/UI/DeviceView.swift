@@ -4,7 +4,8 @@
 // Start and Stop of the guest in this process (GuestSession; the running
 // guest is GuestScreen) with its state, the host's peripherals the
 // instance may offer (per-instance switches, taken at the next start) and
-// what the running guest got, and the boot plan prepared by the images
+// what the running guest got, its keyboard (the iOS keyboard or the
+// image's own, at once), and the boot plan prepared by the images
 // library (display, board devices, pipe transports, kernel command line,
 // initrd, disks, launch options). A build without the guest's frameworks
 // says so and cannot start.
@@ -24,6 +25,7 @@ struct DeviceView: View {
                     imageSection(image)
                     guestSection(image)
                     peripheralsSection(image)
+                    keyboardSection(image)
                     planSections(image)
                 } else {
                     ContentUnavailableView("No image installed", systemImage: "iphone.slash",
@@ -161,6 +163,22 @@ struct DeviceView: View {
                  + "microphone and the location the switches allow; without them the guest shows its own test "
                  + "camera, records silence or gets no fix. The motion sensors and the battery always reach the "
                  + "guest; the network waits for the guest's Wi-Fi.")
+        }
+    }
+
+    /// The instance's keyboard (README.md, Keyboard): at once, the running
+    /// guest's too
+    private func keyboardSection(_ image: InstalledImage) -> some View {
+        let instance = image.dir.lastPathComponent
+        return Section {
+            GuestKeyboardPicker(selection: Binding(
+                get: { model.keyboard(for: instance) ?? .ios },
+                set: { model.setKeyboard($0, for: instance, session: guest) }))
+                .accessibilityIdentifier("device.keyboard")
+        } header: {
+            Text("Keyboard")
+        } footer: {
+            Text("Chinese and other non-Latin input only through the iOS keyboard.")
         }
     }
 

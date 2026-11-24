@@ -8,7 +8,8 @@
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
 // fingerprint sensor, the guest's vibrations to the haptics while its runs
-// last), the renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
+// last), the guest's keyboard (the iOS keyboard or the image's own, at the
+// start and live: van_vm_set_keyboard()), the renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -107,6 +108,9 @@ struct GuestConfiguration: Equatable, Sendable {
     var readbackPeriod: Double = 0
     /// The host's peripherals this start may offer (the instance's switches)
     var peripherals = GuestPeripheralSwitches()
+    /// The guest's keyboard at the start (the instance's choice; nil: never
+    /// chosen, the iOS keyboard with the guest's setting left as it is)
+    var keyboard: GuestKeyboardChoice?
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -161,6 +165,9 @@ final class GuestSession: ObservableObject {
     @Published private(set) var peripheralPlan: GuestPeripheralPlan?
     /// The guest's vibrations the haptics played since the last start
     @Published private(set) var vibrations = 0
+    /// The guest's keyboard: the start's, then each change (setKeyboard());
+    /// nil while none was chosen (the iOS keyboard)
+    @Published private(set) var keyboard: GuestKeyboardChoice?
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
 
@@ -240,6 +247,7 @@ final class GuestSession: ObservableObject {
     func start(_ config: GuestConfiguration, prepare: @escaping @Sendable () async throws -> Void) {
         guard !isActive else { return }
         configuration = config
+        keyboard = config.keyboard
         bootSeconds = nil
         vibrations = 0
         phase = .starting
@@ -345,7 +353,9 @@ final class GuestSession: ObservableObject {
         // the guest's vibrations play until the runs end (runEnded)
         bridges.begin(plan)
         bridges.haptics.begin()
-        var host = bridges.makeHost(plan)
+        // the keyboard as it is now (a change while the instance was
+        // prepared included)
+        var host = bridges.makeHost(plan, keyboard: keyboard)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail("The host's peripherals: \(Self.text(error))")
             return
@@ -358,6 +368,7 @@ final class GuestSession: ObservableObject {
         bridges.battery.start()
         peripheralPlan = plan
         log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
+        log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(Self.text(error))
@@ -369,11 +380,25 @@ final class GuestSession: ObservableObject {
     }
 
     /// What a guest is made with: the configuration without the host's
-    /// peripherals
+    /// peripherals and the keyboard (each start's own)
     private static func madeWith(_ config: GuestConfiguration) -> GuestConfiguration {
         var c = config
         c.peripherals = GuestPeripheralSwitches()
+        c.keyboard = nil
         return c
+    }
+
+    /// The guest's keyboard from now on: the guest made (its run in
+    /// progress, at once, and the later runs of its start) gets it through
+    /// the bridges' sink (van_vm_set_keyboard(): the runtime reads and
+    /// writes the guest's setting on a thread of its own); before the
+    /// boot, the boot takes it. A choice equal to the current one does
+    /// nothing.
+    func setKeyboard(_ choice: GuestKeyboardChoice) {
+        guard choice != keyboard else { return }
+        keyboard = choice
+        log("keyboard: \(choice.logName)")
+        bridges.sink?.keyboard(choice)
     }
 
 #if canImport(VanVM)
@@ -885,6 +910,10 @@ final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
 
     func fingerprint(_ finger: Int32) {
         with { _ = van_vm_fingerprint_touch($0, finger) }
+    }
+
+    func keyboard(_ choice: GuestKeyboardChoice) {
+        with { _ = van_vm_set_keyboard($0, choice.vmValue) }
     }
 
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int {

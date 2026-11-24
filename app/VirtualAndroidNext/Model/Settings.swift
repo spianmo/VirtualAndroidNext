@@ -220,6 +220,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The host's peripherals each instance may offer its guest (by the
     /// installed image's directory name; missing: all on)
     var peripherals: [String: GuestPeripheralSwitches] = [:]
+    /// The keyboard each instance's guest gets (by the installed image's
+    /// directory name; missing: never chosen, the iOS keyboard with the
+    /// guest's setting left as it is)
+    var keyboards: [String: GuestKeyboardChoice] = [:]
 
     static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
@@ -274,11 +278,20 @@ struct AppSettings: Codable, Equatable, Sendable {
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
         peripherals = (try? c.decodeIfPresent([String: GuestPeripheralSwitches].self, forKey: .peripherals)) ?? [:]
+        // an unknown keyboard (an edited file) drops that entry alone
+        let keyboards = (try? c.decodeIfPresent([String: String].self, forKey: .keyboards)) ?? [:]
+        self.keyboards = keyboards.compactMapValues(GuestKeyboardChoice.init(rawValue:))
     }
 
     /// The switches of an instance (by its installed image's directory name)
     func peripherals(for instance: String) -> GuestPeripheralSwitches {
         peripherals[instance] ?? GuestPeripheralSwitches()
+    }
+
+    /// The keyboard chosen for an instance (by its installed image's
+    /// directory name); nil when none was
+    func keyboard(for instance: String) -> GuestKeyboardChoice? {
+        keyboards[instance]
     }
 
     /// The display choice of `skin`, fitSkin resolved with `screen`.

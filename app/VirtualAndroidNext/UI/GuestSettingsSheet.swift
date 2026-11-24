@@ -5,8 +5,9 @@
 // guest. Android: its state, boot time, vCPUs, frames and display;
 // Statistics: the app's CPU share with a sparkline, its memory against its
 // limit, the guest's frame rate, sampled once a second while shown, and
-// the overlay on the display; the display of its next start; Clipboard:
-// the host's text pasted into the guest;
+// the overlay on the display; the display of its next start; Keyboard:
+// the iOS keyboard or the image's own Android keyboard, at once (the
+// instance's choice); Clipboard: the host's text pasted into the guest;
 // Diagnostics: the log bundle and the renderer's readback as a PNG; then
 // Restart, Stop and Close. The host bridges' sections join between
 // Diagnostics and the power section (hostSections).
@@ -32,6 +33,7 @@ struct GuestSettingsSheet: View {
                 guestSection
                 statisticsSection
                 displaySection
+                keyboardSection
                 clipboardSection
                 diagnosticsSection
                 hostSections
@@ -217,6 +219,29 @@ struct GuestSettingsSheet: View {
         .onDisappear { stats.release() }
     }
 
+    // ---- Keyboard ----
+
+    /// The guest's keyboard from now on (README.md, Keyboard), kept as the
+    /// instance's choice; the panel's keyboard button stays the iOS keyboard's
+    private var keyboardSection: some View {
+        Section {
+            GuestKeyboardPicker(selection: Binding(
+                get: { session.keyboard ?? .ios },
+                set: { choice in
+                    if let instance = session.configuration?.image {
+                        model.setKeyboard(choice, for: instance, session: session)
+                    } else {
+                        session.setKeyboard(choice)
+                    }
+                }))
+                .accessibilityIdentifier("guest.settings.keyboard")
+        } header: {
+            Text("Keyboard")
+        } footer: {
+            Text("Chinese and other non-Latin input only through the iOS keyboard.")
+        }
+    }
+
     // ---- Clipboard ----
 
     private var clipboardSection: some View {
@@ -299,6 +324,24 @@ struct GuestSettingsSheet: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+}
+
+/// The keyboard's choice as a segmented control (the Device tab's and the
+/// sheet's): the iOS keyboard, then the Android keyboard
+/// (GuestKeyboardChoice.allCases' order, which the UI tests count on)
+struct GuestKeyboardPicker: View {
+    @Binding var selection: GuestKeyboardChoice
+
+    var body: some View {
+        Picker(selection: $selection) {
+            ForEach(GuestKeyboardChoice.allCases) { choice in
+                Text(choice.title).tag(choice)
+            }
+        } label: {
+            Text("Keyboard")
+        }
+        .pickerStyle(.segmented)
     }
 }
 

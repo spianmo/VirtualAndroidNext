@@ -274,6 +274,7 @@ final class AppModel: ObservableObject {
             settings.vmImage = nil
         }
         settings.peripherals.removeValue(forKey: image.dir.lastPathComponent)
+        settings.keyboards.removeValue(forKey: image.dir.lastPathComponent)
         refreshInstalled()
     }
 
@@ -299,6 +300,20 @@ final class AppModel: ObservableObject {
 
     func setPeripherals(_ switches: GuestPeripheralSwitches, for image: InstalledImage) {
         settings.peripherals[image.dir.lastPathComponent] = switches == GuestPeripheralSwitches() ? nil : switches
+    }
+
+    /// The keyboard of an instance's guest (by its installed image's
+    /// directory name, GuestConfiguration.image): the Device tab's choice and
+    /// the guest screen's settings; nil while none was chosen
+    func keyboard(for instance: String) -> GuestKeyboardChoice? {
+        settings.keyboard(for: instance)
+    }
+
+    /// A choice of the instance's keyboard: kept, and the running guest of
+    /// that instance gets it at once
+    func setKeyboard(_ choice: GuestKeyboardChoice, for instance: String, session: GuestSession) {
+        settings.keyboards[instance] = choice
+        if session.configuration?.image == instance { session.setKeyboard(choice) }
     }
 
     func selectVMImage(_ image: InstalledImage) {

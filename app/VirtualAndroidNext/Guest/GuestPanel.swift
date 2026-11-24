@@ -6,7 +6,8 @@
 // while VoiceOver runs), its place on a vertical track at the screen's
 // trailing edge (0 at the top, 1 at the bottom, clamped to the room it has),
 // and the angle that keeps its icons upright while the device is turned
-// (the guest screen itself stays in portrait). Foundation and CoreGraphics
+// (the guest screen itself stays in portrait); where the input method's
+// composition is shown (GuestCompositionPlace). Foundation and CoreGraphics
 // only, for the model tests.
 import CoreGraphics
 import Foundation
@@ -67,11 +68,12 @@ struct GuestPanelTrack: Equatable, Sendable {
     var height: CGFloat
 
     /// The room of a container `size` high with `margin` at both ends and
-    /// `reserved` points kept free at the bottom (the input method's
-    /// composition)
-    init(containerHeight: CGFloat, height: CGFloat, margin: CGFloat = 8, reserved: CGFloat = 0) {
-        top = margin
-        bottom = max(margin, containerHeight - margin - max(reserved, 0))
+    /// `reserved` points kept free at the bottom, `reservedTop` at the top
+    /// (the input method's composition)
+    init(containerHeight: CGFloat, height: CGFloat, margin: CGFloat = 8, reserved: CGFloat = 0,
+         reservedTop: CGFloat = 0) {
+        top = margin + max(reservedTop, 0)
+        bottom = max(top, containerHeight - margin - max(reserved, 0))
         self.height = height
     }
 
@@ -96,6 +98,29 @@ struct GuestPanelTrack: Equatable, Sendable {
     func position(forCenter y: CGFloat) -> Double {
         guard travel > 0, y.isFinite else { return 0.5 }
         return Double(min(max((y - top - height / 2) / travel, 0), 1))
+    }
+}
+
+/// Where the input method's composition is shown over the guest's display
+/// (README.md, Keyboard): at its bottom, above the iOS keyboard; with the
+/// Android keyboard, whose keys fill the display's bottom, at its top, so
+/// the two never overlap. The panel keeps the composition's room free.
+struct GuestCompositionPlace: Equatable, Sendable {
+    /// The room the composition takes, from the display's edge
+    static let room: CGFloat = 64
+
+    var atTop: Bool
+
+    init(keyboard: GuestKeyboardChoice?) {
+        atTop = keyboard == .android
+    }
+
+    /// The points the panel keeps free at the top and the bottom of its
+    /// room while a composition is shown (`displayTop`: the display's top
+    /// in the room); none without one
+    func reserved(composing: Bool, displayTop: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        guard composing else { return (0, 0) }
+        return atTop ? (max(displayTop, 0) + Self.room, 0) : (0, Self.room)
     }
 }
 

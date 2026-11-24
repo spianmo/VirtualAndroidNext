@@ -11,12 +11,14 @@
 // silence for what the ring lacks; the microphone's tone); the decision
 // before a boot (what to ask, the plan, the fingerprint's finger); the
 // van_vm_host a plan makes (module VanVMTypes: van/vm.h's types) and its
-// callbacks reaching the bridges, everything off after stopAll(); the
-// battery's and the location's conversions; the haptics' pulse and the
+// callbacks reaching the bridges, everything off after stopAll(), the
+// start's keyboard in it (van/vm.h's values; the default while none was
+// chosen); the battery's and the location's conversions; the haptics' pulse and the
 // guest's vibrations through van_vm_host.vibrate to them on the main
 // queue, only while the runs are open and in the foreground, a vibration
 // still playing stopped once at the runs' end and in the background; the
-// per-instance switches in settings.json; a bounded await.
+// per-instance switches and keyboard in settings.json (none stored by
+// default, an unknown one dropped alone); a bounded await.
 import AVFoundation
 import CoreLocation
 import Foundation
@@ -64,6 +66,7 @@ private final class RecordingSink: GuestPeripheralSink, @unchecked Sendable {
     }
 
     func fingerprint(_ finger: Int32) {}
+    func keyboard(_ choice: GuestKeyboardChoice) {}
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int { 0 }
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int { frames }
 }
@@ -456,6 +459,22 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertNil(bridges.camera.state.active)
     }
 
+    /// The start's keyboard: van_vm_host version 3's keyboard, van/vm.h's
+    /// values, the default (never chosen) without a choice
+    func testHostKeyboard() {
+        let bridges = GuestBridges()
+        let plan = GuestPeripheralPlan()
+        XCTAssertEqual(VAN_VM_HOST_VERSION, 3)
+        XCTAssertEqual(bridges.makeHost(plan).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: nil).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: .ios).keyboard, VAN_VM_KEYBOARD_HOST.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: .android).keyboard, VAN_VM_KEYBOARD_GUEST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.ios.vmValue, VAN_VM_KEYBOARD_HOST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.android.vmValue, VAN_VM_KEYBOARD_GUEST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.vmValue(nil), VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.allCases, [.ios, .android], "the pickers' order")
+    }
+
     // ---- battery, location, haptics ----
 
     func testBatteryState() {
@@ -628,6 +647,29 @@ final class GuestBridgesTests: XCTestCase {
                                               from: Data(#"{"ramMiB": 4096, "peripherals": 3}"#.utf8))
         XCTAssertEqual(broken.ramMiB, 4096)
         XCTAssertEqual(broken.peripherals, [:])
+    }
+
+    /// The keyboard of an instance: none until chosen (the iOS keyboard,
+    /// the guest's setting left as it is), a stored one kept, an unknown
+    /// one dropped alone, the other settings kept
+    func testKeyboardInSettings() throws {
+        var s = AppSettings()
+        XCTAssertNil(s.keyboard(for: "x-r1"))
+        s.keyboards["x-r1"] = .android
+        s.keyboards["z-r3"] = .ios
+        let data = try JSONEncoder().encode(s)
+        let back = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(back.keyboard(for: "x-r1"), .android)
+        XCTAssertEqual(back.keyboard(for: "z-r3"), .ios, "the iOS keyboard chosen is kept")
+        XCTAssertNil(back.keyboard(for: "y-r2"))
+        let edited = try JSONDecoder().decode(AppSettings.self, from: Data(
+            #"{"ramMiB": 2048, "keyboards": {"x-r1": "android", "y-r2": "swype", "z-r3": "ios"}}"#.utf8))
+        XCTAssertEqual(edited.ramMiB, 2048)
+        XCTAssertEqual(edited.keyboards, ["x-r1": .android, "z-r3": .ios])
+        let broken = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"ramMiB": 2048, "keyboards": 1}"#.utf8))
+        XCTAssertEqual(broken.ramMiB, 2048)
+        XCTAssertEqual(broken.keyboards, [:])
+        XCTAssertEqual(AppSettings().keyboards, [:], "nothing stored by default")
     }
 
     /// The time zone of the prepare is the device's (qemu.timezone)

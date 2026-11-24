@@ -81,6 +81,8 @@ struct GuestControlPanel: View {
     var container: CGSize
     /// Points kept free at the bottom of the room (the composition shown)
     var reserved: CGFloat = 0
+    /// ... and at its top (the composition shown there: the Android keyboard)
+    var reservedTop: CGFloat = 0
     /// Grows with every touch that begins on the display
     var displayTouches = 0
     /// The settings sheet is up: the panel stays as it is
@@ -106,7 +108,8 @@ struct GuestControlPanel: View {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var height: CGFloat { state.expanded ? GuestPanelMetrics.height : GuestPanelMetrics.handlesHeight }
     private var track: GuestPanelTrack {
-        GuestPanelTrack(containerHeight: container.height, height: height, reserved: reserved)
+        GuestPanelTrack(containerHeight: container.height, height: height, reserved: reserved,
+                        reservedTop: reservedTop)
     }
     private var centerY: CGFloat {
         let t = track

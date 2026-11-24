@@ -709,10 +709,10 @@ to the run in progress.
   `persist.sys.timezone`.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
-  `vibrate_input_devices` to 1 once per instance (the only guest setting it
-  changes, approved by the user; runtime/README.md, Host bridges) and
-  Android's vibrations reach the app. The call (the device models' event
-  loop thread) hops to the main queue; there a vibration plays while the
+  `vibrate_input_devices` to 1 once per instance (one of the two guest
+  settings it changes, each approved by the user: runtime/README.md,
+  Guest settings) and Android's vibrations reach the app. The call (the
+  device models' event loop thread) hops to the main queue; there a vibration plays while the
   start's runs last (`GuestSession` opens the haptics at the boot and
   closes them when the guest stops, fails or is freed) and the app is in
   the foreground, and is dropped otherwise; the guest's stop (0 ms or
@@ -727,11 +727,51 @@ to the run in progress.
   vibrations and then of every 100th (`vibration N: 300 ms at amplitude
   200, played`, or dropped with why: no run, in the background) and the
   counts at the end.
+- Keyboard: the instance's keyboard reaches the guest as
+  `van_vm_host.keyboard` at each start and through
+  `van_vm_set_keyboard()` at each change (Keyboard, below).
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when the guest stops or fails every bridge
   is off (the runtime's balanced offs, and the session's own for what they
   missed); the last state of each is in `session.log`.
+
+## Keyboard
+
+Each instance's guest text fields get the iOS keyboard or the image's own
+Android keyboard (`GuestKeyboardChoice`; `settings.json`'s `keyboards`, by
+the installed image's directory name; an unknown value is dropped alone):
+
+- iOS keyboard (the choice shown while none was made): the panel's
+  keyboard button opens it (`GuestTextInput`: ASCII as the virtio
+  keyboard's keys, the rest through the guest's clipboard and its paste
+  key, every input method iOS has: Chinese, Japanese, dictation, a
+  hardware keyboard). Android's own input method stays hidden, as it does
+  with a hardware keyboard (the board's virtio keyboard is one).
+- Android keyboard: the image's input method (LatinIME on the stock
+  images: Latin layouts, no Chinese input) opens inside the guest's
+  display when a text field takes the focus, and its keys are touches
+  like any other. The panel's keyboard button still opens the iOS
+  keyboard over it: both stay, and either types into the field; the iOS
+  keyboard's composition (Pinyin, kana) is shown at the display's top,
+  clear of LatinIME's keys at its bottom (`GuestCompositionPlace`), with
+  its room kept free by the panel.
+- Where: the Device tab's Keyboard (a segmented control under Host
+  peripherals) and the guest screen's settings sheet (Keyboard), both the
+  instance's choice: a change takes effect at once, and a running guest
+  of that instance gets it during the run (`GuestSession.setKeyboard()`,
+  `van_vm_set_keyboard()`): the field that has the focus shows or hides
+  LatinIME within seconds, as does every later focus. Each footer says
+  that Chinese and other non-Latin input works only through the iOS
+  keyboard; the strings are in the String Catalog (English, Simplified
+  Chinese).
+- The guest's setting: the runtime writes Settings.Secure
+  `show_ime_with_hard_keyboard` for it (runtime/README.md, Guest
+  settings): 1 for the Android keyboard; with the iOS keyboard chosen,
+  only its own 1 goes back to 0; an instance whose keyboard was never
+  chosen (`VAN_VM_KEYBOARD_DEFAULT`) never has it read or written, so a
+  value the user set inside Android stays theirs. `session.log` names the
+  start's keyboard and each change.
 
 ## Signing
 
@@ -865,7 +905,7 @@ passed by `Images.prepare` but have no setting.
 Android: Start, Stop and the guest's state (The guest on the iPhone); a
 build without the guest's frameworks says so and Start is disabled. Host
 peripherals: the instance's switches and the running guest's plan (Host
-bridges). `van_img_prepare` writes the instance's boot inputs with the
+bridges). Keyboard: the instance's keyboard (`device.keyboard`; Keyboard). `van_img_prepare` writes the instance's boot inputs with the
 launch options above; the screen reads boot.json (format 2 only; another format is
 reported, not read) and shows the profile and tier, the SELinux mode as
 delivered (permissive marked as bring-up, or as ignored with a note on a
@@ -942,8 +982,8 @@ tabs), as on a phone whose whole screen is Android's:
   `GuestPanelTrack`); its position (0 at the top, 1 at the bottom) is
   kept in `settings.json` when the drag ends. With the iOS keyboard
   shown the room ends above the keyboard, so the panel moves up with it,
-  and while the input method composes, the composition's room at the
-  bottom is kept free. Touches on the panel, its gaps, its menu and the
+  and while the input method composes, the composition's room is kept
+  free (at the bottom; at the top with the Android keyboard: Keyboard). Touches on the panel, its gaps, its menu and the
   handles never reach the guest; every other touch on the display does,
   as before.
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
@@ -951,7 +991,8 @@ tabs), as on a phone whose whole screen is Android's:
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
   and the display's size; Statistics (below); At the next start: the
   display of the next start (the launch option; a different one offers
-  Restart to apply it); Clipboard: Paste the clipboard; Diagnostics:
+  Restart to apply it); Keyboard: the instance's keyboard, at once
+  (`guest.settings.keyboard`; Keyboard); Clipboard: Paste the clipboard; Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections follow
   (`hostSections`); then Restart, Stop (confirmed) and Close.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
