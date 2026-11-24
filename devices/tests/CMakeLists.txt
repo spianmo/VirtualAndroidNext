@@ -25,6 +25,7 @@ set(VAN_DEVICES_TESTS
     pl031
     board
     teardown
+    bt_hci
 )
 foreach(name IN LISTS VAN_DEVICES_TESTS)
     add_executable(van-devices-test-${name} test_${name}.cpp)
@@ -33,6 +34,23 @@ foreach(name IN LISTS VAN_DEVICES_TESTS)
     van_target_defaults(van-devices-test-${name})
     van_add_test(NAME devices-${name} SUITE unit COMMAND van-devices-test-${name})
 endforeach()
+# the API 37 guest's HCI traffic, which the Bluetooth controller's test replays
+target_compile_definitions(van-devices-test-bt_hci PRIVATE
+    VAN_BT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/data/bt-api37-enable.txt")
+
+# The Bluetooth controller's command table against its generator and the
+# input it names (tools/bt/README.md): VAN_BT_HCI_PDL is that
+# hci_packets.pdl
+set(VAN_BT_HCI_PDL "" CACHE FILEPATH "hci_packets.pdl of devices/src/bluetooth/hci_table.inc")
+if(VAN_BT_HCI_PDL)
+    van_add_python_test(NAME devices-bt-hci-table SUITE tooling
+        SCRIPT "${PROJECT_SOURCE_DIR}/tools/bt/tests/test_hci_gen.py"
+        ARGS --gen "${PROJECT_SOURCE_DIR}/tools/bt/hci_gen.py" --pdl "${VAN_BT_HCI_PDL}"
+            --table "${PROJECT_SOURCE_DIR}/devices/src/bluetooth/hci_table.inc"
+        REQUIRES "${VAN_BT_HCI_PDL}")
+else()
+    message(STATUS "devices-bt-hci-table: skipped, VAN_BT_HCI_PDL is not set")
+endif()
 
 # The board's DTB decompiled by dtc: node set, sysfs-relevant names, no dtc
 # warnings. Registered when dtc is found (VAN_DTC overrides the search).

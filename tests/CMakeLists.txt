@@ -22,6 +22,12 @@ van_add_python_test(NAME tools-dgx-sync SUITE tooling
     ARGS --script "${PROJECT_SOURCE_DIR}/tools/dev/dgx"
     SKIP_RETURN_CODE 77)
 
+# tools/bt/hci_gen.py, the Bluetooth controller's table generator, on
+# made-up packet definitions
+van_add_python_test(NAME tools-bt-hci-gen SUITE tooling
+    SCRIPT "${PROJECT_SOURCE_DIR}/tools/bt/tests/test_hci_gen.py"
+    ARGS --gen "${PROJECT_SOURCE_DIR}/tools/bt/hci_gen.py")
+
 # tools/dev/ios-device (macOS: xcrun, BSD stat) with a stub devicectl
 if(CMAKE_HOST_APPLE)
     van_add_python_test(NAME tools-ios-device SUITE tooling
