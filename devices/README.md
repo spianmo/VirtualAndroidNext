@@ -18,6 +18,8 @@ engine or the runtime.
 | `include/van/devices/goldfish/` | goldfish_battery, goldfish_sync, goldfish_pipe v2 + pipe core, goldfish_address_space |
 | `include/van/devices/android_pipe.h` | the AndroidPipe service ABI (C) |
 | `include/van/devices/pl031.h` | PL031 RTC |
+| `include/van/devices/modem/at_modem.h` | `AtModem`: the radio HAL's host modem (AT commands, no SIM, no network) |
+| `include/van/devices/uwb/uci_controller.h` | `UciController`: the UWB HAL's host controller (UCI core commands) |
 | `include/van/devices/ranchu_board.h` | `RanchuBoard`: the stock layout, `BoardOptions`, DTB, platform device names |
 | `tools/van_devices_dtb.cpp` | `van-devices-dtb`: writes the board DTB (tool defaults per API level), or lists the platform devices' sysfs paths (`--sysfs`) |
 
@@ -281,11 +283,38 @@ memory the device does not own); the device calls it with its lock held.
     reserved and not over other host memory, until `unmap_user_memory()`
     or until the guest frees the range (a later unmap does nothing).
 - **PL031**: counter on the `Clock`, match interrupt through the `Scheduler`.
+- **Console port protocols** (the host end of a port, bytes in and reply
+  bytes out, any split of the guest's bytes; no threads, no timers, no
+  lock: the runtime's endpoint serializes the calls and writes the replies
+  to the port):
+  - `AtModem`, the radio HAL's modem (`android.hardware.radio-service.ranchu`
+    from API 36, port "modem"): commands are lines ending in CR, replies
+    `\r` + CR-terminated lines (a bare CR: the HAL finds a value's end by
+    `\rOK\r`), no echo. A phone without a SIM card that finds no network:
+    every command the HAL sends gets its whole reply at once (the HAL waits
+    3 s for each, then reopens the port), `+CME ERROR: 10` for the SIM's,
+    `+CME ERROR: 30` for the network's (operator, calls, USSD, data),
+    `+CMS ERROR: 302` for SMS, `+CME ERROR: 4` (plain `ERROR` before
+    `AT+CMEE=1`) for any other command and for garbage; never registered
+    (state 0: "No service"). State: radio power (AT+CFUN, off at start, a
+    change reports the registration state unsolicited), CMEE and the
+    registration report modes; a line over 1024 bytes is answered with an
+    error at its CR.
+  - `UciController`, the UWB HAL's controller (`uwb-service` on hvc2, port
+    "uwb"): UCI control packets (4-byte header, 8-bit length; data packets
+    a 16-bit one) framed as the HAL does; CORE_DEVICE_RESET answered with
+    the exact response the HAL waits for and a READY status notification,
+    CORE_GET_DEVICE_INFO with the stock emulator's versions, the caps and
+    config commands and the Android SET_COUNTRY_CODE with status OK, every
+    other command STATUS_REJECTED; the guest's data packets, responses and
+    notifications ignored; a segmented command answered after its last
+    segment.
 
 ## Threading rules
 
 - Every model is thread-safe on its own lock (the pipe models on the pipe
-  lock, the virtio devices on their transport's re-entrant lock). Models
+  lock, the virtio devices on their transport's re-entrant lock), but the
+  console port protocols, whose caller serializes their calls. Models
   never create threads; time comes from the embedder's `Scheduler`,
   background work from its `Executor`; both, the `Clock`, `GuestMemory`,
   `IrqController` and the backends must outlive the board.
@@ -360,6 +389,9 @@ Unit tests drive each model as its Linux driver does, against fake guest
 memory (`tests/support/`: the virtio-mmio driver and split rings, the
 console guest of `virtio_console.c`, and the vsock guest of
 `virtio_transport.c`, which also checks the host's credit).
+`devices-at_modem` and `devices-uci_controller` feed the console port
+protocols the HALs' own conversations byte for byte, in every split, with
+garbage, over-long lines and restarts.
 The vsock, pipe-over-vsock, net and console tests also run host threads
 against the device, and `devices-teardown` destroys transports and the
 board under host threads; run them under ThreadSanitizer on the build

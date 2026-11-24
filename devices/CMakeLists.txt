@@ -30,6 +30,8 @@ add_library(van_devices STATIC
     src/goldfish/pipe_core.cpp
     src/goldfish/pipe.cpp
     src/goldfish/address_space.cpp
+    src/modem/at_modem.cpp
+    src/uwb/uci_controller.cpp
 )
 add_library(van::devices ALIAS van_devices)
 target_include_directories(van_devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

@@ -25,9 +25,9 @@ the fault hook).
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`) and its adb client of the guest's adbd (`guest_adb.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -87,7 +87,20 @@ to from any thread until its `stop()` returns. `Runtime::stop()` calls
 board's workers stopped, whose tasks run the console's queues (so no
 handler callback comes after it), and before the board goes. Adding fails for a name no port has, a port the option file
 gives a sink, or a port that has an endpoint. The runtime adds none of its
-own yet.
+own; the Android extension adds the stock HALs' (Android extension).
+
+`ModelEndpoint` (`src/port_models.h`) is the endpoint of a byte-stream
+protocol of `devices/` (bytes in, reply bytes out): the guest's bytes go
+to the model as they come, in pieces of at most 256 bytes, and its
+replies go to the port in order from the callback that completed them.
+Replies the port has no room for (the guest reads nothing) wait in the
+endpoint; while more than 16 KiB wait it takes no more guest bytes (a
+generic port's guest writes wait, a console port buffers them) until the
+port has room again. The guest's open of the port restarts the model's
+framing and drops the replies still waiting; after its close the guest
+bytes still held are read and dropped. From `stop()` on it answers
+nothing and logs its counts once. `ModemEndpoint` holds devices'
+`AtModem`, `UwbEndpoint` its `UciController`.
 
 The board's sound (virtio-snd) and Wi-Fi (virtio mac80211_hwsim) slots
 (`devices/README.md`) stay empty: `sound` or `wifi` in the device set
@@ -353,6 +366,19 @@ allocator, and `screencap` aborts in mapper.ranchu). The services are not
 destroyed at stop (the board may still hold guest pipes); the next run's
 `init` destroys them, after that run's board is gone, before it installs
 its own.
+
+Console ports: at each `init` the extension adds the endpoints of the
+ports the stock HALs speak on, on the ports the board has (Console ports,
+`src/port_models.h`): `ModemEndpoint` on "modem" (the radio HAL of API 36
+and 37.0, on the second console's `vport9p1`: no SIM, "No service") and
+`UwbEndpoint` on "uwb" (hvc2, the UWB HAL of 36+: the stack's
+initialization succeeds, so it requests no bug report). A port the option
+file gives a sink keeps it (`android: console port <name>: the option
+file gives it a sink`). The runtime log has `android: console port
+endpoints modem uwb` (the names added) at `init` and each endpoint's
+counts at the run's stop (`android: modem: <n> commands (not supported
+<m>), radio on|off`, `android: uwb: <n> commands (resets <r>, rejected
+<j>)`).
 
 Runs and the renderer: the pipe services are a run's; the renderer is the
 process's (one per process, gfx/README.md). Without an embedder, or with
@@ -779,14 +805,26 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
   (`getevent -t`) shows each rumble's play;
+- modem: from 240 s of guest uptime on, and 60 s after its first
+  capture, the radio HAL runs on the extension's modem:
+  `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
+  started once and has the same pid (the properties read as root: the
+  vendor services' `init.svc.*` are not the shell's), no tombstone of
+  it, `gsm.sim.state` is ABSENT, `sys.init.updatable_crashing` is not
+  set for it, and `com.android.phone` neither ANRs nor waits for the
+  radio services;
+- uwb: from 240 s of guest uptime on, the UWB stack initialized on the
+  extension's controller (`UwbServiceCore: Initialization success`,
+  `vendor.uwb_hal` running), no bug report, no SIGSYS of
+  `media.c2.goldfish`'s HAL;
 - health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
   report but the known failures of items still open (Bluetooth, whose HAL
-  and app fail and restart without the kernel's Bluetooth, the modem,
-  UWB, `media.c2.goldfish`'s SIGSYS), which it lists, and no process
-  that keeps more than half a vCPU busy over 30 s (`/proc/<pid>/stat`,
-  from 90 s after boot completion on; a busy loop such as the Bluetooth
-  HAL's with the kernel's Bluetooth but no controller, 0.57 to 0.98 of a
-  vCPU) but UWB's bug report;
+  and app fail and restart without the kernel's Bluetooth;
+  `media.c2.goldfish`'s SIGSYS, which any native-stack dump brings), which
+  it lists, and no process that keeps more than half a vCPU busy over 30
+  s (`/proc/<pid>/stat`, from 90 s after boot completion on; a busy loop
+  such as the Bluetooth HAL's with the kernel's Bluetooth but no
+  controller, 0.57 to 0.98 of a vCPU);
 - offs: with the camera and location on and a vibration of a minute
   playing, a stop request (the synthetic host's `VAN_BRIDGES_STOP_FILE`:
   `van_kernel_host_request_stop()`, as `van_vm_stop()` asks; the guest
@@ -1280,6 +1318,15 @@ on both consoles (the option file's sinks, endpoints, every other port
 read and discarded), the kick
 against device threads that raise lines while the kernel's side drains, the
 adb forward's port line, and the C ABI as the kernel calls it.
+`runtime-port-models` drives the model endpoints with the devices'
+console guest: the modem on a generic port and the UWB controller on a
+console port answer byte for byte in any split of the guest's writes,
+garbage gets its error and the stream stays framed, replies wait while
+the guest reads nothing and, past the endpoint's bound, the guest's
+write waits too, until all flows once it reads; the guest's close drops a
+partial command, the waiting replies and the bytes it left; `stop()`
+answers nothing more and logs once, also when another thread stops the
+endpoints while the guest talks.
 `runtime-android` runs the Android extension in a runtime on fake RAM with
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
@@ -1308,7 +1355,11 @@ acceleration called off once, nothing passed on afterwards (the guest's
 late closes neither); the next run's battery the host's and its camera
 started and stopped anew; a host with three cameras refused at init; a
 balanced off while another thread holds the pipe lock gives up within 2
-s, calls nothing and passes nothing on afterwards.
+s, calls nothing and passes nothing on afterwards. On the API 37 board
+with its second console the extension's modem and UWB endpoints take
+their ports (no other endpoint fits) and log their counts at the run's
+stop; a port the option file gives a sink keeps it; a board without the
+ports gets none.
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.
@@ -1353,12 +1404,12 @@ hang shows as HTML Viewer not displayed within 20 s; the probe and
 `ro.hardware.vulkan` catch it at any multiplier.
 `--hw-timeout-multiplier N` prepares the
 instance with `ro.hw_timeout_multiplier` N (default 20; 0: none, as the
-application). The guest asks for
-a bug report soon after boot (`UwbServiceCore`, when the UWB HAL keeps
-timing out on this board), and `dumpstate` then redraws the status bar
-and holds SurfaceFlinger for minutes: the screencap stage waits until no
-bug report is requested or running before each capture and takes a
-capture again that failed or differed while one began. With
+application). A bug report the guest
+asks for (`UwbServiceCore` asked for one soon after boot while nothing
+answered the UWB HAL's port; any app's ANR may) makes `dumpstate` redraw
+the status bar and hold SurfaceFlinger for minutes: the screencap stage
+waits until no bug report is requested or running before each capture
+and takes a capture again that failed or differed while one began. With
 `--freestanding` the host must have refused no window call and reported
 no stall (the stall report's kernel locations are resolved with
 `addr2line` when the image is an ELF). adb.py failing twice in a row (a

@@ -21,7 +21,10 @@
 // the next run as new; a host with a bad value refused at init. A run
 // whose pipe lock another thread holds (a vCPU stuck in a callback): its
 // balanced off gives up within 2 s, calls nothing and lets nothing reach
-// the host after it.
+// the host after it. The console ports' model endpoints: the modem and the
+// UWB controller on the API 37 board's ports of those names, their counts
+// logged at the run's stop; a port the option file gives a sink keeps it;
+// none on a board without the ports.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -507,5 +510,90 @@ TEST(balanced_off_with_the_pipe_lock_held)
     }
     rt.reset();
     android::set_embedder(nullptr);
+    ::munmap(ram, kRamSize);
+}
+
+// ---- the console ports' model endpoints ----
+
+namespace {
+
+std::string read_file(const std::string& path)
+{
+    std::ifstream in(path);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+class NullEndpoint final : public PortEndpoint {
+public:
+    size_t on_data(van::devices::virtio::ConsolePort&, const uint8_t*, size_t len) override { return len; }
+};
+
+}  // namespace
+
+// The extension's init adds the modem and UWB endpoints on the board's
+// ports of those names (the stock API 37 board with its second console):
+// taken, so no other endpoint fits; their counts logged at the run's
+// stop. A port the option file gives a sink keeps it; a board without the
+// ports gets none.
+TEST(console_port_models_on_the_boards_ports)
+{
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    android::set_embedder(nullptr);
+    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
+    const std::string log_path = std::string(scratch ? scratch : "/tmp") + "/van-rt-android-ports.log";
+    auto config = [&](int api) {
+        Config c;
+        c.api_level = api;
+        c.console_ports = stock_console_ports(api);
+        c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+        c.log = Sink{Sink::Kind::File, log_path};
+        c.extensions = {"android"};
+        return c;
+    };
+    auto other = std::make_shared<NullEndpoint>();
+    std::string err;
+    {
+        ::unlink(log_path.c_str());
+        Config c = config(37);
+        c.console2 = true;
+        REQUIRE(parse_console_ports("- port:modem", c.console2_ports, &err));
+        auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        CHECK(!rt->add_port_endpoint("modem", other, &err));
+        CHECK(err.find("has an endpoint") != std::string::npos);
+        CHECK(!rt->add_port_endpoint("uwb", other, &err));
+        CHECK(err.find("has an endpoint") != std::string::npos);
+        REQUIRE(rt->start(&err));
+        rt->stop();
+        rt.reset();
+        const std::string log = read_file(log_path);
+        CHECK(log.find("van-rt: android: console port endpoints modem uwb\n") != std::string::npos);
+        CHECK(log.find("van-rt: android: modem: 0 commands (not supported 0), radio off\n") != std::string::npos);
+        CHECK(log.find("van-rt: android: uwb: 0 commands (resets 0, rejected 0)\n") != std::string::npos);
+    }
+    {
+        ::unlink(log_path.c_str());
+        Config c = config(37);
+        c.console_sinks["uwb"] = Sink{Sink::Kind::Null, {}};
+        auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        CHECK(!rt->add_port_endpoint("uwb", other, &err));
+        CHECK(err.find("option file") != std::string::npos);
+        rt.reset();
+        const std::string log = read_file(log_path);
+        CHECK(log.find("van-rt: android: console port uwb: the option file gives it a sink\n") != std::string::npos);
+        CHECK(log.find("console port endpoints") == std::string::npos);  // no modem port either
+    }
+    {
+        ::unlink(log_path.c_str());
+        auto rt = Runtime::create(config(35), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        CHECK(rt->add_port_endpoint("bluetooth", other, &err));
+        rt.reset();
+        const std::string log = read_file(log_path);
+        CHECK(log.find("console port endpoints") == std::string::npos);
+        CHECK(log.find("console port uwb") == std::string::npos);
+    }
     ::munmap(ram, kRamSize);
 }

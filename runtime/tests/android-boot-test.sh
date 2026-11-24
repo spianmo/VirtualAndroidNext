@@ -67,8 +67,8 @@
 # of 0 to 2 (HTML Viewer is then displayed all the same), and at the
 # default 20 it shows as HTML Viewer not displayed within the 20 s; the
 # probe and ro.hardware.vulkan catch it at any multiplier. A bug report the guest
-# asks for (bugreportd: on this board UwbServiceCore requests one when the
-# UWB HAL keeps timing out, soon after boot) redraws the status bar and
+# asks for (bugreportd: UwbServiceCore requested one soon after boot while
+# nothing answered the UWB HAL's port; any ANR may) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
 # bug report is requested or running, before each capture, and takes a
 # capture that failed or differed while one began again. The freestanding
