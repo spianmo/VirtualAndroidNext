@@ -55,8 +55,24 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
         by the runtime at the run's end), it turned the camera and location
-        on, and each --at-end ("camera 0", "location", "sensor 7") was
-        turned off by the runtime at the run's end
+        on, and each --at-end ("camera 0", "location", "sensor 7",
+        "vibration") was turned off by the runtime at the run's end
+    bridges-check.py evdev <getevent -pl> <name>
+        the event device of the input device with that name
+    bridges-check.py vibrate <dumpsys vibrator_manager> <host lines> <guest-probe light> <getevent>
+                             --zone +HHMM [--before <host lines>] [--year Y] [--duration MS]
+                             [--count N] [--within MS] [--amplitude A]
+        the synthetic host's vibrate() calls after --before's ("van-run-bridges:
+        vibrate <ms> ms, amplitude <a>, marker <m>, at <t> ms"): --count
+        (default 3) of --duration ms (default 300) at an amplitude of 1..255
+        (with --amplitude, that one);
+        as many rumble plays on the keyboard's event device (getevent); as many
+        of VibratorManagerService's records whose reason is van-bridges-test
+        forwarded to the input devices as a Step of that duration (their time,
+        "MM-dd HH:mm:ss.SSS", in the guest's zone --zone); and each call's
+        marker at the guest's light sensor (guest-probe light: the guest's
+        realtime) at most --within ms (default 100) after the service's record
+        it served: the host's call, in the guest's own clock
 """
 from __future__ import annotations
 
@@ -552,6 +568,9 @@ def check_offs(path: str, want_at_end: list[str]) -> int:
         if line == "van-rt: stopped":
             ended = True
             break
+        if line == "van-rt: android: host vibration off at the run's end":
+            at_end.add("vibration")
+            continue
         m = re.match(r"^van-rt: android: host sensors 0x([0-9a-f]+) off at the run's end", line)
         if m:
             bits = int(m.group(1), 16)
@@ -592,6 +611,140 @@ def check_offs(path: str, want_at_end: list[str]) -> int:
     for want in want_at_end:
         if want not in at_end:
             say(f"FAIL: {want} was not turned off at the run's end")
+            rc = 1
+    return rc
+
+
+def check_evdev(path: str, name: str) -> int:
+    """The event device of the input device called name in getevent -p(l)."""
+    device = None
+    for line in read_text(path).splitlines():
+        m = re.match(r"^add device \d+: (\S+)", line)
+        if m:
+            device = m.group(1)
+            continue
+        m = re.match(r'^\s+name:\s+"(.*)"\s*$', line)
+        if m and device and m.group(1) == name:
+            print(device)
+            return 0
+    say(f"FAIL: no input device {name!r} in {path}")
+    return 1
+
+
+HOST_VIBRATE = re.compile(r"^van-run-bridges: vibrate (\d+) ms, amplitude (\d+), marker (\d+), at (\d+) ms$")
+EV_FF = 0x15
+FF_RUMBLE = 0x50
+GUEST_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
+
+
+def host_vibrations(path: str) -> list[tuple[int, int, int, int]]:
+    """The synthetic host's vibrate() calls: (ms, amplitude, marker, host realtime ms)."""
+    out = []
+    for line in read_text(path).splitlines():
+        m = HOST_VIBRATE.match(line.strip())
+        if m:
+            out.append(tuple(int(x) for x in m.groups()))
+    return out
+
+
+def evdev_plays(path: str) -> int:
+    """getevent's rumble plays (EV_FF of an effect id with a count)."""
+    n = 0
+    for line in read_text(path).splitlines():
+        m = re.match(r"^(?:\[\s*[\d.]+\]\s+)?(?:/dev/input/event\d+: )?([0-9a-f]{4}) ([0-9a-f]{4}) ([0-9a-f]{8})$",
+                     line.strip())
+        if m and int(m.group(1), 16) == EV_FF and int(m.group(2), 16) < FF_RUMBLE and int(m.group(3), 16) > 0:
+            n += 1
+    return n
+
+
+def zone_offset_s(zone: str) -> int:
+    m = re.fullmatch(r"([+-])(\d\d)(\d\d)", zone.strip())
+    if not m:
+        raise Usage(f"--zone {zone!r} is not +HHMM or -HHMM")
+    s = int(m.group(2)) * 3600 + int(m.group(3)) * 60
+    return s if m.group(1) == "+" else -s
+
+
+def service_vibrations(path: str, tag: str, zone_s: int, year: int) -> list[tuple[int, str]]:
+    """dumpsys vibrator_manager's records (one line each, "MM-dd HH:mm:ss.SSS | ...") of
+    the vibrations whose reason is tag: (their creation in the guest's realtime ms, the
+    line), oldest first, each once."""
+    import calendar
+    seen: dict[int, str] = {}
+    for line in read_text(path).splitlines():
+        line = line.strip()
+        m = GUEST_TIME.match(line)
+        if not m or f"reason: {tag} " not in line + " ":
+            continue
+        mo, d, h, mi, sec, ms = (int(x) for x in m.groups())
+        at = (calendar.timegm((year, mo, d, h, mi, sec, 0, 0, 0)) - zone_s) * 1000 + ms
+        seen.setdefault(at, line)
+    return sorted(seen.items())
+
+
+def probe_light(path: str) -> dict[int, int]:
+    """guest-probe light's lines: marker -> the guest's realtime ms it came."""
+    out: dict[int, int] = {}
+    for line in read_text(path).splitlines():
+        m = re.match(r"^probe: light (\d+) at (\d+)$", line.strip())
+        if m:
+            out.setdefault(int(m.group(1)), int(m.group(2)))
+    return out
+
+
+def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: str | None, zone: str,
+                  duration: int, count: int, within: int, year: int | None, amplitude: int | None = None) -> int:
+    import time
+    calls = host_vibrations(host)
+    new = calls[len(host_vibrations(before)) if before else 0:]
+    say(f"the host's vibrate() calls (ms, amplitude, marker, host realtime ms): {new}")
+    ours = [c for c in new if c[0] == duration]
+    rc = 0
+    if len(ours) < count:
+        say(f"FAIL: {len(ours)} host vibrations of {duration} ms, not {count}")
+        rc = 1
+    for d, a, _, _ in ours:
+        if not 1 <= a <= 255 or (amplitude is not None and a != amplitude):
+            say(f"FAIL: amplitude {a} of a {d} ms vibration is not {amplitude if amplitude is not None else '1..255'}")
+            rc = 1
+    plays = evdev_plays(getevent)
+    say(f"rumble plays on the keyboard's event device: {plays}")
+    if plays < count:
+        say(f"FAIL: {plays} rumble plays on the keyboard's event device, not {count}")
+        rc = 1
+    zone_s = zone_offset_s(zone)
+    year = year or time.gmtime(ours[0][3] / 1000 if ours else time.time()).tm_year
+    records = service_vibrations(dumpsys, "van-bridges-test", zone_s, year)
+    for at, line in records:
+        say(f"VibratorManagerService at {at} ms: {line}")
+    good = [r for r in records if "forwarded_to_input_devices" in r[1] and f"Step={duration}ms" in r[1]]
+    if len(good) < count:
+        say(f"FAIL: {len(good)} of the service's vibrations of {duration} ms forwarded to the input devices, "
+            f"not {count}")
+        rc = 1
+    # each host call against the service's vibration it served, both in the
+    # guest's clock: the probe's time of the call's marker, which the host
+    # pushed from the call, after the vibration's creation
+    seen = probe_light(probe)
+    used: set[int] = set()
+    for d, a, marker, _ in ours:
+        got = seen.get(marker)
+        if got is None:
+            say(f"FAIL: the guest's light sensor never showed marker {marker} of the {d} ms call")
+            rc = 1
+            continue
+        start = max((at for at, _ in good if at <= got and at not in used), default=None)
+        if start is None:
+            say(f"FAIL: no vibration of the service before marker {marker} at {got} ms")
+            rc = 1
+            continue
+        used.add(start)
+        say(f"vibration created at {start} ms -> host's vibrate({d}, {a}) seen by the guest at {got} ms: "
+            f"at most {got - start} ms")
+        if got - start > within:
+            say(f"FAIL: the host's vibrate() of the vibration created at {start} ms came up to {got - start} ms "
+                f"after it, more than {within} ms")
             rc = 1
     return rc
 
@@ -638,6 +791,21 @@ def main() -> int:
     p = sub.add_parser("offs")
     p.add_argument("runtime_log")
     p.add_argument("--at-end", action="append", default=[])
+    p = sub.add_parser("evdev")
+    p.add_argument("getevent")
+    p.add_argument("name")
+    p = sub.add_parser("vibrate")
+    p.add_argument("dumpsys")
+    p.add_argument("host")
+    p.add_argument("probe")
+    p.add_argument("getevent")
+    p.add_argument("--before")
+    p.add_argument("--zone", required=True)
+    p.add_argument("--year", type=int)
+    p.add_argument("--duration", type=int, default=300)
+    p.add_argument("--count", type=int, default=3)
+    p.add_argument("--within", type=int, default=100)
+    p.add_argument("--amplitude", type=int)
     a = ap.parse_args()
     try:
         if a.op == "ui":
@@ -658,6 +826,11 @@ def main() -> int:
             return check_battery(a.samples)
         if a.op == "offs":
             return check_offs(a.runtime_log, a.at_end)
+        if a.op == "evdev":
+            return check_evdev(a.getevent, a.name)
+        if a.op == "vibrate":
+            return check_vibrate(a.dumpsys, a.host, a.probe, a.getevent, a.before, a.zone, a.duration, a.count,
+                                 a.within, a.year, a.amplitude)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)

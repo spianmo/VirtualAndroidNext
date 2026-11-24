@@ -85,7 +85,7 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # here). Linked whole into the kernel's host bundle by
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
-    add_library(van_runtime_android STATIC android/android_extension.cpp)
+    add_library(van_runtime_android STATIC android/android_extension.cpp android/guest_adb.cpp)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -272,7 +272,7 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
 
     # van-run-bridges: van-run with a synthetic host for the guest's
     # peripherals (tests/bridges/test_host.cpp: a camera, sensors, a fix,
-    # battery steps, audio), the launcher of the bridges boot test (a test
+    # battery steps, audio, vibration), the launcher of the bridges boot test (a test
     # target)
     if(TARGET van_runtime_android)
         add_executable(van-run-bridges src/van_run_main.cpp tests/bridges/test_host.cpp)
@@ -575,6 +575,16 @@ if(TARGET van_runtime_android)
     add_dependencies(van-runtime-test-android van_runtime_test_fake_gfx)
     van_target_defaults(van-runtime-test-android)
     van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
+
+    # The Android extension's adb client of the guest's adbd
+    # (android/guest_adb.h): its messages, and a shell command over a
+    # guest's vsock driver (devices/tests/support) with a scripted adbd
+    add_executable(van-runtime-test-guest-adb tests/test_guest_adb.cpp)
+    target_link_libraries(van-runtime-test-guest-adb PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-adb PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-guest-adb)
+    van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:

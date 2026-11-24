@@ -20,7 +20,8 @@
 //   sensors    acceleration: gravity (9.81 m/s^2) turning in the x-y plane,
 //              one turn every 20 s (x = g sin wt, y = g cos wt, z = 0);
 //              gyroscope (0, 0, w) with w = 2 pi / 20 rad/s; magnetic field
-//              (22, -5, -40) uT; pressure 1000.5 hPa; each at the period the
+//              (22, -5, -40) uT; pressure 1000.5 hPa; light: the marker of
+//              the last vibrate call (0 before any); each at the period the
 //              guest asks for
 //   location   51.477928, -0.001545, altitude 46 m, accuracy 5 m, every
 //              second while the guest's GNSS HAL runs
@@ -29,6 +30,12 @@
 //              discharging, round and round
 //   audio      both directions taken: a 1 kHz tone (S16, a quarter of full
 //              scale) to the microphone, the speaker's frames counted
+//   vibrate    every call a line "vibrate <ms> ms, amplitude <a>, marker
+//              <m>, at <realtime> ms": m counts the calls (from 1), and the
+//              light sensor's value is the last call's marker, pushed at
+//              once from the call (the guest's sensor client sees the
+//              host's call in the guest's own clock: the guest's realtime
+//              is not the host's to the millisecond)
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -41,6 +48,8 @@
 // held): they only record what they got under a short lock, and the
 // feeder thread writes their lines (the last ones at the process's exit).
 #include <unistd.h>
+
+#include <time.h>
 
 #include <algorithm>
 #include <atomic>
@@ -77,7 +86,7 @@ constexpr auto kFramePeriod = std::chrono::microseconds(33333);
 constexpr auto kBatteryStep = std::chrono::seconds(15);
 constexpr auto kCountsPeriod = std::chrono::seconds(1);
 constexpr uint32_t kSensors[] = {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_MAGNETIC_FIELD,
-                                 VAN_VM_SENSOR_PRESSURE};
+                                 VAN_VM_SENSOR_PRESSURE, VAN_VM_SENSOR_LIGHT};
 
 // A line on standard error (never from a callback: note())
 void say(const char* format, ...) __attribute__((format(printf, 1, 2)));
@@ -104,6 +113,7 @@ struct State {
     bool boot_completed = false;
     bool audio_on[2] = {};
     uint32_t audio_rate[2] = {}, audio_channels[2] = {};
+    uint32_t vibrations = 0;  // the vibrate calls: the light sensor's marker
     std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
 };
 
@@ -197,7 +207,7 @@ void feed()
         write_lines();
         const auto now = Clock::now();
         bool camera, location, booted, audio_on[2];
-        uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2];
+        uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2], marker;
         uint64_t gen;
         {
             std::lock_guard lock(s.mu);
@@ -207,6 +217,7 @@ void feed()
             gen = s.camera_generation;
             location = s.location_on;
             booted = s.boot_completed;
+            marker = s.vibrations;
             for (int i = 0; i < VAN_VM_SENSOR_COUNT; i++) periods[i] = s.sensor_period_ms[i];
             for (int d = 0; d < 2; d++) {
                 audio_on[d] = s.audio_on[d];
@@ -255,6 +266,10 @@ void feed()
                 break;
             case VAN_VM_SENSOR_MAGNETIC_FIELD:
                 for (int i = 0; i < 3; i++) v[i] = kMagnetic[i];
+                break;
+            case VAN_VM_SENSOR_LIGHT:
+                v[0] = static_cast<float>(marker);
+                n = 1;
                 break;
             default:
                 v[0] = kPressure;
@@ -406,6 +421,22 @@ void audio_stream(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channe
     start_feeder();
 }
 
+void vibrate(void*, uint32_t duration_ms, uint32_t amplitude)
+{
+    timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    const long long at = static_cast<long long>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+    uint32_t marker;
+    {
+        std::lock_guard lock(state().mu);
+        marker = ++state().vibrations;
+        note("vibrate %u ms, amplitude %u, marker %u, at %lld ms", duration_ms, amplitude, marker, at);
+    }
+    // the marker to the guest at once (a push: allowed from a callback)
+    const float v = static_cast<float>(marker);
+    android::sensor_event(VAN_VM_SENSOR_LIGHT, &v, 1);
+}
+
 void boot_completed(void*)
 {
     {
@@ -435,6 +466,7 @@ van_vm_host make_host()
     h.camera_stop = camera_stop;
     h.audio = 3;
     h.audio_stream = audio_stream;
+    h.vibrate = vibrate;
     return h;
 }
 

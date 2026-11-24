@@ -27,8 +27,9 @@
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
  *  - The van_vm_host callbacks run on the guest's threads: the pipe
- *    services' thread, which holds the services' pipe lock, or the sound
- *    device's. They must return at once: no I/O, no wait for another
+ *    services' thread, which holds the services' pipe lock, the sound
+ *    device's, or (vibrate) the device models' event loop thread. They
+ *    must return at once: no I/O, no wait for another
  *    thread, no AVFoundation, Core Motion or Core Location call inline
  *    (hop to a queue of the application's). They may call the pushes;
  *    they must not call van_vm_set_host(), van_vm_stop() or
@@ -36,7 +37,8 @@
  *  - On and off are balanced: when a run ends (a stop, a failure, a guest
  *    reboot between two runs) every callback still on is called off
  *    (sensor_enable, location_enable and audio_stream with on = 0,
- *    camera_stop) on a runtime thread, before the state callback reports
+ *    camera_stop, vibrate(0, 0) for a vibration not yet at its end) on a
+ *    runtime thread, before the state callback reports
  *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
  *    is a guest call into a callback that does not return (the services'
  *    pipe lock held for 2 s, as by a vCPU that stayed in the kernel): the
@@ -207,7 +209,8 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-#define VAN_VM_HOST_VERSION 1u
+/* 2: vibrate (version 1's struct is version 2's up to it) */
+#define VAN_VM_HOST_VERSION 2u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -306,6 +309,17 @@ typedef struct van_vm_host {
 	 * through a NAT. (The board has no Wi-Fi yet: no network either way.) */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
+
+	/* Version 2. Haptics: the guest vibrates (Android's vibrations go to
+	 * its input-device vibrator, the virtio keyboard's rumble). A
+	 * vibration of duration_ms (UINT32_MAX: until the next call) at
+	 * amplitude 1..255 starts now and replaces the one before it;
+	 * vibrate(0, 0): the guest stopped it before its end. Called on the
+	 * device models' event loop thread. NULL: the guest's vibrations go
+	 * nowhere. With it, the runtime sets the guest's Settings.System
+	 * vibrate_input_devices to 1 once per instance (runtime/README.md,
+	 * Host bridges: the only guest setting it changes). */
+	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude

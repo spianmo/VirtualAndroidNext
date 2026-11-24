@@ -12,6 +12,12 @@
  *       the seconds given (default 10), then prints one line per sensor
  *       type (n 0: the sensor is missing or sent nothing):
  *         probe: type <t> events <n> last <v0> <v1> <v2> name <name>
+ *
+ *   guest-probe light [seconds]
+ *       a client of the light sensor at 10 ms for the seconds given
+ *       (default 10): a line for each new value, with the guest's
+ *       CLOCK_REALTIME in ms when the probe got it:
+ *         probe: light <value> at <ms>
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -44,7 +50,13 @@ const char *ASensor_getName(const ASensor *sensor);
 ALooper *ALooper_prepare(int opts);
 int ALooper_pollOnce(int timeout_ms, int *fd, int *events, void **data);
 int printf(const char *format, ...);
+int fflush(void *stream);
 long time(long *t);
+struct timespec_ {
+	long tv_sec;
+	long tv_nsec;
+};
+int clock_gettime(int clock, struct timespec_ *ts);
 int atoi(const char *s);
 int strcmp(const char *a, const char *b);
 void __libc_init(void *raw_args, void (*onexit)(void), int (*slingshot)(int, char **, char **),
@@ -96,12 +108,55 @@ static int sensors(long seconds)
 	return 0;
 }
 
+static long long realtime_ms(void)
+{
+	struct timespec_ ts = {0, 0};
+	clock_gettime(0 /* CLOCK_REALTIME */, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int light(long seconds)
+{
+	ASensorManager *m = ASensorManager_getInstanceForPackage("com.android.shell");
+	ALooper *looper = ALooper_prepare(1 /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */);
+	ASensorEventQueue *q = m && looper ? ASensorManager_createEventQueue(m, looper, 1, 0, 0) : 0;
+	const ASensor *sensor = m ? ASensorManager_getDefaultSensor(m, 5 /* light */) : 0;
+	if (!q || !sensor || ASensorEventQueue_registerSensor(q, sensor, 10000, 0) != 0) {
+		printf("probe: no light sensor\n");
+		return 1;
+	}
+	printf("probe: light registered (%s)\n", ASensor_getName(sensor));
+	fflush(0);
+	float last = -1;
+	const long end = time(0) + seconds;
+	while (time(0) < end) {
+		int fd = 0, events = 0;
+		void *data = 0;
+		ALooper_pollOnce(200, &fd, &events, &data);
+		Event ev[16];
+		long got;
+		while ((got = ASensorEventQueue_getEvents(q, ev, 16)) > 0) {
+			const long long now = realtime_ms();
+			for (long e = 0; e < got; e++) {
+				if (ev[e].type != 5 || ev[e].data[0] == last)
+					continue;
+				last = ev[e].data[0];
+				printf("probe: light %.0f at %lld\n", (double)last, now);
+				fflush(0);
+			}
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	(void)envp;
 	if (argc > 1 && strcmp(argv[1], "sensors") == 0)
 		return sensors(argc > 2 ? atoi(argv[2]) : 10);
-	printf("usage: guest-probe sensors [seconds]\n");
+	if (argc > 1 && strcmp(argv[1], "light") == 0)
+		return light(argc > 2 ? atoi(argv[2]) : 10);
+	printf("usage: guest-probe sensors|light [seconds]\n");
 	return 2;
 }
 

@@ -45,9 +45,19 @@
 // (host_audio.h). Every enable still on is called off when the run stops,
 // before the next run or the embedder's stop report, unless a guest call
 // into the host's callbacks holds the pipe lock for kOffWait.
+//
+// Vibration: with the host's vibrate(), the keyboard's rumbles (Android's
+// input-device vibrator) go to it from the device models' event loop
+// (vm_host.h, Vibrator), and once the guest's boot completed the guest's
+// Settings.System vibrate_input_devices is set to 1 through its adbd
+// (guest_adb.h) unless the instance's record (<instance>/guest-settings)
+// says that was done for its userdata: the only guest setting the runtime
+// changes, approved by the user.
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -61,6 +71,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -68,8 +79,10 @@
 #include <vector>
 
 #include "android_host.h"
+#include "guest_adb.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
+#include "json.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
@@ -241,6 +254,14 @@ struct Process {
     std::mutex battery_mu;
     bool battery_set = false;
     van_vm_battery battery{};
+    // the guest's vibrations to the host's vibrate(): from init (with a
+    // vibrate) to the balanced off; under vib_mu
+    std::timed_mutex vib_mu;
+    bool vib_forwarding = false;
+    void (*vib_fn)(void*, uint32_t, uint32_t) = nullptr;
+    void* vib_opaque = nullptr;
+    vmh::Vibrator vibrator;
+    uint64_t vib_calls = 0;  // this run's
 };
 
 Process& proc()
@@ -265,9 +286,163 @@ struct State {
     std::condition_variable cv;
     bool stopping = false;
     std::thread screenshot_thread;
+    // the guest setting vibration needs, once the boot completed: wanted
+    // when the host vibrates and the instance's record does not say it was
+    // done for this userdata (set at init)
+    bool settings_wanted = false;
+    std::string settings_record;  // <instance>/guest-settings
+    std::string settings_line;    // what the record holds once it is done
+    std::thread settings_thread;
+    std::atomic<bool> settings_cancel{false};
 };
 
 State* g = nullptr;
+
+uint64_t now_ms()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+// ---- vibration (the host's vibrate()) ----
+
+// A rumble of the guest's keyboard, on the device models' event loop: to
+// the host while the run forwards them
+void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uint64_t at_ms)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.vib_mu);
+    if (!p.vib_forwarding) return;
+    const std::optional<vmh::Vibrator::Call> c = p.vibrator.rumble(r, at_ms);
+    if (!c) return;
+    p.vib_calls++;
+    rt->debug("android: host vibrate %u ms, amplitude %u", c->duration_ms, c->amplitude);
+    p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+}
+
+// ---- the guest setting (Settings.System vibrate_input_devices) ----
+
+constexpr const char* kSettingCommand =
+    "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";
+constexpr int kSettingTries = 3;
+constexpr auto kSettingTimeout = std::chrono::seconds(60);
+constexpr auto kSettingRetry = std::chrono::seconds(5);
+
+// A file of at most limit bytes (more: false)
+bool read_small_file(const std::string& path, std::string& out, size_t limit = 1 << 20)
+{
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[4096];
+    out.clear();
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0 && out.size() <= limit) out.append(buf, static_cast<size_t>(n));
+    close(fd);
+    return n == 0 && out.size() <= limit;
+}
+
+bool write_small_file(const std::string& path, const std::string& text)
+{
+    const std::string tmp = path + ".tmp";
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    bool ok = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+    ok = fsync(fd) == 0 && ok;
+    ok = close(fd) == 0 && ok;
+    return ok && rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// The instance's userdata disk (boot.json's role "userdata") as
+// "<device>:<inode>": a data reset (vanimg prepare --reset-data) makes a
+// new file, so a setting recorded for the old one is made again
+std::string userdata_identity(const std::string& boot_json)
+{
+    std::string text, why;
+    van::runtime::json::Value root;
+    if (!read_small_file(boot_json, text) || !van::runtime::json::parse(text, root, &why)) return "unknown";
+    const auto* disks = root.find("disks");
+    if (!disks || !disks->is_array()) return "unknown";
+    for (const auto& d : disks->items()) {
+        const auto* role = d.find("role");
+        const auto* path = d.find("path");
+        if (!role || !path || !role->is_string() || !path->is_string() || role->as_string() != "userdata") continue;
+        struct stat st{};
+        if (stat(path->as_string().c_str(), &st) != 0) return "missing";
+        return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
+               std::to_string(static_cast<unsigned long long>(st.st_ino));
+    }
+    return "none";
+}
+
+// At init: whether this run sets the guest's vibrate_input_devices (the
+// host vibrates, the instance has a boot.json, its record is not this
+// userdata's)
+void plan_guest_settings(Runtime& rt)
+{
+    const std::string& boot_json = rt.config().boot_json;
+    g->settings_wanted = false;
+    if (!proc().vib_fn || boot_json.empty()) return;
+    const size_t slash = boot_json.rfind('/');
+    const std::string dir = slash == std::string::npos ? "." : boot_json.substr(0, slash);
+    g->settings_record = dir + "/guest-settings";
+    g->settings_line = "vibrate_input_devices=1 userdata=" + userdata_identity(boot_json) + "\n";
+    std::string had;
+    if (read_small_file(g->settings_record, had) && had == g->settings_line) {
+        rt.log("android: guest setting vibrate_input_devices: set for this instance's data already");
+        return;
+    }
+    g->settings_wanted = true;
+}
+
+// On its own thread, after the boot completed: the setting through the
+// guest's adbd, then the record; bounded, cancelled by the run's stop
+void guest_settings_job(Runtime* rt, State* s)
+{
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
+        return;
+    }
+    std::string out, why;
+    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
+        if (i) {
+            std::unique_lock lock(s->mu);
+            s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
+            if (s->settings_cancel.load()) break;
+        }
+        if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, kSettingCommand, kSettingTimeout,
+                                                s->settings_cancel, &out, &why)) {
+            rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, why.c_str());
+            continue;
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        if (out != "1") {
+            rt->log("android: guest setting vibrate_input_devices: the guest's settings gave '%.64s'", out.c_str());
+            continue;
+        }
+        if (!write_small_file(s->settings_record, s->settings_line))
+            rt->log("android: guest setting vibrate_input_devices: cannot record it in %s", s->settings_record.c_str());
+        rt->log("android: guest setting vibrate_input_devices = 1 (once for this instance's data)");
+        return;
+    }
+    if (!s->settings_cancel.load())
+        rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// setting's thread, started from the device models' event loop
+void start_guest_settings(Runtime& rt)
+{
+    if (!g || !g->settings_wanted) return;
+    Runtime* r = &rt;
+    State* s = g;
+    rt.loop().post([r, s] {
+        std::lock_guard lock(s->mu);
+        if (s->stopping || s->settings_thread.joinable()) return;
+        s->settings_thread = van::runtime::start_host_thread([r, s] { guest_settings_job(r, s); });
+    });
+}
 
 const std::string* option(const Runtime& rt, const char* key)
 {
@@ -306,6 +481,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         rt->log("android: guest boot completed");
         rt->guest_boot_completed();
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
+        start_guest_settings(*rt);
         break;
     }
 }
@@ -511,9 +687,9 @@ bool take_host(Runtime& rt, std::string* error)
         return false;
     }
     b.have = true;
-    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u",
+    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s",
            static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
-           b.host.network);
+           b.host.network, b.host.vibrate ? "yes" : "no");
     return true;
 }
 
@@ -532,6 +708,21 @@ bool balanced_off(Runtime& rt)
     Process& p = proc();
     p.pushes_open.store(false);
     audio::host_audio().detach();
+    // vibration: nothing more forwarded; a vibration not at its end stopped
+    if (p.vib_mu.try_lock_for(kOffWait)) {
+        if (p.vib_forwarding) {
+            p.vib_forwarding = false;
+            if (p.vibrator.off(now_ms())) {
+                rt.log("android: host vibration off at the run's end");
+                p.vib_fn(p.vib_opaque, 0, 0);
+            }
+            rt.log("android: host vibrate calls this run: %llu", static_cast<unsigned long long>(p.vib_calls));
+        }
+        p.vib_mu.unlock();
+    } else {
+        rt.log("android: the host's vibrate() did not return for %lld s: its vibration is not stopped",
+               static_cast<long long>(kOffWait.count()));
+    }
     // a guest call that comes after this forwards nothing; one in progress
     // holds the pipe lock, so its enable is seen below
     if (!p.forwarding.exchange(false)) return true;
@@ -905,6 +1096,28 @@ bool android_init(Runtime& rt, std::string* error)
     }
     // the host's peripherals of this run (the embedder's, taken now)
     if (!take_host(rt, error)) return false;
+    {
+        // the guest's vibrations to the host: the keyboard's rumbles, on
+        // the device models' event loop
+        std::lock_guard lock(p.vib_mu);
+        p.vib_fn = p.bridges.have ? p.bridges.host.vibrate : nullptr;
+        p.vib_opaque = p.bridges.host.opaque;
+        p.vib_forwarding = p.vib_fn != nullptr;
+        p.vibrator = vmh::Vibrator{};
+        p.vib_calls = 0;
+    }
+    if (auto* kbd = rt.board().keyboard()) {
+        Runtime* r = &rt;
+        if (p.vib_fn) {
+            kbd->set_rumble_handler([r](const van::devices::virtio::InputRumble& rumble) {
+                const uint64_t at = now_ms();
+                r->loop().post([r, rumble, at] { deliver_rumble(r, rumble, at); });
+            });
+        } else {
+            kbd->set_rumble_handler(nullptr);
+        }
+    }
+    plan_guest_settings(rt);
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -996,14 +1209,17 @@ void android_stop(Runtime& rt)
     // first, while the board may still serve guest pipes: the host's
     // enables still on are called off, and nothing more reaches the host
     balanced_off(rt);
-    if (g->screenshot_thread.joinable()) {
-        {
-            std::lock_guard lock(g->mu);
-            g->stopping = true;
-        }
-        g->cv.notify_all();
-        g->screenshot_thread.join();
+    {
+        std::lock_guard lock(g->mu);
+        g->stopping = true;
+        g->settings_cancel.store(true);
     }
+    g->cv.notify_all();
+    if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
+    // the guest setting's thread waits for the guest in slices that see
+    // the cancel (guest_adb.h), and the board, whose vsock it uses, is
+    // still there
+    if (g->settings_thread.joinable()) g->settings_thread.join();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);

@@ -26,8 +26,8 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`) and its decision on the guest's Vulkan driver (`guest_vulkan.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`) and its adb client of the guest's adbd (`guest_adb.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -611,7 +611,8 @@ paste key, from another thread too).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 1), says what the host offers, and pushes feed the
+(`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
+the host offers, and pushes feed the
 run in progress. The application itself has no bridges yet (its
 clipboard is the only host side it has: `app/README.md`); without a
 `van_vm_host` the guest sees the stock emulator's defaults (the sensors
@@ -627,8 +628,9 @@ at rest, no location, its own test-scene camera, boot.json's battery).
   bad facing, orientation, audio or network value are refused with the
   reason); `van_vm_start()` takes it for all of that start's runs. The
   caller's `size` is its `sizeof`: the runtime reads the fields up to it
-  and the rest as 0 (none so far: version 1 is the only one), not the
-  bytes past its own struct, and a later version only appends fields.
+  and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
+  which is then NULL), not the bytes past its own struct, and a later
+  version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
   (`services/`, `VanServicesHost`):
@@ -669,10 +671,35 @@ at rest, no location, its own test-scene camera, boot.json's battery).
     fingerprint HAL;
   - audio: `host.audio`'s directions to the process's rings
     (`src/host_audio.h`); network: recorded only (the board has no Wi-Fi
-    yet).
+    yet);
+  - vibration: the guest's vibrations reach `vibrate(duration_ms,
+    amplitude)`. Android sends them to input-device vibrators when its
+    Settings.System `vibrate_input_devices` is 1; the virtio keyboard has
+    one (EV_FF FF_RUMBLE, our kernel's `virtio_input` force feedback:
+    `kernel/README.md`, `devices/README.md`), whose rumble plays and stops
+    the extension turns into calls on the device models' event loop
+    (`vm_host.h`, `Vibrator`): a play is its duration (`UINT32_MAX` for
+    one until stopped) at the larger magnitude's high byte, at least 1
+    (Android's 0-255 amplitude, which EventHub sends as `a << 8`,
+    exactly), replacing the one before; a
+    stop of the vibration that plays, before its end, is `vibrate(0, 0)`
+    (Android's own stop at the end is no call). With `vibrate`, the
+    extension sets the guest's `vibrate_input_devices` to 1 once per
+    instance: after the guest's boot completed, on a thread of its own,
+    `settings put system vibrate_input_devices 1` through the guest's
+    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
+    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
+    stop), then the record `<instance>/guest-settings`
+    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
+    userdata disk, so a data reset sets it again); a run whose record is
+    this userdata's sets nothing. It is the only guest setting the runtime
+    changes, approved by the user; no image or init script is changed
+    (a `qemu.settings.*` boot property does not reach Settings.System on
+    this image). The runtime log has `android: guest setting
+    vibrate_input_devices = 1 (once for this instance's data)`.
 - Threads: the callbacks run on the pipe services' thread with the pipe
-  lock held, or on the sound device's; they must return at once and may
-  call the pushes. The pushes take any thread and never wait for the
+  lock held, on the sound device's, or (`vibrate`) on the device models'
+  event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
   guest; without a run they are dropped (-1), but the battery, which
   later runs take too.
 - Balanced off: when a run stops (a stop, a failure, a guest reboot
@@ -684,8 +711,9 @@ at rest, no location, its own test-scene camera, boot.json's battery).
   camera's `camera_stop` (its buffer freed and its counts logged:
   `android: host camera <i> stopped at the run's end: N frames pushed (M
   dropped), K read (F new)`), `location_enable` with 0, `sensor_enable`
-  with 0 for each host sensor on, `audio_stream` with 0 for each stream;
-  from then on the pushes are dropped and the guest's own late stops are
+  with 0 for each host sensor on, `audio_stream` with 0 for each stream,
+  `vibrate(0, 0)` for a vibration not at its end (and the run's count of
+  `vibrate` calls logged); from then on the pushes are dropped and the guest's own late stops are
   not passed on. The offs take the pipe lock within 2 s
   (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
   vCPU stuck in a callback) leaves them uncalled, logged (`android: the
@@ -714,7 +742,8 @@ only): a back camera of NV21 full-range colour bars at 30 frames a
 second (and its latest-frame counts each second), gravity turning in the
 x-y plane with the matching gyroscope, a
 fixed magnetic field and pressure, a fixed GPS fix, battery steps every
-15 s, a microphone tone and a speaker counter; its callbacks keep vm.h's
+15 s, a microphone tone and a speaker counter, and a `vibrate` that logs
+each call with the host's realtime; its callbacks keep vm.h's
 rules (no I/O: its feeder thread writes their lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
@@ -742,6 +771,14 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   location on) and the gps provider's last location in `dumpsys
   location` is the host's fix;
 - battery: `dumpsys battery` goes through the host's steps in order;
+- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 and
+  recorded it in the instance; three vibrations of 300 ms through
+  VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
+  200`), which forwards them to the input devices, each reach the host's
+  `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
+  service's record of the vibration (`dumpsys vibrator_manager`; the
+  guest's realtime is the host's), and the keyboard's event device
+  (`getevent -t`) shows each rumble's play;
 - health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
   report but the known failures of items still open (Bluetooth, whose HAL
   and app fail and restart without the kernel's Bluetooth, the modem,
@@ -750,17 +787,21 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   from 90 s after boot completion on; a busy loop such as the Bluetooth
   HAL's with the kernel's Bluetooth but no controller, 0.57 to 0.98 of a
   vCPU) but UWB's bug report;
-- offs: with the camera and location on, a stop request (the synthetic
-  host's `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
-  `van_vm_stop()` asks; the guest gets no shutdown and closes nothing) ends
-  the run, whose end turned both off, and nothing the run turned on is
+- offs: with the camera and location on and a vibration of a minute
+  playing, a stop request (the synthetic host's `VAN_BRIDGES_STOP_FILE`:
+  `van_kernel_host_request_stop()`, as `van_vm_stop()` asks; the guest
+  gets no shutdown and closes nothing) ends the run, whose end turned all
+  three off (`vibrate(0, 0)`), and nothing the run turned on is
   left on (a guest reboot would not test it: the guest's pipes close when
   its kernel restarts, so the guest stops everything first).
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
-each also failing; `runtime-vm-host` (unit) checks `copy_host()`, the
-battery mapping, the fix and sensor checks and the latest-frame buffer
-(also from two threads); `runtime-audio-ring` (unit) the ring's units,
+each also failing; `runtime-vm-host` (unit) checks `copy_host()` (a
+version 1 struct without `vibrate`), the battery mapping, the fix and
+sensor checks, the latest-frame buffer (also from two threads) and the
+`Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
+and a shell command over a guest's vsock driver with a scripted adbd
+(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, and both sides on threads of their
 own while streams restart; `runtime-android` (unit) the extension with a
