@@ -22,7 +22,7 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
