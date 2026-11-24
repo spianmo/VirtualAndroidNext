@@ -1280,7 +1280,8 @@ garbage gets its error and the stream stays framed, replies wait while
 the guest reads nothing and, past the endpoint's bound, the guest's
 write waits too, until all flows once it reads; the guest's close drops a
 partial command, the waiting replies and the bytes it left; `stop()`
-answers nothing more and logs once, also when another thread stops the endpoints while the guest talks.
+answers nothing more and logs once, also when another thread stops the
+endpoints while the guest talks.
 `runtime-android` runs the Android extension in a runtime on fake RAM with
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
