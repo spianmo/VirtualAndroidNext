@@ -45,6 +45,10 @@
 // (host_audio.h). Every enable still on is called off when the run stops,
 // before the next run or the embedder's stop report, unless a guest call
 // into the host's callbacks holds the pipe lock for kOffWait.
+//
+// Console ports: at each init the extension adds the endpoints of the
+// ports the stock HALs speak on (port_models.h), on the ports the board
+// has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -70,6 +74,7 @@
 #include "android_host.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
+#include "port_models.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
@@ -517,6 +522,32 @@ bool take_host(Runtime& rt, std::string* error)
     return true;
 }
 
+// The host ends of the stock HALs' console ports on the ports the board
+// has (runtime/README.md, Android extension): the radio HAL's modem on
+// "modem", the UWB HAL's controller on "uwb". A port the option file gives
+// a sink keeps it (logged).
+void add_port_models(Runtime& rt)
+{
+    auto log = [&rt](const std::string& line) { rt.log("android: %s", line.c_str()); };
+    const std::pair<const char*, std::shared_ptr<van::runtime::PortEndpoint>> models[] = {
+        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log)},
+        {"uwb", std::make_shared<van::runtime::UwbEndpoint>(log)},
+    };
+    std::string names;
+    for (const auto& [name, endpoint] : models) {
+        const auto* c1 = rt.board().console();
+        const auto* c2 = rt.board().console2();
+        if (!(c1 && c1->find_port(name)) && !(c2 && c2->find_port(name))) continue;
+        std::string why;
+        if (rt.add_port_endpoint(name, endpoint, &why)) {
+            names += std::string(" ") + name;
+        } else {
+            rt.log("android: %s", why.c_str());
+        }
+    }
+    if (!names.empty()) rt.log("android: console port endpoints%s", names.c_str());
+}
+
 // How long the balanced off waits for the pipe lock: a guest call into the
 // host's callbacks (which return at once) that holds it longer does not
 // return (a vCPU stuck in it)
@@ -928,6 +959,7 @@ bool android_init(Runtime& rt, std::string* error)
         p.forwarding.store(p.bridges.have);
     }
     p.pushes_open.store(true);
+    add_port_models(rt);
     if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);

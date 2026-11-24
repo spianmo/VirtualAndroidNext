@@ -59,6 +59,7 @@ add_library(van_runtime STATIC
     src/host_io.cpp
     src/json.cpp
     src/kernel_cmdline.cpp
+    src/port_models.cpp
     src/runtime.cpp
     src/um_host.cpp
     src/host_audio.cpp
@@ -548,6 +549,14 @@ target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
 target_include_directories(van-runtime-test-runtime PRIVATE "${PROJECT_SOURCE_DIR}/devices/tests/support")
 van_target_defaults(van-runtime-test-runtime)
 van_add_test(NAME runtime-board SUITE unit COMMAND van-runtime-test-runtime)
+
+# The console ports' model endpoints (src/port_models.h: the modem, the UWB
+# controller) driven by the devices' console guest
+add_executable(van-runtime-test-port-models tests/test_port_models.cpp)
+target_link_libraries(van-runtime-test-port-models PRIVATE van_runtime)
+target_include_directories(van-runtime-test-port-models PRIVATE "${PROJECT_SOURCE_DIR}/devices/tests/support")
+van_target_defaults(van-runtime-test-port-models)
+van_add_test(NAME runtime-port-models SUITE unit COMMAND van-runtime-test-port-models)
 
 # The Android extension without a kernel, with a stand-in renderer
 # (tests/android/fake_gfx.cpp, loaded with dlopen()): renderer threads and
