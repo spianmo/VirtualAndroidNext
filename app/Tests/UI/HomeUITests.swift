@@ -9,9 +9,14 @@
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
 // does not, the Resolution sheet chooses another display, the Device
-// features card has its switches and its rows without one, the Backup
-// switch turns, Erase asks first and Cancel keeps the data. The device's
-// vCPUs, display and backup switch are put back as they were, also when a
+// features card has its switches and its rows without one, a switch keeps
+// its value over a relaunch, a reset location permission gives its row
+// "iOS asks at the next start" (the location permission is left undecided:
+// test.sh grants it again before the guest's tests), the Backup switch
+// turns, Erase asks first and Cancel keeps the data. The app opens on the
+// Device tab within seconds also when the repository does not answer (the
+// tab does not wait for the catalog). The device's vCPUs, display,
+// microphone and backup switches are put back as they were, also when a
 // step fails (a teardown block; GuestUITests boots the same device). Every
 // screen and sheet is attached as a screenshot, in light and dark (the
 // app's -VANAppearance: the device's appearance is not changed) and at an
@@ -37,17 +42,17 @@ final class HomeUITests: XCTestCase {
             case .english:
                 Labels(deviceTab: "Device", start: "Start", virtualMachine: "Virtual machine", save: "Save",
                        cancel: "Cancel", eraseTitle: "Erase this device?", openImages: "Open Images",
-                       deviceFeatures: "Device features")
+                       deviceFeatures: "Device features", asked: "iOS asks at the next start")
             case .chinese:
                 Labels(deviceTab: "设备", start: "启动", virtualMachine: "虚拟机", save: "保存",
                        cancel: "取消", eraseTitle: "要抹掉此设备吗？", openImages: "打开“镜像”",
-                       deviceFeatures: "设备功能")
+                       deviceFeatures: "设备功能", asked: "下次启动时 iOS 会询问")
             }
         }
     }
 
     struct Labels: Sendable {
-        var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages, deviceFeatures: String
+        var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages, deviceFeatures, asked: String
     }
 
     /// What testDeviceTab changes and puts back
@@ -61,6 +66,8 @@ final class HomeUITests: XCTestCase {
         var resolution: String
         /// The Backup switch's value
         var backup: String?
+        /// The Device features card's microphone switch's value
+        var microphone: String?
     }
 
     override func setUp() {
@@ -71,12 +78,17 @@ final class HomeUITests: XCTestCase {
 
     /// The app in `language`: with a fresh data root (no image), or on the
     /// app's own data (the store test.sh put the image into); the
-    /// repository is the bundled synthetic one either way (no network)
+    /// repository is the bundled synthetic one (no network) unless
+    /// `repository` names one; the opening tab is selected within
+    /// `openWithin` seconds
     @MainActor
-    private static func launch(_ language: Language, fresh: Bool, extra: [String] = []) throws -> XCUIApplication {
+    private static func launch(_ language: Language, fresh: Bool, extra: [String] = [], repository named: String? = nil,
+                               openWithin: TimeInterval = 30) throws -> XCUIApplication {
         let bundle = Bundle(for: HomeUITests.self)
         let repository: String
-        if let relative = ProcessInfo.processInfo.environment["VAN_UI_REPOSITORY"], !relative.isEmpty {
+        if let named {
+            repository = named
+        } else if let relative = ProcessInfo.processInfo.environment["VAN_UI_REPOSITORY"], !relative.isEmpty {
             repository = relative
         } else {
             repository = try XCTUnwrap(bundle.url(forResource: "repository", withExtension: nil)).absoluteString
@@ -96,7 +108,7 @@ final class HomeUITests: XCTestCase {
         let installed = !fresh && ProcessInfo.processInfo.environment["VAN_UI_GUEST"] == "1"
         let home = app.tabBars.buttons.element(boundBy: installed ? 2 : 0)
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == 1"), object: home)
-        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 30), .completed,
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: openWithin), .completed,
                        installed ? "opened on the Device tab" : "opened on the Images tab")
         XCTAssertEqual(tab.label, language.labels.deviceTab, "the Device tab in \(language.rawValue)")
         tab.tap()
@@ -212,9 +224,12 @@ final class HomeUITests: XCTestCase {
         guard hasImage else {
             throw XCTSkip("no image in the app's store (test.sh with VAN_UI_GUEST_IMAGE)")
         }
-        // what the test changes, as it was; put back after the last step,
-        // or after a failed one
-        let app = try Self.launch(.english, fresh: false)
+        // the Device tab at once, while a repository that does not answer
+        // still holds the catalog's fetch (its requests time out after
+        // 20 s); then what the test changes, as it was: put back after the
+        // last step, or after a failed one
+        let silent = try SilentListener()
+        let app = try Self.launch(.english, fresh: false, repository: silent.url, openWithin: 8)
         let original = try Self.state(app)
         app.terminate()
         addTeardownBlock { @MainActor in
@@ -222,6 +237,27 @@ final class HomeUITests: XCTestCase {
         }
         for language in Language.allCases {
             try deviceTab(language)
+        }
+        try askedAtTheNextStart()
+    }
+
+    /// The location permission reset (undecided): the location row says
+    /// iOS asks at the next start, in both languages
+    @MainActor
+    private func askedAtTheNextStart() throws {
+        XCUIApplication().resetAuthorizationStatus(for: .location)
+        for language in Language.allCases {
+            let app = try Self.launch(language, fresh: false)
+            let location = app.switches["device.peripheral.location"]
+            Self.reveal(app, location)
+            XCTAssertEqual(location.value as? String, "1", "the location switch on")
+            let state = element(app, "device.peripheral.location.state")
+            Self.reveal(app, state)
+            let asked = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", language.labels.asked))
+            XCTAssertTrue(asked.firstMatch.exists, "the location row: \(language.labels.asked)")
+            XCTAssertFalse(element(app, "device.peripheral.camera.state").exists, "the Simulator's camera needs none")
+            shot("device features location undecided", language)
+            app.terminate()
         }
     }
 
@@ -245,12 +281,23 @@ final class HomeUITests: XCTestCase {
         let row = selected.identifier
         app.buttons["resolution.cancel"].tap()
         XCTAssertTrue(selected.waitForNonExistence(timeout: 10))
+        let microphone = app.switches["device.peripheral.microphone"]
+        reveal(app, microphone)
+        let microphoneOn = microphone.value as? String
         let backup = app.switches["device.backup"]
         reveal(app, backup)
         let state = DeviceState(vcpus: vcpus, vcpusDefault: isDefault, resolutionRow: row,
-                                resolution: resolution.label, backup: backup.value as? String)
+                                resolution: resolution.label, backup: backup.value as? String,
+                                microphone: microphoneOn)
         revealUp(app, element(app, "device.editSystem"))
         return state
+    }
+
+    /// Turns a row's switch at its trailing end (a tap on the row's middle
+    /// lands on its title)
+    @MainActor
+    private static func turn(_ toggle: XCUIElement) {
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
     }
 
     /// Puts the device's vCPUs, display and backup switch back as `original`
@@ -291,10 +338,16 @@ final class HomeUITests: XCTestCase {
             XCTAssertTrue(row.waitForNonExistence(timeout: 10))
         }
         XCTAssertEqual(element(app, "device.resolution").label, original.resolution, "the display back")
+        let microphone = app.switches["device.peripheral.microphone"]
+        reveal(app, microphone)
+        if microphone.value as? String != original.microphone {
+            turn(microphone)
+        }
+        XCTAssertEqual(microphone.value as? String, original.microphone, "the microphone switch back")
         let backup = app.switches["device.backup"]
         reveal(app, backup)
         if backup.value as? String != original.backup {
-            backup.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            turn(backup)
         }
         XCTAssertEqual(backup.value as? String, original.backup, "the backup switch back")
         app.terminate()
@@ -386,6 +439,25 @@ final class HomeUITests: XCTestCase {
         }
         XCTAssertTrue(element(app, "device.peripheral.speaker").exists, "the speaker, always on")
         shot("device features", language)
+        // a switch keeps its value over a relaunch (turned back after it);
+        // the other switches keep theirs
+        let microphone = app.switches["device.peripheral.microphone"]
+        scrollTo(app, microphone)
+        let micWas = microphone.value as? String
+        let cameraWas = app.switches["device.peripheral.camera"].value as? String
+        Self.turn(microphone)
+        XCTAssertNotEqual(microphone.value as? String, micWas, "the microphone switch turned")
+        let micNow = microphone.value as? String
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons.element(boundBy: 2).waitForExistence(timeout: 60))
+        app.tabBars.buttons.element(boundBy: 2).tap()
+        scrollTo(app, microphone)
+        XCTAssertEqual(microphone.value as? String, micNow, "kept over a relaunch")
+        XCTAssertEqual(app.switches["device.peripheral.camera"].value as? String, cameraWas, "the camera's untouched")
+        Self.turn(microphone)
+        XCTAssertEqual(microphone.value as? String, micWas, "back")
+        XCTAssertTrue(element(app, "device.systemSummary").waitForExistence(timeout: 30))
         let bluetooth = element(app, "device.feature.bluetooth")
         scrollTo(app, bluetooth)
         for id in ["device.feature.battery", "device.feature.fingerprint", "device.feature.clipboard",
@@ -510,4 +582,40 @@ final class HomeUITests: XCTestCase {
         large.buttons["system.cancel"].tap()
         large.terminate()
     }
+}
+
+/// A TCP port on 127.0.0.1 (the Simulator's apps share the Mac's loopback)
+/// that completes connections and never answers: an https repository whose
+/// requests wait until they time out
+private final class SilentListener {
+    let port: UInt16
+    private let fd: Int32
+
+    init() throws {
+        let s = socket(AF_INET, SOCK_STREAM, 0)
+        guard s >= 0 else { throw POSIXError(.EMFILE) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) { a in
+            a.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(s, sa, len) == 0 && listen(s, 16) == 0 && getsockname(s, sa, &len) == 0
+            }
+        }
+        guard bound else {
+            close(s)
+            throw POSIXError(.EADDRNOTAVAIL)
+        }
+        fd = s
+        port = UInt16(bigEndian: addr.sin_port)
+    }
+
+    deinit {
+        close(fd)
+    }
+
+    var url: String { "https://127.0.0.1:\(port)/" }
 }
