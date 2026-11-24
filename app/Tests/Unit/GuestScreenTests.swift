@@ -250,4 +250,56 @@ final class GuestScreenTests: XCTestCase {
         defaults.set(-5, forKey: "VANPanelIdleSeconds")
         XCTAssertEqual(LaunchOptions.fromArguments(defaults).panelIdleSeconds, 0)
     }
+
+    /// The statistics: the CPU share of all cores between samples, its
+    /// history, the memory against the limit, the frames per second and
+    /// their texts in a locale's numbers
+    func testStatistics() throws {
+        let mib: UInt64 = 1 << 20
+        var s = GuestStats(cores: 4)
+        XCTAssertNil(s.cpu)
+        XCTAssertNil(s.framesPerSecond)
+        XCTAssertEqual(s.cpuText(), "–", "nothing sampled")
+        s.add(ProcessSample(time: 10, cpu: 5, footprint: 900 * mib, available: 3100 * mib, frames: 100))
+        XCTAssertNil(s.cpu, "one sample: no share yet")
+        XCTAssertEqual(try XCTUnwrap(s.memoryShare), 0.225, accuracy: 1e-9)
+        s.add(ProcessSample(time: 11, cpu: 7, footprint: 1000 * mib, available: 3000 * mib, frames: 160))
+        XCTAssertEqual(try XCTUnwrap(s.cpu), 0.5, accuracy: 1e-9, "2 s of CPU in 1 s on 4 cores")
+        XCTAssertEqual(s.framesPerSecond, 60)
+        XCTAssertEqual(try XCTUnwrap(s.memoryShare), 0.25, accuracy: 1e-9)
+        s.add(ProcessSample(time: 12, cpu: 20, footprint: 1000 * mib, available: 3000 * mib, frames: 160))
+        XCTAssertEqual(s.cpu, 1, "at most all cores")
+        XCTAssertEqual(s.framesPerSecond, 0, "no frame")
+        s.add(ProcessSample(time: 13, cpu: 19, footprint: 1000 * mib, available: 3000 * mib, frames: 3))
+        XCTAssertEqual(s.cpu, 0, "never below 0")
+        XCTAssertNil(s.framesPerSecond, "a new boot numbers its frames anew")
+        s.add(ProcessSample(time: 13, cpu: 30, footprint: 1000 * mib, available: 3000 * mib, frames: 3))
+        XCTAssertEqual(s.cpuHistory.count, 3, "a sample at the same time adds no share")
+        for i in 0..<40 {
+            s.add(ProcessSample(time: 14 + Double(i), cpu: 30, footprint: 1000 * mib, available: 0, frames: 3))
+        }
+        XCTAssertEqual(s.cpuHistory.count, GuestStats.historyLength, "the sparkline's samples")
+        XCTAssertNil(s.memoryShare, "no limit known (the Simulator, macOS)")
+
+        let en = Locale(identifier: "en_US"), de = Locale(identifier: "de_DE")
+        XCTAssertEqual(GuestStats.percent(0.5, locale: en), "50%")
+        XCTAssertEqual(GuestStats.percent(0.004, locale: en), "0%")
+        XCTAssertEqual(GuestStats.bytes(900 * mib, locale: en), "900 MB")
+        XCTAssertEqual(GuestStats.bytes(4000 * mib, locale: en), "3.9 GB")
+        XCTAssertEqual(GuestStats.bytes(4000 * mib, locale: de), "3,9 GB", "the locale's numbers")
+        XCTAssertEqual(s.memoryText(locale: en), "1000 MB", "the footprint alone without a limit")
+        var limited = GuestStats(cores: 1)
+        limited.add(ProcessSample(time: 0, cpu: 0, footprint: 878 * mib, available: 3218 * mib, frames: 0))
+        XCTAssertEqual(limited.memoryText(locale: en), "878 MB / 4.0 GB")
+        XCTAssertEqual(limited.cpuText(locale: en), "–")
+
+        // this process, sampled
+        let now = try XCTUnwrap(ProcessSample.current(frames: 7))
+        XCTAssertGreaterThan(now.footprint, 0)
+        XCTAssertGreaterThan(now.cpu, 0)
+        XCTAssertEqual(now.frames, 7)
+        let later = try XCTUnwrap(ProcessSample.current(frames: 7))
+        XCTAssertGreaterThanOrEqual(later.cpu, now.cpu)
+        XCTAssertGreaterThanOrEqual(later.time, now.time)
+    }
 }

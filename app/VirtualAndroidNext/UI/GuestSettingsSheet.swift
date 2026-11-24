@@ -2,8 +2,11 @@
 //
 // The guest screen's settings (README.md, Guest screen), behind the
 // panel's gear: a grouped sheet of what this app can do for the running
-// guest. Android: its state, boot time, vCPUs, display and the display of
-// its next start; Clipboard: the host's text pasted into the guest;
+// guest. Android: its state, boot time, vCPUs, frames and display;
+// Statistics: the app's CPU share with a sparkline, its memory against its
+// limit, the guest's frame rate, sampled once a second while shown, and
+// the overlay on the display; the display of its next start; Clipboard:
+// the host's text pasted into the guest;
 // Diagnostics: the log bundle and the renderer's readback as a PNG; then
 // Restart, Stop and Close. The host bridges' sections join between
 // Diagnostics and the power section (hostSections).
@@ -13,6 +16,7 @@ import UIKit
 struct GuestSettingsSheet: View {
     @EnvironmentObject private var session: GuestSession
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var stats: GuestStatsMonitor
     @Environment(\.dismiss) private var dismiss
     /// The power menu's actions (GuestScreen's)
     var power: (GuestPowerAction) -> Void
@@ -26,6 +30,7 @@ struct GuestSettingsSheet: View {
         NavigationStack {
             Form {
                 guestSection
+                statisticsSection
                 displaySection
                 clipboardSection
                 diagnosticsSection
@@ -150,6 +155,66 @@ struct GuestSettingsSheet: View {
         guard session.isActive, session.frames > 0 else { return false }
         let wh = model.settings.display.skin.split(separator: "x").compactMap { Double($0) }
         return wh.count == 2 && (wh[0] != session.guestSize.width || wh[1] != session.guestSize.height)
+    }
+
+    // ---- Statistics (sampled while the sheet is up) ----
+
+    private var statisticsSection: some View {
+        let s = stats.stats
+        return Section {
+            HStack {
+                Label("CPU", systemImage: "cpu")
+                Spacer()
+                Sparkline(values: s.cpuHistory)
+                    .frame(width: 64, height: 18)
+                Text(verbatim: s.cpuText())
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .frame(minWidth: 44, alignment: .trailing)
+                    .accessibilityIdentifier("guest.settings.cpu")
+            }
+            HStack {
+                Label("Memory", systemImage: "memorychip")
+                Spacer()
+                if let share = s.memoryShare {
+                    MeterBar(share: share)
+                        .frame(width: 64)
+                }
+                Text(verbatim: s.memoryText())
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.memory")
+            }
+            HStack {
+                Label("Frame rate", systemImage: "gauge.with.dots.needle.33percent")
+                Spacer()
+                Group {
+                    if let fps = s.framesPerSecond {
+                        Text("\(fps) fps")
+                    } else {
+                        Text(verbatim: "–")
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .accessibilityIdentifier("guest.settings.fps")
+            }
+            Toggle(isOn: $model.settings.statsOverlay) {
+                Label("Show on screen", systemImage: "rectangle.inset.topleading.filled")
+            }
+            .accessibilityIdentifier("guest.settings.overlay")
+        } header: {
+            Text("Statistics")
+        } footer: {
+            if s.memoryShare == nil {
+                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+                    + Text(verbatim: " ") + Text("No memory limit here (the Simulator).")
+            } else {
+                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+            }
+        }
+        .onAppear { stats.acquire() }
+        .onDisappear { stats.release() }
     }
 
     // ---- Clipboard ----

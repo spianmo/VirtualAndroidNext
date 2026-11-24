@@ -38,7 +38,10 @@
 // holds) does (screenshots); without it the test says it did not check
 // that. Back leaves the dialer for the launcher, Home held opens Recents
 // (the launcher's overview), Home closes it, and the volume keys raise and
-// lower the guest's music volume (screenshots). With the device turned to
+// lower the guest's music volume (screenshots). The settings sheet shows
+// the app's CPU share, memory and the guest's frame rate, sampled while it
+// is open, and its toggle shows them over the display, clear of the panel
+// (screenshots), and hides them again. With the device turned to
 // landscape the display stays as it is (the screen stays in portrait) and
 // the panel's icons turn (a screenshot). Then the app goes to the
 // background for 60 s (the home button) and comes back: the same guest
@@ -193,6 +196,7 @@ final class GuestUITests: XCTestCase {
 
         try navigationKeys(app)
         try volumeKeys(app)
+        try statistics(app, display: display)
         try landscape(app, display: display)
         try background(app, display: display)
         try restartAndStop(app)
@@ -338,6 +342,62 @@ final class GuestUITests: XCTestCase {
             (Self.volumeIndex($0) ?? up) < up
         }
         XCTAssertTrue(lowered.ok, "the music volume lowered from \(up): \(lowered.last)")
+    }
+
+    /// The settings sheet's statistics, sampled while it is open (the CPU
+    /// share needs two samples a second apart), and the overlay on the
+    /// display that its toggle shows (kept in the settings; turned off
+    /// again at the end)
+    @MainActor
+    private func statistics(_ app: XCUIApplication, display: XCUIElement) throws {
+        tapPanel(app, "guest.settings")
+        let cpu = app.staticTexts["guest.settings.cpu"]
+        reveal(app, cpu)
+        XCTAssertTrue(cpu.waitForExistence(timeout: 10), "the sheet's CPU row")
+        XCTAssertTrue(Self.wait(timeout: 15) { cpu.label.contains("%") }, "a CPU share sampled: \(cpu.label)")
+        let memory = app.staticTexts["guest.settings.memory"]
+        XCTAssertTrue(memory.label.contains("MB") || memory.label.contains("GB"), "the footprint: \(memory.label)")
+        let fps = app.staticTexts["guest.settings.fps"]
+        XCTAssertTrue(Self.wait(timeout: 15) { fps.label.contains(where: \.isNumber) }, "the frame rate: \(fps.label)")
+        let overlay = app.switches["guest.settings.overlay"]
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
+        if (overlay.value as? String) != "1" { Self.toggle(overlay) }
+        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "1" }, "Show on screen on")
+        attach(XCUIScreen.main.screenshot(), "statistics")
+        app.buttons["guest.settings.done"].tap()
+        let stats = element(app, "guest.stats")
+        XCTAssertTrue(stats.waitForExistence(timeout: 10), "the statistics over the display")
+        XCTAssertTrue(display.frame.contains(stats.frame), "on the display: \(stats.frame) in \(display.frame)")
+        XCTAssertTrue(Self.wait(timeout: 15) { stats.label.contains("%") }, "sampled while shown: \(stats.label)")
+        _ = openPanel(app)
+        XCTAssertFalse(stats.frame.intersects(element(app, "guest.panel").frame), "clear of the panel")
+        attach(XCUIScreen.main.screenshot(), "stats overlay")
+        tapPanel(app, "guest.settings")
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10))
+        Self.toggle(overlay)
+        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "0" }, "Show on screen off")
+        app.buttons["guest.settings.done"].tap()
+        XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "no statistics over the display")
+    }
+
+    /// A row of the settings sheet scrolled into view (a list lays out the
+    /// rows it shows): up to five swipes up on the sheet
+    @MainActor
+    private func reveal(_ app: XCUIApplication, _ row: XCUIElement) {
+        let sheet = app.collectionViews.firstMatch
+        for _ in 0..<5 where !(row.waitForExistence(timeout: 2) && row.isHittable) {
+            guard sheet.exists else { return }
+            sheet.swipeUp(velocity: .slow)
+        }
+    }
+
+    /// A tap on a switch's own control (its trailing end: the row's middle
+    /// may be its title)
+    @MainActor
+    private static func toggle(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
     }
 
     /// The device turned to landscape: the display stays as it was (the

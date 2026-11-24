@@ -4,8 +4,9 @@
 // (frames and touches, GuestDisplayUIView) fills the screen's safe area,
 // in portrait only (GuestOrientation), with the control panel floating at
 // the trailing edge (GuestControlPanel: settings, power, Back, Home and
-// Recents, volume, the keyboard's toggle) and the settings sheet behind its
-// gear (GuestSettingsSheet). Text goes to the guest through the hidden
+// Recents, volume, the keyboard's toggle), the settings sheet behind its
+// gear (GuestSettingsSheet) and, when the settings turn it on, the
+// statistics at the display's top leading corner (GuestStatsOverlay). Text goes to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
@@ -26,6 +27,7 @@ struct GuestScreen: View {
     @State private var displayTouches = 0
     @State private var restarting = false
     @State private var iconAngle = 0.0
+    @StateObject private var stats = GuestStatsMonitor()
 
     /// The bottom of the room kept free while the input method composes
     private static let compositionRoom: CGFloat = 64
@@ -47,6 +49,13 @@ struct GuestScreen: View {
                     .frame(width: drawn.width, height: drawn.height, alignment: .bottom)
                     .offset(x: drawn.minX, y: drawn.minY)
                     .allowsHitTesting(false)
+                if model.settings.statsOverlay {
+                    // the display's top leading corner, under no control
+                    GuestStatsOverlay()
+                        .padding(8)
+                        .offset(x: drawn.minX, y: drawn.minY)
+                        .allowsHitTesting(false)
+                }
                 GuestControlPanel(position: $model.settings.panelPosition, container: geo.size,
                                   reserved: composition.isEmpty ? 0 : Self.compositionRoom,
                                   displayTouches: displayTouches, holding: settingsShown,
@@ -65,6 +74,8 @@ struct GuestScreen: View {
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
         .guestPortraitLock(iconAngle: $iconAngle, unlocked: settingsShown)
+        .environmentObject(stats)
+        .onAppear { stats.session = session }
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
             guard restarting, phase == .stopped || phase == .failed else { return }
@@ -75,6 +86,7 @@ struct GuestScreen: View {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
                 .environmentObject(model)
+                .environmentObject(stats)
         }
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {

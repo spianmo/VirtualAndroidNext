@@ -21,9 +21,9 @@ guest on the iPhone).
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
@@ -112,8 +112,10 @@ metrics, the iPhone's default display, an explicit one kept and the old
 default migrated; the panel's collapse by its timer, at a touch on the
 display, never under VoiceOver; its track clamped above the keyboard and
 the composition, its position kept; its icons' angle;
-`-VANPanelIdleSeconds`); the model tests compile `Core`, `Model`, `Guest`
-and `GuestVM`.
+`-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
+history, the memory against the limit, the frame rate, their texts in a
+locale's numbers, this process sampled); the model tests compile `Core`,
+`Model`, `Guest` and `GuestVM`.
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -473,7 +475,10 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   (Recents) shown, Home and the overview gone (a screenshot); volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
-  volume down three times and it lowered; the Simulator turned to
+  volume down three times and it lowered; the settings sheet's CPU share,
+  memory and frame rate sampled while it is open (a screenshot), its Show
+  on screen on and the statistics over the display, sampled, clear of
+  the panel (a screenshot), then off again; the Simulator turned to
   landscape: the display's frame as before and the power button's icon
   turned a quarter (its image against the portrait one; a screenshot),
   then portrait again; the app in the background for 60 s (the home
@@ -731,12 +736,26 @@ tabs), as on a phone whose whole screen is Android's:
   as before.
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
-  time, the vCPUs, the frames the guest posted (`guest.settings.frames`),
-  the display's size and the display of the next start (the launch
-  option; a different one offers Restart to apply it); Clipboard: Paste
-  the clipboard; Diagnostics: Export log bundle, Save screenshot; the
-  host bridges' sections follow (`hostSections`); then Restart, Stop
-  (confirmed) and Close.
+  time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
+  and the display's size; Statistics (below); At the next start: the
+  display of the next start (the launch option; a different one offers
+  Restart to apply it); Clipboard: Paste the clipboard; Diagnostics:
+  Export log bundle, Save screenshot; the host bridges' sections follow
+  (`hostSections`); then Restart, Stop (confirmed) and Close.
+- Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
+  the app's CPU use as a share of all the device's cores (every thread's
+  time, `task_info` `MACH_TASK_BASIC_INFO` for the ended threads and
+  `TASK_THREAD_TIMES_INFO` for the live ones) with a sparkline of the
+  last 30 samples (`guest.settings.cpu`); its memory, `phys_footprint`
+  against what iOS lets it use (the footprint plus
+  `os_proc_available_memory()`, a bar; the footprint alone in the
+  Simulator, which has no limit; `guest.settings.memory`); the guest's
+  frames per second, from the frame numbers it posted
+  (`guest.settings.fps`). One sample a second, taken off the main
+  thread, only while the sheet's Statistics or the overlay shows them.
+  Show on screen (`guest.settings.overlay`, kept in `settings.json`)
+  draws them in a small card at the display's top leading corner
+  (`guest.stats`), which takes no touches.
 
 ### Launch arguments (Debug builds only)
 
