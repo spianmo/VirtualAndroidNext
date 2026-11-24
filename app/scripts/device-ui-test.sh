@@ -74,7 +74,8 @@ fi
 if [ "$rc" = 0 ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     set -- --passed "$guest_test"
-    for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search"; do
+    for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" \
+        "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"
     done
     [ "$pinyin" = 0 ] || set -- "$@" --attached "$guest_test=composing" \

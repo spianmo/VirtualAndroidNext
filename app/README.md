@@ -444,7 +444,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
   keys compose nothing the test fails and names what the keyboard shows),
   without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden (the display as high as before). `test.sh` then reads the result
+  button again, the keyboard hidden (the display as high as before); the
+  app in the background for 60 s (the home button) and back: the guest
+  screen with Running, the guest's boot completed and its boot id as
+  before, the launcher with the focus after the Home key, newer frames
+  shown and the display lit (a screenshot; an app XCUITest launched is
+  not suspended in the background on an iPhone, so this is not iOS's
+  suspension of the process). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless
   `GuestUITests` passed, not skipped, with every screenshot and no note
   that the composition was left out (xcodebuild counts a skipped test as

@@ -26,7 +26,10 @@
 // keys is shown over the display, nothing reaches the guest until its
 // candidate is chosen (every read for 3 s), and then the candidate (你好,
 // not the text the guest's clipboard still holds) does (screenshots);
-// without it the test says it did not check that. The guest's state is
+// without it the test says it did not check that. Then the app goes to the
+// background for 60 s (the home button) and comes back: the same guest
+// runs on, answers adb and draws again (a screenshot; XCUITest's app is not
+// suspended in the background, so this is not iOS's suspension). The guest's state is
 // read through its adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default
 // 15555; GuestAdb), its window hierarchy from a uiautomator dump written
 // anew for every read. Each wait is bounded.
@@ -39,6 +42,8 @@ final class GuestUITests: XCTestCase {
     /// Pasted; the composition then commits 你好, which differs from it
     private static let cjk = "世界"
     private static let candidate = "你好"
+    /// How long the app stays in the background
+    private static let backgroundSeconds: TimeInterval = 60
 
     private var port: UInt16 = 15555
     private var pinyin = false
@@ -148,6 +153,49 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height >= fullHeight - 1 },
                       "the keyboard hidden: the display as high again (\(display.frame.height) of \(fullHeight) points)")
         XCTAssertEqual(state.label, "Running")
+        try background(app, display: display, state: state)
+    }
+
+    /// The app in the background for `backgroundSeconds` (the home button;
+    /// an app XCUITest launched was not suspended there on an iPhone: the
+    /// guest ran on and posted frames, which the display did not present)
+    /// and back: the same process and
+    /// guest (Running, the guest's boot id as before), the guest answers
+    /// adb with its boot completed, and its display draws again (the guest's
+    /// Home key: the launcher has the focus, newer frames shown, the display
+    /// lit; a screenshot)
+    @MainActor
+    private func background(_ app: XCUIApplication, display: XCUIElement, state: XCUIElement) throws {
+        let boot = try sh("cat /proc/sys/kernel/random/boot_id")
+        let before = Self.framesShown(app)
+        XCUIDevice.shared.press(.home)
+        // (the application's state reaches the test on the main run loop)
+        let left = expectation(for: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue),
+                               evaluatedWith: app)
+        wait(for: [left], timeout: 30)
+        Thread.sleep(forTimeInterval: Self.backgroundSeconds)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app on the screen again")
+        XCTAssertTrue(state.waitForExistence(timeout: 30), "the guest screen as it was left")
+        XCTAssertEqual(state.label, "Running", "the same guest, still running")
+        XCTAssertEqual(try sh("getprop sys.boot_completed"), "1")
+        XCTAssertEqual(try sh("cat /proc/sys/kernel/random/boot_id"), boot, "the guest did not boot again")
+        app.buttons["guest.key.home"].tap()
+        let launcher = focused(contains: "com.android.launcher3/", timeout: 60)
+        XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
+        XCTAssertTrue(Self.wait(timeout: 30) { Self.framesShown(app) > before && Self.lit(display) > 0.2 },
+                      "frames shown after the return (\(Self.framesShown(app)), \(before) before the background), "
+                      + "the display lit (\(Self.lit(display)))")
+        attach(XCUIScreen.main.screenshot(), "back from the background")
+        XCTAssertEqual(state.label, "Running")
+    }
+
+    /// The frames the guest screen has shown (its status line's "N frames")
+    @MainActor
+    private static func framesShown(_ app: XCUIApplication) -> Int {
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' frames'")).firstMatch
+        guard line.exists, let m = line.label.firstMatch(of: /(\d+) frames/) else { return 0 }
+        return Int(m.1) ?? 0
     }
 
     /// An input method's composition, with VAN_UI_PINYIN=1: the current
@@ -209,7 +257,7 @@ final class GuestUITests: XCTestCase {
         let end = Date().addingTimeInterval(timeout)
         while !done() {
             if Date() >= end { return false }
-            Thread.sleep(forTimeInterval: 0.5)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
         return true
     }
