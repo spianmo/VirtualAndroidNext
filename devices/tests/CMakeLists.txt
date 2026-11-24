@@ -18,6 +18,7 @@ set(VAN_DEVICES_TESTS
     virtio_console
     virtio_input
     virtio_net
+    virtio_snd
     battery
     sync
     pipe

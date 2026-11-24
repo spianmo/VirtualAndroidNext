@@ -14,7 +14,7 @@ engine or the runtime.
 | `include/van/devices/guest_memory.h` | `GuestMemory` (guest-physical regions, bounds-checked access) |
 | `include/van/devices/clock.h`, `event_loop.h` | `Clock`, `Scheduler`, `Timer`, `Executor`, `EventLoop` |
 | `include/van/devices/fdt.h` | FDT tree, writer (version 17) and strict reader (16 and 17) |
-| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard); the device IDs, virtio-snd's and mac80211_hwsim's among them |
+| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard), virtio-snd (+ `SoundBackend`); the device IDs, mac80211_hwsim's among them |
 | `include/van/devices/goldfish/` | goldfish_battery, goldfish_sync, goldfish_pipe v2 + pipe core, goldfish_address_space |
 | `include/van/devices/android_pipe.h` | the AndroidPipe service ABI (C) |
 | `include/van/devices/pl031.h` | PL031 RTC |
@@ -233,6 +233,41 @@ memory the device does not own); the device calls it with its lock held.
   (0627:0001) with exactly the keys of `/vendor/usr/keylayout/qwerty2.kl`,
   LEDs on the status queue, no EV_REP (Android repeats keys itself);
   KEY_HOMEPAGE (172) is sent as KEY_HOME (102), the layout's only Home key.
+- **virtio-snd** (`VirtioSound`, ID 25, the stock board's sound card from
+  API 33 on): one output stream (id 0) and one input stream (id 1) of one
+  function group (nid 0), so Linux's `sound/virtio` makes them card 0,
+  device 0 (`pcmC0D0p`, `pcmC0D0c`), the device the image's tinyalsa audio
+  HAL opens; S16 at 8000, 11025, 16000, 22050, 32000, 44100 or 48000 Hz,
+  1 or 2 channels; no jacks, channel maps or control elements
+  (`VIRTIO_SND_F_CTLS` not offered; the HAL's mixer controls are optional).
+  The control queue answers PCM_INFO, SET_PARAMS, PREPARE, START, STOP
+  and RELEASE at once (BAD_MSG for a malformed request, an item that does
+  not exist or the wrong state, NOT_SUPP for an unsupported format, rate,
+  channel count or feature and for the control elements' and unknown
+  requests); event buffers stay with the driver. An I/O message of a
+  stream with parameters waits in its stream (BAD_MSG at once otherwise);
+  a running stream completes them on the `Clock` through the
+  `Scheduler`, as the image's tinyalsa HAL (whose threads keep to the
+  guest's clock) needs them: an output message when its end is reached,
+  an input message 20 ms before its end (its whole buffer written, the
+  status at its end), the host's capture after 30 ms of silence at the
+  stream's start (the lead and the host's quantum); the guest's last
+  queued message is held, at most 200 ms, until it queues another, so a
+  guest that falls behind sees no xrun (ALSA's playback drained or
+  capture full) and no stream restart; a stream whose cursor fell more
+  than 60 ms behind (an underrun, an overrun) goes on from now without a
+  burst and an input stream drops what the backend holds; STOP keeps the
+  messages, PREPARE, SET_PARAMS and RELEASE complete them before they
+  answer. Pacing ported from the previous VirtualAndroid project's
+  `hw/android/va_audio.c`. The embedder's `SoundBackend` gets each
+  START's direction, rate and channels, the frames of every output
+  message (what it does not take is dropped, counted) and gives those of
+  every input message (the rest silence); without one, or when it does
+  not take a direction, the stream plays to and records paced silence.
+  The backend's direction stops 500 ms after STOP or RELEASE unless the
+  stream starts again in the same format (ALSA's xrun recovery, a pause),
+  at once at a device reset or unbind. The backend is called with the
+  transport lock held.
 - **goldfish_battery**: every register of the upstream driver; `update()`
   raises AC/BATTERY_STATUS_CHANGED for the fields that changed.
 - **goldfish_sync**: the ACK driver's protocol; host API as the renderer's
@@ -327,8 +362,8 @@ the default boards' layout and device tree do not change: `console2` with
 `console2_ports` is a second virtio-console the board owns, right after
 the first (qemu-props names a port's device by its name, so a name may
 appear on one console only; `create()` fails otherwise); `sound` and
-`wifi` are the embedder's virtio-snd and virtio mac80211_hwsim models,
-whose device IDs `create()` checks (25 and 29).
+`wifi` are the embedder's virtio-snd (`VirtioSound`) and virtio
+mac80211_hwsim models, whose device IDs `create()` checks (25 and 29).
 
 `BoardOptions::for_api_level(api)` is a default for tools and tests, not a
 second profile: the MMIO pipe on 28-32, goldfish_address_space and
@@ -351,9 +386,15 @@ Unit tests drive each model as its Linux driver does, against fake guest
 memory (`tests/support/`: the virtio-mmio driver and split rings, the
 console guest of `virtio_console.c`, and the vsock guest of
 `virtio_transport.c`, which also checks the host's credit).
-The vsock, pipe-over-vsock, net and console tests also run host threads
-against the device, and `devices-teardown` destroys transports and the
-board under host threads; run them under ThreadSanitizer on the build
+The vsock, pipe-over-vsock, net, console and virtio-snd tests also run
+host threads against the device (`devices-virtio_snd`: the control
+queries, a stream's states, paced output and input on a manual clock,
+the input's lead and pre-roll, the last message held, underrun, overrun,
+a backend that takes nothing, BAD_MSG, the flushes, then real time on two
+loops with host threads and the transport destroyed with messages in
+flight), and `devices-teardown`
+destroys transports and the board under host threads; run them under
+ThreadSanitizer on the build
 server (`-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-fsanitize=thread
 -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread`) and under `host-asan`.
 `devices-dtb-dtc` (tooling) decompiles the board DTB with `dtc`, checks
