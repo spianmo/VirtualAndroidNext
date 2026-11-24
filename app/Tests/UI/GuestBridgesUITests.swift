@@ -22,6 +22,11 @@
 //    (attached); upright again, along +y;
 //  - the battery: dumpsys battery's level and AC power are what UIDevice
 //    says here (unknown: 100 % on AC);
+//  - vibration: the runtime set the guest's vibrate_input_devices to 1
+//    (its one guest setting, through the guest's adbd after the boot), and
+//    a guest vibration (cmd vibrator_manager synced oneshot), which
+//    dumpsys vibrator_manager shows forwarded to the input devices,
+//    reaches the app's haptics (the guest screen's "1 vibration");
 //  - WebView: the licences screen (android.settings.LICENSE) opens in the
 //    HTML viewer, which keeps the focus for 15 s with no ANR of it or of
 //    WebView (attached).
@@ -139,6 +144,18 @@ final class GuestBridgesUITests: XCTestCase {
         }
         XCTAssertTrue(battery.ok, "dumpsys battery has level \(want.level), AC powered \(want.ac) "
                       + "(UIDevice: \(level), \(batteryState.rawValue)): \(battery.last)")
+
+        // vibration: the runtime's one guest setting, then a guest
+        // vibration to the app's haptics
+        let setting = GuestAdb.poll(port: port, "settings get system vibrate_input_devices", timeout: 240,
+                                    interval: 5) { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "1" }
+        XCTAssertTrue(setting.ok, "the runtime set vibrate_input_devices to 1: \(setting.last)")
+        _ = try sh("cmd vibrator_manager synced -f -d van-ui-test oneshot -a 300 200")
+        let subtitle = app.staticTexts["guest.subtitle"]
+        let vibrated = expectation(for: NSPredicate(format: "label CONTAINS 'vibration'"), evaluatedWith: subtitle)
+        wait(for: [vibrated], timeout: 30)
+        let record = try sh("dumpsys vibrator_manager | grep van-ui-test")
+        XCTAssertTrue(record.contains("forwarded_to_input_devices"), "forwarded to the input devices: \(record)")
 
         // WebView: the licences in the HTML viewer, no ANR
         _ = try sh("input keyevent KEYCODE_HOME")

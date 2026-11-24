@@ -12,7 +12,10 @@
 // before a boot (what to ask, the plan, the fingerprint's finger); the
 // van_vm_host a plan makes (module VanVMTypes: van/vm.h's types) and its
 // callbacks reaching the bridges, everything off after stopAll(); the
-// battery's and the location's conversions; the haptics' pulse; the
+// battery's and the location's conversions; the haptics' pulse and the
+// guest's vibrations through van_vm_host.vibrate to them on the main
+// queue, only while the runs are open and in the foreground, a vibration
+// still playing stopped once at the runs' end and in the background; the
 // per-instance switches in settings.json; a bounded await.
 import AVFoundation
 import CoreLocation
@@ -63,6 +66,12 @@ private final class RecordingSink: GuestPeripheralSink, @unchecked Sendable {
     func fingerprint(_ finger: Int32) {}
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int { 0 }
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int { frames }
+}
+
+/// What GuestHaptics.onPlay reported
+@MainActor
+private final class PlayLog {
+    var counts: [Int] = []
 }
 
 private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
@@ -491,6 +500,78 @@ final class GuestBridgesTests: XCTestCase {
         h.stop()
         XCTAssertEqual(h.counts.vibrations, 1)
         XCTAssertEqual(h.counts.stops, 1)
+    }
+
+    /// The guest's vibrations through van_vm_host.vibrate (the runtime's
+    /// thread) to the haptics on the main queue, only while the runs are
+    /// open and in the foreground; the runs' end and the background stop a
+    /// vibration that may still play (balanced), and nothing plays after
+    @MainActor
+    func testHapticsFromTheGuestBalanced() throws {
+        let bridges = GuestBridges()
+        let haptics = bridges.haptics
+        let plays = PlayLog()
+        haptics.onPlay = { plays.counts.append($0) }
+        let host = bridges.makeHost(GuestPeripheralPlan())
+        XCTAssertEqual(host.version, VAN_VM_HOST_VERSION)
+        XCTAssertGreaterThanOrEqual(VAN_VM_HOST_VERSION, 2, "vibrate is version 2's")
+        let vibrate = try XCTUnwrap(host.vibrate, "every plan offers vibrate")
+        let opaque = UInt(bitPattern: host.opaque)
+        // a call on another thread, then the main queue drained up to it
+        func guestCall(_ ms: UInt32, _ amplitude: UInt32) {
+            let called = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                vibrate(UnsafeMutableRawPointer(bitPattern: opaque), ms, amplitude)
+                called.signal()
+            }
+            XCTAssertEqual(called.wait(timeout: .now() + 5), .success)
+            let drained = expectation(description: "the main queue")
+            DispatchQueue.main.async { drained.fulfill() }
+            wait(for: [drained], timeout: 5)
+        }
+        // before the runs: dropped, nothing reaches the bridge
+        guestCall(300, 200)
+        XCTAssertEqual(haptics.counts.played, 0)
+        XCTAssertEqual(haptics.counts.dropped, 1)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 0)
+
+        haptics.begin()
+        XCTAssertEqual(haptics.counts.dropped, 0, "counted from the start")
+        guestCall(300, 200)
+        guestCall(0, 0)  // the guest's stop before its end
+        XCTAssertEqual(haptics.counts.played, 1)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 1)
+        XCTAssertEqual(haptics.bridge.counts.stops, 1)
+        guestCall(0, 0)  // nothing plays: no second stop
+        XCTAssertEqual(haptics.bridge.counts.stops, 1)
+        // UINT32_MAX: until the next call (the bridge plays at most 30 s)
+        guestCall(UInt32.max, 255)
+        XCTAssertEqual(plays.counts, [1, 2])
+        // the runs end with it playing: stopped once, later calls drop
+        haptics.end()
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 2)
+        XCTAssertEqual(haptics.bridge.counts.stops, 2)
+        haptics.end()
+        XCTAssertEqual(haptics.bridge.counts.stops, 2, "balanced: one stop per vibration that played")
+        guestCall(300, 200)
+        XCTAssertEqual(haptics.counts.dropped, 1)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 2)
+
+        // the background stops what plays; none plays there
+        haptics.begin()
+        guestCall(500, 100)
+        haptics.setForeground(false)
+        XCTAssertEqual(haptics.bridge.counts.stops, 3)
+        guestCall(500, 100)
+        XCTAssertEqual(haptics.counts.played, 1)
+        XCTAssertEqual(haptics.counts.dropped, 1)
+        haptics.setForeground(true)
+        guestCall(500, 100)
+        XCTAssertEqual(haptics.counts.played, 2)
+        haptics.end()
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 4)
+        XCTAssertEqual(haptics.bridge.counts.stops, 4)
+        XCTAssertTrue(haptics.status.contains("played=2 dropped=1"), haptics.status)
     }
 
     // ---- settings, waits ----

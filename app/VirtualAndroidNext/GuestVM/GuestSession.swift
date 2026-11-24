@@ -7,8 +7,8 @@
 // clipboard both ways, the host's peripherals (GuestBridges: the
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
-// fingerprint sensor), the renderer's readback, a session log and the log
-// bundle. The guest's callbacks come on its threads and reach the main
+// fingerprint sensor, the guest's vibrations to the haptics while its runs
+// last), the renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -159,6 +159,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var configuration: GuestConfiguration?
     /// What the guest's runs get of the host's peripherals (the last start's)
     @Published private(set) var peripheralPlan: GuestPeripheralPlan?
+    /// The guest's vibrations the haptics played since the last start
+    @Published private(set) var vibrations = 0
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
 
@@ -211,6 +213,7 @@ final class GuestSession: ObservableObject {
 
     init() {
         box.session = self
+        bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
     }
 
     // ---- lifecycle ----
@@ -237,6 +240,7 @@ final class GuestSession: ObservableObject {
         guard !isActive else { return }
         configuration = config
         bootSeconds = nil
+        vibrations = 0
         phase = .starting
         detail = "Preparing the instance"
         preparing = true
@@ -335,8 +339,10 @@ final class GuestSession: ObservableObject {
             vmConfiguration = config
         }
         guard let vm else { return }
-        // the host's peripherals of this start's runs, and their pushes
+        // the host's peripherals of this start's runs, and their pushes;
+        // the guest's vibrations play until the runs end (runEnded)
         bridges.begin(plan)
+        bridges.haptics.begin()
         var host = bridges.makeHost(plan)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail("The host's peripherals: \(Self.text(error))")
@@ -374,6 +380,7 @@ final class GuestSession: ObservableObject {
         guard let handle = vm else { return }
         bridges.sink = nil
         bridges.stopAll()
+        bridges.haptics.end()
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
@@ -479,7 +486,9 @@ final class GuestSession: ObservableObject {
     /// runtime turned off what it could; the rest counts as off as well)
     private func runEnded() {
         for line in bridges.statusLines { log("at the end: \(line)") }
+        log("at the end: \(bridges.haptics.status)")
         bridges.stopAll()
+        bridges.haptics.end()
     }
 
     struct Info {
@@ -554,8 +563,10 @@ final class GuestSession: ObservableObject {
         guard on != foreground else { return }
         foreground = on
         // the host's sources pause in the background (the camera, motion,
-        // location, audio) and come back with what the guest has on
+        // location, audio) and come back with what the guest has on; a
+        // vibration stops, and none plays there
         bridges.setForeground(on)
+        bridges.haptics.setForeground(on)
         guard on else {
             framesHeld = 0
             return

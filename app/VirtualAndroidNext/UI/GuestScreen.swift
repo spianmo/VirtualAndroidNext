@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The running guest, full screen: its display (frames and touches,
-// GuestDisplayUIView) between a status bar (the state and the boot time,
-// Stop, a menu with the log bundle, the readback screenshot and the
+// GuestDisplayUIView) between a status bar (the state, the boot time and
+// the guest's vibrations the haptics played, Stop, a menu with the log bundle, the readback screenshot and the
 // host's clipboard pasted) and the Android navigation keys (Back, Home,
 // Recents: the virtio keyboard's keys) with the fingerprint sensor (a
 // touch, checked with Face ID or Touch ID where the device has it set up)
@@ -82,6 +82,7 @@ struct GuestScreen: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .accessibilityIdentifier("guest.subtitle")
             }
             Spacer()
             Menu {
@@ -114,6 +115,9 @@ struct GuestScreen: View {
         if let s = session.bootSeconds { parts.append(String(format: "booted in %.0f s", s)) }
         if session.vcpus > 0 { parts.append("\(session.vcpus) vCPUs") }
         if session.frames > 0 { parts.append("\(session.frames) frames") }
+        if session.vibrations > 0 {
+            parts.append(session.vibrations == 1 ? "1 vibration" : "\(session.vibrations) vibrations")
+        }
         return parts.isEmpty ? "Android in this app" : parts.joined(separator: " · ")
     }
 

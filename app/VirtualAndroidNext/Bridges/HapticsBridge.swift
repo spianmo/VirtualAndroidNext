@@ -5,8 +5,8 @@
 // (Apache-2.0; LICENSES/README.md). Changed for VirtualAndroidNext: an
 // amplitude (Android's 1..255) sets the intensity; a vibration of 0 ms or
 // amplitude 0 stops the one playing; UIImpactFeedbackGenerator where Core
-// Haptics has no engine. Not connected to the guest yet: van/vm.h has no
-// vibration callback (the board's vibration path is a later item).
+// Haptics has no engine; the guest's calls come through GuestHaptics
+// (van_vm_host.vibrate, on the main queue).
 //
 // The guest's vibrator -> a Core Haptics continuous event of the asked
 // length and intensity.

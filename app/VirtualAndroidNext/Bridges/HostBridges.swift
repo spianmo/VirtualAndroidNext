@@ -5,15 +5,18 @@
 // (Apache-2.0; LICENSES/README.md). Changed for VirtualAndroidNext: the
 // callbacks are van/vm.h's van_vm_host (one versioned struct, taken at the
 // next start) instead of va_host.h's; the pushes go to a GuestPeripheralSink
-// (the run in progress); the clipboard is GuestSession's own.
+// (the run in progress); the clipboard is GuestSession's own; the guest's
+// vibrations (vibrate, host version 2) go to GuestHaptics.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
-// camera and audio, as one plan of a start offers them. The runtime calls
-// the callbacks on the guest's threads (the pipe services' thread with its
-// lock held, or the sound device's): every one only records what it got
-// and hops to its bridge's own queue (no Core Motion, AVFoundation or Core
-// Location call inline). Pushes go the other way through `sink`. The haptics
-// bridge stands alone (van/vm.h has no vibration callback yet).
+// camera, audio and haptics, as one plan of a start offers them. The
+// runtime calls the callbacks on the guest's threads (the pipe services'
+// thread with its lock held, the sound device's, or the device models'
+// event loop for vibrate): every one only records what it got and hops to
+// its bridge's own queue (no Core Motion, AVFoundation, Core Location or
+// Core Haptics call inline; vibrate to the main queue). Pushes go the
+// other way through `sink`. GuestSession opens and closes the haptics with
+// its runs.
 import Foundation
 #if canImport(VanVM)
 import VanVM
@@ -28,6 +31,7 @@ final class GuestBridges: @unchecked Sendable {
     let battery: BatteryBridge
     let camera: CameraBridge
     let audio: AudioBridge
+    let haptics = GuestHaptics()
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -145,6 +149,11 @@ final class GuestBridges: @unchecked Sendable {
         h.audio_stream = { opaque, dir, on, rate, channels in
             guard let d = AudioBridge.Direction(rawValue: dir) else { return }
             GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))
+        }
+        // every plan: the haptics play where the device has them (the
+        // runtime then sets the guest's vibrate_input_devices once)
+        h.vibrate = { opaque, durationMs, amplitude in
+            GuestBridges.from(opaque).haptics.guestVibrated(durationMs: durationMs, amplitude: amplitude)
         }
         return h
     }
