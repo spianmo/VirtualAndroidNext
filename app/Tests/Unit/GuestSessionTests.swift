@@ -9,7 +9,8 @@
 // before it, never across a key or a tap. Session: a stop while the
 // instance is prepared ends the start before the boot; a restart stops
 // the guest and runs its start once stopped (no screen involved), at once
-// when it is stopped or failed, and a failure drops it; a frame's surface
+// when it is stopped or failed, a failure drops it and a Stop meanwhile
+// cancels it; a frame's surface
 // is in use from the frame callback until it was shown, and the last
 // frame's until a newer one came; a display attached later (the guest
 // screen opened again) is shown the last frame at once; in the background
@@ -413,5 +414,37 @@ final class GuestSessionTests: XCTestCase {
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(restarts, 0)
         XCTAssertFalse(session.isActive)
+    }
+
+    /// A Stop while a restart waits for its stop (the guest screen's Stop
+    /// after its Restart) cancels the restart: the guest stays stopped
+    @MainActor
+    func testAStopCancelsTheRestart() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("van-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = configuration(dir, "first")
+        let record = Record()
+        let session = GuestSession()
+        session.start(first) {
+            record.add("prepare")
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        // in the prepare: the session log is this start's
+        try await waitWhile { record.all.isEmpty }
+        var restarts = 0
+        session.restart { restarts += 1 }
+        XCTAssertEqual(session.phase, .stopping)
+        session.stop()
+        try await waitWhile { session.isActive }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(session.phase, .stopped)
+        XCTAssertEqual(restarts, 0, "the Stop cancelled the restart")
+        let log = try String(contentsOf: first.logs.appendingPathComponent("session.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("restart asked") && log.contains("restart cancelled"), log)
+
+        // a restart after it is a restart again
+        session.restart { restarts += 1 }
+        XCTAssertEqual(restarts, 1)
     }
 }

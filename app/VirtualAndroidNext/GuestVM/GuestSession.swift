@@ -397,7 +397,17 @@ final class GuestSession: ObservableObject {
     }
 #endif
 
+    /// Stops the guest; a restart asked for before (restart()) is cancelled:
+    /// the guest stays stopped
     func stop() {
+        if restartStart != nil {
+            restartStart = nil
+            log("restart cancelled")
+        }
+        requestStop()
+    }
+
+    private func requestStop() {
         guard isActive else { return }
         if preparing {
             // no boot yet: the start ends once the prepare is over
@@ -420,12 +430,13 @@ final class GuestSession: ObservableObject {
 #endif
     }
 
-    /// Restarts the guest: an active one is stopped (stop()) and, once it is
-    /// stopped, `start` runs (the caller's start with the current settings:
-    /// a new display applies); a stopped or failed one starts at once. The
-    /// session holds the start, so the restart goes on when the guest screen
-    /// closes meanwhile; a stop that ends in a failure drops it (the failure
-    /// shows), and so does a newer restart's start, which replaces it.
+    /// Restarts the guest: an active one is stopped and, once it is stopped,
+    /// `start` runs (the caller's start with the current settings: a new
+    /// display applies); a stopped or failed one starts at once. The session
+    /// holds the start, so the restart goes on when the guest screen closes
+    /// meanwhile; a stop that ends in a failure drops it (the failure shows),
+    /// a Stop meanwhile (stop()) cancels it, and a newer restart's start
+    /// replaces it.
     func restart(_ start: @escaping @MainActor () -> Void) {
         guard isActive else {
             restartStart = nil
@@ -434,7 +445,7 @@ final class GuestSession: ObservableObject {
         }
         restartStart = start
         log("restart asked")
-        stop()
+        requestStop()
     }
 
     /// The restart's start, once the guest stopped (after the phase's change

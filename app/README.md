@@ -127,7 +127,8 @@ text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
 the start, a restart's start run only once the guest stopped (at once
-when it is stopped or failed; a failure drops it), a frame's surface in
+when it is stopped or failed; a failure drops it, a Stop meanwhile
+cancels it), a frame's surface in
 use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
 (Fit this screen for five screens and their safe areas, the window's
@@ -927,7 +928,8 @@ tabs), as on a phone whose whole screen is Android's:
   `guest.power.key`, KEY_POWER; Restart `guest.restart`, stop, then
   prepare and start again with the current settings (`GuestSession.restart`:
   the session holds the start until the guest stopped, so the restart goes
-  on when the guest screen closes meanwhile; a failure drops it; a new
+  on when the guest screen closes meanwhile; a failure drops it, a Stop
+  meanwhile cancels it; a new
   display applies: the process's renderer takes the display of each
   start, runtime/README.md, Android extension); Stop `guest.stop`,
   confirmed with `guest.stop.confirm`; Close `guest.close`, back to the
