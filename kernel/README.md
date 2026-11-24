@@ -179,12 +179,14 @@ emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
 `board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
 `SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
 emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
-not `UML_SOUND`, the host-audio relay). The board has neither the sound
-card nor the Wi-Fi device yet (`devices/README.md`): the guest gets
-`/sys/class/sound` without a card and the two virtio drivers. Without a
-controller on the port (a board without the Android extension), `hci0`'s
-reset times out, `hci0` is never listed, and the Bluetooth HAL re-reads the
-management socket's controller list for it without end, about one vCPU.
+not `UML_SOUND`, the host-audio relay). The runtime's board has the
+virtio-snd card where the image profile sets `sound` (API 33 and later;
+`devices/README.md`) and no hwsim radio yet; the board boot test's board
+has neither: the guest gets `/sys/class/sound` without a card and the two
+virtio drivers. Without a controller on the port (a board without the
+Android extension), `hci0`'s reset times out, `hci0` is never listed, and
+the Bluetooth HAL re-reads the management socket's controller list for it
+without end, about one vCPU.
 
 `android.fragment` follows AOSP `kernel/configs`
 `c/android-6.12/android-base.config` and `android-base-conditional.xml`; the

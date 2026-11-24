@@ -14,9 +14,11 @@ android = 17
 tier = 1
 
 [kernel]
-features += erofs_lz4 bpf_jit_sysctl bpf_jited_len dm_bow
+features += erofs_lz4 bpf_jit_sysctl bpf_jited_len dm_bow virtio_snd
 
 [devices]
+# the sound card, as the stock emulator's board has it from 33 on (VirtioSndCard)
+sound = 1
 # hvc2 "uwb" (UWB HAL) from 36 on
 console_ports = hvc hvc hvc:uwb port:bluetooth
 # the radio HAL's "modem" (android.hardware.radio-service.ranchu, 36 on) on

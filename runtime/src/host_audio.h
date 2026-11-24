@@ -20,6 +20,9 @@
 // stream that is off, moves nothing: the device plays to, or records,
 // paced silence itself. Each start is a new stream: what a ring holds of
 // the last one is never read as the new one's (the ring's generations).
+// The board's virtio-snd reaches the rings through HostAudioBackend (its
+// devices::virtio::SoundBackend), so the sound device's thread is the
+// thread of its transport's queue work or of its pacing timer.
 #pragma once
 
 #include <atomic>
@@ -27,6 +30,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+
+#include "van/devices/virtio/sound.h"
 
 namespace van::runtime::audio {
 
@@ -138,5 +143,27 @@ private:
 
 // The process's
 HostAudio& host_audio();
+
+// The board's virtio-snd on a HostAudio: its output stream is kOut, its
+// input kIn; every call is the device's side (real-time safe but start()
+// and stop(), which take the HostAudio's lock and call its listener)
+class HostAudioBackend final : public devices::virtio::SoundBackend {
+public:
+    explicit HostAudioBackend(HostAudio& audio) : audio_(audio) {}
+    bool start(uint8_t direction, uint32_t rate, uint32_t channels) override
+    {
+        return audio_.start(dir(direction), rate, channels);
+    }
+    void stop(uint8_t direction) override { audio_.stop(dir(direction)); }
+    size_t write(const int16_t* pcm, size_t frames) override { return audio_.device_write(pcm, frames); }
+    size_t read(int16_t* pcm, size_t frames) override { return audio_.device_read(pcm, frames); }
+
+private:
+    static Direction dir(uint8_t direction)
+    {
+        return direction == devices::virtio::snd::kDirectionOutput ? kOut : kIn;
+    }
+    HostAudio& audio_;
+};
 
 }  // namespace van::runtime::audio

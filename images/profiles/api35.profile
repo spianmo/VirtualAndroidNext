@@ -11,7 +11,11 @@ android = 15
 tier = 1
 
 [kernel]
-features += erofs_lz4 bpf_jit_sysctl cgroup1_memory
+features += erofs_lz4 bpf_jit_sysctl cgroup1_memory virtio_snd
+
+[devices]
+# the sound card, as the stock emulator's board has it from 33 on (VirtioSndCard)
+sound = 1
 
 [transport]
 pipe_device = goldfish_pipe_dprctd

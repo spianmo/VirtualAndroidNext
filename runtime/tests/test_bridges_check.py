@@ -29,7 +29,13 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play). The
+came more than 100 ms after the vibration, no rumble play); the
+audio stages: a guest playback whose tone reached the host's speaker
+with the speaker's output thread out of standby (and a playback that
+failed, a speaker that got silence or noise, a speaker thread in standby,
+an audio HAL that fell back to its null sink), a capture of the host's
+tone on the microphone's input thread (and a silent capture, a short one,
+no input thread, a host microphone never on). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -245,6 +251,40 @@ van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x
 van-rt: board: API 37, profile x
 van-rt: android: host sensor 0 on
 """
+
+
+FLINGER = """ ## BEGIN thread dump
+
+Output thread 0xb4000078a4d52790, name AudioOut_D, tid 536, type 0 (MIXER):
+  I/O handle: 13
+  Standby: {out_standby}
+  Sample rate: 48000 Hz
+  Output devices: 0x2 (AUDIO_DEVICE_OUT_SPEAKER)
+  Input device: 0 (AUDIO_DEVICE_NONE)
+   11-23 23:35:40.927 threadLoop_standby
+Output thread 0xb4000078a4c65790, name AudioOut_15, tid 579, type 0 (MIXER):
+  Standby: no
+  Output devices: 0x10000 (AUDIO_DEVICE_OUT_TELEPHONY_TX)
+  Input device: 0 (AUDIO_DEVICE_NONE)
+{input}Historical Thread Log 11-23 23:35:41.384 -
+- Input thread 0xb4000078a4be6a38, name AudioIn_E, tid 580, type 3 (RECORD):
+-   Standby: no
+-   Input device: 0x80000004 (AUDIO_DEVICE_IN_BUILTIN_MIC)
+
+ ## BEGIN setParameters dump
+"""
+FLINGER_INPUT = """Input thread 0xb4000078a4be7000, name AudioIn_2E, tid 900, type 3 (RECORD):
+  I/O handle: 46
+  Standby: no
+  Sample rate: 48000 Hz
+  Output devices:  (Empty device types)
+  Input device: 0x80000004 (AUDIO_DEVICE_IN_BUILTIN_MIC)
+"""
+
+
+def speaker_lines(n: int, rms: float, tone: float, tonal: int) -> str:
+    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * i:.3f} s: 48000 Hz, 24000 frames, rms {rms:.1f}, "
+                   f"{tone:.3f} at 1000 Hz, 0 silent, {tonal} of 25 windows tonal\n" for i in range(n))
 
 
 def main() -> int:
@@ -543,6 +583,62 @@ def main() -> int:
         expect("vibrate, earlier calls left out", 1,
                ["vibrate", dump, host, seen, ev, *common, "--before", write(d, "before.txt", host_vibrate(calls[:1]))],
                "2 host vibrations of 300 ms")
+
+        # audio-out: the probe's playback and the host's speaker
+        play_ok = write(d, "play.txt", "probe: play rate 48000 channels 2 frames 192000 xruns 0 result AAUDIO_OK\n")
+        speaker = write(d, "speaker.txt", "van-run-bridges: audio out on 48000 Hz, 2 channels\n" +
+                        speaker_lines(8, 2900.0, 0.998, 25))
+        flinger_out = write(d, "flinger-out.txt", FLINGER.format(out_standby="no", input=""))
+        hal_ok = write(d, "logcat-ok.txt", "11-24 10:00:00.000  400  400 I audiohal: stream opened\n")
+        expect("audio-out", 0, ["audio-out", play_ok, speaker, "--flinger", flinger_out, "--logcat", hal_ok],
+               "200 of 200 20 ms windows")
+        play_bad = write(d, "play-bad.txt",
+                         "probe: play rate 48000 channels 2 frames 0 xruns 0 result AAUDIO_ERROR_INTERNAL\n")
+        expect("audio-out: a playback that failed", 1, ["audio-out", play_bad, speaker], "did not play")
+        expect("audio-out: silence at the speaker", 1,
+               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 50")
+        expect("audio-out: noise at the speaker", 1,
+               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 50")
+        # a glitchy guest: 2 windows in every 25, 16 in all (fails), 7 in every 25, 56 in all (passes)
+        expect("audio-out: a few windows of the tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.2, 2))], "fewer than 50")
+        expect("audio-out: enough windows of a glitchy tone", 0,
+               ["audio-out", play_ok, write(d, "speaker-h.txt", speaker_lines(8, 270.0, 0.3, 7))], "56 of 200")
+        expect("audio-out: the speaker thread in standby", 1,
+               ["audio-out", play_ok, speaker, "--flinger",
+                write(d, "flinger-standby.txt", FLINGER.format(out_standby="yes", input=""))],
+               "no output thread on AUDIO_DEVICE_OUT_SPEAKER")
+        hal_null = write(d, "logcat-null.txt",
+                         "11-24 10:00:00.000  400  400 W android.hardware.audio.service.ranchu: "
+                         "createDevicePortSink:391 failed to create alsa sink for 'AUDIO_DEVICE_OUT_SPEAKER'; "
+                         "creating NullSink instead.\n")
+        expect("audio-out: the HAL's null sink", 1, ["audio-out", play_ok, speaker, "--logcat", hal_null],
+               "audio HAL:")
+        # audio-in: the probe's capture of the host's tone
+        rec_ok = write(d, "record.txt", "probe: record rate 48000 channels 1 frames 192000 rms 5791.0 tone1k 0.999 "
+                       "windows 175 tonal 175 xruns 0 result AAUDIO_OK\n")
+        flinger_in = write(d, "flinger-in.txt", FLINGER.format(out_standby="yes", input=FLINGER_INPUT))
+        host_log = write(d, "kernel.log", "van-run-bridges: audio in on 48000 Hz, 1 channels\n")
+        expect("audio-in", 0, ["audio-in", rec_ok, "--flinger", flinger_in, "--logcat", hal_ok, "--host", host_log],
+               "an input thread on AUDIO_DEVICE_IN_BUILTIN_MIC")
+        expect("audio-in: silence", 1, ["audio-in", write(d, "record-0.txt", "probe: record rate 48000 channels 1 "
+                                        "frames 192000 rms 0.0 tone1k 0.000 windows 175 tonal 0 xruns 0 "
+                                        "result AAUDIO_OK\n")],
+               "not the host's tone")
+        expect("audio-in: noise", 1, ["audio-in", write(d, "record-n.txt", "probe: record rate 48000 channels 1 "
+                                      "frames 192000 rms 5000.0 tone1k 0.010 windows 175 tonal 3 xruns 0 "
+                                      "result AAUDIO_OK\n")],
+               "not the host's tone")
+        expect("audio-in: too short", 1, ["audio-in", write(d, "record-s.txt", "probe: record rate 48000 channels 1 "
+                                          "frames 48000 rms 5791.0 tone1k 0.999 windows 25 tonal 25 xruns 0 "
+                                          "result AAUDIO_OK\n")],
+               "did not record")
+        expect("audio-in: no input thread (only a closed one)", 1, ["audio-in", rec_ok, "--flinger", flinger_out],
+               "no input thread")
+        expect("audio-in: the host's microphone never on", 1,
+               ["audio-in", rec_ok, "--host", write(d, "kernel-0.log", "van-run-bridges: audio out on 48000 Hz\n")],
+               "never on")
+        expect("audio-in: no probe line", 2, ["audio-in", write(d, "record-none.txt", "usage\n")])
 
         try:
             from PIL import Image

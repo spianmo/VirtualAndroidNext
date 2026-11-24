@@ -450,8 +450,9 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(ports[3].get_string("name"), std::string("bluetooth"));
     CHECK(!ports[3].at("console").as_bool());
     CHECK_EQ(ports[3].at("id").as_int(), std::int64_t(3));
-    // The second console with the radio HAL's "modem" (port 1: vport9p1);
-    // no profile turns on the peripheral devices without a model yet.
+    // The second console with the radio HAL's "modem" (port 1: vport9p1)
+    // and the sound card from API 33 on; no profile turns on the
+    // peripheral devices without a model yet.
     CHECK(dev.at("console2").as_bool());
     const auto &ports2 = dev.at("console2_ports").items();
     CHECK_EQ(ports2.size(), std::size_t(1));
@@ -460,7 +461,8 @@ TEST(prepare, api37_bootconfig_initrd_disks)
         CHECK_EQ(ports2[0].get_string("name"), std::string("modem"));
         CHECK(!ports2[0].at("console").as_bool());
     }
-    for (const char *k : {"sound", "wifi"})
+    CHECK(dev.at("sound").as_bool());
+    for (const char *k : {"wifi"})
         CHECK(!dev.at(k).as_bool());
     CHECK_EQ(boot.at("display").at("width").as_int(), std::int64_t(720));
     CHECK_EQ(boot.at("display").at("density").as_int(), std::int64_t(320));
@@ -491,6 +493,7 @@ TEST(prepare, api37_bootconfig_initrd_disks)
         BootInputs plain = back;
         plain.devices.console2 = false;
         plain.devices.console2_ports.clear();
+        plain.devices.sound = false;  // (API 37's boot.json has the sound card)
         std::string old_json = plain.to_json();
         for (const char *k : {"\"console2\": false,", "\"sound\": false,", "\"wifi\": false,",
                               "\"console2_ports\": [],"}) {

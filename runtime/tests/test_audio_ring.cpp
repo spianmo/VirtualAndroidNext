@@ -9,7 +9,8 @@
 // detach(); the rings carry each direction's frames; a stream change
 // skips the last stream's frames; the host's side and the device's side
 // on threads of their own while streams start and stop (also under
-// ThreadSanitizer on the build server).
+// ThreadSanitizer on the build server); the board's virtio-snd backend on
+// them (HostAudioBackend).
 #include <atomic>
 #include <cstdint>
 #include <thread>
@@ -149,6 +150,37 @@ TEST(streams_listener_and_balanced_off)
         {kOut, true, 48000, 2},  {kOut, false, 0, 0}, {kOut, true, 16000, 1}, {kOut, false, 0, 0},
         {kOut, true, 44100, 2},  {kIn, true, 48000, 1}, {kOut, false, 0, 0},  {kIn, false, 0, 0},
     };
+    CHECK(heard.events == want);
+}
+
+// The board's virtio-snd on the rings (HostAudioBackend): its output
+// stream is the speaker's, its input the microphone's
+TEST(the_sound_device_backend)
+{
+    namespace snd = van::devices::virtio::snd;
+    HostAudio a;
+    Heard heard;
+    HostAudioBackend b(a);
+    std::vector<int16_t> pcm(960, 0), out(960, 0);
+    CHECK(!b.start(snd::kDirectionOutput, 48000, 2));  // not attached: paced silence
+    a.attach(1u << kOut, listen, &heard);
+    CHECK(!b.start(snd::kDirectionInput, 48000, 1));  // the host has no microphone
+    REQUIRE(b.start(snd::kDirectionOutput, 48000, 2));
+    for (size_t i = 0; i < pcm.size(); i++) pcm[i] = static_cast<int16_t>(i);
+    CHECK_EQ(b.write(pcm.data(), 480), size_t{480});
+    CHECK_EQ(a.host_read(out.data(), 480, 2), size_t{480});
+    CHECK(out[0] == 0 && out[959] == 959);
+    b.stop(snd::kDirectionOutput);
+    CHECK(!a.streaming(kOut));
+    a.attach(3u, listen, &heard);
+    REQUIRE(b.start(snd::kDirectionInput, 16000, 1));
+    CHECK_EQ(a.host_write(pcm.data(), 160, 1), size_t{160});
+    CHECK_EQ(b.read(out.data(), 200), size_t{160});
+    CHECK(out[0] == 0 && out[159] == 159);
+    a.detach();
+    CHECK_EQ(b.read(out.data(), 200), size_t{0});
+    const std::vector<std::tuple<int, bool, uint32_t, uint32_t>> want = {
+        {kOut, true, 48000, 2}, {kOut, false, 0, 0}, {kIn, true, 16000, 1}, {kIn, false, 0, 0}};
     CHECK(heard.events == want);
 }
 
