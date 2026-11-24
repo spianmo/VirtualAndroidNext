@@ -11,7 +11,9 @@
 // again (Show Android) shows the launcher's last frame at once, though the
 // idle launcher posts none (a screenshot); a real tap on the launcher's
 // Phone icon goes through UIKit's touches to the guest and the dialer takes
-// the focus (a screenshot); a tap on the dialer's search field (where
+// the focus (a screenshot; the tap at the icon's guest pixel in the display
+// of the guest's size, as `wm size` reports it, whichever display Settings
+// chose); a tap on the dialer's search field (where
 // uiautomator has it) focuses a text field, the keyboard button shows the
 // iOS keyboard, and text typed on it reaches the field: "android" as keys,
 // then CJK text (世界) through the guest's clipboard and paste (a
@@ -30,8 +32,6 @@ import UIKit
 import XCTest
 
 final class GuestUITests: XCTestCase {
-    /// The display's guest pixels (the default display, 720 x 1280)
-    private static let guestSize = CGSize(width: 720, height: 1280)
     private static let latin = "android"
     /// Pasted; the composition then commits 你好, which differs from it
     private static let cjk = "世界"
@@ -39,6 +39,10 @@ final class GuestUITests: XCTestCase {
 
     private var port: UInt16 = 15555
     private var pinyin = false
+    /// The guest display's pixels, as the guest reports them once it booted
+    /// (Settings' Display: 720 x 1280 by default, also 1080 x 1920 or 1080 x
+    /// 2340), in which uiautomator's bounds and the touches are
+    private var guestSize = CGSize.zero
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -72,6 +76,8 @@ final class GuestUITests: XCTestCase {
         // the guest as it booted
         XCTAssertEqual(try sh("getenforce"), "Enforcing")
         XCTAssertEqual(try sh("nproc"), "4", "the runtime's default vCPUs")
+        let size = try sh("wm size")
+        guestSize = try XCTUnwrap(Self.physicalSize(size), "the guest display's size: \(size)")
         // the launcher settles after the boot completed: it has the focus
         // (no dialog over it, such as an ANR's) and its hotseat's Phone icon
         // is laid out
@@ -248,6 +254,13 @@ final class GuestUITests: XCTestCase {
         return out
     }
 
+    /// The physical size of `wm size`'s output ("Physical size: 1080x1920")
+    static func physicalSize(_ out: String) -> CGSize? {
+        guard let m = out.firstMatch(of: /Physical size: (\d+)x(\d+)/),
+              let w = Double(m.1), let h = Double(m.2), w > 0, h > 0 else { return nil }
+        return CGSize(width: w, height: h)
+    }
+
     /// The centre of a node's bounds ("[x1,y1][x2,y2]", display pixels)
     static func center(_ node: [String: String]) -> CGPoint? {
         let v = (node["bounds"] ?? "").split(whereSeparator: { "[],".contains($0) }).compactMap { Double($0) }
@@ -304,8 +317,8 @@ final class GuestUITests: XCTestCase {
     @MainActor
     private func tap(_ display: XCUIElement, at p: CGPoint) {
         let frame = display.frame
-        let scale = min(frame.width / Self.guestSize.width, frame.height / Self.guestSize.height)
-        let shown = CGSize(width: Self.guestSize.width * scale, height: Self.guestSize.height * scale)
+        let scale = min(frame.width / guestSize.width, frame.height / guestSize.height)
+        let shown = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
         let x = (frame.width - shown.width) / 2 + p.x * scale
         let y = (frame.height - shown.height) / 2 + p.y * scale
         display.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
