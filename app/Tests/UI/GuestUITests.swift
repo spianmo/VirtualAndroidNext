@@ -46,8 +46,12 @@
 // that. Back leaves the dialer for the launcher, Home held sends Recents
 // once (also with the finger moving a little) and a Home tapped right
 // after it goes too, Home held opens Recents (the launcher's overview),
-// Home closes it, and the volume keys raise and lower the guest's music
-// volume (screenshots). The settings sheet shows
+// Home closes it; one tap through UIKit's touches on the middle of
+// Android's own navigation bar's Home key (over the home indicator, where
+// the window holds back the end of a touch from the view) leaves the
+// dialer for the launcher, and so does its Back key (a screenshot); the
+// volume keys raise and lower the guest's music volume (screenshots). The
+// settings sheet shows
 // the app's CPU share, memory and the guest's frame rate, sampled while it
 // is open, and its toggle shows them over the display, clear of the panel
 // (screenshots), and hides them again. With the device turned to
@@ -202,6 +206,7 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(running(app, timeout: 30), "still running: \(state(app))")
 
         try navigationKeys(app)
+        try navigationBar(app, display: display, phone: icon)
         try volumeKeys(app)
         try statistics(app, display: display)
         try landscape(app, display: display)
@@ -413,6 +418,39 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(closed.ok, "Recents closed after Home")
         let launcher = focused(contains: "com.android.launcher3/", timeout: 30)
         XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
+    }
+
+    /// Android's own navigation bar, drawn edge to edge over the home
+    /// indicator, through UIKit's touches (not the panel's keys): one tap
+    /// on its Home key's middle (where the window holds back the end of a
+    /// touch from the view about 0.4 s, longer than Android's long press)
+    /// leaves the dialer for the launcher, a tap and not a long press; then
+    /// its Back key leaves the dialer (up to three taps: the dialer may
+    /// show its search first)
+    @MainActor
+    private func navigationBar(_ app: XCUIApplication, display: XCUIElement, phone: CGPoint) throws {
+        for (key, taps) in [(":id/home", 1), (":id/back", 3)] {
+            tap(display, at: phone)
+            let dialer = focused(contains: "com.android.dialer/", timeout: 60)
+            XCTAssertTrue(dialer.ok, "the dialer has the focus after the tap on Phone: \(dialer.last)")
+            let laidOut = GuestAdb.poll(port: port, Self.windowsDump, timeout: 60, interval: 3) {
+                Self.navigationKey($0, key) != nil
+            }
+            let rect = try XCTUnwrap(Self.navigationKey(laidOut.last, key), "the navigation bar's \(key)")
+            let middle = CGPoint(x: rect.midX, y: rect.midY)
+            // (the dialer settled)
+            Thread.sleep(forTimeInterval: 2)
+            var launcher = (ok: false, last: "")
+            for _ in 0..<taps {
+                tap(display, at: middle)
+                launcher = focused(contains: "com.android.launcher3/", timeout: 15)
+                if launcher.ok { break }
+            }
+            XCTAssertTrue(launcher.ok, "the launcher has the focus after a tap on the navigation bar's \(key) at "
+                          + "\(middle) (\(Self.onScreen(middle, guestSize, display.frame)) points): \(launcher.last); "
+                          + "the guest's last touches: \(touches())")
+        }
+        attach(XCUIScreen.main.screenshot(), "navigation bar")
     }
 
     /// The volume keys raise and lower the guest's music volume (the first
@@ -756,7 +794,7 @@ final class GuestUITests: XCTestCase {
     /// The input dispatcher's last motion events (their actions and
     /// pointers in display pixels), for a failure's message
     private func touches() -> String {
-        let out = (try? sh("dumpsys input | grep -A12 RecentQueue | grep -oE 'action=[A-Z_]+|pointers=\\[[^]]*\\]'"))
+        let out = (try? sh("dumpsys input | grep -A12 RecentQueue | grep -oE 'eventTime=[0-9]+|action=[A-Z_]+|pointers=\\[[^]]*\\]'"))
         return out?.replacingOccurrences(of: "\n", with: " ") ?? "(none read)"
     }
 
@@ -962,6 +1000,12 @@ final class GuestUITests: XCTestCase {
     static func distance(_ a: [Double], _ b: [Double]) -> Double {
         guard a.count == b.count, !a.isEmpty else { return .infinity }
         return zip(a, b).map { abs($0 - $1) }.reduce(0, +) / Double(a.count)
+    }
+
+    /// A guest pixel's point on the screen, the display drawn at `frame`
+    static func onScreen(_ p: CGPoint, _ size: CGSize, _ frame: CGRect) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        return CGPoint(x: frame.minX + p.x * frame.width / size.width, y: frame.minY + p.y * frame.height / size.height)
     }
 
     /// A tap at a guest pixel of the display (the element is where it is drawn)

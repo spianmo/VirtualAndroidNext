@@ -351,11 +351,16 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
-  deferred. Touches on the guest screen's control panel and its handles
-  never reach the guest.
-  deferred. Below the display: Back, Home and Recents (the virtio keyboard's
-  KEY_BACK, KEY_HOME, KEY_APPSELECT), the fingerprint sensor (Host
-  bridges) and the keyboard button.
+  deferred. The display view takes them from a gesture recognizer of its
+  own that never recognizes (`GuestTouchRecognizer`: it cancels, delays
+  and prevents nothing), not from its own touch methods: the window's
+  home indicator gate holds back from the view the end of a touch near
+  the bottom edge's middle until it ruled out its own swipe (about 0.4 s
+  however short the tap, longer than Android's long press, whatever the
+  deferred edges and the home indicator's state), but not from a
+  recognizer, so a tap on Android's navigation bar there is a tap; a
+  touch the system takes for its own gesture lifts the finger. Touches on
+  the guest screen's control panel and its handles never reach the guest.
 - Orientation: the guest screen stays portrait whatever the device's
   orientation (the app's other screens rotate): the guest's display is
   the device's own, and Android rotates its content when its auto-rotate
@@ -544,7 +549,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   recent key events, the launcher with the focus; Home held with the
   finger moving 4 points (as a real finger does): one KEYCODE_APP_SWITCH,
   no KEYCODE_HOME, the launcher's overview (Recents) shown (a
-  screenshot), Home and the overview gone; volume up
+  screenshot), Home and the overview gone; Phone again and one tap
+  through the display's touches on the middle of Android's own
+  navigation bar's Home key (uiautomator's bounds, over the home
+  indicator), the launcher with the focus, then Phone and the navigation
+  bar's Back key (up to three taps) likewise (a screenshot); volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
   volume down three times and it lowered; the settings sheet's CPU share,
@@ -965,7 +974,8 @@ tabs), as on a phone whose whole screen is Android's:
   update from the earlier fit, or after another display), and turns them
   off early in a later boot whose display needs none (runtime/README.md,
   Host bridges). The navigation bar (three buttons, 120 pixels) is
-  drawn above the hidden home indicator's line, its keys on the screen.
+  drawn above the hidden home indicator's line, its keys on the screen;
+  a tap on them is a tap, also over the home indicator (Touch).
   An image without an overlay boots without it.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by

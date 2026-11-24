@@ -13,7 +13,11 @@
 // presented ("N frames presented": the UI tests read it, as frames that
 // came in the background were posted, not presented). Touches: every UIKit touch that
 // begins on the display is a guest finger (GuestTouchTracker) in display
-// pixels; one that leaves the display stays on its edge.
+// pixels; one that leaves the display stays on its edge. They come from a
+// gesture recognizer on the view (GuestTouchRecognizer), not the view's
+// own touch methods: the window holds back from the view the end of a
+// touch over the home indicator (about 0.4 s, Android's long press), not
+// from a recognizer.
 import IOSurface
 import Metal
 import QuartzCore
@@ -43,6 +47,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
         super.init(frame: frame)
         backgroundColor = .black
         isMultipleTouchEnabled = true
+        addGestureRecognizer(GuestTouchRecognizer(display: self))
         // one element whose touches go to the guest as they are
         isAccessibilityElement = true
         accessibilityIdentifier = "guest.display"
@@ -156,9 +161,16 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
         commands.commit()
     }
 
-    // ---- touches: each one a finger ----
+    // ---- touches: each one a finger (GuestTouchRecognizer's) ----
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    // The view's own touch methods take the touches and do nothing: the
+    // recognizer hands them over as they happen
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {}
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {}
+
+    fileprivate func fingersBegan(_ touches: Set<UITouch>) {
         onTouchBegan?()
         let g = geometry
         var fingers: [GuestFinger] = []
@@ -167,28 +179,21 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
                 fingers.append(f)
             }
         }
-        session?.touch(fingers)
+        send(fingers)
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    fileprivate func fingersMoved(_ touches: Set<UITouch>) {
         let g = geometry
         var fingers: [GuestFinger] = []
         for t in touches {
             guard let p = g.guestPoint(t.location(in: self), clamp: true) else { continue }
             if let f = tracker.moved(ObjectIdentifier(t), to: p) { fingers.append(f) }
         }
-        session?.touch(fingers)
+        send(fingers)
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        lift(touches)
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        lift(touches)
-    }
-
-    private func lift(_ touches: Set<UITouch>) {
+    /// Touches that ended or were cancelled: their fingers lifted
+    fileprivate func fingersEnded(_ touches: Set<UITouch>) {
         let g = geometry
         var fingers: [GuestFinger] = []
         for t in touches {
@@ -196,13 +201,77 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
                 fingers.append(f)
             }
         }
-        session?.touch(fingers)
+        send(fingers)
     }
 
-    /// Lifts every finger (the view goes away)
-    func liftAll() {
-        session?.touch(tracker.liftAll())
+    private func send(_ fingers: [GuestFinger]) {
+        if !fingers.isEmpty { session?.touch(fingers) }
     }
+
+    /// Lifts every finger (the view goes away, or the system took the
+    /// touches)
+    func liftAll() {
+        send(tracker.liftAll())
+    }
+}
+
+/// The display's touches as they happen: a gesture recognizer on the view
+/// that never recognizes, so it cancels, delays and prevents nothing, and
+/// hands each touch over to the view at once. The window's own recognizers
+/// hold back from the view the end of a touch over the home indicator
+/// until they ruled out the system's gesture (about 0.4 s however short the
+/// tap, Android's long press: its navigation bar's keys there would not
+/// work), but not from other recognizers. A touch the system takes (its
+/// own gesture) ends the recognizer's touches: their fingers are lifted.
+private final class GuestTouchRecognizer: UIGestureRecognizer {
+    private weak var display: GuestDisplayUIView?
+    /// The touches that began and did not end yet
+    private var live = Set<ObjectIdentifier>()
+
+    init(display: GuestDisplayUIView) {
+        self.display = display
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for t in touches { live.insert(ObjectIdentifier(t)) }
+        display?.fingersBegan(touches)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        display?.fingersMoved(touches)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+    }
+
+    /// The last touch ended: the recognizer fails (it never recognizes),
+    /// ready for the next ones
+    private func lift(_ touches: Set<UITouch>) {
+        display?.fingersEnded(touches)
+        for t in touches { live.remove(ObjectIdentifier(t)) }
+        if live.isEmpty { state = .failed }
+    }
+
+    /// Also when another recognizer took the touches: any finger still down
+    /// is lifted
+    override func reset() {
+        super.reset()
+        if !live.isEmpty {
+            live.removeAll()
+            display?.liftAll()
+        }
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 
 /// The display view in SwiftUI
