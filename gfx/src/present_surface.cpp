@@ -365,10 +365,15 @@ bool latest(uint64_t after, VanGfxSurfaceFrame* out)
     State& s = state();
     std::lock_guard lock(s.mu);
     if (s.latest >= kSurfaceCount || s.frames <= after) return false;
-    *out = VanGfxSurfaceFrame{0,          s.width,          s.height,
-                              s.latest,   kSurfaceCount,    kPixelFormatBGRA,
-                              s.slots[s.latest].surface, s.frames};
+    IOSurfaceRef surface = s.slots[s.latest].surface;
+    CFRetain(surface);
+    *out = VanGfxSurfaceFrame{0, s.width, s.height, s.latest, kSurfaceCount, kPixelFormatBGRA, surface, s.frames};
     return true;
+}
+
+void release(const VanGfxSurfaceFrame& frame)
+{
+    if (frame.surface) CFRelease(frame.surface);
 }
 
 }  // namespace van::gfx::surfaces

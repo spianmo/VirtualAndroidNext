@@ -450,7 +450,10 @@ struct van_bridge {
 	void (*set_fault_hook)(van_bridge_fault_fn hook);
 	/*
 	 * The kernel cannot go on (a panic): the host writes reason to its
-	 * log and ends the process abnormally. Does not return.
+	 * log and ends the run (on a vCPU outside an engine run: the other
+	 * vCPUs leave at their stop points, as on a stop request, and the
+	 * run fails with the panic's message) or else the process. Does not
+	 * return.
 	 */
 	void (*fatal)(const char *reason, uint64_t len);
 };

@@ -51,7 +51,9 @@
 // again. A stop request makes every vCPU park at its next idle wait, engine
 // run or timer change (none of them holds a host lock); once all of them
 // are parked at once, no kernel code runs and each one leaves the kernel (a
-// jump back to its carrier's start).
+// jump back to its carrier's start). The kernel's fatal end (a panic) on a
+// vCPU outside an engine run ends the run the same way, with the panic as
+// its error; elsewhere it ends the process.
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
@@ -75,6 +77,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -687,8 +690,54 @@ void write_all(int fd, const char* text, uint64_t len)
     }
 }
 
+// ---- the kernel's fatal end ----
+//
+// A panic of the kernel ends its run, not the process, where that is safe
+// (kernel_fatal()): the run's error is the panic's message, which the
+// kernel's log line "Kernel panic - not syncing: <message>" gave, else the
+// reason the kernel passed to fatal(). Written without a lock: the kernel
+// logs from any vCPU, also from its fault hook (a signal handler).
+constexpr std::string_view kPanicPrefix = "Kernel panic - not syncing: ";
+
+struct KernelEnd {
+    // the run's first panic line: 0 none, 1 being written, 2 written
+    std::atomic<int> panic_state{0};
+    char panic[200] = {};
+    // a vCPU took the kernel's fatal end: 0 no, 1 being written, 2 the
+    // reason is written
+    std::atomic<int> fatal_state{0};
+    char reason[200] = {};
+};
+
+KernelEnd g_end;
+
+// Copies [text, text + len) up to its first line break into out (a C
+// string)
+void copy_line(char* out, size_t size, const char* text, uint64_t len)
+{
+    size_t n = 0;
+    while (n < len && text[n] != '\n' && n + 1 < size) {
+        out[n] = text[n];
+        n++;
+    }
+    out[n] = 0;
+}
+
+void note_panic(const char* text, uint64_t len)
+{
+    const std::string_view s(text, static_cast<size_t>(len));
+    const size_t at = s.find(kPanicPrefix);
+    if (at == std::string_view::npos) return;
+    int none = 0;
+    if (!g_end.panic_state.compare_exchange_strong(none, 1, std::memory_order_acq_rel)) return;
+    const size_t from = at + kPanicPrefix.size();
+    copy_line(g_end.panic, sizeof(g_end.panic), text + from, len - from);
+    g_end.panic_state.store(2, std::memory_order_release);
+}
+
 void log_text(const char* text, uint64_t len)
 {
+    note_panic(text, len);
     if (g_host.log) g_host.log(g_host.log_opaque, text, len);
     else write_all(2, text, len);
 }
@@ -705,7 +754,8 @@ void log_line(const char* fmt, ...)
 
 int64_t random_bytes(void* buf, uint64_t len) { return plat::random_bytes(buf, len); }
 
-void fatal(const char* reason, uint64_t len)
+// The host cannot go on: the process ends
+[[noreturn]] void fatal(const char* reason, uint64_t len)
 {
     static const char prefix[] = "van-kernel: fatal: ";
     write_all(2, prefix, sizeof(prefix) - 1);
@@ -1441,6 +1491,60 @@ struct FaultLine {
     }
 };
 
+// The bridge's fatal(): the kernel cannot go on (a panic). On a vCPU's
+// carrier outside an engine run (inside one the kernel's page provider
+// runs in the middle of the engine's run) the run ends, not the process:
+// the reason is kept for the run's error, a stop is asked for, which every
+// other vCPU takes at its next stop point (the kernel's panic stopped them
+// already: secondaries returned to their carriers, vCPU 0 idles), and this
+// vCPU parks for good until every vCPU in the kernel is parked or gone
+// (park(); a vCPU that never parks gives up the run within the stop's
+// bound, as for a stop request), then leaves the kernel. No kernel code runs
+// under a host lock, so the stop's lock is free here also when the kernel's
+// fault hook (a signal handler) panics. Elsewhere the process ends.
+[[noreturn]] void kernel_fatal(const char* reason, uint64_t len)
+{
+    const int cpu = vcpu_of_thread();
+    Vcpu* v = cpu >= 0 ? &g_host.vcpus[cpu] : nullptr;
+    if (!v || !v->can_leave || v->in_guest.load(std::memory_order_acquire)) fatal(reason, len);
+    int none = 0;
+    if (g_end.fatal_state.compare_exchange_strong(none, 1, std::memory_order_acq_rel)) {
+        copy_line(g_end.reason, sizeof(g_end.reason), reason, len);
+        g_end.fatal_state.store(2, std::memory_order_release);
+    }
+    FaultLine l;
+    l.put("van-kernel: the kernel's fatal end on vCPU ");
+    l.dec(static_cast<uint64_t>(cpu));
+    l.put(": ");
+    l.put(g_end.panic_state.load(std::memory_order_acquire) == 2 ? g_end.panic : "");
+    l.put(g_end.panic_state.load(std::memory_order_acquire) == 2 ? "; " : "");
+    l.put("the run ends\n");
+    log_text(l.buf, l.len);
+    {
+        std::lock_guard<std::mutex> lock(g_stop.lock);
+        if (!g_host.stop_requested.load(std::memory_order_relaxed)) {
+            g_stop.requested_at = plat::monotonic_ns();
+            g_host.stop_requested.store(true, std::memory_order_release);
+        }
+        if (!g_stop.ending)
+            for (unsigned i = 0; i < g_host.ncpus; i++)
+                if (static_cast<int>(i) != cpu) wake_vcpu(i);
+    }
+    g_stop.cv.notify_all();
+    while (!park()) beat(*v);
+    siglongjmp(v->leave, 1);
+}
+
+// The run's error after the kernel's fatal end ("" without one)
+std::string kernel_end_error()
+{
+    if (g_end.fatal_state.load(std::memory_order_acquire) == 0) return "";
+    if (g_end.panic_state.load(std::memory_order_acquire) == 2)
+        return std::string("the kernel panicked: ") + g_end.panic;
+    const char* reason = g_end.fatal_state.load(std::memory_order_acquire) == 2 ? g_end.reason : "";
+    return std::string("the kernel's fatal end: ") + reason;
+}
+
 // A fault that kills the process: its signal, pc, fault address, the
 // thread (a vCPU or another, with its system id and name), lr, sp and the
 // frame chain's return addresses, the kernel's text, and the process's
@@ -2020,7 +2124,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     b.vcpu_kick = vcpu_kick;
     b.vcpu_hint = vcpu_hint;
     b.set_fault_hook = set_fault_hook;
-    b.fatal = fatal;
+    b.fatal = kernel_fatal;
     return true;
 }
 
@@ -2191,6 +2295,9 @@ void reset_run()
     g_host.profile_due.store(false);
     g_entry.result = 0;
     g_entry.error.clear();
+    g_end.panic_state.store(0, std::memory_order_release);
+    g_end.fatal_state.store(0, std::memory_order_release);
+    g_end.panic[0] = g_end.reason[0] = 0;
     std::lock_guard<std::mutex> lock(g_stop.lock);
     g_stop.parked = 0;
     g_stop.leave = false;
@@ -2278,7 +2385,15 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         watchdog_stop();
         ended = join_secondaries() && ended;
         result = g_entry.result;
-        if (!ended) set_error(error, error_size, "a vCPU did not leave the kernel on the stop request");
+        // the kernel's fatal end: the run failed with its reason
+        const std::string end = kernel_end_error();
+        if (!end.empty()) result = -1;
+        if (!ended)
+            set_error(error, error_size,
+                      (end.empty() ? std::string() : end + "; ")
+                          .append("a vCPU did not leave the kernel on the stop request")
+                          .c_str());
+        else if (!end.empty()) set_error(error, error_size, end.c_str());
         else if (result < 0 && !g_entry.error.empty()) set_error(error, error_size, g_entry.error.c_str());
         else if (result < 0) set_error(error, error_size, "the kernel refused the bridge table");
         if (!ended) result = -1;
@@ -2328,6 +2443,8 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
                  static_cast<unsigned long long>(g_clock.sleeps()),
                  static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
     if (result == VAN_KERNEL_HOST_STOPPED) log_line("van-kernel: the kernel left on a stop request\n");
+    if (g_end.fatal_state.load(std::memory_order_acquire))
+        log_line("van-kernel: the run ended on the kernel's fatal end; the kernel may run again in this process\n");
     std::lock_guard<std::mutex> lock(g_stop.lock);
     g_host.stop_requested.store(false, std::memory_order_release);
     g_host.running.store(false, std::memory_order_release);

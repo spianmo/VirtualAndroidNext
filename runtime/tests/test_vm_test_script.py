@@ -22,7 +22,11 @@ on a stand-in probe and guest with a simulated clock:
   - check_host_off(): the host callbacks a run turned on (sensors,
     location, cameras) all off before its REBOOTING or STOPPED line passes
     (an off after STOPPING too), one still on there fails, and so does a
-    run without that state.
+    run without that state;
+  - a probe that ends (a process that aborts, as the app did when a
+    kernel panic reached abort()): Probe.wait_state() and Guest.wait() fail
+    within seconds with its exit status, not at their timeouts, and a state
+    among the probe's last lines still counts.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -84,6 +88,9 @@ class World:
 class FakeProbe:
     def __init__(self, world: World) -> None:
         self.world = world
+
+    def alive(self) -> None:
+        pass
 
     def frames(self) -> tuple[int, int]:
         n = int(self.world.host)
@@ -261,7 +268,48 @@ def host_offs() -> None:
     check("no state 4" in got, f"no REBOOTING fails ({got!r})")
 
 
+def probe_ends() -> None:
+    """A real Probe on stand-in processes that end: answers within seconds,
+    on the real clock (before main() replaces vm-test.py's)"""
+    scratch = os.environ.get("VAN_TEST_SCRATCH") or tempfile.mkdtemp()
+    os.makedirs(scratch, exist_ok=True)
+    err = os.path.join(scratch, "probe-ends.err")
+    aborts = "import os; print('ready', flush=True); print('state 1 0', flush=True); os.abort()"
+    probe = vt.Probe([sys.executable, "-I", "-c", aborts], err)
+    t0 = vt.time.monotonic()
+    try:
+        probe.wait_state(3, 60)
+        got = "returned"
+    except vt.Failure as e:
+        got = str(e)
+    took = vt.time.monotonic() - t0
+    check(got.startswith("the probe ended with status -6") and took < 15,
+          f"wait_state() fails at once when the probe aborts ({got!r}, {took:.1f} s)")
+    guest = vt.Guest(probe)
+    t0 = vt.time.monotonic()
+    try:
+        guest.wait("the boot", lambda: guest.sh("getprop sys.boot_completed").strip() == "1", 60, 1)
+        got = "returned"
+    except vt.Failure as e:
+        got = str(e)
+    took = vt.time.monotonic() - t0
+    check(got.startswith("the probe ended with status -6") and took < 15,
+          f"Guest.wait() fails at once when the probe ended ({got!r}, {took:.1f} s)")
+    probe.close()
+    last = "print('ready', flush=True); print('state 3 0', flush=True)"
+    probe = vt.Probe([sys.executable, "-I", "-c", last], err)
+    probe.p.wait(timeout=30)
+    probe.ended.wait(timeout=30)
+    try:
+        got = str(probe.wait_state(3, 60)[1])
+    except vt.Failure as e:
+        got = str(e)
+    check(got == "3", f"a state among the last lines of a probe that ended counts ({got!r})")
+    probe.close()
+
+
 def main() -> int:
+    probe_ends()
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
     # which a world of steady rates never gives; the checks of the windows

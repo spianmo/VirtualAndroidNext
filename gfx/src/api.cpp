@@ -35,6 +35,11 @@ Global& global()
     return *g;
 }
 
+bool display_ok(uint32_t width, uint32_t height)
+{
+    return width && height && width <= VAN_GFX_MAX_DISPLAY && height <= VAN_GFX_MAX_DISPLAY;
+}
+
 bool check_config(const VanGfxConfig* c)
 {
     if (!c || c->struct_size < sizeof(VanGfxConfig) || c->abi_version != VAN_GFX_ABI_VERSION) {
@@ -45,8 +50,7 @@ bool check_config(const VanGfxConfig* c)
         gfx_log(VAN_GFX_LOG_ERROR, "van_gfx_init: pipe host incomplete");
         return false;
     }
-    if (!c->display_width || !c->display_height || c->display_width > 8192 ||
-        c->display_height > 8192) {
+    if (!display_ok(c->display_width, c->display_height)) {
         gfx_log(VAN_GFX_LOG_ERROR, "van_gfx_init: display %ux%u", c->display_width,
             c->display_height);
         return false;
@@ -133,6 +137,24 @@ VAN_GFX_EXPORT int van_gfx_read_screen(uint8_t* rgba, size_t size, uint32_t* wid
         r = g.renderer;
     }
     return r->read_screen(rgba, size, width, height);
+}
+
+VAN_GFX_EXPORT int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi)
+{
+    Global& g = global();
+    std::lock_guard lock(g.mu);
+    if (g.phase != Phase::Running) return -1;
+    if (!display_ok(width, height)) {
+        gfx_log(VAN_GFX_LOG_ERROR, "van_gfx_set_display: display %ux%u", width, height);
+        return -1;
+    }
+    // between guests: a connection of the last one would see the change
+    const uint32_t open = g.ctx.opengles_pipes.load() + g.ctx.process_pipes.load() + g.ctx.refcount_pipes.load();
+    if (open) {
+        gfx_log(VAN_GFX_LOG_ERROR, "van_gfx_set_display: %u guest connections are open", open);
+        return -1;
+    }
+    return g.renderer->set_display(width, height, dpi ? dpi : 320) ? 0 : -1;
 }
 
 VAN_GFX_EXPORT int van_gfx_teardown(uint32_t timeout_ms)

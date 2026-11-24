@@ -75,7 +75,10 @@ uint64_t van_kernel_host_default_vcpus(void);
  * Runs the kernel in this process until it ends: returns the kernel's halt
  * status (0..255), VAN_BRIDGE_REBOOT (256) when the guest asked for a
  * reboot, or VAN_KERNEL_HOST_STOPPED (257) after a stop request; -1 with a
- * reason in error when the image cannot run. When it returns, the device
+ * reason in error when the image cannot run, and when the kernel ended in
+ * its fatal end (a panic: "the kernel panicked: <its message>"; the run
+ * ended as a stop ends it, and the process may run a kernel again; a fatal
+ * end inside an engine run ends the process). When it returns, the device
  * runtime has stopped and is gone and the window's RAM is freed (none of
  * it in the process's footprint; the files area and the virtual area
  * reserved again), so it may be called again in the same process (an

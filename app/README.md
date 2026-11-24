@@ -25,10 +25,10 @@ guest on the iPhone).
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalog (`Localizable.xcstrings`: English and Simplified Chinese) |
+| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
@@ -127,7 +127,10 @@ runs' end and in the background, the switches in
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
-the start, a frame's surface in use until it was shown, frames held in
+the start, a restart's start run only once the guest stopped (at once
+when it is stopped or failed; a failure drops it, a Stop meanwhile
+cancels it), a frame's surface in
+use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
 (Fit this screen for five screens filling their whole windows less
 than a point short, the next width up not fitting, and a window no width
@@ -492,7 +495,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   app is localized; `TEST_RUNNER_VAN_UI_LANGUAGE=zh-Hans` in the
   environment of `test.sh` runs the app in Simplified Chinese), and reads the guest's state through its adb forward
   (`GuestAdb.swift`, on the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device
-  tab, Start, the guest running (the panel's keys enabled, up to 900 s);
+  tab, Start (`GuestStart`: a permission prompt allowed), the guest
+  running (the panel's keys enabled, up to 900 s);
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
   with the input focus (no dialog over it) and its Phone icon laid out
   (uiautomator, every read from a dump written anew; a screenshot); the
@@ -508,11 +512,12 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   points high at least, at the trailing edge (a screenshot), collapsed
   into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
-  collapsed at once by a touch on the display, moved 150 points by a
-  vertical drag; the guest screen closed (Close in the power menu) and
-  opened again (Show Android), its display not black 2 s later though the
-  idle launcher posts no frame and the panel where it was moved to (a
-  screenshot); a tap on the Phone icon through the display's touches (at
+  collapsed at once by a touch on the display, moved 120 points by a
+  vertical drag, closed by a swipe towards the edge (and still closed a
+  second later) and opened by a swipe from it; the guest screen closed
+  (Close in the power menu) and opened again (Show Android), its display
+  not black 2 s later though the idle launcher posts no frame and the
+  panel where it was moved to (a screenshot); a tap on the Phone icon through the display's touches (at
   its pixel in the guest's display size), the dialer with the focus (a
   screenshot); taps on the handles, a gap of the panel and the gear, the
   settings sheet (a screenshot) closed, and no motion event in the
@@ -534,8 +539,12 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   nothing the test fails and names what the keyboard shows), without it a
   note that the composition was not checked; the keyboard button again,
   the keyboard hidden (the display as high as before); Back until the
-  launcher has the focus, Home held 1.5 s and the launcher's overview
-  (Recents) shown, Home and the overview gone (a screenshot); volume up
+  launcher has the focus; Home held 1 s and tapped at once: one
+  KEYCODE_APP_SWITCH and one KEYCODE_HOME in the input dispatcher's
+  recent key events, the launcher with the focus; Home held with the
+  finger moving 4 points (as a real finger does): one KEYCODE_APP_SWITCH,
+  no KEYCODE_HOME, the launcher's overview (Recents) shown (a
+  screenshot), Home and the overview gone; volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
   volume down three times and it lowered; the settings sheet's CPU share,
@@ -713,10 +722,11 @@ to the run in progress.
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
   1; runtime/README.md, The Wi-Fi); off, its radio finds no network.
-- Fingerprint: the guest screen's fingerprint button touches the guest's
-  sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
-  ID or Touch ID passed (or at once where neither is set up), finger 2
-  when they failed, none when the check was cancelled.
+- Fingerprint: the fingerprint key of the guest screen's panel
+  (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
+  the guest's sensor (`van_vm_fingerprint_touch()`, half a second):
+  finger 1 after Face ID or Touch ID passed (or at once where neither is
+  set up), finger 2 when they failed, none when the check was cancelled.
 - Time zone: every prepare passes the device's (`TimeZone.current`) as
   `timezone` (Launch options), which the guest takes as
   `persist.sys.timezone`.
@@ -884,7 +894,11 @@ housing's top inset has it, one drawn below the inset (such as 1080 ×
 guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
-start of the guest (prepare). A stored launch option of the wrong type, or
+start of the guest (prepare), also a start in the same process after a
+stop or a Restart. A start the runtime cannot serve fails before the boot
+with its reason, and a run that ends in the kernel's panic shows as Failed
+with the panic's message (runtime/README.md, The in-process guest): the
+app lives on and a later start works. A stored launch option of the wrong type, or
 a display or timeout multiplier outside the choices, falls back to its
 default; the other settings are kept. Debug props (`debug_prop_*`) are
 passed by `Images.prepare` but have no setting.
@@ -965,7 +979,10 @@ tabs), as on a phone whose whole screen is Android's:
   and its power menu turn to read upright
   (`GuestDeviceOrientation.iconAngle`), the panel stays at the portrait
   screen's trailing edge, and the settings sheet lifts the lock while it
-  is up, so it is presented upright for the way the device is held.
+  is up, so it is presented upright for the way the device is held; the
+  guest screen under it then turns with the interface (the display drawn
+  aspect-fit in the landscape room, the guest's framebuffer and touches
+  as they were) and is in portrait again once the sheet is closed.
   There is no landscape layout of the display. (An iPad with
   multitasking ignores the lock; its display fits whatever shape the
   window has.)
@@ -977,15 +994,22 @@ tabs), as on a phone whose whole screen is Android's:
   status dot: green running, yellow starting or booting, orange
   stopping, red failed, grey stopped; its menu: Power key
   `guest.power.key`, KEY_POWER; Restart `guest.restart`, stop, then
-  prepare and start again with the current settings; Stop `guest.stop`,
+  prepare and start again with the current settings (`GuestSession.restart`:
+  the session holds the start until the guest stopped, so the restart goes
+  on when the guest screen closes meanwhile; a failure drops it, a Stop
+  meanwhile cancels it; a new
+  display applies: the process's renderer takes the display of each
+  start, runtime/README.md, Android extension); Stop `guest.stop`,
   confirmed with `guest.stop.confirm`; Close `guest.close`, back to the
   tabs, the guest keeps running); two pills, Back over Home
   (`guest.key.back`, `guest.key.home`: KEY_BACK, KEY_HOME, the touch
-  held half a second KEY_APPSELECT, Recents) and volume up over volume
-  down (`guest.volume.up`, `guest.volume.down`: KEY_VOLUMEUP,
-  KEY_VOLUMEDOWN, all the virtio keyboard's); and a row of accessories:
-  the keyboard's toggle (`guest.keyboard`), which spans the row alone
-  and shares it with a second item (`GuestPanelItem`). Every key is at
+  held half a second KEY_APPSELECT, Recents, once per touch, its release
+  then no Home) and volume up over volume down (`guest.volume.up`,
+  `guest.volume.down`: KEY_VOLUMEUP, KEY_VOLUMEDOWN, all the virtio
+  keyboard's); and a row of accessories (`GuestPanelItem`; an item alone
+  spans the row, two share it): the keyboard's toggle (`guest.keyboard`)
+  and the guest's fingerprint sensor (`guest.fingerprint`, Host
+  bridges). Every key is at
   least 44 points both ways; the keys are disabled while the guest does
   not run, and the state over the display stays as it is while it
   starts, boots or failed (with the log bundle's export).
@@ -995,7 +1019,8 @@ tabs), as on a phone whose whole screen is Android's:
   begins on the display; a tap on the handles or a swipe from the edge
   opens it, a swipe towards the edge closes it. It does not collapse by
   itself while VoiceOver runs, nor by its timer while its menu, a drag
-  or the settings sheet holds it. A vertical drag on the panel or the
+  or the settings sheet holds it; when that ends its time starts anew,
+  the panel open or closed as it is. A vertical drag on the panel or the
   handles moves it within the room (8 points from its ends;
   `GuestPanelTrack`); its position (0 at the top, 1 at the bottom) is
   kept in `settings.json` when the drag ends. With the iOS keyboard
@@ -1008,8 +1033,9 @@ tabs), as on a phone whose whole screen is Android's:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
   and the display's size; Statistics (below); At the next start: the
-  display of the next start (the launch option; a different one offers
-  Restart to apply it); Clipboard: Paste the clipboard; Diagnostics:
+  display of the next start (the launch option, saved at once; a different
+  one offers Restart to apply it, in this process, without opening the app
+  again); Clipboard: Paste the clipboard; Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections follow
   (`hostSections`); then Restart, Stop (confirmed) and Close.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
@@ -1031,7 +1057,9 @@ tabs), as on a phone whose whole screen is Android's:
   the display choices show or speak is a key of the String Catalog
   (`Support/Localizable.xcstrings`, English and Simplified Chinese;
   XcodeGen adds it to the app's resources and its languages to the
-  project's regions); accessibility labels are localized, accessibility
+  project's regions), and so are the permission prompts' usage
+  descriptions (`Support/InfoPlist.xcstrings`) and the fingerprint
+  check's reason; accessibility labels are localized, accessibility
   identifiers are not, and the UI tests find elements by identifier only.
   The guest's state details (`GuestSession.detail`) and the runtime's
   errors stay English, as the macOS viewer shows them.

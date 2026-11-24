@@ -9,7 +9,8 @@
 // orientation still turns the chrome: the control panel's icons and its
 // menu get the angle that shows them upright (GuestDeviceOrientation).
 // The settings sheet lifts the lock while it is up, so it is presented
-// upright for the way the device is held.
+// upright for the way the device is held; the guest screen under it then
+// turns with the interface, and is in portrait again once it closed.
 import SwiftUI
 import UIKit
 

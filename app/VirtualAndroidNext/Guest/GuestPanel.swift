@@ -25,9 +25,9 @@ struct GuestPanelState: Equatable, Sendable {
     /// VoiceOver runs: the panel never collapses by itself (every action
     /// stays reachable)
     var voiceOver = false
-    /// Something keeps the panel open for now (its menu, a drag, the
-    /// settings sheet): no collapse by the timer
-    var held = false
+    /// Something keeps the panel as it is for now (its menu, a drag, the
+    /// settings sheet): no collapse by the timer (hold(_:at:))
+    private(set) var held = false
 
     init(now: TimeInterval, idle: TimeInterval = defaultIdle) {
         lastInteraction = now
@@ -44,6 +44,14 @@ struct GuestPanelState: Equatable, Sendable {
     mutating func interact(at now: TimeInterval) {
         expanded = true
         lastInteraction = now
+    }
+
+    /// The panel held (`on`) or let go: the timer starts anew from the
+    /// release, the panel open or collapsed as it is (a swipe towards the
+    /// edge, which a drag holds, closes it for good)
+    mutating func hold(_ on: Bool, at now: TimeInterval) {
+        held = on
+        if !on { lastInteraction = now }
     }
 
     /// The guest display was touched: the panel gets out of the way

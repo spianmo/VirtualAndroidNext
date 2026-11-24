@@ -412,9 +412,13 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-stuck SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stuck
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-fatal SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 fatal
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         # The in-process guest (van/vm.h) on the same image
         # (tests/vm/test_vm_image.cpp): the boot thread's fault signals, the
-        # kernel's log of a vCPU that never left
+        # kernel's log of a vCPU that never left, a panic that fails the run
+        # and a start after it
         if(TARGET van_vm)
             add_executable(van-runtime-test-vm-image tests/vm/test_vm_image.cpp)
             target_link_libraries(van-runtime-test-vm-image PRIVATE van_vm)
@@ -425,6 +429,9 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
             van_add_test(NAME runtime-vm-darwin-image-stuck SUITE integration TIMEOUT 120
                 COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" stuck
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-fatal SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" fatal
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         endif()
     endif()
@@ -478,6 +485,8 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stop)
         van_add_test(NAME runtime-kernel-host-stuck SUITE unit TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stuck)
+        van_add_test(NAME runtime-kernel-host-fatal SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 fatal)
     endif()
 endif()
 
@@ -598,6 +607,20 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-android)
     van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
 
+    # The process's renderer across runs (tests/test_android_renderer.cpp,
+    # a process of its own): each run's display given to it, the checks of
+    # renderer_serves()
+    add_executable(van-runtime-test-android-renderer tests/test_android_renderer.cpp)
+    target_link_libraries(van-runtime-test-android-renderer PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android-renderer PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    target_compile_definitions(van-runtime-test-android-renderer PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android-renderer van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android-renderer)
+    van_add_test(NAME runtime-android-renderer SUITE unit COMMAND van-runtime-test-android-renderer)
+
     # The Android extension's adb client of the guest's adbd
     # (android/guest_adb.h): its messages, and a shell command over a
     # guest's vsock driver (devices/tests/support) with a scripted adbd
@@ -629,7 +652,7 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
 # guest: the frame windows (a static screen, the display off), the search
 # field's text from the window hierarchy, the retry after a recreated
-# search activity.
+# search activity, the waits' end when the probe ended.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
 
@@ -728,6 +751,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # start, stop, start with another display in one process: the renderer
+    # of the first run takes each run's display
+    van_add_python_test(NAME runtime-vm-darwin-display SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --display-change
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
