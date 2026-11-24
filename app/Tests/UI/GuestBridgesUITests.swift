@@ -132,6 +132,13 @@ final class GuestBridgesUITests: XCTestCase {
             guard let v = Self.lastAccelerometer($0) else { return false }
             return abs(v[0] - g) < 0.1 && abs(v[1]) < 0.1 && abs(v[2]) < 0.1
         }
+        if !turned.ok {
+            // what the guest's sensor service had, and the device's orientation then
+            let a = XCTAttachment(string: "UIDevice orientation \(XCUIDevice.shared.orientation.rawValue)\n" + turned.last)
+            a.name = "sensorservice (accelerometer not turned)"
+            a.lifetime = .keepAlways
+            add(a)
+        }
         XCTAssertTrue(turned.ok, "the accelerometer reads +x g with the device's right edge up: "
                       + "\(Self.lastAccelerometer(turned.last).map { "\($0)" } ?? "no events")")
         let display = app.descendants(matching: .any)["guest.display"]
