@@ -65,8 +65,10 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Display", selection: $model.settings.skin) {
-                        ForEach(AppSettings.displayChoices) { Text($0.title).tag($0.skin) }
+                    Picker("Display", selection: $model.settings.chosenSkin) {
+                        ForEach(AppSettings.displaySkins, id: \.self) { skin in
+                            Text(model.settings.choice(for: skin).title).tag(skin)
+                        }
                     }
                     .accessibilityIdentifier("settings.display")
                     Toggle("Boot animation", isOn: $model.settings.bootAnimation)
@@ -74,8 +76,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Launch options")
                 } footer: {
-                    Text("The display size the guest is given; 720 × 1280 keeps frames small for the interpreter. "
-                         + "Without the boot animation the guest spends no time drawing it.")
+                    Text("The display size the guest is given at its next start; Fit this screen fills the guest screen, 720 × 1280 keeps frames small. Without the boot animation the guest spends no time drawing it.")
                 }
 
                 Section {

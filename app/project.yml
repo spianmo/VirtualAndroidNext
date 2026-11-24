@@ -85,6 +85,8 @@ targets:
     type: application
     platform: iOS
     templates: [Core]
+    # (with VirtualAndroidNext/Support/Localizable.xcstrings, the String
+    # Catalog: its languages become the project's known regions)
     sources:
       - path: VirtualAndroidNext
       - path: ../images/profiles

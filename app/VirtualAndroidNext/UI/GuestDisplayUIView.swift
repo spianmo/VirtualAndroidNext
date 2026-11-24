@@ -26,6 +26,8 @@ private struct HeldSurface: @unchecked Sendable {
 
 final class GuestDisplayUIView: UIView, GuestFrameSink {
     weak var session: GuestSession?
+    /// A touch began on the view (the guest screen's panel gets out of the way)
+    var onTouchBegan: (() -> Void)?
     private let metalLayer = CAMetalLayer()
     private let device = MTLCreateSystemDefaultDevice()
     private var queue: MTLCommandQueue?
@@ -43,7 +45,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
         // one element whose touches go to the guest as they are
         isAccessibilityElement = true
         accessibilityIdentifier = "guest.display"
-        accessibilityLabel = "Android display"
+        accessibilityLabel = String(localized: "Android display")
         accessibilityTraits = [.allowsDirectInteraction]
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm
@@ -75,6 +77,12 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
 
     private var geometry: GuestDisplayGeometry {
         GuestDisplayGeometry(guest: session?.guestSize ?? CGSize(width: 720, height: 1280), view: bounds.size)
+    }
+
+    // the element is where the display is drawn (aspect-fit in the view)
+    override var accessibilityFrame: CGRect {
+        get { UIAccessibility.convertToScreenCoordinates(geometry.displayRect, in: self) }
+        set {}
     }
 
     override func layoutSubviews() {
@@ -148,6 +156,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
     // ---- touches: each one a finger ----
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onTouchBegan?()
         let g = geometry
         var fingers: [GuestFinger] = []
         for t in touches {
@@ -196,15 +205,19 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
 /// The display view in SwiftUI
 struct GuestDisplay: UIViewRepresentable {
     @EnvironmentObject private var session: GuestSession
+    /// A touch began on the display
+    var onTouch: () -> Void = {}
 
     func makeUIView(context: Context) -> GuestDisplayUIView {
         let view = GuestDisplayUIView(frame: .zero)
         view.session = session
+        view.onTouchBegan = onTouch
         session.display = view
         return view
     }
 
     func updateUIView(_ view: GuestDisplayUIView, context: Context) {
+        view.onTouchBegan = onTouch
         view.setNeedsLayout()
     }
 

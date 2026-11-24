@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The guest screen's control panel (UI/GuestControlPanel.swift), its logic
+// without views: open or collapsed into its edge handles (after a time
+// without an interaction, at a touch on the guest display, never by itself
+// while VoiceOver runs), its place on a vertical track at the screen's
+// trailing edge (0 at the top, 1 at the bottom, clamped to the room it has),
+// and the angle that keeps its icons upright while the device is turned
+// (the guest screen itself stays in portrait). Foundation and CoreGraphics
+// only, for the model tests.
+import CoreGraphics
+import Foundation
+
+/// The panel open or collapsed. Times are seconds on a monotonic clock
+/// (ProcessInfo.systemUptime).
+struct GuestPanelState: Equatable, Sendable {
+    /// Seconds without an interaction after which an open panel collapses
+    static let defaultIdle: TimeInterval = 4
+
+    /// 0: the timer never collapses the panel
+    var idle: TimeInterval
+    private(set) var expanded = true
+    private(set) var lastInteraction: TimeInterval
+    /// VoiceOver runs: the panel never collapses by itself (every action
+    /// stays reachable)
+    var voiceOver = false
+    /// Something keeps the panel open for now (its menu, a drag, the
+    /// settings sheet): no collapse by the timer
+    var held = false
+
+    init(now: TimeInterval, idle: TimeInterval = defaultIdle) {
+        lastInteraction = now
+        self.idle = max(idle, 0)
+    }
+
+    /// When the timer collapses the open panel; nil when it does not
+    var deadline: TimeInterval? {
+        guard expanded, !voiceOver, !held, idle > 0 else { return nil }
+        return lastInteraction + idle
+    }
+
+    /// A tap or a drag on the panel or its handles: open, the timer anew
+    mutating func interact(at now: TimeInterval) {
+        expanded = true
+        lastInteraction = now
+    }
+
+    /// The guest display was touched: the panel gets out of the way
+    mutating func displayTouched() {
+        guard !voiceOver else { return }
+        expanded = false
+    }
+
+    /// The timer's turn: collapses the panel when its deadline passed
+    mutating func tick(at now: TimeInterval) {
+        if let d = deadline, now >= d { expanded = false }
+    }
+}
+
+/// The vertical room the panel has and where its centre is in it
+struct GuestPanelTrack: Equatable, Sendable {
+    /// The highest top and the lowest bottom of the panel (points of the
+    /// guest screen: its safe area, above the keyboard and the composition)
+    var top: CGFloat
+    var bottom: CGFloat
+    /// The panel's height
+    var height: CGFloat
+
+    /// The room of a container `size` high with `margin` at both ends and
+    /// `reserved` points kept free at the bottom (the input method's
+    /// composition)
+    init(containerHeight: CGFloat, height: CGFloat, margin: CGFloat = 8, reserved: CGFloat = 0) {
+        top = margin
+        bottom = max(margin, containerHeight - margin - max(reserved, 0))
+        self.height = height
+    }
+
+    init(top: CGFloat, bottom: CGFloat, height: CGFloat) {
+        self.top = top
+        self.bottom = bottom
+        self.height = height
+    }
+
+    /// How far the centre may move (0: the panel fills the room or more)
+    var travel: CGFloat { max(bottom - top - height, 0) }
+
+    /// The centre at `position` (0 top ... 1 bottom; clamped); a panel
+    /// higher than the room is centred in it
+    func center(for position: Double) -> CGFloat {
+        let p = position.isFinite ? min(max(position, 0), 1) : 0.5
+        if bottom - top <= height { return (top + bottom) / 2 }
+        return top + height / 2 + CGFloat(p) * travel
+    }
+
+    /// The position of a centre at `y` (clamped to 0...1)
+    func position(forCenter y: CGFloat) -> Double {
+        guard travel > 0, y.isFinite else { return 0.5 }
+        return Double(min(max((y - top - height / 2) / travel, 0), 1))
+    }
+}
+
+/// The device's orientation as UIDeviceOrientation numbers it
+enum GuestDeviceOrientation: Int, Sendable {
+    case unknown = 0, portrait, portraitUpsideDown, landscapeLeft, landscapeRight, faceUp, faceDown
+
+    /// The rotation (degrees, clockwise on the portrait screen) that shows
+    /// the panel's icons upright to someone holding the device so; flat or
+    /// unknown keeps the angle it had. landscapeLeft: the device's top
+    /// points left, its right edge up.
+    static func iconAngle(_ raw: Int, previous: Double) -> Double {
+        switch GuestDeviceOrientation(rawValue: raw) ?? .unknown {
+        case .portrait: 0
+        case .portraitUpsideDown: 180
+        case .landscapeLeft: 90
+        case .landscapeRight: -90
+        case .unknown, .faceUp, .faceDown: previous
+        }
+    }
+}

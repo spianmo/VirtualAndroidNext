@@ -1,40 +1,59 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The guest in the app (README.md, The guest on the iPhone; The guest on
-// the Simulator): skipped unless the test runner's environment has
-// VAN_UI_GUEST=1 (xcodebuild TEST_RUNNER_VAN_UI_GUEST=1: scripts/test.sh
-// --simulator-only with a guest image, scripts/device-ui-test.sh), which
-// needs a build with the guest's frameworks for its SDK and the image in
-// the app's store. As a user starts it: the Device tab, then Start; Android
-// boots in the app (SELinux enforcing, 4 vCPUs) and its launcher has the
-// focus (a screenshot is attached); the guest screen closed and opened
-// again (Show Android) shows the launcher's last frame at once, though the
-// idle launcher posts none (a screenshot); a real tap on the launcher's
-// Phone icon goes through UIKit's touches to the guest and the dialer takes
-// the focus (a screenshot; the tap at the icon's guest pixel in the display
-// of the guest's size, as `wm size` reports it, whichever display Settings
-// chose); a tap on the dialer's search field (where
-// uiautomator has it) focuses a text field, the keyboard button shows the
-// iOS keyboard (the display shrinks above it: any keyboard, also another
-// app's keyboard extension, which XCUITest does not list among the
-// app's keyboards), and text typed on it reaches the field: "android" as keys,
-// then CJK text (世界) through the guest's clipboard and paste (a
-// screenshot); with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1:
-// scripts/test.sh sets it once it set the Simulator's keyboard to Pinyin;
-// device-ui-test.sh --pinyin, with Apple's Pinyin the iPhone's current
-// keyboard) a composition typed on the Pinyin keyboard's
-// keys is shown over the display, nothing reaches the guest until its
-// candidate is chosen (every read for 3 s), and then the candidate (你好,
-// not the text the guest's clipboard still holds) does (screenshots);
-// without it the test says it did not check that. Then the app goes to the
+// The guest in the app (README.md, Guest screen; The guest on the
+// iPhone; The guest on the Simulator): skipped unless the test runner's
+// environment has VAN_UI_GUEST=1 (xcodebuild TEST_RUNNER_VAN_UI_GUEST=1:
+// scripts/test.sh --simulator-only with a guest image,
+// scripts/device-ui-test.sh), which needs a build with the guest's
+// frameworks for its SDK and the image in the app's store. Elements are
+// found by their identifiers, never by a title (the app is localized;
+// VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
+// in another language, such as zh-Hans).
+//
+// As a user starts it: the Device tab, then Start; Android boots in the
+// app (SELinux enforcing, 4 vCPUs) and its launcher has the focus (a
+// screenshot). The guest screen is full screen: the display is drawn where
+// the guest's size fits aspect-fit in the screen's safe area (within a
+// point), which the default display, Fit this screen, fills (a
+// screenshot). The control panel collapses into its handles after the
+// launch argument's idle time and at a touch on the display, opens from
+// its handles, and moves with a vertical drag; the guest screen closed
+// (Close, in the power menu) and opened again (Show Android) shows the
+// launcher's last frame at once, though the idle launcher posts none, and
+// the panel where it was moved to (screenshots). A real tap on the
+// launcher's Phone icon goes through UIKit's touches to the guest and the
+// dialer takes the focus (a screenshot; the tap at the icon's guest pixel,
+// in the guest's size as `wm size` reports it). Touches on the panel, its
+// handles and its gear's sheet reach the guest not at all (the input
+// dispatcher's recent motion events). A tap on the dialer's search field
+// (where uiautomator has it) focuses a text field; the panel's keyboard
+// button shows the iOS keyboard (the display shrinks above it, and the
+// panel stays above it: a screenshot), and text typed on it reaches the
+// field: "android" as keys, then CJK text (世界) through the guest's
+// clipboard and paste (a screenshot); with VAN_UI_PINYIN=1
+// (TEST_RUNNER_VAN_UI_PINYIN=1: scripts/test.sh sets it once it set the
+// Simulator's keyboard to Pinyin; device-ui-test.sh --pinyin, with Apple's
+// Pinyin the iPhone's current keyboard) a composition typed on the Pinyin
+// keyboard's keys is shown over the display, clear of the panel, nothing
+// reaches the guest until its candidate is chosen (every read for 3 s),
+// and then the candidate (你好, not the text the guest's clipboard still
+// holds) does (screenshots); without it the test says it did not check
+// that. Back leaves the dialer for the launcher, Home held opens Recents
+// (the launcher's overview), Home closes it, and the volume keys raise and
+// lower the guest's music volume (screenshots). The settings sheet shows
+// the app's CPU share, memory and the guest's frame rate, sampled while it
+// is open, and its toggle shows them over the display, clear of the panel
+// (screenshots), and hides them again. With the device turned to
+// landscape the display stays as it is (the screen stays in portrait) and
+// the panel's icons turn (a screenshot). Then the app goes to the
 // background for 60 s (the home button) and comes back: the same guest
-// runs on, answers adb, and its display presents frames again (counted by
-// the display, not the frames the guest posted, which come in the
-// background too; a screenshot); whether iOS suspended the process
-// meanwhile is not checked (README.md). The guest's state is
-// read through its adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default
-// 15555; GuestAdb), its window hierarchy from a uiautomator dump written
-// anew for every read. Each wait is bounded.
+// runs on, answers adb and draws again (a screenshot; XCUITest's app is
+// not suspended in the background, so this is not iOS's suspension).
+// Last, Restart boots the guest again (a new boot id) and Stop, confirmed,
+// stops it. The guest's state is read through its adb forward on
+// 127.0.0.1:VAN_UI_ADB_PORT (default 15555; GuestAdb), its window
+// hierarchy from a uiautomator dump written anew for every read. Each wait
+// is bounded.
 import CoreGraphics
 import UIKit
 import XCTest
@@ -46,12 +65,17 @@ final class GuestUITests: XCTestCase {
     private static let candidate = "你好"
     /// How long the app stays in the background
     private static let backgroundSeconds: TimeInterval = 60
+    /// The panel's idle time for this run (-VANPanelIdleSeconds): long
+    /// enough for the test's own steps on a loaded Mac
+    private static let panelIdle: TimeInterval = 10
 
     private var port: UInt16 = 15555
     private var pinyin = false
+    /// The app's language for this run (VAN_UI_LANGUAGE, e.g. zh-Hans; the
+    /// system's when unset)
+    private var language: String?
     /// The guest display's pixels, as the guest reports them once it booted
-    /// (Settings' Display: 720 x 1280 by default, also 1080 x 1920 or 1080 x
-    /// 2340), in which uiautomator's bounds and the touches are
+    /// (Settings' Display), in which uiautomator's bounds and the touches are
     private var guestSize = CGSize.zero
 
     override func setUpWithError() throws {
@@ -62,15 +86,24 @@ final class GuestUITests: XCTestCase {
         }
         if let p = env["VAN_UI_ADB_PORT"].flatMap(UInt16.init) { port = p }
         pinyin = env["VAN_UI_PINYIN"] == "1"
+        language = env["VAN_UI_LANGUAGE"].flatMap { $0.isEmpty ? nil : $0 }
+        // the device upright again whatever the test left (the next tests' layout)
+        addTeardownBlock {
+            await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+        }
     }
 
     @MainActor
     func testBootShowsTheLauncherAndATapOpensPhone() throws {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
-        app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port)]
+        app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
+                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle))]
+        if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
-        let deviceTab = app.tabBars.buttons["Device"]
+        XCUIDevice.shared.orientation = .portrait
+        // the Device tab: the third
+        let deviceTab = app.tabBars.buttons.element(boundBy: 2)
         XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
         deviceTab.tap()
         let start = app.buttons["device.start"]
@@ -78,10 +111,9 @@ final class GuestUITests: XCTestCase {
         let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: start)
         wait(for: [enabled], timeout: 30)
         start.tap()
-        let state = app.staticTexts["guest.state"]
-        XCTAssertTrue(state.waitForExistence(timeout: 60), "the guest screen")
-        let running = expectation(for: NSPredicate(format: "label == 'Running'"), evaluatedWith: state)
-        wait(for: [running], timeout: 900)
+        let screen = element(app, "guest.screen")
+        XCTAssertTrue(screen.waitForExistence(timeout: 60), "the guest screen")
+        XCTAssertTrue(running(app, timeout: 900), "the guest runs: \(state(app))")
 
         // the guest as it booted
         XCTAssertEqual(try sh("getenforce"), "Enforcing")
@@ -100,13 +132,18 @@ final class GuestUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 10)
         attach(XCUIScreen.main.screenshot(), "launcher")
 
-        // the guest screen closed and opened again while the launcher posts
-        // nothing: the last frame on the display at once
-        let display = app.descendants(matching: .any)["guest.display"]
+        let display = element(app, "guest.display")
         XCTAssertTrue(display.exists, "the display")
+        try fullScreen(app, display: display, screen: screen)
+        try panel(app, display: display)
+
+        // the guest screen closed and opened again while the launcher posts
+        // nothing: the last frame on the display at once, the panel where
+        // it was
         let before = Self.lit(display)
         XCTAssertGreaterThan(before, 0.2, "the launcher on the display (lit share \(before))")
-        app.buttons["guest.close"].tap()
+        let placed = openPanel(app).frame
+        tapPower(app, "guest.close")
         let show = app.buttons["device.show"]
         XCTAssertTrue(show.waitForExistence(timeout: 20), "Show Android")
         show.tap()
@@ -116,7 +153,8 @@ final class GuestUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), "opened again")
         XCTAssertGreaterThan(after, 0.2, "the last frame on the display opened again (lit share \(after), "
                              + "\(before) before it closed)")
-        XCTAssertEqual(state.label, "Running")
+        XCTAssertEqual(openPanel(app).frame.midY, placed.midY, accuracy: 2, "the panel where it was moved to")
+        XCTAssertTrue(running(app, timeout: 30), "still running: \(state(app))")
 
         tap(display, at: icon)
         let dialer = focused(contains: "com.android.dialer/", timeout: 120)
@@ -124,7 +162,7 @@ final class GuestUITests: XCTestCase {
                       + "the guest's last touches: \(touches())")
         Thread.sleep(forTimeInterval: 5)
         attach(XCUIScreen.main.screenshot(), "after the tap on Phone")
-        XCTAssertEqual(state.label, "Running")
+        try panelTouchesStayInTheApp(app)
 
         // text: the search field, then the iOS keyboard
         let dialerScreen = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
@@ -136,9 +174,18 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(focused.ok, "a focused text field after the tap on the search field at \(search); "
                       + "the guest's last touches: \(touches())")
         let fullHeight = display.frame.height
-        app.buttons["guest.keyboard"].tap()
+        let fullRoom = screen.frame
+        tapPanel(app, "guest.keyboard")
         XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height < fullHeight * 0.8 },
                       "the iOS keyboard: the display above it (\(display.frame.height) of \(fullHeight) points high)")
+        // the panel moved up with the room above the keyboard
+        let room = screen.frame
+        XCTAssertLessThan(room.maxY, fullRoom.maxY - 100, "the guest screen's room above the keyboard")
+        let raised = openPanel(app).frame
+        XCTAssertLessThanOrEqual(raised.maxY, room.maxY + 1, "the panel above the keyboard: \(raised) in \(room)")
+        // (the glass's response to the tap settled)
+        Thread.sleep(forTimeInterval: 1.5)
+        attach(XCUIScreen.main.screenshot(), "keyboard up")
         app.typeText(Self.latin)
         let typed = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
             Self.focusedText($0) == Self.latin
@@ -151,26 +198,271 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(pasted.ok, "the field holds \(Self.latin + Self.cjk): \(Self.focusedText(pasted.last) ?? pasted.last)")
         attach(XCUIScreen.main.screenshot(), "typed into the dialer's search")
         try compose(app, after: Self.latin + Self.cjk)
-        app.buttons["guest.keyboard"].tap()
+        tapPanel(app, "guest.keyboard")
         XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height >= fullHeight - 1 },
                       "the keyboard hidden: the display as high again (\(display.frame.height) of \(fullHeight) points)")
-        XCTAssertEqual(state.label, "Running")
-        try background(app, display: display, state: state)
+        XCTAssertTrue(running(app, timeout: 30), "still running: \(state(app))")
+
+        try navigationKeys(app)
+        try volumeKeys(app)
+        try statistics(app, display: display)
+        try landscape(app, display: display)
+        try background(app, display: display)
+        try restartAndStop(app)
     }
 
-    /// The app in the background for `backgroundSeconds` (the home button)
-    /// and back: the same process and guest (Running, the guest's boot id
-    /// as before), the guest answers adb with its boot completed, and its
-    /// display presents frames again: the display's count of presented
-    /// frames, read once the app is back, grows after the guest's Home key
-    /// (the launcher has the focus), and the display is lit (a screenshot;
-    /// the counts as an activity). The guest's own frame number would not
-    /// show it: frames the guest posted in the background raise it, though
-    /// none is presented
+    // ---- full screen ----
+
+    /// The display where the guest's size fits aspect-fit in the guest
+    /// screen's room, the window's safe area (within a point); the default
+    /// display, Fit this screen, fills that room
     @MainActor
-    private func background(_ app: XCUIApplication, display: XCUIElement, state: XCUIElement) throws {
+    private func fullScreen(_ app: XCUIApplication, display: XCUIElement, screen: XCUIElement) throws {
+        let window = app.windows.firstMatch.frame
+        let room = screen.frame
+        let shown = display.frame
+        let expected = Self.fitted(guestSize, in: room)
+        let note = "the display \(shown), expected \(expected) for \(guestSize) in the room \(room) of the window \(window)"
+        XCTAssertEqual(shown.minX, expected.minX, accuracy: 1, note)
+        XCTAssertEqual(shown.minY, expected.minY, accuracy: 1, note)
+        XCTAssertEqual(shown.width, expected.width, accuracy: 1, note)
+        XCTAssertEqual(shown.height, expected.height, accuracy: 1, note)
+        // the room: edge to edge, between the sensor housing and the home
+        // indicator (an iPhone with Face ID)
+        XCTAssertEqual(room.minX, window.minX, accuracy: 0.5, note)
+        XCTAssertEqual(room.width, window.width, accuracy: 0.5, note)
+        XCTAssertGreaterThan(room.minY, window.minY, note)
+        XCTAssertLessThan(room.maxY, window.maxY, note)
+        // Fit this screen
+        XCTAssertEqual(shown.width, room.width, accuracy: 1, "the fitted display fills the room: \(note)")
+        XCTAssertEqual(shown.height, room.height, accuracy: 2, "the fitted display fills the room: \(note)")
+        attach(XCUIScreen.main.screenshot(), "full screen")
+    }
+
+    // ---- the panel ----
+
+    /// The panel collapses into its handles after its idle time and at a
+    /// touch on the display, opens from the handles, and moves with a
+    /// vertical drag
+    @MainActor
+    private func panel(_ app: XCUIApplication, display: XCUIElement) throws {
+        let panel = element(app, "guest.panel")
+        let handle = element(app, "guest.panel.handle")
+        _ = openPanel(app)
+        for id in ["guest.settings", "guest.power", "guest.key.back", "guest.key.home", "guest.volume.up",
+                   "guest.volume.down", "guest.keyboard"] {
+            XCTAssertTrue(element(app, id).exists, "the panel's \(id)")
+        }
+        let window = app.windows.firstMatch.frame
+        let open = panel.frame
+        XCTAssertEqual(open.maxX, window.maxX - 8, accuracy: 2, "at the trailing edge: \(open)")
+        XCTAssertGreaterThanOrEqual(element(app, "guest.key.back").frame.height, 44, "a key 44 points high at least")
+        attach(XCUIScreen.main.screenshot(), "panel open")
+        // idle: collapsed into the handles at the edge
+        XCTAssertTrue(handle.waitForExistence(timeout: Self.panelIdle + 20), "collapsed after its idle time")
+        XCTAssertFalse(panel.exists)
+        XCTAssertGreaterThan(handle.frame.maxX, window.maxX - 2, "the handles at the edge: \(handle.frame)")
+        XCTAssertGreaterThanOrEqual(handle.frame.width, 44, "the handles' touch area")
+        attach(XCUIScreen.main.screenshot(), "panel collapsed")
+        // a tap on the handles opens it; a touch on the display (its empty
+        // top, the launcher's wallpaper) collapses it at once
+        handle.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "open again from the handles")
+        let opened = Date()
+        tap(display, at: CGPoint(x: guestSize.width * 0.3, y: guestSize.height * 0.2))
+        XCTAssertTrue(handle.waitForExistence(timeout: 5), "collapsed by the touch on the display")
+        XCTAssertLessThan(Date().timeIntervalSince(opened), Self.panelIdle, "before the idle time")
+        // a vertical drag moves it (from its middle: a gap between the
+        // pills), 120 points towards the end of the room it is further from
+        // (its place is kept from earlier runs)
+        let from = openPanel(app).frame
+        let room = element(app, "guest.screen").frame
+        let up = from.minY - room.minY > room.maxY - from.maxY
+        let by: CGFloat = up ? -120 : 120
+        let middle = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(forDuration: 0.2, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: by)))
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "open after the drag")
+        let moved = panel.frame
+        XCTAssertEqual(moved.midY, from.midY + by, accuracy: 20, "moved by the drag: \(from) to \(moved) in \(room)")
+        XCTAssertGreaterThanOrEqual(moved.minY, room.minY, "inside the room")
+        XCTAssertLessThanOrEqual(moved.maxY, room.maxY, "inside the room")
+    }
+
+    /// Touches on the handles, the panel's gaps and the gear's sheet do not
+    /// reach the guest: the input dispatcher has no motion event since
+    @MainActor
+    private func panelTouchesStayInTheApp(_ app: XCUIApplication) throws {
+        Thread.sleep(forTimeInterval: 5)
+        let t0 = Date()
+        let panel = openPanel(app)
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapPanel(app, "guest.settings")
+        let done = app.buttons["guest.settings.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the settings sheet")
+        attach(XCUIScreen.main.screenshot(), "settings")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 10), "the sheet closed")
+        let queue = try sh("dumpsys input | grep -A12 RecentQueue")
+        let since = Date().timeIntervalSince(t0) * 1000
+        let ages = Self.motionAges(queue)
+        XCTAssertTrue(ages.allSatisfy { $0 > since }, "no motion event in the guest in the last \(Int(since)) ms "
+                      + "(touches on the panel only): \(ages) ms ago")
+    }
+
+    /// Back leaves the dialer for the launcher; Home held opens Recents (the
+    /// launcher's overview), Home closes it
+    @MainActor
+    private func navigationKeys(_ app: XCUIApplication) throws {
+        var back = (ok: false, last: "")
+        for _ in 0..<4 {
+            tapPanel(app, "guest.key.back")
+            back = focused(contains: "com.android.launcher3/", timeout: 10)
+            if back.ok { break }
+        }
+        XCTAssertTrue(back.ok, "the launcher has the focus after Back: \(back.last)")
+        _ = openPanel(app)
+        element(app, "guest.key.home").press(forDuration: 1.5)
+        let recents = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) { $0.contains(Self.overview) }
+        XCTAssertTrue(recents.ok, "Recents after Home held: \(recents.last.suffix(300))")
+        attach(XCUIScreen.main.screenshot(), "recents")
+        tapPanel(app, "guest.key.home")
+        let home = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) {
+            !$0.isEmpty && !$0.contains(Self.overview)
+        }
+        XCTAssertTrue(home.ok, "Recents closed after Home")
+        let launcher = focused(contains: "com.android.launcher3/", timeout: 30)
+        XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
+    }
+
+    /// The volume keys raise and lower the guest's music volume (the first
+    /// press shows Android's volume panel, the next ones change it)
+    @MainActor
+    private func volumeKeys(_ app: XCUIApplication) throws {
+        let before = try musicVolume()
+        for _ in 0..<3 { tapPanel(app, "guest.volume.up") }
+        let raised = GuestAdb.poll(port: port, Self.volume, timeout: 20, interval: 1) {
+            (Self.volumeIndex($0) ?? before) > before
+        }
+        XCTAssertTrue(raised.ok, "the music volume raised from \(before): \(raised.last)")
+        attach(XCUIScreen.main.screenshot(), "volume")
+        let up = Self.volumeIndex(raised.last) ?? before
+        for _ in 0..<3 { tapPanel(app, "guest.volume.down") }
+        let lowered = GuestAdb.poll(port: port, Self.volume, timeout: 20, interval: 1) {
+            (Self.volumeIndex($0) ?? up) < up
+        }
+        XCTAssertTrue(lowered.ok, "the music volume lowered from \(up): \(lowered.last)")
+    }
+
+    /// The settings sheet's statistics, sampled while it is open (the CPU
+    /// share needs two samples a second apart), and the overlay on the
+    /// display that its toggle shows (kept in the settings; turned off
+    /// again at the end)
+    @MainActor
+    private func statistics(_ app: XCUIApplication, display: XCUIElement) throws {
+        tapPanel(app, "guest.settings")
+        let cpu = app.staticTexts["guest.settings.cpu"]
+        reveal(app, cpu)
+        XCTAssertTrue(cpu.waitForExistence(timeout: 10), "the sheet's CPU row")
+        XCTAssertTrue(Self.wait(timeout: 15) { cpu.label.contains("%") }, "a CPU share sampled: \(cpu.label)")
+        let memory = app.staticTexts["guest.settings.memory"]
+        XCTAssertTrue(memory.label.contains("MB") || memory.label.contains("GB"), "the footprint: \(memory.label)")
+        let fps = app.staticTexts["guest.settings.fps"]
+        XCTAssertTrue(Self.wait(timeout: 15) { fps.label.contains(where: \.isNumber) }, "the frame rate: \(fps.label)")
+        let overlay = app.switches["guest.settings.overlay"]
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
+        if (overlay.value as? String) != "1" { Self.toggle(overlay) }
+        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "1" }, "Show on screen on")
+        attach(XCUIScreen.main.screenshot(), "statistics")
+        app.buttons["guest.settings.done"].tap()
+        let stats = element(app, "guest.stats")
+        XCTAssertTrue(stats.waitForExistence(timeout: 10), "the statistics over the display")
+        XCTAssertTrue(display.frame.contains(stats.frame), "on the display: \(stats.frame) in \(display.frame)")
+        XCTAssertTrue(Self.wait(timeout: 15) { stats.label.contains("%") }, "sampled while shown: \(stats.label)")
+        _ = openPanel(app)
+        XCTAssertFalse(stats.frame.intersects(element(app, "guest.panel").frame), "clear of the panel")
+        attach(XCUIScreen.main.screenshot(), "stats overlay")
+        tapPanel(app, "guest.settings")
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10))
+        Self.toggle(overlay)
+        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "0" }, "Show on screen off")
+        app.buttons["guest.settings.done"].tap()
+        XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "no statistics over the display")
+    }
+
+    /// A row of the settings sheet scrolled into view (a list lays out the
+    /// rows it shows): up to five swipes up on the sheet
+    @MainActor
+    private func reveal(_ app: XCUIApplication, _ row: XCUIElement) {
+        let sheet = app.collectionViews.firstMatch
+        for _ in 0..<5 where !(row.waitForExistence(timeout: 2) && row.isHittable) {
+            guard sheet.exists else { return }
+            sheet.swipeUp(velocity: .slow)
+        }
+    }
+
+    /// A tap on a switch's own control (its trailing end: the row's middle
+    /// may be its title)
+    @MainActor
+    private static func toggle(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    }
+
+    /// The device turned to landscape: the display stays as it was (the
+    /// screen stays in portrait), the panel's icons turn upright
+    @MainActor
+    private func landscape(_ app: XCUIApplication, display: XCUIElement) throws {
+        let frame = display.frame
+        let portraitShot = openPanelAndShoot(app)
+        let portraitIcon = Self.gray(portraitShot)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Thread.sleep(forTimeInterval: 3)
+        let turnedShot = openPanelAndShoot(app)
+        let turned = Self.gray(turnedShot)
+        attach(XCUIScreen.main.screenshot(), "landscape")
+        attach(portraitShot, "power button, portrait")
+        attach(turnedShot, "power button, landscape")
+        let same = Self.distance(turned, portraitIcon)
+        let quarter = min(Self.distance(turned, Self.rotated(portraitIcon)),
+                          Self.distance(turned, Self.rotated(Self.rotated(Self.rotated(portraitIcon)))))
+        XCTContext.runActivity(named: "power icon: \(same) as before, \(quarter) turned a quarter") { _ in }
+        XCTAssertLessThan(quarter, same, "the power button's icon turned a quarter (difference \(quarter) turned, "
+                          + "\(same) as it was)")
+        let now = display.frame
+        XCTAssertEqual(now.width, frame.width, accuracy: 1, "the display did not turn: \(frame) then \(now)")
+        XCTAssertEqual(now.height, frame.height, accuracy: 1, "the display did not turn: \(frame) then \(now)")
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 2)
+    }
+
+    /// The power button as the screen shows it: cut from a screenshot of
+    /// the screen, which is in the app's orientation (an element's own
+    /// screenshot is in the device's, which would turn the icon back)
+    @MainActor
+    private func openPanelAndShoot(_ app: XCUIApplication) -> UIImage {
+        _ = openPanel(app)
+        let frame = element(app, "guest.power").frame
+        let window = app.windows.firstMatch.frame
+        let screen = XCUIScreen.main.screenshot().image
+        guard let cg = screen.cgImage, window.width > 0 else { return screen }
+        let scale = CGFloat(cg.width) / window.width
+        let r = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale,
+                       height: frame.height * scale)
+        return cg.cropping(to: r).map { UIImage(cgImage: $0) } ?? screen
+    }
+
+    /// The app in the background for `backgroundSeconds` (the home button;
+    /// an app XCUITest launched was not suspended there on an iPhone: the
+    /// guest ran on and posted frames, which the display did not present)
+    /// and back: the same process and guest (running, the guest's boot id
+    /// as before), the guest answers adb with its boot completed, and its
+    /// display draws again (the guest's Home key: the launcher has the
+    /// focus, newer frames shown, the display lit; a screenshot)
+    @MainActor
+    private func background(_ app: XCUIApplication, display: XCUIElement) throws {
         let boot = try sh("cat /proc/sys/kernel/random/boot_id")
-        let posted = Self.framesPosted(app)
+        let before = framesShown(app)
         XCUIDevice.shared.press(.home)
         // (the application's state reaches the test on the main run loop)
         let left = expectation(for: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue),
@@ -179,53 +471,125 @@ final class GuestUITests: XCTestCase {
         Thread.sleep(forTimeInterval: Self.backgroundSeconds)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app on the screen again")
-        XCTAssertTrue(display.waitForExistence(timeout: 30), "the display as it was left")
-        let back = Self.presented(display)
-        XCTAssertGreaterThanOrEqual(back, 0, "the display's count of presented frames: "
-                                    + ((display.value as? String) ?? "none"))
-        XCTAssertTrue(state.waitForExistence(timeout: 30), "the guest screen as it was left")
-        XCTAssertEqual(state.label, "Running", "the same guest, still running")
+        XCTAssertTrue(display.waitForExistence(timeout: 30), "the guest screen as it was left")
+        XCTAssertTrue(running(app, timeout: 30), "the same guest, still running: \(state(app))")
         XCTAssertEqual(try sh("getprop sys.boot_completed"), "1")
         XCTAssertEqual(try sh("cat /proc/sys/kernel/random/boot_id"), boot, "the guest did not boot again")
-        app.buttons["guest.key.home"].tap()
+        tapPanel(app, "guest.key.home")
         let launcher = focused(contains: "com.android.launcher3/", timeout: 60)
         XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
-        XCTAssertTrue(Self.wait(timeout: 30) { Self.presented(display) > back && Self.lit(display) > 0.2 },
-                      "frames presented after the return (\(Self.presented(display)) by the display, \(back) when "
-                      + "the app was back; the guest posted \(Self.framesPosted(app)), \(posted) before the "
-                      + "background), the display lit (\(Self.lit(display)))")
-        let counts = "frames presented: \(back) when the app was back, \(Self.presented(display)) after Home; "
-            + "the guest's frame number \(posted) before the background, \(Self.framesPosted(app)) now"
-        print("GuestUITests: \(counts)")
-        XCTContext.runActivity(named: counts) { _ in }
+        XCTAssertTrue(Self.wait(timeout: 30) { Self.lit(display) > 0.2 }, "the display lit (\(Self.lit(display)))")
+        let after = framesShown(app)
+        XCTAssertGreaterThan(after, before, "frames shown after the return (\(before) before the background)")
         attach(XCUIScreen.main.screenshot(), "back from the background")
-        XCTAssertEqual(state.label, "Running")
     }
 
-    /// The frames the display presented (its accessibility value, "N
-    /// frames presented"), -1 when it gives none
+    /// Restart (the power menu) boots the guest again; Stop, confirmed, stops it
     @MainActor
-    private static func presented(_ display: XCUIElement) -> Int {
-        guard let value = display.value as? String, let m = value.firstMatch(of: /(\d+) frames presented/) else {
-            return -1
+    private func restartAndStop(_ app: XCUIApplication) throws {
+        let boot = try sh("cat /proc/sys/kernel/random/boot_id")
+        tapPower(app, "guest.restart")
+        XCTAssertTrue(Self.wait(timeout: 120) { !self.backEnabled(app) }, "the guest stopped for the restart")
+        XCTAssertTrue(running(app, timeout: 900), "running again after the restart: \(state(app))")
+        let again = GuestAdb.poll(port: port, "cat /proc/sys/kernel/random/boot_id", timeout: 120, interval: 3) {
+            !$0.isEmpty && $0.trimmingCharacters(in: .whitespacesAndNewlines) != boot
         }
-        return Int(m.1) ?? -1
+        XCTAssertTrue(again.ok, "a new boot after the restart: \(again.last)")
+        tapPower(app, "guest.stop")
+        let confirm = app.buttons["guest.stop.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "Stop asks first")
+        confirm.tap()
+        XCTAssertTrue(Self.wait(timeout: 120) { !self.backEnabled(app) }, "the guest stopped: \(state(app))")
+        // (a shell that fails: nothing listens on the forward any more)
+        var answer = ""
+        let gone = Self.wait(timeout: 60, interval: 3) {
+            do {
+                answer = try GuestAdb.shell(port: self.port, "echo up", timeout: 10)
+                return false
+            } catch {
+                return true
+            }
+        }
+        XCTAssertTrue(gone, "adb no longer answers after Stop: \(answer)")
     }
 
-    /// The guest's frame number (the guest screen's status line, "N
-    /// frames"): frames posted, also those that came in the background
+    // ---- the panel's helpers ----
+
+    /// An element by its identifier, of any type
     @MainActor
-    private static func framesPosted(_ app: XCUIApplication) -> Int {
-        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' frames'")).firstMatch
-        guard line.exists, let m = line.label.firstMatch(of: /(\d+) frames/) else { return 0 }
-        return Int(m.1) ?? 0
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id]
+    }
+
+    /// The panel open (a tap on its handles when it is collapsed)
+    @MainActor
+    @discardableResult
+    private func openPanel(_ app: XCUIApplication) -> XCUIElement {
+        let panel = element(app, "guest.panel")
+        if !panel.exists {
+            let handle = element(app, "guest.panel.handle")
+            if handle.waitForExistence(timeout: 5) { handle.tap() }
+            _ = panel.waitForExistence(timeout: 5)
+        }
+        return panel
+    }
+
+    /// A tap on a key of the panel, opened first
+    @MainActor
+    private func tapPanel(_ app: XCUIApplication, _ id: String) {
+        openPanel(app)
+        let key = element(app, id)
+        XCTAssertTrue(key.waitForExistence(timeout: 5), "the panel's \(id)")
+        key.tap()
+    }
+
+    /// An item of the power menu
+    @MainActor
+    private func tapPower(_ app: XCUIApplication, _ id: String) {
+        tapPanel(app, "guest.power")
+        let item = app.buttons[id]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "the power menu's \(id)")
+        item.tap()
+    }
+
+    /// The panel's Back key is enabled: the guest runs
+    @MainActor
+    private func backEnabled(_ app: XCUIApplication) -> Bool {
+        openPanel(app)
+        let back = element(app, "guest.key.back")
+        return back.exists && back.isEnabled
+    }
+
+    /// Waits until the guest runs (the panel's keys enabled)
+    @MainActor
+    private func running(_ app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        Self.wait(timeout: timeout, interval: 3) { self.backEnabled(app) }
+    }
+
+    /// The guest's state as the power button says it (for messages)
+    @MainActor
+    private func state(_ app: XCUIApplication) -> String {
+        let power = element(app, "guest.power")
+        return power.exists ? String(describing: power.value ?? "") : ""
+    }
+
+    /// The frames the guest posted (the settings sheet's Frames)
+    @MainActor
+    private func framesShown(_ app: XCUIApplication) -> Int {
+        tapPanel(app, "guest.settings")
+        let frames = app.staticTexts["guest.settings.frames"]
+        let n = frames.waitForExistence(timeout: 10) ? Int(frames.label.filter(\.isNumber)) ?? 0 : 0
+        let done = app.buttons["guest.settings.done"]
+        if done.exists { done.tap() }
+        _ = done.waitForNonExistence(timeout: 10)
+        return n
     }
 
     /// An input method's composition, with VAN_UI_PINYIN=1: the current
     /// keyboard is Pinyin, whose keys n, i, h, a, o compose "ni hao"
-    /// (marked text: shown over the display, nothing sent), and whose
-    /// candidate 你好 commits it (pasted). Without it the test notes that it
-    /// did not run this.
+    /// (marked text: shown over the display, clear of the panel, nothing
+    /// sent), and whose candidate 你好 commits it (pasted). Without it the
+    /// test notes that it did not run this.
     @MainActor
     private func compose(_ app: XCUIApplication, after typed: String) throws {
         guard pinyin else {
@@ -249,6 +613,8 @@ final class GuestUITests: XCTestCase {
         }
         // (the input method separates the syllables with a space of its own)
         XCTAssertEqual(String(overlay.label.filter(\.isLetter)), "nihao")
+        let clear = openPanel(app).frame
+        XCTAssertFalse(clear.intersects(overlay.frame), "the panel \(clear) clear of the composition \(overlay.frame)")
         attach(XCUIScreen.main.screenshot(), "composing")
         // nothing committed while composing: three reads of the field, a
         // second apart, each from a dump written anew (a failed dump, an
@@ -274,13 +640,13 @@ final class GuestUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), "composition committed")
     }
 
-    /// Polls `done` every half second until it holds, up to `timeout` s
+    /// Polls `done` every `interval` seconds until it holds, up to `timeout` s
     @MainActor
-    private static func wait(timeout: TimeInterval, _ done: () -> Bool) -> Bool {
+    private static func wait(timeout: TimeInterval, interval: TimeInterval = 0.5, _ done: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while !done() {
             if Date() >= end { return false }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            RunLoop.current.run(until: Date().addingTimeInterval(interval))
         }
         return true
     }
@@ -314,6 +680,29 @@ final class GuestUITests: XCTestCase {
         let out = (try? sh("dumpsys input | grep -A12 RecentQueue | grep -oE 'action=[A-Z_]+|pointers=\\[[^]]*\\]'"))
         return out?.replacingOccurrences(of: "\n", with: " ") ?? "(none read)"
     }
+
+    /// The music stream's volume index (`cmd media_session volume`)
+    private func musicVolume() throws -> Int {
+        let out = try sh(Self.volume)
+        return try XCTUnwrap(Self.volumeIndex(out), "the music volume: \(out)")
+    }
+
+    private static let volume = "cmd media_session volume --stream 3 --get"
+
+    /// "volume is 5 in range [0..15]"
+    static func volumeIndex(_ out: String) -> Int? {
+        out.firstMatch(of: /volume is (\d+)/).flatMap { Int($0.1) }
+    }
+
+    /// The ages (ms) of the motion events in the input dispatcher's recent queue
+    static func motionAges(_ queue: String) -> [Double] {
+        queue.split(separator: "\n").filter { $0.contains("MotionEvent") }.compactMap { line in
+            line.firstMatch(of: /age=(\d+(?:\.\d+)?)ms/).flatMap { Double($0.1) }
+        }
+    }
+
+    /// The launcher's overview (Recents)
+    private static let overview = "com.android.launcher3:id/overview_panel"
 
     /// The window hierarchy (uiautomator), from a dump written anew: empty
     /// when the dump wrote nothing (uiautomator reports success all the
@@ -380,6 +769,14 @@ final class GuestUITests: XCTestCase {
 
     // ---- the app ----
 
+    /// A guest display of `size` aspect-fit and centred in `room`
+    static func fitted(_ size: CGSize, in room: CGRect) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(room.width / size.width, room.height / size.height)
+        let w = size.width * scale, h = size.height * scale
+        return CGRect(x: room.minX + (room.width - w) / 2, y: room.minY + (room.height - h) / 2, width: w, height: h)
+    }
+
     /// The share of an element's pixels on screen that are not black
     @MainActor
     private static func lit(_ element: XCUIElement) -> Double {
@@ -401,7 +798,42 @@ final class GuestUITests: XCTestCase {
         return Double(n) / Double(w * h)
     }
 
-    /// A tap at a guest pixel of the display (aspect-fit in the element)
+    private static let side = 24
+
+    /// The centred square of an image, grey, `side` pixels a side
+    static func gray(_ image: UIImage) -> [Double] {
+        guard let cg = image.cgImage else { return [] }
+        let s = min(cg.width, cg.height)
+        guard let square = cg.cropping(to: CGRect(x: (cg.width - s) / 2, y: (cg.height - s) / 2, width: s, height: s))
+        else { return [] }
+        var pixels = [UInt8](repeating: 0, count: side * side)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.draw(square, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return drawn ? pixels.map { Double($0) / 255 } : []
+    }
+
+    /// A grey square turned a quarter clockwise
+    static func rotated(_ g: [Double]) -> [Double] {
+        guard g.count == side * side else { return g }
+        var out = g
+        for y in 0..<side {
+            for x in 0..<side { out[x * side + (side - 1 - y)] = g[y * side + x] }
+        }
+        return out
+    }
+
+    /// The mean difference of two grey squares
+    static func distance(_ a: [Double], _ b: [Double]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        return zip(a, b).map { abs($0 - $1) }.reduce(0, +) / Double(a.count)
+    }
+
+    /// A tap at a guest pixel of the display (the element is where it is drawn)
     @MainActor
     private func tap(_ display: XCUIElement, at p: CGPoint) {
         let frame = display.frame
@@ -414,6 +846,13 @@ final class GuestUITests: XCTestCase {
 
     private func attach(_ shot: XCUIScreenshot, _ name: String) {
         let a = XCTAttachment(screenshot: shot)
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    private func attach(_ image: UIImage, _ name: String) {
+        let a = XCTAttachment(image: image)
         a.name = name
         a.lifetime = .keepAlways
         add(a)
