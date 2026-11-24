@@ -38,7 +38,12 @@ tone on the microphone's input thread (and a silent capture, a short one,
 no input thread, a host microphone never on).; the
 Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
 validated or not (and another SSID, no lease, another default network, a
-cut body, an external fetch that failed, an unresolved name). The
+cut body, an external fetch that failed, an unresolved name); the guest's
+keyboard: LatinIME's view shown or hidden on a field that asked for it (and
+a field that did not ask, the wrong expectation either way, no LatinIME),
+its "g" in its window's touchable region (and no input method window), and
+show_ime_with_hard_keyboard's value and writer (and another value, another
+writer, the shell where it must not be, no line). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -288,6 +293,66 @@ FLINGER_INPUT = """Input thread 0xb4000078a4be7000, name AudioIn_2E, tid 900, ty
 def speaker_lines(n: int, rms: float, tone: float, tonal: int) -> str:
     return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * i:.3f} s: 48000 Hz, 24000 frames, rms {rms:.1f}, "
                    f"{tone:.3f} at 1000 Hz, 0 silent, {tonal} of 25 windows tonal\n" for i in range(n))
+
+
+def input_method(asked: bool, visible: bool, view: bool) -> str:
+    """dumpsys input_method of API 37: the manager's part, then LatinIME's
+    own section"""
+    t = lambda b: "true" if b else "false"  # noqa: E731
+    return (f"""Current Input Method Manager state:
+  mCurMethodId=com.android.inputmethod.latin/.LatinIME
+    mVisibilityStateComputer:
+      mImeHiddenByDisplayPolicy=false
+      mInputShown={t(asked)}
+      mLastImeTargetWindow=android.os.BinderProxy@f6d5f2e
+    mInFullscreenMode=false
+  ImeBackCallbackProxy:
+    mImeCallbacks:
+
+Input method service state for com.android.inputmethod.latin.LatinIME@7c7f3fb:
+  mViewsCreated=true
+  mDecorViewVisible={t(visible)} mDecorViewWasVisible=true mWindowVisible={t(visible)} mInShowWindow=false
+  mInputStarted=true mInputViewStarted=true mCandidatesViewStarted=false
+  mShowInputRequested={t(asked)} mLastShowInputRequested=true mShowInputFlags=0x1
+  mIsInputViewShown={t(view)} mStatusIcon=0
+  mSettingsObserver=SettingsObserver{{mShowImeWithHardKeyboard={2 if view else 1}}}
+""")
+
+
+WINDOWS = """WINDOW MANAGER WINDOWS (dumpsys window windows)
+  Window #5 Window{25bacf u0 com.android.settings.intelligence/com.android.settings.intelligence.search.SearchActivity}:
+    mDisplayId=0 rootTaskId=8 mSession=Session{a 1:2} mClient=android.os.BinderProxy@b
+    touchable region=SkRegion((0,0,720,1280))
+  Window #6 Window{eb4e159 u0 InputMethod}:
+    mDisplayId=0 rootTaskId=1 mSession=Session{c 3:4} mClient=android.os.BinderProxy@d
+    mAttrs={(0,0)(fillxfill) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan} ty=INPUT_METHOD fmt=TRANSPARENT}
+    mGivenContentInsets=[0,610][0,0] mGivenVisibleInsets=[0,610][0,0]
+    mTouchableInsets=3 mGivenInsetsPending=false
+    touchable region=SkRegion((0,658,720,1184))
+  Window #7 Window{1 u0 NavigationBar0}:
+    touchable region=SkRegion((0,1184,720,1280))
+"""
+
+
+def settings(pkg: str, value: str) -> str:
+    """dumpsys settings of API 37.0 r6: the setting's line in the secure
+    table, a line of the same name in another table and of a longer name"""
+    return f"""CONFIG SETTINGS (user 0)
+_id:1 name:a/b pkg:android value:1
+Historical operations
+GLOBAL SETTINGS (user 0)
+_id:5 name:show_ime_with_hard_keyboard pkg:com.android.shell value:7 default:7
+Historical operations
+SECURE SETTINGS (user 0)
+_id:25 name:show_first_crash_dialog pkg:android value:0 default:0 defaultSystemSet:true
+_id:26 name:show_ime_with_hard_keyboard pkg:{pkg} value:{value} default:0 defaultSystemSet:true notPreservedInRestore
+_id:27 name:show_ime_with_hard_keyboard_x pkg:android value:5 default:0
+Historical operations
+2026-11-24 07:16:17 update show_ime_with_hard_keyboard
+SYSTEM SETTINGS (user 0)
+_id:3 name:vibrate_input_devices pkg:com.android.shell value:1 default:0
+Historical operations
+"""
 
 
 def main() -> int:
@@ -546,6 +611,40 @@ def main() -> int:
         expect("offs with the vibration at the run's end", 0, ["offs", vib, "--at-end", "vibration"], "still on: []")
         expect("offs without the vibration's off", 1, ["offs", offs, "--at-end", "vibration"],
                "vibration was not turned off")
+
+        # the guest's keyboard
+        shown = write(d, "ime-shown.txt", input_method(True, True, True))
+        hidden = write(d, "ime-hidden.txt", input_method(True, True, False))
+        unasked = write(d, "ime-unasked.txt", input_method(False, False, True))
+        expect("ime shown", 0, ["ime", shown, "--shown"], "mIsInputViewShown=true")
+        expect("ime shown, expected hidden", 1, ["ime", shown, "--hidden"], "view is shown")
+        expect("ime hidden", 0, ["ime", hidden, "--hidden"], "mIsInputViewShown=false")
+        expect("ime hidden, expected shown", 1, ["ime", hidden, "--shown"], "view is not shown")
+        expect("ime not asked for", 1, ["ime", unasked, "--hidden"], "did not ask")
+        expect("ime of another input method", 1, ["ime", shown, "--shown", "--ime", "com.example.ime"],
+               "no input method service state")
+        win = write(d, "windows.txt", WINDOWS)
+        expect("imekey", 0, ["imekey", win], "360 905")
+        expect("imekey first row", 0, ["imekey", win, "--column", "0.05", "--row", "0.26"], "36 795")
+        nowin = write(d, "windows-none.txt", WINDOWS.replace("InputMethod", "Toast"))
+        expect("imekey without an input method window", 1, ["imekey", nowin], "no input method window")
+        name = "show_ime_with_hard_keyboard"
+        image = write(d, "settings-image.txt", settings("android", "0"))
+        ours = write(d, "settings-1.txt", settings("com.android.shell", "1"))
+        users = write(d, "settings-user.txt", settings("com.android.settings", "1"))
+        expect("setting the image's", 0, ["setting", image, name, "--value", "0", "--by", "android"],
+               "set by 'android'")
+        expect("setting the image's, not the shell's", 0,
+               ["setting", image, name, "--value", "0", "--not-by", "com.android.shell"])
+        expect("setting the shell's", 0, ["setting", ours, name, "--value", "1", "--by", "com.android.shell"])
+        expect("setting the shell's where it must not be", 1,
+               ["setting", ours, name, "--value", "1", "--not-by", "com.android.shell"], "set by com.android.shell")
+        expect("setting another value", 1, ["setting", ours, name, "--value", "0", "--by", "com.android.shell"],
+               "not '0'")
+        expect("setting another writer", 1, ["setting", users, name, "--value", "1", "--by", "com.android.shell"],
+               "not set by com.android.shell")
+        expect("setting the user's", 0, ["setting", users, name, "--value", "1", "--by", "com.android.settings"])
+        expect("setting missing", 1, ["setting", image, "no_such_setting", "--value", "0"], "no line")
 
         gp = write(d, "getevent-p.txt", GETEVENT_P)
         expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")

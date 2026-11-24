@@ -870,9 +870,11 @@ stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
 `wifi.backend = slirp`, which the boot test passes as libvan_vm does),
-and a `vibrate` that logs each call with the host's realtime; its
-callbacks keep vm.h's rules (no I/O: its feeder thread writes their
-lines). The bridges boot test
+a `vibrate` that logs each call with the host's realtime, and the guest's
+keyboard (`VAN_BRIDGES_KEYBOARD`: default, host or guest at the start, as
+`van_vm_start()` gives it; each new content of `VAN_BRIDGES_KEYBOARD_FILE`
+a live change, as `van_vm_set_keyboard()` makes it); its callbacks keep
+vm.h's rules (no I/O: its feeder thread writes their lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
@@ -945,6 +947,26 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
   (`getevent -t`) shows each rumble's play;
+- keyboard (the start's keyboard from `--keyboard`, default the
+  default): on the Settings search field, focused and tapped (its
+  activity started again while it is not resumed: a young system kills
+  its process when a provider it depends on dies), never chosen the
+  fresh instance's `show_ime_with_hard_keyboard` is the image's 0
+  (`dumpsys settings`: written by `android`) and the runtime neither read
+  nor wrote it, and LatinIME's view stays hidden although the field asked
+  for the input method (`dumpsys input_method`: the manager's
+  `mInputShown=true`, LatinIME's `mWindowVisible` and `mIsInputViewShown`
+  not both true); the guest's keyboard, at the start or live, makes it 1
+  written by `com.android.shell`, LatinIME's view shown (after a live
+  change within 20 s on the field that has the focus) and on the next
+  focus, and a tap on its g (its window's touchable region) types g; a
+  live change to the host's sets the shell's 1 back to 0 within 60 s and
+  the view hides on the focused field within 20 s and on the next focus;
+  then another writer's 1 (`su 0 settings put`: `root`, as the user's own,
+  which this image's Settings offer no toggle for) is left by both
+  keyboards, LatinIME shown with it, and set back to 0 by the same
+  writer; Camera2, which the stage takes out of the front, is started
+  again by a later stage;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
@@ -975,7 +997,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the Wi-Fi's: another SSID, no lease, another default
 network, a cut body, a failed external fetch, an unresolved name or
-another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
+another address; a `VALIDATED` of a request is not the network's; the
+keyboard's: a field that did not ask, the wrong state either way, no
+LatinIME window, another value or writer of the setting); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`, a version 2 struct without
 `keyboard`, a keyboard past the guest's refused), the battery mapping,
 the fix and sensor checks, the latest-frame buffer (also from two

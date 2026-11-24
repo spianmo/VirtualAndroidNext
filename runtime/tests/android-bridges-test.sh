@@ -79,7 +79,8 @@
 #            the stage reports whether the host reaches Google's probe
 #            addresses; no setting changed)
 #   vibrate  the runtime set the guest's Settings.System
-#            vibrate_input_devices to 1 (its one guest setting) and recorded
+#            vibrate_input_devices to 1 (one of its two guest settings,
+#            runtime/README.md, Guest settings) and recorded
 #            it in the instance; three guest vibrations of 300 ms through
 #            VibratorManagerService (cmd vibrator_manager synced oneshot),
 #            which forwards them to the input devices' vibrators, each
@@ -88,6 +89,32 @@
 #            the guest's clock (the host's call pushes a marker to the light
 #            sensor, which guest-probe light reads), and the keyboard's evdev
 #            shows each rumble's play
+#   keyboard the guest's keyboard (android_host.h, set_keyboard(): van/vm.h's
+#            van_vm_host.keyboard at the start, --keyboard, and
+#            van_vm_set_keyboard() live, the synthetic host's keyboard
+#            file) on the Settings search field (focused and tapped; its
+#            activity started again while not resumed: a young system
+#            kills its process when a provider it depends on dies): never
+#            chosen (default), the fresh instance's
+#            Settings.Secure show_ime_with_hard_keyboard is the image's 0
+#            (dumpsys settings: written by android) and the runtime neither
+#            read nor wrote it; chosen host, read and left; LatinIME's view
+#            stays hidden although the field asked for the input method
+#            (dumpsys input_method: the manager's mInputShown=true,
+#            LatinIME's mWindowVisible and mIsInputViewShown not both
+#            true); the guest's (at the start, or a live change) makes it
+#            1, written by com.android.shell (the runtime's writes go
+#            through the guest's shell), LatinIME's view shown (after a live
+#            change within 20 s on the field that has the focus, no new
+#            focus) and on the next focus, and a tap on its "g" (its
+#            window's touchable region) types g into the field; a live
+#            change to the host's sets the shell's 1 back to 0 within 60 s,
+#            the view hidden within 20 s on the focused field and on the
+#            next focus; then another writer's 1 (root's, as the user's
+#            own: the image's Settings has no toggle for it) is left by
+#            both keyboards, LatinIME shown with it. A start with the
+#            default or the host's checks it, guest, host; one with the
+#            guest's guest, host. Camera2 is started again by a later stage
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -117,7 +144,7 @@
 #                           --launcher <van-run-bridges> --image <installed image dir>
 #                           --vanimg <vanimg> --gfx <libvan_gfx.so> [--vcpus N] [--low-window]
 #                           [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                           [--stages "<names>"]
+#                           [--stages "<names>"] [--keyboard default|host|guest]
 #
 # --work builds the freestanding kernel there as android-boot-test.sh
 # --freestanding does (its kernel-src from the series). Aarch64 Linux with
@@ -132,9 +159,10 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
-usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
+usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate modem uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate keyboard modem uwb health offs"
+keyboard=default
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -149,6 +177,7 @@ while [ $# -gt 0 ]; do
 	--timeout) timeout_s=$2; shift 2 ;;
 	--scratch) scratch=$2; shift 2 ;;
 	--stages) stages=$2; shift 2 ;;
+	--keyboard) keyboard=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -158,8 +187,9 @@ done
 case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $keyboard in default|host|guest) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|keyboard|modem|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -212,10 +242,11 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
-stop_file=$scratch/stop-request
-rm -f "$stop_file"
+stop_file=$scratch/stop-request keyboard_file=$scratch/keyboard
+rm -f "$stop_file" "$keyboard_file"
 start=$(date +%s)
-VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_KEYBOARD=$keyboard \
+	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -284,7 +315,7 @@ while kill -0 "$booting" 2>/dev/null; do
 done
 wait "$booting" || fail "sys.boot_completed is not 1"
 booted=$(date +%s)
-say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux)"
+say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux, keyboard $keyboard)"
 grep '^van-rt: android: host peripherals: ' "$logs/runtime.log" | head -n 1 | sed 's/^van-rt: /android-bridges-test: /' ||
 	fail "the runtime took no host peripherals"
 want=Enforcing
@@ -550,7 +581,8 @@ stage_bluetooth() {
 
 stage_vibrate() {
 	local t dev i reading probing
-	# the runtime's one guest setting, after the boot completed, and its
+	# the runtime's vibration setting (one of its two guest settings,
+	# runtime/README.md, Guest settings), after the boot completed, and its
 	# record in the instance
 	t=$(( $(date +%s) + 180 ))
 	until grep -q '^van-rt: android: guest setting vibrate_input_devices = 1' "$logs/runtime.log"; do
@@ -593,6 +625,171 @@ stage_vibrate() {
 		--year "$(tr -d '\r\n' <"$out/year.txt")" --duration 300 --count 3 --within 100 --amplitude 200 ||
 		fail "vibrate"
 	say "vibrate: PASS"
+}
+
+kbd_n=0
+# The Settings search activity started and resumed within 60 s, started
+# again whenever it is not (a young system kills its process when a
+# provider it depends on dies)
+search_resumed() {
+	local t
+	t=$(( $(date +%s) + 60 ))
+	adb 'am start -a com.android.settings.action.SETTINGS_SEARCH' >/dev/null
+	while :; do
+		sleep 3
+		alive
+		adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*/\.search\.SearchActivity' && return 0
+		before "$t" || { say "keyboard: no Settings search resumed within 60 s"; return 1; }
+		adb 'am start -a com.android.settings.action.SETTINGS_SEARCH' >/dev/null
+	done
+}
+# The Settings search field focused and tapped, then LatinIME's state:
+# shown or hidden as asked (up to 3 tries: a young system may recreate the
+# search activity, or kill its process); its captures in
+# $out/keyboard-<n>-*
+focus_search() {
+	local want=$1 try xy f
+	for try in 1 2 3; do
+		kbd_n=$((kbd_n + 1))
+		f=$out/keyboard-$kbd_n
+		adb 'input keyevent KEYCODE_HOME' >/dev/null
+		sleep 2
+		adb 'am force-stop com.android.settings.intelligence' >/dev/null
+		search_resumed || continue
+		sleep 3
+		ui
+		dismiss && continue
+		xy=$(python3 -I -B "$check" ui "$out/ui.xml" android:id/search_src_text) || continue
+		adb "input tap $xy" >/dev/null
+		sleep 5
+		adb 'dumpsys input_method' >"$f-ime.txt"
+		adb 'dumpsys window windows' >"$f-windows.txt"
+		adb_to 'screencap -p' "$f.png"
+		if python3 -I -B "$check" ime "$f-ime.txt" "--$want"; then
+			say "keyboard: LatinIME $want on the focused search field ($f.png)"
+			return 0
+		fi
+	done
+	fail "keyboard: LatinIME is not $want on the focused search field in 3 tries"
+}
+# A tap on LatinIME's g: the field holds g
+type_on_latin() {
+	local xy text
+	xy=$(python3 -I -B "$check" imekey "$out/keyboard-$kbd_n-windows.txt") || fail "keyboard: no LatinIME window"
+	adb "input tap $xy" >/dev/null
+	sleep 4
+	ui
+	text=$(python3 -I -B - "$out/ui.xml" <<'PY'
+import sys
+from xml.etree import ElementTree
+for n in ElementTree.parse(sys.argv[1]).iter("node"):
+    if n.get("resource-id") == "android:id/search_src_text":
+        print(n.get("text", ""))
+        break
+PY
+)
+	[ "$text" = g ] || fail "keyboard: a tap on LatinIME's g at $xy left '$text' in the field"
+	say "keyboard: a tap on LatinIME's g at $xy typed g"
+}
+# The setting's value and its writer as the guest's SettingsProvider has them
+kbd_setting() { # --value V [--by P | --not-by P]
+	adb 'dumpsys settings' >"$out/keyboard-settings.txt"
+	python3 -I -B "$check" setting "$out/keyboard-settings.txt" show_ime_with_hard_keyboard "$@" ||
+		fail "keyboard: show_ime_with_hard_keyboard"
+}
+# The runtime log's line of the keyboard (the first after line $2 of
+# runtime.log), within $3 s
+kbd_logged() {
+	local what=$1 from=$2 wait=$3 t
+	t=$(( $(date +%s) + wait ))
+	until tail -n +"$((from + 1))" "$logs/runtime.log" | grep -q "^van-rt: android: guest setting show_ime_with_hard_keyboard$what"; do
+		alive
+		before "$t" || fail "keyboard: no 'show_ime_with_hard_keyboard$what' in the runtime log within $wait s"
+		sleep 1
+	done
+}
+# A live change (van_vm_set_keyboard()'s, through the synthetic host's
+# keyboard file) and the runtime's line for it within 60 s
+kbd_switch() {
+	local k=$1 what=$2 from t0
+	from=$(wc -l <"$logs/runtime.log")
+	t0=$(date +%s%N)
+	echo "$k" >"$keyboard_file"
+	kbd_logged "$what" "$from" 60
+	say "keyboard: the $k keyboard live: '$what' $(( ($(date +%s%N) - t0) / 1000000 )) ms after the change"
+}
+# LatinIME's state on the field that has the focus, with no new focus: as
+# asked within 20 s of a live change (Android applies the setting to the
+# input method that is up)
+ime_live() {
+	local want=$1 t f
+	f=$out/keyboard-live-$want-$kbd_n
+	t=$(( $(date +%s) + 20 ))
+	while :; do
+		alive
+		adb 'dumpsys input_method' >"$f-ime.txt"
+		python3 -I -B "$check" ime "$f-ime.txt" "--$want" >"$f-ime.check" 2>&1 && break
+		before "$t" || { cat "$f-ime.check"; fail "keyboard: LatinIME is not $want on the focused field within 20 s of the live change"; }
+		sleep 2
+	done
+	cat "$f-ime.check"
+	adb_to 'screencap -p' "$f.png"
+	say "keyboard: LatinIME $want on the focused field after the live change, no new focus ($f.png)"
+}
+
+# Another writer's 1 (as the user's own: the guest's root, whose writes
+# SettingsProvider names "root"; this image's Settings has no toggle for
+# it): both keyboards leave it, and LatinIME then shows on a focus with
+# the host's keyboard too; set back to 0 by the same writer
+kbd_users_own() {
+	adb 'su 0 settings put secure show_ime_with_hard_keyboard 1' >/dev/null
+	kbd_setting --value 1 --by root
+	kbd_switch guest ": 1 already (the guest's keyboard; set by root, left as it is)"
+	kbd_switch host ": untouched (the host's keyboard; its 1 was set by root, not the runtime)"
+	kbd_setting --value 1 --by root
+	focus_search shown
+	adb 'su 0 settings put secure show_ime_with_hard_keyboard 0' >/dev/null
+	kbd_setting --value 0 --by root
+	say "keyboard: another writer's 1 (root) left by both keyboards"
+}
+
+stage_keyboard() {
+	# the Settings search comes to the front: a later stage starts Camera2
+	# again
+	camera_on=0
+	case $keyboard in
+	guest)
+		# the start's: 1 once the boot completed
+		kbd_logged " = 1 (the guest's keyboard; it was 0)" 0 180
+		kbd_setting --value 1 --by com.android.shell
+		focus_search shown
+		type_on_latin
+		;;
+	*)
+		# never chosen: never read or written (the fresh instance's 0 is
+		# the image's own); chosen host: read, and its 0 left
+		if [ "$keyboard" = default ]; then
+			kbd_logged ": untouched (no keyboard chosen)" 0 180
+		else
+			kbd_logged ": untouched (the host's keyboard; it is 0)" 0 180
+		fi
+		kbd_setting --value 0 --by android
+		focus_search hidden
+		kbd_switch guest " = 1 (the guest's keyboard; it was 0)"
+		ime_live shown
+		kbd_setting --value 1 --by com.android.shell
+		focus_search shown
+		type_on_latin
+		;;
+	esac
+	kbd_switch host " = 0 (the host's keyboard; the runtime's 1 undone)"
+	ime_live hidden
+	kbd_setting --value 0 --by com.android.shell
+	focus_search hidden
+	kbd_users_own
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	grep '^van-rt: android: guest \(keyboard\|setting show_ime\)' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
+	say "keyboard: PASS"
 }
 
 # Waits until the guest has run $1 seconds (/proc/uptime)
