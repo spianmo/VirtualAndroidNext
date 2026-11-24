@@ -28,8 +28,10 @@
 // not the text the guest's clipboard still holds) does (screenshots);
 // without it the test says it did not check that. Then the app goes to the
 // background for 60 s (the home button) and comes back: the same guest
-// runs on, answers adb and draws again (a screenshot; XCUITest's app is not
-// suspended in the background, so this is not iOS's suspension). The guest's state is
+// runs on, answers adb, and its display presents frames again (counted by
+// the display, not the frames the guest posted, which come in the
+// background too; a screenshot); whether iOS suspended the process
+// meanwhile is not checked (README.md). The guest's state is
 // read through its adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default
 // 15555; GuestAdb), its window hierarchy from a uiautomator dump written
 // anew for every read. Each wait is bounded.
@@ -156,18 +158,19 @@ final class GuestUITests: XCTestCase {
         try background(app, display: display, state: state)
     }
 
-    /// The app in the background for `backgroundSeconds` (the home button;
-    /// an app XCUITest launched was not suspended there on an iPhone: the
-    /// guest ran on and posted frames, which the display did not present)
-    /// and back: the same process and
-    /// guest (Running, the guest's boot id as before), the guest answers
-    /// adb with its boot completed, and its display draws again (the guest's
-    /// Home key: the launcher has the focus, newer frames shown, the display
-    /// lit; a screenshot)
+    /// The app in the background for `backgroundSeconds` (the home button)
+    /// and back: the same process and guest (Running, the guest's boot id
+    /// as before), the guest answers adb with its boot completed, and its
+    /// display presents frames again: the display's count of presented
+    /// frames, read once the app is back, grows after the guest's Home key
+    /// (the launcher has the focus), and the display is lit (a screenshot;
+    /// the counts as an activity). The guest's own frame number would not
+    /// show it: frames the guest posted in the background raise it, though
+    /// none is presented
     @MainActor
     private func background(_ app: XCUIApplication, display: XCUIElement, state: XCUIElement) throws {
         let boot = try sh("cat /proc/sys/kernel/random/boot_id")
-        let before = Self.framesShown(app)
+        let posted = Self.framesPosted(app)
         XCUIDevice.shared.press(.home)
         // (the application's state reaches the test on the main run loop)
         let left = expectation(for: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue),
@@ -176,6 +179,10 @@ final class GuestUITests: XCTestCase {
         Thread.sleep(forTimeInterval: Self.backgroundSeconds)
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app on the screen again")
+        XCTAssertTrue(display.waitForExistence(timeout: 30), "the display as it was left")
+        let back = Self.presented(display)
+        XCTAssertGreaterThanOrEqual(back, 0, "the display's count of presented frames: "
+                                    + ((display.value as? String) ?? "none"))
         XCTAssertTrue(state.waitForExistence(timeout: 30), "the guest screen as it was left")
         XCTAssertEqual(state.label, "Running", "the same guest, still running")
         XCTAssertEqual(try sh("getprop sys.boot_completed"), "1")
@@ -183,16 +190,32 @@ final class GuestUITests: XCTestCase {
         app.buttons["guest.key.home"].tap()
         let launcher = focused(contains: "com.android.launcher3/", timeout: 60)
         XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
-        XCTAssertTrue(Self.wait(timeout: 30) { Self.framesShown(app) > before && Self.lit(display) > 0.2 },
-                      "frames shown after the return (\(Self.framesShown(app)), \(before) before the background), "
-                      + "the display lit (\(Self.lit(display)))")
+        XCTAssertTrue(Self.wait(timeout: 30) { Self.presented(display) > back && Self.lit(display) > 0.2 },
+                      "frames presented after the return (\(Self.presented(display)) by the display, \(back) when "
+                      + "the app was back; the guest posted \(Self.framesPosted(app)), \(posted) before the "
+                      + "background), the display lit (\(Self.lit(display)))")
+        let counts = "frames presented: \(back) when the app was back, \(Self.presented(display)) after Home; "
+            + "the guest's frame number \(posted) before the background, \(Self.framesPosted(app)) now"
+        print("GuestUITests: \(counts)")
+        XCTContext.runActivity(named: counts) { _ in }
         attach(XCUIScreen.main.screenshot(), "back from the background")
         XCTAssertEqual(state.label, "Running")
     }
 
-    /// The frames the guest screen has shown (its status line's "N frames")
+    /// The frames the display presented (its accessibility value, "N
+    /// frames presented"), -1 when it gives none
     @MainActor
-    private static func framesShown(_ app: XCUIApplication) -> Int {
+    private static func presented(_ display: XCUIElement) -> Int {
+        guard let value = display.value as? String, let m = value.firstMatch(of: /(\d+) frames presented/) else {
+            return -1
+        }
+        return Int(m.1) ?? -1
+    }
+
+    /// The guest's frame number (the guest screen's status line, "N
+    /// frames"): frames posted, also those that came in the background
+    @MainActor
+    private static func framesPosted(_ app: XCUIApplication) -> Int {
         let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' frames'")).firstMatch
         guard line.exists, let m = line.label.firstMatch(of: /(\d+) frames/) else { return 0 }
         return Int(m.1) ?? 0

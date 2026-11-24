@@ -293,7 +293,10 @@ guest), development-signed with both kernel entitlements (Signing).
   one comes or the guest stops or fails (the renderer never writes the
   last posted surface anyway). In the background no frame is presented
   (iOS refuses a background app's GPU work): the last one that came
-  meanwhile is shown on return. The device stays awake while a guest runs
+  meanwhile is shown on return. The display's accessibility value counts
+  the frames it presented (`N frames presented`; the status line's `N
+  frames` is the guest's frame number, which frames that came in the
+  background raise too). The device stays awake while a guest runs
   (the idle timer is off).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
@@ -451,10 +454,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   button again, the keyboard hidden (the display as high as before); the
   app in the background for 60 s (the home button) and back: the guest
   screen with Running, the guest's boot completed and its boot id as
-  before, the launcher with the focus after the Home key, newer frames
-  shown and the display lit (a screenshot; an app XCUITest launched is
-  not suspended in the background on an iPhone, so this is not iOS's
-  suspension of the process). `test.sh` then reads the result
+  before, the launcher with the focus after the guest's Home key, and the
+  display presenting frames again (its count of presented frames higher
+  than when the app was back) and lit (a screenshot). Whether iOS
+  suspended the process meanwhile is not checked: in the two iPhone runs
+  (iOS 27.2) whose app logs were read, the app XCUITest launched was not
+  suspended (142 and 143 frames came in the background, the guest
+  logged on, no suspension in `kernel.log`). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless
   `GuestUITests` passed, not skipped, with every screenshot and no note
   that the composition was left out (xcodebuild counts a skipped test as
