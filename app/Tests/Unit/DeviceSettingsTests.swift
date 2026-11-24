@@ -114,6 +114,15 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(decoded.device("b"), DeviceSettings(includeInBackup: true))
         XCTAssertEqual(decoded.device("c"), DeviceSettings())
         XCTAssertEqual(decoded.skin, "1080x2340")
+        // one unreadable entry (not an object): that device alone falls
+        // back to the settings of a device without its own
+        let broken = try JSONDecoder().decode(AppSettings.self, from: Data(#"""
+            {"devices": {"a": {"vcpus": 3, "includeInBackup": true}, "b": 7, "c": null}, "ramMiB": 2048}
+            """#.utf8))
+        XCTAssertEqual(broken.device("a"), DeviceSettings(vcpus: 3, includeInBackup: true), "the readable entry kept")
+        XCTAssertEqual(broken.device("b"), DeviceSettings(ramMiB: 2048))
+        XCTAssertEqual(broken.device("c"), DeviceSettings(ramMiB: 2048))
+        XCTAssertEqual(Set(broken.devices.keys), ["a"])
         // devices of the wrong type: none, the rest kept
         let wrong = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"devices": [1], "ramMiB": 2048}"#.utf8))
         XCTAssertEqual(wrong.devices, [:])

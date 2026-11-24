@@ -113,9 +113,11 @@ final class AppModel: ObservableObject {
         if settings.screen != screen { settings.screen = screen }
     }
 
-    /// First appearance: clean up, restore downloads, list the store, fetch
-    /// the catalog.
-    func start() async {
+    /// First appearance: clean up, restore downloads, list the store, then
+    /// fetch the catalog. `opened` runs once the store is listed, before
+    /// the fetch: what depends on the installed images alone (the root
+    /// view's opening tab) does not wait for a slow or silent repository.
+    func start(opened: () -> Void = {}) async {
         guard !started else { return }
         started = true
         _ = try? ImageStore.cleanPartials(store: paths.store)
@@ -124,6 +126,7 @@ final class AppModel: ObservableObject {
         downloads.restore(isInstalled: { installedIDs.contains($0.id) })
         BackupExclusion.apply(paths: paths, settings: settings)
         refreshStorage()
+        opened()
         await refreshCatalog()
     }
 

@@ -268,6 +268,42 @@ final class InstallPipelineTests: XCTestCase {
                        "its switches too")
     }
 
+    /// The store is listed before the catalog's fetch ends: the root view
+    /// picks its opening tab (the Device tab once an image is installed)
+    /// in `opened`, which a repository that does not answer does not hold
+    func testTheOpeningWaitsForNoRepository() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        let silent = try SilentListener()
+        let model = AppModel(paths: s.model.paths, profilesDirectory: Fixtures.profilesDirectory,
+                             launchOptions: LaunchOptions(dataRoot: s.root))
+        model.settings.repository = RepositorySetting(choice: .custom, customURL: silent.url)
+        @MainActor final class Opened {
+            var listed = false
+            var image: InstalledImage.ID?
+            var state: CatalogState?
+        }
+        let opened = Opened()
+        let started = Date()
+        let start = Task {
+            await model.start(opened: {
+                opened.listed = true
+                opened.image = model.vmImage?.id
+                opened.state = model.catalogState
+            })
+        }
+        try await Fixtures.wait(timeout: 5, "the store listed") { opened.listed }
+        XCTAssertEqual(opened.image, installed.id, "the Device tab's image, before the catalog")
+        XCTAssertNotEqual(opened.state, .loaded)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        try await Fixtures.wait(timeout: 10, "the fetch") { model.catalogState == .loading }
+        // still waiting for the silent repository; a newer refresh ends it
+        model.settings.repository = RepositorySetting(choice: .custom, customURL: Fixtures.repository.absoluteString)
+        await model.refreshCatalog()
+        await start.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15, "the silent fetch was cancelled, not timed out")
+    }
+
     /// The vCPUs of the next start: the device's own when it has them,
     /// else the launch argument's (-VANVcpus)
     func testDeviceVcpusOverTheLaunchArgument() async throws {

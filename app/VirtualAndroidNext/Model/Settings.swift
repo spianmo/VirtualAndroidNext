@@ -228,7 +228,6 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// by instance directory name (the installed image's directory name)
     var devices: [String: DeviceSettings] = [:]
 
-    static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
     /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
     /// is the stock emulator's.
@@ -279,7 +278,10 @@ struct AppSettings: Codable, Equatable, Sendable {
         hwTimeoutMultiplier = Self.hwTimeoutMultiplierChoices.contains(multiplier) ? multiplier : 0
         selectedPath = try c.decodeIfPresent(String.self, forKey: .selectedPath)
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
-        devices = (try? c.decodeIfPresent([String: DeviceSettings].self, forKey: .devices)) ?? [:]
+        // entry by entry: an unreadable entry (not an object) is left out
+        // alone, that device gets what device(_:) gives one without settings
+        devices = (try? c.decodeIfPresent([String: Lenient<DeviceSettings>].self, forKey: .devices))?
+            .compactMapValues(\.value) ?? [:]
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
         // The host peripherals' switches of a settings.json from before they
         // joined the device's settings (`peripherals`, by instance): they

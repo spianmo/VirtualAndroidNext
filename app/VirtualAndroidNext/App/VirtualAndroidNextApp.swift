@@ -78,18 +78,9 @@ struct RootView: View {
         .tint(Theme.accentText)
         .preferredColorScheme(Self.forcedColorScheme)
         .task {
-            await model.start()
-            // the home is the Device tab once an image is installed; the
-            // Images tab before
-            if tab == .library, model.vmImage != nil {
-                tab = .device
-            }
-            // -VANAutoStart YES (Debug): the Device tab's image boots at launch
-            if model.launchOptions.autoStart, let image = model.vmImage {
-                tab = .device
-                model.startGuest(image, session: guest, resetData: model.launchOptions.resetData)
-                showGuest = true
-            }
+            // the opening tab as soon as the store is listed, while the
+            // catalog is still fetched
+            await model.start(opened: opened)
         }
         .onChange(of: scenePhase) { _, phase in
             // no frames presented in the background (iOS refuses a
@@ -108,6 +99,20 @@ struct RootView: View {
             Button("OK", role: .cancel) { model.alert = nil }
         } message: {
             Text(verbatim: model.alert ?? "")
+        }
+    }
+
+    /// The installed images are listed: the home is the Device tab once an
+    /// image is installed, the Images tab before
+    private func opened() {
+        if tab == .library, model.vmImage != nil {
+            tab = .device
+        }
+        // -VANAutoStart YES (Debug): the Device tab's image boots at launch
+        if model.launchOptions.autoStart, let image = model.vmImage {
+            tab = .device
+            model.startGuest(image, session: guest, resetData: model.launchOptions.resetData)
+            showGuest = true
         }
     }
 }
