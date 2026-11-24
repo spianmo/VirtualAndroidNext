@@ -21,7 +21,8 @@
 # guest's frameworks when the core has them for the Simulator
 # (build-core.sh --runtime --gfx-prefix-simulator, run before); with them
 # and VAN_UI_GUEST_IMAGE (an installed image directory, as vanimg install
-# makes it) step 5 also boots the guest (GuestUITests, GuestBridgesUITests):
+# makes it) step 5 also boots the guest (GuestUITests, GuestBridgesUITests,
+# GuestKeyboardUITests):
 # the Simulator booted, its keyboards set for the composition (Pinyin first
 # and current, English, emoji; QuickPath's introduction marked as shown,
 # which would cover the keys; the Simulator booted again when they
@@ -31,8 +32,8 @@
 # 51.477928, -0.001545 (simctl location; cleared at the end), the image
 # cloned into its store, the guest's adb forward on
 # 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
-# must then show both passed (not skipped) with their screenshots and the
-# composition checked (scripts/check-ui-results.py), and the guest's own
+# must then show all three passed (not skipped) with their screenshots and
+# the compositions checked (scripts/check-ui-results.py), and the guest's own
 # Simulator is shut down at the end when this run booted it. Step 5 runs while this
 # user's other runs of it wait (an flock(2) on
 # $TMPDIR/VirtualAndroidNext-simulator.lock, up to VAN_SIMULATOR_LOCK_WAIT
@@ -306,6 +307,7 @@ fi
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
+    keyboard_test='GuestKeyboardUITests/testAndroidKeyboardAndBackToIOS()'
     set --
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
         settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents volume \
@@ -315,9 +317,14 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     for a in "camera preview" "camera preview (guest)" landscape licences; do
         set -- "$@" --attached "$bridges_test=$a"
     done
+    for a in "Android keyboard" "typed on the Android keyboard" "both keyboards" \
+        "composition with the Android keyboard" "iOS keyboard again"; do
+        set -- "$@" --attached "$keyboard_test=$a"
+    done
     echo "== simulator-results"
     "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$result" --passed "$guest_test" \
-        --passed "$bridges_test" "$@" --not-noted "$guest_test=no composition checked" </dev/null || rc=1
+        --passed "$bridges_test" --passed "$keyboard_test" "$@" --not-noted "$guest_test=no composition checked" \
+        --not-noted "$keyboard_test=no composition checked" </dev/null || rc=1
 fi
 if [ "$location_set" = 1 ]; then
     "$timeout" 60 xcrun simctl location "$simulator" clear </dev/null >/dev/null 2>&1 || true

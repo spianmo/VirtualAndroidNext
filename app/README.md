@@ -34,7 +34,7 @@ guest on the iPhone).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard (Simulator); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -598,11 +598,28 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   input devices, shows on the guest screen as "1 vibration";
   the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
-  screenshot). Both tests allow a permission prompt if one shows
-  (`GuestStart`). `test.sh` then reads the result bundle
-  (`scripts/check-ui-results.py`): the run fails unless both passed, not
-  skipped, with every screenshot and no note that the composition was
-  left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
+  screenshot). `GuestKeyboardUITests` (Keyboard) sets the Device tab's
+  Keyboard to the Android keyboard (its second choice) before Start; once
+  Android runs, the guest's `show_ime_with_hard_keyboard` is 1 written by
+  `com.android.shell`; on the dialer's search field (the launcher's Phone
+  icon, then the field) LatinIME's keyboard view is in uiautomator's dump
+  of every window with its input view shown (`dumpsys input_method`), and
+  a tap on its g (the middle of the second of its four key rows) types g;
+  the panel's keyboard button opens the iOS keyboard over it, whose a
+  follows the g while LatinIME's input view stays shown (asserted);
+  Pinyin's n, i then compose at the display's top, clear of LatinIME's
+  keys and of the panel, with nothing sent, and the candidate 你 commits;
+  the settings sheet's Keyboard switched to the iOS keyboard during the
+  run sets the setting to 0 within 60 s and hides LatinIME's view on the
+  focused field within 20 s; on a fresh dialer's search field LatinIME's
+  view stays hidden although the field asked for the input method, and
+  the iOS keyboard types `android` and `世界` (screenshots of each step).
+  A failure on the way sets the Device tab's Keyboard to the iOS keyboard
+  (a fresh launch) for the tests after it. The tests allow a permission
+  prompt if one shows (`GuestStart`). `test.sh` then reads the result
+  bundle (`scripts/check-ui-results.py`): the run fails unless all three
+  passed, not skipped, with every screenshot and no note that a
+  composition was left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
