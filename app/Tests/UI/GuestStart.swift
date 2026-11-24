@@ -3,7 +3,8 @@
 // The guest's start as a user makes it (the Device tab, then Start), with
 // the system's permission prompts the start may show before the boot
 // (README.md, Host bridges: the camera, the microphone, the location the
-// instance's switches allow) answered with Allow. scripts/test.sh grants
+// instance's switches allow) answered with Allow (in English or in
+// Simplified Chinese, the device's language). scripts/test.sh grants
 // them in the Simulator beforehand (simctl privacy), so none shows there;
 // on an iPhone the first start asks. Shared by the guest's UI tests.
 import Foundation
@@ -12,6 +13,11 @@ import XCTest
 enum GuestStart {
     /// The states before the boot (GuestSession)
     static let beforeBoot: Set<String> = ["Preparing the instance", "Settling the host's peripherals"]
+
+    /// A permission prompt's button that allows, in the languages of the
+    /// devices the tests run on (English; Simplified Chinese: the prompts
+    /// are in the device's language), the most permissive first
+    static let allowButtons = ["Allow While Using App", "Allow", "OK", "使用App时允许", "使用 App 时允许", "允许", "好"]
 
     /// Taps Start on the Device tab and returns the guest screen's state
     /// (the boot under way), the prompts allowed
@@ -40,7 +46,7 @@ enum GuestStart {
         while Date() < end {
             let alert = springboard.alerts.firstMatch
             if alert.exists {
-                if let allow = ["Allow While Using App", "Allow", "OK"].map({ alert.buttons[$0] }).first(where: \.exists) {
+                if let allow = allowButtons.map({ alert.buttons[$0] }).first(where: \.exists) {
                     allow.tap()
                 }
                 Thread.sleep(forTimeInterval: 1)
