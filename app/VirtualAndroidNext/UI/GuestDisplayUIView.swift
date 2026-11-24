@@ -4,8 +4,8 @@
 // the IOSurface of the renderer's ring: it is copied on the GPU into the
 // next drawable of a CAMetalLayer the size of the guest's display, which
 // is shown aspect-fit, or filling the view within a point of its aspect
-// (GuestDisplayGeometry.screenFill; Core Animation scales it to the device's pixels),
-// and presented; this happens only when a frame comes and when the view
+// (GuestDisplayGeometry.screenFill; Core Animation scales it to the
+// device's pixels), and presented; this happens only when a frame comes and when the view
 // is made or put on screen (the session's last frame; no redraw timer).
 // The surface is in use from the frame callback (CallbackBox) until the
 // GPU copied it, so the renderer writes newer frames into the others

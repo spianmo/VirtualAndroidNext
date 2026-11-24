@@ -27,9 +27,9 @@ struct GuestDisplayGeometry: Equatable, Sendable {
 
     var guest: CGSize
     var view: CGSize
-    /// Points of the view an aspect-fit display may fall short of in each
-    /// direction (less than) and fill it instead, scaled by as much more in
-    /// one direction; 0: always aspect-fit
+    /// A display that, drawn aspect-fit, falls less than this many points
+    /// short of the view in each direction fills it instead (stretched by
+    /// less than that in one direction); 0: always aspect-fit
     var fill: CGFloat = 0
 
     /// Where the display is drawn in the view

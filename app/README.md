@@ -910,11 +910,11 @@ tabs), as on a phone whose whole screen is Android's:
 
 - Display: edge to edge. The guest screen's room (`guest.screen`) is
   the whole window, under the sensor housing and the home indicator;
-  the display is drawn in it aspect-fit and centred, never stretched,
-  and fills it where it falls less than a point short of it both ways
-  (`GuestDisplayGeometry.screenFill`, the touches mapped to the same
-  rectangle): the default display on an iPhone, Fit this screen (Launch
-  options), so leaves no black row. There is no bar above or below it;
+  the display is drawn in it aspect-fit and centred, and fills it
+  instead where it falls less than a point short of it both ways
+  (`GuestDisplayGeometry.screenFill`: stretched by less than a point,
+  the touches mapped to the same rectangle): the default display on an
+  iPhone, Fit this screen (Launch options), so leaves no black row. There is no bar above or below it;
   the status bar is hidden, the home indicator hidden
   (`persistentSystemOverlays(.hidden)`) and the screen edges' gestures
   deferred. The display's accessibility
