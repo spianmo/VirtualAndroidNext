@@ -603,9 +603,21 @@ to the run in progress.
   `persist.sys.timezone`.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
-  `vibrate_input_devices` to 1 once per instance (the only guest setting it
-  changes, approved by the user; runtime/README.md, Host bridges) and
-  Android's vibrations reach the app. The call (the device models' event
+  `vibrate_input_devices` to 1 where the guest's data never had it (a
+  user's 0 is kept; the only guest setting it changes, approved by the
+  user; runtime/README.md, Host bridges). What reaches the iPhone:
+  Android's oneshot and step waveform vibrations (an app's
+  `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
+  `createWaveform` of steps, notifications' and alarms' patterns, the
+  charging ramp). What does not: touch and keyboard haptic feedback
+  (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
+  and double click of taps, key presses and a long press), haptic
+  primitives (`VibrationEffect.Composition`) and anything while the user
+  has `vibrate_input_devices` at 0. Android's InputManager plays only
+  oneshot and step waveforms on input devices, and the image's own
+  vibrator (AOSP's example HAL, `android.hardware.vibrator-service.example`)
+  drives no device, so no host path reaches the rest; that would need a
+  guest change. The call (the device models' event
   loop thread) hops to the main queue; there a vibration plays while the
   start's runs last (`GuestSession` opens the haptics at the boot and
   closes them when the guest stops, fails or is freed) and the app is in

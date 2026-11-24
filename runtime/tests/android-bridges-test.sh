@@ -79,15 +79,20 @@
 #            the stage reports whether the host reaches Google's probe
 #            addresses; no setting changed)
 #   vibrate  the runtime set the guest's Settings.System
-#            vibrate_input_devices to 1 (its one guest setting) and recorded
-#            it in the instance; three guest vibrations of 300 ms through
+#            vibrate_input_devices to 1 (its one guest setting; the test's
+#            fresh data never had it); three guest vibrations of 300 ms through
 #            VibratorManagerService (cmd vibrator_manager synced oneshot),
 #            which forwards them to the input devices' vibrators, each
 #            reach the host's vibrate() as 300 ms at the amplitude asked
 #            for (200) within 100 ms of the service's record of the vibration, both in
 #            the guest's clock (the host's call pushes a marker to the light
 #            sensor, which guest-probe light reads), and the keyboard's evdev
-#            shows each rumble's play
+#            shows each rumble's play (after a SYN_REPORT written as root:
+#            Android writes the plays without one, so Linux keeps them from
+#            the device's readers until the next); a prebaked click (touch haptic
+#            feedback) is not played on input devices (InputManager's
+#            warning; runtime/README.md, Host bridges: only oneshot and
+#            step waveforms reach the host)
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -549,9 +554,8 @@ stage_bluetooth() {
 }
 
 stage_vibrate() {
-	local t dev i reading probing
-	# the runtime's one guest setting, after the boot completed, and its
-	# record in the instance
+	local t dev i reading probing n0 n1
+	# the runtime's one guest setting, after the boot completed
 	t=$(( $(date +%s) + 180 ))
 	until grep -q '^van-rt: android: guest setting vibrate_input_devices = 1' "$logs/runtime.log"; do
 		alive
@@ -561,8 +565,6 @@ stage_vibrate() {
 	grep '^van-rt: android: guest setting ' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
 	[ "$(adb 'settings get system vibrate_input_devices' | tr -d '\r\n')" = 1 ] ||
 		fail "the guest's vibrate_input_devices is not 1"
-	grep -q '^vibrate_input_devices=1 userdata=' "$vm/guest-settings" 2>/dev/null ||
-		fail "the instance has no record of the guest setting"
 	# while the guest's VibratorManagerService vibrates: the keyboard's
 	# event device (its rumble plays) and the light sensor, whose value is
 	# the synthetic host's last vibrate() marker (the host's call in the
@@ -580,6 +582,10 @@ stage_vibrate() {
 		adb 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 300 200' >"$out/vibrate-cmd-$i.txt"
 		sleep 1
 	done
+	# Android writes each play (EV_FF) without a SYN_REPORT, and Linux
+	# passes queued events to the device's readers only at a SYN_REPORT
+	# (or when its queue fills): one, as root, so getevent sees the plays
+	adb "su 0 sendevent $dev 0 0 0" >/dev/null
 	wait "$reading" || true
 	wait "$probing" || true
 	alive
@@ -592,6 +598,15 @@ stage_vibrate() {
 		"$out/getevent.txt" --before "$out/host-vibrate-0.txt" --zone "$(tr -d '\r\n' <"$out/zone.txt")" \
 		--year "$(tr -d '\r\n' <"$out/year.txt")" --duration 300 --count 3 --within 100 --amplitude 200 ||
 		fail "vibrate"
+	# touch and keyboard haptic feedback: Android's InputManager does not
+	# play a prebaked effect on input devices (the documented limit)
+	n0=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
+	adb 'cmd vibrator_manager synced -f -d van-bridges-test prebaked 0' >"$out/vibrate-prebaked.txt"
+	sleep 2
+	n1=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
+	say "vibrate: a prebaked click: InputManager's 'not supported' warnings $n0 -> $n1"
+	[ "${n1:-0}" -gt "${n0:-0}" ] ||
+		fail "a prebaked click was not refused by the input devices: the documented limit changed"
 	say "vibrate: PASS"
 }
 

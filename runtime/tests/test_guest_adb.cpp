@@ -10,10 +10,15 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once.
+// a live driver it fails at once. The one guest setting
+// (ensure_vibrate_input_devices) against a model of the guest's settings
+// across boots of one instance: fresh data is set to 1, the next boot
+// keeps it, a user's 0 is kept, reset data is set again, a failure sets
+// nothing and the next boot tries again; and once over the vsock.
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -148,12 +153,12 @@ struct Result {
 // guest_shell() on a thread while the test plays the guest (once its
 // driver probed) until it returns (bounded by limit)
 void run_shell(Rig& rig, FakeAdbd& adbd, std::chrono::milliseconds timeout, std::atomic<bool>& cancel, Result& res,
-               std::chrono::milliseconds cancel_after = std::chrono::milliseconds::max(), bool guest = true)
+               std::chrono::milliseconds cancel_after = std::chrono::milliseconds::max(), bool guest = true,
+               const std::string& command = kVibrateGet)
 {
     const auto t0 = Clock::now();
     std::thread t([&] {
-        res.ok = guest_shell(rig.vsock, vs::kAdbGuestPort, "settings get system vibrate_input_devices", timeout,
-                             cancel, &res.output, &res.why);
+        res.ok = guest_shell(rig.vsock, vs::kAdbGuestPort, command, timeout, cancel, &res.output, &res.why);
         res.seconds = std::chrono::duration<double>(Clock::now() - t0).count();
         res.done.store(true);
     });
@@ -167,6 +172,47 @@ void run_shell(Rig& rig, FakeAdbd& adbd, std::chrono::milliseconds timeout, std:
     // what the host sent after it returned
     if (guest) adbd.step(rig.g);
 }
+
+// The guest's Settings.System vibrate_input_devices as its settings tool
+// answers the two commands: "null" until set; a put sets 1. get_fails: the
+// shell does not run; put_says: the put's output instead of the value
+struct GuestSettings {
+    std::string value = "null";
+    bool get_fails = false;
+    std::optional<std::string> get_says;  // the get's output instead
+    std::string put_says;  // non-empty: the put fails with this output
+    std::vector<std::string> commands;
+
+    bool shell(const std::string& command, std::string* out, std::string* why)
+    {
+        commands.push_back(command);
+        if (command == kVibrateGet) {
+            if (get_fails) {
+                *why = "no answer within 60000 ms";
+                return false;
+            }
+            *out = get_says ? *get_says : value + "\n";
+            return true;
+        }
+        if (command == kVibrateSet) {
+            if (!put_says.empty()) {
+                *out = put_says;
+                return true;
+            }
+            value = "1";
+            *out = value + "\n";
+            return true;
+        }
+        *why = "an unexpected command";
+        return false;
+    }
+    GuestSetting boot()
+    {
+        commands.clear();
+        return ensure_vibrate_input_devices(
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); });
+    }
+};
 
 }  // namespace
 
@@ -287,4 +333,84 @@ TEST(shell_over_the_guest_vsock)
         CHECK(!res.ok && res.why == "cancelled");
         CHECK(res.seconds < 1.5);
     }
+}
+
+TEST(vibrate_setting_once_per_data)
+{
+    using Outcome = GuestSetting::Outcome;
+    GuestSettings guest;
+    // fresh data: read, set, read back
+    GuestSetting r = guest.boot();
+    CHECK(r.outcome == Outcome::Set);
+    CHECK(guest.value == "1");
+    CHECK(guest.commands == std::vector<std::string>({kVibrateGet, kVibrateSet}));
+    // the next boot of the same data: read only, kept
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Kept && r.detail == "1");
+    CHECK(guest.commands == std::vector<std::string>({kVibrateGet}));
+    // the user turned it off: kept at 0, boot after boot
+    guest.value = "0";
+    for (int i = 0; i < 2; i++) {
+        r = guest.boot();
+        CHECK(r.outcome == Outcome::Kept && r.detail == "0");
+        CHECK(guest.value == "0" && guest.commands.size() == 1u);
+    }
+    // a data reset (the settings start over): set again
+    guest.value = "null";
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Set && guest.value == "1");
+    // the get does not run: nothing set, the next boot tries again
+    GuestSettings failing;
+    failing.get_fails = true;
+    r = failing.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("reading it: no answer") == 0);
+    CHECK(failing.value == "null" && failing.commands.size() == 1u);
+    failing.get_fails = false;
+    r = failing.boot();
+    CHECK(r.outcome == Outcome::Set && failing.value == "1");
+    // the put fails (settings' error on the shell's output): failed
+    GuestSettings refused;
+    refused.put_says = "Error: permission denied\n";
+    r = refused.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("setting it gave 'Error") == 0);
+    CHECK(refused.value == "null");
+    // output that is not one value: nothing set
+    for (const char* says : {"", "\n", "1\n0\n", "cmd: Can't find service: settings\nnull\n"}) {
+        GuestSettings odd;
+        odd.get_says = says;
+        r = odd.boot();
+        CHECK(r.outcome == Outcome::Failed && odd.commands.size() == 1u && odd.value == "null");
+    }
+}
+
+TEST(vibrate_setting_over_the_guest_vsock)
+{
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    std::atomic<bool> cancel{false};
+    std::string value = "null";
+    std::vector<std::string> opened;
+    // each command on its own connection, as guest_shell() makes them,
+    // answered by the guest's settings
+    auto shell = [&](const std::string& command, std::string* out, std::string* why) {
+        Result res;
+        FakeAdbd adbd;
+        if (command == kVibrateSet) value = "1";
+        adbd.output = value + "\n";
+        run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
+                  command);
+        opened.push_back(adbd.command);
+        *out = res.output;
+        *why = res.why;
+        return res.ok;
+    };
+    GuestSetting r = ensure_vibrate_input_devices(shell);
+    CHECK(r.outcome == GuestSetting::Outcome::Set);
+    REQUIRE(opened.size() == 2u);
+    CHECK(opened[0] == std::string("shell:") + kVibrateGet + std::string(1, '\0'));
+    CHECK(opened[1] == std::string("shell:") + kVibrateSet + std::string(1, '\0'));
+    opened.clear();
+    r = ensure_vibrate_input_devices(shell);
+    CHECK(r.outcome == GuestSetting::Outcome::Kept && r.detail == "1" && opened.size() == 1u);
+    if (r.outcome == GuestSetting::Outcome::Failed) std::fprintf(stderr, "vibrate setting: %s\n", r.detail.c_str());
 }

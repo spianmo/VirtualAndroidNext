@@ -8,12 +8,16 @@
 // data length, data checksum, command ^ 0xffffffff} and their payloads;
 // CNXN both ways, then OPEN "shell:<command>", the device's OKAY, WRTE of
 // the output (each answered with OKAY) and CLSE.
+//
+// The one guest setting the runtime changes (runtime/README.md, Host
+// bridges): ensure_vibrate_input_devices().
 #pragma once
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -94,5 +98,26 @@ private:
 bool guest_shell(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::string& command,
                  std::chrono::milliseconds timeout, const std::atomic<bool>& cancel, std::string* output,
                  std::string* why);
+
+// Settings.System vibrate_input_devices where the guest's data never had
+// it: the guest's settings read it first and answer "null" for a name
+// never set (fresh data, or data reset); then it is set to 1 and read
+// back. Any value it has (1 set before, a user's 0) is kept, so nothing
+// is recorded on the host. shell runs one command in the guest (its
+// output; false with the reason when it did not run).
+inline constexpr const char* kVibrateGet = "settings get system vibrate_input_devices";
+inline constexpr const char* kVibrateSet =
+    "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";
+
+struct GuestSetting {
+    enum class Outcome { Set, Kept, Failed };
+    Outcome outcome = Outcome::Failed;
+    // Kept: the guest's value; Failed: why
+    std::string detail;
+};
+
+using GuestShell = std::function<bool(const std::string& command, std::string* output, std::string* why)>;
+
+GuestSetting ensure_vibrate_input_devices(const GuestShell& shell);
 
 }  // namespace van::runtime::android

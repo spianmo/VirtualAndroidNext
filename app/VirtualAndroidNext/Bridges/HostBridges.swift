@@ -151,7 +151,8 @@ final class GuestBridges: @unchecked Sendable {
             GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))
         }
         // every plan: the haptics play where the device has them (the
-        // runtime then sets the guest's vibrate_input_devices once)
+        // runtime then sets the guest's vibrate_input_devices where its
+        // data never had it)
         h.vibrate = { opaque, durationMs, amplitude in
             GuestBridges.from(opaque).haptics.guestVibrated(durationMs: durationMs, amplitude: amplitude)
         }

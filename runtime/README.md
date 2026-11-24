@@ -791,9 +791,15 @@ battery).
     start's option file (The Wi-Fi: the access point on the slirp
     network), 0 leaves the access point off; `van_vm_set_host()` refuses
     1 in a build without libslirp;
-  - vibration: the guest's vibrations reach `vibrate(duration_ms,
-    amplitude)`. Android sends them to input-device vibrators when its
-    Settings.System `vibrate_input_devices` is 1; the virtio keyboard has
+  - vibration: the guest's oneshot and step waveform vibrations reach
+    `vibrate(duration_ms, amplitude)`. Android sends vibrations to
+    input-device vibrators when its Settings.System
+    `vibrate_input_devices` is 1, and its InputManager plays only oneshot
+    and step waveforms there: prebaked effects (click, tick: touch and
+    keyboard haptic feedback), primitives and a long press's feedback
+    never reach the host, and the image's own vibrator (AOSP's example
+    HAL) drives no device (reaching the host with them would need a guest
+    change). The virtio keyboard has
     one (EV_FF FF_RUMBLE, our kernel's `virtio_input` force feedback:
     `kernel/README.md`, `devices/README.md`), whose rumble plays and stops
     the extension turns into calls on the device models' event loop
@@ -803,19 +809,21 @@ battery).
     exactly), replacing the one before; a
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
-    extension sets the guest's `vibrate_input_devices` to 1 once per
-    instance: after the guest's boot completed, on a thread of its own,
-    `settings put system vibrate_input_devices 1` through the guest's
-    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
-    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
-    stop), then the record `<instance>/guest-settings`
-    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
-    userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is the only guest setting the runtime
-    changes, approved by the user; no image or init script is changed
-    (a `qemu.settings.*` boot property does not reach Settings.System on
-    this image). The runtime log has `android: guest setting
-    vibrate_input_devices = 1 (once for this instance's data)`.
+    extension sets the guest's `vibrate_input_devices` to 1 where the
+    guest's data never had it: after the guest's boot completed, on a
+    thread of its own, through the guest's adbd over the board's vsock
+    (`android/guest_adb.h`, a minimal adb client;
+    `ensure_vibrate_input_devices`), `settings get system
+    vibrate_input_devices` first; only its `null` (never set: fresh data,
+    or data reset) is followed by `settings put system
+    vibrate_input_devices 1` and a read back, and any value (1 set before,
+    a user's 0) is kept, so nothing is recorded on the host (up to 3 tries
+    of 60 s per command, 5 s apart, cancelled by the run's stop). It is the
+    only guest setting the runtime changes, approved by the user; no image
+    or init script is changed (a `qemu.settings.*` boot property does not
+    reach Settings.System on this image). The runtime log has
+    `android: guest setting vibrate_input_devices = 1 (the guest's data
+    had none)` or `... the guest's data has <value>, kept`.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -935,14 +943,19 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   (it waits 120 s for it when the host reaches
   `connectivitycheck.gstatic.com`), the host's answers from Google's probe
   addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
-- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 and
-  recorded it in the instance; three vibrations of 300 ms through
+- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 (the
+  test's fresh data never had it); three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
   200`), which forwards them to the input devices, each reach the host's
   `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
-  (`getevent -t`) shows each rumble's play;
+  (`getevent -t`) shows each rumble's play (after a SYN_REPORT the stage
+  writes as root, `sendevent`: Android writes the plays without one, and
+  Linux passes queued events to the device's readers only at the next);
+  a prebaked click (`prebaked 0`, touch haptic feedback) gets
+  InputManager's warning that input devices do not support it (the
+  documented limit);
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
@@ -978,7 +991,10 @@ version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), and the guest setting against a
+model of the guest's settings across boots (fresh data set, the next
+boot and a user's 0 kept, reset data set again, a failure sets nothing)
+and once over the vsock; `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
