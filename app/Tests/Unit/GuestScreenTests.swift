@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The guest screen's model (README.md, The guest screen): the "Fit this
+// The guest screen's model (README.md, Guest screen): the "Fit this
 // screen" display for several screens and safe areas, the settings that
 // choose it (the iPhone's default, an explicit choice kept, the old default
 // migrated).
@@ -125,5 +125,129 @@ final class GuestScreenTests: XCTestCase {
         try stored.save(to: file)
         XCTAssertEqual(AppSettings.load(from: file), stored)
         XCTAssertEqual(AppSettings.load(from: file).display.skin, "1080x2088")
+    }
+
+    /// The panel collapses after its idle time and at a touch on the
+    /// display, opens at a touch on it, never collapses by itself under
+    /// VoiceOver and not by the timer while something holds it
+    func testPanelCollapse() {
+        var p = GuestPanelState(now: 100)
+        XCTAssertTrue(p.expanded)
+        XCTAssertEqual(p.idle, GuestPanelState.defaultIdle)
+        XCTAssertEqual(p.deadline, 104)
+        p.tick(at: 103.9)
+        XCTAssertTrue(p.expanded, "before the idle time")
+        p.interact(at: 103)
+        XCTAssertEqual(p.deadline, 107, "an interaction starts the time anew")
+        p.tick(at: 106)
+        XCTAssertTrue(p.expanded)
+        p.tick(at: 107)
+        XCTAssertFalse(p.expanded, "idle")
+        XCTAssertNil(p.deadline, "nothing to time while collapsed")
+        p.interact(at: 200)
+        XCTAssertTrue(p.expanded, "a tap on the handles")
+        p.displayTouched()
+        XCTAssertFalse(p.expanded, "a touch on the display")
+
+        // held (its menu, a drag, the settings sheet): not by the timer, but
+        // by a touch on the display
+        p.interact(at: 300)
+        p.held = true
+        XCTAssertNil(p.deadline)
+        p.tick(at: 1000)
+        XCTAssertTrue(p.expanded)
+        p.held = false
+        p.interact(at: 1000)
+        XCTAssertEqual(p.deadline, 1004)
+        p.held = true
+        p.displayTouched()
+        XCTAssertFalse(p.expanded)
+
+        // VoiceOver: never by itself
+        var v = GuestPanelState(now: 0)
+        v.voiceOver = true
+        XCTAssertNil(v.deadline)
+        v.tick(at: 1e6)
+        v.displayTouched()
+        XCTAssertTrue(v.expanded, "every action stays reachable")
+
+        // no timer at all (-VANPanelIdleSeconds 0), a negative time is none
+        var never = GuestPanelState(now: 0, idle: 0)
+        XCTAssertNil(never.deadline)
+        never.tick(at: 1e6)
+        XCTAssertTrue(never.expanded)
+        XCTAssertEqual(GuestPanelState(now: 0, idle: -3).idle, 0)
+    }
+
+    /// The panel's centre on its track: clamped to the room above the
+    /// keyboard and the composition, kept as a position from 0 to 1
+    func testPanelTrack() {
+        // an iPhone 17 Pro's room (778 points), the open panel (258)
+        let t = GuestPanelTrack(containerHeight: 778, height: 258)
+        XCTAssertEqual(t.top, 8)
+        XCTAssertEqual(t.bottom, 770)
+        XCTAssertEqual(t.travel, 504)
+        XCTAssertEqual(t.center(for: 0.5), 389, "centred")
+        XCTAssertEqual(t.center(for: 0), 137, "at the top margin")
+        XCTAssertEqual(t.center(for: 1), 641, "at the bottom margin")
+        XCTAssertEqual(t.center(for: -2), 137)
+        XCTAssertEqual(t.center(for: 7), 641)
+        XCTAssertEqual(t.center(for: .nan), 389)
+        XCTAssertEqual(t.position(forCenter: 389), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(t.position(forCenter: 0), 0, "dragged past the top")
+        XCTAssertEqual(t.position(forCenter: 5000), 1, "dragged past the bottom")
+        for p in [0.0, 0.25, 0.8, 1.0] {
+            XCTAssertEqual(t.position(forCenter: t.center(for: p)), p, accuracy: 1e-9, "round trip \(p)")
+        }
+        // the keyboard up: the same position, higher, inside the room left
+        let up = GuestPanelTrack(containerHeight: 440, height: 258)
+        XCTAssertEqual(up.center(for: 1), 303)
+        XCTAssertLessThanOrEqual(up.center(for: 1) + 129, 440 - 8)
+        // the composition shown: its room kept free at the bottom
+        let composing = GuestPanelTrack(containerHeight: 440, height: 258, reserved: 64)
+        XCTAssertEqual(composing.bottom, 368)
+        XCTAssertEqual(composing.center(for: 1), 239)
+        // a room lower than the panel: centred in it
+        let small = GuestPanelTrack(containerHeight: 200, height: 258)
+        XCTAssertEqual(small.travel, 0)
+        XCTAssertEqual(small.center(for: 0), 100)
+        XCTAssertEqual(small.center(for: 1), 100)
+        XCTAssertEqual(small.position(forCenter: 30), 0.5)
+
+        // kept in the settings, clamped when read
+        var s = AppSettings()
+        XCTAssertEqual(s.panelPosition, 0.5)
+        s.panelPosition = 0.2
+        s.statsOverlay = true
+        let data = (try? JSONEncoder().encode(s)) ?? Data()
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: data), s)
+        XCTAssertEqual(try decode(#"{"panelPosition": 3}"#).panelPosition, 1)
+        XCTAssertEqual(try decode(#"{"panelPosition": -1}"#).panelPosition, 0)
+        XCTAssertEqual(try decode(#"{"panelPosition": "top"}"#).panelPosition, 0.5)
+        XCTAssertFalse(try decode("{}").statsOverlay)
+    }
+
+    /// The panel's icons upright for the way the device is held
+    func testIconAngle() {
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(1, previous: 90), 0, "portrait")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(3, previous: 0), 90, "landscape left: the top points left")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(4, previous: 0), -90, "landscape right")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(2, previous: 0), 180, "upside down")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(5, previous: 90), 90, "face up keeps the angle")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(6, previous: -90), -90, "face down keeps it")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(0, previous: 180), 180, "unknown keeps it")
+        XCTAssertEqual(GuestDeviceOrientation.iconAngle(42, previous: 90), 90)
+    }
+
+    /// -VANPanelIdleSeconds (Debug builds)
+    func testPanelIdleLaunchArgument() throws {
+        let name = "GuestScreenTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertNil(LaunchOptions.fromArguments(defaults).panelIdleSeconds, "the panel's default")
+        defaults.set(10, forKey: "VANPanelIdleSeconds")
+        XCTAssertEqual(LaunchOptions.fromArguments(defaults).panelIdleSeconds, 10)
+        defaults.set(-5, forKey: "VANPanelIdleSeconds")
+        XCTAssertEqual(LaunchOptions.fromArguments(defaults).panelIdleSeconds, 0)
     }
 }

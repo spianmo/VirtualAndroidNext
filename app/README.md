@@ -21,9 +21,9 @@ guest on the iPhone).
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
@@ -103,11 +103,17 @@ composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
-runs but not across a key, a paste or a tap) and `GuestSessionTests`
+runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
 the start, a frame's surface in use until it was shown, frames held in
-the background and the last one shown on return); the model tests
-compile `Core`, `Model`, `Guest` and `GuestVM`.
+the background and the last one shown on return) and `GuestScreenTests`
+(Fit this screen for five screens and their safe areas, the window's
+metrics, the iPhone's default display, an explicit one kept and the old
+default migrated; the panel's collapse by its timer, at a touch on the
+display, never under VoiceOver; its track clamped above the keyboard and
+the composition, its position kept; its icons' angle;
+`-VANPanelIdleSeconds`); the model tests compile `Core`, `Model`, `Guest`
+and `GuestVM`.
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -273,13 +279,13 @@ guest), development-signed with both kernel entitlements (Signing).
   memory limit), the
   read-only disks in host windows and the instance's working set;
   SELinux as delivered (enforcing unless the bring-up option is on). The
-  guest screen opens full screen: the state while it starts and boots,
-  then the display; Stop cuts the guest's power (`van_vm_stop()`; while
-  the instance is still being prepared it ends the start there, before
-  the boot); the chevron closes the screen and leaves the guest running
-  (Show Android on the Device tab opens it again). Prepare, Prepare
-  again and Reset are disabled while a guest runs. A failure shows its
-  reason and the log bundle's export.
+  guest screen (Guest screen, under Contracts) opens full screen: the
+  state while it starts and boots, then the display; Stop cuts the
+  guest's power (`van_vm_stop()`; while the instance is still being
+  prepared it ends the start there, before the boot); Close leaves the
+  guest running (Show Android on the Device tab opens it again). Prepare,
+  Prepare again and Reset are disabled while a guest runs. A failure
+  shows its reason and the log bundle's export.
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
   the size of the guest's display, shown aspect-fit at the device's scale,
@@ -299,8 +305,8 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
-  deferred. Below the display: Back, Home and Recents (the virtio keyboard's
-  KEY_BACK, KEY_HOME, KEY_APPSELECT) and the keyboard button.
+  deferred. Touches on the guest screen's control panel and its handles
+  never reach the guest.
 - Input order and latency (`GuestInputLanes`): touches go to the guest on
   a lane of their own and never wait behind a paste (about 1.3 s or more
   each: the guest's clipboard, runtime/README.md, The in-process guest),
@@ -312,7 +318,7 @@ guest), development-signed with both kernel entitlements (Signing).
   while that lane is busy goes out with the text queued before it (a burst
   of an input method's candidates is one paste), never across a key, a
   paste or a tap.
-- Keyboard: the keyboard button makes the text input
+- Keyboard: the control panel's keyboard button makes the text input
   (`GuestTextInputView`, a `UITextInput`) the first responder, so the iOS
   keyboard shows (with a hardware keyboard only its bar), and again hides
   it; the display shrinks to the space above the keyboard. The input's
@@ -335,9 +341,10 @@ guest), development-signed with both kernel entitlements (Signing).
   touches (its `hitTest` returns nil). That a hardware keyboard's presses
   reach it has not been seen (the Simulator's XCUITest `typeKey` reaches
   neither its presses nor its text input).
-- The menu: Export log bundle (the share sheet), Save screenshot (the
-  renderer's readback, `van_vm_read_screen()`, as a PNG), Paste the
-  clipboard (the host's text through the guest's paste).
+- The guest screen's settings (its gear): Export log bundle (the share
+  sheet), Save screenshot (the renderer's readback,
+  `van_vm_read_screen()`, as a PNG), Paste the clipboard (the host's text
+  through the guest's paste).
 - Logs: `Documents/logs/<image>/` (the runtime's `console.log`,
   `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
   the thermal state at the start, every state with the time since the
@@ -422,39 +429,62 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   into its store (`Library/Application Support/VirtualAndroidNext/images/
   <name>` of the data container, `xcrun simctl get_app_container <udid>
   <bundle id> data`; an APFS clone takes no space) unless it is there, and
-  runs the unit and UI tests. `GuestUITests` does what a user does and
-  reads the guest's state through its adb forward (`GuestAdb.swift`, on
-  the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
-  Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
-  `nproc`); the launcher with the input focus (no dialog over it) and its
-  Phone icon laid out (uiautomator, every read from a dump written anew; a
-  screenshot); the guest screen closed (the chevron) and opened again
-  (Show Android), its display not black 2 s later though the idle launcher
-  posts no frame (a screenshot); a tap on the Phone icon
-  through the display's touches (at its pixel in the guest's display
-  size, `wm size`: Settings' Display), the dialer with the focus (a
-  screenshot); a tap on the dialer's search field, a focused text field;
-  the keyboard button, the iOS keyboard shown (the display shrinks above
-  it: any keyboard, also another app's keyboard extension, which XCUITest
-  does not list); `android` typed on it, the
-  field's text (keys); `世界` typed on it, the field's text then
-  `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
-  (the current keyboard Apple's Pinyin, as `test.sh` sets it;
-  `device-ui-test.sh --pinyin` on an iPhone whose current keyboard is: a
-  keyboard extension's keys are not XCUITest's) the keys n, i, h, a, o tapped
-  on the keyboard, their composition (`ni hao`) shown over the display and
-  nothing more in the field (three reads a second apart), then the
-  candidate 你好 tapped, the composition gone and the field
-  `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
-  keys compose nothing the test fails and names what the keyboard shows),
-  without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden (the display as high as before); the
-  app in the background for 60 s (the home button) and back: the guest
-  screen with Running, the guest's boot completed and its boot id as
-  before, the launcher with the focus after the Home key, newer frames
-  shown and the display lit (a screenshot; an app XCUITest launched is
-  not suspended in the background on an iPhone, so this is not iOS's
-  suspension of the process). `test.sh` then reads the result
+  runs the unit and UI tests. `GuestUITests` does what a user does,
+  finds the app's elements by their identifiers (never by a title: the
+  app is localized), and reads the guest's state through its adb forward
+  (`GuestAdb.swift`, on the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device
+  tab, Start, the guest running (the panel's keys enabled, up to 900 s);
+  SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
+  with the input focus (no dialog over it) and its Phone icon laid out
+  (uiautomator, every read from a dump written anew; a screenshot); the
+  display where the guest's size (`wm size`) fits aspect-fit in the
+  guest screen's room, within a point, the room edge to edge between the
+  window's top and bottom insets, and the default display filling it (a
+  screenshot); the panel's keys, 44 points high at least, at the trailing
+  edge (a screenshot), collapsed into its handles after its idle time
+  (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
+  collapsed at once by a touch on the display, moved 150 points by a
+  vertical drag; the guest screen closed (Close in the power menu) and
+  opened again (Show Android), its display not black 2 s later though the
+  idle launcher posts no frame and the panel where it was moved to (a
+  screenshot); a tap on the Phone icon through the display's touches (at
+  its pixel in the guest's display size), the dialer with the focus (a
+  screenshot); taps on the handles, a gap of the panel and the gear, the
+  settings sheet (a screenshot) closed, and no motion event in the
+  guest's input dispatcher since (`dumpsys input`); a tap on the dialer's
+  search field, a focused text field; the panel's keyboard button, the
+  iOS keyboard shown (the display shrinks above it: any keyboard, also
+  another app's keyboard extension, which XCUITest does not list), the
+  room ending above it and the panel inside it (a screenshot); `android`
+  typed on it, the field's text (keys); `世界` typed on it, the field's
+  text then `android世界` (the guest's clipboard and paste); with
+  `VAN_UI_PINYIN=1` (the current keyboard Apple's Pinyin, as `test.sh`
+  sets it; `device-ui-test.sh --pinyin` on an iPhone whose current
+  keyboard is: a keyboard extension's keys are not XCUITest's) the keys
+  n, i, h, a, o tapped on the keyboard, their composition (`ni hao`)
+  shown over the display, clear of the open panel, and nothing more in
+  the field (three reads a second apart), then the candidate 你好 tapped,
+  the composition gone and the field `android世界你好` (not the
+  clipboard's `世界` pasted again; screenshots; when the keys compose
+  nothing the test fails and names what the keyboard shows), without it a
+  note that the composition was not checked; the keyboard button again,
+  the keyboard hidden (the display as high as before); Back until the
+  launcher has the focus, Home held 1.5 s and the launcher's overview
+  (Recents) shown, Home and the overview gone (a screenshot); volume up
+  three times and the guest's music volume raised (`cmd media_session
+  volume`; the first press shows Android's volume panel; a screenshot),
+  volume down three times and it lowered; the Simulator turned to
+  landscape: the display's frame as before and the power button's icon
+  turned a quarter (its image against the portrait one; a screenshot),
+  then portrait again; the app in the background for 60 s (the home
+  button) and back: the guest still running, its boot completed and its
+  boot id as before, the launcher with the focus after the Home key, the
+  display lit and more frames than before the background (the settings
+  sheet's Frames; a screenshot; an app XCUITest launched is not
+  suspended in the background on an iPhone, so this is not iOS's
+  suspension of the process); last, Restart in the power menu, the guest
+  running again with a new boot id, and Stop, confirmed, the keys
+  disabled and adb no longer answering. `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless
   `GuestUITests` passed, not skipped, with every screenshot and no note
   that the composition was left out (xcodebuild counts a skipped test as
@@ -632,6 +662,82 @@ warning that names the setting, and a failed prepare adds it to the
 library's message. One prepare runs per instance at a time; asking again
 while it runs shows that run's progress.
 
+### Guest screen
+
+The running guest (`UI/GuestScreen.swift`, a full-screen cover over the
+tabs), as on a phone whose whole screen is Android's:
+
+- Display: the guest's display fills the screen's safe area (in
+  portrait the full width between the sensor housing and the home
+  indicator, which stay black), drawn aspect-fit and centred, never
+  stretched; the default display on an iPhone, Fit this screen (Launch
+  options), has the safe area's aspect, so it fills it but for its
+  rounding (within 4 of its pixels). There is no bar above or below it;
+  the status bar is hidden and the home indicator and the screen edges'
+  gestures deferred. The display's accessibility frame
+  (`guest.display`) is the drawn rectangle; the room it is drawn in is
+  `guest.screen`. With the iOS keyboard shown the room ends above the
+  keyboard and the display shrinks into it.
+- Orientation, like a real phone: the guest screen stays in portrait
+  and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
+  the `guestPortraitLock` modifier while the screen is up, answered by
+  the app delegate's `supportedInterfaceOrientations` through
+  `GuestAppDelegate`); the guest's framebuffer never turns and the touch
+  mapping stays the same in every orientation. Android turns its own
+  content from the device's gravity (the host bridges' accelerometer), so
+  a landscape app is drawn sideways, filling the portrait framebuffer.
+  Only the chrome follows the device: held sideways, the panel's icons
+  and its power menu turn to read upright
+  (`GuestDeviceOrientation.iconAngle`), the panel stays at the portrait
+  screen's trailing edge, and the settings sheet lifts the lock while it
+  is up, so it is presented upright for the way the device is held.
+  There is no landscape layout of the display. (An iPad with
+  multitasking ignores the lock; its display fits whatever shape the
+  window has.)
+- Control panel (`UI/GuestControlPanel.swift`, `guest.panel`): glass
+  buttons (Liquid Glass on iOS 26, the thin material before) floating
+  over the display at the trailing edge, 8 points from it, centred
+  vertically until moved. A row of two square buttons, Settings
+  (`guest.settings`: the settings sheet) and Power (`guest.power`, a
+  status dot: green running, yellow starting or booting, orange
+  stopping, red failed, grey stopped; its menu: Power key
+  `guest.power.key`, KEY_POWER; Restart `guest.restart`, stop, then
+  prepare and start again with the current settings; Stop `guest.stop`,
+  confirmed with `guest.stop.confirm`; Close `guest.close`, back to the
+  tabs, the guest keeps running); two pills, Back over Home
+  (`guest.key.back`, `guest.key.home`: KEY_BACK, KEY_HOME, the touch
+  held half a second KEY_APPSELECT, Recents) and volume up over volume
+  down (`guest.volume.up`, `guest.volume.down`: KEY_VOLUMEUP,
+  KEY_VOLUMEDOWN, all the virtio keyboard's); and a row of accessories:
+  the keyboard's toggle (`guest.keyboard`), which spans the row alone
+  and shares it with a second item (`GuestPanelItem`). Every key is at
+  least 44 points both ways; the keys are disabled while the guest does
+  not run, and the state over the display stays as it is while it
+  starts, boots or failed (with the log bundle's export).
+- Collapse (`GuestPanelState`): the panel collapses into slim handles at
+  the edge (`guest.panel.handle`, a 44-point touch area) 4 seconds after
+  the last touch on it (`-VANPanelIdleSeconds`) and at once when a touch
+  begins on the display; a tap on the handles or a swipe from the edge
+  opens it, a swipe towards the edge closes it. It does not collapse by
+  itself while VoiceOver runs, nor by its timer while its menu, a drag
+  or the settings sheet holds it. A vertical drag on the panel or the
+  handles moves it within the room (8 points from its ends;
+  `GuestPanelTrack`); its position (0 at the top, 1 at the bottom) is
+  kept in `settings.json` when the drag ends. With the iOS keyboard
+  shown the room ends above the keyboard, so the panel moves up with it,
+  and while the input method composes, the composition's room at the
+  bottom is kept free. Touches on the panel, its gaps, its menu and the
+  handles never reach the guest; every other touch on the display does,
+  as before.
+- Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
+  `guest.settings.done`): a grouped sheet. Android: the state, the boot
+  time, the vCPUs, the frames the guest posted (`guest.settings.frames`),
+  the display's size and the display of the next start (the launch
+  option; a different one offers Restart to apply it); Clipboard: Paste
+  the clipboard; Diagnostics: Export log bundle, Save screenshot; the
+  host bridges' sections follow (`hostSections`); then Restart, Stop
+  (confirmed) and Close.
+
 ### Launch arguments (Debug builds only)
 
 | Argument | Effect |
@@ -644,6 +750,7 @@ while it runs shows that run's progress.
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
+| `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a

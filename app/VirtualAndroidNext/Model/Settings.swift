@@ -376,6 +376,8 @@ enum LaunchOptionNotes {
 ///   -VANAdbPort N              the guest's adb forward on 127.0.0.1:N (0: a free port)
 ///   -VANReadbackPeriod S       the screen read back into <logs>/screen.png every S s
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
+///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
+///                              touch on it (0: never by itself; default 4)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -384,6 +386,8 @@ struct LaunchOptions: Equatable, Sendable {
     var adbPort: UInt32 = 0
     var readbackPeriod: Double = 0
     var resetData = false
+    /// nil: the panel's default
+    var panelIdleSeconds: Double?
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -405,6 +409,9 @@ struct LaunchOptions: Equatable, Sendable {
         o.vcpus = UInt64(min(max(defaults.integer(forKey: "VANVcpus"), 0), 64))
         o.adbPort = UInt32(min(max(defaults.integer(forKey: "VANAdbPort"), 0), 65535))
         o.readbackPeriod = max(defaults.double(forKey: "VANReadbackPeriod"), 0)
+        if defaults.object(forKey: "VANPanelIdleSeconds") != nil {
+            o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
+        }
         o.resetData = defaults.bool(forKey: "VANResetData")
         return o
 #else

@@ -1,54 +1,81 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The running guest, full screen: its display (frames and touches,
-// GuestDisplayUIView) between a status bar (the state and the boot time,
-// Stop, a menu with the log bundle, the readback screenshot and the
-// host's clipboard pasted) and the Android navigation keys (Back, Home,
-// Recents: the virtio keyboard's keys) with the keyboard's toggle (text to
-// the guest, GuestTextInput; the input method's composition is shown at
-// the bottom of the display until it is committed). While the guest starts, boots or
-// has failed, its state is shown over the display; a failure offers the
-// log bundle. Closing leaves a running guest running; the Device tab
-// opens it again.
+// The running guest, full screen (README.md, Guest screen): its display
+// (frames and touches, GuestDisplayUIView) fills the screen's safe area,
+// in portrait only (GuestOrientation), with the control panel floating at
+// the trailing edge (GuestControlPanel: settings, power, Back, Home and
+// Recents, volume, the keyboard's toggle) and the settings sheet behind its
+// gear (GuestSettingsSheet). Text goes to the guest through the hidden
+// GuestTextInput; the input method's composition is shown at the bottom of
+// the display until it is committed. While the guest starts, boots or has
+// failed, its state is shown over the display; a failure offers the log
+// bundle. Closing leaves a running guest running; the Device tab opens it
+// again.
 import SwiftUI
 import UIKit
 
 struct GuestScreen: View {
     @EnvironmentObject private var session: GuestSession
+    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var shared: ShareItem?
     @State private var message: String?
     @State private var keyboard = false
     @State private var composition = ""
+    @State private var settingsShown = false
+    @State private var displayTouches = 0
+    @State private var restarting = false
+    @State private var iconAngle = 0.0
+
+    /// The bottom of the room kept free while the input method composes
+    private static let compositionRoom: CGFloat = 64
 
     var body: some View {
-        VStack(spacing: 0) {
-            statusBar
-            GuestDisplay()
-                .overlay { stateOverlay }
-                .overlay(alignment: .bottom) {
-                    if !composition.isEmpty {
-                        Text(composition)
-                            .font(.title3)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.bottom, 16)
-                            .accessibilityIdentifier("guest.composition")
+        GeometryReader { geo in
+            let drawn = GuestDisplayGeometry(guest: session.guestSize, view: geo.size).displayRect
+            ZStack(alignment: .topLeading) {
+                GuestDisplay(onTouch: { displayTouches += 1 })
+                    .background {
+                        GuestTextInput(active: $keyboard, composition: $composition)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
                     }
-                }
-                .background {
-                    GuestTextInput(active: $keyboard, composition: $composition)
-                        .frame(width: 1, height: 1)
-                        .opacity(0.01)
-                }
-            navigationKeys
+                    .frame(width: geo.size.width, height: geo.size.height)
+                stateOverlay
+                    .frame(width: geo.size.width, height: geo.size.height)
+                compositionOverlay
+                    .frame(width: drawn.width, height: drawn.height, alignment: .bottom)
+                    .offset(x: drawn.minX, y: drawn.minY)
+                    .allowsHitTesting(false)
+                GuestControlPanel(position: $model.settings.panelPosition, container: geo.size,
+                                  reserved: composition.isEmpty ? 0 : Self.compositionRoom,
+                                  displayTouches: displayTouches, holding: settingsShown,
+                                  idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
+                                  iconAngle: iconAngle, accessories: accessories,
+                                  openSettings: { settingsShown = true }, power: power)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("guest.screen")
         }
         .background(Color.black.ignoresSafeArea())
+        .background(ScreenMetricsReader { model.measured($0) })
         .preferredColorScheme(.dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
+        .guestPortraitLock(iconAngle: $iconAngle, unlocked: settingsShown)
+        .onChange(of: session.phase) { _, phase in
+            if phase != .running { keyboard = false }
+            guard restarting, phase == .stopped || phase == .failed else { return }
+            restarting = false
+            if phase == .stopped { model.restartGuest(session) }
+        }
+        .sheet(isPresented: $settingsShown) {
+            GuestSettingsSheet(power: power)
+                .environmentObject(session)
+                .environmentObject(model)
+        }
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -57,57 +84,24 @@ struct GuestScreen: View {
         }
     }
 
-    private var statusBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .accessibilityLabel("Close")
-            .accessibilityIdentifier("guest.close")
-            VStack(alignment: .leading, spacing: 1) {
-                Text(session.detail)
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .accessibilityIdentifier("guest.state")
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Menu {
-                Button("Export log bundle", systemImage: "square.and.arrow.up") { exportLogs() }
-                Button("Save screenshot", systemImage: "camera") { saveScreenshot() }
-                    .disabled(session.phase != .running)
-                Button("Paste the clipboard", systemImage: "doc.on.clipboard") { session.pasteHostClipboard() }
-                    .disabled(session.phase != .running)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .accessibilityIdentifier("guest.menu")
-            if session.isActive {
-                Button(role: .destructive) {
-                    session.stop()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                }
-                .disabled(session.phase == .stopping)
-                .accessibilityIdentifier("guest.stop")
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .foregroundStyle(.white)
+    /// The panel's accessory row: the keyboard's toggle
+    private var accessories: [GuestPanelItem] {
+        [GuestPanelItem(id: "guest.keyboard", symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
+                        label: keyboard ? "Hide the keyboard" : "Show the keyboard",
+                        enabled: session.phase == .running) { keyboard.toggle() }]
     }
 
-    private var subtitle: String {
-        var parts: [String] = []
-        if let s = session.bootSeconds { parts.append(String(format: "booted in %.0f s", s)) }
-        if session.vcpus > 0 { parts.append("\(session.vcpus) vCPUs") }
-        if session.frames > 0 { parts.append("\(session.frames) frames") }
-        return parts.isEmpty ? "Android in this app" : parts.joined(separator: " · ")
+    @ViewBuilder
+    private var compositionOverlay: some View {
+        if !composition.isEmpty {
+            Text(verbatim: composition)
+                .font(.title3)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.bottom, 16)
+                .accessibilityIdentifier("guest.composition")
+        }
     }
 
     @ViewBuilder
@@ -118,85 +112,115 @@ struct GuestScreen: View {
         case .failed:
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
-                Text(session.detail).multilineTextAlignment(.center).font(.callout)
+                Text(Self.phaseTitle(session.phase)).font(.headline)
+                Text(verbatim: session.detail).multilineTextAlignment(.center).font(.callout)
                     .accessibilityIdentifier("guest.error")
                 Button("Export log bundle") { exportLogs() }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("guest.exportLogs")
             }
             .padding(24)
+            .padding(.trailing, GuestPanelMetrics.width)
             .foregroundStyle(.white)
         case .stopped:
-            Text(session.detail).foregroundStyle(.secondary)
+            Text(Self.phaseTitle(session.phase))
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
         default:
             if session.frames == 0 {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
-                    Text(session.detail).font(.callout)
+                    Text(verbatim: session.detail).font(.callout)
                     Text("Android boots in this app; the first boot of a device takes longest.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 .padding(24)
+                .padding(.trailing, GuestPanelMetrics.width)
                 .foregroundStyle(.white)
+                .allowsHitTesting(false)
             }
         }
     }
 
-    private var navigationKeys: some View {
-        HStack {
-            navigationKey("arrowtriangle.backward", label: "Back", code: GuestKeys.back)
-            navigationKey("circle", label: "Home", code: GuestKeys.home)
-            navigationKey("square", label: "Recents", code: GuestKeys.appSwitch)
-            Button {
-                keyboard.toggle()
-            } label: {
-                Image(systemName: keyboard ? "keyboard.chevron.compact.down" : "keyboard")
-                    .font(.title3)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+    private func power(_ action: GuestPowerAction) {
+        switch action {
+        case .powerKey:
+            session.press(GuestKeys.power)
+        case .restart:
+            settingsShown = false
+            if session.isActive {
+                restarting = true
+                session.stop()
+            } else {
+                model.restartGuest(session)
             }
-            .foregroundStyle(.white)
-            .accessibilityLabel(keyboard ? "Hide the keyboard" : "Show the keyboard")
-            .accessibilityIdentifier("guest.keyboard")
+        case .stop:
+            session.stop()
+        case .close:
+            if settingsShown {
+                // the sheet goes first
+                settingsShown = false
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(450))
+                    dismiss()
+                }
+            } else {
+                dismiss()
+            }
         }
-        .padding(.vertical, 6)
-        .disabled(session.phase != .running)
-        .onChange(of: session.phase) { _, phase in
-            if phase != .running { keyboard = false }
-        }
-    }
-
-    private func navigationKey(_ symbol: String, label: String, code: UInt16) -> some View {
-        Button {
-            session.press(code)
-        } label: {
-            Image(systemName: symbol)
-                .font(.title3)
-                .frame(maxWidth: .infinity, minHeight: 36)
-        }
-        .foregroundStyle(.white)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("guest.key.\(label.lowercased())")
     }
 
     private func exportLogs() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("VirtualAndroidNext-logs.zip")
         do {
-            try session.exportLogs(to: url)
-            shared = ShareItem(url: url)
+            shared = ShareItem(url: try GuestFiles.logBundle(session))
         } catch {
-            message = "Cannot export the logs: \(error.localizedDescription)"
+            message = String(localized: "Cannot export the logs: \(error.localizedDescription)")
         }
     }
 
-    private func saveScreenshot() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Android-screen.png")
-        do {
-            try session.saveScreen(to: url)
-            shared = ShareItem(url: url)
-        } catch {
-            message = "Cannot read the screen back: \(error.localizedDescription)"
+    // ---- the guest's state, as the screen shows it ----
+
+    /// The phase's name
+    static func phaseTitle(_ phase: GuestSession.Phase) -> LocalizedStringKey {
+        switch phase {
+        case .stopped: "Stopped"
+        case .starting: "Starting"
+        case .booting: "Booting"
+        case .running: "Running"
+        case .rebooting: "Rebooting"
+        case .stopping: "Stopping"
+        case .failed: "Failed"
         }
+    }
+
+    /// The power button's status dot
+    static func phaseColor(_ phase: GuestSession.Phase) -> Color {
+        switch phase {
+        case .running: .green
+        case .starting, .booting, .rebooting: .yellow
+        case .stopping: .orange
+        case .failed: .red
+        case .stopped: .secondary
+        }
+    }
+}
+
+/// The files the guest screen shares: the log bundle and the readback
+enum GuestFiles {
+    @MainActor
+    static func logBundle(_ session: GuestSession) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("VirtualAndroidNext-logs.zip")
+        try session.exportLogs(to: url)
+        return url
+    }
+
+    @MainActor
+    static func screenshot(_ session: GuestSession) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Android-screen.png")
+        try session.saveScreen(to: url)
+        return url
     }
 }
 
@@ -235,6 +259,17 @@ extension AppModel {
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)
         }
+    }
+
+    /// The image the session last started, started again (prepared with the
+    /// current settings: a new display applies)
+    func restartGuest(_ session: GuestSession) {
+        guard let name = session.configuration?.image,
+              let image = installed.first(where: { $0.dir.lastPathComponent == name }) else {
+            session.fail("The image of the last start is not installed any more")
+            return
+        }
+        startGuest(image, session: session)
     }
 
     private func prepareForGuest(_ image: InstalledImage, resetData: Bool) async throws {

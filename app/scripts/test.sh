@@ -292,8 +292,9 @@ fi
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     set --
-    for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" composing \
-        "composition committed" "back from the background"; do
+    for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
+        settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents volume \
+        landscape "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"
     done
     echo "== simulator-results"

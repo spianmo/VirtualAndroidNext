@@ -3,6 +3,9 @@ import SwiftUI
 
 @main
 struct VirtualAndroidNextApp: App {
+    // the interface's orientations: portrait only under the guest screen
+    // (GuestOrientation)
+    @UIApplicationDelegateAdaptor(GuestAppDelegate.self) private var appDelegate
     // an iPhone's guest display fills its screen unless the user chose one
     @StateObject private var model = AppModel.live(
         defaultSkin: UIDevice.current.userInterfaceIdiom == .phone ? AppSettings.fitSkin : AppSettings.defaultSkin)
