@@ -1,59 +1,102 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The guest's display cutout (runtime/README.md, Host bridges; app/README.md,
-// Guest screen). An embedder that draws the display under a sensor housing
-// names the framework's emulator cutout overlay (kOverlay) in the boot's
-// default overlays (androidboot.vendor.overlay.theme, a prepare `props`
-// option), which Android's overlay manager enables at its boot, before
-// SystemUI lays out its status bar, and keeps enabled in the guest's data.
-// A later boot of the same data whose inputs do not name it (another
-// display) gets it turned off again, as early in the boot as the guest's
-// overlay service answers: the record <instance>/guest-cutout says that an
-// earlier boot of this userdata named it. Only that overlay is touched: its
-// category (com.android.internal.emulator_display_cutout_emulation) is not
-// among Developer options' Display cutout choices, which stay the user's.
-// Pure logic here; the extension runs it (android_extension.cpp).
+// The guest's emulation overlays (runtime/README.md, Host bridges;
+// app/README.md, Guest screen): the display cutout an embedder that draws
+// the display under a sensor housing tells the guest about. The embedder
+// names overlays of the image in the boot's default overlays
+// (androidboot.vendor.overlay.theme, a prepare `props` option: the
+// framework's emulator cutout overlay, which Android's overlay manager then
+// enables at the boot, and SystemUI's status bar padding, which has no
+// category and so is not a default overlay the overlay manager enables);
+// the guest keeps an enabled overlay enabled in its data. The window
+// manager and SystemUI lay out with the overlays' state at the boot's start,
+// except that the data's first boot lays out with the overlay manager's
+// default overlays and SystemUI with what was enabled before it started:
+// an overlay enabled later takes effect at the next boot. So, as early in
+// the boot as the guest's overlay service answers, the extension enables
+// the boot's overlays that are off and turns off those an earlier boot of
+// this data named and this one does not (that takes effect at once), and
+// boots the guest once more when an overlay was enabled too late for this
+// boot. The record <instance>/guest-cutout has the overlays in effect for
+// the data. Only overlays a boot named are touched; Developer options'
+// Display cutout choices (another category) stay the user's. Pure logic
+// here; the extension runs it (android_extension.cpp).
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace van::runtime::android::cutout {
 
-// The emulator's cutout overlay (a notch 171 pixels deep, its status bar
-// as high) and the boot property that names default overlays
-inline constexpr const char* kOverlay = "com.android.internal.display.cutout.emulation.emu01";
+// The boot property that names default overlays
 inline constexpr const char* kProperty = "androidboot.vendor.overlay.theme";
 
-// Whether the property's value (overlay packages separated by ';') names
-// kOverlay
-bool named(const std::string& theme);
+// The property's overlays (separated by ';'), in order, once each; an item
+// that is not a package name ([A-Za-z0-9._], a letter first) is dropped
+std::vector<std::string> overlays(const std::string& theme);
 
-// The record's line for a userdata ("<device>:<inode>", or what
-// userdata_identity() says without one)
-std::string record_line(const std::string& userdata);
+// The record of the overlays in effect for a userdata ("<device>:<inode>"):
+// "<overlay>;<overlay> userdata=<id>\n"
+std::string record_line(const std::vector<std::string>& overlays, const std::string& userdata);
+// A record's overlays and userdata; false for a malformed one
+bool parse_record(const std::string& text, std::vector<std::string>& overlays, std::string& userdata);
+
+// Whether a userdata disk's bytes at offset 1024 (at least 0x3A of them)
+// are an ext4 superblock that was never mounted, as prepare writes it
+// (magic 0xEF53, no mount time, no mount count): the guest's first mount
+// sets them, and its metadata encryption leaves no plain superblock
+bool never_mounted(const std::string& superblock);
 
 enum class Plan {
-    None,     // nothing named, nothing recorded: nothing to do
-    Record,   // named: write the record (the guest enables the overlay)
-    Disable,  // not named, recorded for this userdata: turn it off, then drop the record
-    Forget,   // not named, recorded for another userdata (a data reset): drop the record
+    None,     // the record has the boot's overlays (or neither has any): nothing
+    Check,    // named, not recorded for this data: once the overlay service answers,
+              // turn off `disable`, enable `check` where off, record them, and boot
+              // again when one is not in effect for this boot (reboot())
+    Disable,  // none named, the record's for this data: turn them off, drop the record
 };
 
-// What a run does with the overlay: named by this boot or not, the
-// record's text ("" when there is none) and this userdata's line
-Plan plan(bool named_now, const std::string& record, const std::string& line);
+struct Decision {
+    Plan plan = Plan::None;
+    std::vector<std::string> check;    // the boot's overlays (Check)
+    std::vector<std::string> disable;  // recorded for this data, not named
+    bool forget = false;               // the record is another userdata's: drop it
+    bool fresh = false;                // the data's first boot
+};
 
-// One try's shell command: the overlay turned off when it is on; its
-// output is one of the markers below
-std::string disable_command();
+// What a run does: the boot's overlays, the record's text ("" when there
+// is none), this userdata and whether it was never mounted
+Decision plan(const std::vector<std::string>& named, const std::string& record, const std::string& userdata,
+              bool fresh);
 
-enum class Answer {
-    NotYet,    // the overlay service does not answer yet (or the output is unknown)
-    Disabled,  // it was on and is off now
-    Off,       // it was off, or the image has no such overlay
-    Failed,    // it was on and the disable failed
+// One try's shell command (Check, Disable): one marker line per overlay,
+// "van-overlay:<state>:<overlay>", or "van-overlay:wait" while the overlay
+// service does not answer
+std::string command(const std::vector<std::string>& check, const std::vector<std::string>& disable);
+
+enum class State {
+    On,        // on since the boot's start
+    Default,   // enabled at this boot by the overlay manager (a default overlay)
+    Early,     // enabled by the command before SystemUI started
+    Late,      // enabled by the command while SystemUI ran
+    Disabled,  // was on, now off
+    Off,       // was off
+    Absent,    // the image has no such overlay
+    Failed,    // the overlay service refused the change
+};
+
+struct Answer {
+    bool wait = true;
+    std::vector<std::pair<std::string, State>> overlays;
 };
 
 Answer answer(const std::string& output);
+
+// Whether the guest boots once more for the overlays to take effect: on
+// the data's first boot when one was enabled after SystemUI started, on
+// later boots when one was enabled at this boot at all
+bool reboot(const Answer& answer, bool fresh);
+
+const char* name(State s);
 
 }  // namespace van::runtime::android::cutout

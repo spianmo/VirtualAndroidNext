@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`), its plan for the guest's display cutout overlay (`guest_cutout.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -817,26 +817,45 @@ battery).
     this image). The runtime log has `android: guest setting
     vibrate_input_devices = 1 (once for this instance's data)`.
   - the display cutout (`android/guest_cutout.h`): an embedder that
-    draws the display under a sensor housing names the framework's
-    emulator cutout overlay
-    (`com.android.internal.display.cutout.emulation.emu01`) in the boot's
-    default overlays, boot.json's `androidboot.vendor.overlay.theme` (a
-    prepare `props` option; app/README.md, Guest screen), which Android's
-    overlay manager enables at the boot and keeps enabled in the guest's
-    data. A run whose boot names it writes the record
-    `<instance>/guest-cutout` (`<overlay> userdata=<device>:<inode>`); a
-    later run of the same userdata whose boot does not name it turns the
-    overlay off: from the run's start, on a thread of its own, one try a
-    second (up to 30 minutes, cancelled by the run's stop) of `cmd
-    overlay list`, and `cmd overlay disable` once the guest's overlay
-    service lists the overlay enabled, through the guest's adbd
-    (`guest_adb.h`), so the overlay is off before SystemUI lays out its
-    status bar; then the record goes. A record of another userdata (a data
-    reset) goes at init. Only this overlay is changed, never Developer
-    options' Display cutout choices (another category). The runtime log
-    has `android: guest cutout <overlay>: named by this boot`, `...: not
-    named by this boot, turned off once the guest's overlay service
-    answers` and `...: turned off (try N)` or `...: off already (try N)`.
+    draws the display under a sensor housing names overlays of the image
+    in the boot's default overlays, boot.json's
+    `androidboot.vendor.overlay.theme` (`;`-separated package names; a
+    prepare `props` option; app/README.md, Guest screen: the framework's
+    emulator cutout, which Android's overlay manager enables at the boot
+    as a default overlay, and SystemUI's status bar padding, which has no
+    category and is not); the guest keeps an enabled overlay enabled in
+    its data. The window manager and SystemUI lay out with the overlays'
+    state at the boot's start, except that the data's first boot lays
+    out with the overlay manager's default overlays and SystemUI with what
+    was enabled before its process started: an overlay enabled later takes
+    effect at the next boot (disabling one early in a boot takes effect at
+    once). The extension keeps the boot's overlays in effect, by the
+    record `<instance>/guest-cutout` (the overlays in effect for the data:
+    `<overlay>;<overlay> userdata=<device>:<inode>`) and whether the
+    userdata disk was ever mounted (an ext4 superblock as prepare writes
+    it: its magic, no mount time or count): a boot whose overlays the
+    record has for this userdata changes nothing; another boot that names
+    overlays, from the run's start on a thread of its own, one try a
+    second (up to 30 minutes, cancelled by the run's stop) through the
+    guest's adbd (`guest_adb.h`), as soon as the guest's overlay service
+    answers (`cmd overlay list`): turns off the recorded overlays it does
+    not name, enables those it names that are off (`cmd overlay enable`,
+    noting whether SystemUI runs yet: `pidof`), writes the record, and
+    boots the guest once more 3 s later (`svc power reboot`; the next
+    run's record has them) when one came too late for this boot: on the
+    data's first boot one enabled while SystemUI ran, on a later boot one
+    the overlay manager (its `Enabling default overlay '<overlay>'` in the
+    log) or the check enabled at this boot. A boot that names none turns
+    the recorded ones off in the same way and drops the record; a record of
+    another userdata (a data reset) goes at init. Only overlays a boot
+    named are changed, never Developer options' Display cutout choices
+    (another category); one the image lacks is logged and left alone. The
+    runtime log has `android: guest overlays <list>: ...` with the plan at
+    init, and `android: guest overlay <overlay>: on since the boot's
+    start`, `enabled at this boot by the overlay manager`, `enabled before
+    SystemUI started`, `enabled while SystemUI ran`, `turned off`, `off
+    already`, `not in this image` or `refused by the overlay service` with
+    the try's number.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -999,8 +1018,9 @@ version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too), and the display cutout overlay's
-plan and command (`guest_cutout.h`); `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), and the guest's default overlays'
+plan and command (`guest_cutout.h`); `runtime-audio-ring` (unit) the
+ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings

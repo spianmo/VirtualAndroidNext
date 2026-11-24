@@ -10,9 +10,11 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once. The display cutout overlay's plan and
-// command (guest_cutout.h): the boot property's list, the record, the
-// command's markers (also as a scripted adbd answers them).
+// a live driver it fails at once. The guest's default overlays, the
+// display cutout (guest_cutout.h): the boot property's list, the record,
+// each run's plan (a check, overlays no longer named turned off, another
+// userdata's record dropped), the command and its markers (also as a
+// scripted adbd answers them), when the guest boots once more.
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -292,56 +294,144 @@ TEST(shell_over_the_guest_vsock)
     }
 }
 
-TEST(cutout_plan_and_command)
+TEST(cutout_overlays_and_record)
 {
     namespace co = van::runtime::android::cutout;
-    const std::string overlay = co::kOverlay;
+    using List = std::vector<std::string>;
     CHECK(std::string(co::kProperty) == "androidboot.vendor.overlay.theme");
-    // the property's list
-    CHECK(co::named(overlay));
-    CHECK(co::named("com.example.a;" + overlay));
-    CHECK(co::named(overlay + ";com.example.b"));
-    CHECK(!co::named(""));
-    CHECK(!co::named("com.example.a;com.example.b"));
-    CHECK(!co::named(overlay + "x"));
-    CHECK(!co::named("x" + overlay));
-    CHECK(!co::named("com.android.internal.display.cutout.emulation.tall"));
-    // the plan: named -> recorded; not named -> off where this userdata's
-    // record says an earlier boot named it, the record dropped for another
-    const std::string line = co::record_line("66:1234");
-    CHECK(line == overlay + " userdata=66:1234\n");
-    CHECK(co::plan(true, "", line) == co::Plan::Record);
-    CHECK(co::plan(true, line, line) == co::Plan::Record);
-    CHECK(co::plan(false, "", line) == co::Plan::None);
-    CHECK(co::plan(false, line, line) == co::Plan::Disable);
-    CHECK(co::plan(false, co::record_line("66:99"), line) == co::Plan::Forget);
-    // the command: this overlay only, with a marker for each outcome
-    const std::string cmd = co::disable_command();
+    const std::string a = "com.android.internal.display.cutout.emulation.emu01";
+    const std::string b = "com.android.systemui.emulation.pixel_8_pro";
+    // the property's list: in order, once each, package names only
+    CHECK(co::overlays(a) == List{a});
+    CHECK(co::overlays(a + ";" + b) == (List{a, b}));
+    CHECK(co::overlays(";" + a + ";;" + b + ";" + a + ";") == (List{a, b}));
+    CHECK(co::overlays("").empty());
+    CHECK(co::overlays("x;y z;1a;$(reboot);a'b") == List{"x"});
+    // the record
+    const std::string line = co::record_line({a, b}, "66:1234");
+    CHECK(line == a + ";" + b + " userdata=66:1234\n");
+    List got;
+    std::string owner;
+    CHECK(co::parse_record(line, got, owner) && got == (List{a, b}) && owner == "66:1234");
+    CHECK(!co::parse_record("", got, owner));
+    CHECK(!co::parse_record(a + "\n", got, owner));
+    CHECK(!co::parse_record(" userdata=66:1\n", got, owner));
+}
+
+TEST(cutout_userdata_never_mounted)
+{
+    namespace co = van::runtime::android::cutout;
+    // a superblock as prepare's ext4 writer makes it, then as the guest's
+    // mount leaves it, then encrypted
+    std::string sb(0x40, '\0');
+    sb[0x38] = '\x53';
+    sb[0x39] = '\xEF';
+    sb[0x30] = '\x01';  // s_wtime: set by the writer
+    CHECK(co::never_mounted(sb));
+    std::string mounted = sb;
+    mounted[0x34] = 1;  // s_mnt_count
+    CHECK(!co::never_mounted(mounted));
+    mounted = sb;
+    mounted[0x2C] = 1;  // s_mtime
+    CHECK(!co::never_mounted(mounted));
+    std::string encrypted = sb;
+    encrypted[0x38] = '\x5c';
+    encrypted[0x39] = '\xdd';
+    CHECK(!co::never_mounted(encrypted));
+    CHECK(!co::never_mounted(sb.substr(0, 0x39)));
+}
+
+TEST(cutout_plan)
+{
+    namespace co = van::runtime::android::cutout;
+    using List = std::vector<std::string>;
+    const std::string a = "com.android.internal.display.cutout.emulation.emu01";
+    const std::string b = "com.android.systemui.emulation.pixel_8_pro";
+    const std::string mine = "66:1234", other = "66:99";
+    const std::string both = co::record_line({a, b}, mine);
+    // named: recorded for this data -> nothing; else checked
+    CHECK(co::plan({a, b}, both, mine, false).plan == co::Plan::None);
+    CHECK(co::plan({b, a}, both, mine, false).plan == co::Plan::None);
+    auto d = co::plan({a, b}, "", mine, true);
+    CHECK(d.plan == co::Plan::Check && d.fresh && d.check == (List{a, b}));
+    d = co::plan({a, b}, "", mine, false);
+    CHECK(d.plan == co::Plan::Check && !d.fresh && d.check == (List{a, b}) && d.disable.empty() && !d.forget);
+    d = co::plan({a, b}, co::record_line({a, b}, other), mine, false);
+    CHECK(d.plan == co::Plan::Check && d.forget);
+    // another set named: the recorded ones not named turned off
+    d = co::plan({a}, both, mine, false);
+    CHECK(d.plan == co::Plan::Check && d.check == List{a} && d.disable == List{b});
+    // none named: the recorded ones off, the record dropped
+    d = co::plan({}, both, mine, false);
+    CHECK(d.plan == co::Plan::Disable && d.disable == (List{a, b}) && d.check.empty());
+    d = co::plan({}, co::record_line({a, b}, other), mine, false);
+    CHECK(d.plan == co::Plan::None && d.forget && d.disable.empty());
+    CHECK(co::plan({}, "", mine, false).plan == co::Plan::None);
+    CHECK(co::plan({}, "garbage", mine, false).forget);
+}
+
+TEST(cutout_command_and_answer)
+{
+    namespace co = van::runtime::android::cutout;
+    const std::string a = "com.android.internal.display.cutout.emulation.emu01";
+    const std::string b = "com.android.systemui.emulation.pixel_8_pro";
+    const std::string cmd = co::command({a}, {b});
     CHECK(cmd.find("cmd overlay list") != std::string::npos);
-    CHECK(cmd.find("cmd overlay disable " + overlay) != std::string::npos);
-    CHECK(cmd.find("enable") == std::string::npos);
-    CHECK(cmd.find("[x] " + overlay) != std::string::npos);
-    CHECK(co::answer("van-cutout:disabled\n") == co::Answer::Disabled);
-    CHECK(co::answer("van-cutout:off\n") == co::Answer::Off);
-    CHECK(co::answer("van-cutout:failed\n") == co::Answer::Failed);
-    CHECK(co::answer("van-cutout:wait\n") == co::Answer::NotYet);
-    CHECK(co::answer("") == co::Answer::NotYet);
-    CHECK(co::answer("/system/bin/sh: cmd: not found\n") == co::Answer::NotYet);
+    CHECK(cmd.find("van-overlay:wait") != std::string::npos);
+    // whole lines: an overlay is not taken for another whose name it begins
+    CHECK(cmd.find("grep -qxF \"[x] $1\"") != std::string::npos);
+    CHECK(cmd.find("cmd overlay disable " + b) != std::string::npos);
+    CHECK(cmd.find("cmd overlay disable " + a) == std::string::npos);
+    CHECK(cmd.find("cmd overlay enable " + a) != std::string::npos);
+    CHECK(cmd.find("cmd overlay enable " + b) == std::string::npos);
+    CHECK(cmd.find("default overlay '" + a + "'") != std::string::npos);
+    CHECK(cmd.find("pidof com.android.systemui") != std::string::npos);
+    CHECK(cmd.find("enable-exclusive") == std::string::npos);
+    // the markers
+    auto r = co::answer("van-overlay:wait\n");
+    CHECK(r.wait && r.overlays.empty());
+    CHECK(co::answer("").wait);
+    CHECK(co::answer("/system/bin/sh: cmd: not found\n").wait);
+    r = co::answer("van-overlay:disabled:" + b + "\r\nvan-overlay:default:" + a + "\n");
+    CHECK(!r.wait && r.overlays.size() == 2);
+    CHECK(r.overlays[0].first == b && r.overlays[0].second == co::State::Disabled);
+    CHECK(r.overlays[1].first == a && r.overlays[1].second == co::State::Default);
+    r = co::answer("van-overlay:on:" + a + "\nvan-overlay:early:" + b + "\nvan-overlay:late:c\nvan-overlay:off:x\n"
+                   "van-overlay:absent:y\nvan-overlay:failed:z\nvan-overlay:bogus:w\n");
+    CHECK(r.overlays.size() == 6 && r.overlays[0].second == co::State::On && r.overlays[1].second == co::State::Early &&
+          r.overlays[2].second == co::State::Late && r.overlays[3].second == co::State::Off &&
+          r.overlays[4].second == co::State::Absent && r.overlays[5].second == co::State::Failed);
+    // the guest boots again: on the data's first boot only for an overlay
+    // enabled while SystemUI ran; later, for any enabled at this boot
+    const auto of = [&](co::State s) {
+        co::Answer x;
+        x.wait = false;
+        x.overlays = {{a, co::State::On}, {b, s}};
+        return x;
+    };
+    CHECK(!co::reboot(of(co::State::On), false) && !co::reboot(of(co::State::On), true));
+    CHECK(!co::reboot(of(co::State::Default), true) && co::reboot(of(co::State::Default), false));
+    CHECK(!co::reboot(of(co::State::Early), true) && co::reboot(of(co::State::Early), false));
+    CHECK(co::reboot(of(co::State::Late), true) && co::reboot(of(co::State::Late), false));
+    CHECK(!co::reboot(of(co::State::Absent), false) && !co::reboot(of(co::State::Failed), false));
+    CHECK(!co::reboot(of(co::State::Disabled), false));
 }
 
 TEST(cutout_command_over_the_guest_vsock)
 {
-    // the command reaches the guest's adbd as it is, its marker comes back
+    // the command reaches the guest's adbd as it is, its markers come back
     namespace co = van::runtime::android::cutout;
+    const std::string a = "com.android.internal.display.cutout.emulation.emu01";
     Rig rig;
     REQUIRE(rig.g.probe());
     std::atomic<bool> cancel{false};
     Result res;
     FakeAdbd adbd;
-    adbd.output = "van-cutout:disabled\n";
+    adbd.output = "van-overlay:default:" + a + "\n";
     run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
-              co::disable_command());
+              co::command({a}, {}));
     CHECK(res.ok);
-    CHECK(adbd.command == "shell:" + co::disable_command() + std::string(1, '\0'));
-    CHECK(co::answer(res.output) == co::Answer::Disabled);
+    CHECK(adbd.command == "shell:" + co::command({a}, {}) + std::string(1, '\0'));
+    const auto r = co::answer(res.output);
+    CHECK(!r.wait && r.overlays.size() == 1 && r.overlays[0].second == co::State::Default);
 }
