@@ -186,7 +186,7 @@ inherited entry is removed by setting it empty.
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
 | `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
-| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only), `sound` (virtio-snd) and `wifi` (virtio mac80211_hwsim), which no profile sets yet (the runtime has no models for them) |
+| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only; set from 36, Per API level), `sound` (virtio-snd) and `wifi` (virtio mac80211_hwsim), which no profile sets yet (the runtime has no models for them) |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
 | `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan`, the host renderer has no Vulkan), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
@@ -229,11 +229,13 @@ goldfish pipe device on every level; the other services:
 | 28-30 | `goldfish_pipe` | `goldfish_pipe` (no vsock client) | `none` | `qemud` (`qemud:adb`) | 28, 29: `devices` + `binder.misc_devices=1`; 30: `binderfs` | none |
 | 31-33 | `goldfish_pipe` | `vsock` CID 2 port 5000 | `goldfish_pipe` when the connect fails | `vsock` 5555 | `binderfs` | `hvc hvc port:bluetooth` |
 | 34, 35 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | as 31 |
-| 36, 37.0 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | `hvc hvc hvc:uwb port:bluetooth` |
+| 36, 37.0 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | `hvc hvc hvc:uwb port:bluetooth`; the second console `- port:modem` |
 
 Devices: rng, net, battery, sync, rtc and the goldfish pipe on every level;
 goldfish_address_space, one touchscreen and the keyboard from 29;
-goldfish_events instead on 28; vsock and the console from 31. The debug
+goldfish_events instead on 28; vsock and the console from 31; the second console
+with the radio HAL's `modem` port (vport9p1: `android.hardware.radio-service.ranchu`
+opens it; 30-35 have `libgoldfish-rild`) from 36. The debug
 ramdisk exists from 32: first-stage init of 29-31 sets
 `INIT_FORCE_DEBUGGABLE` only when it can also copy
 `/userdebug_plat_sepolicy.cil`, which second-stage init would then compile

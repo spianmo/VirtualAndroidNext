@@ -126,9 +126,17 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         want_ports = ["hvc", "hvc", "hvc:uwb", "port:bluetooth"] if major >= 36 else \
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
+        # The second console with the radio HAL's "modem" where the image's
+        # android.hardware.radio-service.ranchu opens it (36+; 30-35 have
+        # libgoldfish-rild, 28/29 rild)
+        want_modem = major >= 36
+        expect(problems, pid, devices.get("console2", "0") == ("1" if want_modem else "0"),
+               f"devices.console2 {'on' if want_modem else 'off'}")
+        expect(problems, pid, devices.get("console2_ports", "").split() == (["-", "port:modem"] if want_modem else []),
+               "console2 ports" + (" - port:modem" if want_modem else ": none"))
         for sw in OPTIONAL_DEVICE_SWITCHES:
-            expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
-        expect(problems, pid, devices.get("console2_ports", "") == "", "no console2 ports")
+            if sw != "console2":
+                expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
         # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API
         # override, may name the guest's Vulkan driver (it would wait for
         # the renderer for good: images/README.md)

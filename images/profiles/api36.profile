@@ -17,6 +17,10 @@ features += erofs_lz4 bpf_jit_sysctl bpf_jited_len cgroup1_memory
 [devices]
 # hvc2 "uwb" (UWB HAL) from 36 on
 console_ports = hvc hvc hvc:uwb port:bluetooth
+# the radio HAL's "modem" (android.hardware.radio-service.ranchu, 36 on) on
+# a second virtio-serial device, port 1 (vport9p1), as the stock board's
+console2 = 1
+console2_ports = - port:modem
 
 [transport]
 pipe_device = goldfish_pipe_dprctd
