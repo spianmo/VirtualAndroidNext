@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Downloads in progress, installed images (delete) and storage usage.
+// Downloads in progress and the installed images: their sizes, the one the
+// Device tab boots, delete (with the virtual device made from it).
 import SwiftUI
 
 struct InstalledView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var downloads: DownloadManager
     let openDevice: () -> Void
+    var openImages: () -> Void = {}
     @State private var pendingDelete: InstalledImage?
 
     var body: some View {
@@ -15,39 +17,63 @@ struct InstalledView: View {
                 if !downloads.jobs.isEmpty {
                     Section("Downloads") {
                         ForEach(downloads.jobs.values.sorted { $0.image.path < $1.image.path }) { job in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(job.image.versionLabel).font(.headline)
-                                Text("\(job.image.tagLabel) · r\(job.image.revision)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                JobProgressView(job: job)
+                            HStack(alignment: .top, spacing: Theme.tileSpacing) {
+                                IconTile(systemImage: "arrow.down.circle.fill")
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(verbatim: job.image.versionLabel).font(.headline)
+                                    Text(verbatim: "\(job.image.tagLabel) · r\(job.image.revision)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    JobProgressView(job: job)
+                                }
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 4)
                         }
                     }
                 }
-                Section("Installed images") {
-                    if model.installed.isEmpty {
-                        Text("No image is installed. Download one from the Images tab.")
-                            .foregroundStyle(.secondary)
+                if model.installed.isEmpty {
+                    // the Device tab's empty state
+                    Section {
+                        EmptyStateCard(systemImage: "square.stack.3d.up.slash", title: "No image installed",
+                                       message: "Download an Android image on the Images tab; the device boots it.",
+                                       actionTitle: "Open Images", actionIdentifier: "installed.openImages",
+                                       action: openImages)
+                            .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("installed.empty")
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
                     }
+                }
+                Section {
                     ForEach(model.installed) { image in
-                        InstalledRow(image: image, size: model.storage?.perImage[image.dir.path])
+                        InstalledRow(image: image, size: model.storage?.perImage[image.dir.path],
+                                     isDevice: image.id == model.vmImage?.id,
+                                     use: {
+                                         model.selectVMImage(image)
+                                         openDevice()
+                                     })
                             .swipeActions {
                                 Button("Delete", role: .destructive) { pendingDelete = image }
                             }
                             .contextMenu {
-                                Button("Use on the Device tab") {
+                                Button("Use on the Device tab", systemImage: "iphone") {
                                     model.selectVMImage(image)
                                     openDevice()
                                 }
-                                Button("Delete", role: .destructive) { pendingDelete = image }
+                                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = image }
                             }
                     }
+                } header: {
+                    if !model.installed.isEmpty {
+                        Text("Installed images")
+                    }
+                } footer: {
+                    if !model.installed.isEmpty {
+                        Text("Sizes count allocated space. Swipe a row to delete its image.")
+                    }
                 }
-                StorageSection()
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("Installed")
             .refreshable { model.refreshInstalled() }
             .confirmationDialog("Delete this image?", isPresented: Binding(
@@ -66,56 +92,48 @@ struct InstalledView: View {
 struct InstalledRow: View {
     let image: InstalledImage
     let size: UInt64?
+    /// The Device tab boots this image
+    let isDevice: Bool
+    let use: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Android \(image.android.isEmpty ? "?" : image.android) · API \(image.apiLevel)")
-                .font(.headline)
-            Text("\(image.tag) · r\(image.revision) · \(image.abi)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 4) {
-                SupportBadge(tier: image.tier)
-                if image.verified {
-                    Badge(verbatim: "SHA-1 verified", color: .green)
-                } else {
-                    Badge(verbatim: "Unverified", color: .red)
+        HStack(alignment: .center, spacing: Theme.tileSpacing) {
+            IconTile(systemImage: "internaldrive.fill", style: image.tier > 0 ? .accent : .neutral)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: image.versionLabel)
+                    .font(.headline)
+                Text(verbatim: "\(image.tag) · r\(image.revision) · \(image.abi)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    SupportBadge(tier: image.tier)
+                    if image.verified {
+                        Badge("SHA-1 verified", color: .green)
+                    } else {
+                        Badge("Unverified", color: .red)
+                    }
+                    if let size {
+                        Text(verbatim: ByteFormat.string(size)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                if let size {
-                    Text(ByteFormat.string(size)).font(.caption).foregroundStyle(.secondary)
+                if image.tier == 0 && !image.supportReason.isEmpty {
+                    Text(verbatim: image.supportReason).font(.caption2).foregroundStyle(.orange)
                 }
             }
-            if image.tier == 0 && !image.supportReason.isEmpty {
-                Text(image.supportReason).font(.caption2).foregroundStyle(.orange)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("installedRow.\(image.storeID)")
-    }
-}
-
-struct StorageSection: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        Section {
-            if let s = model.storage {
-                LabeledContent("Installed images", value: ByteFormat.string(s.images))
-                LabeledContent("Virtual device data", value: ByteFormat.string(s.instances))
-                LabeledContent("Downloads in progress", value: ByteFormat.string(s.downloads))
-                LabeledContent("Catalog cache", value: ByteFormat.string(s.cache))
-                LabeledContent("Total", value: ByteFormat.string(s.total))
-                if let free = s.available {
-                    LabeledContent("Free on this device", value: ByteFormat.string(free))
-                }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("installedRow.\(image.storeID)")
+            Spacer(minLength: 4)
+            if isDevice {
+                Label("On the Device tab", systemImage: "checkmark.circle.fill")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(Theme.accentText)
+                    .font(.title3)
             } else {
-                ProgressView()
+                CapsuleButton("Use", action: use)
+                    .accessibilityIdentifier("installedRow.use.\(image.storeID)")
             }
-        } header: {
-            Text("Storage")
-        } footer: {
-            Text("Sizes count allocated space; disk images are sparse files.")
         }
+        .padding(.vertical, 2)
     }
 }
 

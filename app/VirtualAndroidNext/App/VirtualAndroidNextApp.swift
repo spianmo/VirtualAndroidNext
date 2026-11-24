@@ -55,7 +55,7 @@ struct RootView: View {
             LibraryView()
                 .tabItem { Label("Images", systemImage: "square.stack.3d.up") }
                 .tag(AppTab.library)
-            InstalledView(openDevice: { tab = .device })
+            InstalledView(openDevice: { tab = .device }, openImages: { tab = .library })
                 .tabItem { Label("Installed", systemImage: "internaldrive") }
                 .tag(AppTab.installed)
             DeviceView(openGuest: { showGuest = true }, openImages: { tab = .library })

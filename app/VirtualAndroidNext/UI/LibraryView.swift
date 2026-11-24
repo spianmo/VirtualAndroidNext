@@ -18,10 +18,12 @@ struct LibraryView: View {
             List {
                 CatalogStatusSection()
                 if let selected = model.selectedImage {
-                    Section("Selected image") {
+                    Section {
                         SelectedImageCard(image: selected, isDefault: model.isDefaultSelected,
                                           requestDownload: { licenseRequest = selected },
                                           showDetails: { path.append(ImageRoute(id: selected.id)) })
+                    } header: {
+                        Text("Selected image")
                     }
                 }
                 ForEach(model.sections) { section in
@@ -34,9 +36,9 @@ struct LibraryView: View {
                         }
                     } header: {
                         HStack(alignment: .firstTextBaseline) {
-                            Text(section.title)
+                            Text(verbatim: section.title)
                             Spacer()
-                            Text(section.subtitle).font(.caption.monospacedDigit())
+                            Text(verbatim: section.subtitle).font(.caption.monospacedDigit())
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("section.\(section.id)")
@@ -47,6 +49,7 @@ struct LibraryView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("Android images")
             .navigationDestination(for: ImageRoute.self) { route in
                 ImageDetailView(imageID: route.id)
@@ -71,7 +74,7 @@ struct CatalogStatusSection: View {
             Section {
                 HStack(spacing: 12) {
                     ProgressView()
-                    Text("Loading the catalog from \(hostLabel)…")
+                    Text("Loading the catalog from \(hostLabel)…", comment: "The catalog's repository host")
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("catalog.loading")
@@ -81,8 +84,8 @@ struct CatalogStatusSection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("The catalog could not be loaded", systemImage: "wifi.exclamationmark")
                         .font(.headline)
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
-                    Button("Try again") { Task { await model.refreshCatalog() } }
+                    Text(verbatim: message).font(.footnote).foregroundStyle(.secondary)
+                    CapsuleButton("Try again") { Task { await model.refreshCatalog() } }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("catalog.error")
@@ -93,22 +96,29 @@ struct CatalogStatusSection: View {
                 if snapshot.source.isCache || problems > 0 || model.profilesError != nil {
                     Section {
                         if snapshot.source.isCache {
-                            Label("Offline: showing the catalog saved \(snapshot.source.fetched.formatted(date: .abbreviated, time: .shortened)).",
-                                  systemImage: "icloud.slash")
-                                .font(.footnote)
-                                .foregroundStyle(.orange)
-                                .accessibilityIdentifier("catalog.offline")
+                            Label {
+                                Text("Offline: showing the catalog saved \(snapshot.source.fetched.formatted(date: .abbreviated, time: .shortened)).",
+                                     comment: "The date and time of the cached catalog")
+                            } icon: {
+                                Image(systemName: "icloud.slash")
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .accessibilityIdentifier("catalog.offline")
                         }
                         if problems > 0 {
-                            DisclosureGroup("\(problems) index problem(s)") {
+                            DisclosureGroup {
                                 ForEach(Array((snapshot.warnings + snapshot.skipped).enumerated()), id: \.offset) {
-                                    Text($0.element).font(.caption2)
+                                    Text(verbatim: $0.element).font(.caption2)
                                 }
+                            } label: {
+                                Text("\(problems) index problems", comment: "A count of problems in the indexes")
                             }
                             .font(.footnote)
                         }
                         if let e = model.profilesError {
-                            Text("Profiles not loaded (\(e)); support tiers are unknown.")
+                            Text("Profiles not loaded (\(e)); support tiers are unknown.",
+                                 comment: "The reason the profiles were not loaded")
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
@@ -119,8 +129,11 @@ struct CatalogStatusSection: View {
     }
 
     private var hostLabel: String {
-        guard let base = model.repositoryBase else { return "the repository" }
-        return base.isFileURL ? "a local mirror" : (base.host ?? base.absoluteString)
+        guard let base = model.repositoryBase else {
+            return String(localized: "the repository", comment: "Loading the catalog from …")
+        }
+        return base.isFileURL ? String(localized: "a local mirror", comment: "Where an image comes from")
+                              : (base.host ?? base.absoluteString)
     }
 }
 
@@ -132,42 +145,46 @@ struct SelectedImageCard: View {
     let showDetails: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(image.versionLabel)
-                    .font(.title3.weight(.semibold))
-                    .accessibilityIdentifier("selectedImage.title")
-                Spacer()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: Theme.tileSpacing) {
+                IconTile(systemImage: "square.stack.3d.up.fill", style: image.supported ? .accent : .neutral)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: image.versionLabel)
+                        .font(.title3.weight(.semibold))
+                        .accessibilityIdentifier("selectedImage.title")
+                    HStack(spacing: 6) {
+                        Text(verbatim: image.tag)
+                            .font(.subheadline.monospaced())
+                            .accessibilityIdentifier("selectedImage.tag")
+                        Text(verbatim: "· \(image.tagLabel)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
                 if isDefault {
-                    Badge(verbatim: "Default", color: .accentColor)
+                    Badge("Default", color: Theme.accentText)
                         .accessibilityIdentifier("selectedImage.default")
                 }
             }
             HStack(spacing: 6) {
-                Text(image.tag)
-                    .font(.subheadline.monospaced())
-                    .accessibilityIdentifier("selectedImage.tag")
-                Text("· \(image.tagLabel)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            HStack(spacing: 6) {
                 SupportBadge(tier: image.tier)
                 Badge(verbatim: image.pageSizeLabel)
-                Text("r\(image.revision) · \(ByteFormat.string(image.size))")
+                Text(verbatim: "r\(image.revision) · \(ByteFormat.string(image.size))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            DownloadControls(image: image, requestDownload: requestDownload, idPrefix: "selectedImage")
-            // A button, not a NavigationLink: a link would turn the whole
-            // row, download button included, into one tap target.
-            Button("Details", action: showDetails)
-                .buttonStyle(.borderless)
-                .font(.footnote)
-                .accessibilityIdentifier("selectedImage.details")
+            HStack(alignment: .center) {
+                DownloadControls(image: image, requestDownload: requestDownload, idPrefix: "selectedImage")
+                Spacer(minLength: 8)
+                // A button, not a NavigationLink: a link would turn the whole
+                // row, download button included, into one tap target.
+                CapsuleButton("Details", action: showDetails)
+                    .accessibilityIdentifier("selectedImage.details")
+            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
 }
 
@@ -178,45 +195,48 @@ struct CatalogRow: View {
     let selected: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: Theme.tileSpacing) {
+            IconTile(systemImage: model.installedImage(for: image) != nil ? "internaldrive.fill" : "square.stack.3d.up",
+                     style: image.supported ? .accent : .neutral)
             VStack(alignment: .leading, spacing: 3) {
-                Text(image.tagLabel)
+                Text(verbatim: image.tagLabel)
                     .font(.body)
                     .lineLimit(2)
-                Text("\(image.tag) · r\(image.revision) · \(ByteFormat.string(image.size)) · \(image.pageSizeLabel)")
+                Text(verbatim: "\(image.tag) · r\(image.revision) · \(ByteFormat.string(image.size)) · \(image.pageSizeLabel)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 4) {
                     SupportBadge(tier: image.tier)
                     if image.preview {
-                        Badge(verbatim: "Preview", color: .purple)
+                        Badge("Preview", color: .purple)
                     }
                     if image.isExtension {
-                        Badge(verbatim: "Extension", color: .indigo)
+                        Badge("Extension", color: .gray)
                     }
                     if image.licenseWarning {
-                        Badge(verbatim: "Restricted licence", color: .orange)
+                        Badge("Restricted licence", color: .orange)
                     }
                 }
                 if !image.supported {
-                    Text(image.supportReason)
+                    Text(verbatim: image.supportReason)
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
                 if let job = downloads.jobs[image.id], let f = job.fraction {
-                    ProgressView(value: f).progressViewStyle(.linear)
+                    UsageBar(fraction: f).padding(.top, 3)
                 }
             }
             Spacer(minLength: 4)
             if model.installedImage(for: image) != nil {
-                Image(systemName: "internaldrive.fill").foregroundStyle(.green)
-                    .accessibilityLabel("Installed")
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                    .accessibilityLabel(Text("Installed"))
             }
             if selected {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
-                    .accessibilityLabel("Selected")
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accentText)
+                    .accessibilityLabel(Text("Selected"))
             }
         }
+        .padding(.vertical, 2)
     }
 }
 
@@ -238,7 +258,7 @@ struct FilterMenu: View {
                     }
                 }
                 ForEach(model.snapshot?.tags ?? []) { tag in
-                    Toggle("\(tag.display) (\(tag.count))", isOn: Binding(
+                    Toggle(isOn: Binding(
                         get: { model.settings.filters.tags.contains(tag.id) },
                         set: { on in
                             if on {
@@ -246,11 +266,13 @@ struct FilterMenu: View {
                             } else {
                                 model.settings.filters.tags.remove(tag.id)
                             }
-                        }))
+                        })) {
+                        Text(verbatim: "\(tag.display) (\(tag.count))")
+                    }
                 }
             }
         } label: {
-            Label("Filter", systemImage: "line.3.horizontal.decrease.circle")
+            Label("Filter", systemImage: "line.3.horizontal.decrease")
         }
         .accessibilityIdentifier("filterMenu")
     }
