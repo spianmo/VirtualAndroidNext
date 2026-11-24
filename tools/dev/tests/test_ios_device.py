@@ -8,8 +8,10 @@ Checked: `uninstall` hands the bundle id to devicectl for the one available
 iPhone; `pull-logs` passes when every named log was written since the run
 began, and exits 1 for a missing log and for one older than the run (with
 2 minutes' slack), listing each in logs.txt; a stale log and files no
-name covers (an earlier run's) leave Documents for stale/; the device's
-identifier and name are in no output.
+name covers (an earlier run's) leave Documents for stale/, also in a
+subdirectory (the app's logs/<image>/), where the named logs stay and the
+others keep their path below stale/; the device's identifier and name are
+in no output.
 
 usage: test_ios_device.py --script <tools/dev/ios-device>
 """
@@ -105,6 +107,7 @@ def main():
 
     def put(name, age):
         path = os.path.join(docs, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(name + "\n")
         t = time.time() - age
@@ -162,6 +165,32 @@ def main():
     check("pull-logs: a fresh plan passes beside another file", rc == 0)
     check("pull-logs: a file no name covers is set aside",
           names_in(os.path.join(res, "stale")) == ["other.log"])
+
+    # logs in a subdirectory (the app's Documents/logs/<image>/): the named
+    # ones stay where they are, the others leave for the same path below
+    # stale/
+    res = os.path.join(work, "results-nested")
+    shutil.rmtree(docs)
+    os.makedirs(docs)
+    put("logs/img a/session.log", 1)
+    put("logs/img a/kernel.log", 1)
+    put("logs/img a/screen.png", 1)
+    put("logs/img a/old.log", 3600)
+    put("top.log", 1)
+    rc, out = run("pull-logs", "dev.example.spike", res, str(int(time.time())), "logs/img a/session.log",
+                  "logs/img a/kernel.log")
+    outputs.append(out)
+    check("pull-logs: logs in a subdirectory pass",
+          rc == 0 and text_of(os.path.join(res, "logs.txt"))
+          == "logs/img a/session.log fresh\nlogs/img a/kernel.log fresh\n")
+    check("pull-logs: the named logs in a subdirectory stay in Documents",
+          names_in(os.path.join(res, "Documents")) == ["logs"]
+          and names_in(os.path.join(res, "Documents", "logs", "img a")) == ["kernel.log", "session.log"])
+    check("pull-logs: the files beside them leave for their path below stale/",
+          names_in(os.path.join(res, "stale")) == ["logs", "top.log"]
+          and names_in(os.path.join(res, "stale", "logs", "img a")) == ["old.log", "screen.png"])
+    check("pull-logs: says which file in a subdirectory is not this run's",
+          "logs/img a/screen.png is not this run's" in out)
 
     # no Documents at all: every log missing
     shutil.rmtree(docs)

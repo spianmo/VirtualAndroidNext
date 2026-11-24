@@ -58,7 +58,8 @@ registers, flags and memory.
 - `tools-ios-device` (macOS): `tools/dev/ios-device` with a stub
   `devicectl`: `uninstall`, and `pull-logs` passing only logs written since
   the run began (a missing or older one fails and is listed; an earlier
-  run's files are set aside); no output names the device.
+  run's files are set aside, in a subdirectory such as the app's
+  `logs/<image>/` file by file); no output names the device.
 
 ## Component entry points and inputs
 
