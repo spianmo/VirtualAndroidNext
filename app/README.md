@@ -914,7 +914,10 @@ tabs), as on a phone whose whole screen is Android's:
   and its power menu turn to read upright
   (`GuestDeviceOrientation.iconAngle`), the panel stays at the portrait
   screen's trailing edge, and the settings sheet lifts the lock while it
-  is up, so it is presented upright for the way the device is held.
+  is up, so it is presented upright for the way the device is held; the
+  guest screen under it then turns with the interface (the display drawn
+  aspect-fit in the landscape room, the guest's framebuffer and touches
+  as they were) and is in portrait again once the sheet is closed.
   There is no landscape layout of the display. (An iPad with
   multitasking ignores the lock; its display fits whatever shape the
   window has.)
