@@ -56,7 +56,8 @@ registers, flags and memory.
   with a warning; the mirror's own `.build/`, `.local/`, `images/cache/`
   and Python cache stay.
 - `tools-ios-device` (macOS): `tools/dev/ios-device` with a stub
-  `devicectl`: `uninstall`, and `pull-logs` passing only logs written since
+  `devicectl`: `uninstall`, `pull` of a directory and of a file (into
+  the local directory under its name), and `pull-logs` passing only logs written since
   the run began (a missing or older one fails and is listed; an earlier
   run's files are set aside, in a subdirectory such as the app's
   `logs/<image>/` file by file); no output names the device.

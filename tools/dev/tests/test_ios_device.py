@@ -5,7 +5,8 @@ The stub's devicectl lists one paired iPhone (and one unavailable one),
 logs every call, copies a made-up data container for `device copy from`
 (keeping the files' times, as devicectl does) and records uninstalls.
 Checked: `uninstall` hands the bundle id to devicectl for the one available
-iPhone; `pull-logs` passes when every named log was written since the run
+iPhone; `pull` copies a directory into the local directory and a file
+into it under its name (devicectl takes a file as a file's destination); `pull-logs` passes when every named log was written since the run
 began, and exits 1 for a missing log and for one older than the run (with
 2 minutes' slack), listing each in logs.txt; a stale log and files no
 name covers (an earlier run's) leave Documents for stale/, also in a
@@ -52,6 +53,14 @@ if args[:4] == ["devicectl", "device", "uninstall", "app"]:
 if args[:4] == ["devicectl", "device", "copy", "from"]:
     src = os.path.join(os.environ["STUB_CONTAINER"], args[args.index("--source") + 1])
     dst = args[args.index("--destination") + 1]
+    if os.path.isfile(src):
+        # a file's destination is a file, as devicectl's
+        if os.path.isdir(dst):
+            print("Cannot open destination file %%s: Is a directory (on %(id)s)" %% dst)
+            sys.exit(1)
+        shutil.copy2(src, dst)
+        print("Copied from %(id)s (%(name)s).")
+        sys.exit(0)
     if not os.path.isdir(src):
         print("no such directory on %(id)s")
         sys.exit(1)
@@ -191,6 +200,23 @@ def main():
           and names_in(os.path.join(res, "stale", "logs", "img a")) == ["old.log", "screen.png"])
     check("pull-logs: says which file in a subdirectory is not this run's",
           "logs/img a/screen.png is not this run's" in out)
+
+    # pull: a directory into <local dir>, a file into <local dir>/<its name>
+    shutil.rmtree(docs)
+    put("sub/a.txt", 1)
+    put("settings.json", 1)
+    res = os.path.join(work, "pulled-dir")
+    rc, out = run("pull", "dev.example.spike", "Documents/sub", res)
+    outputs.append(out)
+    check("pull: a directory", rc == 0 and names_in(res) == ["a.txt"])
+    res = os.path.join(work, "pulled-file")
+    rc, out = run("pull", "dev.example.spike", "Documents/settings.json", res)
+    outputs.append(out)
+    check("pull: a file lands in the directory under its name",
+          rc == 0 and text_of(os.path.join(res, "settings.json")) == "settings.json\n")
+    rc, out = run("pull", "dev.example.spike", "Documents/none", os.path.join(work, "pulled-none"))
+    outputs.append(out)
+    check("pull: a path that is not there fails", rc != 0)
 
     # no Documents at all: every log missing
     shutil.rmtree(docs)
