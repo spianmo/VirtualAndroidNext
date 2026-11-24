@@ -30,6 +30,20 @@ enum AppTab: Hashable {
 }
 
 struct RootView: View {
+    /// -VANAppearance dark|light (Debug builds): the app's colour scheme
+    /// whatever the system's (the UI tests' screenshots); nil: the system's
+    private static var forcedColorScheme: ColorScheme? {
+#if DEBUG
+        switch UserDefaults.standard.string(forKey: "VANAppearance") {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+#else
+        return nil
+#endif
+    }
+
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var guest: GuestSession
     @Environment(\.scenePhase) private var scenePhase
@@ -44,15 +58,23 @@ struct RootView: View {
             InstalledView(openDevice: { tab = .device })
                 .tabItem { Label("Installed", systemImage: "internaldrive") }
                 .tag(AppTab.installed)
-            DeviceView(openGuest: { showGuest = true })
+            DeviceView(openGuest: { showGuest = true }, openImages: { tab = .library })
                 .tabItem { Label("Device", systemImage: "iphone") }
                 .tag(AppTab.device)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
+        // every control in the accent's text shade (Theme)
+        .tint(Theme.accentText)
+        .preferredColorScheme(Self.forcedColorScheme)
         .task {
             await model.start()
+            // the home is the Device tab once an image is installed; the
+            // Images tab before
+            if tab == .library, model.vmImage != nil {
+                tab = .device
+            }
             // -VANAutoStart YES (Debug): the Device tab's image boots at launch
             if model.launchOptions.autoStart, let image = model.vmImage {
                 tab = .device
@@ -70,11 +92,11 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showGuest) {
             GuestScreen().environmentObject(guest)
         }
-        .alert("VirtualAndroidNext", isPresented: Binding(get: { model.alert != nil },
-                                                           set: { if !$0 { model.alert = nil } })) {
+        .alert(Text(verbatim: AboutInfo.appName), isPresented: Binding(get: { model.alert != nil },
+                                                                       set: { if !$0 { model.alert = nil } })) {
             Button("OK", role: .cancel) { model.alert = nil }
         } message: {
-            Text(model.alert ?? "")
+            Text(verbatim: model.alert ?? "")
         }
     }
 }

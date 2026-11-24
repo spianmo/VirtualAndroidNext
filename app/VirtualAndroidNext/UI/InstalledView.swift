@@ -118,3 +118,10 @@ struct StorageSection: View {
         }
     }
 }
+
+extension InstalledImage {
+    /// "Android 17 · API 37.0"
+    var versionLabel: String {
+        "Android \(android.isEmpty ? "?" : android) · API \(apiLevel)"  // i18n-verbatim: the brand and its version
+    }
+}
