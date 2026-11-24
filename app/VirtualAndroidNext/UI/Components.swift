@@ -354,8 +354,9 @@ extension VerticalAlignment {
     static let switchLine = VerticalAlignment(SwitchLine.self)
 }
 
-/// A status line in a row: an icon and a text in the status colour, then
-/// an optional link button (such as "Open Settings")
+/// A status line in a row: an icon in the status colour and a secondary
+/// text (readable whatever the colour), then an optional link button (such
+/// as "Open Settings")
 struct StatusLine: View {
     private let text: Text
     private let systemImage: String
@@ -374,9 +375,12 @@ struct StatusLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Label { text } icon: { Image(systemName: systemImage) }
-                .font(.footnote)
-                .foregroundStyle(tint)
+            Label {
+                text.foregroundStyle(.secondary)
+            } icon: {
+                Image(systemName: systemImage).foregroundStyle(tint)
+            }
+            .font(.footnote)
             if let linkTitle, let action {
                 Button(linkTitle, action: action)
                     .font(.footnote.weight(.semibold))

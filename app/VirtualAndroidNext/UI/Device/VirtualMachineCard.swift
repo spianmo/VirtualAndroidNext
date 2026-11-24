@@ -31,8 +31,8 @@ struct VirtualMachineCard: View {
                         .accessibilityIdentifier("device.editSystem")
                 }
                 CardDivider()
-                ValueRow(systemImage: "aspectratio", title: "Resolution",
-                         value: Text(verbatim: model.settings.display.dimensions), valueIdentifier: "device.resolution") {
+                ValueRow(systemImage: "aspectratio", title: "Resolution", value: resolution,
+                         valueIdentifier: "device.resolution") {
                     CapsuleButton("Change") { open(.resolution) }
                         .accessibilityIdentifier("device.changeResolution")
                 }
@@ -76,6 +76,15 @@ struct VirtualMachineCard: View {
                 .accessibilityIdentifier("device.imagePicker")
             }
         }
+    }
+
+    /// The display's size; Fit this screen named
+    private var resolution: Text {
+        let size = model.settings.display.dimensions
+        if model.settings.skin == AppSettings.fitSkin {
+            return Text("\(size) · Fit this screen", comment: "Device tab: the fitted display's size")
+        }
+        return Text(verbatim: size)
     }
 
     private func systemSummary(_ device: DeviceSettings) -> Text {

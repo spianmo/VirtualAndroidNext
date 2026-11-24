@@ -78,6 +78,17 @@
         }
       }
     },
+    "%@ · Fit this screen" : {
+      "comment" : "Device tab: the fitted display's size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 适配此屏幕"
+          }
+        }
+      }
+    },
     "%@ · revision %lld" : {
       "comment" : "Device tab: the image's tag, revision",
       "localizations" : {

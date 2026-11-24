@@ -1020,7 +1020,7 @@ catalog key), `verbatim:` variants take data:
 | `UsageBar` | `(fraction:tint:)` | a thin bar of how full something is |
 | `ValueRow` | `(systemImage:title:value:progress:tile:valueIdentifier:) { accessory }` | tile, title, value, optional bar, a trailing accessory (under the text at accessibility sizes) |
 | `ToggleRow` | `(systemImage:title:isOn:footnote:tile:identifier:) { status }`, or `footnoteText: Text?` | tile, title, switch; a footnote under the title and an optional status line under it |
-| `StatusLine` | `(_ text:, systemImage:tint:linkTitle:action:)` | an icon and a text in the status colour, an optional link button (such as Open Settings) |
+| `StatusLine` | `(_ text:, systemImage:tint:linkTitle:action:)` | an icon in the status colour and a secondary text, an optional link button (such as Open Settings) |
 | `DisclosureRowLabel` | `(systemImage:title:value:tile:)` | a row that leads somewhere (a chevron) |
 | `EmptyStateCard` | `(systemImage:title:message:actionTitle:actionIdentifier:action:)` | a screen with nothing to show yet |
 | `CapsuleButton` | `(_ title:, role:action:)` | a row's action: tinted capsule, at least 88 pt wide (scaled), so a card's actions line up |
