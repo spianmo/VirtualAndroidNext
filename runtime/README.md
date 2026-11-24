@@ -122,9 +122,10 @@ models.
   thread (which calls the state callbacks between runs too): blocked, a
   fault runs no handler and its report would be missing (Linux kills the
   process, on Darwin the thread takes the fault again for ever and the
-  process hangs). The thread that calls `van_kernel_host_run()` (the
-  in-process guest's boot thread, `van-run`'s main thread) has them
-  unblocked for the run, whatever its own mask.
+  process hangs). The thread that calls `van_kernel_host_run()`
+  (`van-run`'s main thread, the in-process guest's boot thread) has them
+  unblocked for the run, whatever its own mask; the boot thread already
+  has them from its start, so that changes nothing there.
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
@@ -1018,8 +1019,7 @@ The bridge's errors are Linux errno values on both.
   the thread that called `van_kernel_host_run()` until it returns (its
   mask restored then), so a fault of the device runtime's or the
   renderer's threads, or of the calling thread's loading and clean-up
-  (the in-process guest's boot thread, which `van_vm_start()` starts
-  before the process's first run), is reported too; a
+  (also where its caller started it with them blocked), is reported too; a
   thread whose stack overflowed without an alternate signal stack (the
   renderer's own threads have none) cannot run the handler and dies
   unreported.
@@ -1152,8 +1152,7 @@ with a faulting host thread must die of SIGSEGV with the host's report
 of the fault: a thread of the process and a thread started by a thread
 of the runtime's (`start_host_thread()`), as a renderer starts its own,
 while the image spins, and the thread that runs the kernel, started with
-every signal blocked as `van_vm_start()` starts its boot thread before
-the process's first run, when the host logs the run's end; the last two
+every signal blocked, when the host logs the run's end; the last two
 named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
 runs the image's smp mode with four vCPUs: the other three started (a
 start of vCPU 0, of one beyond the count and a second start refused),

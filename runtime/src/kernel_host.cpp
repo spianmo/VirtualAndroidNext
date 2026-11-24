@@ -2195,8 +2195,8 @@ void reset_run()
 // the kernel, as a host thread's (host_thread_signal_mask()), and its own
 // mask back when the run returns: a fault of its host work (load(), the
 // device runtime's end, the window's release) is reported also where the
-// thread was started with them blocked (the in-process guest's first boot
-// thread, started before any run set set_host_thread_faults())
+// caller started the thread with them blocked (the in-process guest's boot
+// thread has them unblocked from its start: van_vm_start())
 class CallerFaultsUnblocked {
 public:
     CallerFaultsUnblocked()
