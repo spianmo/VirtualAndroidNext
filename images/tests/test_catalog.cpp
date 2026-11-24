@@ -426,9 +426,18 @@ TEST(profiles, format)
     CHECK_EQ(problems("[devices]\nsound = 0\nwifi = 0\nconsole2 = 0\n"), std::string());
     CHECK(problems("[devices]\nsound = on\n").find("devices.sound must be 0 or 1") != std::string::npos);
     CHECK(problems("[devices]\nsound = 1\n").find("needs kernel feature virtio_snd") != std::string::npos);
-    CHECK(problems("[devices]\nwifi = 1\n").find("needs kernel feature mac80211_hwsim") != std::string::npos);
-    CHECK_EQ(problems("[devices]\nsound = 1\nwifi = 1\n[kernel]\nfeatures += virtio_snd mac80211_hwsim\n"),
-             std::string());
+    // (the bootconfig era has the Wi-Fi radio and its feature; the command
+    // line era has neither)
+    CHECK_EQ(problems("[devices]\nsound = 1\nwifi = 1\n[kernel]\nfeatures += virtio_snd\n"), std::string());
+    {
+        fs::copy_file(vt::profiles_dir() / "era-cmdline.inc", dir / "era-cmdline.inc");
+        io::write_file_atomic(dir / "w.profile",
+                              io::read_file(vt::profiles_dir() / "api30.profile") + "\n[devices]\nwifi = 1\n");
+        std::string all;
+        for (const auto &b : Profile::load(dir / "w.profile").validate())
+            all += b + "\n";
+        CHECK(all.find("needs kernel feature mac80211_hwsim") != std::string::npos);
+    }
     CHECK_EQ(problems("[devices]\nconsole2 = 1\nconsole2_ports = - port:modem\n"), std::string());
     CHECK(problems("[devices]\nconsole2 = 1\n").find("exactly when devices.console2") != std::string::npos);
     CHECK(problems("[devices]\nconsole2_ports = - port:modem\n").find("exactly when devices.console2") !=

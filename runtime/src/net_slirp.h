@@ -8,7 +8,9 @@
 // The guest's network (the stock emulator's): 10.0.2.0/24; 10.0.2.2 the
 // host (connections to it reach the host's loopback, but its
 // refused_host_ports), 10.0.2.3 the DNS server, DHCP leases from
-// dhcp_start (10.0.2.15; the router 10.0.2.2, DNS 10.0.2.3).
+// dhcp_start (10.0.2.15 for virtio-net, 10.0.2.16 for the Wi-Fi, as the
+// stock emulator gives them; the router 10.0.2.2, DNS 10.0.2.3). Each
+// device that has the network has a backend of its own.
 //  - Outbound TCP and UDP to any address, and ICMP echo: 10.0.2.2 and
 //    10.0.2.3 answer themselves, other addresses through an unprivileged
 //    ICMP socket where the host allows one (else libslirp's UDP echo,
@@ -62,6 +64,8 @@ struct SlirpOptions {
     uint32_t dns = 0x0a000203;         // 10.0.2.3
     uint32_t dhcp_start = 0x0a00020f;  // 10.0.2.15
     size_t max_queued_frames = 1024;   // guest frames waiting for the thread
+    // The device it serves, the log lines' tag ("<name>: slirp ...")
+    std::string name = "net";
     // TCP ports of the host's loopback the guest may not connect to through
     // the host's address (its SYNs are dropped and counted), asked at
     // start(): the runtime's own listeners (make_slirp_backend(): the adb
@@ -104,7 +108,9 @@ private:
 };
 
 // The "slirp" provider (van_runtime_net_backends() of van_runtime_net_slirp):
-// a backend with the default options that logs to the runtime's log.
-std::unique_ptr<HostNetBackend> make_slirp_backend(Runtime& runtime, std::string* error);
+// a backend with the default options but the device's name and DHCP start,
+// that logs to the runtime's log.
+std::unique_ptr<HostNetBackend> make_slirp_backend(Runtime& runtime, const HostNetOptions& options,
+                                                   std::string* error);
 
 }  // namespace van::runtime

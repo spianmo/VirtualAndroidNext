@@ -15,9 +15,15 @@ third_party/libslirp/fetch.sh --check-pin
 `runtime/CMakeLists.txt` compiles the release's sources (the list of its
 `meson.build`) as `van_slirp` when `VAN_LIBSLIRP_SOURCE` names a tree
 extracted for the pin (it refuses another), with the upstream warning
-flags and with `assert()` kept in every build type (meson's default).
+flags and with `assert()` kept in every build type (meson's default), for
+Linux, macOS, iOS and the iOS Simulator; `van-kernel`, `van-run`,
+`van-run-bridges` and `libvan_vm` (`VanVM.framework`) link it.
+`app/scripts/build-core.sh --runtime` fetches it for the application's
+frameworks.
 Licence: BSD-3-Clause (48 files) and MIT (9 files) by their SPDX headers,
-`COPYRIGHT` and `LICENSE` of the tree, unchanged (LICENSES/README.md).
+`COPYRIGHT` and `LICENSE` of the tree, unchanged (LICENSES/README.md); the
+application carries them, with the notice of each MIT file, in
+`Acknowledgements/libslirp/` (`app/scripts/notices.py`).
 
 ## Without GLib
 

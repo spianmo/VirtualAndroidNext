@@ -94,9 +94,10 @@ iPhone Simulator); `app-viewer-build` (integration, macOS, a build with
 `van_vm`, the kernel package and the renderer) runs `build-viewer.sh` on
 the same build directory; `app-key-table` (tooling) compares the key
 lists; `app-notices` (tooling) runs `notices.py` on a made-up prefix,
-kernel image and bundles: `stage` writes every notice and refuses a prefix
-that lacks one, `check` fails a bundle without them (or without the
-kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
+kernel image, libslirp tree and bundles: `stage` writes every notice and
+refuses a prefix that lacks one, `check` fails a bundle without them (or
+without the kernel's, one of ANGLE's, or libslirp's for a `VanVM` with
+libslirp in it). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
@@ -215,7 +216,10 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
 - `build-core.sh --runtime` builds one Release tree per SDK it is given a
   prefix for (`<core>/ios-device-runtime` with the `ios-device` preset,
   `<core>/ios-simulator-runtime` with `ios-simulator`; runtime/README.md,
-  iOS), the same kernel image in both, and makes
+  iOS), the same kernel image in both and libslirp, the guest's network
+  (`third_party/libslirp/fetch.sh` into its default cache, which needs the
+  network the first time; `VanVM.framework` links it: runtime/README.md,
+  The Wi-Fi), and makes
   `<core>/VanVM.xcframework` (`VanVM.framework` with `van/vm.h` and the
   module `VanVM`) and `<core>/VanKernel.xcframework` (the kernel package),
   each with the slices built (`ios-arm64`, `ios-arm64-simulator`), and
@@ -247,8 +251,10 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   banner); `gfxstream/` (Apache-2.0 `LICENSE`, `third_party/` licences,
   `patches/`, `source.env`, `build.env`) for `libgfxstream_backend.dylib`;
   `angle/` (BSD-3-Clause `LICENSE`, `third_party/<name>/` for each
-  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`. The app does not
-  show them yet.
+  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`; `libslirp/`
+  (BSD-3-Clause `LICENSE`, `COPYRIGHT`, `MIT-NOTICES`: the notice of each
+  of its MIT-licensed files, `SOURCE`: the pin) for the libslirp in
+  `VanVM.framework`. The app does not show them yet.
 - `install-device.sh` builds in a fresh derived-data directory, requires
   `codesign --verify --deep --strict`, every embedded item signed by the
   app's team and every embedded binary's notices (`notices.py check`),

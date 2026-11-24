@@ -51,6 +51,19 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         such as a HAL polling for a device that never comes: 0.57 to 0.98;
         the busiest otherwise, Camera2 with its preview, about 0.25), the
         known ones (KNOWN_BUSY) listed
+    bridges-check.py wifi --status <cmd wifi status> --addr <ip addr show wlan0>
+                          --connectivity <dumpsys connectivity> --dns <ping output> [--dns-want A]
+                          --local <HTTP reply> --blob <file> [--external <HTTP reply>]
+        the Wi-Fi connected to "AndroidWifi" with 10.0.2.16/24 on wlan0, its
+        network connected and the default one (dumpsys connectivity), a
+        name resolved (the ping's "PING name (address)" line; with
+        --dns-want, that address), the local reply an HTTP 200 whose body is
+        the blob, the external one (when given) an HTTP 200 or a redirect;
+        reports whether Android validated the network (VALIDATED), which it
+        does not check
+    bridges-check.py validated <dumpsys connectivity>
+        exit status 0 when a connected Wi-Fi network has VALIDATED, else 1
+        (quiet: the boot test's wait)
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -533,6 +546,111 @@ ON_OFF = [
 ]
 
 
+# ---- wifi ----
+
+def http_reply(raw: bytes) -> tuple[int, bytes]:
+    """The status and body of an HTTP reply (0 without a status line)."""
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    m = re.match(rb"HTTP/1\.[01] (\d{3})", head)
+    return (int(m.group(1)) if m and sep else 0), body
+
+
+def wifi_network(text: str) -> tuple[str | None, list[str]]:
+    """The default network's id and the dumpsys lines of Wi-Fi networks
+    (NetworkAgentInfo with ni{WIFI ...} or Transports: WIFI)."""
+    m = re.search(r"^\s*Active default network: (\S+)", text, re.M)
+    lines = [line for line in text.splitlines()
+             if "NetworkAgentInfo{" in line and ("ni{WIFI" in line or "Transports: WIFI" in line)]
+    return (m.group(1) if m else None), lines
+
+
+def capabilities(line: str) -> set[str]:
+    m = re.search(r"Capabilities: ([A-Z0-9_&]+)", line)
+    return set(m.group(1).split("&")) if m else set()
+
+
+def check_wifi(a) -> int:
+    rc = 0
+    status = read_text(a.status)
+    if "AndroidWifi" in status and re.search(r"(?i)connected", status):
+        say("wifi: connected to AndroidWifi (cmd wifi status)")
+    else:
+        say(f"FAIL: cmd wifi status has no connection to AndroidWifi: {status.strip()[:300]!r}")
+        rc = 1
+    addr = read_text(a.addr)
+    if re.search(r"inet 10\.0\.2\.16/24\b", addr):
+        say("wifi: wlan0 10.0.2.16/24")
+    else:
+        say(f"FAIL: wlan0 has no 10.0.2.16/24: {addr.strip()[:200]!r}")
+        rc = 1
+    default, nets = wifi_network(read_text(a.connectivity))
+    connected = [n for n in nets if "CONNECTED" in n]
+    if not connected:
+        say("FAIL: dumpsys connectivity has no connected Wi-Fi network")
+        rc = 1
+    else:
+        net = connected[0]
+        m = re.search(r"network\{(\d+)\}", net)
+        nid = m.group(1) if m else "?"
+        if default != nid:
+            say(f"FAIL: the default network is {default}, not the Wi-Fi's {nid}")
+            rc = 1
+        else:
+            say(f"wifi: the Wi-Fi (network {nid}) is the default network")
+        caps = capabilities(net)
+        if "VALIDATED" in caps:
+            say("wifi: validated: yes (VALIDATED)")
+        else:
+            extra = " (PARTIAL_CONNECTIVITY)" if "PARTIAL_CONNECTIVITY" in caps else ""
+            portal = " (CAPTIVE_PORTAL)" if "CAPTIVE_PORTAL" in caps else ""
+            say(f"wifi: validated: no{extra}{portal} (not checked: Android's HTTPS probe needs "
+                "www.google.com)")
+    ping = read_text(a.dns)
+    m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
+    if not m:
+        say(f"FAIL: the name did not resolve in the guest: {ping.strip()[:200]!r}")
+        rc = 1
+    elif a.dns_want != "any" and m.group(2) != a.dns_want:
+        say(f"FAIL: {m.group(1)} resolved to {m.group(2)}, not {a.dns_want}")
+        rc = 1
+    else:
+        say(f"wifi: DNS: {m.group(1)} is {m.group(2)}")
+    try:
+        with open(a.local, "rb") as f:
+            local = f.read()
+        with open(a.blob, "rb") as f:
+            blob = f.read()
+    except OSError as e:
+        raise Usage(str(e)) from e
+    code, body = http_reply(local)
+    if code == 200 and body == blob:
+        say(f"wifi: HTTP from the host's 127.0.0.1 through 10.0.2.2: 200, {len(body)} bytes, equal")
+    else:
+        say(f"FAIL: HTTP from the host through 10.0.2.2: status {code}, {len(body)} of {len(blob)} bytes"
+            f"{', different' if code == 200 and len(body) == len(blob) else ''}")
+        rc = 1
+    if a.external:
+        try:
+            with open(a.external, "rb") as f:
+                ext = f.read()
+        except OSError as e:
+            raise Usage(str(e)) from e
+        code, body = http_reply(ext)
+        if code == 200 or 300 <= code < 400:
+            say(f"wifi: HTTP from the internet (example.com by name): {code}, {len(body)} bytes")
+        else:
+            say(f"FAIL: HTTP from the internet: status {code} ({len(ext)} bytes)")
+            rc = 1
+    else:
+        say("wifi: no external fetch (the host has no internet)")
+    return rc
+
+
+def check_validated(path: str) -> int:
+    _, nets = wifi_network(read_text(path))
+    return 0 if any("CONNECTED" in n and "VALIDATED" in capabilities(n) for n in nets) else 1
+
+
 def check_offs(path: str, want_at_end: list[str]) -> int:
     runs = 0
     ended = False
@@ -635,6 +753,17 @@ def main() -> int:
     p.add_argument("windows")
     p.add_argument("props")
     p.add_argument("--busy", nargs=2)
+    p = sub.add_parser("wifi")
+    p.add_argument("--status", required=True)
+    p.add_argument("--addr", required=True)
+    p.add_argument("--connectivity", required=True)
+    p.add_argument("--dns", required=True)
+    p.add_argument("--dns-want", default="any")
+    p.add_argument("--local", required=True)
+    p.add_argument("--blob", required=True)
+    p.add_argument("--external")
+    p = sub.add_parser("validated")
+    p.add_argument("dumpsys")
     p = sub.add_parser("offs")
     p.add_argument("runtime_log")
     p.add_argument("--at-end", action="append", default=[])
@@ -658,6 +787,10 @@ def main() -> int:
             return check_battery(a.samples)
         if a.op == "offs":
             return check_offs(a.runtime_log, a.at_end)
+        if a.op == "wifi":
+            return check_wifi(a)
+        if a.op == "validated":
+            return check_validated(a.dumpsys)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)

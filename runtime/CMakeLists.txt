@@ -14,12 +14,13 @@
 #                               kernel's host bundle (no streams there)
 #   van_runtime_android         the Android extension: pipe services and the
 #                               host renderer (with services/)
-#   van_runtime_net_slirp       the slirp network (net.backend = slirp,
-#                               src/net_slirp.*) on van_slirp, libslirp of
-#                               third_party/libslirp/fetch.sh with the GLib
-#                               shim van_slirp_glib; built when
-#                               VAN_LIBSLIRP_SOURCE names the fetched tree;
-#                               linked whole into van-kernel and van-run
+#   van_runtime_net_slirp       the slirp network (net.backend and
+#                               wifi.backend = slirp, src/net_slirp.*) on
+#                               van_slirp, libslirp of third_party/libslirp/
+#                               fetch.sh with the GLib shim van_slirp_glib;
+#                               built when VAN_LIBSLIRP_SOURCE names the
+#                               fetched tree; linked whole into van-kernel,
+#                               van-run, van-run-bridges and libvan_vm
 #   van_runtime_test_extension  test pipe services for the kernel's board
 #                               boot test (a test target: only test kernels
 #                               link it)
@@ -280,6 +281,9 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
             "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van-run-bridges PRIVATE van_kernel_host van_runtime_instance
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        if(TARGET van_runtime_net_slirp)
+            target_link_libraries(van-run-bridges PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+        endif()
         van_target_defaults(van-run-bridges)
     endif()
 
@@ -298,6 +302,12 @@ if(TARGET van_kernel_host)
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        # the network of van_vm_host.network (the Wi-Fi's uplink); without
+        # libslirp the build refuses it
+        if(TARGET van_runtime_net_slirp)
+            target_link_libraries(van_vm PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+            target_compile_definitions(van_vm PRIVATE VAN_VM_SLIRP=1)
+        endif()
         target_link_options(van_vm PRIVATE
             "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
         set_target_properties(van_vm PROPERTIES
@@ -533,7 +543,8 @@ if(TARGET van_runtime_net_slirp)
     add_executable(van-runtime-test-net-slirp tests/test_net_slirp.cpp)
     target_link_libraries(van-runtime-test-net-slirp PRIVATE
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>" Threads::Threads)
-    target_include_directories(van-runtime-test-net-slirp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(van-runtime-test-net-slirp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${PROJECT_SOURCE_DIR}/devices/tests/support")
     van_target_defaults(van-runtime-test-net-slirp)
     van_add_test(NAME runtime-net-slirp SUITE unit COMMAND van-runtime-test-net-slirp)
 endif()

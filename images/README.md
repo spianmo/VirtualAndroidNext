@@ -186,7 +186,7 @@ inherited entry is removed by setting it empty.
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
 | `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
-| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only), `sound` (virtio-snd) and `wifi` (virtio mac80211_hwsim), which no profile sets yet (the runtime has no models for them) |
+| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only), `sound` (virtio-snd), which no profile sets yet (the runtime has no model for it), and `wifi` (virtio mac80211_hwsim, the radio of the host's access point), on in every profile from 31 (`era-bootconfig.inc`) with `androidboot.qemu.virtiowifi=1` |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
 | `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan`, the host renderer has no Vulkan), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
@@ -233,7 +233,11 @@ goldfish pipe device on every level; the other services:
 
 Devices: rng, net, battery, sync, rtc and the goldfish pipe on every level;
 goldfish_address_space, one touchscreen and the keyboard from 29;
-goldfish_events instead on 28; vsock and the console from 31. The debug
+goldfish_events instead on 28; vsock and the console from 31, and from 31
+the Wi-Fi (`wifi`, kernel feature `mac80211_hwsim`,
+`androidboot.qemu.virtiowifi=1`: every image from 31 makes its radio in
+`ranchu-net` with that property, as its `advancedFeatures.ini` has
+`VirtioWifi`). The debug
 ramdisk exists from 32: first-stage init of 29-31 sets
 `INIT_FORCE_DEBUGGABLE` only when it can also copy
 `/userdebug_plat_sepolicy.cil`, which second-stage init would then compile
@@ -339,7 +343,8 @@ logcat=*:I                                    opengles.version=196608
 qemu=1                                        qemu.camera_protocol_ver=1
 qemu.gltransport.drawFlushInterval=800        qemu.gltransport.name=pipe
 qemu.settings.system.screen_off_timeout=2147483647
-qemu.skin=720x1280                            qemu.vsync=60
+qemu.skin=720x1280                            qemu.virtiowifi=1
+qemu.vsync=60
 selinux=permissive                            serialno=<instance>
 vbmeta.digest=3f7c1a0d...d4ca84 (archive)     vbmeta.hash_alg=sha256
 vbmeta.size=6784                              verifiedbootstate=orange
@@ -354,7 +359,6 @@ Differences from the stock emulator 37.2.13 on the same image
 | `opengles.version=196609` | `196608` | gfxstream over ANGLE reports GLES 3.0 |
 | `qemu.skin=1080x2340` | `720x1280` (320 dpi) | smaller frames for the interpreter; a launch option |
 | `logcat=*:V` | `*:I` | the log stream costs guest CPU |
-| `qemu.virtiowifi=1` | absent | no Wi-Fi device |
 | `qemu.hwcodec.{avcdec,hevcdec,vpxdec}=2` | absent | no host codec service; software codecs |
 | `hardware.vulkan=ranchu` | absent | host Vulkan is off: the guest's Vulkan driver would wait forever for the renderer (the stock emulator also sets it only with Vulkan on) |
 | `qemu.cpuvulkan.version=4210688` | absent | host Vulkan is off |

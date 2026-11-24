@@ -327,6 +327,9 @@ struct SlirpNetBackend::Impl {
 
     explicit Impl(SlirpOptions o) : options(std::move(o)), shared(std::make_shared<Shared>()) {}
 
+    // The log lines' tag: "<name>: slirp"
+    std::string tag() const { return options.name + ": slirp"; }
+
     void log(bool debug, const std::string& line) const
     {
         if (options.log) {
@@ -391,7 +394,7 @@ struct SlirpNetBackend::Impl {
     {
         if (const int port = refused_syn(frame); port >= 0) {
             if (refused_count.fetch_add(1, std::memory_order_relaxed) == 0) {
-                log(false, "net: slirp: refused the guest's connection to the host's port " + std::to_string(port) +
+                log(false, tag() + ": refused the guest's connection to the host's port " + std::to_string(port) +
                                " (a port of the runtime's own)");
             }
             return;
@@ -419,7 +422,8 @@ struct SlirpNetBackend::Impl {
     }
     static void cb_guest_error(const char* msg, void* opaque)
     {
-        static_cast<Impl*>(opaque)->log(false, std::string("net: slirp: guest error: ") + msg);
+        auto* self = static_cast<Impl*>(opaque);
+        self->log(false, self->tag() + ": guest error: " + msg);
     }
     static int64_t cb_clock_ns(void* opaque)
     {
@@ -533,9 +537,11 @@ void glib_log(int level, const char* domain, const char* message)
 {
     static const char* const kLevels[] = {"debug", "info", "warning", "critical", "error"};
     const char* what = level >= 0 && level <= VAN_SLIRP_GLIB_ERROR ? kLevels[level] : "warning";
-    const std::string line = std::string("net: slirp: ") + (domain ? domain : "slirp") + " " + what + ": " + message;
+    const auto* impl = t_current;
+    const std::string line = (impl ? impl->tag() : std::string("net: slirp")) + ": " + (domain ? domain : "slirp") +
+                             " " + what + ": " + message;
     const bool debug = level <= VAN_SLIRP_GLIB_INFO;
-    if (const auto* impl = t_current) {
+    if (impl) {
         impl->log(debug, line);
     } else if (!debug) {
         std::fprintf(stderr, "%s\n", line.c_str());
@@ -593,7 +599,7 @@ void SlirpNetBackend::Impl::run()
             }
         }
         if (n < 0 && poll_errno != EINTR) {
-            if (!poll_failed) log(false, std::string("net: slirp: poll: ") + std::strerror(poll_errno));
+            if (!poll_failed) log(false, tag() + ": poll: " + std::strerror(poll_errno));
             poll_failed = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -627,7 +633,7 @@ void SlirpNetBackend::attach(virtio::NetReceiver* receiver)
     s.receiver = receiver;
     if (receiver) return;
     if (!s.idle.wait_for(lock, std::chrono::seconds(10), [&] { return s.delivering == 0; })) {
-        impl_->log(false, "net: slirp: receive() still running 10 s into detaching");
+        impl_->log(false, impl_->tag() + ": receive() still running 10 s into detaching");
         std::abort();
     }
 }
@@ -651,13 +657,13 @@ bool SlirpNetBackend::start(std::string* error)
 {
     Impl& d = *impl_;
     if (d.stopped) {
-        if (error) *error = "net: slirp: the backend has stopped";
+        if (error) *error = d.tag() + ": the backend has stopped";
         return false;
     }
     if (d.started) return true;
     if (d.options.refused_host_ports) d.refused_ports = d.options.refused_host_ports();
     if (::pipe(d.wake_fd) != 0) {
-        if (error) *error = std::string("net: slirp: pipe: ") + std::strerror(errno);
+        if (error) *error = d.tag() + ": pipe: " + std::strerror(errno);
         return false;
     }
     for (int fd : d.wake_fd) {
@@ -695,13 +701,13 @@ bool SlirpNetBackend::start(std::string* error)
         d.slirp = slirp_new(&cfg, &d.callbacks, &d);
     }
     if (!d.slirp) {
-        if (error) *error = "net: slirp: libslirp refused the configuration";
+        if (error) *error = d.tag() + ": libslirp refused the configuration";
         return false;
     }
     d.started = true;
     d.thread = start_host_thread([&d] { d.run(); });
     const uint32_t prefix = static_cast<uint32_t>(__builtin_popcount(d.options.netmask));
-    d.log(false, "net: slirp " + ipv4(d.options.network) + "/" + std::to_string(prefix) + ", host " +
+    d.log(false, d.tag() + " " + ipv4(d.options.network) + "/" + std::to_string(prefix) + ", host " +
                      ipv4(d.options.host) + ", DNS " + ipv4(d.options.dns) + ", DHCP from " +
                      ipv4(d.options.dhcp_start) + " (libslirp " + slirp_version_string() + ")");
     return true;
@@ -726,16 +732,16 @@ void SlirpNetBackend::stop()
     std::unique_lock lock(s.mutex);
     s.closed = true;
     if (!s.idle.wait_for(lock, std::chrono::seconds(10), [&] { return s.delivering == 0; })) {
-        d.log(false, "net: slirp: receive() still running 10 s into stopping");
+        d.log(false, d.tag() + ": receive() still running 10 s into stopping");
         std::abort();
     }
     if (!s.idle.wait_for(lock, std::chrono::seconds(2), [&] { return s.lookups == 0; })) {
-        d.log(false, "net: slirp: " + std::to_string(s.lookups) + " DNS lookups still running; they end on their own");
+        d.log(false, d.tag() + ": " + std::to_string(s.lookups) + " DNS lookups still running; they end on their own");
     }
     lock.unlock();
     if (d.started) {
         const Stats st = stats();
-        d.log(false, "net: slirp stopped: " + std::to_string(st.to_network) + " frames to the network, " +
+        d.log(false, d.tag() + " stopped: " + std::to_string(st.to_network) + " frames to the network, " +
                          std::to_string(st.to_guest) + " to the guest, " + std::to_string(st.queue_dropped + st.guest_dropped) +
                          " dropped, " + std::to_string(st.dns_answered) + " DNS answers");
     }
@@ -755,10 +761,12 @@ SlirpNetBackend::Stats SlirpNetBackend::stats() const
     return s;
 }
 
-std::unique_ptr<HostNetBackend> make_slirp_backend(Runtime& runtime, std::string* error)
+std::unique_ptr<HostNetBackend> make_slirp_backend(Runtime& runtime, const HostNetOptions& options, std::string* error)
 {
     (void)error;
     SlirpOptions o;
+    o.name = options.device;
+    o.dhcp_start = options.dhcp_start;
     Runtime* rt = &runtime;
     // the adb forward (on the host's loopback, whose adbd this image runs
     // without authentication) is not the guest's to reach

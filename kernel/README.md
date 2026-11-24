@@ -175,9 +175,10 @@ emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
 `board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
 `SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
 emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
-not `UML_SOUND`, the host-audio relay). The board has none of these devices
-yet (`devices/README.md`): the guest gets `/sys/class/sound` without a card
-and the two virtio drivers. Bluetooth (`BT`, `BT_HCIVHCI`: the socket
+not `UML_SOUND`, the host-audio relay). The Android profiles from API 31
+give the board the Wi-Fi radio's device (`devices/README.md`, virtio
+mac80211_hwsim; the image makes its radio itself); the board has no sound
+card yet: the guest gets `/sys/class/sound` without a card. Bluetooth (`BT`, `BT_HCIVHCI`: the socket
 family of the Bluetooth HAL and the `/dev/vhci` that `bt_vhci_forwarder`
 joins to the console port `bluetooth`) is off (`# CONFIG_BT is not set`)
 until that port has a controller: with them and no controller, `hci0`'s

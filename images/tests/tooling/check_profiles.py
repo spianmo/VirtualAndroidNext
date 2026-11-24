@@ -25,15 +25,17 @@ GRAPHICS_SERVICES = ["opengles", "GLProcessPipe", "refcount"]
 DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
                    "keyboard", "goldfish_events"]
 # Optional switches (absent: 0) of devices the board has a slot for; the
-# runtime refuses sound and wifi until it has their models.
-OPTIONAL_DEVICE_SWITCHES = ["console2", "sound", "wifi"]
-# The B1 bootconfig (research R1): every bootconfig-era profile delivers
-# exactly these keys (plus the optional adb key and first-stage console).
+# runtime refuses sound until it has its model; wifi (virtio mac80211_hwsim)
+# exactly where the image makes its radio (31+, qemu.virtiowifi=1).
+OPTIONAL_DEVICE_SWITCHES = ["console2", "sound"]
+# The B1 bootconfig (research R1) and the Wi-Fi's qemu.virtiowifi: every
+# bootconfig-era profile delivers exactly these keys (plus the optional adb
+# key and first-stage console).
 B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
             "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
             "qemu.gltransport.drawFlushInterval", "qemu.gltransport.name",
-            "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.vsync", "serialno", "vbmeta.digest",
-            "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
+            "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.virtiowifi", "qemu.vsync", "serialno",
+            "vbmeta.digest", "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
 # hardware.vulkan: set only for a host renderer with Vulkan (the `vulkan` default).
 OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console", "hardware.vulkan"}
 DISKS = {"vda": "system", "vdb": "cache", "vdc": "userdata", "vdd": "metadata", "vde": "vendor"}
@@ -128,6 +130,11 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
         for sw in OPTIONAL_DEVICE_SWITCHES:
             expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
+        want_wifi = major >= 31
+        expect(problems, pid, devices.get("wifi", "0") == ("1" if want_wifi else "0"), "devices.wifi from 31")
+        expect(problems, pid, ("mac80211_hwsim" in features) == want_wifi, "kernel feature mac80211_hwsim from 31")
+        expect(problems, pid, props.get("qemu.virtiowifi", "") == ("1" if want_wifi else ""),
+               "androidboot.qemu.virtiowifi=1 from 31 (the radio of devices.wifi)")
         expect(problems, pid, devices.get("console2_ports", "") == "", "no console2 ports")
         # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API
         # override, may name the guest's Vulkan driver (it would wait for

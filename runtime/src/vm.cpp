@@ -386,6 +386,9 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     }
     io.working_set = vm->working_set;
     io.option = vm->option_lines;
+    // the host's network: the Wi-Fi access point's uplink (runtime/README.md,
+    // The Wi-Fi), else the access point is off
+    if (vm->has_host && vm->host.network) io.option.push_back("wifi.backend=slirp");
     van::runtime::InstancePlan plan;
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) {
@@ -611,6 +614,12 @@ VAN_VM_EXPORT int van_vm_set_host(van_vm* vm, const van_vm_host* host, char* err
         set_error(error, error_size, why);
         return -1;
     }
+#ifndef VAN_VM_SLIRP
+    if (h.network) {
+        set_error(error, error_size, "network: this build has no network (libslirp)");
+        return -1;
+    }
+#endif
     vm->host = h;
     vm->has_host = true;
     return 0;

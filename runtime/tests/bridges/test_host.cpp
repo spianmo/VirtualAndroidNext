@@ -29,6 +29,8 @@
 //              discharging, round and round
 //   audio      both directions taken: a 1 kHz tone (S16, a quarter of full
 //              scale) to the microphone, the speaker's frames counted
+//   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
+//              which the bridges boot test sets, as libvan_vm does for it)
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -435,6 +437,10 @@ van_vm_host make_host()
     h.camera_stop = camera_stop;
     h.audio = 3;
     h.audio_stream = audio_stream;
+    // the network (recorded: the embedder level has no option file of its
+    // own, so the bridges boot test passes wifi.backend = slirp itself, as
+    // libvan_vm does for this value)
+    h.network = 1;
     return h;
 }
 

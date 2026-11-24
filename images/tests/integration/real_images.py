@@ -88,7 +88,6 @@ B1_37_DIFF = {
     "androidboot.qemu.hwcodec.hevcdec": (None, "2"),
     "androidboot.qemu.hwcodec.vpxdec": (None, "2"),
     "androidboot.qemu.skin": ("720x1280", "1080x2340"),
-    "androidboot.qemu.virtiowifi": (None, "1"),
     "androidboot.selinux": ("permissive", None),
     "androidboot.verifiedbootstate": ("orange", None),
 }

@@ -450,8 +450,8 @@ public:
 
 // The second console and the named ports' host ends on the runtime's
 // board: the stock layout with the second console at virtio9, its ports
-// attached, the endpoints by name, the sound and Wi-Fi slots refused
-// without their models
+// attached, the endpoints by name, the sound slot refused without its
+// model
 TEST(board_second_console_and_port_endpoints)
 {
     FakeRam ram;
@@ -512,12 +512,46 @@ TEST(board_second_console_and_port_endpoints)
     CHECK(rt->board().console2() == nullptr);
     CHECK_EQ(rt->board().virtio_slot_count(), 36u);
     rt.reset();
-    for (bool sound : {true, false}) {
-        Config s = d;
-        (sound ? s.sound : s.wifi) = true;
-        CHECK(!Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
-        CHECK(err.find(sound ? "virtio-snd" : "mac80211_hwsim") != std::string::npos);
-    }
+    Config s = d;
+    s.sound = true;
+    CHECK(!Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("virtio-snd") != std::string::npos);
+}
+
+// The Wi-Fi radio (the wifi device) after the keyboard: its access point
+// off without wifi.backend, a backend the build lacks refused, the option
+// unused on a board without the device
+TEST(board_wifi_radio)
+{
+    FakeRam ram;
+    std::string err;
+    Config c = test_config();
+    c.disks[0].path = make_disk("vda.img", 1 << 20);
+    c.wifi = true;
+    auto rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    // vsock a004000, console a004200, touchscreen a004400, keyboard a004600,
+    // wifi a004800
+    const std::optional<uint64_t> id = rt->board().bus().read_phys(0xa004800 + 8, 4);
+    CHECK(id && *id == 29);
+    CHECK_EQ(rt->board().virtio_slot_count(), 37u);
+    REQUIRE(rt->wifi());
+    CHECK(!rt->wifi()->config().access_point);
+    CHECK(rt->wifi()->config().ssid == "AndroidWifi");
+    REQUIRE(rt->start(&err));
+    rt->stop();
+    rt.reset();
+    // this test's build links no network backend
+    c.wifi_backend = "slirp";
+    CHECK(!Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("wifi.backend slirp is not in this build") != std::string::npos);
+    // no wifi device: no radio, the option unused
+    c.wifi = false;
+    rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    CHECK(rt->wifi() == nullptr);
+    CHECK_EQ(rt->board().virtio_slot_count(), 36u);
 }
 
 // The console ports' host ends driven by a guest (the console on fake

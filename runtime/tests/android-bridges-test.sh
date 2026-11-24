@@ -5,7 +5,9 @@
 # runtime/README.md, Host bridges): an installed stock image (default API
 # 37.0) booted by van-run-bridges, van-run with the synthetic host of
 # tests/bridges/test_host.cpp (a camera, motion sensors, a fix, battery
-# steps), with the app's defaults (no hardware timeout multiplier, as
+# steps) and the Wi-Fi's access point on the slirp network (wifi.backend =
+# slirp, as libvan_vm sets it for van_vm_host.network = 1), with the
+# app's defaults (no hardware timeout multiplier, as
 # GuestSession prepares an instance; --low-window and 4 vCPUs as on an
 # iPhone are the caller's), SELinux enforcing; then stages, each checked
 # with the guest's own tools over the adb forward (runtime/scripts/
@@ -35,6 +37,19 @@
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   wifi     the guest's Wi-Fi (on and AndroidWifi saved by its first-boot
+#            setup) joins the access point (runtime.log), wlan0 has
+#            10.0.2.16/24 and cmd wifi status the connection; "localhost."
+#            resolves through the guest's DNS (10.0.2.3, the host's
+#            resolver) to the host's address 10.0.2.2; an HTTP fetch
+#            of 100 KiB from a server on the host's 127.0.0.1 through
+#            10.0.2.2 arrives whole (toybox nc); when the host itself
+#            reaches http://example.com/, so does the guest, by name; dumpsys
+#            connectivity has the Wi-Fi as the default network, and the
+#            stage reports whether Android validated it and its probes'
+#            results (not checked: its HTTPS probe needs www.google.com;
+#            the stage reports whether the host reaches Google's probe
+#            addresses; no setting changed)
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
 #            report but the known failures of PLAN items not done yet
 #            (Bluetooth: no controller, so no Bluetooth in the kernel and
@@ -69,7 +84,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="camera sensors gps battery health offs"
+vcpus=4 low_window=0 stages="camera sensors gps battery wifi health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -94,7 +109,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
+	case $s in camera|sensors|gps|battery|wifi|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
 done
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
@@ -143,7 +158,7 @@ timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-ani
 	--reset-data </dev/null >"$scratch/prepare.log"
 args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host-page 16384 --vcpus "$vcpus"
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
-      --working-set none)
+      --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
 stop_file=$scratch/stop-request
 rm -f "$stop_file"
@@ -427,6 +442,83 @@ stage_battery() {
 	say "battery: PASS"
 }
 
+# The host reaches url: its HTTP status, 000 when it does not
+host_http() {
+	local c
+	c=$(timeout 20 curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$1" </dev/null 2>/dev/null) || true
+	echo "${c:-000}"
+}
+
+stage_wifi() {
+	local t port pid ext v
+	t=$(( $(date +%s) + 300 ))
+	until grep -q '^van-rt: wifi: station .* joined the access point' "$logs/runtime.log"; do
+		alive
+		before "$t" || fail "the guest's Wi-Fi never joined the access point"
+		sleep 3
+	done
+	say "wifi: $(grep -m 1 '^van-rt: wifi: station .* joined' "$logs/runtime.log" | sed 's/^van-rt: wifi: //')"
+	# the lease (Android's DHCP client) and the connection
+	until adb 'ip -4 addr show wlan0' >"$out/wifi-addr.txt" && grep -q 'inet 10\.0\.2\.16/24' "$out/wifi-addr.txt" &&
+		adb 'cmd wifi status' >"$out/wifi-status.txt" && grep -q 'AndroidWifi' "$out/wifi-status.txt"; do
+		alive
+		before "$t" || { cat "$out/wifi-addr.txt" "$out/wifi-status.txt" 2>/dev/null; fail "no lease of 10.0.2.16 on wlan0 or no connection"; }
+		sleep 5
+	done
+	# DNS through 10.0.2.3, the host's resolver: "localhost." (absolute: not
+	# the guest's hosts file) is the host's loopback, which the guest sees
+	# as the host's address, 10.0.2.2
+	adb 'ping -c 1 -W 3 localhost.' >"$out/wifi-dns.txt" || true
+	# HTTP from a server on the host's 127.0.0.1, through 10.0.2.2
+	mkdir -p "$scratch/www"
+	head -c 102400 /dev/urandom >"$scratch/www/blob"
+	timeout 900 python3 -I -B -u -m http.server 0 --bind 127.0.0.1 --directory "$scratch/www" \
+		</dev/null >"$scratch/www.log" 2>&1 &
+	pid=$!
+	port=
+	for _ in $(seq 1 50); do
+		port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$scratch/www.log" | head -n 1)
+		[ -n "$port" ] && break
+		sleep 0.2
+	done
+	[ -n "$port" ] || { kill "$pid" 2>/dev/null; fail "no HTTP server on the host"; }
+	adb_to "(printf 'GET /blob HTTP/1.0\\r\\n\\r\\n'; sleep 5) | nc -w 20 10.0.2.2 $port" "$out/wifi-local.http"
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	# the internet, when the host has it
+	ext=()
+	v=$(host_http http://example.com/)
+	if [ "$v" = 200 ]; then
+		adb_to "(printf 'GET / HTTP/1.1\\r\\nHost: example.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 10) | nc -w 20 example.com 80" \
+			"$out/wifi-external.http"
+		ext=(--external "$out/wifi-external.http")
+	else
+		say "wifi: the host does not reach http://example.com/ (HTTP $v): no external fetch"
+	fi
+	# validation: Android's probes (HTTP connectivitycheck.gstatic.com,
+	# HTTPS www.google.com), waited for 120 s when the host reaches the first
+	v=$(host_http http://connectivitycheck.gstatic.com/generate_204)
+	say "wifi: the host's http://connectivitycheck.gstatic.com/generate_204: HTTP $v, https://www.google.com/generate_204: HTTP $(host_http https://www.google.com/generate_204)"
+	t=$(( $(date +%s) + 120 ))
+	while :; do
+		adb 'dumpsys connectivity' >"$out/connectivity.txt"
+		python3 -I -B "$check" validated "$out/connectivity.txt" && break
+		[ "$v" = 204 ] || break
+		before "$t" || break
+		sleep 10
+	done
+	adb 'dumpsys wifi' >"$out/wifi-dumpsys.txt"
+	# NetworkMonitor's probes of the network (their results, for the report)
+	adb 'dumpsys network_stack' >"$out/network-stack.txt"
+	grep -E 'PROBE_(DNS|HTTP|HTTPS|FALLBACK|PRIVDNS)|partial|PARTIAL' "$out/network-stack.txt" | tail -n 8 |
+		sed 's/^ */android-bridges-test: wifi: network_stack: /' || true
+	alive
+	python3 -I -B "$check" wifi --status "$out/wifi-status.txt" --addr "$out/wifi-addr.txt" \
+		--connectivity "$out/connectivity.txt" --dns "$out/wifi-dns.txt" --dns-want 10.0.2.2 \
+		--local "$out/wifi-local.http" --blob "$scratch/www/blob" "${ext[@]}" || fail "wifi"
+	say "wifi: PASS"
+}
+
 stage_health() {
 	local t=$((booted + 90))
 	# every process's CPU time, 30 s apart, once the boot's own work
@@ -462,6 +554,7 @@ stage_offs() {
 	say "the run ended: $(tail -n 1 "$scratch/run.out")"
 	grep -q '^van-rt: stopped' "$logs/runtime.log" || fail "the runtime did not stop"
 	python3 -I -B "$check" offs "$logs/runtime.log" --at-end "camera 0" --at-end location || fail "offs"
+	grep -m 1 '^van-rt: wifi: [0-9]* frames from the radio' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	grep -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\)" "$logs/kernel.log" |
 		sed 's/^/android-bridges-test: host: /' | head -n 8
 	say "offs: PASS"
