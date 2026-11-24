@@ -162,7 +162,22 @@ final class HomeUITests: XCTestCase {
         for _ in 0..<30 where !clear() {
             app.swipeUp(velocity: .slow)
         }
+        settle(e)
         XCTAssertTrue(clear(), "on screen above the floating bar: \(e)")
+    }
+
+    /// Waits (up to 3 s) until `e` stops moving: a swipe's scroll goes on
+    /// after it, and a tap on a list still moving only stops it
+    @MainActor
+    private static func settle(_ e: XCUIElement) {
+        var last = e.exists ? e.frame : .null
+        let end = Date().addingTimeInterval(3)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = e.exists ? e.frame : .null
+            if now == last { return }
+            last = now
+        }
     }
 
     @MainActor
@@ -177,6 +192,7 @@ final class HomeUITests: XCTestCase {
         for _ in 0..<30 where !(e.exists && e.isHittable) {
             app.swipeDown()
         }
+        settle(e)
         XCTAssertTrue(e.exists && e.isHittable, "on screen again: \(e)")
     }
 
