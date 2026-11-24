@@ -10,15 +10,16 @@
 // VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
 // in another language, such as zh-Hans).
 //
-// As a user starts it: the Device tab, then Start; Android boots in the
-// app (SELinux enforcing, 4 vCPUs) and its launcher has the focus (a
-// screenshot). The guest screen is full screen: the display is drawn where
-// the guest's size fits aspect-fit in the screen's safe area (within a
-// point), which the default display, Fit this screen, fills (a
-// screenshot). The control panel collapses into its handles after the
-// launch argument's idle time and at a touch on the display, opens from
-// its handles, and moves with a vertical drag; the guest screen closed
-// (Close, in the power menu) and opened again (Show Android) shows the
+// As a user starts it: the Device tab, then Start (GuestStart, which
+// allows the permission prompts); Android boots in the app (SELinux
+// enforcing, 4 vCPUs) and its launcher has the focus (a screenshot). The
+// guest screen is full screen: the display is drawn where the guest's size
+// fits aspect-fit in the screen's safe area (within a point), which the
+// default display, Fit this screen, fills (a screenshot). The control
+// panel collapses into its handles after the launch argument's idle time
+// and at a touch on the display, opens from its handles, and moves with a
+// vertical drag; the guest screen closed (Close, in the power menu) and
+// opened again (Show Android) shows the
 // launcher's last frame at once, though the idle launcher posts none, and
 // the panel where it was moved to (screenshots). A real tap on the
 // launcher's Phone icon goes through UIKit's touches to the guest and the
@@ -104,17 +105,8 @@ final class GuestUITests: XCTestCase {
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
-        // the Device tab: the third
-        let deviceTab = app.tabBars.buttons.element(boundBy: 2)
-        XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
-        deviceTab.tap()
-        let start = app.buttons["device.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 30), "Start")
-        let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: start)
-        wait(for: [enabled], timeout: 30)
-        start.tap()
-        let screen = element(app, "guest.screen")
-        XCTAssertTrue(screen.waitForExistence(timeout: 60), "the guest screen")
+        // the Device tab's Start, the permission prompts allowed
+        let screen = GuestStart.start(app)
         XCTAssertTrue(running(app, timeout: 900), "the guest runs: \(state(app))")
 
         // the guest as it booted
@@ -579,9 +571,7 @@ final class GuestUITests: XCTestCase {
     /// The panel's Back key is enabled: the guest runs
     @MainActor
     private func backEnabled(_ app: XCUIApplication) -> Bool {
-        openPanel(app)
-        let back = element(app, "guest.key.back")
-        return back.exists && back.isEnabled
+        GuestStart.runs(app)
     }
 
     /// Waits until the guest runs (the panel's keys enabled)

@@ -485,7 +485,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   app is localized; `TEST_RUNNER_VAN_UI_LANGUAGE=zh-Hans` in the
   environment of `test.sh` runs the app in Simplified Chinese), and reads the guest's state through its adb forward
   (`GuestAdb.swift`, on the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device
-  tab, Start, the guest running (the panel's keys enabled, up to 900 s);
+  tab, Start (`GuestStart`: a permission prompt allowed), the guest
+  running (the panel's keys enabled, up to 900 s);
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
   with the input focus (no dialog over it) and its Phone icon laid out
   (uiautomator, every read from a dump written anew; a screenshot); the
