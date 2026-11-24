@@ -948,6 +948,14 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   (it waits 120 s for it when the host reaches
   `connectivitycheck.gstatic.com`), the host's answers from Google's probe
   addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
+- webview-net: WebView Shell (`org.chromium.webview_shell`, a WebView)
+  loads a page from an HTTP server on the host's 127.0.0.1 through the
+  guest's Wi-Fi (`http://10.0.2.2:<port>/`, no internet needed): the
+  server serves it and the page's text shows in the window hierarchy
+  (`uiautomator dump`) within 90 s; until the shell's stop WebView's
+  sandboxed renderer started and logcat has no `Sanity checks are
+  failing` (SIGSYS, as the boot test's webview stage), no death of the
+  shell or the renderer and no tombstone of either;
 - vibrate: the runtime set the guest's `vibrate_input_devices` to 1 (the
   test's fresh data never had it); three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
@@ -1572,7 +1580,12 @@ HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 `--vkprobe <file>` (`-DVAN_TEST_VKPROBE`, or `VAN_TEST_VKPROBE`: a guest
 build of `tests/guest/vkprobe.c`, pushed to `/data/local/tmp`)
 `vkEnumerateInstanceVersion` answered within 1 s; without it the stage
-says that it skipped the probe. A hung WebView fails a different leg at
+says that it skipped the probe. Until HTML Viewer's stop, WebView's
+sandboxed renderer (`com.android.webview:sandboxed_process*`) started and
+logcat has no `Sanity checks are failing after receiving SIGSYS`
+(Chromium's seccomp sandbox: its Trap handler's check of the system call's
+address, `kernel/README.md`), no death of HTML Viewer or the renderer
+(`ActivityManager: Process ... has died`) and no tombstone of either. A hung WebView fails a different leg at
 each multiplier: Android's input ANR comes 5 s times the multiplier
 after the hang, so the ANR leg sees it only at a multiplier of 0 to 2
 (HTML Viewer is then displayed all the same), while at the default 20 the

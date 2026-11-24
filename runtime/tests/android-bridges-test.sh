@@ -82,6 +82,15 @@
 #            results (not checked: its HTTPS probe needs www.google.com;
 #            the stage reports whether the host reaches Google's probe
 #            addresses; no setting changed)
+#   webview-net
+#            WebView Shell (org.chromium.webview_shell, a WebView) loads a
+#            page from an HTTP server on the host's 127.0.0.1 through the
+#            guest's Wi-Fi (http://10.0.2.2:<port>/): the server serves it
+#            and the page's text shows in the window hierarchy (uiautomator)
+#            within 90 s; until the shell's stop WebView's sandboxed
+#            renderer started and logcat has no "Sanity checks are failing"
+#            (SIGSYS), no death of the shell or the renderer and no tombstone
+#            of either
 #   vibrate  the runtime set the guest's Settings.System
 #            vibrate_input_devices to 1 (its one guest setting; the test's
 #            fresh data never had it); three guest vibrations of 300 ms through
@@ -143,7 +152,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate modem uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi webview-net vibrate modem uwb health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -168,7 +177,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|webview-net|vibrate|modem|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -714,22 +723,42 @@ host_http() {
 	echo "${c:-000}"
 }
 
-stage_wifi() {
-	local t port pid ext v
+# The guest's Wi-Fi joined the access point, with its lease (Android's
+# DHCP client) and the connection
+wifi_ready() {
+	local t
 	t=$(( $(date +%s) + 300 ))
 	until grep -q '^van-rt: wifi: station .* joined the access point' "$logs/runtime.log"; do
 		alive
 		before "$t" || fail "the guest's Wi-Fi never joined the access point"
 		sleep 3
 	done
-	say "wifi: $(grep -m 1 '^van-rt: wifi: station .* joined' "$logs/runtime.log" | sed 's/^van-rt: wifi: //')"
-	# the lease (Android's DHCP client) and the connection
 	until adb 'ip -4 addr show wlan0' >"$out/wifi-addr.txt" && grep -q 'inet 10\.0\.2\.16/24' "$out/wifi-addr.txt" &&
 		adb 'cmd wifi status' >"$out/wifi-status.txt" && grep -q 'AndroidWifi' "$out/wifi-status.txt"; do
 		alive
 		before "$t" || { cat "$out/wifi-addr.txt" "$out/wifi-status.txt" 2>/dev/null; fail "no lease of 10.0.2.16 on wlan0 or no connection"; }
 		sleep 5
 	done
+}
+
+# An HTTP server on the host's 127.0.0.1 for <dir>, its log <log> (not in
+# a subshell): its pid in $http_pid, its port in $http_port (empty: none)
+http_pid= http_port=
+http_serve() {
+	timeout 900 python3 -I -B -u -m http.server 0 --bind 127.0.0.1 --directory "$1" </dev/null >"$2" 2>&1 &
+	http_pid=$!
+	http_port=
+	for _ in $(seq 1 50); do
+		http_port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$2" | head -n 1)
+		[ -n "$http_port" ] && break
+		sleep 0.2
+	done
+}
+
+stage_wifi() {
+	local port pid ext v t
+	wifi_ready
+	say "wifi: $(grep -m 1 '^van-rt: wifi: station .* joined' "$logs/runtime.log" | sed 's/^van-rt: wifi: //')"
 	# DNS through 10.0.2.3, the host's resolver: "localhost." (absolute: not
 	# the guest's hosts file) is the host's loopback, which the guest sees
 	# as the host's address, 10.0.2.2
@@ -737,15 +766,8 @@ stage_wifi() {
 	# HTTP from a server on the host's 127.0.0.1, through 10.0.2.2
 	mkdir -p "$scratch/www"
 	head -c 102400 /dev/urandom >"$scratch/www/blob"
-	timeout 900 python3 -I -B -u -m http.server 0 --bind 127.0.0.1 --directory "$scratch/www" \
-		</dev/null >"$scratch/www.log" 2>&1 &
-	pid=$!
-	port=
-	for _ in $(seq 1 50); do
-		port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$scratch/www.log" | head -n 1)
-		[ -n "$port" ] && break
-		sleep 0.2
-	done
+	http_serve "$scratch/www" "$scratch/www.log"
+	port=$http_port pid=$http_pid
 	[ -n "$port" ] || { kill "$pid" 2>/dev/null; fail "no HTTP server on the host"; }
 	adb_to "(printf 'GET /blob HTTP/1.0\\r\\n\\r\\n'; sleep 5) | nc -w 20 10.0.2.2 $port" "$out/wifi-local.http"
 	kill "$pid" 2>/dev/null || true
@@ -782,6 +804,48 @@ stage_wifi() {
 		--connectivity "$out/connectivity.txt" --dns "$out/wifi-dns.txt" --dns-want 10.0.2.2 \
 		--local "$out/wifi-local.http" --blob "$scratch/www/blob" "${ext[@]}" || fail "wifi"
 	say "wifi: PASS"
+}
+
+stage_webview_net() {
+	local t port pid nonce from renderer bad w=$scratch/www-webview
+	wifi_ready
+	nonce=van$RANDOM$RANDOM
+	rm -rf "$w"
+	mkdir -p "$w"
+	printf '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width"><title>%s</title></head><body><h1>WebView over Wi-Fi %s</h1><p>%s</p></body></html>\n' \
+		"$nonce" "$nonce" "$nonce" >"$w/page.html"
+	http_serve "$w" "$scratch/www-webview.log"
+	port=$http_port pid=$http_pid
+	[ -n "$port" ] || { kill "$pid" 2>/dev/null; fail "no HTTP server on the host"; }
+	from=$(wc -c <"$logs/logcat.log")
+	adb "am start -W -n org.chromium.webview_shell/.WebViewBrowserActivity -d http://10.0.2.2:$port/page.html" \
+		>"$out/webview-net-start.txt"
+	t=$(( $(date +%s) + 90 ))
+	until adb "f=/data/local/tmp/van-webview.xml; rm -f \$f; uiautomator dump \$f >/dev/null 2>&1; cat \$f" \
+		>"$out/webview-net.xml" && grep -q "$nonce" "$out/webview-net.xml"; do
+		alive
+		before "$t" || {
+			kill "$pid" 2>/dev/null
+			cat "$out/webview-net-start.txt" "$scratch/www-webview.log" >&2
+			fail "the page's text did not show in WebView Shell within 90 s"
+		}
+		sleep 5
+	done
+	sleep 5
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	say "webview-net: $(grep -c "GET /page.html" "$scratch/www-webview.log") requests of the page; its text in the window"
+	grep -q '"GET /page.html HTTP/1.[01]" 200' "$scratch/www-webview.log" || fail "the host's server did not serve the page"
+	# the shell's run before its stop (a file: grep -q's early exit must not end a writer)
+	tail -c +$((from + 1)) "$logs/logcat.log" | tr -d '\r' >"$out/webview-net-logcat.txt"
+	renderer='com\.(google\.)?android\.webview:sandboxed_process'
+	grep -a -q -E "ActivityManager: Start proc [0-9]+:$renderer" "$out/webview-net-logcat.txt" ||
+		fail "WebView's sandboxed renderer did not start"
+	bad=$(grep -a -E "Sanity checks are failing|ActivityManager: Process (org\.chromium\.webview_shell|$renderer)[^ ]* \(pid [0-9]+\) has died|F DEBUG   : Cmdline: .*(webview_shell|webview|sandboxed_process)" \
+		"$out/webview-net-logcat.txt" | sed -n 1,3p || true)
+	[ -z "$bad" ] || fail "WebView Shell or its renderer failed: $bad"
+	adb 'am force-stop org.chromium.webview_shell' >/dev/null
+	say "webview-net: PASS"
 }
 
 stage_health() {
