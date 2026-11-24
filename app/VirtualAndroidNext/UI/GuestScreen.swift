@@ -2,7 +2,8 @@
 //
 // The running guest, full screen (README.md, Guest screen): its display
 // (frames and touches, GuestDisplayUIView) fills the whole screen, edge to
-// edge (behind the sensor housing and the home indicator), in portrait only
+// edge (behind the sensor housing, which the guest knows of as its display
+// cutout, GuestCutout, and the home indicator), in portrait only
 // (GuestOrientation), with the control panel floating at the safe area's
 // trailing edge (GuestControlPanel: settings, power, Back, Home and
 // Recents, volume, the keyboard's toggle), the settings sheet behind its

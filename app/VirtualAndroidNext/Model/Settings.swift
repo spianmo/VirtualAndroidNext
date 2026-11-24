@@ -378,7 +378,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     /// The options of the next `prepare` (images/README.md, "Launch options"),
-    /// with the device's time zone as the guest's
+    /// with the device's time zone as the guest's and the display's cutout
+    /// on this screen (GuestCutout)
     func prepareSettings(resetData: Bool = false, timeZone: TimeZone = .current) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
         p.timezone = timeZone.identifier
@@ -390,6 +391,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         p.selinux = selinuxPermissive ? "permissive" : nil
         p.hwTimeoutMultiplier = hwTimeoutMultiplier
         p.resetData = resetData
+        p.props = GuestCutout.props(display, screen: screen)
         return p
     }
 

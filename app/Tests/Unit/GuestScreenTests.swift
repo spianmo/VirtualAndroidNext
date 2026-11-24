@@ -3,7 +3,8 @@
 // The guest screen's model (README.md, Guest screen): the "Fit this
 // screen" display for several screens, the whole window edge to edge, and
 // the metrics it is made from (their old form, the safe area alone, read
-// back); the guest screen's room and its safe area; the settings that choose the display (the
+// back); the display's cutout the guest is told about; the guest screen's
+// room and its safe area; the settings that choose the display (the
 // iPhone's default, an explicit choice kept, the old default migrated).
 import CoreGraphics
 import Foundation
@@ -114,6 +115,7 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(old.display.density, 400)
         XCTAssertEqual(old.panelPosition, 0.25, "the other settings kept")
         XCTAssertTrue(old.statsOverlay)
+        XCTAssertNil(old.prepareSettings().props[GuestCutout.property], "no insets: no cutout")
 
         let new = try decode(#"{"skin": "fit", "screen": {"pixelWidth": 1320, "width": 440, "height": 956, "#
                              + #""top": 62, "left": 0, "bottom": 34, "right": 0}}"#)
@@ -131,6 +133,37 @@ final class GuestScreenTests: XCTestCase {
         let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys.sorted()
         XCTAssertEqual(keys, ["bottom", "height", "left", "pixelWidth", "right", "top", "width"])
         XCTAssertEqual(try JSONDecoder().decode(ScreenMetrics.self, from: data), Self.pro17Max)
+    }
+
+    /// The display cutout: where the display drawn edge to edge reaches
+    /// into the window's top inset, the guest's boot names the cutout
+    /// overlay as its default overlay
+    func testDisplayCutout() throws {
+        func choice(_ skin: String) -> DisplayChoice { DisplayChoice(skin: skin, density: 420, note: "") }
+        let fit = try XCTUnwrap(Self.pro17Max.fit)
+        XCTAssertTrue(GuestCutout.needed(fit, screen: Self.pro17Max))
+        XCTAssertTrue(GuestCutout.needed(try XCTUnwrap(Self.iPhone16e.fit), screen: Self.iPhone16e), "a notch")
+        XCTAssertTrue(GuestCutout.needed(choice("1080x2340"), screen: Self.pro17Max), "the stock emulator's: 1.3 pt down")
+        XCTAssertFalse(GuestCutout.needed(choice("1080x1920"), screen: Self.pro17Max), "16:9: below the island")
+        XCTAssertFalse(GuestCutout.needed(choice("720x1280"), screen: Self.pro17Max))
+        XCTAssertFalse(GuestCutout.needed(try XCTUnwrap(Self.se.fit), screen: Self.se), "no sensor housing")
+        XCTAssertFalse(GuestCutout.needed(fit, screen: nil), "not measured")
+        XCTAssertFalse(GuestCutout.needed(choice("fit"), screen: Self.pro17Max), "no size")
+        XCTAssertEqual(GuestCutout.props(fit, screen: Self.pro17Max),
+                       ["vendor.overlay.theme": "com.android.internal.display.cutout.emulation.emu01;"
+                        + "com.android.systemui.emulation.pixel_8_pro"])
+        XCTAssertEqual(GuestCutout.props(choice("720x1280"), screen: Self.pro17Max), [:])
+
+        // the prepare of Fit this screen on an iPhone 17 Pro Max
+        var s = AppSettings()
+        s.skin = AppSettings.fitSkin
+        s.screen = Self.pro17Max
+        let p = s.prepareSettings()
+        XCTAssertEqual(p.skin, "1072x2328")
+        XCTAssertEqual(p.lcdDensity, 400)
+        XCTAssertEqual(p.props, [GuestCutout.property: GuestCutout.overlays])
+        s.chosenSkin = "1080x1920"
+        XCTAssertEqual(s.prepareSettings().props, [:])
     }
 
     /// The guest screen's room is the whole window; the panel, the
@@ -164,7 +197,8 @@ final class GuestScreenTests: XCTestCase {
         expected.skin = "1072x2328"
         expected.lcdDensity = 400
         expected.timezone = TimeZone.current.identifier
-        XCTAssertEqual(s.prepareSettings(), expected, "prepare gets the fitted size")
+        expected.props = [GuestCutout.property: GuestCutout.overlays]
+        XCTAssertEqual(s.prepareSettings(), expected, "prepare gets the fitted size and the cutout")
         XCTAssertEqual(s.choice(for: "1080x2340").density, 440)
         XCTAssertFalse(s.displayChosen)
         s.chosenSkin = "1080x1920"

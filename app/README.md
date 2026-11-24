@@ -132,11 +132,12 @@ the background and the last one shown on return) and `GuestScreenTests`
 (Fit this screen for five screens filling their whole windows less
 than a point short, the next width up not fitting; the window's metrics
 and their old form, the safe area alone, read from `settings.json`; the
-guest screen's room and its safe area; the iPhone's default display, an
-explicit one kept and the old default migrated; the panel's collapse by
-its timer, at a touch on the display, never under VoiceOver; its track
-clamped above the keyboard and the composition, its position kept; its
-icons' angle;
+display cutout where the display reaches under the top inset, and the
+prepare's `props`; the guest screen's room and its safe area; the
+iPhone's default display, an explicit one kept and the old default
+migrated; the panel's collapse by its timer, at a touch on the display,
+never under VoiceOver; its track clamped above the keyboard and the
+composition, its position kept; its icons' angle;
 `-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
@@ -495,7 +496,12 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   (uiautomator, every read from a dump written anew; a screenshot); the
   guest screen's room the whole window and the default display filling
   it edge to edge, each edge within a point of the window's, the panel's
-  room the window's safe area (a screenshot); the panel's keys, 44
+  room the window's safe area; the guest's display cutout
+  (`dumpsys window displays`) and status bar (its `statusBars` frame) at
+  least as deep as the window's top inset, and its clock and Back and
+  Home keys (uiautomator, every window) on the screen, the clock clear
+  of the middle 40 % above the top inset (the sensor housing) and inside
+  a rounded corner of 62 points (a screenshot); the panel's keys, 44
   points high at least, at the trailing edge (a screenshot), collapsed
   into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
@@ -844,6 +850,7 @@ prepare delivers exactly the current ones:
 | SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
+| (no setting) | the display's cutout | `props`: `vendor.overlay.theme` = `com.android.internal.display.cutout.emulation.emu01;com.android.systemui.emulation.pixel_8_pro` when the display, drawn edge to edge, reaches under the window's top inset (`GuestCutout`), else none |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
 display that fills the whole screen, edge to edge (under the sensor
@@ -865,9 +872,11 @@ fitted display is 720 × 1280 at 320 dpi. An instance prepared with the
 earlier fitted size gets the new one at its next start in a new app
 process: a start of another display size in the process that already ran
 the guest does not work yet (the renderer keeps its first size), so after
-the display changes reopen the app before the start. A display picked
-in Settings or in the guest screen's settings is kept (`displayChosen`);
-settings that
+the display changes reopen the app before the start. The cutout (Guest
+screen) goes with the display: a display that reaches under the window's
+top inset has it, one drawn below the inset (such as 1080 × 1920 on an
+iPhone 17 Pro Max) has none. A display picked in Settings or in the
+guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
 start of the guest (prepare). A stored launch option of the wrong type, or
@@ -914,6 +923,28 @@ tabs), as on a phone whose whole screen is Android's:
   it. The panel, the statistics and the composition stay in the
   window's safe area (`GuestScreenRoom`; the panel's room is
   `guest.panel.room`).
+- Display cutout, as on a phone with one: a display that reaches under
+  the window's top inset (a Dynamic Island, a notch) is booted with two
+  of the image's emulation overlays named as Android's default overlays
+  (`GuestCutout`: the boot property `vendor.overlay.theme`, Launch
+  options): the framework's emulator cutout,
+  `com.android.internal.display.cutout.emulation.emu01`, a notch 171
+  pixels deep (70 points of a fitted iPhone 17 Pro Max, whose top inset
+  is 62) with a status bar as high, so the status bar's clock and icons
+  sit beside the island and apps' content starts below it; and SystemUI's
+  `com.android.systemui.emulation.pixel_8_pro`, whose status bar content
+  starts 16 dp from the screen's edge (4 dp without it), so the clock is
+  inside the screen's rounded corner (Android is not told of the corners
+  themselves: no overlay of the image has the iPhone's). Android's overlay
+  manager enables the first at the boot, the runtime the second, and the
+  guest keeps them enabled in its data; the runtime makes the boot lay
+  out with them, which on data already booted without them takes one
+  more boot of the guest early in the start (the first start after an
+  update from the earlier fit, or after another display), and turns them
+  off early in a later boot whose display needs none (runtime/README.md,
+  Host bridges). The navigation bar (three buttons, 120 pixels) is
+  drawn above the hidden home indicator's line, its keys on the screen.
+  An image without an overlay boots without it.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by

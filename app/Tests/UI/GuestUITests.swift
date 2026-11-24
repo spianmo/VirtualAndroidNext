@@ -13,7 +13,10 @@
 // As a user starts it: the Device tab, then Start; Android boots in the
 // app (SELinux enforcing, 4 vCPUs) and its launcher has the focus (a
 // screenshot). The guest screen is full screen: the default display, Fit
-// this screen, fills the whole window edge to edge (within a point; a
+// this screen, fills the whole window edge to edge (within a point), the
+// guest's display cutout and status bar reach below the sensor housing and
+// its status bar clock and navigation keys are on the screen, the clock
+// beside the housing and inside the rounded corner (uiautomator; a
 // screenshot); the panel's room is the window's safe area. The control
 // panel collapses into its handles after the launch argument's idle time
 // and at a touch on the display, opens from its handles, and moves with a
@@ -215,8 +218,12 @@ final class GuestUITests: XCTestCase {
 
     /// Edge to edge: the guest screen's room is the whole window and the
     /// default display, Fit this screen, fills it within a point; the
-    /// panel's room is the window's safe area, below the sensor housing (an
-    /// iPhone with Face ID)
+    /// panel's room is the window's safe area. The guest knows of the
+    /// sensor housing (an iPhone with Face ID): its display cutout and its
+    /// status bar reach at least as far down as the window's top inset, and
+    /// the status bar's clock and the navigation bar's keys are on the
+    /// screen, the clock beside the housing and inside the screen's rounded
+    /// corner
     @MainActor
     private func fullScreen(_ app: XCUIApplication, display: XCUIElement, screen: XCUIElement) throws {
         let window = app.windows.firstMatch.frame
@@ -235,6 +242,46 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(window.contains(safe), note)
         let top = safe.minY - window.minY
         XCTAssertGreaterThan(top, 0, "a sensor housing (an iPhone with Face ID): \(note)")
+        // display pixels per point, down
+        let scale = guestSize.height / shown.height
+        // the guest's cutout and its status bar
+        let displays = try sh("dumpsys window displays | grep -m1 -o 'mDisplayCutout=DisplayCutout{insets=Rect([^)]*)'")
+        let cutout = try XCTUnwrap(displays.firstMatch(of: /Rect\(-?\d+, (\d+) - -?\d+, -?\d+\)/).flatMap { Double($0.1) },
+                                   "the guest's display cutout: \(displays)")
+        let windows = try sh("dumpsys window | grep -m1 -o 'type=statusBars frame=\\[[0-9,]*\\]\\[[0-9,]*\\]'")
+        let bar = try XCTUnwrap(windows.firstMatch(of: /frame=\[\d+,(\d+)\]\[\d+,(\d+)\]/)
+            .flatMap { m in Double(m.2).flatMap { b in Double(m.1).map { b - $0 } } }, "the status bar: \(windows)")
+        XCTAssertGreaterThanOrEqual(cutout / scale, top - 1, "the cutout (\(cutout) px) below the housing (\(top) pt)")
+        XCTAssertGreaterThanOrEqual(bar / scale, top - 1, "the status bar (\(bar) px) below the housing (\(top) pt)")
+        // the status bar's clock and the navigation bar's Back and Home keys
+        // (SystemUI's, or the launcher's taskbar's) where uiautomator lays
+        // out every window
+        let keys = [":id/back", ":id/home"]
+        let laidOut = GuestAdb.poll(port: port, Self.windowsDump, timeout: 120, interval: 3) { xml in
+            Self.node(xml, "com.android.systemui:id/clock") != nil && keys.allSatisfy { Self.navigationKey(xml, $0) != nil }
+        }
+        XCTAssertTrue(laidOut.ok, "the status bar's clock and the navigation keys: \(laidOut.last)")
+        let housing = CGRect(x: window.minX + window.width * 0.3, y: window.minY, width: window.width * 0.4,
+                             height: top)
+        func onScreen(_ px: CGRect) -> CGRect {
+            CGRect(x: shown.minX + px.minX / scale, y: shown.minY + px.minY / scale, width: px.width / scale,
+                   height: px.height / scale)
+        }
+        let clock = onScreen(try XCTUnwrap(Self.node(laidOut.last, "com.android.systemui:id/clock"), "the clock"))
+        XCTAssertTrue(window.contains(clock), "the clock at \(clock) on the screen \(window)")
+        XCTAssertFalse(clock.intersects(housing), "the clock at \(clock) beside the housing \(housing)")
+        // clear of the screen's rounded corner: inside a corner of 62 points
+        // (without SystemUI's padding the clock is 4 points from the edge,
+        // outside it)
+        let radius: CGFloat = 62
+        let corner = CGPoint(x: window.minX + radius, y: window.minY + radius)
+        let topLeft = CGPoint(x: clock.minX - corner.x, y: clock.minY - corner.y)
+        XCTAssertTrue(topLeft.x >= 0 || topLeft.y >= 0 || (topLeft.x * topLeft.x + topLeft.y * topLeft.y).squareRoot() <= radius,
+                      "the clock at \(clock) inside the screen's rounded corner")
+        for key in keys {
+            let rect = onScreen(try XCTUnwrap(Self.navigationKey(laidOut.last, key), key))
+            XCTAssertTrue(window.contains(rect), "\(key) at \(rect) on the screen \(window)")
+        }
         attach(XCUIScreen.main.screenshot(), "full screen")
     }
 
@@ -708,6 +755,23 @@ final class GuestUITests: XCTestCase {
     /// same, and an earlier dump's file would be read)
     private static let dump = "f=/data/local/tmp/van-ui.xml; rm -f $f; uiautomator dump $f >/dev/null 2>&1; "
         + "[ -s $f ] && cat $f"
+    /// Every window's hierarchy (the status bar's and the navigation bar's too)
+    private static let windowsDump = "f=/data/local/tmp/van-ui-windows.xml; rm -f $f; "
+        + "uiautomator dump --windows $f >/dev/null 2>&1; [ -s $f ] && cat $f"
+
+    /// The bounds of the node with a resource id
+    static func node(_ xml: String, _ id: String) -> CGRect? {
+        nodes(xml).first { $0["resource-id"] == id }.flatMap(bounds)
+    }
+
+    /// The navigation bar's key whose resource id ends in `suffix`
+    /// (SystemUI's navigation bar, or the launcher's taskbar's buttons)
+    static func navigationKey(_ xml: String, _ suffix: String) -> CGRect? {
+        nodes(xml).first {
+            ["com.android.systemui", "com.android.launcher3"].contains($0["package"] ?? "")
+                && ($0["resource-id"] ?? "").hasSuffix(suffix) && bounds($0) != nil
+        }.flatMap(bounds)
+    }
 
     /// The nodes of a uiautomator dump, each node's attributes
     static func nodes(_ xml: String) -> [[String: String]] {
