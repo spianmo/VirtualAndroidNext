@@ -48,6 +48,12 @@
 //              is not the host's to the millisecond)
 //   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
 //              which the bridges boot test sets, as libvan_vm does for it)
+//   fingerprint
+//              with VAN_BRIDGES_FINGER_FILE set, each time that file
+//              exists (looked for every 250 ms) the finger it names (a
+//              number from 1) touches the sensor for half a second
+//              (android_host.h, fingerprint_touch(); "fingerprint: finger N
+//              down", then "... up"), and the file is removed
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -211,6 +217,10 @@ void feed()
     bool battery_held = false;
     const char* hold = std::getenv("VAN_BRIDGES_BATTERY_HOLD");
     if (hold && !*hold) hold = nullptr;
+    const char* finger_file = std::getenv("VAN_BRIDGES_FINGER_FILE");
+    if (finger_file && !*finger_file) finger_file = nullptr;
+    Clock::time_point finger_look{}, finger_up{};
+    int32_t finger = 0;
     std::vector<uint8_t> frame;
     uint64_t frames = 0, generation = 0, frames_logged = 0;
     std::vector<int16_t> pcm(4800 * 2);
@@ -331,6 +341,29 @@ void feed()
                 b.ac ? ", external power" : "");
             battery_step++;
             battery_at = now + kBatteryStep;
+        }
+        // the fingerprint: a touch of half a second for each request
+        if (finger && now >= finger_up) {
+            const bool ok = android::fingerprint_touch(0);
+            say("fingerprint: finger %d up%s", finger, ok ? "" : " (not passed on)");
+            finger = 0;
+        }
+        if (finger_file && !finger && now >= finger_look) {
+            finger_look = now + std::chrono::milliseconds(250);
+            if (FILE* f = std::fopen(finger_file, "r")) {
+                int id = 0;
+                const bool read = std::fscanf(f, "%d", &id) == 1;
+                std::fclose(f);
+                std::remove(finger_file);
+                if (read && id > 0) {
+                    const bool ok = android::fingerprint_touch(id);
+                    say("fingerprint: finger %d down%s", id, ok ? "" : " (not passed on)");
+                    finger = id;
+                    finger_up = now + std::chrono::milliseconds(500);
+                } else {
+                    say("fingerprint: the request names no finger");
+                }
+            }
         }
         // audio (van_vm_audio_read() and _write()'s rings): the speaker
         // drained and counted, the microphone fed a tone
