@@ -8,7 +8,8 @@
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
 // fingerprint sensor, the guest's vibrations to the haptics while its runs
-// last), the renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
+// last), the restart (stop, then the caller's start once stopped), the
+// renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -146,7 +147,10 @@ final class GuestSession: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .stopped {
-        didSet { holdActivity(isActive) }
+        didSet {
+            holdActivity(isActive)
+            restartIfStopped()
+        }
     }
     @Published private(set) var detail = "Not started"
     @Published private(set) var frames: UInt64 = 0
@@ -181,6 +185,8 @@ final class GuestSession: ObservableObject {
     // asked for meanwhile
     private var preparing = false
     private var stopWhilePreparing = false
+    // a restart's start, once the guest stopped (restart())
+    private var restartStart: (@MainActor () -> Void)?
     // input off the main thread: touches, and keys and text in order (a
     // paste waits for the guest)
     private let input = GuestInputLanes()
@@ -412,6 +418,32 @@ final class GuestSession: ObservableObject {
 #else
         _ = handle
 #endif
+    }
+
+    /// Restarts the guest: an active one is stopped (stop()) and, once it is
+    /// stopped, `start` runs (the caller's start with the current settings:
+    /// a new display applies); a stopped or failed one starts at once. The
+    /// session holds the start, so the restart goes on when the guest screen
+    /// closes meanwhile; a stop that ends in a failure drops it (the failure
+    /// shows), and so does a newer restart's start, which replaces it.
+    func restart(_ start: @escaping @MainActor () -> Void) {
+        guard isActive else {
+            restartStart = nil
+            start()
+            return
+        }
+        restartStart = start
+        log("restart asked")
+        stop()
+    }
+
+    /// The restart's start, once the guest stopped (after the phase's change
+    /// is published: it starts the next one); a failure drops it
+    private func restartIfStopped() {
+        if phase == .failed { restartStart = nil }
+        guard phase == .stopped, let start = restartStart else { return }
+        restartStart = nil
+        Task { @MainActor in start() }
     }
 
     /// The process ends: the guest stops (up to 30 s) and is freed

@@ -126,7 +126,9 @@ runs' end and in the background, the switches in
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
-the start, a frame's surface in use until it was shown, frames held in
+the start, a restart's start run only once the guest stopped (at once
+when it is stopped or failed; a failure drops it), a frame's surface in
+use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
 (Fit this screen for five screens and their safe areas, the window's
 metrics, the iPhone's default display, an explicit one kept and the old
@@ -855,7 +857,11 @@ fitted display is 720 × 1280 at 320 dpi. A display picked in Settings or
 in the guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
-start of the guest (prepare). A stored launch option of the wrong type, or
+start of the guest (prepare), also a start in the same process after a
+stop or a Restart. A start the runtime cannot serve fails before the boot
+with its reason, and a run that ends in the kernel's panic shows as Failed
+with the panic's message (runtime/README.md, The in-process guest): the
+app lives on and a later start works. A stored launch option of the wrong type, or
 a display or timeout multiplier outside the choices, falls back to its
 default; the other settings are kept. Debug props (`debug_prop_*`) are
 passed by `Images.prepare` but have no setting.
@@ -919,7 +925,11 @@ tabs), as on a phone whose whole screen is Android's:
   status dot: green running, yellow starting or booting, orange
   stopping, red failed, grey stopped; its menu: Power key
   `guest.power.key`, KEY_POWER; Restart `guest.restart`, stop, then
-  prepare and start again with the current settings; Stop `guest.stop`,
+  prepare and start again with the current settings (`GuestSession.restart`:
+  the session holds the start until the guest stopped, so the restart goes
+  on when the guest screen closes meanwhile; a failure drops it; a new
+  display applies: the process's renderer takes the display of each
+  start, runtime/README.md, Android extension); Stop `guest.stop`,
   confirmed with `guest.stop.confirm`; Close `guest.close`, back to the
   tabs, the guest keeps running); two pills, Back over Home
   (`guest.key.back`, `guest.key.home`: KEY_BACK, KEY_HOME, the touch
@@ -950,8 +960,9 @@ tabs), as on a phone whose whole screen is Android's:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
   and the display's size; Statistics (below); At the next start: the
-  display of the next start (the launch option; a different one offers
-  Restart to apply it); Clipboard: Paste the clipboard; Diagnostics:
+  display of the next start (the launch option, saved at once; a different
+  one offers Restart to apply it, in this process, without opening the app
+  again); Clipboard: Paste the clipboard; Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections follow
   (`hostSections`); then Restart, Stop (confirmed) and Close.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
