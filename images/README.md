@@ -344,11 +344,10 @@ qemu=1                                        qemu.camera_protocol_ver=1
 qemu.gltransport.drawFlushInterval=800        qemu.gltransport.name=pipe
 qemu.settings.system.screen_off_timeout=2147483647
 qemu.skin=720x1280                            qemu.virtiowifi=1
-qemu.vsync=60
-selinux=permissive                            serialno=<instance>
-vbmeta.digest=3f7c1a0d...d4ca84 (archive)     vbmeta.hash_alg=sha256
-vbmeta.size=6784                              verifiedbootstate=orange
-veritymode=enforcing
+qemu.vsync=60                                 selinux=permissive
+serialno=<instance>                           vbmeta.digest=3f7c1a0d...d4ca84 (archive)
+vbmeta.hash_alg=sha256                        vbmeta.size=6784
+verifiedbootstate=orange                      veritymode=enforcing
 ```
 
 Differences from the stock emulator 37.2.13 on the same image
