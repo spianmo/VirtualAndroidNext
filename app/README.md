@@ -28,7 +28,7 @@ guest on the iPhone).
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
@@ -933,9 +933,10 @@ tabs), as on a phone whose whole screen is Android's:
   held half a second KEY_APPSELECT, Recents, once per touch, its release
   then no Home) and volume up over volume down (`guest.volume.up`,
   `guest.volume.down`: KEY_VOLUMEUP, KEY_VOLUMEDOWN, all the virtio
-  keyboard's); and a row of accessories: the keyboard's toggle
-  (`guest.keyboard`), which spans the row alone and shares it with a
-  second item (`GuestPanelItem`). Every key is at
+  keyboard's); and a row of accessories (`GuestPanelItem`; an item alone
+  spans the row, two share it): the keyboard's toggle (`guest.keyboard`)
+  and the guest's fingerprint sensor (`guest.fingerprint`, Host
+  bridges). Every key is at
   least 44 points both ways; the keys are disabled while the guest does
   not run, and the state over the display stays as it is while it
   starts, boots or failed (with the log bundle's export).
