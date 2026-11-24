@@ -254,9 +254,11 @@ enum van_vm_sensor {
 /* The keyboard the guest's text fields get (van_vm_host.keyboard,
  * van_vm_set_keyboard(); runtime/README.md, Guest settings). The runtime
  * writes the guest's Settings.Secure show_ime_with_hard_keyboard through
- * the guest's shell; the guest's own record of each value's writer tells
- * its 1 from the user's own (Android's Settings, Physical keyboard, Use
- * on-screen keyboard), which it never undoes. */
+ * the guest's shell; the guest's own record of each value's last writer
+ * tells its 1 from another writer's (root, an app holding
+ * WRITE_SECURE_SETTINGS, or the guest's Settings on images that offer
+ * the toggle; API 37.0's offers none), which it never undoes. A user's
+ * own adb shell write is the shell's, as the runtime's. */
 enum van_vm_keyboard {
 	/* the host's, never chosen (also an earlier version's caller): the
 	 * runtime neither reads nor writes the guest's setting */

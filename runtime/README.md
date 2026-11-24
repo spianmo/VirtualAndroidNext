@@ -814,7 +814,17 @@ battery).
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
     extension sets the guest's `vibrate_input_devices` to 1 once per
-    instance (Guest settings, below);
+    instance: after the guest's boot completed, on a thread of its own,
+    `settings put system vibrate_input_devices 1` through the guest's
+    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
+    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
+    stop), then the record `<instance>/guest-settings`
+    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
+    userdata disk, so a data reset sets it again); a run whose record is
+    this userdata's sets nothing. It is one of the two guest settings the
+    runtime changes (Guest settings, below). The runtime log has
+    `android: guest setting vibrate_input_devices = 1 (once for this
+    instance's data)`;
   - the keyboard: `keyboard` is the guest's keyboard at the start
     (Guest settings, below), `van_vm_set_keyboard()` changes it at any
     time.
@@ -1035,26 +1045,14 @@ the guest's settings on API 37), and no other setting is written.
 
 | Setting | Written | Approved |
 |---|---|---|
-| Settings.System `vibrate_input_devices` | 1, once per instance's userdata, with `van_vm_host.vibrate` | by the user, for the guest's vibrations at the host (Host bridges) |
-| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen | by the user, only for the keyboard option (the app's Android keyboard) |
+| Settings.System `vibrate_input_devices` | 1, with `van_vm_host.vibrate` (when and how: Host bridges, vibration) | by the user, for the guest's vibrations at the host |
+| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen (below) | by the user, only for the keyboard option (the app's Android keyboard) |
 
 Both are written by the Android extension after the guest's boot
-completed, on a thread of its own, through the guest's adbd over the
-board's vsock (`android/guest_adb.h`, a minimal adb client; a command
-waits for the guest in 50 ms slices that see the run's stop), each write
-`settings put ... && settings get ...` with its read-back checked, up to 3
-tries of 60 s, 5 s apart, each logged.
-
-### `vibrate_input_devices` (vibration)
-
-Android sends its vibrations to input-device vibrators (the virtio
-keyboard's rumble) when it is 1. With `van_vm_host.vibrate` the
-extension writes `settings put system vibrate_input_devices 1`, then the
-record `<instance>/guest-settings` (`vibrate_input_devices=1
-userdata=<device>:<inode>` of boot.json's userdata disk, so a data reset
-sets it again); a run whose record is this userdata's sets nothing. The
-runtime log has `android: guest setting vibrate_input_devices = 1 (once
-for this instance's data)`.
+completed, on a thread of its own, through the guest's shell: its adbd
+over the board's vsock (`android/guest_adb.h`, a minimal adb client; a
+command waits for the guest in 50 ms slices that see the run's stop),
+each write read back, up to 3 tries of 60 s, 5 s apart, each logged.
 
 ### `show_ime_with_hard_keyboard` (the guest's keyboard)
 
