@@ -496,11 +496,12 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   screenshot); the panel's keys, 44 points high at least, at the trailing
   edge (a screenshot), collapsed into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
-  collapsed at once by a touch on the display, moved 150 points by a
-  vertical drag; the guest screen closed (Close in the power menu) and
-  opened again (Show Android), its display not black 2 s later though the
-  idle launcher posts no frame and the panel where it was moved to (a
-  screenshot); a tap on the Phone icon through the display's touches (at
+  collapsed at once by a touch on the display, moved 120 points by a
+  vertical drag, closed by a swipe towards the edge (and still closed a
+  second later) and opened by a swipe from it; the guest screen closed
+  (Close in the power menu) and opened again (Show Android), its display
+  not black 2 s later though the idle launcher posts no frame and the
+  panel where it was moved to (a screenshot); a tap on the Phone icon through the display's touches (at
   its pixel in the guest's display size), the dialer with the focus (a
   screenshot); taps on the handles, a gap of the panel and the gear, the
   settings sheet (a screenshot) closed, and no motion event in the
@@ -943,7 +944,8 @@ tabs), as on a phone whose whole screen is Android's:
   begins on the display; a tap on the handles or a swipe from the edge
   opens it, a swipe towards the edge closes it. It does not collapse by
   itself while VoiceOver runs, nor by its timer while its menu, a drag
-  or the settings sheet holds it. A vertical drag on the panel or the
+  or the settings sheet holds it; when that ends its time starts anew,
+  the panel open or closed as it is. A vertical drag on the panel or the
   handles moves it within the room (8 points from its ends;
   `GuestPanelTrack`); its position (0 at the top, 1 at the bottom) is
   kept in `settings.json` when the drag ends. With the iOS keyboard

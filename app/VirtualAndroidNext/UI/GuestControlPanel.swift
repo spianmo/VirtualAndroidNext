@@ -157,8 +157,7 @@ struct GuestControlPanel: View {
             if on { state.interact(at: now) }
         }
         .onChange(of: menu || holding || dragStart != nil) { _, held in
-            state.held = held
-            if !held { state.interact(at: now) }
+            state.hold(held, at: now)
         }
         .onChange(of: displayTouches) { _, _ in
             closeMenu()

@@ -17,9 +17,10 @@
 // fits aspect-fit in the screen's safe area (within a point), which the
 // default display, Fit this screen, fills (a screenshot). The control
 // panel collapses into its handles after the launch argument's idle time
-// and at a touch on the display, opens from its handles, and moves with a
-// vertical drag; the guest screen closed (Close, in the power menu) and
-// opened again (Show Android) shows the
+// and at a touch on the display, opens from its handles, moves with a
+// vertical drag, closes at a swipe towards the edge and opens at one from
+// it; the guest screen closed (Close, in the power menu) and opened again
+// (Show Android) shows the
 // launcher's last frame at once, though the idle launcher posts none, and
 // the panel where it was moved to (screenshots). A real tap on the
 // launcher's Phone icon goes through UIKit's touches to the guest and the
@@ -280,6 +281,19 @@ final class GuestUITests: XCTestCase {
         XCTAssertEqual(moved.midY, from.midY + by, accuracy: 20, "moved by the drag: \(from) to \(moved) in \(room)")
         XCTAssertGreaterThanOrEqual(moved.minY, room.minY, "inside the room")
         XCTAssertLessThanOrEqual(moved.maxY, room.maxY, "inside the room")
+        // a swipe towards the edge (from the gap) closes it, for good; one
+        // from the edge on the handles opens it again
+        let swiped = Date()
+        let gap = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        gap.press(forDuration: 0.1, thenDragTo: gap.withOffset(CGVector(dx: 48, dy: 0)))
+        XCTAssertTrue(handle.waitForExistence(timeout: 3), "closed by a swipe towards the edge")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(panel.exists, "still closed a second after the swipe")
+        XCTAssertTrue(handle.exists)
+        XCTAssertLessThan(Date().timeIntervalSince(swiped), Self.panelIdle, "before the idle time")
+        let edge = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: -60, dy: 0)))
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "opened by a swipe from the edge")
     }
 
     /// Touches on the handles, the panel's gaps and the gear's sheet do not
