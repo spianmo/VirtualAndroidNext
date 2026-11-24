@@ -6,7 +6,9 @@
 // Fitness are decided first. What the switches have on (the barometer:
 // always) and the user has not answered is asked (each system prompt
 // bounded in time); then GuestPeripheralDecision makes the plan. While the
-// guest runs nothing asks.
+// guest runs nothing asks but iOS's local network prompt, which iOS shows
+// at the guest's first connection to a local device (no API asks for it
+// ahead).
 import AVFoundation
 import Foundation
 

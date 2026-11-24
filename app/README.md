@@ -558,8 +558,10 @@ to the run in progress.
   with Motion & Fitness (asked whatever the switches where the device
   has an altimeter: the sensors have no switch; else the guest's
   barometer stays at rest), the speaker always, the network as switched.
-  While the guest runs nothing asks. A
-  build without the guest asks nothing. `session.log` names the plan and
+  While the guest runs nothing asks but iOS's local network prompt, which
+  iOS shows at the guest's first connection to a local device and no API
+  asks for ahead (Network, below). A build without the guest asks
+  nothing. `session.log` names the plan and
   why something is off.
 - Switches (Device tab, Host peripherals; per instance, in
   `settings.json`, each on by default): Camera, Microphone, Location,
