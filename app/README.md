@@ -421,7 +421,9 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   read the runner's bundle on an iPhone; `-VANRepositoryURL
   uitest-repository`); the screenshots are exported to
   `<output dir>/attachments/`. Installing the test build keeps the app's
-  data.
+  data. The iPhone's current keyboard must be one of Apple's: XCUITest
+  types nothing on a keyboard extension, so with one the test fails
+  where `android` is typed (the field keeps its hint).
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
