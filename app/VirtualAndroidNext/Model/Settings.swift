@@ -153,6 +153,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The installed image the VM screen shows (directory name in the store).
     var vmImage: String?
     var filters = CatalogFilters()
+    /// The host's peripherals each instance may offer its guest (by the
+    /// installed image's directory name; missing: all on)
+    var peripherals: [String: GuestPeripheralSwitches] = [:]
 
     static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
@@ -185,6 +188,12 @@ struct AppSettings: Codable, Equatable, Sendable {
         selectedPath = try c.decodeIfPresent(String.self, forKey: .selectedPath)
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
+        peripherals = (try? c.decodeIfPresent([String: GuestPeripheralSwitches].self, forKey: .peripherals)) ?? [:]
+    }
+
+    /// The switches of an instance (by its installed image's directory name)
+    func peripherals(for instance: String) -> GuestPeripheralSwitches {
+        peripherals[instance] ?? GuestPeripheralSwitches()
     }
 
     /// The display choice of `skin`.
@@ -192,9 +201,11 @@ struct AppSettings: Codable, Equatable, Sendable {
         Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
     }
 
-    /// The options of the next `prepare` (images/README.md, "Launch options").
-    func prepareSettings(resetData: Bool = false) -> Images.PrepareSettings {
+    /// The options of the next `prepare` (images/README.md, "Launch options"),
+    /// with the device's time zone as the guest's
+    func prepareSettings(resetData: Bool = false, timeZone: TimeZone = .current) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
+        p.timezone = timeZone.identifier
         p.ramMiB = ramMiB
         p.userdataMiB = userdataMiB
         p.skin = display.skin

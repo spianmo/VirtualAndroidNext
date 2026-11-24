@@ -25,6 +25,16 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Android's camera apps see this camera while Android runs in the app.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID decides whose finger touches Android's fingerprint sensor.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Android's location (GPS) follows this device's location while Android runs in the app.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Android's apps can record from this microphone while Android runs in the app.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Android's barometer follows this device's while Android runs in the app.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

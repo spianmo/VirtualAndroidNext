@@ -264,6 +264,7 @@ final class AppModel: ObservableObject {
         if settings.vmImage == image.dir.lastPathComponent {
             settings.vmImage = nil
         }
+        settings.peripherals.removeValue(forKey: image.dir.lastPathComponent)
         refreshInstalled()
     }
 
@@ -279,6 +280,16 @@ final class AppModel: ObservableObject {
             return image
         }
         return installed.first
+    }
+
+    /// The host's peripherals the image's instance may offer its guest (the
+    /// Device tab's switches; each takes effect at the next start)
+    func peripherals(for image: InstalledImage) -> GuestPeripheralSwitches {
+        settings.peripherals(for: image.dir.lastPathComponent)
+    }
+
+    func setPeripherals(_ switches: GuestPeripheralSwitches, for image: InstalledImage) {
+        settings.peripherals[image.dir.lastPathComponent] = switches == GuestPeripheralSwitches() ? nil : switches
     }
 
     func selectVMImage(_ image: InstalledImage) {

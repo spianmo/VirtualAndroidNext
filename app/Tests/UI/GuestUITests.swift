@@ -56,16 +56,8 @@ final class GuestUITests: XCTestCase {
         // (Debug builds only; Release ignores them)
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port)]
         app.launch()
-        let deviceTab = app.tabBars.buttons["Device"]
-        XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
-        deviceTab.tap()
-        let start = app.buttons["device.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 30), "Start")
-        let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: start)
-        wait(for: [enabled], timeout: 30)
-        start.tap()
-        let state = app.staticTexts["guest.state"]
-        XCTAssertTrue(state.waitForExistence(timeout: 60), "the guest screen")
+        // the Device tab, Start (the host's permission prompts allowed)
+        let state = GuestStart.start(app)
         let running = expectation(for: NSPredicate(format: "label == 'Running'"), evaluatedWith: state)
         wait(for: [running], timeout: 900)
 

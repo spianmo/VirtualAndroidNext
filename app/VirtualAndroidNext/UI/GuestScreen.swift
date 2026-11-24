@@ -4,12 +4,17 @@
 // GuestDisplayUIView) between a status bar (the state and the boot time,
 // Stop, a menu with the log bundle, the readback screenshot and the
 // host's clipboard pasted) and the Android navigation keys (Back, Home,
-// Recents: the virtio keyboard's keys) with the keyboard's toggle (text to
-// the guest, GuestTextInput; the input method's composition is shown at
-// the bottom of the display until it is committed). While the guest starts, boots or
-// has failed, its state is shown over the display; a failure offers the
-// log bundle. Closing leaves a running guest running; the Device tab
-// opens it again.
+// Recents: the virtio keyboard's keys) with the fingerprint sensor (a
+// touch, checked with Face ID or Touch ID where the device has it set up)
+// and the keyboard's toggle (text to the guest, GuestTextInput; the input
+// method's composition is shown at the bottom of the display until it is
+// committed). While the guest starts, boots or has failed, its state is
+// shown over the display; a failure offers the log bundle. The screen
+// stays portrait whatever the device's orientation (the guest's display
+// is the device's own: Android rotates its content when its auto-rotate
+// is on). Closing leaves a running guest running; the Device tab opens it
+// again.
+import LocalAuthentication
 import SwiftUI
 import UIKit
 
@@ -49,6 +54,8 @@ struct GuestScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .defersSystemGestures(on: .all)
+        .onAppear { GuestOrientation.lockPortrait(true) }
+        .onDisappear { GuestOrientation.lockPortrait(false) }
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -149,6 +156,16 @@ struct GuestScreen: View {
             navigationKey("circle", label: "Home", code: GuestKeys.home)
             navigationKey("square", label: "Recents", code: GuestKeys.appSwitch)
             Button {
+                GuestFingerprint.touch(session)
+            } label: {
+                Image(systemName: GuestFingerprint.symbol)
+                    .font(.title3)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }
+            .foregroundStyle(.white)
+            .accessibilityLabel("Touch the fingerprint sensor")
+            .accessibilityIdentifier("guest.fingerprint")
+            Button {
                 keyboard.toggle()
             } label: {
                 Image(systemName: keyboard ? "keyboard.chevron.compact.down" : "keyboard")
@@ -200,6 +217,66 @@ struct GuestScreen: View {
     }
 }
 
+/// The guest's fingerprint sensor on the device: Face ID or Touch ID,
+/// where it is set up, decides whose finger touches it
+@MainActor
+enum GuestFingerprint {
+    static var symbol: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType == .faceID ? "faceid" : "touchid"
+    }
+
+    /// A touch: the owner's finger once the device's biometrics passed (or
+    /// at once without them), another finger when they failed, none when
+    /// the check was cancelled
+    static func touch(_ session: GuestSession) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            press(session, GuestPeripheralDecision.fingerprint(biometrics: false, passed: false, cancelled: false))
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                               localizedReason: "Touch Android's fingerprint sensor") { passed, error in
+            let cancelled = (error as? LAError).map { [.userCancel, .systemCancel, .appCancel].contains($0.code) }
+                ?? false
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    press(session, GuestPeripheralDecision.fingerprint(biometrics: true, passed: passed,
+                                                                       cancelled: cancelled))
+                }
+            }
+        }
+    }
+
+    /// The finger down for half a second
+    private static func press(_ session: GuestSession, _ finger: Int32?) {
+        guard let finger else { return }
+        session.fingerprint(finger)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            session.fingerprint(0)
+        }
+    }
+}
+
+/// While the guest screen shows, the app stays portrait (AppDelegate)
+@MainActor
+enum GuestOrientation {
+    static func lockPortrait(_ on: Bool) {
+        AppDelegate.orientations = on ? .portrait : .all
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            if on {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+    }
+}
+
 struct ShareItem: Identifiable {
     let url: URL
     var id: String { url.path }
@@ -231,6 +308,7 @@ extension AppModel {
         config.vcpus = launchOptions.vcpus
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
+        config.peripherals = peripherals(for: image)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)

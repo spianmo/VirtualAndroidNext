@@ -9,7 +9,9 @@ stage writes the notices directory that the app's embed phase copies to
 <app>/Acknowledgements:
 
   README.txt              which notice covers which embedded binary
-  VirtualAndroidNext/     LICENSE (GPL-2.0), LICENSES.md, SOURCE (revision)
+  VirtualAndroidNext/     LICENSE (GPL-2.0), LICENSES.md, SOURCE (revision),
+                          Apache-2.0.txt (the app's host bridges ported from
+                          the user's earlier VirtualAndroid app)
   linux/NOTICE            the kernel: version, upstream tarball and digest,
                           the patch series, the configuration fragments, the
                           image's SHA-256 and banner; GPL-2.0 (the text in
@@ -22,7 +24,8 @@ stage writes the notices directory that the app's embed phase copies to
 It refuses a prefix without gfxstream's LICENSE, ANGLE's LICENSE or one of
 the ANGLE_NOTICES. check fails (exit 1, naming what is missing) unless the
 bundle's Acknowledgements has every notice the binaries in its Frameworks
-need: VanVM.framework and libvan_gfx.dylib the project's, VanKernel.framework
+need: VanVM.framework and libvan_gfx.dylib the project's (with the
+Apache-2.0 text of the app's ported bridges), VanKernel.framework
 linux/NOTICE, libgfxstream_backend.dylib gfxstream's LICENSE and at least
 one third-party licence, libGLESv2.dylib ANGLE's LICENSE and each
 ANGLE_NOTICES directory (the names recorded in angle/angle-notices.txt).
@@ -102,6 +105,7 @@ def stage(args):
     os.makedirs(own)
     shutil.copyfile(os.path.join(root, "LICENSE"), os.path.join(own, "LICENSE"))
     shutil.copyfile(os.path.join(root, "LICENSES", "README.md"), os.path.join(own, "LICENSES.md"))
+    shutil.copyfile(os.path.join(root, "LICENSES", "Apache-2.0.txt"), os.path.join(own, "Apache-2.0.txt"))
     rev = revision(root)
     with open(os.path.join(own, "SOURCE"), "w", encoding="utf-8") as f:
         f.write("VirtualAndroidNext, the source of the application, VanVM.framework and\n"
@@ -150,7 +154,9 @@ def stage(args):
             "The application, VanVM.framework (the in-process guest: runtime, A64\n"
             "engine, devices) and libvan_gfx.dylib (the renderer's glue):\n"
             "  VirtualAndroidNext, GPL-2.0-or-later except where a file says otherwise\n"
-            "  (VirtualAndroidNext/LICENSE, LICENSES.md, SOURCE)\n"
+            "  (VirtualAndroidNext/LICENSE, LICENSES.md, SOURCE); the application's host\n"
+            "  bridges ported from VirtualAndroid are Apache-2.0, Copyright 2026 The\n"
+            "  VirtualAndroid Authors (VirtualAndroidNext/Apache-2.0.txt)\n"
             "VanKernel.framework: the Linux kernel, GPL-2.0 (linux/NOTICE)\n"
             "libgfxstream_backend.dylib: gfxstream, Apache-2.0, with the code of others\n"
             "  its build includes (gfxstream/LICENSE, gfxstream/third_party/; the\n"
@@ -182,6 +188,7 @@ def check(args):
         need("README.txt")
         need("VirtualAndroidNext/LICENSE")
         need("VirtualAndroidNext/SOURCE")
+        need("VirtualAndroidNext/Apache-2.0.txt")
     if embedded("VanKernel.framework"):
         embedded_any = True
         need("linux/NOTICE")

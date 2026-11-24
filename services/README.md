@@ -119,21 +119,23 @@ snapshot support: a restored guest pipe is closed and the guest reopens it.
 The Android extension (`runtime/android/android_extension.cpp`) is the only
 `VanServicesHost`; it takes the host's peripherals from the in-process
 guest's `van_vm_host` (`runtime/include/van/vm.h`; runtime/README.md, Host
-bridges). The iOS app has no bridges yet: it passes no `van_vm_host`, so
-the guest gets the services' defaults for everything but the clipboard.
+bridges), which the iOS app and the macOS viewer build from their host
+bridges (`app/README.md`, Host bridges) at each start.
 
 | Callback / push | The runtime | `van/vm.h` | The app today |
 |---|---|---|---|
 | `guest_event` | boot progress in its log, boot completion to the state callback | `VAN_VM_RUNNING` | the session's state |
 | `boot_properties`, `van_services_boot_property_set` | not set: the profile's qemud properties after `default_boot_properties()` | — | — |
-| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | `kDefaultSensorsMask` and the host's sensors; enables forwarded for the host's sensors only | `van_vm_host.sensors`, `sensor_enable`, `van_vm_sensor_event()` | none (sensors at rest) |
-| `location_set_enabled`, `van_services_location_update` | forwarded when the host has location | `van_vm_host.location`, `location_enable`, `van_vm_location_update()` | none |
+| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | `kDefaultSensorsMask` and the host's sensors; enables forwarded for the host's sensors only | `van_vm_host.sensors`, `sensor_enable`, `van_vm_sensor_event()` | `MotionBridge`: Core Motion's acceleration, gyroscope, magnetic field, orientation and pressure (iPhone); the gravity of the device's orientation (Simulator); none (macOS) |
+| `location_set_enabled`, `van_services_location_update` | forwarded when the host has location | `van_vm_host.location`, `location_enable`, `van_vm_location_update()` | `LocationBridge`: Core Location, with When In Use settled before the boot |
 | `clipboard_from_guest`, `van_services_clipboard_from_host` | both ways, kept for later runs | the clipboard callback, `van_vm_clipboard_set()`, `van_vm_text()`/`van_vm_paste()` | UIPasteboard |
-| `camera_count`/`_info`/`_start`/`_stop` | the host's cameras; start and stop forwarded | `van_vm_host.cameras`, `camera_start`, `camera_stop` | none (the guest's own test scene) |
-| `camera_read_frame` | the camera's latest-frame buffer in the runtime | `van_vm_camera_frame()` (NV21, full range) | none |
+| `camera_count`/`_info`/`_start`/`_stop` | the host's cameras; start and stop forwarded | `van_vm_host.cameras`, `camera_start`, `camera_stop` | `CameraBridge`: the iPhone's back and front cameras with the camera permission (none without it: the guest's own test scene); one synthetic camera (Simulator, macOS) |
+| `camera_read_frame` | the camera's latest-frame buffer in the runtime | `van_vm_camera_frame()` (NV21, full range) | `AVCaptureSession` frames scaled and swapped to NV21; the synthetic camera's bars |
 | `address_space_write` | checks that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copies into its host memory | — | — |
 | `multidisplay_bind`, `van_services_display_set` | not set | — | — |
-| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | none |
+| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | the guest screen's fingerprint button (Face ID or Touch ID first where set up) |
+| (the board: goldfish battery) | boot.json's, then the host's | `van_vm_battery_set()` | `BatteryBridge`: `UIDevice`'s level and state; the Mac's power sources (viewer) |
+| (the board's sound device, none yet) | the host's audio rings | `van_vm_host.audio`, `audio_stream`, `van_vm_audio_read()`/`_write()` | `AudioBridge`: `AVAudioEngine` speaker, microphone with its permission (a tone in the Simulator) |
 | `lights_set_brightness` | not set (older images only) | — | — |
 | `random_bytes` | not set: `std::random_device` | — | — |
 
