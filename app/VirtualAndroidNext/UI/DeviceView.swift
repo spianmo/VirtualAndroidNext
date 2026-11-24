@@ -158,9 +158,10 @@ struct DeviceView: View {
             Text("Host peripherals")
         } footer: {
             Text("Each change takes effect at the next start. Before the boot the app asks for the camera, the "
-                 + "microphone and the location the switches allow; without them the guest shows its own test "
-                 + "camera, records silence or gets no fix. The motion sensors and the battery always reach the "
-                 + "guest; the network waits for the guest's Wi-Fi.")
+                 + "microphone and the location the switches allow, and Motion & Fitness for the barometer; "
+                 + "without them the guest shows its own test camera, records silence, gets no fix or no "
+                 + "pressure. The motion sensors and the battery always reach the guest; the network waits for "
+                 + "the guest's Wi-Fi.")
         }
     }
 

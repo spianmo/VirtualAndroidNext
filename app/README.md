@@ -446,7 +446,9 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   language is not changed.
 - `test.sh` boots the Simulator, installs the app, grants it the
   location, microphone and motion permissions (`simctl privacy`; the
-  start would ask for them, Host bridges), sets the Simulator's location
+  start would ask for the location and the microphone, Host bridges; the
+  Simulator has no altimeter, so the barometer's motion permission is
+  never asked there), sets the Simulator's location
   to 51.477928, -0.001545 (`simctl location`, cleared at the end), clones
   the image into its store (`Library/Application Support/VirtualAndroidNext/images/
   <name>` of the data container, `xcrun simctl get_app_container <udid>
@@ -544,8 +546,11 @@ to the run in progress.
   then the plan (`GuestPeripheralDecision`): a camera listed only with
   the camera permission (else none, and the guest shows its own test
   camera), the microphone with its permission (else the guest records
-  silence), the location with When In Use (else no fix), the speaker
-  always, the network as switched. While the guest runs nothing asks. A
+  silence), the location with When In Use (else no fix), the barometer
+  with Motion & Fitness (asked whatever the switches where the device
+  has an altimeter: the sensors have no switch; else the guest's
+  barometer stays at rest), the speaker always, the network as switched.
+  While the guest runs nothing asks. A
   build without the guest asks nothing. `session.log` names the plan and
   why something is off.
 - Switches (Device tab, Host peripherals; per instance, in
@@ -568,11 +573,20 @@ to the run in progress.
   magnetic field (device motion; the raw field while it is uncalibrated),
   the orientation (azimuth, pitch, roll from the attitude turned into
   Android's east-north-up frame) and the pressure (the altimeter's kPa x
-  10, unless the motion permission was denied); the uncalibrated twins
-  follow in the runtime; each runs while the guest has it on, at its
-  period (at least 10 ms). The Simulator feeds the acceleration as the
-  gravity of the device's physical orientation (`UIDevice`; turning the
-  Simulator turns it), once a second and at each turn; macOS feeds none.
+  10, with Motion & Fitness); the uncalibrated twins follow in the
+  runtime; each runs while the guest has it on, at its period (at least
+  10 ms), and a sensor the start's plan does not offer is never fed. The
+  guest's sensors HAL turns every sensor the host offers on at its start
+  and off only at the run's end, whether or not an app uses it, at one
+  period for all of them (its fastest client's: 66 ms from the boot on,
+  the window manager's orientation listener on the accelerometer); the
+  host cannot tell which sensors have clients without a guest change, so
+  Core Motion (device motion, the accelerometer, the gyroscope, the
+  magnetometer, the altimeter) runs for the whole session at about 15 Hz;
+  its cost on an iPhone is not measured. The Simulator feeds the
+  acceleration as the gravity of the device's physical orientation
+  (`UIDevice`; turning the Simulator turns it), once a second and at each
+  turn; macOS feeds none.
 - Location (`LocationBridge`): Core Location's fixes while the guest's
   GNSS HAL has the location on (`van_vm_location_update()`; unknown
   altitude, speed, bearing and accuracy as NaN).

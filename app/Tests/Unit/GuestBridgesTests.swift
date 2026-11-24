@@ -312,19 +312,32 @@ final class GuestBridgesTests: XCTestCase {
 
     // ---- the decision before a boot ----
 
-    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided)
-    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted)
+    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided,
+                                                    motion: .undecided)
+    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted,
+                                                  motion: .granted)
+    /// An iPhone's: two cameras; accelerometer, gyroscope, magnetometer and
+    /// barometer, which needs Motion & Fitness
+    private let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111,
+                                               pressureNeedsPermission: true)
 
     func testDecisionAsksOnlyWhatIsOnAndUndecided() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
-        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone), [.camera, .microphone, .location])
+        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone),
+                       [.camera, .microphone, .location, .motion])
         XCTAssertEqual(GuestPeripheralDecision.requests(all, granted, iphone), [])
         var off = GuestPeripheralSwitches()
         off.camera = false
         off.microphone = false
         off.location = false
-        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [])
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [.motion],
+                       "the barometer's Motion & Fitness: the sensors have no switch")
+        var motionDenied = undecided
+        motionDenied.motion = .denied
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, motionDenied, iphone), [])
+        var noBarometer = iphone
+        noBarometer.sensors &= ~GuestSensor.pressure.bit
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, noBarometer), [])
         // the Simulator: a synthetic camera and microphone need no permission
         var simulator = GuestHostCapabilities(cameras: [synthetic], sensors: GuestSensor.acceleration.bit)
         simulator.microphoneSynthetic = true
@@ -335,7 +348,6 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     func testDecisionPlans() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
         let full = GuestPeripheralDecision.plan(all, granted, iphone)
         XCTAssertEqual(full.cameras, [realBack, realFront])
@@ -344,17 +356,28 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(full.sensors, 0b1000_0111)
         XCTAssertTrue(full.notes.isEmpty)
 
-        // denied: no host camera (the guest's own test camera stays), silence, no fix
-        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied)
+        // denied: no host camera (the guest's own test camera stays), silence, no fix, no barometer
+        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied, motion: .denied)
         let none = GuestPeripheralDecision.plan(all, denied, iphone)
         XCTAssertEqual(none.cameras, [])
         XCTAssertFalse(none.microphone)
         XCTAssertFalse(none.location)
         XCTAssertTrue(none.speaker)
         XCTAssertEqual(none.audioBits, 1)
-        XCTAssertEqual(none.notes.count, 3)
+        XCTAssertEqual(none.sensors, 0b0000_0111, "no barometer without Motion & Fitness")
+        XCTAssertEqual(none.notes.count, 4)
+        XCTAssertTrue(none.notes.contains { $0.hasPrefix("barometer: not allowed") })
         // unanswered counts as not allowed for this start
-        XCTAssertEqual(GuestPeripheralDecision.plan(all, undecided, iphone).cameras, [])
+        let unanswered = GuestPeripheralDecision.plan(all, undecided, iphone)
+        XCTAssertEqual(unanswered.cameras, [])
+        XCTAssertEqual(unanswered.sensors, 0b0000_0111)
+        // only the barometer depends on it
+        var noMotion = granted
+        noMotion.motion = .denied
+        let rest = GuestPeripheralDecision.plan(all, noMotion, iphone)
+        XCTAssertEqual(rest.sensors, 0b0000_0111)
+        XCTAssertEqual(rest.cameras, [realBack, realFront])
+        XCTAssertEqual(rest.notes, ["barometer: not allowed (Settings > Privacy > Motion & Fitness)"])
 
         // the switches off: nothing, however allowed
         var off = GuestPeripheralSwitches()
@@ -432,6 +455,9 @@ final class GuestBridgesTests: XCTestCase {
         } else {
             XCTAssertEqual(bridges.motion.enabled, [:], "a sensor this host does not feed")
         }
+        // a sensor the plan does not offer (here: the gyroscope) is never fed
+        sensorEnable(host.opaque, GuestSensor.gyroscope.rawValue, 1, 20)
+        XCTAssertNil(bridges.motion.enabled[.gyroscope], "not in this start's plan")
         locationEnable(host.opaque, 1)
         XCTAssertTrue(bridges.location.isEnabled)
         audioStream(host.opaque, 0, 1, 48000, 2)

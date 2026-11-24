@@ -51,7 +51,8 @@ final class GuestBridges: @unchecked Sendable {
 
     /// What this host has, whatever the user allows
     var capabilities: GuestHostCapabilities {
-        GuestHostCapabilities(cameras: camera.available, sensors: motion.offered, hasMicrophone: true,
+        GuestHostCapabilities(cameras: camera.available, sensors: motion.offered,
+                              pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true)
     }
 
@@ -61,6 +62,7 @@ final class GuestBridges: @unchecked Sendable {
         current = plan
         lock.unlock()
         audio.setTakes(speaker: plan.speaker, microphone: plan.microphone)
+        motion.setAllowed(plan.sensors)
     }
 
     var plan: GuestPeripheralPlan? {
