@@ -838,9 +838,15 @@ battery).
     start's option file (The Wi-Fi: the access point on the slirp
     network), 0 leaves the access point off; `van_vm_set_host()` refuses
     1 in a build without libslirp;
-  - vibration: the guest's vibrations reach `vibrate(duration_ms,
-    amplitude)`. Android sends them to input-device vibrators when its
-    Settings.System `vibrate_input_devices` is 1; the virtio keyboard has
+  - vibration: the guest's oneshot and step waveform vibrations reach
+    `vibrate(duration_ms, amplitude)`. Android sends vibrations to
+    input-device vibrators when its Settings.System
+    `vibrate_input_devices` is 1, and its InputManager plays only oneshot
+    and step waveforms there: prebaked effects (click, tick: touch and
+    keyboard haptic feedback), primitives and a long press's feedback
+    never reach the host, and the image's own vibrator (AOSP's example
+    HAL) drives no device (reaching the host with them would need a guest
+    change). The virtio keyboard has
     one (EV_FF FF_RUMBLE, our kernel's `virtio_input` force feedback:
     `kernel/README.md`, `devices/README.md`), whose rumble plays and stops
     the extension turns into calls on the device models' event loop
@@ -850,19 +856,21 @@ battery).
     exactly), replacing the one before; a
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
-    extension sets the guest's `vibrate_input_devices` to 1 once per
-    instance: after the guest's boot completed, on a thread of its own,
-    `settings put system vibrate_input_devices 1` through the guest's
-    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
-    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
-    stop), then the record `<instance>/guest-settings`
-    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
-    userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is the only guest setting the runtime
-    changes, approved by the user; no image or init script is changed
-    (a `qemu.settings.*` boot property does not reach Settings.System on
-    this image). The runtime log has `android: guest setting
-    vibrate_input_devices = 1 (once for this instance's data)`.
+    extension sets the guest's `vibrate_input_devices` to 1 where the
+    guest's data never had it: after the guest's boot completed, on a
+    thread of its own, through the guest's adbd over the board's vsock
+    (`android/guest_adb.h`, a minimal adb client;
+    `ensure_vibrate_input_devices`), `settings get system
+    vibrate_input_devices` first; only its `null` (never set: fresh data,
+    or data reset) is followed by `settings put system
+    vibrate_input_devices 1` and a read back, and any value (1 set before,
+    a user's 0) is kept, so nothing is recorded on the host (up to 3 tries
+    of 60 s per command, 5 s apart, cancelled by the run's stop). It is the
+    only guest setting the runtime changes, approved by the user; no image
+    or init script is changed (a `qemu.settings.*` boot property does not
+    reach Settings.System on this image). The runtime log has
+    `android: guest setting vibrate_input_devices = 1 (the guest's data
+    had none)` or `... the guest's data has <value>, kept`.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -910,12 +918,16 @@ only): a back camera of NV21 full-range colour bars at 30 frames a
 second (and its latest-frame counts each second), gravity turning in the
 x-y plane with the matching gyroscope, a
 fixed magnetic field and pressure, a fixed GPS fix, battery steps every
-15 s, a 1 kHz tone at a quarter of full scale to the microphone at the
+15 s (held at 80 % once the file `VAN_BRIDGES_BATTERY_HOLD` names
+exists), a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
 `wifi.backend = slirp`, which the boot test passes as libvan_vm does),
-and a `vibrate` that logs each call with the host's realtime; its
+a `vibrate` that logs each call with the host's realtime, and a
+fingerprint touch of half a second (`fingerprint_touch()`) each time the
+file `VAN_BRIDGES_FINGER_FILE` names appears, with the finger it names;
+its
 callbacks keep vm.h's rules (no I/O: its feeder thread writes their
 lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
@@ -957,12 +969,16 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 - gps: Camera2's location request starts the GNSS HAL (the host's
   location on) and the gps provider's last location in `dumpsys
   location` is the host's fix;
-- battery: `dumpsys battery` goes through the host's steps in order;
+- battery: `dumpsys battery` goes through the host's steps in order; then
+  the host holds 80 % discharging (from the start without this stage), so
+  no low-battery or charging sound or vibration of the guest mixes into
+  the later stages;
 - audio-out: the guest probe (`guest_probe.c`, linked against the
   guest's `libaaudio.so` and `libm.so` too) plays 4 s of a 1 kHz tone
-  through AAudio, the host's speaker gets at least 1 s of the tone in its
-  20 ms windows (the guest's own late writes on a loaded host break up
-  the rest), `dumpsys media.audio_flinger` meanwhile has the speaker's
+  through AAudio, the host's speaker gets at least 3 s of the tone in its
+  20 ms windows over the tone's span (its first tonal half second to its
+  last; a sound of the guest's own, such as a notification, mixed in
+  breaks windows up), `dumpsys media.audio_flinger` meanwhile has the speaker's
   output thread out of standby, and the audio HAL never fell back to its
   null sink or tone source (logcat);
 - audio-in: the probe records 4 s through AAudio (as the shell, or as root
@@ -982,14 +998,35 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   (it waits 120 s for it when the host reaches
   `connectivitycheck.gstatic.com`), the host's answers from Google's probe
   addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
-- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 and
-  recorded it in the instance; three vibrations of 300 ms through
+- webview-net: WebView Shell (`org.chromium.webview_shell`, a WebView)
+  loads a page from an HTTP server on the host's 127.0.0.1 through the
+  guest's Wi-Fi (`http://10.0.2.2:<port>/`, no internet needed): the
+  server serves it and the page's text shows in the window hierarchy
+  (`uiautomator dump`) within 90 s; until the shell's stop WebView's
+  sandboxed renderer started and logcat has no `Sanity checks are
+  failing` (SIGSYS, as the boot test's webview stage), no death of the
+  shell or the renderer and no tombstone of either;
+- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 (the
+  test's fresh data never had it); three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
   200`), which forwards them to the input devices, each reach the host's
   `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
-  (`getevent -t`) shows each rumble's play;
+  (`getevent -t`) shows each rumble's play (after a SYN_REPORT the stage
+  writes as root, `sendevent`: Android writes the plays without one, and
+  Linux passes queued events to the device's readers only at the next);
+  a prebaked click (`prebaked 0`, touch haptic feedback) gets
+  InputManager's warning that input devices do not support it (the
+  documented limit);
+- fingerprint: the guest's fingerprint HAL (`fingerprint-service.ranchu`)
+  on the runtime's touches: with a PIN set (`locksettings set-pin`),
+  Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`: its PIN
+  check, its introduction, then finger 1 touched whenever it asks) ends
+  within 240 s with one print in `dumpsys fingerprint`; on the lock screen
+  finger 2 is rejected (the HAL's `onAuthenticationFailed`, the keyguard
+  stays) and finger 1 unlocks within 10 s (`onAuthenticationSucceeded`);
+  the PIN is cleared after it;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
@@ -1025,7 +1062,10 @@ version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), and the guest setting against a
+model of the guest's settings across boots (fresh data set, the next
+boot and a user's 0 kept, reset data set again, a failure sets nothing)
+and once over the vsock; `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
@@ -1616,7 +1656,12 @@ HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 `--vkprobe <file>` (`-DVAN_TEST_VKPROBE`, or `VAN_TEST_VKPROBE`: a guest
 build of `tests/guest/vkprobe.c`, pushed to `/data/local/tmp`)
 `vkEnumerateInstanceVersion` answered within 1 s; without it the stage
-says that it skipped the probe. A hung WebView fails a different leg at
+says that it skipped the probe. Until HTML Viewer's stop, WebView's
+sandboxed renderer (`com.android.webview:sandboxed_process*`) started and
+logcat has no `Sanity checks are failing after receiving SIGSYS`
+(Chromium's seccomp sandbox: its Trap handler's check of the system call's
+address, `kernel/README.md`), no death of HTML Viewer or the renderer
+(`ActivityManager: Process ... has died`) and no tombstone of either. A hung WebView fails a different leg at
 each multiplier: Android's input ANR comes 5 s times the multiplier
 after the hang, so the ANR leg sees it only at a multiplier of 0 to 2
 (HTML Viewer is then displayed all the same), while at the default 20 the

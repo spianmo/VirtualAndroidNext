@@ -2,10 +2,13 @@
 //
 // The permissions a start needs, settled before the boot (README.md, Host
 // bridges): the guest lists its cameras and sensors once per boot, so the
-// camera, the microphone and the location are decided first. What the
-// switches have on and the user has not answered is asked (each system
-// prompt bounded in time); then GuestPeripheralDecision makes the plan.
-// While the guest runs nothing asks.
+// camera, the microphone, the location and the barometer's Motion &
+// Fitness are decided first. What the switches have on (the barometer:
+// always) and the user has not answered is asked (each system prompt
+// bounded in time); then GuestPeripheralDecision makes the plan. While the
+// guest runs nothing asks but iOS's local network prompt, which iOS shows
+// at the guest's first connection to a local device (no API asks for it
+// ahead).
 import AVFoundation
 import Foundation
 
@@ -30,7 +33,7 @@ extension GuestBridges {
     @MainActor
     func permissions() -> GuestPermissionSnapshot {
         GuestPermissionSnapshot(camera: Self.cameraPermission(), microphone: Self.microphonePermission(),
-                                location: location.permission)
+                                location: location.permission, motion: MotionBridge.motionPermission)
     }
 
     /// Asks what `switches` need and nobody answered yet (each prompt up to
@@ -51,6 +54,9 @@ extension GuestBridges {
         }
         if ask.contains(.location) {
             p.location = await location.requestPermission(seconds: seconds)
+        }
+        if ask.contains(.motion) {
+            p.motion = await MotionBridge.requestMotionPermission(seconds: seconds)
         }
         return GuestPeripheralDecision.plan(switches, p, host)
     }

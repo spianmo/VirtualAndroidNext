@@ -247,4 +247,46 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
     return true;
 }
 
+namespace {
+
+// The settings tool's one line, without its line ending
+std::string one_line(std::string s)
+{
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+GuestSetting ensure_vibrate_input_devices(const GuestShell& shell)
+{
+    GuestSetting r;
+    std::string out, why;
+    if (!shell(kVibrateGet, &out, &why)) {
+        r.detail = "reading it: " + why;
+        return r;
+    }
+    out = one_line(out);
+    if (out.empty() || out.find_first_of("\r\n") != std::string::npos || out.size() > 64) {
+        r.detail = "reading it gave '" + out.substr(0, 64) + "'";
+        return r;
+    }
+    if (out != "null") {
+        r.outcome = GuestSetting::Outcome::Kept;
+        r.detail = out;
+        return r;
+    }
+    if (!shell(kVibrateSet, &out, &why)) {
+        r.detail = "setting it: " + why;
+        return r;
+    }
+    out = one_line(out);
+    if (out != "1") {
+        r.detail = "setting it gave '" + out.substr(0, 64) + "'";
+        return r;
+    }
+    r.outcome = GuestSetting::Outcome::Set;
+    return r;
+}
+
 }  // namespace van::runtime::android

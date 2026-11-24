@@ -30,7 +30,9 @@
 // Without motion hardware (the Simulator) the acceleration is gravity
 // synthesized from the device's physical orientation (UIDevice), as the
 // Android emulator's virtual sensors do, so the guest's auto-rotate works;
-// macOS feeds nothing (the guest keeps its sensors at rest).
+// macOS feeds nothing (the guest keeps its sensors at rest). The barometer
+// needs Motion & Fitness, settled before the boot (GuestPermissions); a
+// start offers what its plan allows (setAllowed), the rest is never fed.
 import Foundation
 import simd
 #if os(iOS)
@@ -54,8 +56,11 @@ final class MotionBridge: @unchecked Sendable {
     private var foreground = true
     private var orientation = DeviceOrientation.portrait
     private var samples: [GuestSensor: UInt64] = [:]
-    /// The sensors this host feeds (GuestSensor bits)
+    private var allowed: UInt64 = 0   // this start's (lock)
+    /// The sensors this host can feed (GuestSensor bits)
     let offered: UInt64
+    /// The barometer needs the Motion & Fitness permission
+    let pressureNeedsPermission: Bool
     let synthetic: Bool
 
 #if os(iOS)
@@ -77,6 +82,7 @@ final class MotionBridge: @unchecked Sendable {
         self.output = output
         var mask: UInt64 = 0
         var synthetic = false
+        var pressurePermission = false
 #if os(iOS)
         if manager.isAccelerometerAvailable {
             mask |= GuestSensor.acceleration.bit
@@ -90,20 +96,64 @@ final class MotionBridge: @unchecked Sendable {
         if manager.isMagnetometerAvailable { mask |= GuestSensor.magneticField.bit }
         if manager.isDeviceMotionAvailable { mask |= GuestSensor.orientation.bit }
         if CMAltimeter.isRelativeAltitudeAvailable() {
-            let status = CMAltimeter.authorizationStatus()
-            if status != .denied && status != .restricted { mask |= GuestSensor.pressure.bit }
+            mask |= GuestSensor.pressure.bit
+            pressurePermission = true
         }
 #endif
         offered = mask
+        pressureNeedsPermission = pressurePermission
         self.synthetic = synthetic
+    }
+
+    /// The sensors a start offers (its plan's), before van_vm_start()
+    func setAllowed(_ mask: UInt64) {
+        lock.lock()
+        allowed = mask & offered
+        lock.unlock()
+    }
+
+    /// The barometer's Motion & Fitness permission now
+    static var motionPermission: GuestPermission {
+#if os(iOS)
+        switch CMAltimeter.authorizationStatus() {
+        case .authorized: return .granted
+        case .notDetermined: return .undecided
+        default: return .denied
+        }
+#else
+        return .denied
+#endif
+    }
+
+    /// Asks for Motion & Fitness: its system prompt comes with an
+    /// altimeter's first start, stopped at its first answer (data or an
+    /// error), or after `seconds`
+    static func requestMotionPermission(seconds: Double) async -> GuestPermission {
+#if os(iOS)
+        guard CMAltimeter.isRelativeAltitudeAvailable(), motionPermission == .undecided else { return motionPermission }
+        let probe = AltimeterProbe()
+        _ = await awaitBounded(seconds: seconds) {
+            await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
+                probe.once.arm(k)
+                probe.start()
+            }
+        }
+        probe.stop()
+        return motionPermission
+#else
+        return .denied
+#endif
     }
 
     // ---- the guest's enables (the pipe services' thread: return at once) ----
 
     /// The guest turned a sensor on (at its fastest client's period) or off
     func setEnabled(_ sensor: GuestSensor, on: Bool, periodMs: UInt32) {
-        guard offered & sensor.bit != 0 else { return }
         lock.lock()
+        guard allowed & sensor.bit != 0 else {
+            lock.unlock()
+            return
+        }
         if on {
             wanted[sensor] = max(Self.minimumPeriodMs, periodMs == 0 ? 200 : periodMs)
         } else {
@@ -318,8 +368,9 @@ final class MotionBridge: @unchecked Sendable {
     }
 
     // The Simulator: gravity from the device's physical orientation, pushed
-    // when it changes and once a second (the guest reports the latest value
-    // at its own period)
+    // when it changes and once a second, the orientation read again then
+    // (a turn whose notification did not come is not missed for long; the
+    // guest reports the latest value at its own period)
     private func reconfigureSynthetic(_ s: [GuestSensor: UInt32]) {
         if s[.acceleration] != nil {
             guard synthTimer == nil else { return }
@@ -328,7 +379,15 @@ final class MotionBridge: @unchecked Sendable {
             }
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
             timer.schedule(deadline: .now() + .milliseconds(100), repeating: .seconds(1))
-            timer.setEventHandler { [weak self] in self?.emitSynthetic() }
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if !self.orientationChanged() { self.emitSynthetic() }
+                    }
+                }
+            }
             timer.resume()
             synthTimer = timer
         } else if let timer = synthTimer {
@@ -348,7 +407,7 @@ final class MotionBridge: @unchecked Sendable {
             device.beginGeneratingDeviceOrientationNotifications()
             orientationObserver = NotificationCenter.default.addObserver(
                 forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.orientationChanged() }
+                    MainActor.assumeIsolated { _ = self?.orientationChanged() }
                 }
             orientationChanged()
         } else if let o = orientationObserver {
@@ -358,8 +417,11 @@ final class MotionBridge: @unchecked Sendable {
         }
     }
 
+    /// The device's orientation read again: true when it changed (and was
+    /// pushed)
     @MainActor
-    private func orientationChanged() {
+    @discardableResult
+    private func orientationChanged() -> Bool {
         let o: DeviceOrientation
         switch UIDevice.current.orientation {
         case .portrait: o = .portrait
@@ -375,6 +437,7 @@ final class MotionBridge: @unchecked Sendable {
         if o != .unknown { orientation = o }
         lock.unlock()
         if changed { emitSynthetic() }
+        return changed
     }
 
     private func emitSynthetic() {
@@ -388,3 +451,21 @@ final class MotionBridge: @unchecked Sendable {
     private func schedule() {}
 #endif
 }
+
+#if os(iOS)
+/// An altimeter started only for its permission's prompt
+private final class AltimeterProbe: @unchecked Sendable {
+    let once = ResumeOnce<Void>()
+    private let altimeter = CMAltimeter()
+    private let queue = OperationQueue()
+
+    func start() {
+        altimeter.startRelativeAltitudeUpdates(to: queue) { [once] _, _ in once.resume(()) }
+    }
+
+    func stop() {
+        altimeter.stopRelativeAltitudeUpdates()
+        once.resume(())
+    }
+}
+#endif

@@ -3,13 +3,15 @@
 // The guest's start as a user makes it (the Device tab, then Start), with
 // the system's permission prompts the start may show before the boot
 // (README.md, Host bridges: the camera, the microphone, the location the
-// instance's switches allow) answered with Allow (in English or in
-// Simplified Chinese, the device's language). scripts/test.sh grants
-// them in the Simulator beforehand (simctl privacy), so none shows there;
-// on an iPhone the first start asks. The guest screen's elements are found
-// by identifier (the app is localized); the states before the boot by the
-// guest's state details shown over the display, which stay English
-// (GuestSession.detail). Shared by the guest's UI tests.
+// instance's switches allow, and Motion & Fitness for a device's
+// barometer) answered with Allow or OK (in English or in Simplified
+// Chinese, the device's language). scripts/test.sh grants them in the
+// Simulator beforehand (simctl privacy; it has no barometer), so none
+// shows there; on an iPhone the first start asks. The guest screen's
+// elements are found by identifier (the app is localized); the states
+// before the boot by the guest's state details shown over the display,
+// which stay English (GuestSession.detail). Shared by the guest's UI
+// tests.
 import Foundation
 import XCTest
 

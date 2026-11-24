@@ -142,20 +142,50 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(MotionBridge.gravity(.unknown), [0, g, 0])
     }
 
-    /// Core Motion's identity attitude (x magnetic north, z up; the phone
-    /// flat, its top to the west): Android's azimuth 270, pitch 0, roll 0
+    /// Core Motion's attitude (device to its reference frame: x magnetic
+    /// north, y west, z up) of a phone whose top points to `heading`
+    /// (degrees clockwise from north), raised by `pitch` degrees, its right
+    /// edge level; and the gravity it reads (in g, the device's axes)
+    private static func attitude(heading: Double, pitch: Double) -> (q: SIMD4<Double>, gravity: SIMD3<Double>) {
+        let h = heading * .pi / 180, p = pitch * .pi / 180
+        // the device's axes in east, north, up
+        let x = SIMD3(cos(h), -sin(h), 0)
+        let y = SIMD3(sin(h) * cos(p), cos(h) * cos(p), sin(p))
+        let z = simd_cross(x, y)
+        let nwu = { (v: SIMD3<Double>) in SIMD3(v.y, -v.x, v.z) }
+        let q = simd_quatd(simd_double3x3(columns: (nwu(x), nwu(y), nwu(z))))
+        return (SIMD4(q.imag.x, q.imag.y, q.imag.z, q.real), -SIMD3(x.z, y.z, z.z))
+    }
+
+    /// Android's orientation (azimuth, pitch, roll) of the phone flat with
+    /// its top to the west (Core Motion's identity: 270, 0, 0), to the
+    /// north (0) and turned clockwise to the east (90); of one tilted 60
+    /// degrees with its top to the west (270, -60, 0), also when its
+    /// attitude comes the other way round (conjugated), which only its
+    /// gravity tells apart
     func testOrientationDegrees() {
-        let q = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0, 1), gravity: SIMD3(0, 0, -1))
-        let o = MotionBridge.orientationDegrees(q)
-        XCTAssertEqual(o[0], 270, accuracy: 0.01)
-        XCTAssertEqual(o[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o[2], 0, accuracy: 0.01)
-        // the same attitude given the other way round: the gravity decides
-        let flipped = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0.7071068, 0.7071068),
-                                                   gravity: SIMD3(0, 0, -1))
-        let o2 = MotionBridge.orientationDegrees(flipped)
-        XCTAssertEqual(o2[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o2[2], 0, accuracy: 0.01)
+        func degrees(_ a: SIMD4<Double>, _ g: SIMD3<Double>) -> [Float] {
+            MotionBridge.orientationDegrees(MotionBridge.androidRotation(attitude: a, gravity: g))
+        }
+        func check(_ o: [Float], _ want: [Float], _ what: String) {
+            XCTAssertEqual(o[0], want[0], accuracy: 0.05, "\(what): azimuth \(o)")
+            XCTAssertEqual(o[1], want[1], accuracy: 0.05, "\(what): pitch \(o)")
+            XCTAssertEqual(o[2], want[2], accuracy: 0.05, "\(what): roll \(o)")
+        }
+        check(degrees(SIMD4(0, 0, 0, 1), SIMD3(0, 0, -1)), [270, 0, 0], "identity")
+        for (heading, azimuth) in [(0.0, Float(0)), (90, 90), (180, 180), (270, 270)] {
+            let a = Self.attitude(heading: heading, pitch: 0)
+            let o = degrees(a.q, a.gravity)
+            XCTAssertEqual(min(abs(o[0] - azimuth), 360 - abs(o[0] - azimuth)), 0, accuracy: 0.05,
+                           "flat, top to \(heading): azimuth \(o)")
+        }
+        let tilted = Self.attitude(heading: 270, pitch: 60)
+        check(degrees(tilted.q, tilted.gravity), [270, -60, 0], "tilted")
+        let conjugated = SIMD4(-tilted.q.x, -tilted.q.y, -tilted.q.z, tilted.q.w)
+        // the conjugate's up (its matrix's third row) is against the gravity here
+        let m = simd_matrix3x3(simd_quatd(ix: conjugated.x, iy: conjugated.y, iz: conjugated.z, r: conjugated.w))
+        XCTAssertLessThan(simd_dot(SIMD3(m.columns.0.z, m.columns.1.z, m.columns.2.z), -tilted.gravity), 0)
+        check(degrees(conjugated, tilted.gravity), [270, -60, 0], "tilted, conjugated")
     }
 
     // ---- the camera ----
@@ -295,6 +325,56 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual((0..<8).map { both[$0] }, [0.5, -0.5, 0, 0, 0, 0, 0, 0])
     }
 
+    /// The engines a stream's change touches: its own direction's only;
+    /// both when the session's category changes (the microphone starts or
+    /// stops recording) or nothing is wanted
+    func testEngineChange() {
+        typealias C = AudioBridge.EngineChange
+        let s48 = AudioBridge.Stream(rate: 48000, channels: 2), s44 = AudioBridge.Stream(rate: 44100, channels: 2)
+        let m48 = AudioBridge.Stream(rate: 48000, channels: 1)
+        func change(_ running: (AudioBridge.Stream?, AudioBridge.Stream?), _ records: Bool,
+                    _ want: (AudioBridge.Stream?, AudioBridge.Stream?), _ wantRecords: Bool) -> C {
+            AudioBridge.engineChange(running: running, records: records, want: want, wantRecords: wantRecords)
+        }
+        // the guest's sounds start and stop the speaker while the microphone records: it runs on
+        XCTAssertEqual(change((nil, m48), true, (s48, m48), true), C(startSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (nil, m48), true), C(stopSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (s44, m48), true), C(stopSpeaker: true, startSpeaker: true))
+        // the microphone stops or starts recording while the speaker plays: the category changes
+        XCTAssertEqual(change((s48, m48), true, (s48, nil), false), C(stopSpeaker: true, stopMic: true, startSpeaker: true))
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), true), C(stopSpeaker: true, startSpeaker: true, startMic: true))
+        // a synthetic microphone records nothing: neither direction touches the other
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), false), C(startMic: true))
+        XCTAssertEqual(change((s48, m48), false, (nil, m48), false), C(stopSpeaker: true))
+        // the same streams: nothing; nothing wanted: everything stops
+        XCTAssertEqual(change((s48, m48), true, (s48, m48), true), C())
+        XCTAssertEqual(change((s48, m48), true, (nil, nil), false), C(stopSpeaker: true, stopMic: true))
+        XCTAssertEqual(change((nil, nil), false, (nil, nil), false), C())
+    }
+
+    /// The guest's sounds start and stop the speaker three times while the
+    /// microphone takes: the speaker's engine starts each time, the
+    /// microphone's (where it is the synthetic tone) once
+    func testSpeakerChangesKeepTheMicrophone() {
+        let box = GuestSinkBox()
+        box.sink = RecordingSink()
+        let audio = AudioBridge(output: box)
+        audio.setTakes(speaker: true, microphone: true)
+        audio.stream(.microphone, on: true, rate: 48000, channels: 1)
+        for _ in 0..<3 {
+            audio.stream(.speaker, on: true, rate: 48000, channels: 2)
+            audio.settle()
+            audio.stream(.speaker, on: false, rate: 0, channels: 0)
+            audio.settle()
+        }
+        let c = audio.counts
+        XCTAssertEqual(c.speakerStarts, 3)
+        if audio.microphoneSynthetic {
+            XCTAssertEqual(c.microphoneStarts, 1, "the microphone ran on")
+        }
+        audio.stopAllNow()
+    }
+
     /// The Simulator's microphone: a tone, every channel the same, its
     /// phase carried from one block to the next
     func testTone() {
@@ -316,19 +396,32 @@ final class GuestBridgesTests: XCTestCase {
 
     // ---- the decision before a boot ----
 
-    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided)
-    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted)
+    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided,
+                                                    motion: .undecided)
+    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted,
+                                                  motion: .granted)
+    /// An iPhone's: two cameras; accelerometer, gyroscope, magnetometer and
+    /// barometer, which needs Motion & Fitness
+    private let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111,
+                                               pressureNeedsPermission: true)
 
     func testDecisionAsksOnlyWhatIsOnAndUndecided() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
-        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone), [.camera, .microphone, .location])
+        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone),
+                       [.camera, .microphone, .location, .motion])
         XCTAssertEqual(GuestPeripheralDecision.requests(all, granted, iphone), [])
         var off = GuestPeripheralSwitches()
         off.camera = false
         off.microphone = false
         off.location = false
-        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [])
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [.motion],
+                       "the barometer's Motion & Fitness: the sensors have no switch")
+        var motionDenied = undecided
+        motionDenied.motion = .denied
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, motionDenied, iphone), [])
+        var noBarometer = iphone
+        noBarometer.sensors &= ~GuestSensor.pressure.bit
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, noBarometer), [])
         // the Simulator: a synthetic camera and microphone need no permission
         var simulator = GuestHostCapabilities(cameras: [synthetic], sensors: GuestSensor.acceleration.bit)
         simulator.microphoneSynthetic = true
@@ -339,7 +432,6 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     func testDecisionPlans() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
         let full = GuestPeripheralDecision.plan(all, granted, iphone)
         XCTAssertEqual(full.cameras, [realBack, realFront])
@@ -348,17 +440,28 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(full.sensors, 0b1000_0111)
         XCTAssertTrue(full.notes.isEmpty)
 
-        // denied: no host camera (the guest's own test camera stays), silence, no fix
-        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied)
+        // denied: no host camera (the guest's own test camera stays), silence, no fix, no barometer
+        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied, motion: .denied)
         let none = GuestPeripheralDecision.plan(all, denied, iphone)
         XCTAssertEqual(none.cameras, [])
         XCTAssertFalse(none.microphone)
         XCTAssertFalse(none.location)
         XCTAssertTrue(none.speaker)
         XCTAssertEqual(none.audioBits, 1)
-        XCTAssertEqual(none.notes.count, 3)
+        XCTAssertEqual(none.sensors, 0b0000_0111, "no barometer without Motion & Fitness")
+        XCTAssertEqual(none.notes.count, 4)
+        XCTAssertTrue(none.notes.contains { $0.hasPrefix("barometer: not allowed") })
         // unanswered counts as not allowed for this start
-        XCTAssertEqual(GuestPeripheralDecision.plan(all, undecided, iphone).cameras, [])
+        let unanswered = GuestPeripheralDecision.plan(all, undecided, iphone)
+        XCTAssertEqual(unanswered.cameras, [])
+        XCTAssertEqual(unanswered.sensors, 0b0000_0111)
+        // only the barometer depends on it
+        var noMotion = granted
+        noMotion.motion = .denied
+        let rest = GuestPeripheralDecision.plan(all, noMotion, iphone)
+        XCTAssertEqual(rest.sensors, 0b0000_0111)
+        XCTAssertEqual(rest.cameras, [realBack, realFront])
+        XCTAssertEqual(rest.notes, ["barometer: not allowed (Settings > Privacy > Motion & Fitness)"])
 
         // the switches off: nothing, however allowed
         var off = GuestPeripheralSwitches()
@@ -436,6 +539,9 @@ final class GuestBridgesTests: XCTestCase {
         } else {
             XCTAssertEqual(bridges.motion.enabled, [:], "a sensor this host does not feed")
         }
+        // a sensor the plan does not offer (here: the gyroscope) is never fed
+        sensorEnable(host.opaque, GuestSensor.gyroscope.rawValue, 1, 20)
+        XCTAssertNil(bridges.motion.enabled[.gyroscope], "not in this start's plan")
         locationEnable(host.opaque, 1)
         XCTAssertTrue(bridges.location.isEnabled)
         audioStream(host.opaque, 0, 1, 48000, 2)

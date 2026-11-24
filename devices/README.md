@@ -257,7 +257,9 @@ memory the device does not own); the device calls it with its lock held.
   not exist or the wrong state, NOT_SUPP for an unsupported format, rate,
   channel count or feature and for the control elements' and unknown
   requests); event buffers stay with the driver. An I/O message of a
-  stream with parameters waits in its stream (BAD_MSG at once otherwise);
+  stream with parameters, with at most the stream's buffer of frames
+  (SET_PARAMS' `buffer_bytes`), waits in its stream (BAD_MSG at once
+  otherwise);
   a running stream completes them on the `Clock` through the
   `Scheduler`, as the image's tinyalsa HAL (whose threads keep to the
   guest's clock) needs them: an output message when its end is reached,
@@ -266,9 +268,11 @@ memory the device does not own); the device calls it with its lock held.
   stream's start (the lead and the host's quantum); the guest's last
   queued message is held, at most 200 ms, until it queues another, so a
   guest that falls behind sees no xrun (ALSA's playback drained or
-  capture full) and no stream restart; a stream whose cursor fell more
-  than 60 ms behind (an underrun, an overrun) goes on from now without a
-  burst and an input stream drops what the backend holds; STOP keeps the
+  capture full) and no stream restart; a stream whose next message came
+  due more than 60 ms before now (an underrun, an overrun; a period
+  longer than that, up to the driver's 80 ms, is due only at its end)
+  goes on from now without a burst and an input stream drops what the
+  backend holds; STOP keeps the
   messages, PREPARE, SET_PARAMS and RELEASE complete them before they
   answer. Pacing ported from the previous VirtualAndroid project's
   `hw/android/va_audio.c`. The embedder's `SoundBackend` gets each
@@ -378,7 +382,10 @@ memory the device does not own); the device calls it with its lock held.
     every command the HAL sends gets its whole reply at once (the HAL waits
     3 s for each, then reopens the port), `+CME ERROR: 10` for the SIM's,
     `+CME ERROR: 30` for the network's (operator, calls, USSD, data),
-    `+CMS ERROR: 302` for SMS, `+CME ERROR: 4` (plain `ERROR` before
+    for SMS `+CME ERROR: 10` to delete (AT+CMGD, no SIM storage), `OK` to
+    an acknowledgement (AT+CNMA) and `+CMS ERROR: 302` otherwise (AT+CMGS
+    and AT+CMGW, which the HAL takes only as the `> ` prompt, the one
+    exception: Android sends no SMS without a SIM), `+CME ERROR: 4` (plain `ERROR` before
     `AT+CMEE=1`) for any other command and for garbage; never registered
     (state 0: "No service"). State: radio power (AT+CFUN, off at start, a
     change reports the registration state unsolicited), CMEE and the
@@ -421,8 +428,9 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
   opcode, the vendor group's among them (the stack's
   LE_GET_VENDOR_CAPABILITIES, 0xfd53, once per enable), gets Command
   Complete with Unknown HCI Command (0x01), which the stack accepts.
-  Supported Commands lists the table's commands of octets 0..34
-  (Bluetooth 4.2 and LE Data Length) but LE Channel Sounding (OGF 0x08,
+  Supported Commands lists the table's commands of octets 0..34 and LE
+  Read Maximum Data Length (bit 353; Bluetooth 4.2 and LE Data Length;
+  not LE privacy's 350..352, which is not offered) but LE Channel Sounding (OGF 0x08,
   OCF 0x089..0x096, bits of Core 6.0 that the removal of AMP freed).
   Every event lets the host send one more command.
 - Modelled: reset (the stack's settings and every procedure end; also at
@@ -548,7 +556,9 @@ The vsock, pipe-over-vsock, net, hwsim, console and virtio-snd tests also run
 host threads against the device (`devices-virtio_snd`: the control
 queries, a stream's states, paced output and input on a manual clock,
 the input's lead and pre-roll, the last message held, underrun, overrun,
-a backend that takes nothing, BAD_MSG, the flushes, then real time on two
+periods longer than the gap (output 70 and 80 ms, input 80 ms, with the
+timer late), a backend that takes nothing, BAD_MSG (a message over the
+stream's buffer too), the flushes, then real time on two
 loops with host threads and the transport destroyed with messages in
 flight), and `devices-teardown`
 destroys transports and the board under host threads; run them under
@@ -559,7 +569,8 @@ server (`-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-fsanitize=thread
 (`tests/data/bt-api37-enable.txt`, recorded on the build server: hci0's
 setup by the kernel, the stack's enable with its vendor command and three
 discoveries) on a manual clock and requires every reply the stack took
-(LE_Rand's bytes and the bitmap's LE Channel Sounding bits aside), and
+(LE_Rand's bytes, the bitmap's LE Channel Sounding bits and its bit 353
+the earlier controller left out aside), and
 checks every table command's reply kind and size, unknown commands,
 inquiries, pages and their cancels, H4 framing, flow control and the
 output limit, the transport's opens and closes, a writer that calls the

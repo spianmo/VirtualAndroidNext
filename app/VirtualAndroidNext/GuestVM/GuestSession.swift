@@ -165,6 +165,12 @@ final class GuestSession: ObservableObject {
     @Published private(set) var peripheralPlan: GuestPeripheralPlan?
     /// The guest's vibrations the haptics played since the last start
     @Published private(set) var vibrations = 0
+    /// Seconds of the guest's sound the speaker played since the last
+    /// start (its frames that were not silent; updated each second while
+    /// the guest runs)
+    @Published private(set) var soundSeconds: Double = 0
+    private var soundBase: Double = 0
+    private var soundWatch: Task<Void, Never>?
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
 
@@ -248,6 +254,8 @@ final class GuestSession: ObservableObject {
         configuration = config
         bootSeconds = nil
         vibrations = 0
+        soundBase = bridges.audio.soundSeconds
+        soundSeconds = 0
         phase = .starting
         detail = "Preparing the instance"
         preparing = true
@@ -484,7 +492,13 @@ final class GuestSession: ObservableObject {
         case Int(VAN_VM_STARTING.rawValue): phase = .starting; detail = "Loading the kernel"
         case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
         case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
-        case Int(VAN_VM_REBOOTING.rawValue): phase = .rebooting; detail = "Rebooting in this process"
+        case Int(VAN_VM_REBOOTING.rawValue):
+            phase = .rebooting
+            detail = "Rebooting in this process"
+            // what the guest turned on is off (vm.h: a run's end may come
+            // without the runtime's offs); the haptics stay open for the
+            // next run
+            bridges.stopAll()
         case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed
@@ -522,9 +536,21 @@ final class GuestSession: ObservableObject {
             }
             startReadback()
         }
+        if phase == .running, soundWatch == nil {
+            soundWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self else { return }
+                    let s = self.bridges.audio.soundSeconds - self.soundBase
+                    if abs(s - self.soundSeconds) >= 0.05 { self.soundSeconds = s }
+                }
+            }
+        }
         if phase != .running {
             readback?.cancel()
             readback = nil
+            soundWatch?.cancel()
+            soundWatch = nil
         }
     }
 
@@ -778,6 +804,15 @@ final class GuestSession: ObservableObject {
     func press(_ code: UInt16) {
         key(code, down: true)
         key(code, down: false)
+    }
+
+    /// A key held down for `seconds` (Power's long press: the power menu)
+    func hold(_ code: UInt16, seconds: Double) {
+        key(code, down: true)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            self?.key(code, down: false)
+        }
     }
 
     /// Committed text (an input method's): US-layout keys, the rest pasted;

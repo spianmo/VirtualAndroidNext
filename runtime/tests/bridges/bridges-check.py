@@ -888,6 +888,7 @@ SPEAKER_RMS_MIN = 30.0
 MIC_RMS_MIN = 1000.0
 AUDIO_SECONDS = 3
 TONAL_WINDOWS_MIN = 50  # 20 ms each: 1 s of the clean tone
+SPEAKER_TONAL_MIN = 150  # 20 ms each: 3 s of the probe's 4 s tone
 # The image's audio HAL (android.hardware.audio@7.1-impl.ranchu) when it
 # finds no sound card: a null sink for the speaker, a tone for the mic
 HAL_FALLBACK = re.compile(r"failed to create alsa (?:sink|source)|creating NullSink|creating a tone source|"
@@ -973,13 +974,19 @@ def check_audio_out(play: str, speaker: str, flinger: str | None, logcat: str | 
               for m in SPEAKER.finditer(read_text(speaker))]
     heard = sum(b[0] for b in blocks)
     silent = sum(b[2] for b in blocks)
-    tonal = sum(b[3] for b in blocks)
-    windows = sum(b[4] for b in blocks)
-    loud = [b[1] for b in blocks if b[3]]
-    say(f"host speaker: {len(blocks)} half seconds ({heard} frames, {silent} in silent runs), {tonal} of {windows} "
-        f"20 ms windows of the 1 kHz tone" + (f" (rms {min(loud):.0f}..{max(loud):.0f})" if loud else ""))
-    if tonal < TONAL_WINDOWS_MIN:
-        say(f"FAIL: fewer than {TONAL_WINDOWS_MIN} windows of the tone reached the host's speaker")
+    # the tone's span: its first half second with a tonal window to its last
+    # (the silence around it is not counted)
+    at = [i for i, b in enumerate(blocks) if b[3]]
+    span = blocks[at[0]:at[-1] + 1] if at else []
+    tonal = sum(b[3] for b in span)
+    windows = sum(b[4] for b in span)
+    loud = [b[1] for b in span if b[3]]
+    say(f"host speaker: {len(blocks)} half seconds ({heard} frames, {silent} in silent runs); the tone's span "
+        f"{len(span)} half seconds: {tonal} of {windows} 20 ms windows of the 1 kHz tone" +
+        (f" (rms {min(loud):.0f}..{max(loud):.0f}; per half second {','.join(str(b[3]) for b in span)})"
+         if loud else ""))
+    if tonal < SPEAKER_TONAL_MIN:
+        say(f"FAIL: fewer than {SPEAKER_TONAL_MIN} windows (3 s) of the guest's 4 s tone reached the host's speaker")
         rc = 1
     if flinger:
         rc |= check_flinger(flinger, "Output", "AUDIO_DEVICE_OUT_SPEAKER")

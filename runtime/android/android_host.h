@@ -39,7 +39,7 @@ struct Embedder {
     // on the device models' event loop, each one still on called off when
     // the run stops, before its stop returns (unless the pipe lock stays
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
-    // the guest's vibrate_input_devices once per instance
+    // the guest's vibrate_input_devices where its data never had it
     // (runtime/README.md, Host bridges).
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process

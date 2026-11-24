@@ -280,9 +280,14 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   them leave the kernel once all are parked; every run gives its RAM back
   when it ends (runtime/README.md, The in-process guest). The
   application's peripherals reach the guest through one versioned struct,
-  `van_vm_host` (cameras, sensors, location, audio directions), and
-  pushes; the runtime calls every enable still on off when a run ends
-  (runtime/README.md, Host bridges).
+  `van_vm_host` (cameras, sensors, location, audio directions, the
+  network; version 2: vibration), and pushes; the runtime calls every
+  enable still on off when a run ends (runtime/README.md, Host bridges).
+  With the host's vibration the Android extension sets the guest's
+  Settings.System `vibrate_input_devices` to 1 through the guest's adbd
+  where the guest's data never had it: the only guest setting the
+  runtime changes, approved by the user (runtime/README.md, Host
+  bridges); the image itself is never changed.
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

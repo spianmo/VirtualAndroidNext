@@ -34,6 +34,8 @@
 	<string>Android's camera apps see this camera while Android runs in the app.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID decides whose finger touches Android's fingerprint sensor.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Android's apps reach devices on this network while Android runs in the app.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Android's location (GPS) follows this device's location while Android runs in the app.</string>
 	<key>NSMicrophoneUsageDescription</key>

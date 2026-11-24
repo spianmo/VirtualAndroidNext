@@ -78,6 +78,24 @@
         }
       }
     },
+    "%@ s" : {
+      "comment" : "Seconds with one decimal",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ s"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 秒"
+          }
+        }
+      }
+    },
     "%@ · %u dpi" : {
       "comment" : "Resolution sheet: the fitted display's size and density",
       "localizations" : {
@@ -1914,6 +1932,24 @@
         }
       }
     },
+    "Hold the power key" : {
+      "comment" : "Power menu: the guest's power key held 1.2 s (Android's power menu)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold the power key"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长按电源键"
+          }
+        }
+      }
+    },
     "Home" : {
       "comment" : "Android's Home key",
       "extractionState" : "manual",
@@ -3162,6 +3198,24 @@
         }
       }
     },
+    "Since the start: Android's vibrations this %@'s haptics played and the seconds of Android's sound its speaker played." : {
+      "comment" : "Guest settings; the host device's model",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Since the start: Android's vibrations this %@'s haptics played and the seconds of Android's sound its speaker played."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自本次启动以来，此 %@ 的触感反馈播放的 Android 振动次数，以及其扬声器播放 Android 声音的秒数。"
+          }
+        }
+      }
+    },
     "Size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3188,6 +3242,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "大小按已分配空间计算；磁盘映像是稀疏文件。没有缓存时，下次启动需联网载入目录。"
+          }
+        }
+      }
+    },
+    "Sound played" : {
+      "comment" : "Guest settings: the seconds of the guest's sound the host's speaker played",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound played"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已播放声音"
           }
         }
       }
@@ -4043,6 +4115,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "振动"
+          }
+        }
+      }
+    },
+    "Vibration and sound" : {
+      "comment" : "A section of the guest settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibration and sound"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "振动与声音"
+          }
+        }
+      }
+    },
+    "Vibrations" : {
+      "comment" : "Guest settings: the guest's vibrations the host's haptics played",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibrations"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "振动次数"
           }
         }
       }

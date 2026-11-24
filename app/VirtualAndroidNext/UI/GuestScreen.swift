@@ -163,6 +163,8 @@ struct GuestScreen: View {
         switch action {
         case .powerKey:
             session.press(GuestKeys.power)
+        case .holdPowerKey:
+            session.hold(GuestKeys.power, seconds: 1.2)
         case .restart:
             settingsShown = false
             // the session holds the restart: it goes on if this screen closes

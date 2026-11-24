@@ -20,7 +20,8 @@
 //  - TX and RX: an I/O message ({le32 stream_id}, the frames, then a
 //    device-writable {le32 status, le32 latency_bytes} at the end) of a
 //    stream with parameters waits in that stream's queue; one of an unknown
-//    stream, of the other direction's or of a stream without parameters is
+//    stream, of the other direction's, of a stream without parameters or
+//    with more frames' bytes than the stream's buffer (SET_PARAMS) is
 //    answered BAD_MSG at once. A running stream completes its messages at
 //    real time (pacing, below); STOP keeps them; PREPARE, SET_PARAMS and
 //    RELEASE complete every one still queued (output: not played; input:
@@ -43,9 +44,11 @@
 // held (Options::hold_ms at most past its time) until it queues another:
 // given back, it would make the guest's ALSA see an xrun (playback
 // drained, capture full) and restart the stream, where a slow guest only
-// falls behind. A stream whose cursor fell more than Options::gap_ms behind
-// now (the guest supplied no buffers: an underrun of the output, an
-// overrun of the input) starts again from now instead of catching up in a
+// falls behind. A stream whose next message came due more than
+// Options::gap_ms before now (the guest supplied no buffers: an underrun
+// of the output, an overrun of the input; a message longer than the gap,
+// up to the driver's 80 ms periods, is due only at its end, so it never
+// counts as one) starts again from now instead of catching up in a
 // burst, and an input stream then drops what the backend holds (stale
 // capture) and begins with the pre-roll again. Completions are the
 // Scheduler's timer callbacks; without a Scheduler they happen only at the

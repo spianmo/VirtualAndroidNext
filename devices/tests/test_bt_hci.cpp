@@ -259,9 +259,14 @@ TEST(supported_commands_of_bluetooth_4_2)
     CHECK(has(283));  // LE_READ_SUPPORTED_STATES
     CHECK(has(222));  // SET_EVENT_MASK_PAGE_2
     for (int i : kChannelSounding) CHECK(!has(i));
-    for (size_t o = 35; o < bits.size(); o++) CHECK_EQ(bits[o], 0u);
+    // LE Data Length's LE_READ_MAXIMUM_DATA_LENGTH (the LE feature is
+    // offered), not LE privacy's 350..352
+    CHECK(has(353));
+    for (int i = 350; i < 353; i++) CHECK(!has(i));
+    CHECK_EQ(bits[35], 1u << 3);
+    for (size_t o = 36; o < bits.size(); o++) CHECK_EQ(bits[o], 0u);
     // every listed bit is a command of the table
-    for (int i = 0; i < 350; i++) {
+    for (int i = 0; i < 360; i++) {
         if (!has(i)) continue;
         bool found = false;
         for (const auto& c : hci_commands()) found |= c.index == i;
@@ -333,8 +338,13 @@ TEST(android17_enable_and_discovery_replayed)
             CHECK_EQ(got[k].code, want[k]->code);
             Bytes expect = want[k]->params;
             if (l.code == kReadLocalCommands) {
-                // the capture's bitmap less LE Channel Sounding
+                // the capture's bitmap less LE Channel Sounding, with LE
+                // Read Maximum Data Length (353), which the earlier
+                // controller left out
                 for (int bit : kChannelSounding) expect[4 + bit / 10] &= static_cast<uint8_t>(~(1u << (bit % 10)));
+                REQUIRE(expect.size() == 68u);
+                CHECK_EQ(expect[4 + 35], 0u);
+                expect[4 + 35] |= 1u << 3;
             }
             if (l.code == kLeRand) {
                 // random: the length and the header only

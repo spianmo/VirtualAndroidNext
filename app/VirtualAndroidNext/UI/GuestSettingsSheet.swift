@@ -7,9 +7,11 @@
 // limit, the guest's frame rate, sampled once a second while shown, and
 // the overlay on the display; the display of its next start; Clipboard:
 // the host's text pasted into the guest;
-// Diagnostics: the log bundle and the renderer's readback as a PNG; then
-// Restart, Stop and Close. The host bridges' sections join between
-// Diagnostics and the power section (hostSections).
+// Diagnostics: the log bundle and the renderer's readback as a PNG;
+// Vibration and sound: the guest's vibrations this device's haptics played
+// and the seconds of the guest's sound its speaker played since the start
+// (the host bridges' sections, hostSections); then Restart, Stop and
+// Close.
 import SwiftUI
 import UIKit
 
@@ -25,6 +27,7 @@ struct GuestSettingsSheet: View {
     @State private var confirmStop = false
 
     private var running: Bool { session.phase == .running }
+    private var host: String { UIDevice.current.localizedModel }
 
     var body: some View {
         NavigationStack {
@@ -264,7 +267,29 @@ struct GuestSettingsSheet: View {
 
     @ViewBuilder
     private var hostSections: some View {
-        EmptyView()
+        Section {
+            HStack {
+                Label("Vibrations", systemImage: "iphone.radiowaves.left.and.right")
+                Spacer()
+                Text(verbatim: "\(session.vibrations)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.vibrations")
+            }
+            HStack {
+                Label("Sound played", systemImage: "speaker.wave.2")
+                Spacer()
+                Text("\(session.soundSeconds, format: .number.precision(.fractionLength(1))) s")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.sound")
+            }
+        } header: {
+            Text("Vibration and sound")
+        } footer: {
+            Text("Since the start: Android's vibrations this \(host)'s haptics played and the seconds of Android's sound its speaker played.",
+                 comment: "Guest settings; the host device's model")
+        }
     }
 
     // ---- power ----

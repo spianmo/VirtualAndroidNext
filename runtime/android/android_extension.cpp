@@ -51,18 +51,16 @@
 // input-device vibrator) go to it from the device models' event loop
 // (vm_host.h, Vibrator), and once the guest's boot completed the guest's
 // Settings.System vibrate_input_devices is set to 1 through its adbd
-// (guest_adb.h) unless the instance's record (<instance>/guest-settings)
-// says that was done for its userdata: the only guest setting the runtime
+// where the guest's data never had it (guest_adb.h,
+// ensure_vibrate_input_devices): the only guest setting the runtime
 // changes, approved by the user.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
 // has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -88,7 +86,6 @@
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
-#include "json.h"
 #include "port_models.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
@@ -296,11 +293,8 @@ struct State {
     bool stopping = false;
     std::thread screenshot_thread;
     // the guest setting vibration needs, once the boot completed: wanted
-    // when the host vibrates and the instance's record does not say it was
-    // done for this userdata (set at init)
+    // when the host vibrates (set at init)
     bool settings_wanted = false;
-    std::string settings_record;  // <instance>/guest-settings
-    std::string settings_line;    // what the record holds once it is done
     std::thread settings_thread;
     std::atomic<bool> settings_cancel{false};
 };
@@ -332,108 +326,49 @@ void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uin
 
 // ---- the guest setting (Settings.System vibrate_input_devices) ----
 
-constexpr const char* kSettingCommand =
-    "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";
 constexpr int kSettingTries = 3;
 constexpr auto kSettingTimeout = std::chrono::seconds(60);
 constexpr auto kSettingRetry = std::chrono::seconds(5);
 
-// A file of at most limit bytes (more: false)
-bool read_small_file(const std::string& path, std::string& out, size_t limit = 1 << 20)
+// At init: whether this run sees to the guest's vibrate_input_devices
+// (the host vibrates)
+void plan_guest_settings(Runtime&)
 {
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char buf[4096];
-    out.clear();
-    ssize_t n;
-    while ((n = read(fd, buf, sizeof(buf))) > 0 && out.size() <= limit) out.append(buf, static_cast<size_t>(n));
-    close(fd);
-    return n == 0 && out.size() <= limit;
-}
-
-bool write_small_file(const std::string& path, const std::string& text)
-{
-    const std::string tmp = path + ".tmp";
-    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return false;
-    bool ok = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
-    ok = fsync(fd) == 0 && ok;
-    ok = close(fd) == 0 && ok;
-    return ok && rename(tmp.c_str(), path.c_str()) == 0;
-}
-
-// The instance's userdata disk (boot.json's role "userdata") as
-// "<device>:<inode>": a data reset (vanimg prepare --reset-data) makes a
-// new file, so a setting recorded for the old one is made again
-std::string userdata_identity(const std::string& boot_json)
-{
-    std::string text, why;
-    van::runtime::json::Value root;
-    if (!read_small_file(boot_json, text) || !van::runtime::json::parse(text, root, &why)) return "unknown";
-    const auto* disks = root.find("disks");
-    if (!disks || !disks->is_array()) return "unknown";
-    for (const auto& d : disks->items()) {
-        const auto* role = d.find("role");
-        const auto* path = d.find("path");
-        if (!role || !path || !role->is_string() || !path->is_string() || role->as_string() != "userdata") continue;
-        struct stat st{};
-        if (stat(path->as_string().c_str(), &st) != 0) return "missing";
-        return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
-               std::to_string(static_cast<unsigned long long>(st.st_ino));
-    }
-    return "none";
-}
-
-// At init: whether this run sets the guest's vibrate_input_devices (the
-// host vibrates, the instance has a boot.json, its record is not this
-// userdata's)
-void plan_guest_settings(Runtime& rt)
-{
-    const std::string& boot_json = rt.config().boot_json;
-    g->settings_wanted = false;
-    if (!proc().vib_fn || boot_json.empty()) return;
-    const size_t slash = boot_json.rfind('/');
-    const std::string dir = slash == std::string::npos ? "." : boot_json.substr(0, slash);
-    g->settings_record = dir + "/guest-settings";
-    g->settings_line = "vibrate_input_devices=1 userdata=" + userdata_identity(boot_json) + "\n";
-    std::string had;
-    if (read_small_file(g->settings_record, had) && had == g->settings_line) {
-        rt.log("android: guest setting vibrate_input_devices: set for this instance's data already");
-        return;
-    }
-    g->settings_wanted = true;
+    g->settings_wanted = proc().vib_fn != nullptr;
 }
 
 // On its own thread, after the boot completed: the setting through the
-// guest's adbd, then the record; bounded, cancelled by the run's stop
+// guest's adbd where its data never had it (guest_adb.h); bounded,
+// cancelled by the run's stop
 void guest_settings_job(Runtime* rt, State* s)
 {
+    using Outcome = van::runtime::android::GuestSetting::Outcome;
     auto* vsock = rt->board().vsock();
     if (!vsock) {
         rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
         return;
     }
-    std::string out, why;
+    const uint32_t port = rt->config().adb_port;
+    auto shell = [vsock, port, s](const std::string& command, std::string* out, std::string* why) {
+        return van::runtime::android::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out,
+                                                  why);
+    };
     for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
         if (i) {
             std::unique_lock lock(s->mu);
             s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
             if (s->settings_cancel.load()) break;
         }
-        if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, kSettingCommand, kSettingTimeout,
-                                                s->settings_cancel, &out, &why)) {
-            rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, why.c_str());
-            continue;
+        const auto r = van::runtime::android::ensure_vibrate_input_devices(shell);
+        if (r.outcome == Outcome::Set) {
+            rt->log("android: guest setting vibrate_input_devices = 1 (the guest's data had none)");
+            return;
         }
-        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-        if (out != "1") {
-            rt->log("android: guest setting vibrate_input_devices: the guest's settings gave '%.64s'", out.c_str());
-            continue;
+        if (r.outcome == Outcome::Kept) {
+            rt->log("android: guest setting vibrate_input_devices: the guest's data has %s, kept", r.detail.c_str());
+            return;
         }
-        if (!write_small_file(s->settings_record, s->settings_line))
-            rt->log("android: guest setting vibrate_input_devices: cannot record it in %s", s->settings_record.c_str());
-        rt->log("android: guest setting vibrate_input_devices = 1 (once for this instance's data)");
-        return;
+        rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, r.detail.c_str());
     }
     if (!s->settings_cancel.load())
         rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);

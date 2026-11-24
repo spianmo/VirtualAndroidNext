@@ -157,6 +157,8 @@ struct GuestPermissionSnapshot: Equatable, Sendable {
     var camera: GuestPermission
     var microphone: GuestPermission
     var location: GuestPermission
+    /// Motion & Fitness: the barometer's (CMAltimeter)
+    var motion: GuestPermission = .undecided
 }
 
 /// What this host has, whatever the user allows
@@ -165,6 +167,9 @@ struct GuestHostCapabilities: Equatable, Sendable {
     var cameras: [GuestCameraInfo]
     /// The sensors the motion bridge feeds (GuestSensor bits)
     var sensors: UInt64
+    /// The barometer among them needs the Motion & Fitness permission (a
+    /// real altimeter)
+    var pressureNeedsPermission = false
     var hasMicrophone = true
     /// The microphone is a synthetic tone (the Simulator): no permission
     var microphoneSynthetic = false
@@ -179,6 +184,7 @@ struct GuestPermissionRequests: OptionSet, Sendable {
     static let camera = GuestPermissionRequests(rawValue: 1)
     static let microphone = GuestPermissionRequests(rawValue: 2)
     static let location = GuestPermissionRequests(rawValue: 4)
+    static let motion = GuestPermissionRequests(rawValue: 8)
 }
 
 /// What one start offers the guest (van_vm_host), and why something the
@@ -210,9 +216,11 @@ struct GuestPeripheralPlan: Equatable, Sendable {
 
 /// The decision before a boot, as a pure state machine: the switches and
 /// the permissions give the questions to ask (only what is on and
-/// undecided; a synthetic camera or microphone needs none), and once
-/// asked, the plan (on only with the permission; a denied camera lists
-/// none, so the guest keeps its own test camera).
+/// undecided; a synthetic camera or microphone needs none; the barometer's
+/// Motion & Fitness whatever the switches, as the sensors have none), and
+/// once asked, the plan (on only with the permission; a denied camera lists
+/// none, so the guest keeps its own test camera; without Motion & Fitness
+/// no barometer).
 enum GuestPeripheralDecision {
     static func requests(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
                          _ host: GuestHostCapabilities) -> GuestPermissionRequests {
@@ -222,6 +230,9 @@ enum GuestPeripheralDecision {
             r.insert(.microphone)
         }
         if switches.location, host.hasLocation, permissions.location == .undecided { r.insert(.location) }
+        if host.pressureNeedsPermission, host.sensors & GuestSensor.pressure.bit != 0, permissions.motion == .undecided {
+            r.insert(.motion)
+        }
         return r
     }
 
@@ -229,6 +240,12 @@ enum GuestPeripheralDecision {
                      _ host: GuestHostCapabilities) -> GuestPeripheralPlan {
         var p = GuestPeripheralPlan()
         p.sensors = host.sensors
+        if host.pressureNeedsPermission, p.sensors & GuestSensor.pressure.bit != 0, permissions.motion != .granted {
+            p.sensors &= ~GuestSensor.pressure.bit
+            p.notes.append(permissions.motion == .denied
+                           ? "barometer: not allowed (Settings > Privacy > Motion & Fitness)"
+                           : "barometer: not answered")
+        }
         p.network = switches.network
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {

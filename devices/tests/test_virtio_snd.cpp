@@ -649,6 +649,51 @@ TEST(underrun_and_overrun_start_again_from_now)
     CHECK_EQ(rig.g.get<int16_t>(late.data), 9);
 }
 
+// Periods longer than the gap (the driver allows up to 80 ms): with the
+// device's pacing, four queued and each completion queued again, the
+// timer a little late (its callbacks run on 0.7 ms steps), they keep to
+// the clock for 2 s with no gap (a cursor check at the head message's
+// start would see a gap at every completion and never complete one)
+TEST(periods_longer_than_the_gap_keep_their_pace)
+{
+    struct Case {
+        bool output;
+        uint32_t period_ms;
+        uint32_t want;  // completions in 2 s
+    };
+    for (const Case k : {Case{true, 70, 28}, Case{true, 80, 25}, Case{false, 80, 25}}) {
+        Rig rig(true, Pacing::device());
+        REQUIRE(rig.probe());
+        const uint32_t stream = k.output ? 0 : 1;
+        const uint32_t frames = 48 * k.period_ms, bytes = frames * 4;  // 48 kHz stereo
+        REQUIRE(rig.set_params(stream, 4 * bytes, bytes, 2, kRate48000) == snd::kStatusOk);
+        REQUIRE(rig.pcm(snd::kPcmPrepare, stream) == snd::kStatusOk);
+        auto queue_one = [&] {
+            if (k.output) rig.tx(0, ramp(size_t{frames} * 2, 0));
+            else rig.rx(1, bytes);
+        };
+        for (int i = 0; i < 4; i++) queue_one();
+        const unsigned q = k.output ? snd::kQueueTx : snd::kQueueRx;
+        REQUIRE(rig.pcm(snd::kPcmStart, stream) == snd::kStatusOk);
+        uint32_t completed = 0;
+        for (uint64_t at = 0; at < 2000 * kMs; at += 700'000) {
+            rig.sched.advance(700'000);
+            for (size_t n = rig.used(q).size(); n; n--) {
+                completed++;
+                queue_one();
+            }
+        }
+        const VirtioSound::Counts c = rig.dev.counts(stream);
+        std::printf("%s %u ms periods: %u completions in 2 s, gaps %llu, late %llu\n", k.output ? "output" : "input",
+                    k.period_ms, completed, static_cast<unsigned long long>(c.gaps),
+                    static_cast<unsigned long long>(c.late));
+        CHECK(completed + 1 >= k.want && completed <= k.want + 1);
+        CHECK_EQ(c.gaps, 0u);
+        CHECK_EQ(c.late, 0u);
+        CHECK_EQ(c.frames, uint64_t{completed} * frames);
+    }
+}
+
 TEST(the_host_not_taking_output_never_stalls_the_guest)
 {
     Rig rig;
@@ -728,6 +773,24 @@ TEST(bad_io_messages_are_answered_at_once)
     CHECK_EQ(rig.dev.counts(0).bad_messages, 4u);
     CHECK_EQ(rig.dev.counts(1).bad_messages, 1u);
     CHECK(!(rig.t.status() & kStatusNeedsReset));
+    // more frames than the stream's buffer (8704 bytes): refused, its
+    // whole buffer never taken
+    Io big = rig.tx(0, ramp(4353, 0));
+    CHECK_EQ(rig.used(snd::kQueueTx).size(), 1u);
+    CHECK_EQ(rig.status_of(big), snd::kStatusBadMsg);
+    REQUIRE(rig.set_params(1, 3840, 960, 1, kRate48000) == snd::kStatusOk);
+    Io big_in = rig.rx(1, 3842);
+    CHECK_EQ(rig.used(snd::kQueueRx).size(), 1u);
+    CHECK_EQ(rig.status_of(big_in), snd::kStatusBadMsg);
+    CHECK_EQ(rig.dev.counts(0).bad_messages, 5u);
+    CHECK_EQ(rig.dev.counts(1).bad_messages, 2u);
+    // a whole buffer is a message (PREPARE gives it back)
+    const Io whole = rig.tx(0, ramp(4352, 0));
+    CHECK(rig.used(snd::kQueueTx).empty());
+    CHECK_EQ(rig.dev.queued(0), 1u);
+    REQUIRE(rig.pcm(snd::kPcmPrepare, 0) == snd::kStatusOk);
+    CHECK_EQ(rig.used(snd::kQueueTx).size(), 1u);
+    CHECK_EQ(rig.status_of(whole), snd::kStatusOk);
     // a message without frames completes when it is due
     REQUIRE(rig.pcm(snd::kPcmPrepare, 0) == snd::kStatusOk);
     REQUIRE(rig.pcm(snd::kPcmStart, 0) == snd::kStatusOk);

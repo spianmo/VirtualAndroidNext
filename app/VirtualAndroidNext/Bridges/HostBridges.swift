@@ -51,7 +51,8 @@ final class GuestBridges: @unchecked Sendable {
 
     /// What this host has, whatever the user allows
     var capabilities: GuestHostCapabilities {
-        GuestHostCapabilities(cameras: camera.available, sensors: motion.offered, hasMicrophone: true,
+        GuestHostCapabilities(cameras: camera.available, sensors: motion.offered,
+                              pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true)
     }
 
@@ -61,6 +62,7 @@ final class GuestBridges: @unchecked Sendable {
         current = plan
         lock.unlock()
         audio.setTakes(speaker: plan.speaker, microphone: plan.microphone)
+        motion.setAllowed(plan.sensors)
     }
 
     var plan: GuestPeripheralPlan? {
@@ -151,7 +153,8 @@ final class GuestBridges: @unchecked Sendable {
             GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))
         }
         // every plan: the haptics play where the device has them (the
-        // runtime then sets the guest's vibrate_input_devices once)
+        // runtime then sets the guest's vibrate_input_devices where its
+        // data never had it)
         h.vibrate = { opaque, durationMs, amplitude in
             GuestBridges.from(opaque).haptics.guestVibrated(durationMs: durationMs, amplitude: amplitude)
         }

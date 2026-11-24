@@ -49,12 +49,16 @@
 #   gps      Camera2, the location client, has the GNSS HAL started (the
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
-#   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s;
+#            then the host holds 80 % discharging (VAN_BRIDGES_BATTERY_HOLD;
+#            from the start without this stage), so no low-battery or
+#            charging sound reaches the audio stages
 #   audio-out
 #            guest-probe plays 4 s of a 1 kHz tone through AAudio (the
 #            guest's audio HAL on the board's virtio-snd: card 0, device
 #            0); the synthetic host's speaker gets the frames and at least
-#            1 s of the tone in its 20 ms windows; dumpsys
+#            3 s of the tone in its 20 ms windows over the tone's span
+#            (its first tonal half second to its last); dumpsys
 #            media.audio_flinger meanwhile has the speaker's output thread
 #            out of standby; the HAL never fell back to its null sink or
 #            tone source (logcat)
@@ -78,16 +82,40 @@
 #            results (not checked: its HTTPS probe needs www.google.com;
 #            the stage reports whether the host reaches Google's probe
 #            addresses; no setting changed)
+#   webview-net
+#            WebView Shell (org.chromium.webview_shell, a WebView) loads a
+#            page from an HTTP server on the host's 127.0.0.1 through the
+#            guest's Wi-Fi (http://10.0.2.2:<port>/): the server serves it
+#            and the page's text shows in the window hierarchy (uiautomator)
+#            within 90 s; until the shell's stop WebView's sandboxed
+#            renderer started and logcat has no "Sanity checks are failing"
+#            (SIGSYS), no death of the shell or the renderer and no tombstone
+#            of either
 #   vibrate  the runtime set the guest's Settings.System
-#            vibrate_input_devices to 1 (its one guest setting) and recorded
-#            it in the instance; three guest vibrations of 300 ms through
+#            vibrate_input_devices to 1 (its one guest setting; the test's
+#            fresh data never had it); three guest vibrations of 300 ms through
 #            VibratorManagerService (cmd vibrator_manager synced oneshot),
 #            which forwards them to the input devices' vibrators, each
 #            reach the host's vibrate() as 300 ms at the amplitude asked
 #            for (200) within 100 ms of the service's record of the vibration, both in
 #            the guest's clock (the host's call pushes a marker to the light
 #            sensor, which guest-probe light reads), and the keyboard's evdev
-#            shows each rumble's play
+#            shows each rumble's play (after a SYN_REPORT written as root:
+#            Android writes the plays without one, so Linux keeps them from
+#            the device's readers until the next); a prebaked click (touch haptic
+#            feedback) is not played on input devices (InputManager's
+#            warning; runtime/README.md, Host bridges: only oneshot and
+#            step waveforms reach the host)
+#   fingerprint
+#            the guest's fingerprint HAL (fingerprint-service.ranchu) on the
+#            runtime's touches (van_vm_fingerprint_touch, the synthetic
+#            host's VAN_BRIDGES_FINGER_FILE): a PIN set (locksettings), a
+#            finger enrolled through Settings' enrolment (finger 1 touched
+#            whenever it asks for a touch; dumpsys fingerprint then has 1
+#            print) within 240 s; on the lock screen finger 2 is rejected
+#            (the HAL's onAuthenticationFailed, the keyguard stays) and
+#            finger 1 unlocks (onAuthenticationSucceeded, no keyguard
+#            within 10 s); then the PIN is cleared
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -134,7 +162,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate modem uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi webview-net vibrate fingerprint modem uwb health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -159,7 +187,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|webview-net|vibrate|fingerprint|modem|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -212,10 +240,15 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
-stop_file=$scratch/stop-request
-rm -f "$stop_file"
+stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold finger_file=$scratch/finger
+rm -f "$stop_file" "$battery_hold" "$finger_file"
+# the host's battery steps (low, charging) end with the battery stage, or
+# never start without it: no low-battery or charging sound in the audio
+# stages
+has battery || : >"$battery_hold"
 start=$(date +%s)
-VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
+	VAN_BRIDGES_FINGER_FILE=$finger_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -496,6 +529,14 @@ stage_battery() {
 		sleep 3
 	done
 	python3 -I -B "$check" battery "$out"/battery-*.txt || fail "battery"
+	# from here on 80 % discharging (the host holds it)
+	: >"$battery_hold"
+	t=$(( $(date +%s) + 30 ))
+	until grep -a -q '^van-run-bridges: battery held at ' "$logs/kernel.log"; do
+		alive
+		before "$t" || fail "the host did not hold its battery"
+		sleep 1
+	done
 	say "battery: PASS"
 }
 
@@ -549,9 +590,8 @@ stage_bluetooth() {
 }
 
 stage_vibrate() {
-	local t dev i reading probing
-	# the runtime's one guest setting, after the boot completed, and its
-	# record in the instance
+	local t dev i reading probing n0 n1
+	# the runtime's one guest setting, after the boot completed
 	t=$(( $(date +%s) + 180 ))
 	until grep -q '^van-rt: android: guest setting vibrate_input_devices = 1' "$logs/runtime.log"; do
 		alive
@@ -561,8 +601,6 @@ stage_vibrate() {
 	grep '^van-rt: android: guest setting ' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
 	[ "$(adb 'settings get system vibrate_input_devices' | tr -d '\r\n')" = 1 ] ||
 		fail "the guest's vibrate_input_devices is not 1"
-	grep -q '^vibrate_input_devices=1 userdata=' "$vm/guest-settings" 2>/dev/null ||
-		fail "the instance has no record of the guest setting"
 	# while the guest's VibratorManagerService vibrates: the keyboard's
 	# event device (its rumble plays) and the light sensor, whose value is
 	# the synthetic host's last vibrate() marker (the host's call in the
@@ -580,6 +618,10 @@ stage_vibrate() {
 		adb 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 300 200' >"$out/vibrate-cmd-$i.txt"
 		sleep 1
 	done
+	# Android writes each play (EV_FF) without a SYN_REPORT, and Linux
+	# passes queued events to the device's readers only at a SYN_REPORT
+	# (or when its queue fills): one, as root, so getevent sees the plays
+	adb "su 0 sendevent $dev 0 0 0" >/dev/null
 	wait "$reading" || true
 	wait "$probing" || true
 	alive
@@ -592,6 +634,15 @@ stage_vibrate() {
 		"$out/getevent.txt" --before "$out/host-vibrate-0.txt" --zone "$(tr -d '\r\n' <"$out/zone.txt")" \
 		--year "$(tr -d '\r\n' <"$out/year.txt")" --duration 300 --count 3 --within 100 --amplitude 200 ||
 		fail "vibrate"
+	# touch and keyboard haptic feedback: Android's InputManager does not
+	# play a prebaked effect on input devices (the documented limit)
+	n0=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
+	adb 'cmd vibrator_manager synced -f -d van-bridges-test prebaked 0' >"$out/vibrate-prebaked.txt"
+	sleep 2
+	n1=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
+	say "vibrate: a prebaked click: InputManager's 'not supported' warnings $n0 -> $n1"
+	[ "${n1:-0}" -gt "${n0:-0}" ] ||
+		fail "a prebaked click was not refused by the input devices: the documented limit changed"
 	say "vibrate: PASS"
 }
 
@@ -606,6 +657,89 @@ wait_uptime() {
 		before "$t" || fail "the guest's uptime did not reach $1 s"
 		sleep 5
 	done
+}
+
+# The synthetic host touches the fingerprint sensor with finger <id> for
+# half a second (its touch done)
+finger() {
+	local n t
+	n=$(grep -a -c "^van-run-bridges: fingerprint: finger $1 up" "$logs/kernel.log" || true)
+	echo "$1" >"$finger_file.tmp"
+	mv "$finger_file.tmp" "$finger_file"
+	t=$(( $(date +%s) + 10 ))
+	until [ "$(grep -a -c "^van-run-bridges: fingerprint: finger $1 up" "$logs/kernel.log" || true)" -gt "${n:-0}" ]; do
+		alive
+		before "$t" || fail "the host did not touch the fingerprint sensor with finger $1"
+		sleep 0.2
+	done
+}
+
+keyguard() { adb 'dumpsys window' | grep -o 'isKeyguardShowing=[a-z]*' | head -n 1 | cut -d= -f2; }
+# The HAL's successes in the guest's log buffer (logged at debug level,
+# which the run's logcat leaves out)
+hal_successes() {
+	adb "logcat -d | grep -c 'fingerprint-service.ranchu: .*onAuthenticationSucceeded'; true" | tr -d '\r\n'
+}
+
+stage_fingerprint() {
+	local t from touches=0 prints n0
+	[ "$(adb 'locksettings set-pin 1111' | tr -d '\r')" = "Pin set to '1111'" ] || fail "no PIN set for the enrolment"
+	adb 'am start -a android.settings.FINGERPRINT_ENROLL' >/dev/null
+	sleep 5
+	# Settings' enrolment: its PIN check, its introduction (MORE until I
+	# AGREE), then a touch whenever it asks for one, until DONE
+	t=$(( $(date +%s) + 240 ))
+	while :; do
+		alive
+		before "$t" || { cat "$out/ui.xml" >&2; fail "the enrolment did not end within 240 s ($touches touches)"; }
+		ui
+		if grep -q 'password_entry' "$out/ui.xml"; then
+			adb 'input text 1111; input keyevent 66' >/dev/null
+		elif grep -q -E 'text="(Touch the sensor|Lift, then touch again)"' "$out/ui.xml"; then
+			finger 1
+			touches=$((touches + 1))
+		elif tap DONE || tap Done; then
+			break
+		else
+			tap 'I AGREE' || tap 'I agree' || tap MORE || tap More || true
+		fi
+		sleep 3
+	done
+	prints=$(adb 'dumpsys fingerprint' | grep -o '"count":[0-9]*' | head -n 1)
+	say "fingerprint: enrolled with $touches touches ($prints)"
+	[ "$prints" = '"count":1' ] || fail "dumpsys fingerprint has no print after the enrolment"
+	# the lock screen: finger 2 rejected, finger 1 unlocks
+	adb 'input keyevent 26' >/dev/null
+	sleep 3
+	adb 'input keyevent 26' >/dev/null
+	t=$(( $(date +%s) + 20 ))
+	until [ "$(keyguard)" = true ]; do
+		alive
+		before "$t" || fail "no keyguard after the display went off and on"
+		sleep 1
+	done
+	sleep 2
+	from=$(wc -c <"$logs/logcat.log")
+	finger 2
+	sleep 3
+	[ "$(keyguard)" = true ] || fail "finger 2, never enrolled, unlocked the device"
+	tail -c +$((from + 1)) "$logs/logcat.log" | grep -a -q 'fingerprint-service.ranchu: .*onAuthenticationFailed' ||
+		fail "the HAL did not reject finger 2"
+	n0=$(hal_successes)
+	finger 1
+	t=$(( $(date +%s) + 10 ))
+	until [ "$(keyguard)" = false ]; do
+		alive
+		before "$t" || fail "finger 1 did not unlock the device within 10 s"
+		sleep 1
+	done
+	[ "$(hal_successes)" -gt "${n0:-0}" ] || fail "the HAL did not authenticate finger 1"
+	say "fingerprint: finger 2 rejected on the lock screen, finger 1 unlocked it"
+	adb 'locksettings clear --old 1111' >/dev/null
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	# Settings' enrolment took the front from Camera2: a later stage starts it again
+	camera_on=0
+	say "fingerprint: PASS"
 }
 
 stage_modem() {
@@ -682,22 +816,42 @@ host_http() {
 	echo "${c:-000}"
 }
 
-stage_wifi() {
-	local t port pid ext v
+# The guest's Wi-Fi joined the access point, with its lease (Android's
+# DHCP client) and the connection
+wifi_ready() {
+	local t
 	t=$(( $(date +%s) + 300 ))
 	until grep -q '^van-rt: wifi: station .* joined the access point' "$logs/runtime.log"; do
 		alive
 		before "$t" || fail "the guest's Wi-Fi never joined the access point"
 		sleep 3
 	done
-	say "wifi: $(grep -m 1 '^van-rt: wifi: station .* joined' "$logs/runtime.log" | sed 's/^van-rt: wifi: //')"
-	# the lease (Android's DHCP client) and the connection
 	until adb 'ip -4 addr show wlan0' >"$out/wifi-addr.txt" && grep -q 'inet 10\.0\.2\.16/24' "$out/wifi-addr.txt" &&
 		adb 'cmd wifi status' >"$out/wifi-status.txt" && grep -q 'AndroidWifi' "$out/wifi-status.txt"; do
 		alive
 		before "$t" || { cat "$out/wifi-addr.txt" "$out/wifi-status.txt" 2>/dev/null; fail "no lease of 10.0.2.16 on wlan0 or no connection"; }
 		sleep 5
 	done
+}
+
+# An HTTP server on the host's 127.0.0.1 for <dir>, its log <log> (not in
+# a subshell): its pid in $http_pid, its port in $http_port (empty: none)
+http_pid= http_port=
+http_serve() {
+	timeout 900 python3 -I -B -u -m http.server 0 --bind 127.0.0.1 --directory "$1" </dev/null >"$2" 2>&1 &
+	http_pid=$!
+	http_port=
+	for _ in $(seq 1 50); do
+		http_port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$2" | head -n 1)
+		[ -n "$http_port" ] && break
+		sleep 0.2
+	done
+}
+
+stage_wifi() {
+	local port pid ext v t
+	wifi_ready
+	say "wifi: $(grep -m 1 '^van-rt: wifi: station .* joined' "$logs/runtime.log" | sed 's/^van-rt: wifi: //')"
 	# DNS through 10.0.2.3, the host's resolver: "localhost." (absolute: not
 	# the guest's hosts file) is the host's loopback, which the guest sees
 	# as the host's address, 10.0.2.2
@@ -705,15 +859,8 @@ stage_wifi() {
 	# HTTP from a server on the host's 127.0.0.1, through 10.0.2.2
 	mkdir -p "$scratch/www"
 	head -c 102400 /dev/urandom >"$scratch/www/blob"
-	timeout 900 python3 -I -B -u -m http.server 0 --bind 127.0.0.1 --directory "$scratch/www" \
-		</dev/null >"$scratch/www.log" 2>&1 &
-	pid=$!
-	port=
-	for _ in $(seq 1 50); do
-		port=$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$scratch/www.log" | head -n 1)
-		[ -n "$port" ] && break
-		sleep 0.2
-	done
+	http_serve "$scratch/www" "$scratch/www.log"
+	port=$http_port pid=$http_pid
 	[ -n "$port" ] || { kill "$pid" 2>/dev/null; fail "no HTTP server on the host"; }
 	adb_to "(printf 'GET /blob HTTP/1.0\\r\\n\\r\\n'; sleep 5) | nc -w 20 10.0.2.2 $port" "$out/wifi-local.http"
 	kill "$pid" 2>/dev/null || true
@@ -750,6 +897,50 @@ stage_wifi() {
 		--connectivity "$out/connectivity.txt" --dns "$out/wifi-dns.txt" --dns-want 10.0.2.2 \
 		--local "$out/wifi-local.http" --blob "$scratch/www/blob" "${ext[@]}" || fail "wifi"
 	say "wifi: PASS"
+}
+
+stage_webview_net() {
+	local t port pid nonce from renderer bad w=$scratch/www-webview
+	wifi_ready
+	nonce=van$RANDOM$RANDOM
+	rm -rf "$w"
+	mkdir -p "$w"
+	printf '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width"><title>%s</title></head><body><h1>WebView over Wi-Fi %s</h1><p>%s</p></body></html>\n' \
+		"$nonce" "$nonce" "$nonce" >"$w/page.html"
+	http_serve "$w" "$scratch/www-webview.log"
+	port=$http_port pid=$http_pid
+	[ -n "$port" ] || { kill "$pid" 2>/dev/null; fail "no HTTP server on the host"; }
+	from=$(wc -c <"$logs/logcat.log")
+	adb "am start -W -n org.chromium.webview_shell/.WebViewBrowserActivity -d http://10.0.2.2:$port/page.html" \
+		>"$out/webview-net-start.txt"
+	t=$(( $(date +%s) + 90 ))
+	until adb "f=/data/local/tmp/van-webview.xml; rm -f \$f; uiautomator dump \$f >/dev/null 2>&1; cat \$f" \
+		>"$out/webview-net.xml" && grep -q "$nonce" "$out/webview-net.xml"; do
+		alive
+		before "$t" || {
+			kill "$pid" 2>/dev/null
+			cat "$out/webview-net-start.txt" "$scratch/www-webview.log" >&2
+			fail "the page's text did not show in WebView Shell within 90 s"
+		}
+		sleep 5
+	done
+	sleep 5
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	say "webview-net: $(grep -c "GET /page.html" "$scratch/www-webview.log") requests of the page; its text in the window"
+	grep -q '"GET /page.html HTTP/1.[01]" 200' "$scratch/www-webview.log" || fail "the host's server did not serve the page"
+	# the shell's run before its stop (a file: grep -q's early exit must not end a writer)
+	tail -c +$((from + 1)) "$logs/logcat.log" | tr -d '\r' >"$out/webview-net-logcat.txt"
+	renderer='com\.(google\.)?android\.webview:sandboxed_process'
+	grep -a -q -E "ActivityManager: Start proc [0-9]+:$renderer" "$out/webview-net-logcat.txt" ||
+		fail "WebView's sandboxed renderer did not start"
+	bad=$(grep -a -E "Sanity checks are failing|ActivityManager: Process (org\.chromium\.webview_shell|$renderer)[^ ]* \(pid [0-9]+\) has died|F DEBUG   : Cmdline: .*(webview_shell|webview|sandboxed_process)" \
+		"$out/webview-net-logcat.txt" | sed -n 1,3p || true)
+	[ -z "$bad" ] || fail "WebView Shell or its renderer failed: $bad"
+	adb 'am force-stop org.chromium.webview_shell; input keyevent KEYCODE_HOME' >/dev/null
+	# the shell took the front from Camera2: a later stage starts it again
+	camera_on=0
+	say "webview-net: PASS"
 }
 
 stage_health() {

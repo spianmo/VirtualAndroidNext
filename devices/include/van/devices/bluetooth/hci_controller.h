@@ -22,7 +22,8 @@
 //    LE_GET_VENDOR_CAPABILITIES 0xfd53): Command Complete with Unknown HCI
 //    Command (0x01).
 //  - Supported Commands lists the table's commands of Bluetooth 4.2 and LE
-//    Data Length (octets 0..34, index below 350) but LE Channel Sounding
+//    Data Length (octets 0..34, index below 350, and LE Read Maximum Data
+//    Length, 353; not LE privacy's 350..352, which is not offered) but LE Channel Sounding
 //    (OGF 0x08, OCF 0x089..0x096, which Core 6.0 placed in bits the removal
 //    of AMP freed), so the stack never sends a command that has no answer.
 //  - Modelled: reset; identity, buffers, features, BD_ADDR; local name,

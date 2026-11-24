@@ -139,8 +139,12 @@ final class GuestUITests: XCTestCase {
         XCTAssertGreaterThan(before, 0.2, "the launcher on the display (lit share \(before))")
         let placed = openPanel(app).frame
         tapPower(app, "guest.close")
+        // the Device tab's button is in the hierarchy under the guest
+        // screen: tapped once the screen's dismissal left it hittable
         let show = app.buttons["device.show"]
-        XCTAssertTrue(show.waitForExistence(timeout: 20), "Show Android")
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true && isHittable == true"),
+                                                 object: show)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 20), .completed, "Show Android, hittable")
         show.tap()
         XCTAssertTrue(display.waitForExistence(timeout: 20), "the display again")
         Thread.sleep(forTimeInterval: 2)

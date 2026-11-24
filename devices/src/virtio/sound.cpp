@@ -385,8 +385,13 @@ void VirtioSound::io(VirtioTransport& t, unsigned index)
         uint32_t id = UINT32_MAX;
         if (c.readable_bytes >= snd::kXferSize) c.read(m, 0, &id, sizeof id);
         Stream* s = id < snd::kStreams && streams_[id].direction == want ? &streams_[id] : nullptr;
+        // the frames' bytes: at most the stream's buffer (the host's
+        // scratch is sized from them)
+        const uint64_t data = want == snd::kDirectionOutput
+                                  ? (c.readable_bytes >= snd::kXferSize ? c.readable_bytes - snd::kXferSize : 0)
+                                  : (c.writable_bytes >= snd::kIoStatusSize ? c.writable_bytes - snd::kIoStatusSize : 0);
         if (!s || !s->has_params || c.writable_bytes < snd::kIoStatusSize ||
-            c.writable_bytes > UINT32_MAX || c.readable_bytes > UINT32_MAX) {
+            c.writable_bytes > UINT32_MAX || c.readable_bytes > UINT32_MAX || data > s->buffer_bytes) {
             streams_[want == snd::kDirectionOutput ? snd::kStreamOutput : snd::kStreamInput].counts.bad_messages++;
             log(LogLevel::GuestError, kLog, "%s message for stream %u refused", name(want), id);
             uint32_t written = 0;
@@ -400,8 +405,6 @@ void VirtioSound::io(VirtioTransport& t, unsigned index)
             answered = true;
             continue;
         }
-        const uint64_t data = want == snd::kDirectionOutput ? c.readable_bytes - snd::kXferSize
-                                                            : c.writable_bytes - snd::kIoStatusSize;
         Message msg;
         msg.chain = c;
         msg.frames = static_cast<uint32_t>(data / s->frame_bytes());
@@ -496,7 +499,14 @@ void VirtioSound::pace(VirtioTransport& t)
         if (s.state != State::Running || s.queue.empty()) continue;
         const bool output = s.direction == snd::kDirectionOutput;
         const bool holding = s.hold_since && s.queue.size() == 1;
-        if (!holding && now > s.origin_ns + frames_ns(s, s.frames) + gap) {
+        const int64_t ahead = lead[output ? 0 : 1];
+        // a message's due time: its end, less the direction's lead
+        auto due_at = [ahead](uint64_t end) {
+            return ahead >= 0 ? (end > uint64_t(ahead) ? end - uint64_t(ahead) : 0) : end + uint64_t(-ahead);
+        };
+        if (!holding && now > due_at(s.origin_ns + frames_ns(s, s.frames + s.queue.front().frames)) + gap) {
+            // the head message came due more than the gap ago (a message
+            // longer than the gap is due only after its whole length):
             // the guest left the stream without buffers: from now on, no
             // burst to catch up; capture the host kept meanwhile is stale
             s.origin_ns = now;
@@ -509,8 +519,7 @@ void VirtioSound::pace(VirtioTransport& t)
         while (!s.queue.empty()) {
             const Message& msg = s.queue.front();
             const uint64_t end = s.origin_ns + frames_ns(s, s.frames + msg.frames);
-            const int64_t ahead = lead[output ? 0 : 1];
-            const uint64_t due = ahead >= 0 ? (end > uint64_t(ahead) ? end - uint64_t(ahead) : 0) : end + uint64_t(-ahead);
+            const uint64_t due = due_at(end);
             if (due > now) {
                 next = std::min(next, due);
                 break;
