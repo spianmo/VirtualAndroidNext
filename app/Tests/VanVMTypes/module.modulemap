@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The types of van/vm.h without its library, for the model tests (the
+// host bridges' van_vm_host): module VanVMTypes. The app and the viewer
+// import VanVM instead.
+module VanVMTypes {
+    header "../../../runtime/include/van/vm.h"
+    export *
+}

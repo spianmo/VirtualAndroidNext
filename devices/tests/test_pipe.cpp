@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -353,4 +356,37 @@ TEST(registry)
     CHECK(core.held_by_current_thread());
     core.unlock();
     CHECK(!core.held_by_current_thread());
+}
+
+// A bounded wait for the pipe lock: at once for its owner (re-entrant),
+// false after the timeout while another thread holds it, true once free
+TEST(pipe_lock_within_a_timeout)
+{
+    using namespace std::chrono_literals;
+    PipeCore core;
+    REQUIRE(core.try_lock_for(0ns));
+    REQUIRE(core.try_lock_for(0ns));
+    CHECK(core.held_by_current_thread());
+    core.unlock();
+    core.unlock();
+    CHECK(!core.held_by_current_thread());
+
+    std::atomic<bool> held{false}, release{false};
+    std::thread holder([&] {
+        core.lock();
+        held = true;
+        while (!release) std::this_thread::sleep_for(1ms);
+        core.unlock();
+    });
+    while (!held) std::this_thread::sleep_for(1ms);
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!core.try_lock_for(50ms));
+    const auto waited = std::chrono::steady_clock::now() - t0;
+    CHECK(waited >= 50ms && waited < 5s);
+    CHECK(!core.held_by_current_thread());
+    release = true;
+    CHECK(core.try_lock_for(5s));
+    CHECK(core.held_by_current_thread());
+    core.unlock();
+    holder.join();
 }

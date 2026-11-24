@@ -171,6 +171,23 @@ TEST(options_adb_forward)
     CHECK(c.adb_forward.empty());
 }
 
+// The networks of virtio-net and of the Wi-Fi's access point, by backend name
+TEST(options_network_backends)
+{
+    Config c;
+    std::string err;
+    REQUIRE(parse_config("format = 1\n", nullptr, c, &err));
+    CHECK(c.net_backend.empty() && c.wifi_backend.empty());
+    REQUIRE(parse_config("format = 1\nwifi.backend = slirp\n", nullptr, c, &err));
+    CHECK_EQ(c.wifi_backend, std::string("slirp"));
+    CHECK(c.net_backend.empty());
+    REQUIRE(parse_config("format = 1\nwifi.backend = none\nnet.backend = slirp\n", nullptr, c, &err));
+    CHECK(c.wifi_backend.empty());
+    CHECK_EQ(c.net_backend, std::string("slirp"));
+    CHECK(!parse_config("format = 1\nwifi.backend = Slirp!\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nwifi.backend = slirp\nwifi.backend = none\n", nullptr, c, &err));
+}
+
 TEST(options_device_list)
 {
     Config c;
@@ -181,6 +198,55 @@ TEST(options_device_list)
     CHECK_EQ(c.touchscreens, 0u);
     REQUIRE(parse_config("format = 1\ndevices = none\n", nullptr, c, &err));
     CHECK(!c.console && c.console_ports.empty());
+}
+
+TEST(options_peripheral_devices_and_ports)
+{
+    Config c;
+    std::string err;
+    // Off by default: the test board, every boot.json format.
+    REQUIRE(parse_config("format = 1\n", nullptr, c, &err));
+    CHECK(!c.console2 && !c.sound && !c.wifi && c.console2_ports.empty());
+    // The stock board's second console with its "modem" port (id 1), the
+    // sound and Wi-Fi switches.
+    REQUIRE(parse_config("format = 1\ndevices = vsock console console2 sound wifi\n"
+                         "console2_ports = - port:modem\n",
+                         nullptr, c, &err));
+    CHECK(c.console && c.console2 && c.sound && c.wifi && !c.rng);
+    CHECK(c.wifi_backend.empty());  // the access point off
+    REQUIRE(c.console2_ports.size() == 1);
+    CHECK_EQ(c.console2_ports[0].id, 1u);
+    CHECK_EQ(c.console2_ports[0].name, std::string("modem"));
+    CHECK(!c.console2_ports[0].console);
+    CHECK_EQ(c.console_ports.size(), size_t{4});  // API 37's stock ports stay
+    // console_ports replaces the stock ports (here without "uwb": port 2 unused).
+    REQUIRE(parse_config("format = 1\napi_level = 37\nconsole_ports = hvc hvc - port:bluetooth\n", nullptr, c, &err));
+    REQUIRE(c.console_ports.size() == 3);
+    CHECK(c.console_ports[1].console && c.console_ports[1].id == 1);
+    CHECK(!c.console_ports[2].console && c.console_ports[2].id == 3 && c.console_ports[2].name == "bluetooth");
+    // Ports only for a device that is present.
+    REQUIRE(parse_config("format = 1\ndevices = console\nconsole2_ports = - port:modem\n", nullptr, c, &err));
+    CHECK(!c.console2 && c.console2_ports.empty());
+    std::vector<ConsolePortSpec> ports;
+    REQUIRE(parse_console_ports("hvc hvc:uwb - port:bt", ports, &err));
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[1].console && ports[1].name == "uwb" && ports[2].id == 3);
+    CHECK(parse_console_ports("", ports, &err) && ports.empty());
+    for (const char* bad : {"hvc:", "port:", "port:a port:a", "tty", "port:a/b"}) {
+        CHECK(!parse_console_ports(bad, ports, &err));
+    }
+    // The board's port rules.
+    for (const char* bad : {
+             "format = 1\ndevices = console console2\n",  // console2 without ports
+             "format = 1\ndevices = console console2\nconsole2_ports = hvc\n",  // generic ports only
+             "format = 1\ndevices = console console2\nconsole2_ports = - port:bluetooth\n",  // one name, one port
+             "format = 1\nconsole_ports = hvc nope\n",
+         }) {
+        CHECK(!parse_config(bad, nullptr, c, &err));
+    }
+    REQUIRE(!parse_config("format = 1\ndevices = console console2\nconsole2_ports = - port:bluetooth\n", nullptr, c,
+                          &err));
+    CHECK(err.find("bluetooth") != std::string::npos);
 }
 
 TEST(boot_json_format_1)
@@ -223,6 +289,29 @@ TEST(boot_json_format_2)
     CHECK_EQ(c.display.vsync, 60u);
     CHECK_EQ(c.androidboot.at("androidboot.hardware"), std::string("ranchu"));
     CHECK(c.qemud_props.empty());
+    // A boot.json without the peripheral keys (an older vanimg): all off.
+    CHECK(!c.console2 && !c.sound && !c.wifi && c.console2_ports.empty());
+    // With them: the second console and its ports, sound and Wi-Fi.
+    std::string peripherals = boot;
+    peripherals.insert(peripherals.find("\"touchscreens\""),
+                       R"("console2": true, "console2_ports": [{"id": 1, "name": "modem", "console": false}],
+      "sound": true, "wifi": false, )");
+    REQUIRE(parse_config("format = 1\nboot_json = /inst/boot.json\n", &peripherals, c, &err));
+    CHECK(c.console2 && c.sound && !c.wifi);
+    REQUIRE(c.console2_ports.size() == 1);
+    CHECK_EQ(c.console2_ports[0].id, 1u);
+    CHECK_EQ(c.console2_ports[0].name, std::string("modem"));
+    // The option file's device list wins.
+    REQUIRE(parse_config("format = 1\nboot_json = /inst/boot.json\ndevices = console vsock\n", &peripherals, c,
+                         &err));
+    CHECK(!c.console2 && !c.sound && c.console2_ports.empty());
+    std::string wrong = peripherals;
+    wrong.replace(wrong.find("\"sound\": true"), 13, "\"sound\": 1   ");
+    CHECK(!parse_config("format = 1\nboot_json = /inst/boot.json\n", &wrong, c, &err));
+    wrong = peripherals;
+    wrong.replace(wrong.find("\"modem\""), 7, "\"uwb\"  ");
+    CHECK(!parse_config("format = 1\nboot_json = /inst/boot.json\n", &wrong, c, &err));
+    CHECK(err.find("uwb") != std::string::npos);
     // Format 2 needs the display.
     std::string no_display = boot;
     no_display.replace(no_display.find("\"display\""), 9, "\"dsplay\"");
@@ -285,6 +374,18 @@ TEST(boot_json_from_van_images)
     CHECK_EQ(c.disks[3].path, std::string("/inst/metadata.img"));
     CHECK(c.disks[4].read_only);
     CHECK_EQ(c.vsock_guest_cid, uint64_t{77});
+    CHECK(!c.console2 && !c.sound && !c.wifi);
+    // The peripheral switches and the second console's ports.
+    b.devices.console = true;
+    b.devices.console_ports = van::images::parse_console_ports("hvc hvc hvc:uwb port:bluetooth");
+    b.devices.console2 = true;
+    b.devices.console2_ports = van::images::parse_console_ports("- port:modem");
+    b.devices.sound = true;
+    const std::string text2 = b.to_json();
+    REQUIRE(parse_config("format = 1\nboot_json = /inst/boot.json\n", &text2, c, &err));
+    CHECK(c.console && c.console2 && c.sound && !c.wifi);
+    REQUIRE(c.console_ports.size() == 4 && c.console2_ports.size() == 1);
+    CHECK(c.console2_ports[0].id == 1 && c.console2_ports[0].name == "modem" && !c.console2_ports[0].console);
 }
 #endif
 

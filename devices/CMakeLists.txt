@@ -13,6 +13,7 @@ add_library(van_devices STATIC
     src/event_loop.cpp
     src/fdt.cpp
     src/pl031.cpp
+    src/bluetooth/hci_controller.cpp
     src/ranchu_board.cpp
     src/virtio/split_queue.cpp
     src/virtio/host_link.cpp
@@ -25,11 +26,15 @@ add_library(van_devices STATIC
     src/virtio/vsock_pipe.cpp
     src/virtio/console.cpp
     src/virtio/input.cpp
+    src/virtio/sound.cpp
+    src/virtio/wifi_hwsim.cpp
     src/goldfish/battery.cpp
     src/goldfish/sync.cpp
     src/goldfish/pipe_core.cpp
     src/goldfish/pipe.cpp
     src/goldfish/address_space.cpp
+    src/modem/at_modem.cpp
+    src/uwb/uci_controller.cpp
 )
 add_library(van::devices ALIAS van_devices)
 target_include_directories(van_devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

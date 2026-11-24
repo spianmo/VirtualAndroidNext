@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The in-process guest's host peripherals (vm_host.h).
+#include "vm_host.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace van::runtime::vm {
+
+namespace dev = van::devices;
+
+static_assert(VAN_VM_SENSOR_COUNT == 20, "the sensor ids are the services' (van/services/host.h, VanSensor)");
+
+namespace {
+
+bool fail(std::string* why, const std::string& what)
+{
+    if (why) *why = what;
+    return false;
+}
+
+bool check_camera(const van_vm_camera& c, uint32_t index, std::string* why)
+{
+    const std::string name = "camera " + std::to_string(index);
+    if (c.facing != 0 && c.facing != 1) return fail(why, name + ": facing is 0 (back) or 1 (front)");
+    if (c.orientation_deg != 0 && c.orientation_deg != 90 && c.orientation_deg != 180 && c.orientation_deg != 270)
+        return fail(why, name + ": orientation is 0, 90, 180 or 270");
+    size_t n = 0;
+    for (const auto& s : c.sizes) {
+        if (s.width == 0 && s.height == 0) break;
+        if (s.width < 2 || s.height < 2 || s.width > VAN_VM_CAMERA_MAX_DIM || s.height > VAN_VM_CAMERA_MAX_DIM ||
+            (s.width & 1) || (s.height & 1)) {
+            return fail(why, name + ": size " + std::to_string(s.width) + "x" + std::to_string(s.height) +
+                                 " is not even and 2.." + std::to_string(VAN_VM_CAMERA_MAX_DIM) + " on each side");
+        }
+        n++;
+    }
+    if (!n) return fail(why, name + " has no size");
+    return true;
+}
+
+}  // namespace
+
+bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
+{
+    if (host.version < 1 || host.version > VAN_VM_HOST_VERSION) {
+        return fail(why, "van_vm_host version " + std::to_string(host.version) + ", this runtime takes 1.." +
+                             std::to_string(VAN_VM_HOST_VERSION));
+    }
+    if (host.size < kHostSizes[host.version]) {
+        return fail(why, "van_vm_host is smaller than version " + std::to_string(host.version) + "'s");
+    }
+    van_vm_host h;
+    std::memset(&h, 0, sizeof(h));
+    std::memcpy(&h, &host, std::min<uint64_t>(host.size, sizeof(h)));
+    if (h.sensors >> VAN_VM_SENSOR_COUNT) return fail(why, "a sensor bit past the last sensor");
+    if (h.sensors & ~kHostSensors) {
+        return fail(why, "sensor 15 (rgbc light), 18 (heading) or 19 (off-body detect): the guest's sensor HAL "
+                         "has none of them");
+    }
+    if (h.location > 1) return fail(why, "location is 0 or 1");
+    if (h.camera_count > VAN_VM_MAX_CAMERAS) {
+        return fail(why, "at most " + std::to_string(VAN_VM_MAX_CAMERAS) + " cameras");
+    }
+    for (uint32_t i = 0; i < h.camera_count; i++) {
+        if (!check_camera(h.cameras[i], i, why)) return false;
+    }
+    if (h.audio >> 2) return fail(why, "audio bits past the microphone's");
+    if (h.network > 1) return fail(why, "network is 0 or 1");
+    h.size = sizeof(h);
+    *out = h;
+    return true;
+}
+
+int32_t host_sensor_for(uint64_t host_sensors, int32_t id)
+{
+    if (id < 0 || id >= VAN_VM_SENSOR_COUNT) return -1;
+    if ((host_sensors >> id) & 1) return id;
+    int32_t calibrated = -1;
+    switch (id) {
+    case VAN_VM_SENSOR_MAGNETIC_FIELD_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_MAGNETIC_FIELD;
+        break;
+    case VAN_VM_SENSOR_GYROSCOPE_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_GYROSCOPE;
+        break;
+    case VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED:
+        calibrated = VAN_VM_SENSOR_ACCELERATION;
+        break;
+    default:
+        return -1;
+    }
+    return (host_sensors >> calibrated) & 1 ? calibrated : -1;
+}
+
+bool camera_size_listed(const van_vm_camera& camera, uint32_t width, uint32_t height)
+{
+    for (const auto& s : camera.sizes) {
+        if (s.width == 0 && s.height == 0) break;
+        if (s.width == width && s.height == height) return true;
+    }
+    return false;
+}
+
+bool copy_battery(const van_vm_battery& battery, van_vm_battery* out)
+{
+    if (battery.size < kBatterySizeV1) return false;
+    van_vm_battery b;
+    std::memset(&b, 0, sizeof(b));
+    std::memcpy(&b, &battery, std::min<uint64_t>(battery.size, sizeof(b)));
+    b.size = sizeof(b);
+    *out = b;
+    return true;
+}
+
+dev::goldfish::BatteryState battery_state(const van_vm_battery& battery)
+{
+    dev::goldfish::HostBatteryInfo info;
+    if (battery.percent < 0) {
+        info.ac_online = true;
+        info.charging = false;
+        info.capacity_percent = 100;
+    } else {
+        info.charging = battery.charging != 0;
+        info.ac_online = battery.ac != 0 || info.charging;
+        info.capacity_percent = std::min(battery.percent, 100);
+    }
+    return dev::goldfish::battery_state_from_host(info);
+}
+
+bool valid_location(const van_vm_location& fix)
+{
+    return std::isfinite(fix.latitude_deg) && std::isfinite(fix.longitude_deg) && std::fabs(fix.latitude_deg) <= 90.0 &&
+           std::fabs(fix.longitude_deg) <= 180.0;
+}
+
+bool valid_sensor_event(int32_t sensor, const float* values, uint32_t count)
+{
+    if (sensor < 0 || sensor >= VAN_VM_SENSOR_COUNT || !values || count == 0 || count > kMaxSensorValues) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!std::isfinite(values[i])) return false;
+    }
+    return true;
+}
+
+void LatestFrame::start(uint32_t width, uint32_t height)
+{
+    std::lock_guard lock(mu_);
+    started_ = true;
+    have_ = false;
+    unread_ = false;
+    width_ = width;
+    height_ = height;
+    timestamp_ns_ = 0;
+    nv21_.assign(nv21_size(width, height), 0);
+    counts_ = Counts{};
+}
+
+void LatestFrame::stop()
+{
+    std::lock_guard lock(mu_);
+    started_ = false;
+    have_ = false;
+    unread_ = false;
+    std::vector<uint8_t>().swap(nv21_);
+}
+
+bool LatestFrame::started() const
+{
+    std::lock_guard lock(mu_);
+    return started_;
+}
+
+bool LatestFrame::push(const uint8_t* nv21, size_t len, uint32_t width, uint32_t height, int64_t timestamp_ns)
+{
+    std::lock_guard lock(mu_);
+    if (!started_ || !nv21 || width != width_ || height != height_ || len < nv21_.size()) {
+        counts_.dropped++;
+        return false;
+    }
+    std::memcpy(nv21_.data(), nv21, nv21_.size());
+    timestamp_ns_ = timestamp_ns;
+    have_ = true;
+    unread_ = true;
+    counts_.pushed++;
+    return true;
+}
+
+bool LatestFrame::read(uint8_t* nv21, size_t len, int64_t* timestamp_ns)
+{
+    std::lock_guard lock(mu_);
+    if (!started_ || !have_ || !nv21 || len != nv21_.size()) return false;
+    std::memcpy(nv21, nv21_.data(), len);
+    if (timestamp_ns) *timestamp_ns = timestamp_ns_;
+    counts_.read++;
+    if (unread_) counts_.fresh++;
+    unread_ = false;
+    return true;
+}
+
+LatestFrame::Counts LatestFrame::counts() const
+{
+    std::lock_guard lock(mu_);
+    return counts_;
+}
+
+std::optional<Vibrator::Call> Vibrator::rumble(const dev::virtio::InputRumble& r, uint64_t now_ms)
+{
+    const bool playing = on_ && now_ms < until_ms_;
+    const uint32_t magnitude = std::max(r.strong, r.weak);
+    if (!r.play || magnitude == 0) {
+        // a stop of the effect that plays (a silent play stops any),
+        // before its end
+        if (r.play || r.effect == effect_) on_ = false;
+        if (!playing || on_) return std::nullopt;
+        return Call{0, 0};
+    }
+    // the high byte: Android's 0..255 amplitude a, which EventHub sends
+    // as a << 8 (and a full-scale encoding as a << 8 | a), exactly
+    const uint32_t amplitude = std::max<uint32_t>(1, magnitude >> 8);
+    on_ = true;
+    effect_ = r.effect;
+    if (r.duration_ms < 0) {
+        until_ms_ = UINT64_MAX;
+        return Call{UINT32_MAX, amplitude};
+    }
+    const auto ms = static_cast<uint32_t>(std::max<int32_t>(1, r.duration_ms));
+    until_ms_ = now_ms + ms;
+    return Call{ms, amplitude};
+}
+
+std::optional<Vibrator::Call> Vibrator::off(uint64_t now_ms)
+{
+    const bool playing = on_ && now_ms < until_ms_;
+    on_ = false;
+    if (!playing) return std::nullopt;
+    return Call{0, 0};
+}
+
+}  // namespace van::runtime::vm

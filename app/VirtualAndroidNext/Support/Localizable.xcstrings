@@ -67,6 +67,17 @@
         }
       }
     },
+    "%@ · %u dpi" : {
+      "comment" : "Resolution sheet: the fitted display's size and density",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$u dpi"
+          }
+        }
+      }
+    },
     "%@ · revision %lld" : {
       "comment" : "Device tab: the image's tag, revision",
       "localizations" : {
@@ -249,6 +260,24 @@
         }
       }
     },
+    "%lld fps" : {
+      "comment" : "Frames per second",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld fps"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld fps"
+          }
+        }
+      }
+    },
     "%lld index problems" : {
       "comment" : "A count of problems in the indexes",
       "localizations" : {
@@ -303,6 +332,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 项内核特性"
+          }
+        }
+      }
+    },
+    "%lld s" : {
+      "comment" : "Seconds",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld s"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 秒"
           }
         }
       }
@@ -420,6 +467,24 @@
         }
       }
     },
+    "A new display applies at the guest's next start (Restart)." : {
+      "comment" : "The Android section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A new display applies at the guest's next start (Restart)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新的显示屏尺寸在虚拟机下次启动时生效（重新启动）。"
+          }
+        }
+      }
+    },
     "ABI" : {
       "localizations" : {
         "zh-Hans" : {
@@ -492,6 +557,7 @@
       }
     },
     "Android" : {
+      "comment" : "The guest settings sheet's first section",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -508,6 +574,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android %@（预览版）"
+          }
+        }
+      }
+    },
+    "Android boots in this app; the first boot of a device takes longest." : {
+      "comment" : "Under the progress while the guest boots",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android boots in this app; the first boot of a device takes longest."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在此应用中启动；设备首次启动所需时间最长。"
+          }
+        }
+      }
+    },
+    "Android display" : {
+      "comment" : "The guest's display (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android display"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 显示屏"
           }
         }
       }
@@ -548,6 +650,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "归档文件"
+          }
+        }
+      }
+    },
+    "At the next start" : {
+      "comment" : "The display size of the guest's next start",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "At the next start"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时"
+          }
+        }
+      }
+    },
+    "Back" : {
+      "comment" : "Android's Back key",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Back"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回"
           }
         }
       }
@@ -652,6 +790,42 @@
         }
       }
     },
+    "Booted in" : {
+      "comment" : "The time the guest took to boot",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Booted in"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动用时"
+          }
+        }
+      }
+    },
+    "Booting" : {
+      "comment" : "The guest's state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Booting"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动"
+          }
+        }
+      }
+    },
     "Booting (run %lld)…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -692,6 +866,24 @@
         }
       }
     },
+    "CPU" : {
+      "comment" : "This app's CPU use",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU"
+          }
+        }
+      }
+    },
     "CPU and memory" : {
       "localizations" : {
         "zh-Hans" : {
@@ -703,6 +895,7 @@
       }
     },
     "Cancel" : {
+      "comment" : "Power menu: keep the guest running",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -752,6 +945,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法删除 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "Cannot export the logs: %@" : {
+      "comment" : "An error; the argument is the reason",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cannot export the logs: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法导出日志：%@"
           }
         }
       }
@@ -839,6 +1050,60 @@
         }
       }
     },
+    "Clipboard" : {
+      "comment" : "A section of the guest settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clipboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板"
+          }
+        }
+      }
+    },
+    "Close" : {
+      "comment" : "Power menu and settings: back to the library, the guest keeps running",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "Close goes back to the library; Android keeps running." : {
+      "comment" : "The power section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close goes back to the library; Android keeps running."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭后返回资源库，Android 会继续运行。"
+          }
+        }
+      }
+    },
     "Close to the most the runtime gives now: a busy Android can bring the app near the memory limit of iOS, which then ends it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -855,6 +1120,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "代号"
+          }
+        }
+      }
+    },
+    "Controls" : {
+      "comment" : "The guest screen's control panel (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制面板"
           }
         }
       }
@@ -876,6 +1159,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自定义镜像站"
+          }
+        }
+      }
+    },
+    "Cuts the guest's power, as pulling a phone's battery would." : {
+      "comment" : "What Stop does",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuts the guest's power, as pulling a phone's battery would."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将切断虚拟机的电源，就像拔掉手机电池一样。"
           }
         }
       }
@@ -981,6 +1282,24 @@
         }
       }
     },
+    "Diagnostics" : {
+      "comment" : "A section of the guest settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagnostics"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "诊断"
+          }
+        }
+      }
+    },
     "Disks" : {
       "localizations" : {
         "zh-Hans" : {
@@ -992,6 +1311,7 @@
       }
     },
     "Display" : {
+      "comment" : "The guest's display size",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1002,6 +1322,7 @@
       }
     },
     "Done" : {
+      "comment" : "Closes the guest settings sheet (accessibility)",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1121,6 +1442,24 @@
         }
       }
     },
+    "Export log bundle" : {
+      "comment" : "Share the guest's logs as a zip",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export log bundle"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出日志包"
+          }
+        }
+      }
+    },
     "Extension" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1132,6 +1471,7 @@
       }
     },
     "Failed" : {
+      "comment" : "The guest's state",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1161,12 +1501,59 @@
         }
       }
     },
+    "Fit this screen" : {
+      "comment" : "Resolution sheet: the display that fills the guest screen",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
     "For bringing up the device, not for normal use. SELinux stays enforcing unless this is on (the API 28 and 29 profiles are permissive by themselves); only userdebug images honour it, not the Play Store images (user builds). The timeout multiplier sets ro.hw_timeout_multiplier through the debug ramdisk, which also marks the device unlocked (verified boot orange); it needs API 32 or later, and prepare refuses it on older images." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "用于设备适配调试，不适合日常使用。除非开启此项，SELinux 保持强制模式（API 28 和 29 的配置本身为宽容模式）；只有 userdebug 镜像遵循此设置，Play 商店镜像（user 版本）不遵循。超时倍数通过调试 ramdisk 设置 ro.hw_timeout_multiplier，同时会将设备标记为已解锁（验证启动状态为 orange）；它需要 API 32 或更高版本，较旧的镜像在准备时会拒绝它。"
+          }
+        }
+      }
+    },
+    "Frame rate" : {
+      "comment" : "The guest's frames per second",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frame rate"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "帧速率"
+          }
+        }
+      }
+    },
+    "Frames" : {
+      "comment" : "The frames the guest has posted",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frames"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "帧数"
           }
         }
       }
@@ -1228,6 +1615,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "硬件"
+          }
+        }
+      }
+    },
+    "Hide the keyboard" : {
+      "comment" : "The keyboard toggle (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide the keyboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏键盘"
+          }
+        }
+      }
+    },
+    "Home" : {
+      "comment" : "Android's Home key",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Home"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主屏幕"
           }
         }
       }
@@ -1426,6 +1849,7 @@
       }
     },
     "Memory" : {
+      "comment" : "This app's memory",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1471,6 +1895,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有符合筛选条件的镜像。"
+          }
+        }
+      }
+    },
+    "No memory limit here (the Simulator)." : {
+      "comment" : "The Statistics section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No memory limit here (the Simulator)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此处没有内存上限（模拟器）。"
           }
         }
       }
@@ -1537,6 +1979,7 @@
       }
     },
     "OK" : {
+      "comment" : "Dismisses an alert",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1637,6 +2080,24 @@
         }
       }
     },
+    "Paste the clipboard" : {
+      "comment" : "Types this device's copied text into Android",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paste the clipboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴剪贴板"
+          }
+        }
+      }
+    },
     "Path" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1684,6 +2145,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "端口 %lld"
+          }
+        }
+      }
+    },
+    "Power" : {
+      "comment" : "The control panel's power button (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Power"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电源"
+          }
+        }
+      }
+    },
+    "Power key" : {
+      "comment" : "Power menu: the guest's power key",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Power key"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电源键"
           }
         }
       }
@@ -1839,12 +2336,48 @@
         }
       }
     },
+    "Rebooting" : {
+      "comment" : "The guest's state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rebooting"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新启动"
+          }
+        }
+      }
+    },
     "Rebooting…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在重启…"
+          }
+        }
+      }
+    },
+    "Recents" : {
+      "comment" : "Android's Recents (overview); the Home key's held action",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recents"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近任务"
           }
         }
       }
@@ -1895,6 +2428,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "分辨率"
+          }
+        }
+      }
+    },
+    "Restart" : {
+      "comment" : "Power menu and settings: stop the guest and start it again",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新启动"
+          }
+        }
+      }
+    },
+    "Restart to apply" : {
+      "comment" : "The next start's display differs from the current one",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart to apply"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新启动以应用"
           }
         }
       }
@@ -1950,6 +2519,7 @@
       }
     },
     "Running" : {
+      "comment" : "The guest's state",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2030,6 +2600,24 @@
         }
       }
     },
+    "Save screenshot" : {
+      "comment" : "Saves the guest's screen as a PNG",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save screenshot"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存截屏"
+          }
+        }
+      }
+    },
     "Select this image" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2081,6 +2669,7 @@
       }
     },
     "Settings" : {
+      "comment" : "The control panel's gear; the guest settings sheet's title",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2100,12 +2689,66 @@
         }
       }
     },
+    "Show on screen" : {
+      "comment" : "Shows the statistics over the guest's display",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show on screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在屏幕上显示"
+          }
+        }
+      }
+    },
     "Show previews" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示预览版"
+          }
+        }
+      }
+    },
+    "Show the controls" : {
+      "comment" : "The collapsed control panel's handles (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show the controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示控制面板"
+          }
+        }
+      }
+    },
+    "Show the keyboard" : {
+      "comment" : "The keyboard toggle (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show the keyboard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示键盘"
           }
         }
       }
@@ -2170,12 +2813,66 @@
         }
       }
     },
+    "Starting" : {
+      "comment" : "The guest's state: the instance is prepared, the kernel loaded",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Starting"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备"
+          }
+        }
+      }
+    },
     "Starting…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在开机…"
+          }
+        }
+      }
+    },
+    "State" : {
+      "comment" : "The guest's state row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "State"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "状态"
+          }
+        }
+      }
+    },
+    "Statistics" : {
+      "comment" : "A section of the guest settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statistics"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "统计信息"
           }
         }
       }
@@ -2201,6 +2898,7 @@
       }
     },
     "Stop" : {
+      "comment" : "Power menu and settings: cut the guest's power",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2210,12 +2908,49 @@
         }
       }
     },
+    "Stop Android?" : {
+      "comment" : "The question before Stop",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Android?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要停止 Android 吗？"
+          }
+        }
+      }
+    },
     "Stopped" : {
+      "comment" : "The guest's state",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "已停止"
+          }
+        }
+      }
+    },
+    "Stopping" : {
+      "comment" : "The guest's state",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopping"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在停止"
           }
         }
       }
@@ -2364,12 +3099,12 @@
         }
       }
     },
-    "The display size and density Android is given, for every device at its next start. 720 × 1280 keeps frames small for the interpreter." : {
+    "The display size and density Android is given, for every device at its next start. Fit this screen fills the guest screen; 720 × 1280 keeps frames small for the interpreter." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提供给 Android 的显示尺寸和密度，所有设备在下次启动时生效。720 × 1280 可让解释器处理较小的画面帧。"
+            "value" : "提供给 Android 的显示尺寸和密度，所有设备在下次启动时生效。“适配此屏幕”会填满虚拟机屏幕；720 × 1280 可让解释器处理较小的画面帧。"
           }
         }
       }
@@ -2424,6 +3159,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "镜像将按以下条款从 %@ 下载。VirtualAndroidNext 不分发该镜像。"
+          }
+        }
+      }
+    },
+    "The image of the last start is no longer installed." : {
+      "comment" : "Restart cannot find the image",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image of the last start is no longer installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次启动的镜像已不再安装。"
           }
         }
       }
@@ -2491,6 +3244,24 @@
         }
       }
     },
+    "The text this device copied, typed into Android's focused field. What Android copies comes here by itself." : {
+      "comment" : "The Clipboard section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The text this device copied, typed into Android's focused field. What Android copies comes here by itself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将此设备复制的文本输入到 Android 当前的输入框中。Android 复制的内容会自动传到这里。"
+          }
+        }
+      }
+    },
     "The timeout multiplier needs API %lld or later: turn off Timeout multiplier in Settings (Bring-up options) to prepare this image." : {
       "comment" : "Launch option conflict; the API level",
       "localizations" : {
@@ -2528,6 +3299,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %@ 目前留给 App 的内存太少，无法启动 Android。"
+          }
+        }
+      }
+    },
+    "This app's CPU share of all %lld cores and its memory against what iOS lets it use, sampled once a second while shown." : {
+      "comment" : "The Statistics section's footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This app's CPU share of all %lld cores and its memory against what iOS lets it use, sampled once a second while shown."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本应用占全部 %lld 个核心的 CPU 份额，以及其内存相对于 iOS 允许使用量的占比；仅在显示时每秒采样一次。"
           }
         }
       }
@@ -2631,6 +3420,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "总计"
+          }
+        }
+      }
+    },
+    "Touch and hold for Recents" : {
+      "comment" : "The Home key's hint (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch and hold for Recents"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住可打开最近任务"
           }
         }
       }
@@ -2808,12 +3615,66 @@
         }
       }
     },
+    "VirtualAndroidNext" : {
+      "comment" : "The app's name, an alert's title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VirtualAndroidNext"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VirtualAndroidNext"
+          }
+        }
+      }
+    },
     "VirtualAndroidNext is free software under the GNU GPL, version 2 or later. Android system images are not part of it: each user downloads them from Google under the licence shown before the download." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "VirtualAndroidNext 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
+          }
+        }
+      }
+    },
+    "Volume down" : {
+      "comment" : "Android's volume down key",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volume down"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调低音量"
+          }
+        }
+      }
+    },
+    "Volume up" : {
+      "comment" : "Android's volume up key",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volume up"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调高音量"
           }
         }
       }
@@ -2924,6 +3785,24 @@
         }
       }
     },
+    "fit this screen" : {
+      "comment" : "A display choice's note: the display that fills the guest screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "fit this screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
     "guest %lld, host %lld" : {
       "comment" : "Boot plan: the guest's and the host's vsock CIDs",
       "localizations" : {
@@ -2967,6 +3846,7 @@
       }
     },
     "interpreter default" : {
+      "comment" : "A display choice's note",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3061,6 +3941,7 @@
       }
     },
     "stock emulator" : {
+      "comment" : "A display choice's note: the stock Android emulator's size",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3110,6 +3991,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未知错误"
+          }
+        }
+      }
+    },
+    "vCPUs" : {
+      "comment" : "The guest's virtual CPUs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vCPUs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vCPU 数"
           }
         }
       }

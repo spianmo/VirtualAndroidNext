@@ -4,7 +4,8 @@
 
 The identifier must be one the location allows (see LICENSES/README.md):
 GPL-2.0-or-later by default, GPL-2.0-only for code derived from Linux or from
-GPL-2.0-only originals, Apache-2.0 only where a component says so.
+GPL-2.0-only originals, Apache-2.0 only where a component says so (the app's
+host bridges ported from the user's earlier VirtualAndroid app).
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ ALLOWED_DEFAULT = {"GPL-2.0-or-later", "GPL-2.0-only"}
 # Location rules: prefix -> allowed identifiers.
 ALLOWED_BY_PREFIX = {
     "kernel/": {"GPL-2.0-only", "GPL-2.0-or-later"},
+    "app/VirtualAndroidNext/Bridges/": {"Apache-2.0", "GPL-2.0-or-later"},
 }
 
 

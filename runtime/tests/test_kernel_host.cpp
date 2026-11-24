@@ -17,11 +17,13 @@
 // (van::runtime::start_host_thread(), whose mask a renderer's threads
 // inherit) starts, as a renderer starts its own; in a third the thread
 // that called van_kernel_host_run(), started with every signal blocked
-// (as van_vm_start() starts its boot thread before the process's first
-// run), faults in the host's log of the run's end, after the device
+// (by a caller that did not set set_host_thread_faults(true)), faults in
+// the host's log of the run's end, after the device
 // runtime's end and the window's release; each process dies of SIGSEGV,
 // and the host's report of the fault (its pc, address and thread, by
-// name for the second and the third) is on standard error first.
+// name for the second and the third) is on standard error first. A
+// sanitizer's report in a child (a ThreadSanitizer data race of the
+// fault handler) fails the test, with the child's standard error shown.
 //
 // runtime-kernel-host-smp ("smp"): the image's smp mode on 4 vCPUs (other
 // vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
@@ -204,7 +206,7 @@ void fault_at_end_log(void*, const char* text, uint64_t len)
     dup2(err_fd, 2);
     if (who == Faulting::caller) {
         // before the process's first run: a host thread with every signal
-        // blocked, as van_vm_start()'s boot thread
+        // blocked (a caller that did not set set_host_thread_faults(true))
         van::runtime::set_host_thread_faults(false);
         o.log = fault_at_end_log;
         van::runtime::start_host_thread([&o] {
@@ -255,14 +257,21 @@ bool foreign_fault_test(const van_kernel_host_options& o, Faulting who)
                           line.find(", on a host thread (thread ") != std::string::npos &&
                           line.find("; lr 0x") != std::string::npos && line.find(", sp 0x") != std::string::npos &&
                           (!name || line.find(std::string("\"") + name + "\"") != std::string::npos);
-    std::fprintf(stderr, "foreign fault (%s): child %s %d; report %s\n",
+    // a sanitizer's report in the child (which still dies of the fault, or
+    // exits with the sanitizer's status under halt_on_error): its whole
+    // standard error shown, and a failure
+    const bool sanitizer = err.find("WARNING: ThreadSanitizer") != std::string::npos ||
+                           err.find("ERROR: AddressSanitizer") != std::string::npos ||
+                           err.find("runtime error: ") != std::string::npos;
+    std::fprintf(stderr, "foreign fault (%s): child %s %d; report %s%s\n",
                  who == Faulting::renderer ? "a renderer's thread"
                  : who == Faulting::caller ? "the thread that runs the kernel, at the run's end"
                                            : "a thread of the process",
                  WIFSIGNALED(status) ? "signal" : "status", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status),
-                 reported ? "found" : "missing");
+                 reported ? "found" : "missing", sanitizer ? "; a sanitizer's report in the child" : "");
     if (!line.empty()) std::fprintf(stderr, "  %s\n", line.c_str());
-    return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && reported;
+    if (sanitizer) std::fprintf(stderr, "---- the child's standard error\n%s---- end\n", err.c_str());
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV && reported && !sanitizer;
 }
 
 int stall_test(van_kernel_host_options& o)
@@ -271,7 +280,8 @@ int stall_test(van_kernel_host_options& o)
     // first, before this process runs a kernel (once per process)
     for (Faulting who : {Faulting::process, Faulting::renderer, Faulting::caller}) {
         if (!foreign_fault_test(o, who)) {
-            std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died\n");
+            std::fprintf(stderr, "FAIL: a host thread's fault was not reported before the process died, or the "
+                                 "child had a sanitizer's report\n");
             return 1;
         }
     }

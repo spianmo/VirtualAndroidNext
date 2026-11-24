@@ -3,15 +3,21 @@
 // The runtime without a kernel: device memory, a board on fake RAM, its
 // device tree and MMIO bus, the interrupt kick, and the C ABI the kernel
 // calls (driven here the way arch/um's van drivers do).
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
@@ -22,9 +28,13 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../src/host_io.h"
 #include "check.h"
+#include "console_guest.h"
+#include "fake_guest.h"
 #include "van/devices/fdt.h"
 #include "van/devices/goldfish/address_space.h"
+#include "van/devices/virtio/mmio_transport.h"
 #include "van/runtime/runtime.h"
 #include "van/um_host.h"
 
@@ -388,6 +398,255 @@ TEST(board_on_fake_ram)
     REQUIRE(rt->start(&err));
     rt->stop();
     rt->stop();  // idempotent
+}
+
+namespace {
+
+// A port endpoint that records what it is given
+class RecordingEndpoint final : public PortEndpoint {
+public:
+    size_t on_data(dev::virtio::ConsolePort& port, const uint8_t* data, size_t len) override
+    {
+        (void)port;
+        data_.append(reinterpret_cast<const char*>(data), len);
+        return len;
+    }
+    void on_guest_open(dev::virtio::ConsolePort& port, bool open) override
+    {
+        (void)port;
+        opens.push_back(open);
+    }
+    void attached(dev::virtio::ConsolePort& port) override { this->port = &port; }
+    void stop() override
+    {
+        stops++;
+        if (!loop) return;
+        // a task posted to the runtime's workers now must not run: they
+        // stopped before the endpoints (no callback after stop())
+        struct Probe {
+            std::mutex mu;
+            std::condition_variable cv;
+            bool ran = false;
+        };
+        auto probe = std::make_shared<Probe>();
+        loop->post([probe] {
+            std::lock_guard lock(probe->mu);
+            probe->ran = true;
+            probe->cv.notify_all();
+        });
+        std::unique_lock lock(probe->mu);
+        probe->cv.wait_for(lock, std::chrono::milliseconds(500), [&] { return probe->ran; });
+        worker_ran_after_stop = probe->ran;
+    }
+    dev::virtio::ConsolePort* port = nullptr;
+    std::string data_;
+    std::vector<bool> opens;
+    int stops = 0;
+    dev::EventLoop* loop = nullptr;  // the runtime's, to check at stop()
+    bool worker_ran_after_stop = false;
+};
+
+}  // namespace
+
+// The second console and the named ports' host ends on the runtime's
+// board: the stock layout with the second console at virtio9, its ports
+// attached, the endpoints by name; virtio-snd after the keyboard
+TEST(board_second_console_and_port_endpoints)
+{
+    FakeRam ram;
+    std::string err;
+    Config c = test_config();
+    c.disks[0].path = make_disk("vda.img", 1 << 20);
+    c.console2 = true;
+    REQUIRE(parse_console_ports("- port:modem", c.console2_ports, &err));
+    c.console_sinks["uwb"] = Sink{Sink::Kind::File, scratch() + "/uwb.txt"};
+    auto rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    // vsock a004000, console a004200, console2 a004400, touchscreen a004600,
+    // keyboard a004800
+    auto& bus = rt->board().bus();
+    const uint32_t ids[] = {19, 3, 3, 18, 18};
+    for (unsigned i = 0; i < 5; i++) {
+        const std::optional<uint64_t> id = bus.read_phys(0xa004000 + 0x200 * uint64_t{i} + 8, 4);
+        CHECK(id && *id == ids[i]);
+    }
+    CHECK_EQ(rt->board().virtio_slot_count(), 37u);
+    auto fdt = dev::Fdt::parse(rt->dtb(), &err);
+    REQUIRE(fdt);
+    CHECK(fdt->find("/virtio_mmio@a004800"));
+    REQUIRE(rt->board().console2());
+    dev::virtio::ConsolePort* modem = rt->board().console2()->find_port("modem");
+    REQUIRE(modem && modem->id() == 1);
+
+    auto ep = std::make_shared<RecordingEndpoint>();
+    REQUIRE(rt->add_port_endpoint("modem", ep, &err));
+    CHECK(ep->port == modem);
+    CHECK(!rt->add_port_endpoint("modem", std::make_shared<RecordingEndpoint>(), &err));
+    CHECK(err.find("endpoint") != std::string::npos);
+    // the option file's sink wins; a name no port has
+    CHECK(!rt->add_port_endpoint("uwb", std::make_shared<RecordingEndpoint>(), &err));
+    CHECK(err.find("option file") != std::string::npos);
+    CHECK(!rt->add_port_endpoint("gnss", std::make_shared<RecordingEndpoint>(), &err));
+    CHECK(!rt->add_port_endpoint("", std::make_shared<RecordingEndpoint>(), &err));
+    auto bt = std::make_shared<RecordingEndpoint>();
+    REQUIRE(rt->add_port_endpoint("bluetooth", bt, &err));
+    CHECK(bt->port == rt->board().console()->find_port("bluetooth"));
+    bt->loop = &rt->loop();
+    REQUIRE(rt->start(&err));
+    CHECK(!rt->add_port_endpoint("bluetooth", std::make_shared<RecordingEndpoint>(), &err));
+    rt->stop();
+    CHECK_EQ(ep->stops, 1);
+    CHECK_EQ(bt->stops, 1);
+    CHECK(!bt->worker_ran_after_stop);
+    rt->stop();
+    CHECK_EQ(ep->stops, 1);
+    rt.reset();
+
+    // Defaults: no second console, nothing after the keyboard.
+    Config d = test_config();
+    d.disks[0].path = c.disks[0].path;
+    rt = Runtime::create(d, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    CHECK(rt->board().console2() == nullptr);
+    CHECK_EQ(rt->board().virtio_slot_count(), 36u);
+    rt.reset();
+    // the sound card: vsock a004000, console a004200, touchscreen a004400,
+    // keyboard a004600, virtio-snd a004800 (virtio11)
+    Config s = d;
+    s.sound = true;
+    rt = Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    CHECK_EQ(rt->board().virtio_slot_count(), 37u);
+    const std::optional<uint64_t> sid = rt->board().bus().read_phys(0xa004800 + 8, 4);
+    CHECK(sid && *sid == 25);
+    fdt = dev::Fdt::parse(rt->dtb(), &err);
+    REQUIRE(fdt);
+    CHECK(fdt->find("/virtio_mmio@a004800"));
+    REQUIRE(rt->start(&err));
+    rt->stop();
+    rt.reset();
+}
+
+// The Wi-Fi radio (the wifi device) after the keyboard: its access point
+// off without wifi.backend, a backend the build lacks refused, the option
+// unused on a board without the device
+TEST(board_wifi_radio)
+{
+    FakeRam ram;
+    std::string err;
+    Config c = test_config();
+    c.disks[0].path = make_disk("vda.img", 1 << 20);
+    c.wifi = true;
+    auto rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    // vsock a004000, console a004200, touchscreen a004400, keyboard a004600,
+    // wifi a004800
+    const std::optional<uint64_t> id = rt->board().bus().read_phys(0xa004800 + 8, 4);
+    CHECK(id && *id == 29);
+    CHECK_EQ(rt->board().virtio_slot_count(), 37u);
+    REQUIRE(rt->wifi());
+    CHECK(!rt->wifi()->config().access_point);
+    CHECK(rt->wifi()->config().ssid == "AndroidWifi");
+    REQUIRE(rt->start(&err));
+    rt->stop();
+    rt.reset();
+    // this test's build links no network backend
+    c.wifi_backend = "slirp";
+    CHECK(!Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("wifi.backend slirp is not in this build") != std::string::npos);
+    // no wifi device: no radio, the option unused
+    c.wifi = false;
+    rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    CHECK(rt->wifi() == nullptr);
+    CHECK_EQ(rt->board().virtio_slot_count(), 36u);
+    rt.reset();
+    // with the sound card: virtio-snd a004800, wifi a004a00
+    c.wifi = true;
+    c.wifi_backend.clear();
+    c.sound = true;
+    rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    const std::optional<uint64_t> snd = rt->board().bus().read_phys(0xa004800 + 8, 4);
+    CHECK(snd && *snd == 25);
+    const std::optional<uint64_t> wid = rt->board().bus().read_phys(0xa004a00 + 8, 4);
+    CHECK(wid && *wid == 29);
+    CHECK_EQ(rt->board().virtio_slot_count(), 38u);
+}
+
+// The console ports' host ends driven by a guest (the console on fake
+// guest memory, notifications on the caller's thread): the option file's
+// sinks, the endpoint for a named port on either console, every other
+// port read and discarded
+TEST(console_sinks_and_endpoints_with_a_guest)
+{
+    van_test::FakeGuest guest(8 << 20);
+    dev::IrqController irqs;
+    dev::virtio::VirtioConsole::Options co1, co2;
+    co1.max_ports = 8;
+    co2.max_ports = 4;
+    Config c;
+    REQUIRE(parse_console_ports("hvc hvc hvc:uwb port:bluetooth port:quiet", c.console_ports, nullptr));
+    REQUIRE(parse_console_ports("- port:modem", c.console2_ports, nullptr));
+    for (const auto& [specs, opts] : {std::pair{&c.console_ports, &co1}, std::pair{&c.console2_ports, &co2}}) {
+        for (const auto& p : *specs) {
+            opts->ports.push_back(dev::virtio::ConsolePortConfig{p.id, p.name, p.console, true, 0, 0});
+        }
+    }
+    dev::virtio::VirtioConsole con1(co1), con2(co2);
+    dev::virtio::VirtioMmioTransport t1(guest.memory, dev::IrqLine(&irqs, 97), &con1);
+    dev::virtio::VirtioMmioTransport t2(guest.memory, dev::IrqLine(&irqs, 98), &con2);
+    const std::string hvc1 = scratch() + "/sinks-hvc1.txt";
+    c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+    c.console_sinks["hvc1"] = Sink{Sink::Kind::File, hvc1};
+    std::vector<std::string> lines;
+    ConsoleSinks sinks(c, [&](const std::string& l) { lines.push_back(l); });
+    std::string err;
+    REQUIRE(sinks.attach(&con1, &con2, &err));
+    auto modem = std::make_shared<RecordingEndpoint>();
+    auto bt = std::make_shared<RecordingEndpoint>();
+    REQUIRE(sinks.add_endpoint("modem", modem, &err));
+    REQUIRE(sinks.add_endpoint("bluetooth", bt, &err));
+    CHECK(!sinks.add_endpoint("hvc1", std::make_shared<RecordingEndpoint>(), &err));  // not a port name
+    CHECK(std::find(lines.begin(), lines.end(), "console port 1 (modem) -> endpoint") != lines.end());
+    CHECK(std::find(lines.begin(), lines.end(), "console port 2 (hvc2) -> null") != lines.end());
+
+    van_test::GuestConsole g1(t1, guest, 8), g2(t2, guest, 4);
+    REQUIRE(g1.probe() && g2.probe());
+    g1.run_control();
+    g2.run_control();
+    CHECK(g1.hvc == std::vector<uint32_t>({0, 1, 2}));
+    CHECK(g2.hvc.empty());
+    CHECK(g2.names[1] == "modem");
+    g2.open_port(1, true);
+    g1.open_port(3, true);
+    g1.open_port(4, true);
+    CHECK(modem->opens == std::vector<bool>({true}));
+    g2.write_port(1, "AT\r");
+    g1.write_port(3, std::string("\x01\x03\x0c\x00", 4));
+    g1.write_port(1, "logcat line\n");
+    // the null sinks take every byte: hvc2 ("uwb", a console port) and a
+    // generic port
+    g1.write_port(2, std::string(3000, 'u'));
+    g1.write_port(4, std::string(3000, 'q'));
+    CHECK(modem->data_ == "AT\r");
+    CHECK_EQ(bt->data_, std::string("\x01\x03\x0c\x00", 4));
+    CHECK_EQ(g2.reclaim(1), 1u);
+    CHECK_EQ(g1.reclaim(2), 1u);
+    CHECK_EQ(g1.reclaim(4), 1u);
+    CHECK_EQ(con1.port(2)->dropped_guest_bytes(), uint64_t{0});
+    // the endpoint writes to its port
+    CHECK_EQ(modem->port->write("OK\r\n"), 4u);
+    CHECK(g2.read_port(1) == "OK\r\n");
+    std::ifstream in(hvc1);
+    std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(got == "logcat line\n");
+    sinks.stop_endpoints();
+    CHECK(modem->stops == 1 && bt->stops == 1);
 }
 
 TEST(board_rejects_missing_disk)

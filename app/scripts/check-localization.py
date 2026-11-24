@@ -8,11 +8,12 @@ catalogs  every key of the String Catalogs (Support/Localizable.xcstrings,
           same types in the same argument order; positional %1$@ allowed),
           and English plural variations, where a key has them, are
           translated and keep its specifiers.
-swift     no Swift file of the app outside the guest screen's (left to its
-          own branch) and the guest session's (the session log and the
-          runtime's texts, shared with the macOS viewer) has a natural-
-          language string literal where SwiftUI or Foundation would not
-          localize it: a literal counts when it is the unlabeled argument
+swift     no Swift file of the app outside the guest screen's (localized
+          by its own contract), the guest session's (the session log and
+          the runtime's texts, shared with the macOS viewer) and the host
+          bridges' (their session-log lines, shared with the viewer) has a
+          natural-language string literal where SwiftUI or Foundation would
+          not localize it: a literal counts when it is the unlabeled argument
           (or one of a few title labels) of a localizing call (Text,
           Button, Label, String(localized:), LocalizedStringResource, the
           app's components, ...); a literal joined with `+`, in a ternary
@@ -42,12 +43,16 @@ from pathlib import Path
 LANGUAGE = "zh-Hans"
 SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@dDuUxXoOfeEgGcCsSpaA%])")
 
-# the guest screen (another branch) and the guest session (logs, the viewer)
+# the guest screen (its own contract) and the guest session (logs, the
+# viewer): neither check
 EXCLUDED = (
     "UI/GuestScreen.swift", "UI/GuestControlPanel.swift", "UI/GuestSettingsSheet.swift",
     "UI/GuestDisplayUIView.swift", "UI/GuestTextInput.swift", "Guest/", "GuestVM/",
     "App/EmbeddedRuntimeCheck.swift",
 )
+# the host bridges (shared with the viewer): their literals are the session
+# log's lines; the keys they localize are checked
+LITERALS_EXCLUDED = ("Bridges/",)
 # SwiftUI's and Foundation's calls whose unlabeled literal (or one of a few
 # title labels) is a localized key; the app's own come from its
 # declarations (parameters of type LocalizedStringKey, LocalizedStringResource
@@ -318,7 +323,7 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
     own = declared(list(texts.values()))
     for f in files:
         rel = f.relative_to(root).as_posix()
-        if excluded(rel):
+        if excluded(rel) or excluded(rel, LITERALS_EXCLUDED):
             continue
         text = texts[f]
         lines = text.split("\n")
@@ -363,8 +368,8 @@ def extracted(objroot: Path, app: Path) -> dict[str, set[str]]:
     return keys
 
 
-def excluded(rel: str) -> bool:
-    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in EXCLUDED)
+def excluded(rel: str, paths: tuple[str, ...] = EXCLUDED) -> bool:
+    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in paths)
 
 
 def check_keys(catalog: Path, keys: dict[str, set[str]]) -> list[str]:

@@ -6,8 +6,9 @@
 // multidisplay) on the board's pipe core, and loads the host renderer
 // (libvan_gfx.so, gfx/) with dlopen(), wiring it to the pipe core,
 // goldfish_sync and goldfish_address_space (DMA into the area's memory, the
-// shared-slots allocator, the renderer's own memory in the area). Linked
-// whole into the kernel's host bundle by kernel/scripts/build.sh
+// shared-slots allocator, the renderer's own memory in the area), and puts
+// the Bluetooth controller on the console port "bluetooth" (bluetooth.h).
+// Linked whole into the kernel's host bundle by kernel/scripts/build.sh
 // --android-extension.
 //
 // Options (ext.android.<key>):
@@ -21,10 +22,11 @@
 // Runs: the pipe services belong to one run (a Runtime: from init to its
 // stop; destroyed at the next init, when that run's board is gone). The
 // renderer belongs to the process (one per process): without an embedder
-// (android_host.h) it is torn down when the run stops, as the process
-// ends after it; with one (the in-process guest of van/vm.h, which runs
-// the kernel again in the process) it is kept and serves the next run's
-// board. Its callbacks reach the run in progress, or nothing between runs.
+// (android_host.h), or with one that does not keep it, it is torn down
+// when the run stops, as the process ends after it; with the in-process
+// guest of van/vm.h, which runs the kernel again in the process, it is
+// kept and serves the next run's board. Its callbacks reach the run in
+// progress, or nothing between runs.
 //
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
@@ -34,11 +36,36 @@
 // reports them, the synchronous fault signals), and each of its pipe
 // callbacks and goldfish_sync's trigger handler, which run on the kernel's
 // thread, runs with that mask as well.
+//
+// Host peripherals (runtime/README.md, Host bridges): the embedder's
+// van_vm_host (android_host.h), copied at each init, gives the services
+// their sensor mask (the stock set and the host's), sensor and location
+// enables (forwarded for what the host feeds), cameras (listed, started
+// and stopped by the host, frames read from the runtime's latest-frame
+// buffers that camera_frame() fills) and the audio directions
+// (host_audio.h). Every enable still on is called off when the run stops,
+// before the next run or the embedder's stop report, unless a guest call
+// into the host's callbacks holds the pipe lock for kOffWait.
+//
+// Vibration: with the host's vibrate(), the keyboard's rumbles (Android's
+// input-device vibrator) go to it from the device models' event loop
+// (vm_host.h, Vibrator), and once the guest's boot completed the guest's
+// Settings.System vibrate_input_devices is set to 1 through its adbd
+// (guest_adb.h) unless the instance's record (<instance>/guest-settings)
+// says that was done for its userdata: the only guest setting the runtime
+// changes, approved by the user.
+//
+// Console ports: at each init the extension adds the endpoints of the
+// ports the stock HALs speak on (port_models.h), on the ports the board
+// has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -46,14 +73,23 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "android_host.h"
+#include "guest_adb.h"
+#include "bluetooth.h"
+#include "guest_vulkan.h"
+#include "host_audio.h"
+#include "json.h"
+#include "port_models.h"
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/address_space.h"
 #include "van/devices/goldfish/pipe_core.h"
@@ -61,12 +97,22 @@
 #include "van/gfx/van_gfx.h"
 #include "van/runtime/runtime.h"
 #include "van/services/services.h"
+#include "vm_host.h"
 
 namespace {
 
 using van::runtime::Runtime;
 namespace gf = van::devices::goldfish;
 namespace svc = van::services;
+namespace vmh = van::runtime::vm;
+namespace audio = van::runtime::audio;
+
+constexpr bool same(int a, int b) { return a == b; }
+static_assert(same(VAN_VM_SENSOR_COUNT, VAN_SENSOR_COUNT) && same(VAN_VM_SENSOR_PRESSURE, VAN_SENSOR_PRESSURE) &&
+                  same(VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED, VAN_SENSOR_ACCELERATION_UNCALIBRATED) &&
+                  same(VAN_VM_SENSOR_HEADING, VAN_SENSOR_HEADING),
+              "van/vm.h's sensor ids are the services'");
+static_assert(same(VAN_VM_AUDIO_OUT, audio::kOut) && same(VAN_VM_AUDIO_IN, audio::kIn), "the audio directions");
 
 class SignalsBlocked {
 public:
@@ -159,6 +205,22 @@ struct Gfx {
     bool down = false;  // torn down: the process cannot have another
 };
 
+// The run's host peripherals (the embedder's van_vm_host) and what of them
+// the guest turned on; under the pipe lock (the services' callbacks hold
+// it), but the host's struct, which is set at init only.
+struct Bridges {
+    bool have = false;  // the run has a host
+    van_vm_host host{};
+    uint64_t guest_sensors = 0;                      // the services' enables, by sensor id
+    uint32_t guest_period_ms[VAN_VM_SENSOR_COUNT] = {};
+    uint64_t sensors_on = 0;                         // the host's sensors told on
+    uint32_t host_period_ms[VAN_VM_SENSOR_COUNT] = {};  // ... at this period
+    bool location_on = false;
+    unsigned camera_users[VAN_VM_MAX_CAMERAS] = {};  // the guest's starts, by camera
+    uint32_t camera_width[VAN_VM_MAX_CAMERAS] = {};
+    uint32_t camera_height[VAN_VM_MAX_CAMERAS] = {};
+};
+
 // The process's: the renderer and the run it serves. Never freed (the
 // renderer's threads and the board's pipes may outlive every run).
 struct Process {
@@ -170,15 +232,43 @@ struct Process {
     std::string gfx_path;            // the renderer's library
     uint32_t width = 0, height = 0;  // its display
     std::string renderer_name;
+    bool renderer_vulkan = false;  // renderer_has_vulkan() of its overrides
     // gfxstream's goldfish_sync handler, registered on each run's device
     std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
     const van::runtime::android::Embedder* embedder = nullptr;
-    // the pipe services of the last run (until the next init), and the
-    // host's clipboard for every run's
-    std::mutex services_mu;
+    // the pipe services of the last run (until the next init): held
+    // exclusively only by init, which replaces them while no guest runs,
+    // shared by every host call into them, the host's callbacks' pushes
+    // under the pipe lock included
+    std::shared_mutex services_mu;
     std::unique_ptr<svc::Services> services;
+    // the host's clipboard for every run's (clip_order_mu: one host text
+    // at a time, recorded and sent in the same order)
+    std::mutex clip_order_mu;
+    std::mutex clip_mu;
     bool host_clip_set = false;
     std::string host_clip;
+    // the host's peripherals (under the pipe lock, Bridges), the cameras'
+    // latest frames (their own locks), whether pushes reach a run (from
+    // its init to its balanced off)
+    Bridges bridges;
+    // callbacks reach the host: from init to the balanced off (set under
+    // the pipe lock, read by the callbacks under it, cleared without it)
+    std::atomic<bool> forwarding{false};
+    vmh::LatestFrame frames[VAN_VM_MAX_CAMERAS];
+    std::atomic<bool> pushes_open{false};
+    // the host's battery for every run's board
+    std::mutex battery_mu;
+    bool battery_set = false;
+    van_vm_battery battery{};
+    // the guest's vibrations to the host's vibrate(): from init (with a
+    // vibrate) to the balanced off; under vib_mu
+    std::timed_mutex vib_mu;
+    bool vib_forwarding = false;
+    void (*vib_fn)(void*, uint32_t, uint32_t) = nullptr;
+    void* vib_opaque = nullptr;
+    vmh::Vibrator vibrator;
+    uint64_t vib_calls = 0;  // this run's
 };
 
 Process& proc()
@@ -203,9 +293,163 @@ struct State {
     std::condition_variable cv;
     bool stopping = false;
     std::thread screenshot_thread;
+    // the guest setting vibration needs, once the boot completed: wanted
+    // when the host vibrates and the instance's record does not say it was
+    // done for this userdata (set at init)
+    bool settings_wanted = false;
+    std::string settings_record;  // <instance>/guest-settings
+    std::string settings_line;    // what the record holds once it is done
+    std::thread settings_thread;
+    std::atomic<bool> settings_cancel{false};
 };
 
 State* g = nullptr;
+
+uint64_t now_ms()
+{
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+// ---- vibration (the host's vibrate()) ----
+
+// A rumble of the guest's keyboard, on the device models' event loop: to
+// the host while the run forwards them
+void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uint64_t at_ms)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.vib_mu);
+    if (!p.vib_forwarding) return;
+    const std::optional<vmh::Vibrator::Call> c = p.vibrator.rumble(r, at_ms);
+    if (!c) return;
+    p.vib_calls++;
+    rt->debug("android: host vibrate %u ms, amplitude %u", c->duration_ms, c->amplitude);
+    p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+}
+
+// ---- the guest setting (Settings.System vibrate_input_devices) ----
+
+constexpr const char* kSettingCommand =
+    "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";
+constexpr int kSettingTries = 3;
+constexpr auto kSettingTimeout = std::chrono::seconds(60);
+constexpr auto kSettingRetry = std::chrono::seconds(5);
+
+// A file of at most limit bytes (more: false)
+bool read_small_file(const std::string& path, std::string& out, size_t limit = 1 << 20)
+{
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[4096];
+    out.clear();
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0 && out.size() <= limit) out.append(buf, static_cast<size_t>(n));
+    close(fd);
+    return n == 0 && out.size() <= limit;
+}
+
+bool write_small_file(const std::string& path, const std::string& text)
+{
+    const std::string tmp = path + ".tmp";
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    bool ok = write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+    ok = fsync(fd) == 0 && ok;
+    ok = close(fd) == 0 && ok;
+    return ok && rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+// The instance's userdata disk (boot.json's role "userdata") as
+// "<device>:<inode>": a data reset (vanimg prepare --reset-data) makes a
+// new file, so a setting recorded for the old one is made again
+std::string userdata_identity(const std::string& boot_json)
+{
+    std::string text, why;
+    van::runtime::json::Value root;
+    if (!read_small_file(boot_json, text) || !van::runtime::json::parse(text, root, &why)) return "unknown";
+    const auto* disks = root.find("disks");
+    if (!disks || !disks->is_array()) return "unknown";
+    for (const auto& d : disks->items()) {
+        const auto* role = d.find("role");
+        const auto* path = d.find("path");
+        if (!role || !path || !role->is_string() || !path->is_string() || role->as_string() != "userdata") continue;
+        struct stat st{};
+        if (stat(path->as_string().c_str(), &st) != 0) return "missing";
+        return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
+               std::to_string(static_cast<unsigned long long>(st.st_ino));
+    }
+    return "none";
+}
+
+// At init: whether this run sets the guest's vibrate_input_devices (the
+// host vibrates, the instance has a boot.json, its record is not this
+// userdata's)
+void plan_guest_settings(Runtime& rt)
+{
+    const std::string& boot_json = rt.config().boot_json;
+    g->settings_wanted = false;
+    if (!proc().vib_fn || boot_json.empty()) return;
+    const size_t slash = boot_json.rfind('/');
+    const std::string dir = slash == std::string::npos ? "." : boot_json.substr(0, slash);
+    g->settings_record = dir + "/guest-settings";
+    g->settings_line = "vibrate_input_devices=1 userdata=" + userdata_identity(boot_json) + "\n";
+    std::string had;
+    if (read_small_file(g->settings_record, had) && had == g->settings_line) {
+        rt.log("android: guest setting vibrate_input_devices: set for this instance's data already");
+        return;
+    }
+    g->settings_wanted = true;
+}
+
+// On its own thread, after the boot completed: the setting through the
+// guest's adbd, then the record; bounded, cancelled by the run's stop
+void guest_settings_job(Runtime* rt, State* s)
+{
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
+        return;
+    }
+    std::string out, why;
+    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
+        if (i) {
+            std::unique_lock lock(s->mu);
+            s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
+            if (s->settings_cancel.load()) break;
+        }
+        if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, kSettingCommand, kSettingTimeout,
+                                                s->settings_cancel, &out, &why)) {
+            rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, why.c_str());
+            continue;
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        if (out != "1") {
+            rt->log("android: guest setting vibrate_input_devices: the guest's settings gave '%.64s'", out.c_str());
+            continue;
+        }
+        if (!write_small_file(s->settings_record, s->settings_line))
+            rt->log("android: guest setting vibrate_input_devices: cannot record it in %s", s->settings_record.c_str());
+        rt->log("android: guest setting vibrate_input_devices = 1 (once for this instance's data)");
+        return;
+    }
+    if (!s->settings_cancel.load())
+        rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// setting's thread, started from the device models' event loop
+void start_guest_settings(Runtime& rt)
+{
+    if (!g || !g->settings_wanted) return;
+    Runtime* r = &rt;
+    State* s = g;
+    rt.loop().post([r, s] {
+        std::lock_guard lock(s->mu);
+        if (s->stopping || s->settings_thread.joinable()) return;
+        s->settings_thread = van::runtime::start_host_thread([r, s] { guest_settings_job(r, s); });
+    });
+}
 
 const std::string* option(const Runtime& rt, const char* key)
 {
@@ -244,6 +488,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         rt->log("android: guest boot completed");
         rt->guest_boot_completed();
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
+        start_guest_settings(*rt);
         break;
     }
 }
@@ -267,6 +512,149 @@ bool address_space_write(void* opaque, uint64_t offset, const void* data, size_t
     return true;
 }
 
+// ---- the host's peripherals (opaque: the run's Runtime; the state is the
+// Process's Bridges, under the pipe lock the services hold) ----
+
+uint32_t sensor_mask(void*)
+{
+    return svc::kDefaultSensorsMask | static_cast<uint32_t>(proc().bridges.host.sensors);
+}
+
+// The services' enables are by the guest's sensor id; the host's by the
+// sensor it feeds (vm_host.h, host_sensor_for(): an uncalibrated twin's
+// clients are its calibrated sensor's too), on while any of its guest ids
+// is, at their fastest period
+void sensor_set_enabled(void* opaque, VanSensor sensor, bool on, uint32_t period_ms)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    const int id = static_cast<int>(sensor);
+    const int host_id = vmh::host_sensor_for(b.host.sensors, id);
+    if (!p.forwarding.load() || host_id < 0) return;
+    if (on) {
+        b.guest_sensors |= uint64_t{1} << id;
+        b.guest_period_ms[id] = period_ms;
+    } else {
+        b.guest_sensors &= ~(uint64_t{1} << id);
+        b.guest_period_ms[id] = 0;
+    }
+    bool want = false;
+    uint32_t period = 0;
+    for (int g = 0; g < VAN_VM_SENSOR_COUNT; g++) {
+        if (!((b.guest_sensors >> g) & 1) || vmh::host_sensor_for(b.host.sensors, g) != host_id) continue;
+        period = want ? std::min(period, b.guest_period_ms[g]) : b.guest_period_ms[g];
+        want = true;
+    }
+    const uint64_t bit = uint64_t{1} << host_id;
+    const bool was = (b.sensors_on & bit) != 0;
+    if (want == was && (!want || period == b.host_period_ms[host_id])) return;
+    if (want) b.sensors_on |= bit;
+    else b.sensors_on &= ~bit;
+    b.host_period_ms[host_id] = want ? period : 0;
+    // on, off and every period change go to the host; the log has on and off
+    if (want != was) static_cast<Runtime*>(opaque)->log("android: host sensor %d %s", host_id, want ? "on" : "off");
+    if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, host_id, want ? 1 : 0, want ? period : 0);
+}
+
+void location_set_enabled(void* opaque, bool on)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    if (!p.forwarding.load() || !b.host.location || on == b.location_on) return;
+    b.location_on = on;
+    static_cast<Runtime*>(opaque)->log("android: host location %s", on ? "on" : "off");
+    if (b.host.location_enable) b.host.location_enable(b.host.opaque, on ? 1 : 0);
+}
+
+int camera_count(void*) { return static_cast<int>(proc().bridges.host.camera_count); }
+
+bool camera_info(void*, int index, VanCameraInfo* out)
+{
+    const van_vm_host& h = proc().bridges.host;
+    if (index < 0 || static_cast<uint32_t>(index) >= h.camera_count) return false;
+    const van_vm_camera& c = h.cameras[index];
+    *out = VanCameraInfo{};
+    out->facing = c.facing == 1 ? VAN_CAMERA_FRONT : VAN_CAMERA_BACK;
+    out->orientation_deg = c.orientation_deg;
+    for (size_t i = 0; i < std::size(c.sizes) && (c.sizes[i].width || c.sizes[i].height); i++) {
+        out->sizes[i] = {static_cast<int>(c.sizes[i].width), static_cast<int>(c.sizes[i].height)};
+    }
+    return true;
+}
+
+bool camera_start(void* opaque, int index, int width, int height)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    auto* rt = static_cast<Runtime*>(opaque);
+    if (!p.forwarding.load() || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count || width <= 0 ||
+        height <= 0) {
+        return false;
+    }
+    const auto w = static_cast<uint32_t>(width), h = static_cast<uint32_t>(height);
+    // only at a size the host listed (the guest's list; a start names any)
+    if (!vmh::camera_size_listed(b.host.cameras[index], w, h)) {
+        rt->log("android: host camera %d has no size %ux%u: the guest's start fails", index, w, h);
+        return false;
+    }
+    if (b.camera_users[index]) {
+        // another guest client has it at a size of its own: the host has one
+        if (w != b.camera_width[index] || h != b.camera_height[index]) return false;
+        b.camera_users[index]++;
+        return true;
+    }
+    p.frames[index].start(w, h);
+    if (b.host.camera_start && b.host.camera_start(b.host.opaque, static_cast<uint32_t>(index), w, h) != 0) {
+        p.frames[index].stop();
+        rt->log("android: host camera %d refused to start at %ux%u", index, w, h);
+        return false;
+    }
+    b.camera_users[index] = 1;
+    b.camera_width[index] = w;
+    b.camera_height[index] = h;
+    rt->log("android: host camera %d started at %ux%u", index, w, h);
+    return true;
+}
+
+// Stops camera index for the host (it was on); under the pipe lock
+void stop_camera(Runtime& rt, int index, const char* why)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    b.camera_users[index] = 0;
+    if (b.host.camera_stop) b.host.camera_stop(b.host.opaque, static_cast<uint32_t>(index));
+    p.frames[index].stop();
+    const vmh::LatestFrame::Counts n = p.frames[index].counts();
+    rt.log("android: host camera %d stopped%s: %llu frames pushed (%llu dropped), %llu read (%llu new)", index, why,
+           static_cast<unsigned long long>(n.pushed), static_cast<unsigned long long>(n.dropped),
+           static_cast<unsigned long long>(n.read), static_cast<unsigned long long>(n.fresh));
+}
+
+void camera_stop(void* opaque, int index)
+{
+    Process& p = proc();
+    Bridges& b = p.bridges;
+    if (!p.forwarding.load() || index < 0 || static_cast<uint32_t>(index) >= b.host.camera_count ||
+        !b.camera_users[index]) {
+        return;
+    }
+    if (--b.camera_users[index]) return;
+    stop_camera(*static_cast<Runtime*>(opaque), index, "");
+}
+
+bool camera_read_frame(void*, int index, uint8_t* nv21, size_t len, int64_t* timestamp_ns)
+{
+    return index >= 0 && index < static_cast<int>(VAN_VM_MAX_CAMERAS) &&
+           proc().frames[index].read(nv21, len, timestamp_ns);
+}
+
+// The sound device's stream changes (host_audio.h), on its thread
+void audio_stream(void* opaque, audio::Direction dir, bool on, uint32_t rate, uint32_t channels)
+{
+    const van_vm_host& h = static_cast<Process*>(opaque)->bridges.host;
+    if (h.audio_stream) h.audio_stream(h.opaque, dir, on ? 1 : 0, rate, channels);
+}
+
 VanServicesHost services_host(Runtime& rt)
 {
     VanServicesHost h{};
@@ -275,7 +663,138 @@ VanServicesHost services_host(Runtime& rt)
     h.guest_event = guest_event;
     h.address_space_write = address_space_write;
     h.clipboard_from_guest = clipboard_from_guest;
+    if (const Bridges& b = proc().bridges; b.have) {
+        h.sensor_available_mask = sensor_mask;
+        h.sensor_set_enabled = sensor_set_enabled;
+        h.location_set_enabled = location_set_enabled;
+        if (b.host.camera_count) {
+            // a host camera: the services set qemu.sf.fake_camera=none
+            h.camera_count = camera_count;
+            h.camera_info = camera_info;
+            h.camera_start = camera_start;
+            h.camera_stop = camera_stop;
+            h.camera_read_frame = camera_read_frame;
+        }
+    }
     return h;
+}
+
+// The run's host peripherals from the embedder's van_vm_host; false with
+// the reason for one copy_host() refuses
+bool take_host(Runtime& rt, std::string* error)
+{
+    Process& p = proc();
+    gf::PipeLockGuard guard(gf::PipeCore::global());
+    Bridges& b = p.bridges;
+    b = Bridges{};
+    if (!p.embedder || !p.embedder->host) return true;
+    std::string why;
+    if (!vmh::copy_host(*p.embedder->host, &b.host, &why)) {
+        if (error) *error = "android: the host's peripherals: " + why;
+        return false;
+    }
+    b.have = true;
+    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s",
+           static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
+           b.host.network, b.host.vibrate ? "yes" : "no");
+    return true;
+}
+
+// The host ends of the stock HALs' console ports on the ports the board
+// has (runtime/README.md, Android extension): the radio HAL's modem on
+// "modem", the UWB HAL's controller on "uwb". A port the option file gives
+// a sink keeps it (logged).
+void add_port_models(Runtime& rt)
+{
+    auto log = [&rt](const std::string& line) { rt.log("android: %s", line.c_str()); };
+    const std::pair<const char*, std::shared_ptr<van::runtime::PortEndpoint>> models[] = {
+        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log)},
+        {"uwb", std::make_shared<van::runtime::UwbEndpoint>(log)},
+    };
+    std::string names;
+    for (const auto& [name, endpoint] : models) {
+        const auto* c1 = rt.board().console();
+        const auto* c2 = rt.board().console2();
+        if (!(c1 && c1->find_port(name)) && !(c2 && c2->find_port(name))) continue;
+        std::string why;
+        if (rt.add_port_endpoint(name, endpoint, &why)) {
+            names += std::string(" ") + name;
+        } else {
+            rt.log("android: %s", why.c_str());
+        }
+    }
+    if (!names.empty()) rt.log("android: console port endpoints%s", names.c_str());
+}
+
+// How long the balanced off waits for the pipe lock: a guest call into the
+// host's callbacks (which return at once) that holds it longer does not
+// return (a vCPU stuck in it)
+constexpr auto kOffWait = std::chrono::seconds(2);
+
+// The run ends: pushes stop reaching it, and every enable still on is
+// called off (the host's callbacks in the guest's order: streams, cameras,
+// location, sensors), on the stopping thread. No callback reaches the host
+// after it; when the pipe lock stays held for kOffWait, what is still on is
+// not called off (false, logged).
+bool balanced_off(Runtime& rt)
+{
+    Process& p = proc();
+    p.pushes_open.store(false);
+    audio::host_audio().detach();
+    // vibration: nothing more forwarded; a vibration not at its end stopped
+    if (p.vib_mu.try_lock_for(kOffWait)) {
+        if (p.vib_forwarding) {
+            p.vib_forwarding = false;
+            if (p.vibrator.off(now_ms())) {
+                rt.log("android: host vibration off at the run's end");
+                p.vib_fn(p.vib_opaque, 0, 0);
+            }
+            rt.log("android: host vibrate calls this run: %llu", static_cast<unsigned long long>(p.vib_calls));
+        }
+        p.vib_mu.unlock();
+    } else {
+        rt.log("android: the host's vibrate() did not return for %lld s: its vibration is not stopped",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // a guest call that comes after this forwards nothing; one in progress
+    // holds the pipe lock, so its enable is seen below
+    if (!p.forwarding.exchange(false)) return true;
+    gf::PipeCore& core = gf::PipeCore::global();
+    if (!core.try_lock_for(kOffWait)) {
+        rt.log("android: the pipe lock stayed held for %lld s (a guest call into the host did not return): the "
+               "host's enables still on are not called off",
+               static_cast<long long>(kOffWait.count()));
+        return false;
+    }
+    Bridges& b = p.bridges;
+    for (int i = 0; i < static_cast<int>(VAN_VM_MAX_CAMERAS); i++) {
+        if (b.camera_users[i]) stop_camera(rt, i, " at the run's end");
+    }
+    if (b.location_on) {
+        b.location_on = false;
+        rt.log("android: host location off at the run's end");
+        if (b.host.location_enable) b.host.location_enable(b.host.opaque, 0);
+    }
+    if (b.sensors_on) rt.log("android: host sensors 0x%llx off at the run's end",
+                             static_cast<unsigned long long>(b.sensors_on));
+    for (int s = 0; s < VAN_VM_SENSOR_COUNT; s++) {
+        b.guest_period_ms[s] = 0;
+        b.host_period_ms[s] = 0;
+        if (!((b.sensors_on >> s) & 1)) continue;
+        b.sensors_on &= ~(uint64_t{1} << s);
+        if (b.host.sensor_enable) b.host.sensor_enable(b.host.opaque, s, 0, 0);
+    }
+    b.guest_sensors = 0;
+    core.unlock();
+    return true;
+}
+
+// The host's battery on this run's board (under battery_mu)
+void apply_battery(Runtime& rt)
+{
+    Process& p = proc();
+    if (!p.battery_set) return;
+    if (auto* battery = rt.board().battery()) battery->update(vmh::battery_state(p.battery));
 }
 
 // ---- renderer host (opaque: the Process; the run in progress, if any) ----
@@ -403,6 +922,18 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
     return true;
 }
 
+// The guest's Vulkan driver against the renderer's Vulkan (guest_vulkan.h).
+// The bootconfig is the instance's, made by prepare.
+void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
+{
+    const auto& boot = rt.config().androidboot;
+    const auto it = boot.find("androidboot.hardware.vulkan");
+    if (it == boot.end() || !van::runtime::android::guest_vulkan_waits(it->second, renderer_vulkan)) return;
+    rt.log("android: warning: androidboot.hardware.vulkan=%s but the renderer has no Vulkan: the guest's Vulkan "
+           "driver waits forever for its first answer (WebView, Vulkan apps); prepare the instance again",
+           it->second.c_str());
+}
+
 // On a host thread (start_host_thread()): the library's static
 // constructors and every renderer thread inherit its mask.
 bool start_renderer(State& s, std::string* error)
@@ -490,6 +1021,7 @@ bool start_renderer(State& s, std::string* error)
     p.gfx_path = s.gfx_path;
     p.width = s.width;
     p.height = s.height;
+    p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
     x.up = true;
     return true;
 }
@@ -595,9 +1127,33 @@ bool android_init(Runtime& rt, std::string* error)
         sc.primary_display.height = cfg.display.height;
         sc.primary_display.dpi = cfg.display.density ? cfg.display.density : sc.primary_display.dpi;
     }
+    // the host's peripherals of this run (the embedder's, taken now)
+    if (!take_host(rt, error)) return false;
+    {
+        // the guest's vibrations to the host: the keyboard's rumbles, on
+        // the device models' event loop
+        std::lock_guard lock(p.vib_mu);
+        p.vib_fn = p.bridges.have ? p.bridges.host.vibrate : nullptr;
+        p.vib_opaque = p.bridges.host.opaque;
+        p.vib_forwarding = p.vib_fn != nullptr;
+        p.vibrator = vmh::Vibrator{};
+        p.vib_calls = 0;
+    }
+    if (auto* kbd = rt.board().keyboard()) {
+        Runtime* r = &rt;
+        if (p.vib_fn) {
+            kbd->set_rumble_handler([r](const van::devices::virtio::InputRumble& rumble) {
+                const uint64_t at = now_ms();
+                r->loop().post([r, rumble, at] { deliver_rumble(r, rumble, at); });
+            });
+        } else {
+            kbd->set_rumble_handler(nullptr);
+        }
+    }
+    plan_guest_settings(rt);
     g->services_host = services_host(rt);
     {
-        std::lock_guard lock(p.services_mu);
+        std::unique_lock lock(p.services_mu);
         // the last run's services first (their names stubbed), then this run's
         p.services.reset();
         p.services = std::make_unique<svc::Services>(gf::PipeCore::global(), &g->services_host, sc, &rt.loop());
@@ -605,11 +1161,22 @@ bool android_init(Runtime& rt, std::string* error)
             if (error) *error = "android: the pipe services did not install";
             return false;
         }
-        if (p.host_clip_set) p.services->clipboard_from_host(p.host_clip);
+        {
+            std::lock_guard clip(p.clip_mu);
+            if (p.host_clip_set) p.services->clipboard_from_host(p.host_clip);
+        }
         std::string names;
         for (const auto& n : p.services->installed()) names += (names.empty() ? "" : " ") + n;
         rt.log("android: pipe services %s", names.c_str());
     }
+    {
+        gf::PipeLockGuard guard(gf::PipeCore::global());
+        p.forwarding.store(p.bridges.have);
+    }
+    p.pushes_open.store(true);
+    add_port_models(rt);
+    // the Bluetooth controller on the console port "bluetooth"
+    van::runtime::android::add_bluetooth(rt);
     if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);
@@ -625,6 +1192,16 @@ bool android_start(Runtime& rt, std::string* error)
         std::unique_lock lock(p.rt_mu);
         p.rt = &rt;
     }
+    {
+        // the host's battery, after boot.json's
+        std::lock_guard lock(p.battery_mu);
+        if (p.battery_set) {
+            apply_battery(rt);
+            rt.log("android: host battery %d%%%s%s", p.battery.percent, p.battery.charging ? ", charging" : "",
+                   p.battery.ac ? ", external power" : "");
+        }
+    }
+    if (p.bridges.have) audio::host_audio().attach(p.bridges.host.audio, audio_stream, &p);
     if (g->gfx_path.empty()) {
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
         return true;
@@ -656,6 +1233,7 @@ bool android_start(Runtime& rt, std::string* error)
             return false;
         }
     }
+    check_guest_vulkan(rt, p.renderer_vulkan);
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
     return true;
 }
@@ -664,21 +1242,27 @@ void android_stop(Runtime& rt)
 {
     if (!g) return;
     Process& p = proc();
-    if (g->screenshot_thread.joinable()) {
-        {
-            std::lock_guard lock(g->mu);
-            g->stopping = true;
-        }
-        g->cv.notify_all();
-        g->screenshot_thread.join();
+    // first, while the board may still serve guest pipes: the host's
+    // enables still on are called off, and nothing more reaches the host
+    balanced_off(rt);
+    {
+        std::lock_guard lock(g->mu);
+        g->stopping = true;
+        g->settings_cancel.store(true);
     }
+    g->cv.notify_all();
+    if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
+    // the guest setting's thread waits for the guest in slices that see
+    // the cancel (guest_adb.h), and the board, whose vsock it uses, is
+    // still there
+    if (g->settings_thread.joinable()) g->settings_thread.join();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);
         if (p.rt == &rt && rt.board().sync()) rt.board().sync()->register_trigger_wait(nullptr);
         p.rt = nullptr;
     }
-    if (p.gfx.up && !p.embedder) {
+    if (p.gfx.up && !(p.embedder && p.embedder->keep_renderer)) {
         // On a host thread: the renderer may start threads to stop itself
         // (gfx/README.md), which inherit its mask.
         int rc = 0;
@@ -706,17 +1290,95 @@ void set_embedder(const Embedder* embedder) { proc().embedder = embedder; }
 void clipboard_to_guest(std::string_view utf8)
 {
     Process& p = proc();
-    std::lock_guard lock(p.services_mu);
-    p.host_clip.assign(utf8);
-    p.host_clip_set = true;
+    // one at a time: the text the next run gets is the one the guest got
+    // last (clip_mu stays short: init takes it under services_mu)
+    std::lock_guard order(p.clip_order_mu);
+    {
+        std::lock_guard lock(p.clip_mu);
+        p.host_clip.assign(utf8);
+        p.host_clip_set = true;
+    }
+    std::shared_lock lock(p.services_mu);
     if (p.services) p.services->clipboard_from_host(utf8);
 }
 
 bool clipboard_delivered()
 {
     Process& p = proc();
-    std::lock_guard lock(p.services_mu);
+    std::shared_lock lock(p.services_mu);
     return p.services && p.services->clipboard_delivered();
+}
+
+bool sensor_event(int32_t sensor, const float* values, uint32_t count)
+{
+    if (!vmh::valid_sensor_event(sensor, values, count)) return false;
+    Process& p = proc();
+    if (!p.pushes_open.load()) return false;
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->sensor_event(sensor, values, static_cast<int>(count));
+    return true;
+}
+
+bool location_update(const van_vm_location& fix)
+{
+    if (!vmh::valid_location(fix)) return false;
+    Process& p = proc();
+    if (!p.pushes_open.load()) return false;
+    const VanLocation l{fix.latitude_deg, fix.longitude_deg, fix.altitude_m,
+                        fix.speed_mps,    fix.bearing_deg,   fix.horizontal_accuracy_m};
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->location_update(l);
+    return true;
+}
+
+bool camera_frame(uint32_t index, const uint8_t* nv21, size_t len, uint32_t width, uint32_t height,
+                  int64_t timestamp_ns)
+{
+    Process& p = proc();
+    return index < VAN_VM_MAX_CAMERAS && p.pushes_open.load() &&
+           p.frames[index].push(nv21, len, width, height, timestamp_ns);
+}
+
+CameraCounts camera_counts(uint32_t index)
+{
+    if (index >= VAN_VM_MAX_CAMERAS) return {};
+    const vmh::LatestFrame::Counts n = proc().frames[index].counts();
+    return CameraCounts{n.pushed, n.dropped, n.read, n.fresh};
+}
+
+bool fingerprint_touch(int32_t finger_id)
+{
+    Process& p = proc();
+    if (finger_id < 0 || !p.pushes_open.load()) return false;
+    std::shared_lock lock(p.services_mu);
+    if (!p.services) return false;
+    p.services->fingerprint_touch(finger_id);
+    return true;
+}
+
+void battery_set(const van_vm_battery& battery)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.battery_mu);
+    p.battery = battery;
+    p.battery_set = true;
+    std::shared_lock run(p.rt_mu);
+    if (p.rt) apply_battery(*p.rt);
+}
+
+bool stop_host_peripherals()
+{
+    Process& p = proc();
+    Runtime* rt = nullptr;
+    {
+        std::shared_lock lock(p.rt_mu);
+        rt = p.rt;
+    }
+    // a run that stopped cleared it after its own balanced off; one that
+    // could not stop keeps its runtime for the life of the process
+    return !rt || balanced_off(*rt);
 }
 
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)

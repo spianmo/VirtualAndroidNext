@@ -298,6 +298,10 @@ struct Host {
     std::atomic<uint64_t> maps{0}, unmaps{0}, protects{0}, discards{0}, refused{0};
 
     std::atomic<bool> entered{false};  // vCPU 0 called the kernel's entry
+    // the kernel's text [fault_text, fault_text + fault_text_size) for the
+    // fault handler, which any thread runs, also while a load writes base
+    // and text_end: set by each load once the text is in place
+    std::atomic<uint64_t> fault_text{0}, fault_text_size{0};
     uint64_t stall_ns = 0;
     std::atomic<uint64_t> stalls{0}, stall_pc{~0ull};
 
@@ -1494,9 +1498,9 @@ void report_fatal_fault(int sig, const siginfo_t* si, const void* ctx)
         fp = record[0];
     }
     l.put("; kernel text ");
-    l.hex(reinterpret_cast<uint64_t>(g_host.base));
+    l.hex(g_host.fault_text.load(std::memory_order_acquire));
     l.put("+");
-    l.hex(g_host.text_end);
+    l.hex(g_host.fault_text_size.load(std::memory_order_acquire));
     l.put("; mappings follow\n");
     write_all(2, l.buf, l.len);
     plat::write_maps(2);
@@ -1506,10 +1510,11 @@ void report_fatal_fault(int sig, const siginfo_t* si, const void* ctx)
 void on_fault(int sig, siginfo_t* si, void* ctx)
 {
     const uint64_t pc = plat::fault_pc(ctx);
-    const uint64_t text = reinterpret_cast<uint64_t>(g_host.base);
+    const uint64_t text = g_host.fault_text.load(std::memory_order_acquire);
+    const uint64_t text_size = g_host.fault_text_size.load(std::memory_order_acquire);
     const van_bridge_fault_fn hook = g_host.fault_hook.load(std::memory_order_acquire);
     const int cpu = vcpu_of_thread();
-    if (hook && cpu >= 0 && pc >= text && pc - text < g_host.text_end) {
+    if (hook && cpu >= 0 && pc >= text && pc - text < text_size) {
         van_bridge_fault f{};
         plat::fault_read(ctx, si, f);
         f.cpu = static_cast<uint64_t>(cpu);
@@ -1945,6 +1950,8 @@ bool load(const van_kernel_host_options& o, std::string* why)
     // the text, read-only and executable, in place; RAM from the first
     // writable page, one memory object, new for each run
     if (!plat::map_text(g_host.image, g_host.base, image.text_end, why)) return false;
+    g_host.fault_text.store(reinterpret_cast<uint64_t>(g_host.base), std::memory_order_release);
+    g_host.fault_text_size.store(image.text_end, std::memory_order_release);
     if (!plat::create_ram(g_host.base + image.mem_start, ram - image.mem_start, why)) return false;
     g_host.ram_live = true;
     place_writable(image, g_host.image.data, g_host.base);
@@ -2195,8 +2202,8 @@ void reset_run()
 // the kernel, as a host thread's (host_thread_signal_mask()), and its own
 // mask back when the run returns: a fault of its host work (load(), the
 // device runtime's end, the window's release) is reported also where the
-// thread was started with them blocked (the in-process guest's first boot
-// thread, started before any run set set_host_thread_faults())
+// caller started the thread with them blocked (the in-process guest's boot
+// thread has them unblocked from its start: van_vm_start())
 class CallerFaultsUnblocked {
 public:
     CallerFaultsUnblocked()

@@ -131,9 +131,61 @@ struct DisplayChoice: Equatable, Sendable, Identifiable {
 
     var id: String { skin }
 
+    /// "W × H · D dpi"
+    var size: String {
+        "\(skin.replacingOccurrences(of: "x", with: " × ")) · \(density) dpi"
+    }
+
     var title: String {
-        let size = skin.replacingOccurrences(of: "x", with: " × ")
-        return note.isEmpty ? "\(size) · \(density) dpi" : "\(size) · \(density) dpi (\(note))"
+        note.isEmpty ? size : "\(size) (\(note))"
+    }
+}
+
+/// The screen a "Fit this screen" display is made for: the device's width
+/// in pixels and the guest screen's safe area (the status bar hidden), both
+/// in portrait, the guest screen's only orientation (UI/GuestOrientation.swift)
+struct ScreenMetrics: Codable, Equatable, Sendable {
+    /// The screen's portrait width in pixels
+    var pixelWidth: Int
+    /// The portrait safe area in points
+    var safeWidth: Double
+    var safeHeight: Double
+
+    /// Android's standard densities (DisplayMetrics' DENSITY_*), the ones a
+    /// fitted display picks from
+    static let densities: [UInt32] = [120, 160, 213, 240, 280, 320, 360, 400, 420, 440, 480, 560, 640]
+    /// The widest fitted display: frames at most as wide as the stock
+    /// emulator's
+    static let maxWidth = 1080
+
+    /// The display that fills the safe area: as wide as the screen in pixels
+    /// (at most 1080, rounded down to a multiple of 8), as high as the safe
+    /// area's aspect makes it (rounded to a multiple of 8); its density the
+    /// standard one nearest to the density that gives Android as many dp
+    /// across as the safe area has points (the guest's controls as large as
+    /// iOS's). nil for an unusable size.
+    var fit: DisplayChoice? {
+        guard pixelWidth >= 320, safeWidth.isFinite, safeHeight.isFinite, safeWidth >= 100, safeHeight >= 100
+        else { return nil }
+        let width = min(pixelWidth, Self.maxWidth) / 8 * 8
+        let height = Int((Double(width) * safeHeight / safeWidth / 8).rounded()) * 8
+        let ideal = Double(width) * 160 / safeWidth
+        let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
+        return DisplayChoice(skin: "\(width)x\(height)", density: density, note: AppSettings.fitNote)
+    }
+
+    /// The metrics of a portrait window: its size and safe-area insets in
+    /// points, the screen's portrait width in pixels. Where the screen has
+    /// no sensor housing, a window that shows the status bar has a top
+    /// inset of the status bar alone (at most 24 points), which the guest
+    /// screen, the status bar hidden, does not have. nil for a landscape
+    /// window.
+    static func portrait(width: Double, height: Double, insets: (top: Double, left: Double, bottom: Double, right: Double),
+                         pixelWidth: Int, statusBarShown: Bool) -> ScreenMetrics? {
+        guard height >= width, width > 0 else { return nil }
+        let top = statusBarShown && insets.top <= 24 ? 0 : insets.top
+        return ScreenMetrics(pixelWidth: pixelWidth, safeWidth: width - insets.left - insets.right,
+                             safeHeight: height - top - insets.bottom)
     }
 }
 
@@ -145,8 +197,20 @@ struct AppSettings: Codable, Equatable, Sendable {
     var ramMiB: UInt32 = 0
     /// userdata size; 0: the profile's default.
     var userdataMiB: UInt64 = 0
-    /// Launch option: the display size, one of displayChoices.
+    /// Launch option: the display size, a skin of displayChoices or fitSkin.
     var skin = AppSettings.defaultSkin
+    /// The user chose the display (`chosenSkin`): the stored skin is kept as
+    /// it is. Settings without it whose skin is the old default (720x1280)
+    /// get the platform's default (`load(from:defaultSkin:)`) instead.
+    var displayChosen = false
+    /// The guest screen's portrait metrics as the app measured them, which
+    /// fitSkin is resolved with
+    var screen: ScreenMetrics?
+    /// The guest screen's control panel: its centre in the height it may
+    /// take, 0 at the top, 1 at the bottom
+    var panelPosition = 0.5
+    /// The guest screen's statistics overlay is shown
+    var statsOverlay = false
     /// Launch option: false sets `no_boot_animation`.
     var bootAnimation = true
     /// Bring-up option: SELinux permissive; false keeps the profile's mode
@@ -160,8 +224,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The installed image the VM screen shows (directory name in the store).
     var vmImage: String?
     var filters = CatalogFilters()
-    /// Each device's own settings, by instance directory name (the
-    /// installed image's directory name)
+    /// Each device's own settings (vCPUs, RAM, backup, host peripherals),
+    /// by instance directory name (the installed image's directory name)
     var devices: [String: DeviceSettings] = [:]
 
     static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
@@ -174,6 +238,15 @@ struct AppSettings: Codable, Equatable, Sendable {
         DisplayChoice(skin: "1080x2340", density: 440, note: String(localized: "stock emulator")),
     ]
     static let defaultSkin = "720x1280"
+    /// The display that fills the guest screen (ScreenMetrics.fit); the
+    /// default on an iPhone
+    static let fitSkin = "fit"
+    static let fitNote = String(localized: "fit this screen")
+    /// Every display the settings offer: the fitted one, then the fixed ones
+    static let displaySkins = [fitSkin] + displayChoices.map(\.skin)
+    /// The decoder's display for settings without a chosen one (a String
+    /// in JSONDecoder.userInfo; load(from:defaultSkin:))
+    static let defaultSkinKey = CodingUserInfoKey(rawValue: "VANDefaultSkin")!
     static let hwTimeoutMultiplierChoices: [UInt32] = [0, 2, 5, 10, 20, 50]
 
     init() {}
@@ -186,8 +259,20 @@ struct AppSettings: Codable, Equatable, Sendable {
         // are kept.
         ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
         userdataMiB = (try? c.decodeIfPresent(UInt64.self, forKey: .userdataMiB)) ?? 0
-        let skin = (try? c.decodeIfPresent(String.self, forKey: .skin)) ?? Self.defaultSkin
-        self.skin = Self.displayChoices.contains { $0.skin == skin } ? skin : Self.defaultSkin
+        // an explicit display is kept; the old default unless chosen, and
+        // one outside the choices, get the platform's default
+        let fallback = decoder.userInfo[Self.defaultSkinKey] as? String ?? Self.defaultSkin
+        displayChosen = (try? c.decodeIfPresent(Bool.self, forKey: .displayChosen)) ?? false
+        if let skin = try? c.decodeIfPresent(String.self, forKey: .skin), Self.displaySkins.contains(skin),
+           displayChosen || skin != Self.defaultSkin {
+            self.skin = skin
+        } else {
+            skin = Self.displaySkins.contains(fallback) ? fallback : Self.defaultSkin
+        }
+        screen = try? c.decodeIfPresent(ScreenMetrics.self, forKey: .screen)
+        let position = (try? c.decodeIfPresent(Double.self, forKey: .panelPosition)) ?? 0.5
+        panelPosition = position.isFinite ? min(max(position, 0), 1) : 0.5
+        statsOverlay = (try? c.decodeIfPresent(Bool.self, forKey: .statsOverlay)) ?? false
         bootAnimation = (try? c.decodeIfPresent(Bool.self, forKey: .bootAnimation)) ?? true
         selinuxPermissive = (try? c.decodeIfPresent(Bool.self, forKey: .selinuxPermissive)) ?? false
         let multiplier = (try? c.decodeIfPresent(UInt32.self, forKey: .hwTimeoutMultiplier)) ?? 0
@@ -196,17 +281,74 @@ struct AppSettings: Codable, Equatable, Sendable {
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
         devices = (try? c.decodeIfPresent([String: DeviceSettings].self, forKey: .devices)) ?? [:]
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
+        // The host peripherals' switches of a settings.json from before they
+        // joined the device's settings (`peripherals`, by instance): they
+        // become the device's, unless its entry has switches of its own; a
+        // device without an entry gets one with the shared RAM, as
+        // device(_:) gives it.
+        let legacy = (try? decoder.container(keyedBy: LegacyKeys.self))
+            .flatMap { try? $0.decodeIfPresent([String: GuestPeripheralSwitches].self, forKey: .peripherals) } ?? [:]
+        if !legacy.isEmpty {
+            let named = (try? c.decodeIfPresent([String: SwitchesNamed].self, forKey: .devices)) ?? [:]
+            for (name, switches) in legacy where named[name]?.named != true {
+                var d = devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+                d.peripherals = switches
+                devices[name] = d
+            }
+        }
     }
 
-    /// The display choice of `skin`.
-    var display: DisplayChoice {
-        Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
+    /// Keys settings.json had before; read, never written
+    private enum LegacyKeys: String, CodingKey {
+        /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
+        case peripherals
     }
 
-    /// The options of the next `prepare` (images/README.md, "Launch options").
-    /// The RAM is `device`'s (else `ramMiB`).
-    func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil) -> Images.PrepareSettings {
+    /// Whether a device entry names its peripheral switches
+    private struct SwitchesNamed: Decodable {
+        var named: Bool
+
+        private enum Keys: String, CodingKey { case peripherals }
+
+        init(from decoder: Decoder) throws {
+            named = (try? decoder.container(keyedBy: Keys.self))?.contains(.peripherals) ?? false
+        }
+    }
+
+    /// The host peripherals' switches of an instance (by its installed
+    /// image's directory name)
+    func peripherals(for instance: String) -> GuestPeripheralSwitches {
+        device(instance).peripherals
+    }
+
+    /// The display choice of `skin`, fitSkin resolved with `screen`.
+    var display: DisplayChoice { choice(for: skin) }
+
+    /// The display of a skin of displaySkins: fitSkin the one that fills
+    /// `screen` (720 x 1280 at 320 dpi until the screen was measured)
+    func choice(for skin: String) -> DisplayChoice {
+        if skin == Self.fitSkin {
+            return screen?.fit ?? DisplayChoice(skin: Self.defaultSkin, density: 320, note: Self.fitNote)
+        }
+        return Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
+    }
+
+    /// The display the user picks (the settings' pickers): kept from then on
+    var chosenSkin: String {
+        get { skin }
+        set {
+            skin = newValue
+            displayChosen = true
+        }
+    }
+
+    /// The options of the next `prepare` (images/README.md, "Launch options"),
+    /// with the device's time zone as the guest's. The RAM is `device`'s
+    /// (else `ramMiB`).
+    func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil,
+                         timeZone: TimeZone = .current) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
+        p.timezone = timeZone.identifier
         p.ramMiB = device?.ramMiB ?? ramMiB
         p.userdataMiB = userdataMiB
         p.skin = display.skin
@@ -218,11 +360,15 @@ struct AppSettings: Codable, Equatable, Sendable {
         return p
     }
 
-    /// Defaults when the file is missing or unreadable.
-    static func load(from url: URL) -> AppSettings {
-        guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
-            return AppSettings()
+    /// Defaults when the file is missing or unreadable; `defaultSkin` is the
+    /// display of settings without a chosen one (fitSkin on an iPhone).
+    static func load(from url: URL, defaultSkin: String = AppSettings.defaultSkin) -> AppSettings {
+        let decoder = JSONDecoder()
+        decoder.userInfo[defaultSkinKey] = defaultSkin
+        guard let data = try? Data(contentsOf: url), let s = try? decoder.decode(AppSettings.self, from: data) else {
+            var s = AppSettings()
+            if displaySkins.contains(defaultSkin) { s.skin = defaultSkin }
+            return s
         }
         return s
     }
@@ -240,9 +386,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// One virtual device's own settings (the System sheet and the Backup card
-/// of the Device tab), kept per instance in `AppSettings.devices`; a value
-/// missing from settings.json, or of the wrong type, is its default.
+/// One virtual device's own settings (the Device tab: the System sheet,
+/// the Device features and Backup cards), kept per instance in
+/// `AppSettings.devices`; a value missing from settings.json, or of the
+/// wrong type, is its default. Each applies at the device's next start.
 struct DeviceSettings: Codable, Equatable, Sendable {
     /// vCPUs offered to the kernel; 0: the runtime's default
     /// (DeviceResources.defaultVcpus)
@@ -252,11 +399,16 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The instance directory is in the iCloud and computer backups of the
     /// host device (BackupExclusion); the image store never is
     var includeInBackup = false
+    /// The host's peripherals the device may offer its guest (all on by
+    /// default; GuestPeripheralSwitches)
+    var peripherals = GuestPeripheralSwitches()
 
-    init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false) {
+    init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,
+         peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches()) {
         self.vcpus = vcpus
         self.ramMiB = ramMiB
         self.includeInBackup = includeInBackup
+        self.peripherals = peripherals
     }
 
     init(from decoder: Decoder) throws {
@@ -264,6 +416,8 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         vcpus = (try? c.decodeIfPresent(UInt32.self, forKey: .vcpus)) ?? 0
         ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
         includeInBackup = (try? c.decodeIfPresent(Bool.self, forKey: .includeInBackup)) ?? false
+        peripherals = (try? c.decodeIfPresent(GuestPeripheralSwitches.self, forKey: .peripherals))
+            ?? GuestPeripheralSwitches()
     }
 }
 
@@ -320,6 +474,8 @@ enum LaunchOptionNotes {
 ///   -VANAdbPort N              the guest's adb forward on 127.0.0.1:N (0: a free port)
 ///   -VANReadbackPeriod S       the screen read back into <logs>/screen.png every S s
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
+///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
+///                              touch on it (0: never by itself; default 4)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -328,6 +484,8 @@ struct LaunchOptions: Equatable, Sendable {
     var adbPort: UInt32 = 0
     var readbackPeriod: Double = 0
     var resetData = false
+    /// nil: the panel's default
+    var panelIdleSeconds: Double?
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -349,6 +507,9 @@ struct LaunchOptions: Equatable, Sendable {
         o.vcpus = UInt64(min(max(defaults.integer(forKey: "VANVcpus"), 0), 64))
         o.adbPort = UInt32(min(max(defaults.integer(forKey: "VANAdbPort"), 0), 65535))
         o.readbackPeriod = max(defaults.double(forKey: "VANReadbackPeriod"), 0)
+        if defaults.object(forKey: "VANPanelIdleSeconds") != nil {
+            o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
+        }
         o.resetData = defaults.bool(forKey: "VANResetData")
         return o
 #else

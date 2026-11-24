@@ -195,6 +195,9 @@ enum Images {
         /// More adb_debug.prop lines (debug ramdisk).
         var debugProps: [String: String] = [:]
         var resetData = false
+        /// The guest's time zone (qemu.timezone), an IANA name; nil: the
+        /// host's /etc/localtime when the guest boots
+        var timezone: String?
     }
 
     /// Writes the boot inputs of one instance and returns the path of its
@@ -214,6 +217,7 @@ enum Images {
         args.no_boot_animation = settings.noBootAnimation
         args.hw_timeout_multiplier = settings.hwTimeoutMultiplier
         args.reset_data = settings.resetData
+        args.timezone = pool.make(optional: settings.timezone)
         let debugProps = settings.debugProps.sorted { $0.key < $1.key }
         let keys: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.key) }
         let values: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.value) }

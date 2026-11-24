@@ -2,14 +2,16 @@
 """The notices of the software the device build embeds (README.md, The
 guest's frameworks).
 
-  notices.py stage --out <dir> --kernel <kernel ELF> --gfx-prefix <prefix> [--root <checkout>]
+  notices.py stage --out <dir> --kernel <kernel ELF> --gfx-prefix <prefix> [--slirp <tree>] [--root <checkout>]
   notices.py check <app bundle>
 
 stage writes the notices directory that the app's embed phase copies to
 <app>/Acknowledgements:
 
   README.txt              which notice covers which embedded binary
-  VirtualAndroidNext/     LICENSE (GPL-2.0), LICENSES.md, SOURCE (revision)
+  VirtualAndroidNext/     LICENSE (GPL-2.0), LICENSES.md, SOURCE (revision),
+                          Apache-2.0.txt (the app's host bridges ported from
+                          the user's earlier VirtualAndroid app)
   linux/NOTICE            the kernel: version, upstream tarball and digest,
                           the patch series, the configuration fragments, the
                           image's SHA-256 and banner; GPL-2.0 (the text in
@@ -18,11 +20,18 @@ stage writes the notices directory that the app's embed phase copies to
                           source.env, build.env, patches/)
   angle/                  <prefix>/share/angle (LICENSE, third_party/<name>/
                           for each of gfx/angle.env's ANGLE_NOTICES, build.env)
+  libslirp/               with --slirp (the tree third_party/libslirp/
+                          fetch.sh extracted, which VanVM.framework links):
+                          LICENSE, COPYRIGHT, MIT-NOTICES (the notice of
+                          each MIT-licensed source file), SOURCE (the pin)
 
 It refuses a prefix without gfxstream's LICENSE, ANGLE's LICENSE or one of
-the ANGLE_NOTICES. check fails (exit 1, naming what is missing) unless the
-bundle's Acknowledgements has every notice the binaries in its Frameworks
-need: VanVM.framework and libvan_gfx.dylib the project's, VanKernel.framework
+the ANGLE_NOTICES, and a libslirp tree without its LICENSE. check fails
+(exit 1, naming what is missing) unless the bundle's Acknowledgements has
+every notice the binaries in its Frameworks need: VanVM.framework and
+libvan_gfx.dylib the project's (with the Apache-2.0 text of the app's
+ported bridges), and VanVM.framework with libslirp in it (its "(libslirp "
+string) libslirp's LICENSE and MIT-NOTICES, VanKernel.framework
 linux/NOTICE, libgfxstream_backend.dylib gfxstream's LICENSE and at least
 one third-party licence, libGLESv2.dylib ANGLE's LICENSE and each
 ANGLE_NOTICES directory (the names recorded in angle/angle-notices.txt).
@@ -81,6 +90,34 @@ def angle_notice_names(root):
     return [item.split("=", 1)[0] for item in notices.split()]
 
 
+def slirp_notices(tree, root, out):
+    """libslirp's LICENSE, COPYRIGHT, the notice of each MIT file and the pin."""
+    dest = os.path.join(out, "libslirp")
+    os.makedirs(dest)
+    for name in ("LICENSE", "COPYRIGHT"):
+        shutil.copyfile(os.path.join(tree, name), os.path.join(dest, name))
+    parts = []
+    src = os.path.join(tree, "src")
+    for name in sorted(os.listdir(src)):
+        if not name.endswith((".c", ".h")):
+            continue
+        text = open(os.path.join(src, name), encoding="utf-8", errors="replace").read()
+        if not re.match(r"/\* SPDX-License-Identifier: MIT \*/", text):
+            continue
+        m = re.search(r"/\*(?!\s*SPDX).*?\*/", text, re.S)
+        if m:
+            parts.append(f"src/{name}:\n{m.group(0)}\n")
+    with open(os.path.join(dest, "MIT-NOTICES"), "w", encoding="utf-8") as f:
+        f.write("libslirp's files under the MIT licence, each with its notice:\n\n" + "\n".join(parts))
+    pin = env_file(os.path.join(root, "third_party", "libslirp", "source.env"))
+    with open(os.path.join(dest, "SOURCE"), "w", encoding="utf-8") as f:
+        f.write(f"libslirp {pin.get('LIBSLIRP_VERSION', '?')}: {pin.get('LIBSLIRP_ARCHIVE_URL', '?')}\n"
+                f"  SHA-256 {pin.get('LIBSLIRP_ARCHIVE_SHA256', '?')}\n"
+                f"  licence: {pin.get('LIBSLIRP_LICENSE', '?')} (LICENSE, COPYRIGHT, MIT-NOTICES)\n"
+                "  built against VirtualAndroidNext's GLib shim (runtime/src/slirp_glib/), no GLib\n")
+    return len(parts)
+
+
 def stage(args):
     root = os.path.abspath(args.root)
     out = os.path.abspath(args.out)
@@ -95,6 +132,9 @@ def stage(args):
     if missing:
         print("notices: the prefix lacks " + ", ".join(missing), file=sys.stderr)
         return 1
+    if args.slirp and not os.path.isfile(os.path.join(args.slirp, "LICENSE")):
+        print(f"notices: {args.slirp} is not a libslirp tree (no LICENSE)", file=sys.stderr)
+        return 1
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
 
@@ -102,6 +142,7 @@ def stage(args):
     os.makedirs(own)
     shutil.copyfile(os.path.join(root, "LICENSE"), os.path.join(own, "LICENSE"))
     shutil.copyfile(os.path.join(root, "LICENSES", "README.md"), os.path.join(own, "LICENSES.md"))
+    shutil.copyfile(os.path.join(root, "LICENSES", "Apache-2.0.txt"), os.path.join(own, "Apache-2.0.txt"))
     rev = revision(root)
     with open(os.path.join(own, "SOURCE"), "w", encoding="utf-8") as f:
         f.write("VirtualAndroidNext, the source of the application, VanVM.framework and\n"
@@ -143,6 +184,8 @@ def stage(args):
     shutil.copytree(angle, os.path.join(out, "angle"))
     with open(os.path.join(out, "angle", "angle-notices.txt"), "w", encoding="utf-8") as f:
         f.write("".join(n + "\n" for n in names))
+    if args.slirp:
+        slirp_notices(os.path.abspath(args.slirp), root, out)
 
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as f:
         f.write(
@@ -150,13 +193,17 @@ def stage(args):
             "The application, VanVM.framework (the in-process guest: runtime, A64\n"
             "engine, devices) and libvan_gfx.dylib (the renderer's glue):\n"
             "  VirtualAndroidNext, GPL-2.0-or-later except where a file says otherwise\n"
-            "  (VirtualAndroidNext/LICENSE, LICENSES.md, SOURCE)\n"
+            "  (VirtualAndroidNext/LICENSE, LICENSES.md, SOURCE); the application's host\n"
+            "  bridges ported from VirtualAndroid are Apache-2.0, Copyright 2026 The\n"
+            "  VirtualAndroid Authors (VirtualAndroidNext/Apache-2.0.txt)\n"
             "VanKernel.framework: the Linux kernel, GPL-2.0 (linux/NOTICE)\n"
             "libgfxstream_backend.dylib: gfxstream, Apache-2.0, with the code of others\n"
             "  its build includes (gfxstream/LICENSE, gfxstream/third_party/; the\n"
             "  changes made to it: gfxstream/patches/)\n"
             "libGLESv2.dylib: ANGLE (WebKit's subset), BSD-3-Clause, with the code of\n"
-            "  others it compiles in (angle/LICENSE, angle/third_party/)\n")
+            "  others it compiles in (angle/LICENSE, angle/third_party/)\n"
+            + ("VanVM.framework also contains libslirp, the guest's network, BSD-3-Clause\n"
+               "  and MIT (libslirp/LICENSE, COPYRIGHT, MIT-NOTICES, SOURCE)\n" if args.slirp else ""))
     print(f"notices: {out}")
     return 0
 
@@ -182,6 +229,11 @@ def check(args):
         need("README.txt")
         need("VirtualAndroidNext/LICENSE")
         need("VirtualAndroidNext/SOURCE")
+        need("VirtualAndroidNext/Apache-2.0.txt")
+    vm = os.path.join(frameworks, "VanVM.framework", "VanVM")
+    if os.path.isfile(vm) and b"(libslirp " in open(vm, "rb").read():
+        need("libslirp/LICENSE")
+        need("libslirp/MIT-NOTICES")
     if embedded("VanKernel.framework"):
         embedded_any = True
         need("linux/NOTICE")
@@ -217,6 +269,7 @@ def main():
     s.add_argument("--out", required=True)
     s.add_argument("--kernel", required=True)
     s.add_argument("--gfx-prefix", required=True)
+    s.add_argument("--slirp", help="the libslirp tree VanVM.framework links")
     s.add_argument("--root", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     c = sub.add_parser("check")
     c.add_argument("bundle")

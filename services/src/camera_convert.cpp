@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // NV21 -> guest camera pixel formats, from the previous VirtualAndroid
-// project's camera_convert.c.
+// project's camera_convert.c. The host's NV21 is full range (JFIF, as
+// AVFoundation's 420f): the YUV formats pass its bytes, which the API 37
+// HAL fills into JFIF buffers, and RGB32 decodes it with the JFIF matrix,
+// so the preview (RGB32) and a still (YUV) of one frame agree.
 #include "camera_convert.h"
 
 #include <cstring>
@@ -42,7 +45,7 @@ size_t frame_size(uint32_t format, int width, int height)
 void fill_black_nv21(uint8_t* dst, int width, int height)
 {
     const size_t px = size_t(width) * size_t(height);
-    std::memset(dst, 16, px);
+    std::memset(dst, 0, px);
     std::memset(dst + px, 128, px / 2);
 }
 
@@ -86,18 +89,20 @@ void convert_nv21(const uint8_t* src, int width, int height, uint32_t format, ui
         return;
     }
     case kRgb32:
-        // BT.601 limited range.
+        // JFIF (full-range BT.601): R = Y + 1.402 V', G = Y - 0.344136 U' -
+        // 0.714136 V', B = Y + 1.772 U' (U', V' = U, V - 128), in 16.16
+        // fixed point, rounded.
         for (int row = 0; row < height; row++) {
             const uint8_t* yr = y + size_t(row) * size_t(width);
             const uint8_t* vur = vu + size_t(row / 2) * size_t(width);
             uint8_t* out = dst + size_t(row) * size_t(width) * 4;
             for (int col = 0; col < width; col++) {
-                const int c = (yr[col] - 16) * 298;
+                const int c = (yr[col] << 16) + 32768;
                 const int vv = vur[col & ~1] - 128;
                 const int uu = vur[(col & ~1) + 1] - 128;
-                out[0] = clamp8((c + 409 * vv + 128) >> 8);
-                out[1] = clamp8((c - 100 * uu - 208 * vv + 128) >> 8);
-                out[2] = clamp8((c + 516 * uu + 128) >> 8);
+                out[0] = clamp8((c + 91881 * vv) >> 16);
+                out[1] = clamp8((c - 22554 * uu - 46802 * vv) >> 16);
+                out[2] = clamp8((c + 116130 * uu) >> 16);
                 out[3] = 0xff;
                 out += 4;
             }

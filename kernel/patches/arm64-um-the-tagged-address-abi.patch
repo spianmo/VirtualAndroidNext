@@ -91,7 +91,7 @@ index c13c990bc1246fa96e42dc36fd6baa26f8919a5d..903588f296e8c1930d70121ae26e248b
  USER_OBJS := bugs.o fault.o ptrace_user.o
  
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
-index 8c0a29171b76e09bedd86b2d9c1a5f334b6b9612..ee825f8311997f725941425f1e139b1b7e9f6b46 100644
+index c1145b378a2175931b6927bf6c00d54e135def7c..555db22b2fdfe2cc73858c187bc966a88646ef3a 100644
 --- a/arch/arm64/um/asm/processor.h
 +++ b/arch/arm64/um/asm/processor.h
 @@ -18,9 +18,43 @@ struct arch_thread {

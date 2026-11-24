@@ -198,6 +198,25 @@ void PipeCore::lock()
     depth_ = 1;
 }
 
+bool PipeCore::try_lock_for(std::chrono::nanoseconds timeout)
+{
+    const std::thread::id self = std::this_thread::get_id();
+    if (owner_.load(std::memory_order_acquire) == self) {
+        depth_++;
+        return true;
+    }
+    // Polled, so lock() and unlock() keep a plain mutex (the guest's pipe
+    // traffic takes them all the time; this is the rare bounded path)
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!lock_.try_lock()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    owner_.store(self, std::memory_order_release);
+    depth_ = 1;
+    return true;
+}
+
 void PipeCore::unlock()
 {
     if (--depth_ == 0) {

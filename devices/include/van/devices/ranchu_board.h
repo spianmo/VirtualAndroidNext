@@ -146,7 +146,8 @@ struct BoardOptions {
     // empty: no fstab node.
     std::vector<DtFstabEntry> dt_fstab;
     // Virtio devices after a003e00 (virtio7 and up), in this order: vsock,
-    // console, touchscreens 1..N, keyboard, then extra_virtio.
+    // console, console2, touchscreens 1..N, keyboard, sound, wifi, then
+    // extra_virtio. Each one that is absent takes no slot.
     bool vsock = false;
     uint64_t vsock_guest_cid = virtio::vsock::kDefaultGuestCid;
     // AndroidPipe services (pipe_core) on vsock port 5000 (needs an
@@ -154,9 +155,18 @@ struct BoardOptions {
     bool vsock_pipe = true;
     bool console = false;
     std::vector<virtio::ConsolePortConfig> console_ports;
+    // A second virtio-serial device right after the first, as the stock
+    // board's (its "modem" port, id 1, is vport9p1 there and here when
+    // vsock and console are present). A port name appears on one device only.
+    bool console2 = false;
+    std::vector<virtio::ConsolePortConfig> console2_ports;
     unsigned touchscreens = 0;  // virtio_input_multi_touch_1..N, N <= kMaxTouchscreens
     bool keyboard = false;
     std::string keyboard_name = "qwerty2";
+    // The embedder's virtio-snd (device ID 25) and virtio mac80211_hwsim
+    // (29) models; null: absent. Must outlive the board.
+    virtio::VirtioDevice* sound = nullptr;
+    virtio::VirtioDevice* wifi = nullptr;
     // Further virtio devices, owned by the embedder, after the ones above.
     std::vector<virtio::VirtioDevice*> extra_virtio;
 
@@ -186,8 +196,9 @@ struct BoardOptions {
     // Defaults for tools and tests, not authoritative: the stock device set
     // of an API level (MMIO pipe on 28-32, goldfish_address_space and
     // virtio-input from 29, vsock and virtio-serial with the stock ports
-    // from 31). Minor versions are not told apart, and no DT fstab entries
-    // are set. The runtime fills BoardOptions from the image profile instead.
+    // from 31), without console2, sound and wifi. Minor versions are not
+    // told apart, and no DT fstab entries are set. The runtime fills
+    // BoardOptions from the image profile instead.
     static BoardOptions for_api_level(int api_level);
 };
 
@@ -218,6 +229,7 @@ public:
     virtio::VirtioNet* net() const { return net_.get(); }
     virtio::VirtioVsock* vsock() const { return vsock_.get(); }
     virtio::VirtioConsole* console() const { return console_.get(); }
+    virtio::VirtioConsole* console2() const { return console2_.get(); }
     // virtio_input_multi_touch_<index>, index 1..touchscreens.
     virtio::VirtioTouchscreen* touchscreen(unsigned index = 1) const;
     virtio::VirtioKeyboard* keyboard() const { return keyboard_.get(); }
@@ -249,6 +261,7 @@ private:
     std::unique_ptr<virtio::VirtioNet> net_;
     std::unique_ptr<virtio::VirtioVsock> vsock_;
     std::unique_ptr<virtio::VirtioConsole> console_;
+    std::unique_ptr<virtio::VirtioConsole> console2_;
     std::vector<std::unique_ptr<virtio::VirtioTouchscreen>> touchscreens_;
     std::unique_ptr<virtio::VirtioKeyboard> keyboard_;
     std::array<std::unique_ptr<virtio::MemoryBlockBackend>, kDiskCount> placeholder_disks_;

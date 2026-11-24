@@ -25,6 +25,13 @@ enum GuestAdb {
 
     /// The output of a shell command in the guest
     static func shell(port: UInt16, _ command: String, timeout: TimeInterval = 30) throws -> String {
+        String(decoding: try shellData(port: port, command, timeout: timeout), as: UTF8.self)
+    }
+
+    /// The bytes a shell command in the guest writes (the shell: service
+    /// with a command has no terminal, so binary output, as screencap -p's,
+    /// comes as it is)
+    static func shellData(port: UInt16, _ command: String, timeout: TimeInterval = 30) throws -> [UInt8] {
         let deadline = Date().addingTimeInterval(timeout)
         let fd = try connect(port: port)
         defer { close(fd) }
@@ -47,7 +54,7 @@ enum GuestAdb {
                 try send(fd, okay, local, m.arg0, [], deadline)
             } else if m.command == clse, m.arg1 == local || m.arg1 == 0 {
                 if remote != 0 { try? send(fd, clse, local, remote, [], deadline) }
-                return String(decoding: out, as: UTF8.self)
+                return out
             }
         }
     }

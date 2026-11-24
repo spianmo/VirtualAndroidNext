@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// van-run-bridges: van-run (src/van_run_main.cpp) with a synthetic host for
+// the guest's peripherals, for the bridges boot test (tests/
+// android-bridges-test.sh; a test target, never in van-run or an
+// application). A static constructor sets the Android extension's embedder
+// (android/android_host.h) in every process of it, so the kernel process
+// gets a van_vm_host and feeds it at the Embedder level, as libvan_vm
+// does for an application (van/vm.h is Apple's only):
+//
+//   camera 0   back, orientation 90, 640x480, 1280x720 and 320x240: NV21
+//              full-range colour bars (white, yellow, cyan, green, magenta,
+//              red, blue, black, left to right; 100 % bars, which BT.601 in
+//              either range shows as 0 and 255 only), a black and white
+//              16-pixel checker in the top-left quarter and a blue square
+//              moving across the middle, at 30 frames a second; every
+//              second the camera's latest-frame counts (android_host.h,
+//              camera_counts(): "camera 0 counts at T s: pushed P, read R,
+//              new N", T on the host's steady clock)
+//   sensors    acceleration: gravity (9.81 m/s^2) turning in the x-y plane,
+//              one turn every 20 s (x = g sin wt, y = g cos wt, z = 0);
+//              gyroscope (0, 0, w) with w = 2 pi / 20 rad/s; magnetic field
+//              (22, -5, -40) uT; pressure 1000.5 hPa; light: the marker of
+//              the last vibrate call (0 before any); each at the period the
+//              guest asks for
+//   location   51.477928, -0.001545, altitude 46 m, accuracy 5 m, every
+//              second while the guest's GNSS HAL runs
+//   battery    once the guest's boot completed, every 15 s the next of 80 %
+//              discharging, 50 % charging, 100 % on external power, 15 %
+//              discharging, round and round
+//   audio      both directions taken: a 1 kHz tone (S16, a quarter of full
+//              scale) to the microphone at the stream's rate in real time;
+//              the speaker drained and every half second of it analysed
+//              ("audio: speaker at T s: R Hz, N frames, rms V, F at 1000
+//              Hz, S silent, T of W windows tonal": channel 0's RMS, the
+//              share of its power at 1 kHz, Goertzel, a pure tone 1.0, the
+//              frames in runs of at least 32 silent ones and its 20 ms
+//              windows with an RMS of at least 30 and at least 0.9 of their
+//              power at 1 kHz), and every 10 s the totals
+//   vibrate    every call a line "vibrate <ms> ms, amplitude <a>, marker
+//              <m>, at <realtime> ms": m counts the calls (from 1), and the
+//              light sensor's value is the last call's marker, pushed at
+//              once from the call (the guest's sensor client sees the
+//              host's call in the guest's own clock: the guest's realtime
+//              is not the host's to the millisecond)
+//   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
+//              which the bridges boot test sets, as libvan_vm does for it)
+//   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
+//              run is asked to stop (van_kernel_host_request_stop(), as
+//              van_vm_stop() asks: no guest shutdown), so the runtime's end
+//              of the run turns off what the guest left on; the file is
+//              watched for VAN_BRIDGES_STOP_WAIT seconds (default 3600)
+//
+// Every callback and step is a line "van-run-bridges: ..." on standard
+// error (the kernel process's: <logs>/kernel.log). The callbacks keep
+// vm.h's rules as an application's must (they run with the pipe lock
+// held): they only record what they got under a short lock, and the
+// feeder thread writes their lines (the last ones at the process's exit).
+#include <unistd.h>
+
+#include <time.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "android_host.h"
+#include "host_audio.h"
+#include "van/kernel_host.h"
+#include "van/runtime/runtime.h"
+#include "van/vm.h"
+
+namespace {
+
+namespace android = van::runtime::android;
+namespace audio = van::runtime::audio;
+using Clock = std::chrono::steady_clock;
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTurnS = 20.0;  // gravity's turn
+constexpr double kG = 9.81;
+constexpr float kMagnetic[3] = {22.0f, -5.0f, -40.0f};
+constexpr float kPressure = 1000.5f;
+constexpr van_vm_location kFix = {51.477928, -0.001545, 46.0, 0.0, 0.0, 5.0};
+constexpr auto kFramePeriod = std::chrono::microseconds(33333);
+constexpr auto kBatteryStep = std::chrono::seconds(15);
+constexpr auto kCountsPeriod = std::chrono::seconds(1);
+constexpr uint32_t kSensors[] = {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_MAGNETIC_FIELD,
+                                 VAN_VM_SENSOR_PRESSURE, VAN_VM_SENSOR_LIGHT};
+
+// A line on standard error (never from a callback: note())
+void say(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void say(const char* format, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    std::fprintf(stderr, "van-run-bridges: %s\n", line);
+}
+
+// ---- the sources' state: set by the callbacks (the pipe services'
+// thread: short), read by the feeder thread ----
+
+struct State {
+    std::mutex mu;
+    bool camera_on = false;
+    uint32_t width = 0, height = 0;
+    uint64_t camera_generation = 0;
+    uint32_t sensor_period_ms[VAN_VM_SENSOR_COUNT] = {};  // 0: off
+    bool location_on = false;
+    bool boot_completed = false;
+    bool audio_on[2] = {};
+    uint32_t audio_rate[2] = {}, audio_channels[2] = {};
+    uint32_t vibrations = 0;  // the vibrate calls: the light sensor's marker
+    std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
+};
+
+State& state()
+{
+    static auto* s = new State;
+    return *s;
+}
+
+// A callback's line, kept for the feeder (no I/O under the pipe lock); the
+// caller holds state().mu
+void note(const char* format, ...) __attribute__((format(printf, 1, 2)));
+void note(const char* format, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, format);
+    std::vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    state().lines.emplace_back(line);
+}
+
+// The callbacks' lines so far, written out (the feeder, and at the exit)
+void write_lines()
+{
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lock(state().mu);
+        lines.swap(state().lines);
+    }
+    for (const auto& l : lines) say("%s", l.c_str());
+}
+
+// ---- the camera's frames ----
+
+// JFIF (full-range BT.601) Y, Cb, Cr of the bars
+struct Yuv {
+    uint8_t y, u, v;
+};
+constexpr Yuv kBars[8] = {
+    {255, 128, 128},  // white
+    {226, 1, 149},    // yellow
+    {179, 171, 1},    // cyan
+    {150, 44, 21},    // green
+    {105, 212, 235},  // magenta
+    {76, 85, 255},    // red
+    {29, 255, 107},   // blue
+    {0, 128, 128},    // black
+};
+
+void draw_frame(std::vector<uint8_t>& nv21, uint32_t w, uint32_t h, uint64_t n)
+{
+    nv21.resize(size_t{w} * h * 3 / 2);
+    uint8_t* y = nv21.data();
+    uint8_t* vu = y + size_t{w} * h;
+    const uint32_t sq = h / 6;
+    const uint32_t sx = static_cast<uint32_t>((n * 8) % (w - sq)), sy = h / 2 - sq / 2;
+    for (uint32_t r = 0; r < h; r++) {
+        for (uint32_t c = 0; c < w; c++) {
+            Yuv p = kBars[c * 8 / w];
+            if (r < h / 4 && c < w / 4) p = (((r / 16) ^ (c / 16)) & 1) ? kBars[0] : kBars[7];
+            if (c >= sx && c < sx + sq && r >= sy && r < sy + sq) p = kBars[6];
+            y[size_t{r} * w + c] = p.y;
+            if (!(r & 1) && !(c & 1)) {
+                vu[size_t{r / 2} * w + c] = p.v;
+                vu[size_t{r / 2} * w + c + 1] = p.u;
+            }
+        }
+    }
+}
+
+// ---- the feeder: one host thread for every source ----
+
+void feed()
+{
+    State& s = state();
+    const auto t0 = Clock::now();
+    auto next_frame = t0;
+    Clock::time_point next_sensor[VAN_VM_SENSOR_COUNT] = {};
+    auto next_fix = t0;
+    Clock::time_point battery_at{};
+    unsigned battery_step = 0;
+    std::vector<uint8_t> frame;
+    uint64_t frames = 0, generation = 0, frames_logged = 0;
+    std::vector<int16_t> pcm(4800 * 2);
+    uint64_t speaker_frames = 0, speaker_nonzero = 0, mic_frames = 0;
+    double tone_phase = 0;
+    auto next_audio_log = t0;
+    // the speaker's half-second blocks (Goertzel at 1 kHz on channel 0)
+    bool was_on[2] = {};
+    uint32_t block_frames = 0, block_silent = 0, zero_run = 0;
+    double block_energy = 0, g1 = 0, g2 = 0;
+    // ... and its 20 ms windows (tonal: rms at least 30, 0.9 at 1 kHz)
+    uint32_t win_frames = 0, windows = 0, tonal = 0;
+    double win_energy = 0, h1 = 0, h2 = 0;
+    // the microphone's stream: when it began, the frames written since
+    Clock::time_point mic_since{};
+    uint64_t mic_written = 0;
+    auto next_counts = t0;
+    for (;;) {
+        write_lines();
+        const auto now = Clock::now();
+        bool camera, location, booted, audio_on[2];
+        uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2], marker;
+        uint64_t gen;
+        {
+            std::lock_guard lock(s.mu);
+            camera = s.camera_on;
+            w = s.width;
+            h = s.height;
+            gen = s.camera_generation;
+            location = s.location_on;
+            booted = s.boot_completed;
+            marker = s.vibrations;
+            for (int i = 0; i < VAN_VM_SENSOR_COUNT; i++) periods[i] = s.sensor_period_ms[i];
+            for (int d = 0; d < 2; d++) {
+                audio_on[d] = s.audio_on[d];
+                audio_rate[d] = s.audio_rate[d];
+                audio_ch[d] = s.audio_channels[d];
+            }
+        }
+        // camera 0
+        if (camera && gen != generation) {
+            generation = gen;
+            frames = frames_logged = 0;
+            next_frame = now;
+        }
+        if (camera && now >= next_frame) {
+            draw_frame(frame, w, h, frames);
+            const int64_t ts = std::chrono::duration_cast<std::chrono::nanoseconds>(now - t0).count();
+            if (android::camera_frame(0, frame.data(), frame.size(), w, h, ts)) frames++;
+            if (frames >= frames_logged + 300) {
+                say("camera 0: %llu frames pushed at %ux%u", static_cast<unsigned long long>(frames), w, h);
+                frames_logged = frames;
+            }
+            next_frame += kFramePeriod;
+            if (next_frame < now) next_frame = now + kFramePeriod;
+        }
+        if (camera && now >= next_counts) {
+            const android::CameraCounts c = android::camera_counts(0);
+            say("camera 0 counts at %.3f s: pushed %llu, read %llu, new %llu",
+                std::chrono::duration<double>(now - t0).count(), static_cast<unsigned long long>(c.pushed),
+                static_cast<unsigned long long>(c.read), static_cast<unsigned long long>(c.fresh));
+            next_counts = now + kCountsPeriod;
+        }
+        // sensors
+        const double t = std::chrono::duration<double>(now - t0).count();
+        const double wt = 2 * kPi * t / kTurnS;
+        for (uint32_t id : kSensors) {
+            if (!periods[id] || now < next_sensor[id]) continue;
+            float v[3] = {};
+            uint32_t n = 3;
+            switch (id) {
+            case VAN_VM_SENSOR_ACCELERATION:
+                v[0] = static_cast<float>(kG * std::sin(wt));
+                v[1] = static_cast<float>(kG * std::cos(wt));
+                break;
+            case VAN_VM_SENSOR_GYROSCOPE:
+                v[2] = static_cast<float>(2 * kPi / kTurnS);
+                break;
+            case VAN_VM_SENSOR_MAGNETIC_FIELD:
+                for (int i = 0; i < 3; i++) v[i] = kMagnetic[i];
+                break;
+            case VAN_VM_SENSOR_LIGHT:
+                v[0] = static_cast<float>(marker);
+                n = 1;
+                break;
+            default:
+                v[0] = kPressure;
+                n = 1;
+                break;
+            }
+            android::sensor_event(static_cast<int32_t>(id), v, n);
+            next_sensor[id] = now + std::chrono::milliseconds(periods[id]);
+        }
+        // location
+        if (location && now >= next_fix) {
+            if (android::location_update(kFix)) say("location: fix %.6f, %.6f", kFix.latitude_deg, kFix.longitude_deg);
+            next_fix = now + std::chrono::seconds(1);
+        }
+        // battery steps after the boot
+        if (booted && now >= battery_at) {
+            static const van_vm_battery kSteps[] = {
+                {sizeof(van_vm_battery), 80, 0, 0, 0},
+                {sizeof(van_vm_battery), 50, 1, 1, 0},
+                {sizeof(van_vm_battery), 100, 0, 1, 0},
+                {sizeof(van_vm_battery), 15, 0, 0, 0},
+            };
+            const van_vm_battery& b = kSteps[battery_step % 4];
+            android::battery_set(b);
+            say("battery step %u: %d%%%s%s", battery_step, b.percent, b.charging ? ", charging" : "",
+                b.ac ? ", external power" : "");
+            battery_step++;
+            battery_at = now + kBatteryStep;
+        }
+        // audio (van_vm_audio_read() and _write()'s rings): the speaker
+        // drained and counted, the microphone fed a tone
+        audio::HostAudio& a = audio::host_audio();
+        const uint32_t out_rate = audio_rate[VAN_VM_AUDIO_OUT], in_rate = audio_rate[VAN_VM_AUDIO_IN];
+        if (!audio_on[VAN_VM_AUDIO_OUT] || !was_on[VAN_VM_AUDIO_OUT]) {
+            block_frames = block_silent = zero_run = win_frames = windows = tonal = 0;
+            block_energy = g1 = g2 = win_energy = h1 = h2 = 0;
+        }
+        if (audio_on[VAN_VM_AUDIO_OUT] && audio_ch[VAN_VM_AUDIO_OUT] && out_rate) {
+            const uint32_t ch = audio_ch[VAN_VM_AUDIO_OUT];
+            const double coeff = 2 * std::cos(2 * kPi * 1000.0 / out_rate);
+            for (;;) {
+                const size_t n = a.host_read(pcm.data(), 4800, ch);
+                for (size_t f = 0; f < n; f++) {
+                    bool zero = true;
+                    for (uint32_t c = 0; c < ch; c++) {
+                        speaker_nonzero += pcm[f * ch + c] != 0;
+                        zero = zero && pcm[f * ch + c] == 0;
+                    }
+                    // silence inside the stream: runs of at least 32 zero frames
+                    zero_run = zero ? zero_run + 1 : 0;
+                    if (zero_run == 32) block_silent += 32;
+                    else if (zero_run > 32) block_silent++;
+                    const double x = pcm[f * ch];
+                    const double g0 = x + coeff * g1 - g2;
+                    g2 = g1;
+                    g1 = g0;
+                    block_energy += x * x;
+                    const double k0 = x + coeff * h1 - h2;
+                    h2 = h1;
+                    h1 = k0;
+                    win_energy += x * x;
+                    if (++win_frames == out_rate / 50) {
+                        const double wp = h1 * h1 + h2 * h2 - coeff * h1 * h2;
+                        windows++;
+                        if (win_energy >= 30.0 * 30.0 * win_frames && 2 * wp / (win_frames * win_energy) >= 0.9)
+                            tonal++;
+                        win_frames = 0;
+                        win_energy = h1 = h2 = 0;
+                    }
+                    if (++block_frames < out_rate / 2) continue;
+                    const double power = g1 * g1 + g2 * g2 - coeff * g1 * g2;
+                    const double tone = block_energy > 0 ? 2 * power / (block_frames * block_energy) : 0;
+                    say("audio: speaker at %.3f s: %u Hz, %u frames, rms %.1f, %.3f at 1000 Hz, %u silent, %u of %u "
+                        "windows tonal",
+                        std::chrono::duration<double>(Clock::now() - t0).count(), out_rate, block_frames,
+                        std::sqrt(block_energy / block_frames), tone, block_silent, tonal, windows);
+                    block_frames = block_silent = windows = tonal = 0;
+                    block_energy = g1 = g2 = 0;
+                }
+                speaker_frames += n;
+                if (n < 4800) break;
+            }
+        }
+        if (audio_on[VAN_VM_AUDIO_IN] && !was_on[VAN_VM_AUDIO_IN]) {
+            mic_since = now;
+            mic_written = 0;
+            tone_phase = 0;
+        }
+        if (audio_on[VAN_VM_AUDIO_IN] && audio_ch[VAN_VM_AUDIO_IN] && in_rate) {
+            // the frames due since the stream began, as a microphone makes
+            // them; one that fell behind (a full ring) starts again at now
+            const uint32_t ch = audio_ch[VAN_VM_AUDIO_IN];
+            const auto due = static_cast<uint64_t>(std::chrono::duration<double>(now - mic_since).count() * in_rate);
+            if (due > mic_written + in_rate / 5) mic_written = due - in_rate / 50;
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(due - std::min(due, mic_written), 4800));
+            for (size_t f = 0; f < want; f++) {
+                const double ph = tone_phase + 2 * kPi * 1000.0 * static_cast<double>(f) / in_rate;
+                const auto v = static_cast<int16_t>(8191 * std::sin(ph));
+                for (uint32_t c = 0; c < ch; c++) pcm[f * ch + c] = v;
+            }
+            const size_t n = want ? a.host_write(pcm.data(), want, ch) : 0;
+            // the tone goes on from the last frame taken
+            tone_phase = std::fmod(tone_phase + 2 * kPi * 1000.0 * static_cast<double>(n) / in_rate, 2 * kPi);
+            mic_written += want;
+            mic_frames += n;
+        }
+        was_on[VAN_VM_AUDIO_OUT] = audio_on[VAN_VM_AUDIO_OUT];
+        was_on[VAN_VM_AUDIO_IN] = audio_on[VAN_VM_AUDIO_IN];
+        if (now >= next_audio_log) {
+            if (speaker_frames || mic_frames) {
+                say("audio: speaker %llu frames (%llu samples not 0), microphone %llu frames",
+                    static_cast<unsigned long long>(speaker_frames), static_cast<unsigned long long>(speaker_nonzero),
+                    static_cast<unsigned long long>(mic_frames));
+            }
+            next_audio_log = now + std::chrono::seconds(10);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
+// VAN_BRIDGES_STOP_FILE: the run asked to stop once the file exists,
+// watched for VAN_BRIDGES_STOP_WAIT seconds
+void watch_stop_file(std::string path, std::chrono::seconds wait)
+{
+    const auto deadline = Clock::now() + wait;
+    while (access(path.c_str(), F_OK) != 0) {
+        if (Clock::now() >= deadline) {
+            say("no stop file within %lld s; not watched any longer", static_cast<long long>(wait.count()));
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    say("stop requested (%s)", path.c_str());
+    if (van_kernel_host_request_stop() != 0) say("no kernel runs to stop");
+}
+
+void start_feeder()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::atexit(write_lines);
+        van::runtime::start_host_thread(feed).detach();
+        if (const char* f = std::getenv("VAN_BRIDGES_STOP_FILE"); f && *f) {
+            long long wait = 3600;
+            if (const char* w = std::getenv("VAN_BRIDGES_STOP_WAIT"); w && *w) wait = std::max(1LL, std::atoll(w));
+            van::runtime::start_host_thread([path = std::string(f), wait] {
+                watch_stop_file(path, std::chrono::seconds(wait));
+            }).detach();
+        }
+    });
+}
+
+// ---- the host's callbacks (vm.h: return at once) ----
+
+void sensor_enable(void*, int32_t sensor, int32_t on, uint32_t period_ms)
+{
+    if (sensor < 0 || sensor >= VAN_VM_SENSOR_COUNT) return;
+    {
+        std::lock_guard lock(state().mu);
+        state().sensor_period_ms[sensor] = on ? (period_ms ? period_ms : 10) : 0;
+        if (on) note("sensor %d on, %u ms", sensor, period_ms);
+        else note("sensor %d off", sensor);
+    }
+    start_feeder();
+}
+
+void location_enable(void*, int32_t on)
+{
+    {
+        std::lock_guard lock(state().mu);
+        state().location_on = on != 0;
+        note("location %s", on ? "on" : "off");
+    }
+    start_feeder();
+}
+
+int32_t camera_start(void*, uint32_t index, uint32_t width, uint32_t height)
+{
+    if (index != 0) return -1;
+    {
+        std::lock_guard lock(state().mu);
+        state().camera_on = true;
+        state().width = width;
+        state().height = height;
+        state().camera_generation++;
+        note("camera %u start %ux%u", index, width, height);
+    }
+    start_feeder();
+    return 0;
+}
+
+void camera_stop(void*, uint32_t index)
+{
+    std::lock_guard lock(state().mu);
+    state().camera_on = false;
+    note("camera %u stop", index);
+}
+
+void audio_stream(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channels)
+{
+    if (dir != VAN_VM_AUDIO_OUT && dir != VAN_VM_AUDIO_IN) return;
+    {
+        std::lock_guard lock(state().mu);
+        state().audio_on[dir] = on != 0;
+        state().audio_rate[dir] = rate;
+        state().audio_channels[dir] = channels;
+        note("audio %s %s %u Hz, %u channels", dir == VAN_VM_AUDIO_OUT ? "out" : "in", on ? "on" : "off", rate,
+             channels);
+    }
+    start_feeder();
+}
+
+void vibrate(void*, uint32_t duration_ms, uint32_t amplitude)
+{
+    timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    const long long at = static_cast<long long>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+    uint32_t marker;
+    {
+        std::lock_guard lock(state().mu);
+        marker = ++state().vibrations;
+        note("vibrate %u ms, amplitude %u, marker %u, at %lld ms", duration_ms, amplitude, marker, at);
+    }
+    // the marker to the guest at once (a push: allowed from a callback)
+    const float v = static_cast<float>(marker);
+    android::sensor_event(VAN_VM_SENSOR_LIGHT, &v, 1);
+}
+
+void boot_completed(void*)
+{
+    {
+        std::lock_guard lock(state().mu);
+        state().boot_completed = true;
+        note("the guest's boot completed");
+    }
+    start_feeder();
+}
+
+van_vm_host make_host()
+{
+    van_vm_host h{};
+    h.size = sizeof(h);
+    h.version = VAN_VM_HOST_VERSION;
+    for (uint32_t id : kSensors) h.sensors |= uint64_t{1} << id;
+    h.sensor_enable = sensor_enable;
+    h.location = 1;
+    h.location_enable = location_enable;
+    h.camera_count = 1;
+    h.cameras[0].facing = 0;
+    h.cameras[0].orientation_deg = 90;
+    h.cameras[0].sizes[0] = {640, 480};
+    h.cameras[0].sizes[1] = {1280, 720};
+    h.cameras[0].sizes[2] = {320, 240};
+    h.camera_start = camera_start;
+    h.camera_stop = camera_stop;
+    h.audio = 3;
+    h.audio_stream = audio_stream;
+    h.vibrate = vibrate;
+    // the network (recorded: the embedder level has no option file of its
+    // own, so the bridges boot test passes wifi.backend = slirp itself, as
+    // libvan_vm does for this value)
+    h.network = 1;
+    return h;
+}
+
+const van_vm_host g_host = make_host();
+
+android::Embedder make_embedder()
+{
+    android::Embedder e;
+    e.boot_completed = boot_completed;
+    e.host = &g_host;
+    // the process ends after its run (a reboot is a new process)
+    e.keep_renderer = false;
+    return e;
+}
+
+const android::Embedder g_embedder = make_embedder();
+
+struct Install {
+    Install() { android::set_embedder(&g_embedder); }
+} g_install;
+
+}  // namespace

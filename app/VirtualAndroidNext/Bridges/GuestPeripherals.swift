@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// What the app's host bridges (README.md, Host bridges) offer one start of
+// a guest through van/vm.h's van_vm_host: the per-instance switches
+// (Camera, Microphone, Location, Network), the permissions settled before
+// the boot (the guest lists its cameras and sensors once per boot, so a
+// later answer could not reach it), and the plan they make. Also the
+// Swift types of the pushes and the sink they go to (GuestSession's, over
+// van/vm.h). Foundation only: the decisions are pure and unit-tested.
+import Foundation
+
+/// The guest's sensors: van/vm.h's enum van_vm_sensor ids (the stock
+/// emulator's qemud:sensors ids). A calibrated sensor's events also set its
+/// uncalibrated twin (9, 10, 17) in the runtime.
+enum GuestSensor: Int32, CaseIterable, Sendable {
+    case acceleration = 0
+    case gyroscope = 1
+    case magneticField = 2
+    case orientation = 3
+    case temperature = 4
+    case proximity = 5
+    case light = 6
+    case pressure = 7
+    case humidity = 8
+    case magneticFieldUncalibrated = 9
+    case gyroscopeUncalibrated = 10
+    case hingeAngle0 = 11
+    case hingeAngle1 = 12
+    case hingeAngle2 = 13
+    case heartRate = 14
+    case rgbcLight = 15
+    case wristTilt = 16
+    case accelerationUncalibrated = 17
+    case heading = 18
+    case lowLatencyOffbodyDetect = 19
+
+    var bit: UInt64 { 1 << UInt64(rawValue) }
+
+    /// The sensors of a mask, in id order
+    static func of(_ mask: UInt64) -> [GuestSensor] { allCases.filter { mask & $0.bit != 0 } }
+}
+
+/// A location fix as van_vm_location takes it: NaN for unknown values
+struct GuestLocationFix: Equatable, Sendable {
+    var latitude: Double
+    var longitude: Double
+    var altitude = Double.nan
+    var speed = Double.nan
+    var bearing = Double.nan
+    var horizontalAccuracy = Double.nan
+
+    static func == (a: Self, b: Self) -> Bool {
+        func same(_ x: Double, _ y: Double) -> Bool { x == y || (x.isNaN && y.isNaN) }
+        return same(a.latitude, b.latitude) && same(a.longitude, b.longitude) && same(a.altitude, b.altitude)
+            && same(a.speed, b.speed) && same(a.bearing, b.bearing)
+            && same(a.horizontalAccuracy, b.horizontalAccuracy)
+    }
+}
+
+/// The host's battery as van_vm_battery takes it
+struct GuestBattery: Equatable, Sendable {
+    /// 0..100; below 0 unknown (the guest shows 100 % on external power)
+    var percent: Int32
+    var charging: Bool
+    /// on external power
+    var external: Bool
+
+    static let unknown = GuestBattery(percent: -1, charging: false, external: true)
+}
+
+struct GuestCameraSize: Equatable, Hashable, Sendable {
+    var width: UInt32
+    var height: UInt32
+}
+
+/// One camera the guest lists (van_vm_camera)
+struct GuestCameraInfo: Equatable, Sendable {
+    enum Facing: Int32, Sendable {
+        case back = 0
+        case front = 1
+    }
+
+    var facing: Facing
+    /// 0, 90, 180 or 270: the sensor's to the display's
+    var orientation: Int32
+    var sizes: [GuestCameraSize]
+    /// A test picture of the app's own (no camera hardware: the Simulator, macOS)
+    var synthetic: Bool
+    var name: String
+}
+
+/// Where the bridges' pushes go: the run in progress (GuestSession, over
+/// van/vm.h). Every call is thread-safe and never waits for the guest; a
+/// push without a run is dropped. audioRead and audioWrite are real-time
+/// safe (the audio threads call them).
+protocol GuestPeripheralSink: AnyObject, Sendable {
+    func sensor(_ sensor: GuestSensor, _ values: [Float])
+    func location(_ fix: GuestLocationFix)
+    func cameraFrame(index: UInt32, nv21: UnsafeRawBufferPointer, width: UInt32, height: UInt32, timestampNs: Int64)
+    func battery(_ state: GuestBattery)
+    func fingerprint(_ finger: Int32)
+    /// The frames moved (the stream's channels each)
+    func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int
+    func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int
+}
+
+/// The sink of the bridges, replaced when the guest is made anew
+final class GuestSinkBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (any GuestPeripheralSink)?
+
+    var sink: (any GuestPeripheralSink)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return current
+        }
+        set {
+            lock.lock()
+            current = newValue
+            lock.unlock()
+        }
+    }
+}
+
+/// The user's per-instance switches (Settings: the Device tab); each takes
+/// effect at the next start. Sensors and the battery always reach the guest.
+struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
+    /// The host's cameras (off: the guest shows its own test scene)
+    var camera = true
+    /// The microphone to the guest's recordings (off: it records silence)
+    var microphone = true
+    /// The host's location to the guest's GPS
+    var location = true
+    /// The guest's Wi-Fi to the host's network (van_vm_host.network)
+    var network = true
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        camera = (try? c.decodeIfPresent(Bool.self, forKey: .camera)) ?? true
+        microphone = (try? c.decodeIfPresent(Bool.self, forKey: .microphone)) ?? true
+        location = (try? c.decodeIfPresent(Bool.self, forKey: .location)) ?? true
+        network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
+    }
+}
+
+/// A permission as the decision needs it (iOS's restricted is denied)
+enum GuestPermission: Equatable, Sendable {
+    case undecided
+    case granted
+    case denied
+}
+
+struct GuestPermissionSnapshot: Equatable, Sendable {
+    var camera: GuestPermission
+    var microphone: GuestPermission
+    var location: GuestPermission
+}
+
+/// What this host has, whatever the user allows
+struct GuestHostCapabilities: Equatable, Sendable {
+    /// Real cameras (they need the camera permission) or one synthetic camera
+    var cameras: [GuestCameraInfo]
+    /// The sensors the motion bridge feeds (GuestSensor bits)
+    var sensors: UInt64
+    var hasMicrophone = true
+    /// The microphone is a synthetic tone (the Simulator): no permission
+    var microphoneSynthetic = false
+    var hasLocation = true
+
+    var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
+}
+
+/// The permissions to ask for before a boot
+struct GuestPermissionRequests: OptionSet, Sendable {
+    let rawValue: Int
+    static let camera = GuestPermissionRequests(rawValue: 1)
+    static let microphone = GuestPermissionRequests(rawValue: 2)
+    static let location = GuestPermissionRequests(rawValue: 4)
+}
+
+/// What one start offers the guest (van_vm_host), and why something the
+/// switches allow is off
+struct GuestPeripheralPlan: Equatable, Sendable {
+    var sensors: UInt64 = 0
+    var cameras: [GuestCameraInfo] = []
+    var location = false
+    var speaker = true
+    var microphone = false
+    var network = false
+    var notes: [String] = []
+
+    /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
+    var audioBits: UInt32 { (speaker ? 1 : 0) | (microphone ? 2 : 0) }
+
+    /// One line for the screens and the session log
+    var summary: String {
+        var parts: [String] = []
+        parts.append(cameras.isEmpty ? "no host camera" : "camera " + cameras.map(\.name).joined(separator: "+"))
+        parts.append(microphone ? "microphone" : "no microphone")
+        parts.append(location ? "location" : "no location")
+        let n = GuestSensor.of(sensors).count
+        parts.append(n == 0 ? "sensors at rest" : "\(n) sensors")
+        parts.append(network ? "network" : "no network")
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The decision before a boot, as a pure state machine: the switches and
+/// the permissions give the questions to ask (only what is on and
+/// undecided; a synthetic camera or microphone needs none), and once
+/// asked, the plan (on only with the permission; a denied camera lists
+/// none, so the guest keeps its own test camera).
+enum GuestPeripheralDecision {
+    static func requests(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
+                         _ host: GuestHostCapabilities) -> GuestPermissionRequests {
+        var r: GuestPermissionRequests = []
+        if switches.camera, host.camerasNeedPermission, permissions.camera == .undecided { r.insert(.camera) }
+        if switches.microphone, host.hasMicrophone, !host.microphoneSynthetic, permissions.microphone == .undecided {
+            r.insert(.microphone)
+        }
+        if switches.location, host.hasLocation, permissions.location == .undecided { r.insert(.location) }
+        return r
+    }
+
+    static func plan(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
+                     _ host: GuestHostCapabilities) -> GuestPeripheralPlan {
+        var p = GuestPeripheralPlan()
+        p.sensors = host.sensors
+        p.network = switches.network
+        if switches.camera, !host.cameras.isEmpty {
+            if !host.camerasNeedPermission || permissions.camera == .granted {
+                p.cameras = Array(host.cameras.prefix(2))
+            } else {
+                p.notes.append(permissions.camera == .denied
+                               ? "camera: not allowed (Settings > Privacy > Camera); the guest shows its test camera"
+                               : "camera: not answered; the guest shows its test camera")
+            }
+        }
+        if switches.microphone, host.hasMicrophone {
+            if host.microphoneSynthetic || permissions.microphone == .granted {
+                p.microphone = true
+            } else {
+                p.notes.append(permissions.microphone == .denied
+                               ? "microphone: not allowed (Settings > Privacy > Microphone); the guest records silence"
+                               : "microphone: not answered; the guest records silence")
+            }
+        }
+        if switches.location, host.hasLocation {
+            if permissions.location == .granted {
+                p.location = true
+            } else {
+                p.notes.append(permissions.location == .denied
+                               ? "location: not allowed (Settings > Privacy > Location Services); no GPS fix"
+                               : "location: not answered; no GPS fix")
+            }
+        }
+        return p
+    }
+
+    /// The finger a touch of the guest's fingerprint sensor puts down: the
+    /// owner's (1) without the device's biometrics or once they passed,
+    /// another (2) when they failed, none when their check was cancelled
+    static func fingerprint(biometrics: Bool, passed: Bool, cancelled: Bool) -> Int32? {
+        guard biometrics, !passed else { return 1 }
+        return cancelled ? nil : 2
+    }
+}
+
+/// An await bounded in time: the result, or nil when `seconds` passed
+/// first (the operation then runs on, its result dropped: a system prompt
+/// cannot be cancelled)
+func awaitBounded<T: Sendable>(seconds: Double, _ operation: @escaping @Sendable () async -> T) async -> T? {
+    let once = ResumeOnce<T?>()
+    return await withCheckedContinuation { (k: CheckedContinuation<T?, Never>) in
+        once.arm(k)
+        let work = Task { once.resume(await operation()) }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1e9))
+            if once.resume(nil) { work.cancel() }
+        }
+    }
+}
+
+/// A continuation resumed once, by the first of several
+final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+    private var early: T?
+    private var done = false
+
+    func arm(_ k: CheckedContinuation<T, Never>) {
+        lock.lock()
+        if done, let v = early {
+            lock.unlock()
+            k.resume(returning: v)
+            return
+        }
+        continuation = k
+        lock.unlock()
+    }
+
+    /// true when this call resumed it
+    @discardableResult
+    func resume(_ value: T) -> Bool {
+        lock.lock()
+        guard !done else {
+            lock.unlock()
+            return false
+        }
+        done = true
+        let k = continuation
+        continuation = nil
+        if k == nil { early = value }
+        lock.unlock()
+        k?.resume(returning: value)
+        return true
+    }
+}

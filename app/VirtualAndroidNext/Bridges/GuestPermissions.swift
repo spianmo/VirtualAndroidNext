@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The permissions a start needs, settled before the boot (README.md, Host
+// bridges): the guest lists its cameras and sensors once per boot, so the
+// camera, the microphone and the location are decided first. What the
+// switches have on and the user has not answered is asked (each system
+// prompt bounded in time); then GuestPeripheralDecision makes the plan.
+// While the guest runs nothing asks.
+import AVFoundation
+import Foundation
+
+extension GuestBridges {
+    static func cameraPermission() -> GuestPermission {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return .granted
+        case .notDetermined: return .undecided
+        default: return .denied
+        }
+    }
+
+    static func microphonePermission() -> GuestPermission {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return .granted
+        case .undetermined: return .undecided
+        default: return .denied
+        }
+    }
+
+    /// The permissions now
+    @MainActor
+    func permissions() -> GuestPermissionSnapshot {
+        GuestPermissionSnapshot(camera: Self.cameraPermission(), microphone: Self.microphonePermission(),
+                                location: location.permission)
+    }
+
+    /// Asks what `switches` need and nobody answered yet (each prompt up to
+    /// `seconds`; an unanswered one counts as not allowed for this start)
+    /// and returns the plan of the next start
+    @MainActor
+    func settle(_ switches: GuestPeripheralSwitches, seconds: Double = 300) async -> GuestPeripheralPlan {
+        let host = capabilities
+        var p = permissions()
+        let ask = GuestPeripheralDecision.requests(switches, p, host)
+        if ask.contains(.camera) {
+            let granted = await awaitBounded(seconds: seconds) { await AVCaptureDevice.requestAccess(for: .video) }
+            p.camera = granted.map { $0 ? .granted : .denied } ?? Self.cameraPermission()
+        }
+        if ask.contains(.microphone) {
+            let granted = await awaitBounded(seconds: seconds) { await AVAudioApplication.requestRecordPermission() }
+            p.microphone = granted.map { $0 ? .granted : .denied } ?? Self.microphonePermission()
+        }
+        if ask.contains(.location) {
+            p.location = await location.requestPermission(seconds: seconds)
+        }
+        return GuestPeripheralDecision.plan(switches, p, host)
+    }
+}

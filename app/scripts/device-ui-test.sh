@@ -26,8 +26,9 @@
 #   <output dir>/attachments/      the device screenshots (launcher, after the tap)
 #   <output dir>/xcodebuild.log    the build and test log (device identifiers replaced)
 #
-# The image must be in the app's store (scripts/push-image.sh) and the
-# iPhone unlocked. Installing the test build keeps the app's data. Every
+# The image must be in the app's store (scripts/push-image.sh), the
+# iPhone unlocked and its current keyboard one of Apple's (XCUITest types
+# nothing on a keyboard extension). Installing the test build keeps the app's data. Every
 # step is bounded (the test: VAN_XCODEBUILD_TIMEOUT, default 3600 s).
 set -euo pipefail
 

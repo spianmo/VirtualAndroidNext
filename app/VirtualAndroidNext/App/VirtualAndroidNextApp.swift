@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import UIKit
 
+/// The orientations the app's window takes: all, but portrait only while
+/// the guest screen shows (GuestOrientation)
+@MainActor
 @main
 struct VirtualAndroidNextApp: App {
-    @StateObject private var model = AppModel.live()
+    // the interface's orientations: portrait only under the guest screen
+    // (GuestOrientation)
+    @UIApplicationDelegateAdaptor(GuestAppDelegate.self) private var appDelegate
+    // an iPhone's guest display fills its screen unless the user chose one
+    @StateObject private var model = AppModel.live(
+        defaultSkin: UIDevice.current.userInterfaceIdiom == .phone ? AppSettings.fitSkin : AppSettings.defaultSkin)
     @StateObject private var guest = GuestSession()
 
     init() {
@@ -89,8 +98,10 @@ struct RootView: View {
             guest.setForeground(phase != .background)
             if guest.isActive { guest.log("app \(phase)") }
         }
+        // the "Fit this screen" display's size, before the first start
+        .background(ScreenMetricsReader { model.measured($0) })
         .fullScreenCover(isPresented: $showGuest) {
-            GuestScreen().environmentObject(guest)
+            GuestScreen().environmentObject(guest).environmentObject(model)
         }
         .alert(Text(verbatim: AboutInfo.appName), isPresented: Binding(get: { model.alert != nil },
                                                                        set: { if !$0 { model.alert = nil } })) {

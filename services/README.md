@@ -89,7 +89,16 @@ Behaviour that the stock image depends on:
   `[0, Config::address_space_size)` is refused before the callback, which
   must still check that one allocated block backs the whole range. Protocol
   0 returns frames through the pipe. Sizes are at most 1280x1280 (the list
-  offers no larger one).
+  offers no larger one). The host's frames are NV21 in full range (JFIF):
+  the YUV formats (NV12, NV21, YU12, YV12) pass its bytes, as the API 37
+  HAL fills them into JFIF buffers (stills), and RGB32 (the preview) is
+  their JFIF decode; black without a host frame is Y 0.
+- GPS: the API 37 GNSS HAL (`android.hardware.gnss-service.ranchu`) makes
+  a fix of `$GPGGA` and `$GPRMC` alone, which the framework's gps provider
+  reports with 0 satellites (no `$GPGSV` is sent; the runtime's bridges
+  boot test checks it end to end). The HAL gives every fix a 5 m accuracy
+  (`horizontal_accuracy_m` sets only the GGA's HDOP, which it skips) and
+  reports speed and bearing as measured (0 when the host's are unknown).
 - multidisplay: without the service `MultiDisplayProvider` crashes and
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).
@@ -105,21 +114,30 @@ for a thread that calls into the services. Service wakes only call
 the device's executor (lock order: transport lock, then pipe lock). No
 snapshot support: a restored guest pipe is closed and the guest reopens it.
 
-## What the iOS app provides (host.h)
+## The host side (host.h)
 
-| Callback / push | App side |
-|---|---|
-| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | Core Motion (accelerometer, gyro, magnetometer, attitude), barometer (CMAltimeter), proximity monitoring; values in Android units and axes |
-| `location_set_enabled`, `van_services_location_update` | Core Location, with the location permission |
-| `clipboard_from_guest`, `van_services_clipboard_from_host` | UIPasteboard (change notifications; paste permission prompts) |
-| `camera_count`/`_info`/`_start`/`_stop`/`_read_frame` | AVCaptureSession, frames as NV21 |
-| `address_space_write` | the runtime: check that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copy into its host memory |
-| `multidisplay_bind`, `van_services_display_set` | the renderer (secondary displays, external screens) |
-| `van_services_fingerprint_touch` | a Touch ID / Face ID button |
-| `boot_properties`, `van_services_boot_property_set` | screen density, time zone (TimeZone.current), locale-dependent values |
-| `guest_event` | boot progress in the UI |
-| `random_bytes` | optional (SecRandomCopyBytes); default `std::random_device` |
-| `lights_set_brightness` | older images only |
+The Android extension (`runtime/android/android_extension.cpp`) is the only
+`VanServicesHost`; it takes the host's peripherals from the in-process
+guest's `van_vm_host` (`runtime/include/van/vm.h`; runtime/README.md, Host
+bridges), which the iOS app and the macOS viewer build from their host
+bridges (`app/README.md`, Host bridges) at each start.
+
+| Callback / push | The runtime | `van/vm.h` | The app today |
+|---|---|---|---|
+| `guest_event` | boot progress in its log, boot completion to the state callback | `VAN_VM_RUNNING` | the session's state |
+| `boot_properties`, `van_services_boot_property_set` | not set: the profile's qemud properties after `default_boot_properties()` | — | — |
+| `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | `kDefaultSensorsMask` and the host's sensors; enables forwarded for the host's sensors only | `van_vm_host.sensors`, `sensor_enable`, `van_vm_sensor_event()` | `MotionBridge`: Core Motion's acceleration, gyroscope, magnetic field, orientation and pressure (iPhone); the gravity of the device's orientation (Simulator); none (macOS) |
+| `location_set_enabled`, `van_services_location_update` | forwarded when the host has location | `van_vm_host.location`, `location_enable`, `van_vm_location_update()` | `LocationBridge`: Core Location, with When In Use settled before the boot |
+| `clipboard_from_guest`, `van_services_clipboard_from_host` | both ways, kept for later runs | the clipboard callback, `van_vm_clipboard_set()`, `van_vm_text()`/`van_vm_paste()` | UIPasteboard |
+| `camera_count`/`_info`/`_start`/`_stop` | the host's cameras; start and stop forwarded | `van_vm_host.cameras`, `camera_start`, `camera_stop` | `CameraBridge`: the iPhone's back and front cameras with the camera permission (none without it: the guest's own test scene); one synthetic camera (Simulator, macOS) |
+| `camera_read_frame` | the camera's latest-frame buffer in the runtime | `van_vm_camera_frame()` (NV21, full range) | `AVCaptureSession` frames scaled and swapped to NV21; the synthetic camera's bars |
+| `address_space_write` | checks that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copies into its host memory | — | — |
+| `multidisplay_bind`, `van_services_display_set` | not set | — | — |
+| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | the guest screen's fingerprint button (Face ID or Touch ID first where set up) |
+| (the board: goldfish battery) | boot.json's, then the host's | `van_vm_battery_set()` | `BatteryBridge`: `UIDevice`'s level and state; the Mac's power sources (viewer) |
+| (the board's sound device, none yet) | the host's audio rings | `van_vm_host.audio`, `audio_stream`, `van_vm_audio_read()`/`_write()` | `AudioBridge`: `AVAudioEngine` speaker, microphone with its permission (a tone in the Simulator) |
+| `lights_set_brightness` | not set (older images only) | — | — |
+| `random_bytes` | not set: `std::random_device` | — | — |
 
 ## Build and test
 

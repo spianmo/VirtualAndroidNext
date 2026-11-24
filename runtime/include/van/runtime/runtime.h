@@ -28,8 +28,11 @@
 #include "van/devices/guest_memory.h"
 #include "van/devices/irq.h"
 #include "van/devices/ranchu_board.h"
+#include "van/devices/virtio/sound.h"
+#include "van/devices/virtio/wifi_hwsim.h"
 #include "van/runtime/config.h"
 #include "van/runtime/device_memory.h"
+#include "van/runtime/port_endpoint.h"
 
 namespace van::runtime {
 
@@ -48,6 +51,38 @@ struct Extension {
     bool (*init)(Runtime& runtime, std::string* error);
     bool (*start)(Runtime& runtime, std::string* error);
     void (*stop)(Runtime& runtime);
+};
+
+// A host network behind virtio-net (the option file's net.backend): frames
+// to and from the guest (devices/include/van/devices/virtio/net.h) and the
+// threads that move them, started and stopped with the runtime.
+class HostNetBackend : public devices::virtio::NetBackend {
+public:
+    // In Runtime::start(): its threads (start_host_thread())
+    virtual bool start(std::string* error) = 0;
+    // In Runtime::stop(), before the board goes: the threads it runs have
+    // ended and no frame reaches the guest once it returns. A helper thread
+    // it detached (the slirp network's DNS lookups) may still run, after
+    // the backend is gone too, but touches neither the board nor the
+    // Runtime. Idempotent.
+    virtual void stop() = 0;
+};
+
+// What a network backend serves: a board device ("net": virtio-net,
+// net.backend; "wifi": the Wi-Fi's access point, wifi.backend) and the
+// first address its DHCP server leases (host byte order)
+struct HostNetOptions {
+    std::string device = "net";
+    uint32_t dhcp_start = 0x0a00020f;  // 10.0.2.15 (the Wi-Fi's: 10.0.2.16)
+};
+
+// A network backend a library of the build provides, by name. The build
+// links the list (van_runtime_net_backends()); the runtime's weak
+// definition lists none.
+struct NetBackendProvider {
+    const char* name;
+    // In Runtime::create(), before the board is built (no threads yet)
+    std::unique_ptr<HostNetBackend> (*create)(Runtime& runtime, const HostNetOptions& options, std::string* error);
 };
 
 struct RamInfo {
@@ -105,6 +140,8 @@ public:
     devices::GuestMemory& memory() { return memory_; }
     devices::IrqController& irqs() { return irqs_; }
     devices::ranchu::RanchuBoard& board() { return *board_; }
+    // The Wi-Fi radio (the wifi device), or null
+    devices::virtio::VirtioWifi* wifi() { return wifi_.get(); }
     DeviceMemory& device_memory() { return device_memory_; }
     const devices::Clock& clock() const { return clock_; }
     // The models' background executor and scheduler; extensions may post
@@ -114,6 +151,12 @@ public:
     // thread of the extension's own (start_host_thread()).
     devices::EventLoop& loop() { return *device_loop_; }
     const std::vector<uint8_t>& dtb() const { return dtb_; }
+
+    // The endpoint for the console port of this name (on either console),
+    // in place of its default sink; from an extension's init() or before
+    // start(). False with the reason when no port has the name, the option
+    // file gives the port a sink (console.<name>) or it has an endpoint.
+    bool add_port_endpoint(const std::string& name, std::shared_ptr<PortEndpoint> endpoint, std::string* error);
 
     // The interrupt kick (van_um_host_irq_*). By default a line that becomes
     // pending while unmasked writes a byte to a pipe (irq_fd(), the Linux-host
@@ -137,6 +180,8 @@ public:
 private:
     Runtime(Config config, RamInfo ram, UserMode mode);
     bool build(std::string* error);
+    std::unique_ptr<HostNetBackend> make_net_backend(const std::string& name, const HostNetOptions& options,
+                                                     std::string* error);
     bool open_disks(std::string* error);
     devices::ranchu::BoardOptions board_options();
     static void kick(void* opaque, unsigned line);
@@ -159,9 +204,18 @@ private:
     void* kick_opaque_ = nullptr;
     std::unique_ptr<devices::EventLoop> virtio_loop_;
     std::unique_ptr<devices::EventLoop> device_loop_;
+    // The board's virtio-snd (the device set's sound) on the process's
+    // audio rings (src/host_audio.h), paced on a loop of its own (no other
+    // model's work delays its timers); after the loops, before the board
+    std::unique_ptr<devices::EventLoop> sound_loop_;
+    std::unique_ptr<devices::virtio::SoundBackend> sound_backend_;
+    std::unique_ptr<devices::virtio::VirtioSound> sound_;
     std::vector<std::unique_ptr<devices::virtio::BlockBackend>> backends_;
     std::unique_ptr<ConsoleSinks> consoles_;
     std::unique_ptr<AdbForward> adb_;
+    std::unique_ptr<HostNetBackend> net_;
+    std::unique_ptr<HostNetBackend> wifi_net_;  // the access point's uplink
+    std::unique_ptr<devices::virtio::VirtioWifi> wifi_;  // after the loops, before the board
     std::unique_ptr<StdinPump> stdin_pump_;
     std::vector<const Extension*> extensions_;
     std::unique_ptr<devices::ranchu::RanchuBoard> board_;
@@ -217,3 +271,7 @@ std::shared_mutex& current_lock();
 // runtime's own definition is weak and lists none; a library that defines it
 // (linked whole into the kernel's host bundle) provides the list.
 extern "C" const van::runtime::Extension* const* van_runtime_extensions(void);
+
+// The network backends linked into this build, a null-terminated list (the
+// same scheme: van_runtime_net_slirp, linked whole, lists "slirp").
+extern "C" const van::runtime::NetBackendProvider* const* van_runtime_net_backends(void);

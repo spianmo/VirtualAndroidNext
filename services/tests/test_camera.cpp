@@ -2,8 +2,12 @@
 //
 // qemud:camera: the factory list (R1 oracle: "ok:\n" without cameras), and
 // a camera client as the API 37 HAL (GasQemuCamera, protocol 1) and the
-// older protocol 0 HALs drive it.
+// older protocol 0 HALs drive it; the host's full-range (JFIF) NV21 in the
+// guest's YUV and RGB32 frames.
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -230,12 +234,85 @@ TEST(protocol_zero_frames_come_through_the_pipe)
     char size[16];
     std::snprintf(size, sizeof(size), "%08zx", 3 + video + preview + 8);
     CHECK_STR(r.substr(0, 11), std::string(size) + "ok:");
-    // The host had no frame of this size: black, and opaque RGB.
-    CHECK_EQ(static_cast<int>(static_cast<uint8_t>(r[11])), 16);
+    // The host had no frame of this size: black (full range), and opaque RGB.
+    CHECK_EQ(static_cast<int>(static_cast<uint8_t>(r[11])), 0);
+    CHECK_EQ(static_cast<int>(static_cast<uint8_t>(r[11 + video])), 0);
     CHECK_EQ(static_cast<int>(static_cast<uint8_t>(r[11 + video + 3])), 0xff);
     CHECK_STR(query(*p, "frame video=5"), protocol::camera_reply(false, std::string("Frame size mismatch\0", 20)));
     p.reset();  // closing stops the camera
     CHECK(rig.host.get(&RecordingHost::camera_stops) == std::vector<int>{1});
+}
+
+TEST(frames_are_full_range)
+{
+    // The host's NV21 is full range (JFIF): the guest's YUV frame (a still,
+    // which the API 37 HAL fills into JFIF buffers) passes its bytes, and its
+    // RGB32 frame (the preview) is their JFIF decode, so both show one frame
+    // alike. A grey Y keeps its level in RGB; the rest is pseudo-random.
+    constexpr int kW = 640, kH = 480;
+    constexpr size_t kPx = size_t(kW) * kH;
+    std::string nv21(kPx * 3 / 2, '\0');
+    uint32_t seed = 12345;
+    for (char& c : nv21) {
+        seed = seed * 1103515245u + 12345u;
+        c = static_cast<char>(seed >> 16);
+    }
+    // 2x2 grey blocks (Y 0, 16, 128, 255; U = V = 128) at the start of row 0
+    const uint8_t greys[] = {0, 16, 128, 255};
+    for (int i = 0; i < 4; i++) {
+        for (int dy = 0; dy < 2; dy++)
+            for (int dx = 0; dx < 2; dx++) nv21[size_t(dy) * kW + size_t(2 * i + dx)] = static_cast<char>(greys[i]);
+        nv21[kPx + size_t(2 * i)] = static_cast<char>(128);
+        nv21[kPx + size_t(2 * i) + 1] = static_cast<char>(128);
+    }
+    Rig rig;
+    {
+        std::lock_guard lock(rig.host.mu);
+        rig.host.frame = nv21;
+    }
+    auto p = rig.open("pipe:qemud:camera:name=webcam0");
+    REQUIRE(p);
+    CHECK_STR(query(*p, "connect"), ok());
+    CHECK_STR(query(*p, "start"), ok());  // 640x480
+    constexpr uint64_t kRgbAt = 2u << 20;
+    CHECK_STR(query(*p, "frame dim=640x480 pix=" + std::to_string(kYuv420) + " offset=0"), ok());
+    CHECK_STR(query(*p, "frame dim=640x480 pix=" + std::to_string(kRgb32) + " offset=" + std::to_string(kRgbAt)),
+              ok());
+    const auto as = rig.host.get(&RecordingHost::address_space);
+    REQUIRE(as.count(0) == 1 && as.count(kRgbAt) == 1);
+    const auto* yuv = reinterpret_cast<const uint8_t*>(as.at(0).data());
+    const auto* rgb = reinterpret_cast<const uint8_t*>(as.at(kRgbAt).data());
+    REQUIRE(as.at(0).size() == kPx * 3 / 2 && as.at(kRgbAt).size() == kPx * 4);
+    // I420: the Y plane is the host's; U and V planes from its V U pairs
+    CHECK(std::memcmp(yuv, nv21.data(), kPx) == 0);
+    for (int i = 0; i < 4; i++) {
+        const uint8_t* px = rgb + size_t(2 * i) * 4;
+        CHECK_EQ(int(px[0]), int(greys[i]));
+        CHECK_EQ(int(px[1]), int(greys[i]));
+        CHECK_EQ(int(px[2]), int(greys[i]));
+        CHECK_EQ(int(px[3]), 0xff);
+    }
+    // The RGB32 frame against a floating-point JFIF decode of the YUV frame
+    const uint8_t* u_plane = yuv + kPx;
+    const uint8_t* v_plane = yuv + kPx + kPx / 4;
+    const auto channel = [](double v) { return std::lround(v < 0 ? 0 : v > 255 ? 255 : v); };
+    int off = 0, worst = 0;
+    for (int row = 0; row < kH; row++) {
+        for (int col = 0; col < kW; col++) {
+            const size_t i = size_t(row) * kW + size_t(col);
+            const size_t ci = size_t(row / 2) * (kW / 2) + size_t(col / 2);
+            const double yy = yuv[i], uu = u_plane[ci] - 128.0, vv = v_plane[ci] - 128.0;
+            const long want[3] = {channel(yy + 1.402 * vv), channel(yy - 0.344136 * uu - 0.714136 * vv),
+                                  channel(yy + 1.772 * uu)};
+            for (int k = 0; k < 3; k++) {
+                const int d = int(std::labs(long(rgb[i * 4 + size_t(k)]) - want[k]));
+                worst = d > worst ? d : worst;
+                if (d > 1) off++;
+            }
+        }
+    }
+    CHECK_EQ(off, 0);
+    if (off) std::fprintf(stderr, "%d channels differ by more than 1 (at most %d)\n", off, worst);
 }
 
 TEST(long_queries_are_refused)

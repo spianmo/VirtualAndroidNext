@@ -52,10 +52,12 @@ targetTemplates:
         embed: false
       - sdk: libz.tbd
       - sdk: libc++.tbd
-  # Model tests: the Core, Model, Guest and GuestVM sources compiled into a
-  # logic-test bundle (no host app; GuestVM without VanVM), with the images
-  # profiles, the synthetic SDK repository of images/fixtures and a
-  # synthetic image archive as resources.
+  # Model tests: the Core, Model, Guest, GuestVM and Bridges sources
+  # compiled into a logic-test bundle (no host app; GuestVM without VanVM;
+  # the bridges' van_vm_host from van/vm.h's types alone, module VanVMTypes
+  # of Tests/VanVMTypes), with the images profiles, the synthetic SDK
+  # repository of images/fixtures and a synthetic image archive as
+  # resources.
   ModelTests:
     templates: [Core]
     type: bundle.unit-test
@@ -65,6 +67,7 @@ targetTemplates:
       - path: VirtualAndroidNext/Model
       - path: VirtualAndroidNext/Guest
       - path: VirtualAndroidNext/GuestVM
+      - path: VirtualAndroidNext/Bridges
       - path: ../images/profiles
         type: folder
         buildPhase: resources
@@ -84,12 +87,15 @@ targetTemplates:
       base:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Tests/VanVMTypes
 
 targets:
   VirtualAndroidNext:
     type: application
     platform: iOS
     templates: [Core]
+    # (with VirtualAndroidNext/Support/Localizable.xcstrings, the String
+    # Catalog: its languages become the project's known regions)
     sources:
       - path: VirtualAndroidNext
       - path: ../images/profiles
@@ -163,7 +169,8 @@ targets:
   # The macOS development viewer (README.md, The macOS viewer): the guest
   # in this process through the runtime's C API (module VanVM over van/vm.h
   # in $(VAN_VIEWER_DIR)/include), the kernel package, the renderer and its
-  # libraries embedded in Contents/Frameworks; ad hoc signed, no team.
+  # libraries embedded in Contents/Frameworks; ad hoc signed, no team. The
+  # host bridges as in the iOS app (README.md, Host bridges).
   VirtualAndroidNextViewer:
     type: application
     platform: macOS
@@ -173,6 +180,7 @@ targets:
       - path: VirtualAndroidNext/Core
       - path: VirtualAndroidNext/Guest
       - path: VirtualAndroidNext/GuestVM
+      - path: VirtualAndroidNext/Bridges
       - path: ../images/profiles
         type: folder
         buildPhase: resources
@@ -183,6 +191,9 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: VirtualAndroidNext Viewer
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Android's apps can record from this Mac's microphone while Android runs in the viewer."
+        INFOPLIST_KEY_NSLocationUsageDescription: "Android's location (GPS) follows this Mac's location while Android runs in the viewer."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Android's location (GPS) follows this Mac's location while Android runs in the viewer."
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""

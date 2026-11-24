@@ -19,6 +19,46 @@
  * the pipe services' thread), with the synchronous fault signals (SIGSEGV,
  * SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked; they must return quickly and
  * must not call van_vm_stop() or van_vm_destroy().
+ *
+ * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
+ * the application's bridges offer the guest (sensors, location, cameras,
+ * audio, network, vibration); van_vm_set_host() copies it while no run is in
+ * progress, and each run takes it at its start (the guest lists its
+ * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
+ * ...) feed the run in progress.
+ *  - The van_vm_host callbacks run on the guest's threads: the pipe
+ *    services' thread, which holds the services' pipe lock, the sound
+ *    device's, or (vibrate) the device models' event loop thread. They
+ *    must return at once: no I/O, no wait for another
+ *    thread, no AVFoundation, Core Motion or Core Location call inline
+ *    (hop to a queue of the application's). They may call the pushes;
+ *    they must not call van_vm_set_host(), van_vm_stop() or
+ *    van_vm_destroy().
+ *  - On and off are balanced: when a run ends (a stop, a failure, a guest
+ *    reboot between two runs) every callback still on is called off
+ *    (sensor_enable, location_enable and audio_stream with on = 0,
+ *    camera_stop, vibrate(0, 0) for a vibration not yet at its end) on a
+ *    runtime thread, before the state callback reports
+ *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
+ *    is a guest call into a callback that does not return (the services'
+ *    pipe lock held for 2 s, as by a vCPU that stayed in the kernel): the
+ *    run's end is then reported without the offs (the runtime log says
+ *    so), and the host takes every one as off. No callback starts after
+ *    that report either way.
+ *  - The pushes: any thread; they never wait for the guest; without a run
+ *    they are dropped (-1; van_vm_battery_set() is kept for every later
+ *    run as well). van_vm_camera_frame() copies the frame into
+ *    the runtime's latest-frame buffer of that camera under a short lock,
+ *    and the guest's camera reads it from there: no application code runs
+ *    for a frame. van_vm_audio_read() and van_vm_audio_write() are
+ *    real-time safe (no lock, allocation or system call), one thread per
+ *    direction, on rings of about 100 ms.
+ *  - Versions: van_vm_host.version is the caller's VAN_VM_HOST_VERSION and
+ *    size its sizeof: the runtime takes every version from 1 to its own,
+ *    each with at least that version's size, reads the fields a smaller
+ *    version's struct lacks as 0 and does not read bytes past its own
+ *    struct; a later version only appends fields. van_vm_battery has a
+ *    size only, at least version 1's.
  */
 #ifndef VAN_VM_H
 #define VAN_VM_H
@@ -30,7 +70,8 @@
 extern "C" {
 #endif
 
-#define VAN_VM_ABI_VERSION 2u
+/* 3: the host peripherals (van_vm_host and its pushes) */
+#define VAN_VM_ABI_VERSION 3u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -87,7 +128,8 @@ typedef struct van_vm_options {
 	uint64_t host_page;	/* the host page the bridge enforces: 0 for the system's */
 	/* NULL: <instance>/working-set; "none": no working set */
 	const char *working_set;
-	/* NULL-terminated "<key>=<value>" lines added to the runtime's option file */
+	/* NULL-terminated "<key>=<value>" lines added to the runtime's option
+	 * file (wifi.backend is van_vm_host.network's: not among them) */
 	const char *const *options;
 	/* vCPUs offered to the kernel: 0 for the default, 4 where the host has
 	 * at least 4 cores, else 1 (van/kernel_host.h,
@@ -165,6 +207,175 @@ int van_vm_paste(van_vm *vm, const char *utf8, size_t len, uint32_t timeout_ms);
 int van_vm_clipboard_set(van_vm *vm, const char *utf8, size_t len);
 /* The last posted frame read back now: RGBA8, row 0 = top */
 int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, uint32_t *height);
+
+/* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
+
+/* 2: vibrate (version 1's struct is version 2's up to it) */
+#define VAN_VM_HOST_VERSION 2u
+
+/* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
+ * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
+ * calibrated sensor's events also set its uncalibrated twin (9, 10, 17).
+ * The guest's sensor HAL has no rgbc light (15), heading (18) or off-body
+ * detect (19): a host may not offer them. */
+enum van_vm_sensor {
+	VAN_VM_SENSOR_ACCELERATION = 0,			/* x y z */
+	VAN_VM_SENSOR_GYROSCOPE = 1,			/* x y z */
+	VAN_VM_SENSOR_MAGNETIC_FIELD = 2,		/* x y z */
+	VAN_VM_SENSOR_ORIENTATION = 3,			/* azimuth pitch roll */
+	VAN_VM_SENSOR_TEMPERATURE = 4,
+	VAN_VM_SENSOR_PROXIMITY = 5,
+	VAN_VM_SENSOR_LIGHT = 6,
+	VAN_VM_SENSOR_PRESSURE = 7,
+	VAN_VM_SENSOR_HUMIDITY = 8,
+	VAN_VM_SENSOR_MAGNETIC_FIELD_UNCALIBRATED = 9,
+	VAN_VM_SENSOR_GYROSCOPE_UNCALIBRATED = 10,
+	VAN_VM_SENSOR_HINGE_ANGLE0 = 11,
+	VAN_VM_SENSOR_HINGE_ANGLE1 = 12,
+	VAN_VM_SENSOR_HINGE_ANGLE2 = 13,
+	VAN_VM_SENSOR_HEART_RATE = 14,
+	VAN_VM_SENSOR_RGBC_LIGHT = 15,			/* r g b c; not in the guest */
+	VAN_VM_SENSOR_WRIST_TILT = 16,
+	VAN_VM_SENSOR_ACCELERATION_UNCALIBRATED = 17,
+	VAN_VM_SENSOR_HEADING = 18,			/* degrees; not in the guest */
+	VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,	/* not in the guest */
+	VAN_VM_SENSOR_COUNT = 20,
+};
+
+enum van_vm_audio_dir {
+	VAN_VM_AUDIO_OUT = 0,	/* the guest plays: van_vm_audio_read() */
+	VAN_VM_AUDIO_IN = 1,	/* the guest records: van_vm_audio_write() */
+};
+
+#define VAN_VM_MAX_CAMERAS 2u
+#define VAN_VM_CAMERA_MAX_DIM 1280u
+
+typedef struct van_vm_camera_size {
+	uint32_t width;
+	uint32_t height;
+} van_vm_camera_size;
+
+typedef struct van_vm_camera {
+	int32_t facing;			/* 0 back, 1 front */
+	int32_t orientation_deg;	/* 0, 90, 180 or 270: the sensor's to the display's */
+	/* the sizes the guest may start it at, up to the first 0x0; even,
+	 * each side 2..VAN_VM_CAMERA_MAX_DIM */
+	van_vm_camera_size sizes[16];
+} van_vm_camera;
+
+typedef struct van_vm_host {
+	uint64_t size;			/* sizeof(struct van_vm_host) */
+	uint32_t version;		/* VAN_VM_HOST_VERSION */
+	uint32_t reserved0;
+	void *opaque;			/* first argument of each callback */
+
+	/* Sensors the host feeds with van_vm_sensor_event() (bit 1 << sensor;
+	 * not 15, 18 or 19). The guest sees the stock set (0..10, 17) and
+	 * these; a sensor nobody feeds keeps its value at rest (upright,
+	 * 1013.25 hPa, ...). The guest started (on 1) or stopped one of them:
+	 * period_ms is its fastest client's period (at least 10 ms). A
+	 * calibrated sensor's clients include its uncalibrated twin's (9, 10,
+	 * 17) unless the host feeds the twin itself. */
+	uint64_t sensors;
+	void (*sensor_enable)(void *opaque, int32_t sensor, int32_t on, uint32_t period_ms);
+
+	/* 1: the host feeds van_vm_location_update() once location_enable() is
+	 * on (the guest's GNSS HAL runs; fixes are repeated every second until
+	 * the next) */
+	uint32_t location;
+	uint32_t reserved1;
+	void (*location_enable)(void *opaque, int32_t on);
+
+	/* Cameras the guest lists (its camera HAL's, at boot): 0..2; with none
+	 * it shows its own test scene (the stock "fake camera") instead */
+	uint32_t camera_count;
+	uint32_t reserved2;
+	van_vm_camera cameras[VAN_VM_MAX_CAMERAS];
+	/* The guest opened camera index at one of its sizes (a start at a size
+	 * the camera does not list fails without a call): push frames of that
+	 * size with van_vm_camera_frame() until camera_stop(); 0, or -1 to fail
+	 * the guest's open. NULL: always 0. */
+	int32_t (*camera_start)(void *opaque, uint32_t index, uint32_t width, uint32_t height);
+	void (*camera_stop)(void *opaque, uint32_t index);
+
+	/* Audio (bit 0 the speaker, VAN_VM_AUDIO_OUT; bit 1 the microphone,
+	 * VAN_VM_AUDIO_IN): the directions the host takes. The guest started
+	 * (on 1) or stopped a stream of S16LE frames of channels interleaved
+	 * samples at rate: pull what it plays with van_vm_audio_read(), push
+	 * what it records with van_vm_audio_write(). A direction the host does
+	 * not take plays to, or records, paced silence. (The guest's sound
+	 * card, its virtio-snd, is on the board where the image's profile has
+	 * one: API 33 and later.) */
+	uint32_t audio;
+	/* Network: 1 the guest's Wi-Fi reaches the host's network through a
+	 * NAT (the access point "AndroidWifi" with the slirp network; a
+	 * build without libslirp refuses it); 0 the guest's Wi-Fi finds no
+	 * network (its radio is there, the access point is off). Images
+	 * without the Wi-Fi device (API 30 and older) have no network
+	 * either way. */
+	uint32_t network;
+	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
+
+	/* Version 2. Haptics: the guest vibrates (Android's vibrations go to
+	 * its input-device vibrator, the virtio keyboard's rumble). A
+	 * vibration of duration_ms (UINT32_MAX: until the next call) at
+	 * amplitude 1..255 starts now and replaces the one before it;
+	 * vibrate(0, 0): the guest stopped it before its end. Called on the
+	 * device models' event loop thread. NULL: the guest's vibrations go
+	 * nowhere. With it, the runtime sets the guest's Settings.System
+	 * vibrate_input_devices to 1 once per instance (runtime/README.md,
+	 * Host bridges: the only guest setting it changes). */
+	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
+} van_vm_host;
+
+/* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
+ * and altitude; every fix with a 5 m accuracy whatever
+ * horizontal_accuracy_m is (it sets only the NMEA's HDOP), and speed and
+ * bearing as measured values, 0 when unknown */
+typedef struct van_vm_location {
+	double latitude_deg;		/* -90..90 */
+	double longitude_deg;		/* -180..180 */
+	double altitude_m;		/* NaN: unknown (0) */
+	double speed_mps;		/* NaN or < 0: unknown (0) */
+	double bearing_deg;		/* NaN or < 0: unknown (0) */
+	double horizontal_accuracy_m;	/* NaN or <= 0: unknown (HDOP 1) */
+} van_vm_location;
+
+typedef struct van_vm_battery {
+	uint64_t size;			/* sizeof(struct van_vm_battery) */
+	int32_t percent;		/* 0..100; < 0: unknown (on external power, 100 %) */
+	int32_t charging;		/* 1 charging */
+	int32_t ac;			/* 1 on external power */
+	int32_t reserved;
+} van_vm_battery;
+
+/* Copies host (NULL: no host peripherals) for the next van_vm_start(); -1
+ * during a run, or for a version this runtime does not take, too small a
+ * size or a bad value (the reason in error) */
+int van_vm_set_host(van_vm *vm, const van_vm_host *host, char *error, size_t error_size);
+/* A sensor's values (count of them, the sensor's own number at most); 0,
+ * or -1 without a run or for a bad sensor */
+int van_vm_sensor_event(van_vm *vm, int32_t sensor, const float *values, uint32_t count);
+/* A location fix; 0, or -1 without a run or for a bad fix */
+int van_vm_location_update(van_vm *vm, const van_vm_location *fix);
+/* A frame of a started camera: NV21 in full range (JFIF), width x height
+ * of its start (another size is dropped), len at least width * height *
+ * 3 / 2; 0, or -1 (dropped) */
+int van_vm_camera_frame(van_vm *vm, uint32_t index, const uint8_t *nv21, size_t len, uint32_t width,
+			uint32_t height, int64_t timestamp_ns);
+/* The frames moved, up to frames of channels samples each (the stream's,
+ * as audio_stream() told them); 0 without a stream of that direction or
+ * for other channels (OUT: the rest of pcm is the caller's to fill with
+ * silence; IN: what the ring had no room for is dropped). A stream that
+ * starts again never gets the last one's frames. */
+size_t van_vm_audio_read(van_vm *vm, int16_t *pcm, size_t frames, uint32_t channels);
+size_t van_vm_audio_write(van_vm *vm, const int16_t *pcm, size_t frames, uint32_t channels);
+/* The host's battery: to the run in progress and to every later one (until
+ * the first call the runs show boot.json's); 0, or -1 for a bad size */
+int van_vm_battery_set(van_vm *vm, const van_vm_battery *battery);
+/* finger_id > 0 touches the fingerprint sensor, 0 lifts the finger; 0, or
+ * -1 without a run */
+int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
 
 #ifdef __cplusplus
 }

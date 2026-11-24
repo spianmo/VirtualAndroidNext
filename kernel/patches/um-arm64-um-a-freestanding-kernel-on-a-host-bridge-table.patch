@@ -127,11 +127,11 @@ index 903588f296e8c1930d70121ae26e248b1adbaded..f8a0220f0769bfc556ce1daae024d6b5
  obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
  
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
-index ee825f8311997f725941425f1e139b1b7e9f6b46..0c26a674eab4112ae6a8145ea5f54c0abb30e122 100644
+index 555db22b2fdfe2cc73858c187bc966a88646ef3a..8e14f2d1cd56473896368fba8473489e199447d3 100644
 --- a/arch/arm64/um/asm/processor.h
 +++ b/arch/arm64/um/asm/processor.h
-@@ -70,8 +70,16 @@ static inline void arch_copy_thread(struct arch_thread *from,
- #define KSTK_ESP(tsk) KSTK_REG(tsk, HOST_SP)
+@@ -76,8 +76,16 @@ static inline void arch_copy_thread(struct arch_thread *from,
+ #define KSTK_ESP(tsk) UPT_SP(&task_pt_regs(tsk)->regs)
  #define KSTK_EBP(tsk) KSTK_REG(tsk, HOST_FP)
  
 +#ifdef CONFIG_UML_FREESTANDING

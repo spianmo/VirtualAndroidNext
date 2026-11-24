@@ -95,6 +95,10 @@ struct BootDevices {
     bool keyboard = false, goldfish_events = false;
     std::uint32_t touchscreens = 0;
     std::vector<ConsolePortSpec> console_ports;   // empty without console
+    // The second virtio-serial device, virtio-snd, the virtio
+    // mac80211_hwsim radio (optional profile switches, absent: off)
+    bool console2 = false, sound = false, wifi = false;
+    std::vector<ConsolePortSpec> console2_ports;  // empty without console2
 };
 
 // What the host renderer reports as the display (HWC asks the host for the

@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tooling test of runtime/tests/bridges/bridges-check.py (the bridges boot
+test's checks) on synthetic captures of the stock image's tools: a button's
+centre above the navigation bar; the camera providers; the colour bars of a
+preview (and one bar off by more than the tolerance); the preview's frame
+rate and the host's frames that reached the guest (and a host that pushed
+one frame for a preview at 30 a second, a camera started again); the
+host's sensor values in dumpsys sensorservice and the probe's lines (and a
+sensor at rest); the gps fix (and another); the battery steps in order
+(and out of order, and one missing); health with only the known failures
+(and the radio HAL's restarts and the phone's ANR, an unknown crash, ANR,
+restart loop and dialog, a Bluetooth crash, no longer known, a bug
+report), its busy check (a HAL that keeps a vCPU busy, dumpstate); the
+radio HAL on the runtime's modem (and started again, on the first
+console, with a SIM, without the port, a tombstone); the UWB stack
+initialized (and media.c2's SIGSYS, a stack that timed out into a bug
+report); Bluetooth on (and off, and crashed once), the adapter's start
+within the stack's limit with the margin (and a step over 4 s, one that
+timed out, the limit of a hardware timeout multiplier), a discovery that
+ran to its end (and one cancelled at once, none), Bluetooth 5 minutes on,
+a oneshot service's exit no restart (and a HAL started again, a
+tombstone, a FORTIFY abort, an init restart, a "keeps stopping" dialog,
+the port closed, Bluetooth off), the controller's counts (and no inquiry
+ended, none at all); the offs of a run that
+ended, by the guest and at the run's end (and an off wanted at the run's
+end that the guest made, a camera left on, a run that did not end, a
+vibration stopped at the run's end, or not); the
+keyboard's event device in getevent -pl; the vibrations of a stage (and one
+call too few, a wrong duration, an amplitude of 0, a vibration not
+forwarded to the input devices, a marker the guest never saw, a call that
+came more than 100 ms after the vibration, no rumble play); the
+audio stages: a guest playback whose tone reached the host's speaker
+with the speaker's output thread out of standby (and a playback that
+failed, a speaker that got silence or noise, a speaker thread in standby,
+an audio HAL that fell back to its null sink), a capture of the host's
+tone on the microphone's input thread (and a silent capture, a short one,
+no input thread, a host microphone never on).; the
+Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
+validated or not (and another SSID, no lease, another default network, a
+cut body, an external fetch that failed, an unresolved name). The
+photo check (Pillow) runs when Pillow is there (and a photo without the
+fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
+directory).
+"""
+from __future__ import annotations
+
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "runtime" / "tests" / "bridges" / "bridges-check.py"
+failures = 0
+
+
+def run(*args: str) -> tuple[int, str]:
+    p = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *args], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def expect(name: str, want: int, args: list[str], contains: str = "") -> None:
+    global failures
+    rc, out = run(*args)
+    if rc != want or (contains and contains not in out):
+        failures += 1
+        print(f"FAIL {name}: rc {rc} (want {want}){', no ' + repr(contains) if contains and contains not in out else ''}\n{out}")
+    else:
+        print(f"ok   {name}")
+
+
+def write(d: Path, name: str, text: str) -> str:
+    p = d / name
+    p.write_text(text)
+    return str(p)
+
+
+def png(path: Path, w: int, h: int, pixel) -> None:
+    rows = b"".join(b"\0" + b"".join(bytes(pixel(x, y)) for x in range(w)) for y in range(h))
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+BARS = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0), (255, 0, 255), (255, 0, 0), (0, 0, 255),
+        (0, 0, 0)]
+
+UI = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
+<node index="0" text="" resource-id="com.android.camera2:id/confirm_button" bounds="[216,1148][504,1244]" />
+<node index="1" text="NEXT" resource-id="" bounds="[0,0][100,50]" />
+<node index="2" text="" resource-id="android:id/navigationBarBackground" bounds="[0,1184][720,1280]" />
+</hierarchy>"""
+
+CAMERA = """== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/0-0 (v2.0, remote) static info: 0 devices: ==
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/1-1 (v2.0, remote) static info: 1 devices: ==
+    Stream[0]: Output
+      Consumer name: ImageReader-1280x720f23m15-2106-0
+      Frames produced: 0, last timestamp: 0 ns
+    Stream[1]: Output
+      Consumer name: SurfaceTexture-0-2106-0
+      Frames produced: {n}, last timestamp: {t} ns
+"""
+
+
+def sensorservice(accel, gyro, mag, pressure) -> str:
+    def block(name, rows):
+        lines = [f"{name}: last {len(rows)} events"]
+        for i, r in enumerate(rows):
+            lines.append(f"\t {i + 1} (ts=1.0, wall=00:00:00.000) " + ", ".join(f"{v:.2f}" for v in r) + ", ")
+        return "\n".join(lines)
+    return "\n".join(["Sensor Device:", "Recent Sensor events:",
+                      block("Goldfish 3-axis Accelerometer", accel),
+                      block("Goldfish 3-axis Gyroscope", gyro),
+                      block("Goldfish 3-axis Magnetic field sensor", mag),
+                      block("Goldfish Pressure sensor", pressure),
+                      "Active sensors:", ""])
+
+
+PROBE = """probe: type 1 events 214 last -8.9913 -3.9233 0.0000 name Goldfish 3-axis Accelerometer
+probe: type 2 events 213 last 22.0000 -5.0000 -40.0000 name Goldfish 3-axis Magnetic field sensor
+probe: type 4 events 212 last 0.0000 0.0000 0.3142 name Goldfish 3-axis Gyroscope
+probe: type 6 events 212 last 1000.5000 0.0000 0.0000 name Goldfish Pressure sensor
+"""
+
+LOCATION = """    network provider:
+      last location=null
+    gps provider:
+      service: ProviderRequest[@+1s0ms, HIGH_ACCURACY, WorkSource{{10118 com.android.camera2}}]
+      listeners:
+        10118/com.android.camera2/2F275064 Request[@+1s0ms HIGH_ACCURACY, WorkSource{{10118 com.android.camera2}}]
+      last location=Location[gps {lat},{lon} hAcc=5.0 et=+5m19s362ms alt=46.0]
+    11-24 02:11:03.794: gps provider received location[1]
+"""
+
+
+def host_line(t: float, pushed: int, read: int, new: int) -> str:
+    return f"van-run-bridges: camera 0 counts at {t:.3f} s: pushed {pushed}, read {read}, new {new}\n"
+
+
+def proc_capture(uptime: float, procs) -> str:
+    """/proc/uptime and /proc/<pid>/stat lines: (pid, name, ticks, start)"""
+    lines = [f"{uptime:.2f} {uptime * 3:.2f}"]
+    for pid, name, ticks, start in procs:
+        utime, stime = ticks // 3, ticks - ticks // 3
+        lines.append(f"{pid} ({name}) R 1 {pid} 0 0 -1 4194560 100 0 0 0 {utime} {stime} 0 0 20 0 4 0 {start} "
+                     "1000000 100 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 2 0 0 0 0 0")
+    return "\n".join(lines) + "\n"
+
+
+def battery(level: int, status: int, ac: bool) -> str:
+    return f"Current Battery Service state:\n  AC powered: {'true' if ac else 'false'}\n  status: {status}\n  level: {level}\n"
+
+
+LOG_KNOWN = """11-24 02:06:52.594   438   438 F DEBUG   : Cmdline: android-hardware-media-c2-goldfish
+11-24 02:06:57.000     0     0 I init    : Service 'misctrl' (pid 4) exited with status 1 oneshot service took 0.087000 seconds in background
+11-24 02:06:58.000     0     0 I init    : Service 'idmap2d' (pid 5) received SIGKILL
+11-24 02:06:59.412     0     0 I init    : Service 'android-hardware-media-c2-goldfish' (pid 438) received SIGSYS
+"""
+WINDOWS_KNOWN = ""
+PROPS_KNOWN = "[sys.init.updatable_crashing]: []\n"
+# The radio HAL before the runtime's modem: restarts, the phone's ANR
+LOG_NO_MODEM = """11-24 02:06:54.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 1) exited with status 1
+11-24 02:06:55.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 2) exited with status 1
+11-24 02:06:56.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 3) exited with status 1
+11-24 02:14:45.430   605  6060 E ActivityManager: ANR in com.android.phone
+"""
+# The modem and UWB ports answered (a boot's lines and properties)
+LOG_PORTS = """11-24 02:24:13.100     0     0 I init    : starting service 'vendor.radio-ranchu'...
+11-24 02:24:13.300     0     0 I init    : ... started service 'vendor.radio-ranchu' has pid 443
+11-24 02:24:14.379     0     0 I init    : Parsing file /apex/com.android.hardware.uwb/etc/uwb-service.rc...
+11-24 02:24:27.611  1000  1300 I UwbServiceCore: Initialization success
+11-24 02:24:27.612  1000  1300 I UwbServiceCore: enabling chip default
+"""
+PROPS_PORTS = """[gsm.sim.state]: [ABSENT]
+[init.svc.vendor.radio-ranchu]: [running]
+[init.svc.vendor.uwb_hal]: [running]
+[init.svc_debug_pid.vendor.radio-ranchu]: [443]
+[sys.init.updatable_crashing]: []
+[vendor.qemu.vport.modem]: [/dev/vport9p1]
+"""
+
+GETEVENT_P = """add device 1: /dev/input/event2
+  bus:      0006
+  name:     "virtio_input_multi_touch_1"
+add device 2: /dev/input/event1
+  bus:      0006
+  name:     "qwerty2"
+"""
+
+# dumpsys vibrator_manager's records (API 37), the zone +0800
+VMS_LINE = ("    11-24 11:33:{s}  |   effect | forwarded_to_input_devices | duration:     2ms | start:              "
+            "| end: 11:33:07.567 | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:   11 | usage: "
+            "COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: van-bridges-test | "
+            "played: Step=300ms(amplitude=0.78, startTime=-1) | original: null\n")
+# 2026-11-24 11:33:07.565 +0800
+VMS_T0 = 1795491187565
+
+
+def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
+    return "Recent vibrations:\n" + "".join(VMS_LINE.format(s=s).replace("forwarded_to_input_devices", status)
+                                            for s in seconds)
+
+
+def host_vibrate(calls) -> str:
+    return "".join(f"van-run-bridges: vibrate {d} ms, amplitude {a}, marker {m}, at {t} ms\n" for d, a, m, t in calls)
+
+
+def light(markers) -> str:
+    return "probe: light registered (Light)\n" + "".join(f"probe: light {m} at {t}\n" for m, t in markers)
+
+
+RUMBLES = "0015 0050 00ffc800\n0015 0000 00000001\n0015 0000 00000000\n" * 3
+
+
+BT_STATUS = """Bluetooth Status:
+  State:         {state}
+  Address:       XX:XX:XX:XX:71:13
+  Name:          Android SDK built for arm64
+
+Bluetooth crashed {crashed} times
+
+BluetoothManagerService:
+  mEnable:{enable}
+  mQuietEnable:false
+"""
+
+BT_LOG = """11-24 02:24:21.508  1181  1181 I BluetoothAdapterState: OFF : State entered
+11-24 02:24:23.438  1181  1181 I BluetoothAdapterState: BLE_TURNING_ON : State entered
+11-24 02:24:23.893  1181  1181 I BluetoothAdapterState: BLE_ON : State entered
+11-24 02:24:23.944  1181  1181 I BluetoothAdapterState: TURNING_ON : State entered
+11-24 02:24:{on} 1181  1181 I BluetoothAdapterState: ON : State entered
+11-24 02:26:28.299  1181  1356 I BluetoothAdapterProperties: Callback:discoveryStateChangeCallback with state:1
+11-24 02:26:{scan_end}  1181  1356 I BluetoothAdapterProperties: Callback:discoveryStateChangeCallback with state:0
+"""
+
+BT_COUNTS = ("van-rt: android: bluetooth: 132 commands (1 unknown, the last 0xfd53), 3 resets, {inq} inquiries "
+             "({ended} ended), 0 pages, 134 events (0 dropped), 0 data packets dropped\n")
+
+RUNTIME_LOG = """van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
+van-rt: board: API 37, profile x
+van-rt: android: host sensor 0 on
+van-rt: android: host sensor 7 on
+van-rt: android: host location on
+van-rt: android: host camera 0 started at 1280x720
+{middle}van-rt: android: host sensors 0x81 off at the run's end
+van-rt: stopped
+van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
+van-rt: board: API 37, profile x
+van-rt: android: host sensor 0 on
+"""
+
+
+FLINGER = """ ## BEGIN thread dump
+
+Output thread 0xb4000078a4d52790, name AudioOut_D, tid 536, type 0 (MIXER):
+  I/O handle: 13
+  Standby: {out_standby}
+  Sample rate: 48000 Hz
+  Output devices: 0x2 (AUDIO_DEVICE_OUT_SPEAKER)
+  Input device: 0 (AUDIO_DEVICE_NONE)
+   11-23 23:35:40.927 threadLoop_standby
+Output thread 0xb4000078a4c65790, name AudioOut_15, tid 579, type 0 (MIXER):
+  Standby: no
+  Output devices: 0x10000 (AUDIO_DEVICE_OUT_TELEPHONY_TX)
+  Input device: 0 (AUDIO_DEVICE_NONE)
+{input}Historical Thread Log 11-23 23:35:41.384 -
+- Input thread 0xb4000078a4be6a38, name AudioIn_E, tid 580, type 3 (RECORD):
+-   Standby: no
+-   Input device: 0x80000004 (AUDIO_DEVICE_IN_BUILTIN_MIC)
+
+ ## BEGIN setParameters dump
+"""
+FLINGER_INPUT = """Input thread 0xb4000078a4be7000, name AudioIn_2E, tid 900, type 3 (RECORD):
+  I/O handle: 46
+  Standby: no
+  Sample rate: 48000 Hz
+  Output devices:  (Empty device types)
+  Input device: 0x80000004 (AUDIO_DEVICE_IN_BUILTIN_MIC)
+"""
+
+
+def speaker_lines(n: int, rms: float, tone: float, tonal: int) -> str:
+    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * i:.3f} s: 48000 Hz, 24000 frames, rms {rms:.1f}, "
+                   f"{tone:.3f} at 1000 Hz, 0 silent, {tonal} of 25 windows tonal\n" for i in range(n))
+
+
+def main() -> int:
+    scratch = os.environ.get("VAN_TEST_SCRATCH")
+    with tempfile.TemporaryDirectory(dir=scratch or None) as tmp:
+        d = Path(tmp)
+        ui = write(d, "ui.xml", UI)
+        expect("ui above the navigation bar", 0, ["ui", ui, "com.android.camera2:id/confirm_button"], "360 1166")
+        expect("ui by text", 0, ["ui", ui, "NEXT"], "50 25")
+        expect("ui missing", 1, ["ui", ui, "android:id/aerr_close"])
+
+        cam1 = write(d, "camera-1.txt", CAMERA.format(n=1517, t=348077848064))
+        cam2 = write(d, "camera-2.txt", CAMERA.format(n=1820, t=358077848064))
+        expect("providers", 0, ["providers", cam1, "internal/1", "internal/0"])
+        expect("providers swapped", 1, ["providers", cam1, "internal/0", "internal/1"])
+        expect("fps", 0, ["fps", cam1, cam2], "30.3 a second")
+        expect("fps too low", 1, ["fps", cam1, cam2, "--min", "31"])
+        expect("fps without a frame", 1, ["fps", cam1, cam1])
+        h1 = write(d, "h1.txt", host_line(100.0, 3000, 2950, 2900))
+        h2 = write(d, "h2.txt", host_line(110.0, 3300, 3250, 3180))
+        expect("fps with the host's frames", 0, ["fps", cam1, cam2, "--host", h1, h2], "28.0 new a second")
+        # the host pushed one frame for the whole run: the guest's preview
+        # repeats it at its own rate
+        one1 = write(d, "one1.txt", host_line(100.0, 1, 3000, 1))
+        one2 = write(d, "one2.txt", host_line(110.0, 1, 3300, 1))
+        expect("fps of one host frame", 1, ["fps", cam1, cam2, "--host", one1, one2],
+               "fewer than 20 of the host's frames")
+        again = write(d, "again.txt", host_line(110.0, 20, 20, 19))
+        expect("fps with the camera started again", 1, ["fps", cam1, cam2, "--host", h1, again], "started again")
+        expect("fps without host counts", 2, ["fps", cam1, cam2, "--host", h1, write(d, "h0.txt", "")])
+
+        bars = d / "bars.png"
+        png(bars, 80, 160, lambda x, y: BARS[y * 8 // 160])
+        expect("bars", 0, ["bars", str(bars), "--min-pixels", "1000"], "yellow 1600")
+        off = d / "off.png"
+        png(off, 80, 160, lambda x, y: (250, 0, 0) if y * 8 // 160 == 5 else BARS[y * 8 // 160])
+        expect("a bar off by 5", 1, ["bars", str(off), "--min-pixels", "1000"], "of red")
+        expect("a bar within 5", 0, ["bars", str(off), "--min-pixels", "1000", "--tolerance", "5"])
+
+        accel = [[9.81 * __import__("math").sin(i / 10), 9.81 * __import__("math").cos(i / 10), 0] for i in range(10)]
+        good = sensorservice(accel, [[0, 0, 0.31]] * 5, [[22, -5, -40]] * 5, [[1000.5]] * 5)
+        probe = write(d, "probe.txt", PROBE)
+        expect("sensors", 0, ["sensors", write(d, "ss.txt", good), probe])
+        rest = sensorservice([[0, 9.81, 0]] * 10, [[0, 0, 0.31]] * 5, [[22, -5, -40]] * 5, [[1000.5]] * 5)
+        expect("gravity at rest", 1, ["sensors", write(d, "rest.txt", rest), probe], "does not turn")
+        stock_mag = sensorservice(accel, [[0, 0, 0.31]] * 5, [[0, 5.9, -48.4]] * 5, [[1000.5]] * 5)
+        expect("the stock magnetic field", 1, ["sensors", write(d, "mag.txt", stock_mag), probe], "Magnetic field")
+        no_pressure = sensorservice(accel, [[0, 0, 0.31]] * 5, [[22, -5, -40]] * 5, [])
+        expect("no pressure events", 1, ["sensors", write(d, "np.txt", no_pressure), probe], "Pressure")
+        expect("no probe events", 1, ["sensors", write(d, "ss2.txt", good), write(d, "p0.txt", "")])
+
+        loc = write(d, "loc.txt", LOCATION.format(lat="51.477928", lon="-0.001545"))
+        expect("location", 0, ["location", loc, "--lat", "51.477928", "--lon", "-0.001545"])
+        expect("another location", 1, ["location", loc, "--lat", "51.5", "--lon", "-0.001545"])
+        expect("no location", 1, ["location", write(d, "noloc.txt", "    gps provider:\n      last location=null\n"),
+                                  "--lat", "51.477928", "--lon", "-0.001545"])
+
+        def samples(name: str, states) -> list[str]:
+            return [write(d, f"{name}-{i}.txt", battery(*s)) for i, s in enumerate(states)]
+        boot = (100, 2, True)
+        steps = [(80, 3, False), (50, 2, True), (100, 5, True), (15, 3, False)]
+        expect("battery", 0, ["battery", *samples("b1", [boot, boot, *steps[2:], *steps, steps[0]])])
+        expect("battery out of order", 1, ["battery", *samples("b2", [steps[0], steps[2], steps[1], steps[3]])],
+               "not the host's order")
+        expect("battery step missing", 1, ["battery", *samples("b3", steps[:3])], "never seen")
+        expect("battery other state", 1, ["battery", *samples("b4", [steps[0], (42, 3, False), *steps[1:]])],
+               "not the host's")
+
+        crash = write(d, "crash.txt", LOG_KNOWN.splitlines()[0] + "\n")
+        logcat = write(d, "logcat.txt", LOG_KNOWN)
+        windows = write(d, "windows.txt", WINDOWS_KNOWN)
+        props = write(d, "props.txt", PROPS_KNOWN)
+        expect("health: known only", 0, ["health", logcat, crash, windows, props],
+               "KNOWN (C2SYS): crash android-hardware-media-c2-goldfish x2")
+        # the modem's failures are no longer known
+        no_modem = write(d, "no-modem.txt", LOG_KNOWN + LOG_NO_MODEM)
+        no_modem_props = write(d, "no-modem-props.txt", "[sys.init.updatable_crashing]: [1]\n"
+                                                        "[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]\n")
+        rc, out = run("health", no_modem, crash, windows, no_modem_props)
+        want = ["FAIL: ANR com.android.phone x1", "FAIL: restart loop vendor.radio-ranchu x3",
+                "FAIL: sys.init.updatable_crashing vendor.radio-ranchu"]
+        global failures
+        if rc != 1 or any(w not in out for w in want):
+            failures += 1
+            print(f"FAIL health: the modem's failures: rc {rc}\n{out}")
+        else:
+            print("ok   health: the modem's failures")
+        # the busy check: per process from two captures 20 s apart (2000
+        # ticks are one CPU)
+        quiet = [(1, "init", 50, 10), (605, "system_server", 900, 300), (2316, "android.hardwar", 30, 4000)]
+        p0 = write(d, "proc-0.txt", proc_capture(200.0, quiet))
+        spin = [(1, "init", 51, 10), (605, "system_server", 1900, 300), (2316, "android.hardwar", 1990, 4000),
+                (3000, "toybox", 5, 19000)]
+        p1 = write(d, "proc-1.txt", proc_capture(220.0, spin))
+        expect("health: a busy HAL", 1, ["health", logcat, crash, windows, props, "--busy", p0, p1],
+               "FAIL: busy android.hardwar (2316): 0.98 of a CPU")
+        calm = [(1, "init", 51, 10), (605, "system_server", 1800, 300), (2316, "android.hardwar", 31, 4000),
+                (2400, "android.hardwar", 1990, 18000)]  # not in the first capture
+        expect("health: below half a CPU and a new process", 0,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-calm.txt", proc_capture(220.0, calm))],
+               "busiest: system_server (605) 0.45")
+        warm = [(1, "init", 51, 10), (605, "system_server", 2100, 300), (2316, "android.hardwar", 31, 4000)]
+        expect("health: 0.6 of a CPU", 1,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-warm.txt", proc_capture(220.0, warm))],
+               "FAIL: busy system_server (605): 0.60")
+        restarted = [(1, "init", 51, 10), (2316, "android.hardwar", 1990, 19500)]  # the same pid, started again
+        expect("health: a pid started again", 0,
+               ["health", logcat, crash, windows, props, "--busy", p0, write(d, "proc-re.txt", proc_capture(220.0, restarted))])
+        p0d = write(d, "proc-0d.txt", proc_capture(200.0, quiet + [(4000, "dumpstate", 0, 9000)]))
+        dump1 = write(d, "proc-1d.txt", proc_capture(220.0, quiet[:2] + [(2316, "android.hardwar", 31, 4000),
+                                                                          (4000, "dumpstate", 1800, 9000)]))
+        expect("health: a busy dumpstate", 1, ["health", logcat, crash, windows, props, "--busy", p0d, dump1],
+               "FAIL: busy dumpstate (4000): 0.90 of a CPU")
+        reported = write(d, "bugreport.txt", LOG_KNOWN + (
+            "11-24 02:09:22.434     0     0 I init    : starting service 'bugreportd'...\n"
+            "11-24 02:09:22.440     0     0 I init    : ... started service 'bugreportd' has pid 2900\n"))
+        expect("health: a bug report", 1, ["health", reported, crash, windows, props], "FAIL: a bug report")
+        expect("health: captures out of order", 2, ["health", logcat, crash, windows, props, "--busy", p1, p0])
+        bad_log = write(d, "bad-log.txt", LOG_KNOWN + (
+            "11-24 02:20:00.000  1  1 F DEBUG   : Cmdline: /system/bin/cameraserver\n"
+            "11-24 02:20:01.000  1  1 E ActivityManager: ANR in com.android.camera2\n"
+            "11-24 02:20:02.000  0  0 I init    : Service 'vendor.gnss' (pid 7) exited with status 2\n"
+            "11-24 02:20:03.000  0  0 I init    : Service 'vendor.gnss' (pid 8) exited with status 2\n"
+            "11-24 02:20:04.000  0  0 I init    : Service 'vendor.gnss' (pid 9) exited with status 2\n"))
+        bad_windows = write(d, "bad-windows.txt",
+                            WINDOWS_KNOWN + "  Window #11 Window{5678 u0 Application Not Responding: com.android.camera2}:\n")
+        bt_crash = write(d, "bt-crash.txt", LOG_KNOWN +
+                         "11-24 02:20:00.000  1  1 F DEBUG   : Cmdline: com.android.bluetooth\n")
+        expect("health: a Bluetooth crash is no longer known", 1, ["health", bt_crash, crash, windows, props],
+               "FAIL: crash com.android.bluetooth x1")
+        rc, out = run("health", bad_log, crash, bad_windows, props)
+        want = ["FAIL: crash /system/bin/cameraserver", "FAIL: ANR com.android.camera2",
+                "FAIL: restart loop vendor.gnss", "FAIL: dialog com.android.camera2"]
+        if rc != 1 or any(w not in out for w in want):
+            failures += 1
+            print(f"FAIL health: unknown failures: rc {rc}\n{out}")
+        else:
+            print("ok   health: unknown failures")
+
+        # the modem and UWB ports
+        ports_log = write(d, "ports.txt", LOG_KNOWN + LOG_PORTS)
+        ports_props = write(d, "ports-props.txt", PROPS_PORTS)
+        no_crash = write(d, "no-crash.txt", "")
+        expect("modem", 0, ["modem", ports_log, no_crash, ports_props, ports_props],
+               "modem: /dev/vport9p1; vendor.radio-ranchu running as pid 443 (starts in the log: 1)")
+        expect("modem: the HAL started again", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-pid.txt", PROPS_PORTS.replace("[443]", "[2735]"))], "pid '443', then '2735'")
+        expect("modem: on the first console", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-port.txt", PROPS_PORTS.replace("vport9p1", "vport8p4"))], "not /dev/vport9p1")
+        expect("modem: a SIM", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-sim.txt", PROPS_PORTS.replace("[ABSENT]", "[LOADED]"))], "gsm.sim.state is 'LOADED'")
+        expect("modem: no port", 1,
+               ["modem", write(d, "ports-empty.txt", LOG_PORTS + LOG_NO_MODEM + (
+                   "11-24 02:06:54.100   438   438 E radio-service.ranchu: 'vendor.qemu.vport.modem' is empty\n")),
+                no_crash, ports_props, ports_props], "ANR com.android.phone x1")
+        expect("modem: another HAL's crash loop", 0,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-bt.txt", PROPS_PORTS.replace(
+                   "[sys.init.updatable_crashing]: []", "[sys.init.updatable_crashing]: [1]\n"
+                   "[sys.init.updatable_crashing_process_name]: [vendor.bluetooth-default]"))])
+        expect("modem: its crash loop", 1,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-radio.txt", PROPS_PORTS.replace(
+                   "[sys.init.updatable_crashing]: []", "[sys.init.updatable_crashing]: [1]\n"
+                   "[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]"))],
+               "sys.init.updatable_crashing 1 (vendor.radio-ranchu)")
+        expect("modem: a tombstone", 1,
+               ["modem", ports_log,
+                write(d, "crash-radio.txt", "11-24 02:09:20.234  2  2 F DEBUG   : Cmdline: "
+                                            "/vendor/bin/hw/android.hardware.radio-service.ranchu\n"),
+                ports_props, ports_props], "tombstones of the radio HAL x1")
+        expect("uwb", 0, ["uwb", write(d, "uwb-ok.txt", LOG_PORTS), no_crash, ports_props],
+               "uwb: UwbServiceCore initialized")
+        expect("uwb: the c2 HAL's SIGSYS", 1, ["uwb", ports_log, no_crash, ports_props],
+               "SIGSYS of android-hardware-media-c2-goldfish x1")
+        expect("uwb: no controller", 1, ["uwb", write(d, "uwb-none.txt", (
+            "11-24 02:09:21.760  1000  1300 E UwbServiceCore: Error enabling UWB\n"
+            "11-24 02:09:21.773  1000  1300 D UwbDiagnostics: Taking the bugreport through bugreportManager\n"
+            "11-24 02:09:22.434     0     0 I init    : starting service 'bugreportd'...\n")), no_crash, ports_props],
+               "bugreportd started x1")
+
+        def bt(name: str, state="ON", enable="true", crashed=0) -> str:
+            return write(d, name, BT_STATUS.format(state=state, enable=enable, crashed=crashed))
+        expect("bluetooth on", 0, ["bluetooth-on", bt("bt-on.txt")], "State ON, mEnable true, crashed 0 times")
+        expect("bluetooth off", 1, ["bluetooth-on", bt("bt-off.txt", "OFF", "false")], "not on")
+        expect("bluetooth crashed", 1, ["bluetooth-on", bt("bt-crashed.txt", crashed=1)], "crashed 1 times")
+        expect("bluetooth: no status", 1, ["bluetooth-on", write(d, "bt-none.txt", "")])
+        bt_log = write(d, "bt-log.txt", BT_LOG.format(on="24.432 ", scan_end="41.197"))
+        no_mult = write(d, "props-nomult.txt", "[ro.build.version.sdk]: [37]\n")
+        expect("bluetooth enable", 0, ["bluetooth-enable", bt_log, no_mult],
+               "BLE 0.455 s, profiles 0.488 s; the stack's limit 4 s each, the least margin 3.512 s")
+        slow = write(d, "bt-slow.txt", BT_LOG.format(on="32.610 ", scan_end="41.197"))
+        expect("bluetooth enable over 4 s", 1, ["bluetooth-enable", slow, no_mult], "took 8.666 s, over the stack's 4 s")
+        mult = write(d, "props-mult.txt", "[ro.hw_timeout_multiplier]: [20]\n")
+        expect("bluetooth enable with a multiplier", 0, ["bluetooth-enable", slow, mult], "the stack's limit 160 s")
+        timed_out = write(d, "bt-timeout.txt", BT_LOG.format(on="24.432 ", scan_end="41.197").replace(
+            "I BluetoothAdapterState: TURNING_ON : State entered",
+            "E BluetoothAdapterState: BREDR_START_TIMEOUT\n11-24 02:24:23.950  1181  1181 I BluetoothAdapterState: "
+            "TURNING_OFF : State entered"))
+        expect("bluetooth enable timed out", 1, ["bluetooth-enable", timed_out, no_mult], "BREDR_START_TIMEOUT")
+        expect("bluetooth discovery", 0, ["bluetooth-scan", bt_log], "ended 12.9 s later")
+        cancelled = write(d, "bt-cancel.txt", BT_LOG.format(on="24.432 ", scan_end="29.000"))
+        expect("bluetooth discovery cancelled", 1, ["bluetooth-scan", cancelled], "no discovery")
+        expect("bluetooth: no discovery", 1, ["bluetooth-scan", no_mult], "no discovery")
+        rt_open = write(d, "bt-rt.log", "van-rt: android: bluetooth: the guest opened the port\n")
+        end = ["bluetooth-end", bt("bt-end.txt"), logcat, crash, windows, props, rt_open]
+        expect("bluetooth after 5 minutes", 0, end + ["--pids", "2316 2400", "2316 2400"], "no crash")
+        expect("bluetooth: a HAL started again", 1, end + ["--pids", "2316 2400", "2500 2400"], "not the processes")
+        expect("bluetooth: a tombstone", 1, ["bluetooth-end", bt("bt-end.txt"), bt_crash, crash, windows, props,
+                                             rt_open, "--pids", "1 2", "1 2"], "tombstone")
+        fortify = write(d, "bt-fortify.txt", "11-24 02:20:00.000 99 99 F libc    : FORTIFY: FD_SET: file descriptor -1 < 0\n")
+        expect("bluetooth: a FORTIFY abort", 1, ["bluetooth-end", bt("bt-end.txt"), fortify, crash, windows, props,
+                                                 rt_open, "--pids", "1 2", "1 2"], "FORTIFY")
+        restarted_bt = write(d, "bt-init.txt", "11-24 02:20:00.000 0 0 I init    : Service 'vendor.bluetooth-default' "
+                                               "(pid 7) received SIGABRT\n")
+        expect("bluetooth: an init restart", 1, ["bluetooth-end", bt("bt-end.txt"), restarted_bt, crash, windows,
+                                                 props, rt_open, "--pids", "1 2", "1 2"], "vendor.bluetooth-default")
+        clean_exit = write(d, "bt-oneshot.txt", "11-24 02:20:00.000 0 0 I init    : Service 'bluetooth_x' (pid 7) "
+                                                "exited with status 0 oneshot service took 0.1 seconds\n")
+        expect("bluetooth: a oneshot service's exit", 0, ["bluetooth-end", bt("bt-end.txt"), clean_exit, crash,
+                                                          windows, props, rt_open, "--pids", "1 2", "1 2"])
+        stopping = write(d, "bt-windows.txt", "  Window #3 Window{99 u0 Application Error: com.android.bluetooth}:\n")
+        expect("bluetooth: keeps stopping", 1, ["bluetooth-end", bt("bt-end.txt"), logcat, crash, stopping, props,
+                                                rt_open, "--pids", "1 2", "1 2"], "dialog")
+        closed = write(d, "bt-rt-closed.log", "van-rt: android: bluetooth: the guest opened the port\n"
+                                              "van-rt: android: bluetooth: the guest closed the port\n")
+        expect("bluetooth: the port closed", 1, ["bluetooth-end", bt("bt-end.txt"), logcat, crash, windows, props,
+                                                 closed, "--pids", "1 2", "1 2"], "keep it open")
+        expect("bluetooth: off after 5 minutes", 1, ["bluetooth-end", bt("bt-end-off.txt", "OFF", "false"), logcat,
+                                                     crash, windows, props, rt_open, "--pids", "1 2", "1 2"])
+        expect("bluetooth counts", 0, ["bluetooth-counts", write(d, "bt-counts.log", BT_COUNTS.format(inq=3, ended=2))],
+               "3 inquiries (2 ended)")
+        expect("bluetooth counts: no inquiry ended", 1,
+               ["bluetooth-counts", write(d, "bt-counts0.log", BT_COUNTS.format(inq=1, ended=0))], "no inquiry ended")
+        expect("bluetooth counts: none", 1, ["bluetooth-counts", rt_open], "no counts")
+
+        offs = write(d, "rt.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host location off\n"
+            "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n")))
+        expect("offs", 0, ["offs", offs], "still on: []")
+        expect("offs by the guest, wanted at the run's end", 1, ["offs", offs, "--at-end", "camera 0"],
+               "camera 0 was not turned off at the run's end")
+        expect("offs at the run's end", 0, ["offs", write(d, "rt-end.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host camera 0 stopped at the run's end: 3000 frames pushed (0 dropped), 2900 read\n"
+            "van-rt: android: host location off at the run's end\n"))), "--at-end", "camera 0", "--at-end", "location",
+            "--at-end", "sensor 7"], "still on: []")
+        left = write(d, "rt-left.log", RUNTIME_LOG.format(middle="van-rt: android: host location off\n"))
+        expect("a camera left on", 1, ["offs", left], "camera 0")
+        running = RUNTIME_LOG.format(middle="").split("van-rt: android: host sensors 0x81")[0]
+        expect("a run that did not end", 1, ["offs", write(d, "rt-running.log", running)], "does not show")
+        vib = write(d, "rt-vib.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host location off\n"
+            "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n"
+            "van-rt: android: host vibration off at the run's end\n")))
+        expect("offs with the vibration at the run's end", 0, ["offs", vib, "--at-end", "vibration"], "still on: []")
+        expect("offs without the vibration's off", 1, ["offs", offs, "--at-end", "vibration"],
+               "vibration was not turned off")
+
+        gp = write(d, "getevent-p.txt", GETEVENT_P)
+        expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")
+        expect("evdev missing", 1, ["evdev", gp, "virtio_input_multi_touch_2"])
+
+        dump = write(d, "vms.txt", vms("07.565", "08.970", "10.329"))
+        t1, t2, t3 = VMS_T0, VMS_T0 + 1405, VMS_T0 + 2764
+        calls = [(300, 199, 1, t1 + 12), (40, 5, 2, t1 + 400), (300, 199, 3, t2 + 9), (300, 199, 4, t3 + 8)]
+        host = write(d, "host.txt", host_vibrate(calls))
+        seen = write(d, "light.txt", light([(0, t1 - 3000), (1, t1 + 30), (2, t1 + 410), (3, t2 + 25), (4, t3 + 99)]))
+        ev = write(d, "getevent.txt", RUMBLES)
+        common = ["--zone", "+0800", "--year", "2026"]
+        expect("vibrate", 0, ["vibrate", dump, host, seen, ev, *common], "at most 99 ms")
+        expect("vibrate, a call too few", 1,
+               ["vibrate", dump, write(d, "host2.txt", host_vibrate(calls[:3])), seen, ev, *common],
+               "2 host vibrations of 300 ms")
+        expect("vibrate, another duration", 1, ["vibrate", dump, host, seen, ev, *common, "--duration", "400"],
+               "0 host vibrations of 400 ms")
+        expect("vibrate at its amplitude", 0, ["vibrate", dump, host, seen, ev, *common, "--amplitude", "199"])
+        expect("vibrate at another amplitude", 1, ["vibrate", dump, host, seen, ev, *common, "--amplitude", "200"],
+               "amplitude 199 of a 300 ms vibration is not 200")
+        expect("vibrate, amplitude 0", 1,
+               ["vibrate", dump, write(d, "host0.txt", host_vibrate([(300, 0, 1, t1 + 12)] + calls[1:])), seen, ev,
+                *common], "amplitude 0")
+        expect("vibrate, not forwarded", 1,
+               ["vibrate", write(d, "vms-ignored.txt", vms("07.565", "08.970", "10.329", status="ignored_for_settings")),
+                host, seen, ev, *common], "forwarded to the input devices")
+        expect("vibrate, a marker never seen", 1,
+               ["vibrate", dump, host, write(d, "light2.txt", light([(1, t1 + 30), (3, t2 + 25)])), ev, *common],
+               "never showed marker 4")
+        expect("vibrate, late", 1,
+               ["vibrate", dump, host, write(d, "light3.txt", light([(1, t1 + 30), (3, t2 + 25), (4, t3 + 101)])),
+                ev, *common], "more than 100 ms")
+        expect("vibrate, no rumble", 1, ["vibrate", dump, host, seen, write(d, "ev0.txt", ""), *common],
+               "0 rumble plays")
+        # the calls before the stage are left out: with the first one before
+        # it, the stage has a 300 ms call too few
+        expect("vibrate, earlier calls left out", 1,
+               ["vibrate", dump, host, seen, ev, *common, "--before", write(d, "before.txt", host_vibrate(calls[:1]))],
+               "2 host vibrations of 300 ms")
+
+        # audio-out: the probe's playback and the host's speaker
+        play_ok = write(d, "play.txt", "probe: play rate 48000 channels 2 frames 192000 xruns 0 result AAUDIO_OK\n")
+        speaker = write(d, "speaker.txt", "van-run-bridges: audio out on 48000 Hz, 2 channels\n" +
+                        speaker_lines(8, 2900.0, 0.998, 25))
+        flinger_out = write(d, "flinger-out.txt", FLINGER.format(out_standby="no", input=""))
+        hal_ok = write(d, "logcat-ok.txt", "11-24 10:00:00.000  400  400 I audiohal: stream opened\n")
+        expect("audio-out", 0, ["audio-out", play_ok, speaker, "--flinger", flinger_out, "--logcat", hal_ok],
+               "200 of 200 20 ms windows")
+        play_bad = write(d, "play-bad.txt",
+                         "probe: play rate 48000 channels 2 frames 0 xruns 0 result AAUDIO_ERROR_INTERNAL\n")
+        expect("audio-out: a playback that failed", 1, ["audio-out", play_bad, speaker], "did not play")
+        expect("audio-out: silence at the speaker", 1,
+               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 50")
+        expect("audio-out: noise at the speaker", 1,
+               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 50")
+        # a glitchy guest: 2 windows in every 25, 16 in all (fails), 7 in every 25, 56 in all (passes)
+        expect("audio-out: a few windows of the tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.2, 2))], "fewer than 50")
+        expect("audio-out: enough windows of a glitchy tone", 0,
+               ["audio-out", play_ok, write(d, "speaker-h.txt", speaker_lines(8, 270.0, 0.3, 7))], "56 of 200")
+        expect("audio-out: the speaker thread in standby", 1,
+               ["audio-out", play_ok, speaker, "--flinger",
+                write(d, "flinger-standby.txt", FLINGER.format(out_standby="yes", input=""))],
+               "no output thread on AUDIO_DEVICE_OUT_SPEAKER")
+        hal_null = write(d, "logcat-null.txt",
+                         "11-24 10:00:00.000  400  400 W android.hardware.audio.service.ranchu: "
+                         "createDevicePortSink:391 failed to create alsa sink for 'AUDIO_DEVICE_OUT_SPEAKER'; "
+                         "creating NullSink instead.\n")
+        expect("audio-out: the HAL's null sink", 1, ["audio-out", play_ok, speaker, "--logcat", hal_null],
+               "audio HAL:")
+        # audio-in: the probe's capture of the host's tone
+        rec_ok = write(d, "record.txt", "probe: record rate 48000 channels 1 frames 192000 rms 5791.0 tone1k 0.999 "
+                       "windows 175 tonal 175 xruns 0 result AAUDIO_OK\n")
+        flinger_in = write(d, "flinger-in.txt", FLINGER.format(out_standby="yes", input=FLINGER_INPUT))
+        host_log = write(d, "kernel.log", "van-run-bridges: audio in on 48000 Hz, 1 channels\n")
+        expect("audio-in", 0, ["audio-in", rec_ok, "--flinger", flinger_in, "--logcat", hal_ok, "--host", host_log],
+               "an input thread on AUDIO_DEVICE_IN_BUILTIN_MIC")
+        expect("audio-in: silence", 1, ["audio-in", write(d, "record-0.txt", "probe: record rate 48000 channels 1 "
+                                        "frames 192000 rms 0.0 tone1k 0.000 windows 175 tonal 0 xruns 0 "
+                                        "result AAUDIO_OK\n")],
+               "not the host's tone")
+        expect("audio-in: noise", 1, ["audio-in", write(d, "record-n.txt", "probe: record rate 48000 channels 1 "
+                                      "frames 192000 rms 5000.0 tone1k 0.010 windows 175 tonal 3 xruns 0 "
+                                      "result AAUDIO_OK\n")],
+               "not the host's tone")
+        expect("audio-in: too short", 1, ["audio-in", write(d, "record-s.txt", "probe: record rate 48000 channels 1 "
+                                          "frames 48000 rms 5791.0 tone1k 0.999 windows 25 tonal 25 xruns 0 "
+                                          "result AAUDIO_OK\n")],
+               "did not record")
+        expect("audio-in: no input thread (only a closed one)", 1, ["audio-in", rec_ok, "--flinger", flinger_out],
+               "no input thread")
+        expect("audio-in: the host's microphone never on", 1,
+               ["audio-in", rec_ok, "--host", write(d, "kernel-0.log", "van-run-bridges: audio out on 48000 Hz\n")],
+               "never on")
+        expect("audio-in: no probe line", 2, ["audio-in", write(d, "record-none.txt", "usage\n")])
+
+        # the Wi-Fi
+        status = write(d, "wifi-status.txt", "Wifi is enabled\nWifi scanning is only available when wifi is enabled\n"
+                       "Wifi is connected to \"AndroidWifi\"\nWifiInfo: SSID: \"AndroidWifi\", BSSID: 02:15:b2:00:00:01, "
+                       "MAC: 02:00:00:00:00:00, IP: /10.0.2.16, Supplicant state: COMPLETED, RSSI: -50\n")
+        addr = write(d, "wifi-addr.txt", "12: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+                     "    inet 10.0.2.16/24 brd 10.0.2.255 scope global wlan0\n")
+        conn = ("Active default network: 100\n\nCurrent Networks:\n"
+                "  NetworkAgentInfo{network{100}  handle{430570882574}  ni{WIFI CONNECTED extra: }  created=2026-11-24 "
+                "nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&{caps}"
+                "NOT_ROAMING&FOREGROUND LinkUpBandwidth>=1048576Kbps]}}\n")
+        validated = write(d, "conn-v.txt", conn.replace("{caps}", "VALIDATED&"))
+        unvalidated = write(d, "conn-u.txt", conn.replace("{caps}", ""))
+        dns = write(d, "dns.txt", "PING localhost. (10.0.2.2) 56(84) bytes of data.\n")
+        blob = d / "blob"
+        blob.write_bytes(bytes(range(256)) * 400)
+        local = d / "local.http"
+        local.write_bytes(b"HTTP/1.0 200 OK\r\nServer: SimpleHTTP/0.6\r\nContent-Length: 102400\r\n\r\n" +
+                          blob.read_bytes())
+        ext = write(d, "ext.http", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>Example Domain</html>")
+        base = ["wifi", "--status", status, "--addr", addr, "--dns", dns, "--dns-want", "10.0.2.2",
+                "--local", str(local), "--blob", str(blob)]
+        expect("wifi validated", 0, base + ["--connectivity", validated, "--external", ext], "validated: yes")
+        # a VALIDATED of a request's capabilities is not the network's
+        expect("validated", 0, ["validated", validated])
+        expect("not validated", 1, ["validated", write(d, "conn-r.txt", conn.replace("{caps}", "") +
+               "  NetworkRequest [ LISTEN id=14, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ] ]\n")])
+        expect("wifi not validated, no internet", 0, base + ["--connectivity", unvalidated],
+               "validated: no")
+        def but(opt: str, value: str) -> list[str]:
+            args = list(base)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("wifi another SSID", 1, ["wifi", "--status", write(d, "ws2.txt", "Wifi is connected to \"Other\"\n"),
+                                       "--addr", addr, "--dns", dns, "--local", str(local), "--blob", str(blob),
+                                       "--connectivity", validated], "no connection to AndroidWifi")
+        expect("wifi no lease", 1, but("--addr", write(d, "wa2.txt", "    inet 169.254.1.2/16 scope link wlan0\n")) +
+               ["--connectivity", validated], "no 10.0.2.16/24")
+        other = write(d, "conn-o.txt", conn.replace("{caps}", "").replace("Active default network: 100",
+                                                                          "Active default network: 101"))
+        expect("wifi another default", 1, base + ["--connectivity", other], "not the Wi-Fi's 100")
+        cut = d / "cut.http"
+        cut.write_bytes(local.read_bytes()[:50000])
+        expect("wifi a cut body", 1, but("--local", str(cut)) + ["--connectivity", validated], "of 102400 bytes")
+        expect("wifi external failed", 1, base + ["--connectivity", validated, "--external", write(d, "ext2.http", "")],
+               "HTTP from the internet")
+        expect("wifi an unresolved name", 1, but("--dns", write(d, "dns2.txt", "ping: unknown host localhost.\n")) +
+               ["--connectivity", validated], "did not resolve")
+        expect("wifi another address for the name", 1,
+               but("--dns", write(d, "dns3.txt", "PING localhost. (127.0.0.1) 56(84) bytes of data.\n")) +
+               ["--connectivity", validated], "not 10.0.2.2")
+
+        try:
+            from PIL import Image
+        except ImportError:
+            print("skip photo (no Pillow)")
+        else:
+            im = Image.new("RGB", (80, 160))
+            im.putdata([BARS[y * 8 // 160] for y in range(160) for _ in range(80)])
+            full = d / "full.jpg"
+            im.save(full, quality=95)
+            expect("photo full range", 0, ["photo", str(full)], "luma 0..255")
+            limited = Image.new("RGB", (80, 160))
+            limited.putdata([tuple(16 + c * 219 // 255 for c in BARS[y * 8 // 160]) for y in range(160) for _ in range(80)])
+            lim = d / "limited.jpg"
+            limited.save(lim, quality=95)
+            expect("photo limited range", 1, ["photo", str(lim)], "not full range")
+            # the fix as its EXIF position (degrees, minutes, seconds), or none
+            exif = Image.Exif()
+            exif[0x8825] = {1: "N", 2: (51.0, 28.0, 40.5408), 3: "W", 4: (0.0, 0.0, 5.562)}  # GPSInfo
+            placed = d / "placed.jpg"
+            im.save(placed, quality=95, exif=exif)
+            expect("photo with the fix", 0, ["photo", str(placed), "--lat", "51.477928", "--lon", "-0.001545"],
+                   "photo position 51.477928, -0.001545")
+            expect("photo with another fix", 1, ["photo", str(placed), "--lat", "48.85", "--lon", "2.35"],
+                   "not the fix")
+            expect("photo without a position", 1, ["photo", str(full), "--lat", "51.477928", "--lon", "-0.001545"],
+                   "no position in its EXIF")
+    print(f"{failures} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

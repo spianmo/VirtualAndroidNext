@@ -165,11 +165,33 @@ fragment has to be updated. Pending in `android.fragment` today:
 
 | Absent upstream (port from ACK or not needed) | Dependencies not met |
 |---|---|
-| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil), VIRTIO_VSOCKETS (needs VIRTIO), MAC80211_HWSIM, VIRT_WIFI |
+| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil) |
+
+The peripherals' drivers, which the image loads as vendor modules that
+the module sink drops, are built in: `android.fragment` has Bluetooth (`BT`,
+`BT_BREDR`, `BT_LE`: the socket family and the HCI core of the Bluetooth
+HAL; `BT_HCIVHCI`, the `/dev/vhci` that `bt_vhci_forwarder` joins to the
+console port `bluetooth`, whose host end is the runtime's controller:
+`devices/README.md`, Bluetooth) and
+`MAC80211_HWSIM` (with its virtio transport, virtio ID 29, where the board
+has virtio; the profiles pass `mac80211_hwsim.radios=0`, as the stock
+emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
+`board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
+`SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
+emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
+not `UML_SOUND`, the host-audio relay). The runtime's board has the
+virtio-snd card where the image profile sets `sound` (API 33 and later)
+and the Wi-Fi radio's device from API 31 (`devices/README.md`, virtio
+mac80211_hwsim; the image makes its radio itself); the board boot test's
+board has neither: the guest gets `/sys/class/sound` without a card and
+the two virtio drivers. Without a controller on the port (a board without
+the Android extension), `hci0`'s reset times out, `hci0` is never listed,
+and the Bluetooth HAL re-reads the management socket's controller list
+for it without end, about one vCPU.
 
 `android.fragment` follows AOSP `kernel/configs`
 `c/android-6.12/android-base.config` and `android-base-conditional.xml`; the
-options it does not set are not available on UML (no USB, sound, cpufreq,
+options it does not set are not available on UML (no USB, cpufreq,
 joystick or magic SysRq; MAGIC_SYSRQ and INPUT_JOYSTICK depend on `!UML`),
 toolchain options of a clang build, AArch32 options, ACK-only drivers
 (UID_SYS_STATS, CPU_FREQ_TIMES, xt_quota2), BPF_JIT_ALWAYS_ON (the JIT
@@ -610,7 +632,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `adb.forward = 127.0.0.1:0`, `extensions = test`) and boots `linux
   umlmode=<mode> mem=<mem> vanrt=<file> root=/dev/vda rw init=/init
   console=hvc0 k1mode=<mode> k4battery=77 k4adb=5555 "k4words=two words"
-  <--append>` (the last one argument with a space); a host
+  mac80211_hwsim.radios=0 <--append>` (`k4words` one argument with a
+  space); a host
   client reads the forwarded port from the runtime's log line
   (`van-rt: adb: listening on 127.0.0.1:<port> -> guest vsock port 5555`)
   and exchanges `ping`/`pong` with the guest's listener, giving up when
@@ -627,9 +650,9 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
   config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-cmdline k4-pipe k4-sync k4-aspace
-  k4-aspace-shared k4-aspace-renderer k4-vsock k4-input k4-battery k4-rtc
-  k4-adb k4-dmesg`, then `all-passed
+  android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
+  k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock k4-input
+  k4-battery k4-rtc k4-ports k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
   is shut down, so instead of `reboot: Power down` it requires the
   runtime's `van-rt: stopped` and the adb exchange. The exit status is non-zero
@@ -682,7 +705,13 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   threads with TLS, fork copy-on-write, mmap/mprotect, vfork+exec; ptrace
   regsets, and every register (x18 included) written at a breakpoint and
   read back across a traced syscall's entry and exit stops; the auxiliary
-  vector. It is the same in every mode.
+  vector; a seccomp filter's `SECCOMP_RET_TRAP` as a sandbox's SIGSYS
+  handler (Chromium's) checks it: `si_code` `SYS_SECCOMP`, `si_errno`
+  the filter's data, `si_call_addr` and the frame's `pc` the instruction
+  after the SVC, `si_syscall` the frame's `x8`, `si_arch`
+  `AUDIT_ARCH_AARCH64`, `x0` the argument and the handler's `x0` the
+  syscall's result, and the filter's `instruction_pointer` that address
+  too. It is the same in every mode.
 - `k2test`, also native-correct (only the `--expect-*` values are
   guest-specific), checks: instruction fetches from anonymous read-write
   and read-only pages, the stack, after `mprotect` drops `PROT_EXEC`
@@ -710,7 +739,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `MIDR_EL1`, `ID_AA64ISAR0_EL1` and `ID_AA64PFR0_EL1`.
 - The android suite (`tests/k3/k3.sh`, after the common steps) mounts
   cgroup2 on `/sys/fs/cgroup` and binderfs on `/dev/binderfs`, checks the
-  Android options in `/proc/config.gz`, and runs: `k3binder` (binderfs, its
+  Android options in `/proc/config.gz` (Bluetooth, hci_vhci and
+  mac80211_hwsim among them), and runs: `k3binder` (binderfs, its
   control device and `BINDER_CTL_ADD`, a context manager and a client
   exchanging a transaction on several devices, and the misc devices only
   with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
@@ -752,7 +782,11 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
-  from `van-intc`; `k4words` reached init's environment as `two words`
+  from `van-intc`; the peripherals' drivers without their devices
+  (`k4-peripherals`): `/dev/vhci`, `/sys/class/sound` with
+  `/proc/asound/cards` reporting no card, the `virtio_snd` and
+  `mac80211_hwsim` virtio drivers, no `/sys/class/ieee80211` radio;
+  `k4words` reached init's environment as `two words`
   and `/proc/cmdline` has it quoted (`k4-cmdline`). `k4test` then checks: `pipe` (256 KiB through the
   `echo` service of the goldfish pipe, an unknown service refused, two
   connections at once); `sync` (64 host waits, each on a timeline of its
@@ -775,10 +809,22 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   guest stores and answers its complement, which the guest sees while it
   only loads; `vsock` (the pipe services
   on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
-  a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
+  a touch on `virtio_input_multi_touch_1`, injected by the host; then
+  `qwerty2`'s force feedback as Android's EventHub drives it: FF_RUMBLE
+  and 16 effects, a rumble uploaded and played with a count of 1 and 2,
+  stopped, updated in place to a length of 0 (until stopped), erased while
+  it plays, and a last one stopped by the file's close reach the test
+  extension's model as `play <id> 250 32768 16384`, `stop`, `play <id>
+  500 ...`, `play <id> -1 0 65535`, `stop`, `play <id> 1000 ...` and
+  `stop`; a periodic effect is refused with EINVAL); `battery`
   (the option file's capacity, then a host update); `rtc` (PL031 within
-  5 s of the system clock); `adb-listen` (the guest's vsock listener for
-  the host's adb forward); then the kernel log has no warning.
+  5 s of the system clock); `ports` (the board's option file adds the
+  stock board's second console with its `modem` port: the test
+  extension's echo endpoints return what the guest writes on `bluetooth`,
+  `vport8p3`, and `modem`, `vport9p1`, and 256 KiB written to `hvc2`, a
+  port without an endpoint, complete within 10 s); `adb-listen` (the
+  guest's vsock listener for the host's adb forward); then the kernel log
+  has no warning.
 
 ## Devices of the host runtime (`vanrt=`, `board.fragment`)
 
@@ -817,6 +863,18 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   generation the run sees, and `os_van_host_devmem_leave()`), so the
   runtime frees host memory it took back (a renderer's) only after the
   runs that could still reach it through the TLB.
+- Force feedback (`drivers/virtio/virtio_input.c`, ours): a virtio
+  input device whose EV_FF bits have FF_RUMBLE (the board's keyboard,
+  `qwerty2`: Android's input-device vibrator) gets a force-feedback device
+  of 16 effects (`input_ff_create()`, not ff-memless: the device plays
+  each effect with its own timing, so its length reaches the host when it
+  starts). Only FF_RUMBLE uploads. A play sends `{EV_FF, FF_RUMBLE,
+  strong << 16 | weak}` and `{EV_FF, <effect id>, <ms>}` on the status
+  queue, ms the effect's length times the play's count (at most
+  `S32_MAX`), or -1 for a length of 0 (until stopped); a stop (a play
+  with count 0, an erase, the file's close) `{EV_FF, <effect id>, 0}`.
+  The effect's delay is not sent. Other events for the device (LEDs,
+  sounds) go to it as before.
 - Drivers: the goldfish pipe, sync and address-space drivers of the
   Android common kernel's virtual-device modules
   (`drivers/platform/goldfish/virtual-device/`, `GOLDFISH_PIPE_DPRCTD`,
@@ -842,6 +900,13 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   `x0 = orig_x0`, `x8 = __NR_restart_syscall` for restart blocks.
   `syscall(-1)` returns `-ENOSYS`; a skip requested by a tracer or seccomp
   leaves `x0` as set.
+- A task's user `pc` and `sp` (`KSTK_EIP()`, `KSTK_ESP()`) are those of
+  its register set, as on native arm64: seccomp's `instruction_pointer`,
+  the `si_call_addr` of its SIGSYS and audit's `ip=` are the `pc` after
+  the SVC, `/proc/<pid>/stat` of a dying task shows them, and SELinux's
+  `execstack` check (`vma_is_stack_for_current()`) finds the user's
+  stack. The saved kernel context of a task that is not running
+  (`KSTK_REG()`, `KSTK_EBP()`) is what stack traces and `wchan` read.
 - Faults: `SEGV_IS_FIXABLE` = data or instruction abort with a translation,
   access-flag or permission fault status; `FAULT_WRITE` = WnR and not cache
   maintenance. The thread's last fault (`thread.arch.faultinfo`, FAR and
