@@ -11,6 +11,19 @@
 # with the guest's own tools over the adb forward (runtime/scripts/
 # adb.py) and tests/bridges/bridges-check.py:
 #
+#   bluetooth  the runtime's controller on the console port "bluetooth"
+#            (the first stage by default; it brings Settings to the front,
+#            so a later stage starts Camera2 again): Bluetooth on after
+#            boot by the stack's own enable (dumpsys bluetooth_manager:
+#            State ON, mEnable true, crashed 0 times, within 120 s of boot
+#            completion), each step of the adapter's start within the
+#            stack's limit (4 s with the app's defaults; the least margin
+#            printed); a scan (Settings' pairing page) starts and runs to
+#            its end, the inquiry's 12.8 s, with nothing found; then, 5
+#            minutes after boot completion, still on, the same HAL and app
+#            processes, no Bluetooth tombstone, FORTIFY abort, init
+#            restart, "keeps stopping" or ANR dialog, and the controller's
+#            port opened once and never closed
 #   camera   vendor.qemu.sf.fake_camera is none; dumpsys media.camera: the
 #            ranchu provider (its VINTF instance) has 1 device, Google's
 #            emulated camera 0; Camera2 (the CAMERA and location
@@ -36,18 +49,18 @@
 #            the host's fix (dumpsys location)
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
-#            report but the known failures of PLAN items not done yet
-#            (Bluetooth: no controller, so no Bluetooth in the kernel and
-#            the HAL fails and restarts; the modem, UWB, media.c2's
-#            SIGSYS), which are listed, and no process that keeps more
-#            than half a vCPU busy over 30 s (/proc/<pid>/stat), sampled
-#            from 90 s after boot completion on (the boot's own work
-#            settled), but UWB's bug report
+#            report but the known failures of PLAN items not done yet (the
+#            modem, UWB, media.c2's SIGSYS), which are listed, and no
+#            process that keeps more than half a vCPU busy over 30 s
+#            (/proc/<pid>/stat), sampled from 90 s after boot completion
+#            on (the boot's own work settled), but UWB's bug report
 #   offs     with the camera and location on, a stop request (the
 #            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
 #            no guest shutdown) ends the run within 120 s; the runtime
 #            turned both off at the run's end and nothing the run turned
-#            on is left on (runtime.log); it ends the run, so it is last
+#            on is left on (runtime.log); after the bluetooth stage, the
+#            controller's counts at the run's end show an inquiry it ended;
+#            it ends the run, so it is last
 #
 #   android-bridges-test.sh (--work <kernel work dir> | --kernel <freestanding image>)
 #                           --launcher <van-run-bridges> --image <installed image dir>
@@ -69,7 +82,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="camera sensors gps battery health offs"
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -94,7 +107,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
+	case $s in camera|sensors|gps|battery|bluetooth|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
 done
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
@@ -245,10 +258,13 @@ tap() {
 dismiss() { tap android:id/aerr_wait || tap android:id/aerr_close; }
 
 camera_on=0
-# Camera2 in front with its preview, the host camera started
+camera_starts() { grep -c '^van-rt: android: host camera 0 started at ' "$logs/runtime.log" || true; }
+# Camera2 in front with its preview, the host camera started (again, when
+# another app came in front since)
 start_camera2() {
-	local p t
+	local p t starts
 	[ "$camera_on" -eq 0 ] || return 0
+	starts=$(camera_starts)
 	for p in CAMERA RECORD_AUDIO ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
 		adb "pm grant com.android.camera2 android.permission.$p" >/dev/null
 	done
@@ -270,14 +286,14 @@ start_camera2() {
 			continue
 		fi
 		if grep -q 'resource-id="com.android.camera2:id/shutter_button"' "$out/ui.xml" &&
-			grep -q '^van-rt: android: host camera 0 started at ' "$logs/runtime.log"; then
+			[ "$(camera_starts)" -gt "$starts" ]; then
 			break
 		fi
 		adb 'dumpsys window' | grep -q 'mCurrentFocus=.*com.android.camera2' ||
 			adb 'am start -n com.android.camera2/com.android.camera.CameraLauncher' >/dev/null
 	done
 	camera_on=1
-	say "Camera2: $(grep -m 1 '^van-rt: android: host camera 0 started at ' "$logs/runtime.log" | sed 's/^van-rt: android: //')"
+	say "Camera2: $(grep '^van-rt: android: host camera 0 started at ' "$logs/runtime.log" | tail -n 1 | sed 's/^van-rt: android: //')"
 }
 
 lat=51.477928 lon=-0.001545  # test_host.cpp's fix
@@ -427,6 +443,55 @@ stage_battery() {
 	say "battery: PASS"
 }
 
+bt_pids() {
+	adb 'echo $(pidof android.hardware.bluetooth-service.default) $(pidof com.android.bluetooth)' | tr -d '\r'
+}
+
+stage_bluetooth() {
+	local t pids
+	# on after boot: the stack's own enable (no guest setting changed)
+	t=$((booted + 120))
+	until adb 'dumpsys bluetooth_manager' >"$out/bt-on.txt" &&
+		python3 -I -B "$check" bluetooth-on "$out/bt-on.txt" >"$out/bt-on.check" 2>&1; do
+		alive
+		before "$t" || { cat "$out/bt-on.check"; fail "Bluetooth is not on within 120 s of boot completion"; }
+		sleep 5
+	done
+	cat "$out/bt-on.check"
+	adb 'getprop' >"$out/bt-props.txt"
+	python3 -I -B "$check" bluetooth-enable "$logs/logcat.log" "$out/bt-props.txt" || fail "the adapter's start"
+	pids=$(bt_pids)
+	# a scan: Settings' pairing page starts discovery (an inquiry and an LE
+	# scan), which ends with the inquiry (12.8 s)
+	adb 'am start -a android.settings.BLUETOOTH_PAIRING_SETTINGS' >/dev/null
+	t=$(( $(date +%s) + 120 ))
+	until python3 -I -B "$check" bluetooth-scan "$logs/logcat.log" >"$out/bt-scan.check" 2>&1; do
+		alive
+		before "$t" || { cat "$out/bt-scan.check"; fail "no Bluetooth discovery started and ran to its end"; }
+		sleep 5
+	done
+	cat "$out/bt-scan.check"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	# Camera2 left the front: a later stage starts it again
+	camera_on=0
+	# 5 minutes after boot completion: still on, nothing restarted
+	t=$((booted + 300))
+	while before "$t"; do
+		alive
+		sleep 5
+	done
+	[ "$(date +%s)" -ge "$t" ] || fail "the test's deadline came before 5 minutes after boot completion"
+	adb 'dumpsys bluetooth_manager' >"$out/bt-end.txt"
+	adb 'logcat -b crash -d' >"$out/bt-crash.txt"
+	adb 'dumpsys window windows' >"$out/bt-windows.txt"
+	adb 'getprop' >"$out/bt-props-end.txt"
+	alive
+	python3 -I -B "$check" bluetooth-end "$out/bt-end.txt" "$logs/logcat.log" "$out/bt-crash.txt" \
+		"$out/bt-windows.txt" "$out/bt-props-end.txt" "$logs/runtime.log" --pids "$pids" "$(bt_pids)" ||
+		fail "Bluetooth 5 minutes after boot completion"
+	say "bluetooth: PASS"
+}
+
 stage_health() {
 	local t=$((booted + 90))
 	# every process's CPU time, 30 s apart, once the boot's own work
@@ -462,6 +527,9 @@ stage_offs() {
 	say "the run ended: $(tail -n 1 "$scratch/run.out")"
 	grep -q '^van-rt: stopped' "$logs/runtime.log" || fail "the runtime did not stop"
 	python3 -I -B "$check" offs "$logs/runtime.log" --at-end "camera 0" --at-end location || fail "offs"
+	if has bluetooth; then
+		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
+	fi
 	grep -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\)" "$logs/kernel.log" |
 		sed 's/^/android-bridges-test: host: /' | head -n 8
 	say "offs: PASS"

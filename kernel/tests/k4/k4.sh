@@ -39,13 +39,12 @@ k4_board_ok() {
 check board k4_board_ok
 
 # The drivers of the image's peripheral modules, built in, before the board
-# has their devices: the ALSA core without a card, virtio-snd's and
-# mac80211_hwsim's virtio drivers, and no hwsim radio
-# (mac80211_hwsim.radios=0, as the profiles pass); no Bluetooth (no
-# /dev/vhci) until its port has a controller
+# has their devices: /dev/vhci (bt_vhci_forwarder), the ALSA core without a
+# card, virtio-snd's and mac80211_hwsim's virtio drivers, and no hwsim radio
+# (mac80211_hwsim.radios=0, as the profiles pass)
 k4_peripherals_ok() {
 	r=0
-	[ ! -e /dev/vhci ] || { echo "peripherals: /dev/vhci without a Bluetooth controller"; r=1; }
+	[ -c /dev/vhci ] || { echo "peripherals: no /dev/vhci"; r=1; }
 	[ -d /sys/class/sound ] || { echo "peripherals: no /sys/class/sound"; r=1; }
 	grep -q 'no soundcards' /proc/asound/cards ||
 		{ echo "peripherals: /proc/asound/cards:"; cat /proc/asound/cards; r=1; }

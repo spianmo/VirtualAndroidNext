@@ -6,8 +6,9 @@
 // multidisplay) on the board's pipe core, and loads the host renderer
 // (libvan_gfx.so, gfx/) with dlopen(), wiring it to the pipe core,
 // goldfish_sync and goldfish_address_space (DMA into the area's memory, the
-// shared-slots allocator, the renderer's own memory in the area). Linked
-// whole into the kernel's host bundle by kernel/scripts/build.sh
+// shared-slots allocator, the renderer's own memory in the area), and puts
+// the Bluetooth controller on the console port "bluetooth" (bluetooth.h).
+// Linked whole into the kernel's host bundle by kernel/scripts/build.sh
 // --android-extension.
 //
 // Options (ext.android.<key>):
@@ -68,6 +69,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
 #include "van/devices/android_pipe.h"
@@ -928,6 +930,8 @@ bool android_init(Runtime& rt, std::string* error)
         p.forwarding.store(p.bridges.have);
     }
     p.pushes_open.store(true);
+    // the Bluetooth controller on the console port "bluetooth"
+    van::runtime::android::add_bluetooth(rt);
     if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);

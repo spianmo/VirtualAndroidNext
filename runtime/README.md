@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`) and its decision on the guest's Vulkan driver (`guest_vulkan.h`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`, `runtime-vm-host`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -86,8 +86,9 @@ to from any thread until its `stop()` returns. `Runtime::stop()` calls
 `stop()` of every endpoint after the extensions' `stop` and after the
 board's workers stopped, whose tasks run the console's queues (so no
 handler callback comes after it), and before the board goes. Adding fails for a name no port has, a port the option file
-gives a sink, or a port that has an endpoint. The runtime adds none of its
-own yet.
+gives a sink, or a port that has an endpoint. The Android extension adds
+the Bluetooth controller on `bluetooth` (Bluetooth, below); the runtime
+itself adds none.
 
 The board's sound (virtio-snd) and Wi-Fi (virtio mac80211_hwsim) slots
 (`devices/README.md`) stay empty: `sound` or `wifi` in the device set
@@ -308,7 +309,8 @@ the host side the board's models do not: it installs the AndroidPipe
 services of `services/` (`qemud`, `QemuMiscPipe`, `clipboard`,
 `multidisplay`) on the pipe core at `init`, with the boot properties of
 `services` followed by boot.json's `qemud_props` and the display density,
-and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
+adds the Bluetooth controller on the console port `bluetooth` (Bluetooth,
+below), and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
 `dlopen()`, registers its graphics pipes and wires goldfish_sync and
 goldfish_address_space to it: DMA (`dma_host_addr` = the model's
 `host_range()`: an access reaches only the allocation it starts in), the
@@ -366,6 +368,27 @@ completion, passes the host's clipboard to every run
 (`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
 read it), and gives the host's peripherals (`Embedder::host` and the
 pushes: Host bridges).
+
+### Bluetooth
+
+At `init` the extension adds the Bluetooth controller of `devices/`
+(`van/devices/bluetooth/hci_controller.h`; `devices/README.md`,
+Bluetooth) as the endpoint of the console port `bluetooth` (vport8p3 of
+the stock port sets of API 31 and later), where the guest's
+`bt_vhci_forwarder` joins it to `/dev/vhci` (the kernel's `BT_HCIVHCI`;
+`kernel/README.md`), so the guest's kernel, Bluetooth HAL and stack get
+`hci0`: a dual-mode Bluetooth 4.2 controller without a radio (scans find
+nothing, connections fail with page timeout). Its timers run on the
+runtime's device loop; its writes go to the port, and what the port does
+not take waits in the controller until the port's `on_writable()`. The
+guest's open and close of the port start and end an H4 stream. The log
+has `android: bluetooth: controller on console port bluetooth ...` (or
+`no controller: <why>`: no such port, below API 31; the option file gives
+the port a sink), a line at each open and close of the port by the guest,
+and at the run's end the controller's counts (commands, unknown ones and
+the last, resets, inquiries started and ended, pages, events and dropped
+ones, dropped data packets). The guest's stack turns Bluetooth on at boot
+by itself (its persisted state); the runtime changes no guest setting.
 
 ## Running Android
 
@@ -722,6 +745,20 @@ the iPhone's low window with the app's defaults (no hardware timeout
 multiplier) and SELinux enforcing, and checks with the guest's tools
 (`tests/bridges/bridges-check.py`):
 
+- bluetooth (first, by default): the controller (Bluetooth, above) turned
+  on by the stack's own enable at boot (`dumpsys bluetooth_manager`:
+  State ON, `mEnable` true, crashed 0 times, within 120 s of boot
+  completion); each step of the adapter's start (`BluetoothAdapterState`:
+  BLE_TURNING_ON to BLE_ON, TURNING_ON to ON) within the stack's limit,
+  4 s with the app's defaults (8 s times `ro.hw_timeout_multiplier` where
+  one is set), and the least margin printed; Settings' pairing page starts
+  a discovery that runs to its end (the inquiry's 12.8 s); 5 minutes after
+  boot completion Bluetooth is still on, the HAL and the app are the same
+  processes, and there is no Bluetooth tombstone, FORTIFY abort, init
+  restart, "keeps stopping" or ANR dialog, the guest opened the
+  controller's port once and never closed it; at the run's end (the offs
+  stage) the controller's counts show the stack's enable and an inquiry
+  that ended;
 - camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
   (its VINTF instance) has 1 device and Google's 0; Camera2, with its
   camera and location permissions granted and its first-run prompt
@@ -742,13 +779,12 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   location` is the host's fix;
 - battery: `dumpsys battery` goes through the host's steps in order;
 - health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
-  report but the known failures of items still open (Bluetooth, whose HAL
-  and app fail and restart without the kernel's Bluetooth, the modem,
-  UWB, `media.c2.goldfish`'s SIGSYS), which it lists, and no process
-  that keeps more than half a vCPU busy over 30 s (`/proc/<pid>/stat`,
-  from 90 s after boot completion on; a busy loop such as the Bluetooth
-  HAL's with the kernel's Bluetooth but no controller, 0.57 to 0.98 of a
-  vCPU) but UWB's bug report;
+  report but the known failures of items still open (the modem, UWB,
+  `media.c2.goldfish`'s SIGSYS), which it lists, and no process that
+  keeps more than half a vCPU busy over 30 s (`/proc/<pid>/stat`, from 90
+  s after boot completion on; a busy loop such as the Bluetooth HAL's
+  with the kernel's Bluetooth but no controller, 0.57 to 0.98 of a vCPU)
+  but UWB's bug report;
 - offs: with the camera and location on, a stop request (the synthetic
   host's `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
   `van_vm_stop()` asks; the guest gets no shutdown and closes nothing) ends
@@ -763,8 +799,10 @@ battery mapping, the fix and sensor checks and the latest-frame buffer
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, and both sides on threads of their
 own while streams restart; `runtime-android` (unit) the extension with a
-host of two cameras through the guest's pipes; these three also under
-ThreadSanitizer on the build server.
+host of two cameras through the guest's pipes, and its Bluetooth
+controller on the port (not where the option file gives the port a sink
+or the board has none) with its counts at the run's end; these three also
+under ThreadSanitizer on the build server.
 
 ## The freestanding kernel (`van-kernel`)
 
@@ -1263,7 +1301,11 @@ acceleration called off once, nothing passed on afterwards (the guest's
 late closes neither); the next run's battery the host's and its camera
 started and stopped anew; a host with three cameras refused at init; a
 balanced off while another thread holds the pipe lock gives up within 2
-s, calls nothing and passes nothing on afterwards.
+s, calls nothing and passes nothing on afterwards. The Bluetooth
+controller is the endpoint of `bluetooth` on API 37 and 33 boards (a
+second endpoint for the port refused) and logs its counts at the run's
+end; not with an option file sink for the port or on an API 30 board,
+which has no such port (the log says why).
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.

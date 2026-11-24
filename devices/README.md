@@ -283,8 +283,8 @@ gets `hci0` and its Bluetooth HAL and stack drive the controller with H4
 packets (1 command, 2 ACL, 3 SCO, 5 ISO in; 4 event out). The logic is
 ported from the user's earlier project's va-bluetooth controller
 (GPL-2.0-or-later); no QEMU code. A pure model: bytes in, events out
-through the embedder's writer, timers on the `Scheduler`. The runtime
-does not put it on the port yet.
+through the embedder's writer, timers on the `Scheduler`; the runtime's
+Android extension puts it on the port (`runtime/README.md`, Bluetooth).
 
 - Identity: a dual-mode Bluetooth 4.2 controller, HCI and LMP version 8,
   manufacturer 0x00e0, BD_ADDR 00:1a:7d:da:71:13 by default, LMP feature

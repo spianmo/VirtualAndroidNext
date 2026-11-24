@@ -12,8 +12,9 @@
 #   van_runtime_instance        an instance's boot planned (src/instance.h)
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
-#   van_runtime_android         the Android extension: pipe services and the
-#                               host renderer (with services/)
+#   van_runtime_android         the Android extension: pipe services, the
+#                               host renderer (with services/) and the
+#                               Bluetooth controller's port endpoint
 #   van_runtime_net_slirp       the slirp network (net.backend = slirp,
 #                               src/net_slirp.*) on van_slirp, libslirp of
 #                               third_party/libslirp/fetch.sh with the GLib
@@ -85,7 +86,7 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # here). Linked whole into the kernel's host bundle by
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
-    add_library(van_runtime_android STATIC android/android_extension.cpp)
+    add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
