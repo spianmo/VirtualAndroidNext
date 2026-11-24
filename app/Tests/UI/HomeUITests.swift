@@ -146,7 +146,8 @@ final class HomeUITests: XCTestCase {
             guard e.exists, e.isHittable else { return false }
             return !bar.exists || e.frame.maxY <= bar.frame.minY - 4
         }
-        for _ in 0..<10 where !clear() {
+        // the page is long, at accessibility text sizes several screens
+        for _ in 0..<30 where !clear() {
             app.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(clear(), "on screen above the floating bar: \(e)")
@@ -161,7 +162,7 @@ final class HomeUITests: XCTestCase {
     /// page is long, longer still at accessibility text sizes
     @MainActor
     private static func revealUp(_ app: XCUIApplication, _ e: XCUIElement) {
-        for _ in 0..<15 where !(e.exists && e.isHittable) {
+        for _ in 0..<30 where !(e.exists && e.isHittable) {
             app.swipeDown()
         }
         XCTAssertTrue(e.exists && e.isHittable, "on screen again: \(e)")

@@ -152,7 +152,7 @@ struct CardDivider: View {
     var inset = true
 
     var body: some View {
-        Divider().padding(.leading, inset ? Theme.rowPadding + tile + Theme.tileSpacing : 0)
+        Divider().padding(.leading, inset ? Theme.rowPadding + min(tile, Theme.tileSize * 1.5) + Theme.tileSpacing : 0)
     }
 }
 
@@ -166,7 +166,10 @@ struct IconTile: View {
 
     let systemImage: String
     var style: Style = .accent
-    @ScaledMetric(relativeTo: .body) private var size = Theme.tileSize
+    @ScaledMetric(relativeTo: .body) private var scaled = Theme.tileSize
+    /// The tile grows with the text up to half again its size: at
+    /// accessibility sizes the text needs the row's width more
+    private var size: CGFloat { min(scaled, Theme.tileSize * 1.5) }
 
     init(systemImage: String, style: Style = .accent) {
         self.systemImage = systemImage

@@ -10,8 +10,10 @@ import SwiftUI
 enum Theme {
     /// The accent as a fill behind white text and symbols (the Start
     /// button, icon tiles, the slider's thumb): indigo violet, #5146D9 in
-    /// light mode and #6A5AE0 in dark mode (white on it 6.5:1 and 5.1:1)
-    static let accent = Color.accentColor
+    /// light mode and #6A5AE0 in dark mode (white on it 6.5:1 and 5.1:1).
+    /// The asset by name: Color.accentColor follows the environment's tint,
+    /// which the root view sets to accentText
+    static let accent = Color("AccentColor")
     /// The accent as text and symbols, and every control's tint (RootView):
     /// #5146D9 in light mode, the lighter #B4ADFF in dark mode, which reads
     /// on dark cards and sheets (6.9:1 on #2C2C2E, 5.2:1 on its capsule)

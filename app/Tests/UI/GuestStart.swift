@@ -23,7 +23,8 @@ enum GuestStart {
     /// (the boot under way), the prompts allowed
     @MainActor
     static func start(_ app: XCUIApplication) -> XCUIElement {
-        let deviceTab = app.tabBars.buttons["Device"]
+        // the third tab, whatever the device's language calls it
+        let deviceTab = app.tabBars.buttons.element(boundBy: 2)
         XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
         deviceTab.tap()
         let start = app.buttons["device.start"]
