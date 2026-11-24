@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The views every screen is built from (app/README.md, "UI components"):
+// The views every screen is built from (app/README.md, "Look and UI components"):
 // section headers, cards and their rows (an icon tile, a title, a value, a
 // progress bar, a tinted capsule action, a toggle with a footnote and a
 // status line), footnotes, the floating primary button with its bar, round
@@ -440,7 +440,7 @@ struct CapsuleButton: View {
 }
 
 /// The style of CapsuleButton, also for a Menu's label: the label in
-/// `tint` on 14 % of it (Theme.accentText: 5.3:1 on a light card, 4.9:1 on
+/// `tint` on 14 % of it (Theme.accentText: 5.3:1 on a light card, 5.2:1 on
 /// a dark sheet's)
 struct TintedCapsuleStyle: ButtonStyle {
     var tint: Color = Theme.accentText

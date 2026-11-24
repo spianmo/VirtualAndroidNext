@@ -14,7 +14,7 @@ enum Theme {
     static let accent = Color.accentColor
     /// The accent as text and symbols, and every control's tint (RootView):
     /// #5146D9 in light mode, the lighter #B4ADFF in dark mode, which reads
-    /// on dark cards and sheets (6.9:1 on #2C2C2E, 4.9:1 on its capsule)
+    /// on dark cards and sheets (6.9:1 on #2C2C2E, 5.2:1 on its capsule)
     static let accentText = Color("AccentText")
     static let destructive = Color.red
     /// A choice that risks something (the memory slider's orange range)
