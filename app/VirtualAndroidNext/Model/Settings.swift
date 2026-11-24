@@ -6,14 +6,17 @@ import Foundation
 
 /// The on-disk layout:
 ///
-///     <root>/                       Application Support/VirtualAndroidNext (not backed up)
+///     <root>/                       Application Support/VirtualAndroidNext
 ///       settings.json               AppSettings
-///       images/                     the image store (images/README.md, "Image store")
+///       images/                     the image store (images/README.md, "Image store"),
+///                                   never backed up
 ///         downloads/                archives being downloaded (*.zip, *.resume)
-///       instances/<installed>/      boot inputs of one virtual device (prepare)
+///       instances/<installed>/      boot inputs of one virtual device (prepare), backed
+///                                   up when its device includes it (BackupExclusion)
 ///     <cache>/                      Caches/VirtualAndroidNext/catalog: index files
 ///     <logs>/<installed>/           Documents/logs: the guest's logs (console.log,
-///                                   logcat.log, runtime.log, kernel.log, session.log)
+///                                   logcat.log, runtime.log, kernel.log, session.log),
+///                                   never backed up
 struct AppPaths: Equatable, Sendable {
     var root: URL
     var cache: URL
@@ -40,15 +43,17 @@ struct AppPaths: Equatable, Sendable {
                  logs: root.appendingPathComponent("logs", isDirectory: true))
     }
 
+    /// Creates the directories; the image store and the logs are excluded
+    /// from backups, the root is not (an instance its device includes is
+    /// backed up: BackupExclusion)
     func create() throws {
         let fm = FileManager.default
         for dir in [root, store, downloads, instances, cache, logs] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var r = root
-        try r.setResourceValues(values)
+        try BackupExclusion.set(root, excluded: false)
+        try BackupExclusion.set(store, excluded: true)
+        try BackupExclusion.set(logs, excluded: true)
     }
 
     /// The instance directory of an installed image.
@@ -73,9 +78,9 @@ enum RepositoryChoice: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .google: return "Google (dl.google.com)"
-        case .tencent: return "Tencent Cloud mirror"
-        case .custom: return "Custom mirror"
+        case .google: return String(localized: "Google (dl.google.com)", comment: "Repository choice")
+        case .tencent: return String(localized: "Tencent Cloud mirror", comment: "Repository choice")
+        case .custom: return String(localized: "Custom mirror", comment: "Repository choice")
         }
     }
 }
@@ -134,7 +139,9 @@ struct DisplayChoice: Equatable, Sendable, Identifiable {
 
 struct AppSettings: Codable, Equatable, Sendable {
     var repository = RepositorySetting()
-    /// Guest RAM; 0: the profile's default.
+    /// Guest RAM of a device without settings of its own (`devices`): the
+    /// RAM setting of settings.json before devices had their own; 0: the
+    /// profile's default.
     var ramMiB: UInt32 = 0
     /// userdata size; 0: the profile's default.
     var userdataMiB: UInt64 = 0
@@ -153,15 +160,18 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The installed image the VM screen shows (directory name in the store).
     var vmImage: String?
     var filters = CatalogFilters()
+    /// Each device's own settings, by instance directory name (the
+    /// installed image's directory name)
+    var devices: [String: DeviceSettings] = [:]
 
     static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
     /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
     /// is the stock emulator's.
     static let displayChoices: [DisplayChoice] = [
-        DisplayChoice(skin: "720x1280", density: 320, note: "interpreter default"),
+        DisplayChoice(skin: "720x1280", density: 320, note: String(localized: "interpreter default")),
         DisplayChoice(skin: "1080x1920", density: 420, note: ""),
-        DisplayChoice(skin: "1080x2340", density: 440, note: "stock emulator"),
+        DisplayChoice(skin: "1080x2340", density: 440, note: String(localized: "stock emulator")),
     ]
     static let defaultSkin = "720x1280"
     static let hwTimeoutMultiplierChoices: [UInt32] = [0, 2, 5, 10, 20, 50]
@@ -184,6 +194,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         hwTimeoutMultiplier = Self.hwTimeoutMultiplierChoices.contains(multiplier) ? multiplier : 0
         selectedPath = try c.decodeIfPresent(String.self, forKey: .selectedPath)
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
+        devices = (try? c.decodeIfPresent([String: DeviceSettings].self, forKey: .devices)) ?? [:]
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
     }
 
@@ -193,9 +204,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     /// The options of the next `prepare` (images/README.md, "Launch options").
-    func prepareSettings(resetData: Bool = false) -> Images.PrepareSettings {
+    /// The RAM is `device`'s (else `ramMiB`).
+    func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
-        p.ramMiB = ramMiB
+        p.ramMiB = device?.ramMiB ?? ramMiB
         p.userdataMiB = userdataMiB
         p.skin = display.skin
         p.lcdDensity = display.density
@@ -220,6 +232,39 @@ struct AppSettings: Codable, Equatable, Sendable {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(self).write(to: url, options: .atomic)
     }
+
+    /// The settings of the device of an instance directory name: its own,
+    /// else the defaults with the RAM of `ramMiB`
+    func device(_ name: String) -> DeviceSettings {
+        devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+    }
+}
+
+/// One virtual device's own settings (the System sheet and the Backup card
+/// of the Device tab), kept per instance in `AppSettings.devices`; a value
+/// missing from settings.json, or of the wrong type, is its default.
+struct DeviceSettings: Codable, Equatable, Sendable {
+    /// vCPUs offered to the kernel; 0: the runtime's default
+    /// (DeviceResources.defaultVcpus)
+    var vcpus: UInt32 = 0
+    /// Guest RAM; 0: the profile's default
+    var ramMiB: UInt32 = 0
+    /// The instance directory is in the iCloud and computer backups of the
+    /// host device (BackupExclusion); the image store never is
+    var includeInBackup = false
+
+    init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false) {
+        self.vcpus = vcpus
+        self.ramMiB = ramMiB
+        self.includeInBackup = includeInBackup
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        vcpus = (try? c.decodeIfPresent(UInt32.self, forKey: .vcpus)) ?? 0
+        ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
+        includeInBackup = (try? c.decodeIfPresent(Bool.self, forKey: .includeInBackup)) ?? false
+    }
 }
 
 /// What the Device screen adds to the launch options for one image: an
@@ -237,8 +282,10 @@ enum LaunchOptionNotes {
     /// image runs in another mode; nil when it runs in the delivered one.
     static func selinux(delivered: String, imageTag: String) -> String? {
         guard delivered == "permissive", userBuildTags.contains(imageTag) else { return nil }
-        return "Delivered, not honoured: a Play Store image is a user build, whose init ignores "
-            + "androidboot.selinux and enforces."
+        return String(localized: """
+            Delivered, not honoured: a Play Store image is a user build, whose init ignores \
+            androidboot.selinux and enforces.
+            """, comment: "Boot plan note")
     }
 
     /// Why prepare refuses these settings for an image of API `apiMajor`,
@@ -246,8 +293,10 @@ enum LaunchOptionNotes {
     /// stands in the way.
     static func conflict(_ settings: AppSettings, apiMajor: Int) -> String? {
         guard settings.hwTimeoutMultiplier > 0, apiMajor < debugRamdiskAPI else { return nil }
-        return "The timeout multiplier needs API \(debugRamdiskAPI) or later: turn off Timeout multiplier "
-            + "in Settings (Bring-up options) to prepare this image."
+        return String(localized: """
+            The timeout multiplier needs API \(debugRamdiskAPI) or later: turn off Timeout multiplier \
+            in Settings (Bring-up options) to prepare this image.
+            """, comment: "Launch option conflict; the API level")
     }
 
     /// The text of a failed prepare: the library's message, then the
@@ -319,12 +368,28 @@ struct LaunchOptions: Equatable, Sendable {
     }
 }
 
+/// Sizes as the user's locale writes them
 enum ByteFormat {
+    /// A file size (decimal units, as Files and Settings show them)
     static func string(_ bytes: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 
+    /// Guest RAM and disk sizes in binary units: "4 GiB", "1536 MiB"
     static func mib(_ mib: UInt64) -> String {
-        mib % 1024 == 0 ? "\(mib / 1024) GB" : "\(mib) MB"
+        mib % 1024 == 0 ? binary(Double(mib / 1024), .gibibytes) : binary(Double(mib), .mebibytes)
+    }
+
+    /// Bytes in binary units, MiB below 1 GiB, else GiB with at most one
+    /// decimal: "357 MiB", "5.8 GiB"
+    static func binaryBytes(_ bytes: UInt64) -> String {
+        let mib = Double(bytes) / 1_048_576
+        return mib < 1024 ? binary(mib.rounded(), .mebibytes) : binary(mib / 1024, .gibibytes)
+    }
+
+    private static func binary(_ value: Double, _ unit: UnitInformationStorage) -> String {
+        Measurement(value: value, unit: unit).formatted(
+            .measurement(width: .abbreviated, usage: .asProvided,
+                         numberFormatStyle: .number.grouping(.never).precision(.fractionLength(0...1))))
     }
 }

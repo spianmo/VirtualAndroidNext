@@ -30,6 +30,16 @@ enum Fixtures {
         try ProfileSet(directory: profilesDirectory)
     }
 
+    /// The item's own backup exclusion, as BackupExclusion.set left it (the
+    /// attribute URLResourceValues.isExcludedFromBackup writes); nil when
+    /// the item does not exist. Not the resource value itself: on macOS it
+    /// also reports Time Machine's exclusion of the location, and the
+    /// temporary directory is excluded.
+    static func backupExcluded(_ url: URL) -> Bool? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) >= 0
+    }
+
     /// A fresh directory, removed when the test ends.
     static func scratch(_ test: XCTestCase, _ name: String = "scratch") throws -> URL {
         let dir = FileManager.default.temporaryDirectory

@@ -4,9 +4,41 @@
 // are sparse), and the space left on the volume.
 import Foundation
 
+/// One virtual device's data on disk (its instance directory)
+struct InstanceUsage: Equatable, Sendable {
+    /// Allocated bytes of the whole instance directory
+    var allocated: UInt64 = 0
+    /// userdata.img's size (its file length) and the bytes allocated to
+    /// it (what the guest wrote: the file is sparse); nil before the first
+    /// prepare made it
+    var userdataSize: UInt64?
+    var userdataAllocated: UInt64?
+
+    /// The part of the userdata disk in use, 0...1; nil without one
+    var userdataFraction: Double? {
+        guard let size = userdataSize, size > 0, let used = userdataAllocated else { return nil }
+        return min(1, Double(used) / Double(size))
+    }
+
+    static func measure(_ dir: URL) -> InstanceUsage {
+        var u = InstanceUsage()
+        u.allocated = StorageUsage.allocatedSize(dir)
+        let userdata = dir.appendingPathComponent("userdata.img")
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        if let v = try? userdata.resourceValues(forKeys: keys), let size = v.fileSize {
+            u.userdataSize = UInt64(size)
+            u.userdataAllocated = UInt64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
+        }
+        return u
+    }
+}
+
 struct StorageUsage: Equatable, Sendable {
     /// Installed image directory path -> allocated bytes.
     var perImage: [String: UInt64] = [:]
+    /// Instance directory name (the installed image's) -> its usage, for
+    /// the instances of installed images that exist
+    var perInstance: [String: InstanceUsage] = [:]
     var instances: UInt64 = 0
     var downloads: UInt64 = 0
     var cache: UInt64 = 0
@@ -18,8 +50,13 @@ struct StorageUsage: Equatable, Sendable {
 
     static func measure(paths: AppPaths, installed: [InstalledImage]) -> StorageUsage {
         var u = StorageUsage()
+        let fm = FileManager.default
         for image in installed {
             u.perImage[image.dir.path] = allocatedSize(image.dir)
+            let instance = paths.instance(for: image)
+            if fm.fileExists(atPath: instance.path) {
+                u.perInstance[instance.lastPathComponent] = InstanceUsage.measure(instance)
+            }
         }
         u.instances = allocatedSize(paths.instances)
         u.downloads = allocatedSize(paths.downloads)

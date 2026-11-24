@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The application state the screens observe: catalog, selection, filters,
-// installed images, storage, settings and the prepared boot plan. Long work
+// installed images, storage, settings (each device's own among them) and
+// the prepared boot plan. Long work
 // (fetching, installing, preparing, measuring) runs off the main actor; a
 // result that a newer request superseded is dropped.
 import Foundation
@@ -47,7 +48,8 @@ final class AppModel: ObservableObject {
     let paths: AppPaths
     let profiles: ProfileSet?
     let profilesError: String?
-    let launchOptions: LaunchOptions
+    /// The launch arguments of this run (Debug builds)
+    let arguments: LaunchOptions
     let downloads: DownloadManager
     private let catalogService: CatalogService
     private(set) var loadedCatalog: LoadedCatalog?
@@ -62,7 +64,7 @@ final class AppModel: ObservableObject {
 
     init(paths: AppPaths, profilesDirectory: URL?, launchOptions: LaunchOptions = LaunchOptions()) {
         self.paths = paths
-        self.launchOptions = launchOptions
+        self.arguments = launchOptions
         var profiles: ProfileSet?
         var profilesError: String?
         if let dir = profilesDirectory {
@@ -72,7 +74,8 @@ final class AppModel: ObservableObject {
                 profilesError = error.localizedDescription
             }
         } else {
-            profilesError = "the app bundle has no profiles directory"
+            profilesError = String(localized: "the app bundle has no profiles directory",
+                                   comment: "Why the profiles are missing")
         }
         self.profiles = profiles
         self.profilesError = profilesError
@@ -80,7 +83,8 @@ final class AppModel: ObservableObject {
         do {
             try paths.create()
         } catch {
-            createError = "Cannot create the data directory: \(error.localizedDescription)"
+            createError = String(localized: "Cannot create the data directory: \(error.localizedDescription)",
+                                 comment: "Alert; the system's reason")
         }
         settings = AppSettings.load(from: paths.settingsFile)
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
@@ -109,15 +113,28 @@ final class AppModel: ObservableObject {
         refreshInstalled()
         let installedIDs = Set(installed.map(\.catalogID))
         downloads.restore(isInstalled: { installedIDs.contains($0.id) })
+        BackupExclusion.apply(paths: paths, settings: settings)
         refreshStorage()
         await refreshCatalog()
+    }
+
+    /// The launch options of the next guest start: the launch arguments,
+    /// with the vCPUs of the Device tab's image when its own settings name
+    /// them (DeviceSettings.vcpus, the System sheet), else -VANVcpus's
+    var launchOptions: LaunchOptions {
+        var o = arguments
+        if let image = vmImage {
+            let vcpus = device(for: image).vcpus
+            if vcpus > 0 { o.vcpus = UInt64(vcpus) }
+        }
+        return o
     }
 
     // MARK: Catalog
 
     /// The repository for this run: the launch override, else the setting.
     var repositoryBase: URL? {
-        launchOptions.repositoryOverride ?? settings.repository.baseURL
+        arguments.repositoryOverride ?? settings.repository.baseURL
     }
 
     /// Loads the catalog of `repositoryBase`. A refresh started later
@@ -132,7 +149,7 @@ final class AppModel: ObservableObject {
             // Archive URLs of the previous repository must not be used.
             loadedCatalog = nil
             snapshot = nil
-            catalogState = .failed("The custom mirror URL is not valid.")
+            catalogState = .failed(String(localized: "The custom mirror URL is not valid.", comment: "Catalog error"))
             return
         }
         if let shown = snapshot, shown.source.base != base.absoluteString {
@@ -160,7 +177,8 @@ final class AppModel: ObservableObject {
         do {
             try await catalogService.clearCache()
         } catch {
-            alert = "Cannot clear the cache: \(error.localizedDescription)"
+            alert = String(localized: "Cannot clear the cache: \(error.localizedDescription)",
+                           comment: "Alert; the system's reason")
         }
         refreshStorage()
     }
@@ -198,14 +216,15 @@ final class AppModel: ObservableObject {
     /// start the download.
     func acceptLicenseAndDownload(_ image: CatalogImage, licenseText: String) {
         guard let catalog = loadedCatalog?.catalog else {
-            alert = "The catalog is not loaded."
+            alert = String(localized: "The catalog is not loaded.", comment: "Alert")
             return
         }
         let sha = Images.sha1Hex(licenseText)
         do {
             try ImageStore.recordLicense(store: paths.store, licenseID: image.licenseID, textSHA1: sha)
         } catch {
-            alert = "Cannot record the licence acceptance: \(error.localizedDescription)"
+            alert = String(localized: "Cannot record the licence acceptance: \(error.localizedDescription)",
+                           comment: "Alert; the system's reason")
             return
         }
         downloads.start(image, catalog: catalog, licenseSHA1: sha)
@@ -226,7 +245,8 @@ final class AppModel: ObservableObject {
             installed = try ImageStore.list(store: paths.store, profiles: profiles)
         } catch {
             installed = []
-            alert = "Cannot read the image store: \(error.localizedDescription)"
+            alert = String(localized: "Cannot read the image store: \(error.localizedDescription)",
+                           comment: "Alert; the system's reason")
         }
         if case .ready = bootPlan, let id = bootPlanImage, !installed.contains(where: { $0.id == id }) {
             bootPlan = .none
@@ -259,11 +279,14 @@ final class AppModel: ObservableObject {
             try ImageStore.remove(store: paths.store, dir: image.dir)
             try? FileManager.default.removeItem(at: paths.instance(for: image))
         } catch {
-            alert = "Cannot delete \(image.storeID): \(error.localizedDescription)"
+            alert = String(localized: "Cannot delete \(image.storeID): \(error.localizedDescription)",
+                           comment: "Alert; the image and the system's reason")
         }
-        if settings.vmImage == image.dir.lastPathComponent {
+        let name = image.dir.lastPathComponent
+        if settings.vmImage == name {
             settings.vmImage = nil
         }
+        settings.devices[name] = nil
         refreshInstalled()
     }
 
@@ -281,6 +304,43 @@ final class AppModel: ObservableObject {
         return installed.first
     }
 
+    /// The device settings of an installed image's instance
+    func device(for image: InstalledImage) -> DeviceSettings {
+        settings.device(image.dir.lastPathComponent)
+    }
+
+    /// Stores a device's own settings; a change of its backup flag is
+    /// applied to its instance directory at once (when it exists)
+    func setDevice(_ device: DeviceSettings, for image: InstalledImage) {
+        let name = image.dir.lastPathComponent
+        let before = settings.device(name)
+        settings.devices[name] = device
+        if before.includeInBackup != device.includeInBackup {
+            let dir = paths.instance(for: image)
+            if FileManager.default.fileExists(atPath: dir.path) {
+                do {
+                    try BackupExclusion.set(dir, excluded: !device.includeInBackup)
+                } catch {
+                    alert = String(localized: "Cannot change the backup setting: \(error.localizedDescription)",
+                                   comment: "Alert; the system's reason")
+                }
+            }
+        }
+    }
+
+    /// An integer `[defaults]` entry of the image's profile ("ram_mib",
+    /// "userdata_mib"): what a setting of 0 gives
+    func profileDefault(_ image: InstalledImage, _ key: String) -> Int64? {
+        guard !image.profileID.isEmpty else { return nil }
+        return profiles?.defaultValue(profile: image.profileID, key: key)
+    }
+
+    /// The device made anew: its userdata, cache and metadata (prepare with
+    /// reset_data; the serial number stays)
+    func erase(_ image: InstalledImage) async {
+        await prepareBootPlan(for: image, resetData: true)
+    }
+
     func selectVMImage(_ image: InstalledImage) {
         settings.vmImage = image.dir.lastPathComponent
         if bootPlanImage != image.id {
@@ -294,7 +354,9 @@ final class AppModel: ObservableObject {
     /// an instance that is being prepared only shows that run's progress.
     func prepareBootPlan(for image: InstalledImage, resetData: Bool = false) async {
         guard let profiles else {
-            bootPlan = .failed("No profiles: \(profilesError ?? "unknown error")")
+            let reason = profilesError ?? String(localized: "unknown error", comment: "An error without a reason")
+            bootPlan = .failed(String(localized: "No profiles: \(reason)",
+                                      comment: "Prepare error; the reason"))
             return
         }
         let id = image.id
@@ -308,7 +370,8 @@ final class AppModel: ObservableObject {
         bootPlan = .preparing(0)
         let instance = paths.instance(for: image)
         let current = self.settings
-        let settings = current.prepareSettings(resetData: resetData)
+        let device = current.device(image.dir.lastPathComponent)
+        let settings = current.prepareSettings(resetData: resetData, device: device)
         let result: Result<(BootPlan, URL), Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let json = try Images.prepare(installed: image.dir, instance: instance, profiles: profiles,
@@ -325,7 +388,14 @@ final class AppModel: ObservableObject {
                 return .failure(error)
             }
         }.value
-        guard bootPlanImage == id else { return }
+        // a new instance directory gets its device's backup flag
+        if FileManager.default.fileExists(atPath: instance.path) {
+            try? BackupExclusion.set(instance, excluded: !self.settings.device(instance.lastPathComponent).includeInBackup)
+        }
+        guard bootPlanImage == id else {
+            refreshStorage()
+            return
+        }
         switch result {
         case .success(let (plan, json)):
             bootPlan = .ready(plan, bootJSON: json)
