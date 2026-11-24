@@ -736,6 +736,9 @@ stage_fingerprint() {
 	[ "$(hal_successes)" -gt "${n0:-0}" ] || fail "the HAL did not authenticate finger 1"
 	say "fingerprint: finger 2 rejected on the lock screen, finger 1 unlocked it"
 	adb 'locksettings clear --old 1111' >/dev/null
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	# Settings' enrolment took the front from Camera2: a later stage starts it again
+	camera_on=0
 	say "fingerprint: PASS"
 }
 
@@ -934,7 +937,9 @@ stage_webview_net() {
 	bad=$(grep -a -E "Sanity checks are failing|ActivityManager: Process (org\.chromium\.webview_shell|$renderer)[^ ]* \(pid [0-9]+\) has died|F DEBUG   : Cmdline: .*(webview_shell|webview|sandboxed_process)" \
 		"$out/webview-net-logcat.txt" | sed -n 1,3p || true)
 	[ -z "$bad" ] || fail "WebView Shell or its renderer failed: $bad"
-	adb 'am force-stop org.chromium.webview_shell' >/dev/null
+	adb 'am force-stop org.chromium.webview_shell; input keyevent KEYCODE_HOME' >/dev/null
+	# the shell took the front from Camera2: a later stage starts it again
+	camera_on=0
 	say "webview-net: PASS"
 }
 
