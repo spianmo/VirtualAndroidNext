@@ -257,7 +257,9 @@ memory the device does not own); the device calls it with its lock held.
   not exist or the wrong state, NOT_SUPP for an unsupported format, rate,
   channel count or feature and for the control elements' and unknown
   requests); event buffers stay with the driver. An I/O message of a
-  stream with parameters waits in its stream (BAD_MSG at once otherwise);
+  stream with parameters, with at most the stream's buffer of frames
+  (SET_PARAMS' `buffer_bytes`), waits in its stream (BAD_MSG at once
+  otherwise);
   a running stream completes them on the `Clock` through the
   `Scheduler`, as the image's tinyalsa HAL (whose threads keep to the
   guest's clock) needs them: an output message when its end is reached,
@@ -266,9 +268,11 @@ memory the device does not own); the device calls it with its lock held.
   stream's start (the lead and the host's quantum); the guest's last
   queued message is held, at most 200 ms, until it queues another, so a
   guest that falls behind sees no xrun (ALSA's playback drained or
-  capture full) and no stream restart; a stream whose cursor fell more
-  than 60 ms behind (an underrun, an overrun) goes on from now without a
-  burst and an input stream drops what the backend holds; STOP keeps the
+  capture full) and no stream restart; a stream whose next message came
+  due more than 60 ms before now (an underrun, an overrun; a period
+  longer than that, up to the driver's 80 ms, is due only at its end)
+  goes on from now without a burst and an input stream drops what the
+  backend holds; STOP keeps the
   messages, PREPARE, SET_PARAMS and RELEASE complete them before they
   answer. Pacing ported from the previous VirtualAndroid project's
   `hw/android/va_audio.c`. The embedder's `SoundBackend` gets each
@@ -548,7 +552,9 @@ The vsock, pipe-over-vsock, net, hwsim, console and virtio-snd tests also run
 host threads against the device (`devices-virtio_snd`: the control
 queries, a stream's states, paced output and input on a manual clock,
 the input's lead and pre-roll, the last message held, underrun, overrun,
-a backend that takes nothing, BAD_MSG, the flushes, then real time on two
+periods longer than the gap (output 70 and 80 ms, input 80 ms, with the
+timer late), a backend that takes nothing, BAD_MSG (a message over the
+stream's buffer too), the flushes, then real time on two
 loops with host threads and the transport destroyed with messages in
 flight), and `devices-teardown`
 destroys transports and the board under host threads; run them under
