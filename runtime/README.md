@@ -871,7 +871,8 @@ only): a back camera of NV21 full-range colour bars at 30 frames a
 second (and its latest-frame counts each second), gravity turning in the
 x-y plane with the matching gyroscope, a
 fixed magnetic field and pressure, a fixed GPS fix, battery steps every
-15 s, a 1 kHz tone at a quarter of full scale to the microphone at the
+15 s (held at 80 % once the file `VAN_BRIDGES_BATTERY_HOLD` names
+exists), a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
@@ -918,12 +919,16 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 - gps: Camera2's location request starts the GNSS HAL (the host's
   location on) and the gps provider's last location in `dumpsys
   location` is the host's fix;
-- battery: `dumpsys battery` goes through the host's steps in order;
+- battery: `dumpsys battery` goes through the host's steps in order; then
+  the host holds 80 % discharging (from the start without this stage), so
+  no low-battery or charging sound or vibration of the guest mixes into
+  the later stages;
 - audio-out: the guest probe (`guest_probe.c`, linked against the
   guest's `libaaudio.so` and `libm.so` too) plays 4 s of a 1 kHz tone
-  through AAudio, the host's speaker gets at least 1 s of the tone in its
-  20 ms windows (the guest's own late writes on a loaded host break up
-  the rest), `dumpsys media.audio_flinger` meanwhile has the speaker's
+  through AAudio, the host's speaker gets at least 3 s of the tone in its
+  20 ms windows over the tone's span (its first tonal half second to its
+  last; a sound of the guest's own, such as a notification, mixed in
+  breaks windows up), `dumpsys media.audio_flinger` meanwhile has the speaker's
   output thread out of standby, and the audio HAL never fell back to its
   null sink or tone source (logcat);
 - audio-in: the probe records 4 s through AAudio (as the shell, or as root

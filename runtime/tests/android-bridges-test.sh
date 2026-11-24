@@ -49,12 +49,16 @@
 #   gps      Camera2, the location client, has the GNSS HAL started (the
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
-#   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s;
+#            then the host holds 80 % discharging (VAN_BRIDGES_BATTERY_HOLD;
+#            from the start without this stage), so no low-battery or
+#            charging sound reaches the audio stages
 #   audio-out
 #            guest-probe plays 4 s of a 1 kHz tone through AAudio (the
 #            guest's audio HAL on the board's virtio-snd: card 0, device
 #            0); the synthetic host's speaker gets the frames and at least
-#            1 s of the tone in its 20 ms windows; dumpsys
+#            3 s of the tone in its 20 ms windows over the tone's span
+#            (its first tonal half second to its last); dumpsys
 #            media.audio_flinger meanwhile has the speaker's output thread
 #            out of standby; the HAL never fell back to its null sink or
 #            tone source (logcat)
@@ -217,10 +221,15 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
-stop_file=$scratch/stop-request
-rm -f "$stop_file"
+stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold
+rm -f "$stop_file" "$battery_hold"
+# the host's battery steps (low, charging) end with the battery stage, or
+# never start without it: no low-battery or charging sound in the audio
+# stages
+has battery || : >"$battery_hold"
 start=$(date +%s)
-VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
+	__EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -501,6 +510,14 @@ stage_battery() {
 		sleep 3
 	done
 	python3 -I -B "$check" battery "$out"/battery-*.txt || fail "battery"
+	# from here on 80 % discharging (the host holds it)
+	: >"$battery_hold"
+	t=$(( $(date +%s) + 30 ))
+	until grep -a -q '^van-run-bridges: battery held at ' "$logs/kernel.log"; do
+		alive
+		before "$t" || fail "the host did not hold its battery"
+		sleep 1
+	done
 	say "battery: PASS"
 }
 

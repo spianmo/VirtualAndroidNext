@@ -285,9 +285,10 @@ FLINGER_INPUT = """Input thread 0xb4000078a4be7000, name AudioIn_2E, tid 900, ty
 """
 
 
-def speaker_lines(n: int, rms: float, tone: float, tonal: int) -> str:
-    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * i:.3f} s: 48000 Hz, 24000 frames, rms {rms:.1f}, "
-                   f"{tone:.3f} at 1000 Hz, 0 silent, {tonal} of 25 windows tonal\n" for i in range(n))
+def speaker_lines(n: int, rms: float, tone: float, tonal: int, start: int = 0) -> str:
+    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * (start + i):.3f} s: 48000 Hz, 24000 frames, "
+                   f"rms {rms:.1f}, {tone:.3f} at 1000 Hz, {0 if tonal else 24000} silent, {tonal} of 25 windows "
+                   f"tonal\n" for i in range(n))
 
 
 def main() -> int:
@@ -599,14 +600,26 @@ def main() -> int:
                          "probe: play rate 48000 channels 2 frames 0 xruns 0 result AAUDIO_ERROR_INTERNAL\n")
         expect("audio-out: a playback that failed", 1, ["audio-out", play_bad, speaker], "did not play")
         expect("audio-out: silence at the speaker", 1,
-               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 50")
+               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 150")
         expect("audio-out: noise at the speaker", 1,
-               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 50")
-        # a glitchy guest: 2 windows in every 25, 16 in all (fails), 7 in every 25, 56 in all (passes)
-        expect("audio-out: a few windows of the tone", 1,
-               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.2, 2))], "fewer than 50")
-        expect("audio-out: enough windows of a glitchy tone", 0,
-               ["audio-out", play_ok, write(d, "speaker-h.txt", speaker_lines(8, 270.0, 0.3, 7))], "56 of 200")
+               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 150")
+        # a glitchy guest: 7 windows in every 25, 56 in all
+        expect("audio-out: a glitchy tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.3, 7))], "fewer than 150")
+        # the tone whole but for a 3 s break, silence after it: its span, not the silence, is counted
+        expect("audio-out: a 3 s break in the tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-b.txt", speaker_lines(1, 2900.0, 0.998, 25) +
+                                            speaker_lines(6, 0.0, 0.0, 0, 1) +
+                                            speaker_lines(1, 2900.0, 0.998, 25, 7) +
+                                            speaker_lines(3, 0.0, 0.0, 0, 8))],
+               "50 of 200 20 ms windows")
+        # 3 s of the tone in its 4 s span (a 1 s break), silent half seconds after it: passes
+        expect("audio-out: 3 s of the tone", 0,
+               ["audio-out", play_ok, write(d, "speaker-3.txt", speaker_lines(3, 2900.0, 0.998, 25) +
+                                            speaker_lines(2, 0.0, 0.0, 0, 3) +
+                                            speaker_lines(3, 2900.0, 0.998, 25, 5) +
+                                            speaker_lines(3, 0.0, 0.0, 0, 8))],
+               "150 of 200 20 ms windows")
         expect("audio-out: the speaker thread in standby", 1,
                ["audio-out", play_ok, speaker, "--flinger",
                 write(d, "flinger-standby.txt", FLINGER.format(out_standby="yes", input=""))],

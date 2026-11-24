@@ -27,7 +27,10 @@
 //              second while the guest's GNSS HAL runs
 //   battery    once the guest's boot completed, every 15 s the next of 80 %
 //              discharging, 50 % charging, 100 % on external power, 15 %
-//              discharging, round and round
+//              discharging, round and round; with VAN_BRIDGES_BATTERY_HOLD
+//              set, once that file exists (looked for every 250 ms) 80 %
+//              discharging, held ("battery held at 80%": no low-battery or
+//              charging sound or vibration from the guest after it)
 //   audio      both directions taken: a 1 kHz tone (S16, a quarter of full
 //              scale) to the microphone at the stream's rate in real time;
 //              the speaker drained and every half second of it analysed
@@ -203,8 +206,11 @@ void feed()
     auto next_frame = t0;
     Clock::time_point next_sensor[VAN_VM_SENSOR_COUNT] = {};
     auto next_fix = t0;
-    Clock::time_point battery_at{};
+    Clock::time_point battery_at{}, battery_look{};
     unsigned battery_step = 0;
+    bool battery_held = false;
+    const char* hold = std::getenv("VAN_BRIDGES_BATTERY_HOLD");
+    if (hold && !*hold) hold = nullptr;
     std::vector<uint8_t> frame;
     uint64_t frames = 0, generation = 0, frames_logged = 0;
     std::vector<int16_t> pcm(4800 * 2);
@@ -303,14 +309,22 @@ void feed()
             if (android::location_update(kFix)) say("location: fix %.6f, %.6f", kFix.latitude_deg, kFix.longitude_deg);
             next_fix = now + std::chrono::seconds(1);
         }
-        // battery steps after the boot
-        if (booted && now >= battery_at) {
-            static const van_vm_battery kSteps[] = {
-                {sizeof(van_vm_battery), 80, 0, 0, 0},
-                {sizeof(van_vm_battery), 50, 1, 1, 0},
-                {sizeof(van_vm_battery), 100, 0, 1, 0},
-                {sizeof(van_vm_battery), 15, 0, 0, 0},
-            };
+        // battery steps after the boot, until the hold file exists
+        static const van_vm_battery kSteps[] = {
+            {sizeof(van_vm_battery), 80, 0, 0, 0},
+            {sizeof(van_vm_battery), 50, 1, 1, 0},
+            {sizeof(van_vm_battery), 100, 0, 1, 0},
+            {sizeof(van_vm_battery), 15, 0, 0, 0},
+        };
+        if (booted && hold && !battery_held && now >= battery_look) {
+            battery_look = now + std::chrono::milliseconds(250);
+            if (access(hold, F_OK) == 0) {
+                battery_held = true;
+                android::battery_set(kSteps[0]);
+                say("battery held at %d%%", kSteps[0].percent);
+            }
+        }
+        if (booted && !battery_held && now >= battery_at) {
             const van_vm_battery& b = kSteps[battery_step % 4];
             android::battery_set(b);
             say("battery step %u: %d%%%s%s", battery_step, b.percent, b.charging ? ", charging" : "",
