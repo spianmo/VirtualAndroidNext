@@ -327,8 +327,11 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
   deferred. Below the display: Back, Home and Recents (the virtio keyboard's
-  KEY_BACK, KEY_HOME, KEY_APPSELECT), the fingerprint sensor (Host
-  bridges) and the keyboard button.
+  KEY_BACK, KEY_HOME, KEY_APPSELECT), Volume down, Volume up (KEY_VOLUMEDOWN,
+  KEY_VOLUMEUP: the guest's volume panel) and Power (KEY_POWER: a tap
+  turns the display off or on, a long press holds it 1.2 s for Android's
+  power menu), the fingerprint sensor (Host bridges) and the keyboard
+  button.
 - Orientation: the guest screen stays portrait whatever the device's
   orientation (the app's other screens rotate): the guest's display is
   the device's own, and Android rotates its content when its auto-rotate
@@ -339,8 +342,8 @@ guest), development-signed with both kernel entitlements (Signing).
   each: the guest's clipboard, runtime/README.md, The in-process guest),
   except that a touch that puts a finger down waits for the text and
   pastes committed before it, up to 2 s (a tap lands after them, in the
-  field that had the focus). Keys (Back, Home, Recents, a hardware
-  keyboard's), text, pastes and the host's clipboard keep their order on
+  field that had the focus). Keys (Back, Home, Recents, Volume, Power, a
+  hardware keyboard's), text, pastes and the host's clipboard keep their order on
   the other lane, so a key after a paste waits for it; text committed
   while that lane is busy goes out with the text queued before it (a burst
   of an input method's candidates is one paste), never across a key, a

@@ -4,10 +4,11 @@
 // GuestDisplayUIView) between a status bar (the state, the boot time, the
 // guest's vibrations the haptics played and the seconds of its sound the
 // speaker played, Stop, a menu with the log bundle, the readback
-// screenshot and the host's clipboard pasted) and the Android navigation keys (Back, Home,
-// Recents: the virtio keyboard's keys) with the fingerprint sensor (a
-// touch, checked with Face ID or Touch ID where the device has it set up)
-// and the keyboard's toggle (text to the guest, GuestTextInput; the input
+// screenshot and the host's clipboard pasted) and the Android keys (Back,
+// Home, Recents, Volume down, Volume up and Power, whose long press holds
+// it for the power menu: the virtio keyboard's keys) with the fingerprint
+// sensor (a touch, checked with Face ID or Touch ID where the device has
+// it set up) and the keyboard's toggle (text to the guest, GuestTextInput; the input
 // method's composition is shown at the bottom of the display until it is
 // committed). While the guest starts, boots or has failed, its state is
 // shown over the display; a failure offers the log bundle. The screen
@@ -161,6 +162,9 @@ struct GuestScreen: View {
             navigationKey("arrowtriangle.backward", label: "Back", code: GuestKeys.back)
             navigationKey("circle", label: "Home", code: GuestKeys.home)
             navigationKey("square", label: "Recents", code: GuestKeys.appSwitch)
+            navigationKey("speaker.minus", label: "Volume down", code: GuestKeys.volumeDown)
+            navigationKey("speaker.plus", label: "Volume up", code: GuestKeys.volumeUp)
+            powerKey
             Button {
                 GuestFingerprint.touch(session)
             } label: {
@@ -187,6 +191,24 @@ struct GuestScreen: View {
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
+    }
+
+    /// Power: a tap presses it (the display off or on), a long press holds
+    /// it 1.2 s (Android's power menu)
+    private var powerKey: some View {
+        Image(systemName: "power")
+            .font(.title3)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .contentShape(Rectangle())
+            .foregroundStyle(.white)
+            .onTapGesture { session.press(GuestKeys.power) }
+            .onLongPressGesture(minimumDuration: 0.5) { session.hold(GuestKeys.power, seconds: 1.2) }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Power")
+            .accessibilityIdentifier("guest.key.power")
+            .accessibilityAction { session.press(GuestKeys.power) }
+            .accessibilityAction(named: "Hold for the power menu") { session.hold(GuestKeys.power, seconds: 1.2) }
     }
 
     private func navigationKey(_ symbol: String, label: String, code: UInt16) -> some View {

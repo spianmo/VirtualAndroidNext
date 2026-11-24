@@ -742,6 +742,15 @@ final class GuestSession: ObservableObject {
         key(code, down: false)
     }
 
+    /// A key held down for `seconds` (Power's long press: the power menu)
+    func hold(_ code: UInt16, seconds: Double) {
+        key(code, down: true)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            self?.key(code, down: false)
+        }
+    }
+
     /// Committed text (an input method's): US-layout keys, the rest pasted;
     /// text committed while a paste runs goes out with the text before it
     func text(_ s: String) {
