@@ -447,7 +447,13 @@ final class GuestSession: ObservableObject {
         case Int(VAN_VM_STARTING.rawValue): phase = .starting; detail = "Loading the kernel"
         case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
         case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
-        case Int(VAN_VM_REBOOTING.rawValue): phase = .rebooting; detail = "Rebooting in this process"
+        case Int(VAN_VM_REBOOTING.rawValue):
+            phase = .rebooting
+            detail = "Rebooting in this process"
+            // what the guest turned on is off (vm.h: a run's end may come
+            // without the runtime's offs); the haptics stay open for the
+            // next run
+            bridges.stopAll()
         case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed

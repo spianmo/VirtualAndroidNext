@@ -662,9 +662,10 @@ to the run in progress.
   start; `session.log` has the counts at the end.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
-  on, and no vibration plays; when the guest stops or fails every bridge
-  is off (the runtime's balanced offs, and the session's own for what they
-  missed); the last state of each is in `session.log`.
+  on, and no vibration plays; when a run ends (the guest stops, fails or
+  reboots) every bridge is off (the runtime's balanced offs, and the
+  session's own for what they missed); the haptics stay open across a
+  reboot; the last state of each is in `session.log`.
 
 ## Signing
 
