@@ -1045,6 +1045,42 @@
         }
       }
     },
+    "Touch Android's fingerprint sensor" : {
+      "comment" : "Face ID or Touch ID's reason when the panel's fingerprint key is touched",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch Android's fingerprint sensor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触摸 Android 的指纹传感器"
+          }
+        }
+      }
+    },
+    "Touch the fingerprint sensor" : {
+      "comment" : "The panel's fingerprint key (accessibility)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touch the fingerprint sensor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触摸指纹传感器"
+          }
+        }
+      }
+    },
     "vCPUs" : {
       "comment" : "The guest's virtual CPUs",
       "extractionState" : "manual",
