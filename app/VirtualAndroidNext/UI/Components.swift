@@ -538,7 +538,9 @@ struct PrimaryCapsuleButton: View {
         let button = Button(action: action) {
             Label { title } icon: { Image(systemName: systemImage) }
                 .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: Theme.primaryLabelHeight)
+                // the label's own height: the large control size adds the
+                // padding (about 50 pt in all)
+                .frame(maxWidth: .infinity)
         }
         .buttonBorderShape(.capsule)
         .controlSize(.large)

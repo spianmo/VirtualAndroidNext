@@ -46,9 +46,6 @@ enum Theme {
     static let rowMinHeight: CGFloat = 58
     /// Icon tiles at the body size (they scale with Dynamic Type)
     static let tileSize: CGFloat = 32
-    /// The least height of the floating primary button's label (the large
-    /// control size adds its padding: about 50 pt in all)
-    static let primaryLabelHeight: CGFloat = 30
     /// Space between a row's tile and its text
     static let tileSpacing: CGFloat = 12
     /// Between cards
