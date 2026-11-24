@@ -497,8 +497,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   input devices, shows on the guest screen as "1 vibration"; 4 s recorded
   as root on the guest's sound card (`tinycap`, card 0 device 0, the
   board's virtio-snd that its audio HAL uses) are the app's microphone,
-  the Simulator's 300 Hz tone (RMS of at least 1000, at least half the
-  power at 300 Hz), and 2 s of a constant level played there
+  the Simulator's 300 Hz tone (RMS of at least 1000, at least half of
+  its 20 ms windows with at least half their power at 300 Hz), and 2 s of a constant level played there
   (`tinyplay`) reach the app's speaker (the guest screen's "s of sound"
   up by at least 1.5 s); the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a

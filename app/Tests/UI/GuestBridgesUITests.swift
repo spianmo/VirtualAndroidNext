@@ -30,8 +30,10 @@
 //  - the microphone: 4 s recorded as root on the guest's sound card
 //    (tinycap, card 0 device 0, the device its audio HAL uses: the board's
 //    virtio-snd) are the app's microphone, the Simulator's synthetic
-//    300 Hz tone (RMS of at least 1000, at least half the power at 300 Hz
-//    after its first half second);
+//    300 Hz tone (after its first half second: RMS of at least 1000, and
+//    at least half of its 20 ms windows have at least half their power at
+//    300 Hz; short windows, as the build server's checks, so a host that
+//    drops or repeats a little of the tone still passes);
 //  - the speaker: 2 s of a quiet constant level played as root on that
 //    card (tinyplay; a level, not a tone: nothing to hear) reach the app's
 //    speaker (AudioBridge's pull: the guest screen's "s of sound" up by at
@@ -175,7 +177,8 @@ final class GuestBridgesUITests: XCTestCase {
         let mic = Self.tone(wav: wav, rate: 48000, hz: 300, skipSeconds: 0.5)
         XCTAssertGreaterThanOrEqual(mic.seconds, 2, "4 s recorded: \(wav.count) bytes")
         XCTAssertGreaterThanOrEqual(mic.rms, 1000, "the app's microphone tone, not silence: rms \(mic.rms)")
-        XCTAssertGreaterThanOrEqual(mic.share, 0.5, "at 300 Hz: \(mic.share) of the power (rms \(mic.rms))")
+        XCTAssertGreaterThanOrEqual(mic.tonal * 2, max(mic.windows, 100),
+                                    "20 ms windows at 300 Hz: \(mic.tonal) of \(mic.windows) (rms \(mic.rms))")
         // the speaker: 2 s of the guest's frames pulled by the app's engine
         let before = Self.soundSeconds(subtitle.label)
         _ = try GuestAdb.shell(port: port, "\(Self.levelWav(seconds: 2)); su 0 timeout 30 tinyplay \(Self.speakerFile) "
@@ -383,10 +386,10 @@ final class GuestBridgesUITests: XCTestCase {
     }
 
     /// A WAV's 16-bit mono samples after `skipSeconds`: their length in
-    /// seconds, RMS and the share of their power at `hz` (Goertzel; a pure
-    /// tone 1)
+    /// seconds, RMS, and of their 20 ms windows how many have at least half
+    /// their power at `hz` (Goertzel; a pure tone 1)
     static func tone(wav: [UInt8], rate: Int, hz: Double, skipSeconds: Double)
-        -> (seconds: Double, rms: Double, share: Double) {
+        -> (seconds: Double, rms: Double, tonal: Int, windows: Int) {
         var at = 12
         var data: ArraySlice<UInt8> = []
         while at + 8 <= wav.count {
@@ -398,24 +401,31 @@ final class GuestBridgesUITests: XCTestCase {
             }
             at += 8 + size + (size & 1)
         }
-        guard wav.count >= 12, String(decoding: wav[0..<4], as: UTF8.self) == "RIFF" else { return (0, 0, 0) }
+        guard wav.count >= 12, String(decoding: wav[0..<4], as: UTF8.self) == "RIFF" else { return (0, 0, 0, 0) }
         if data.isEmpty, wav.count > 44 { data = wav[44...] }  // a header tinycap did not finish
         let samples = stride(from: data.startIndex, to: data.endIndex - 1, by: 2).map {
             Double(Int16(bitPattern: UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8))
         }
-        let x = samples.dropFirst(Int(skipSeconds * Double(rate)))
-        guard !x.isEmpty else { return (Double(samples.count) / Double(rate), 0, 0) }
+        let x = Array(samples.dropFirst(Int(skipSeconds * Double(rate))))
+        let seconds = Double(samples.count) / Double(rate)
+        guard !x.isEmpty else { return (seconds, 0, 0, 0) }
         let energy = x.reduce(0) { $0 + $1 * $1 }
         let w = 2 * Double.pi * hz / Double(rate), c = 2 * cos(w)
-        var s1 = 0.0, s2 = 0.0
-        for v in x {
-            let s0 = v + c * s1 - s2
-            s2 = s1
-            s1 = s0
+        let size = rate / 50
+        var tonal = 0, windows = 0
+        for start in stride(from: 0, to: x.count - size + 1, by: size) {
+            var s1 = 0.0, s2 = 0.0, e = 0.0
+            for v in x[start..<start + size] {
+                let s0 = v + c * s1 - s2
+                s2 = s1
+                s1 = s0
+                e += v * v
+            }
+            let power = s1 * s1 + s2 * s2 - c * s1 * s2
+            windows += 1
+            if e > 0, 2 * power / (Double(size) * e) >= 0.5 { tonal += 1 }
         }
-        let power = s1 * s1 + s2 * s2 - c * s1 * s2
-        let n = Double(x.count)
-        return (Double(samples.count) / Double(rate), (energy / n).squareRoot(), energy > 0 ? 2 * power / (n * energy) : 0)
+        return (seconds, (energy / Double(x.count)).squareRoot(), tonal, windows)
     }
 
     /// The guest screen's "<n> s of sound" (0 without one)
