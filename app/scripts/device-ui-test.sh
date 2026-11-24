@@ -9,7 +9,8 @@
 # runner in a fresh derived-data directory, runs GuestUITests on the device
 # with TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the
 # screenshots it attached; --pinyin (the iPhone's current keyboard is
-# Pinyin) also checks a composition typed on it. A run whose result bundle
+# Apple's Pinyin: XCUITest does not reach a keyboard extension's keys) also
+# checks a composition typed on it. A run whose result bundle
 # does not show GuestUITests passed (not skipped) with its screenshots
 # fails (scripts/check-ui-results.py):
 #

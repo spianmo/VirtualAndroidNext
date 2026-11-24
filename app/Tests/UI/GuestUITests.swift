@@ -15,11 +15,14 @@
 // of the guest's size, as `wm size` reports it, whichever display Settings
 // chose); a tap on the dialer's search field (where
 // uiautomator has it) focuses a text field, the keyboard button shows the
-// iOS keyboard, and text typed on it reaches the field: "android" as keys,
+// iOS keyboard (the display shrinks above it: any keyboard, also another
+// app's keyboard extension, which XCUITest does not list among the
+// app's keyboards), and text typed on it reaches the field: "android" as keys,
 // then CJK text (世界) through the guest's clipboard and paste (a
 // screenshot); with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1:
 // scripts/test.sh sets it once it set the Simulator's keyboard to Pinyin;
-// device-ui-test.sh --pinyin) a composition typed on the Pinyin keyboard's
+// device-ui-test.sh --pinyin, with Apple's Pinyin the iPhone's current
+// keyboard) a composition typed on the Pinyin keyboard's
 // keys is shown over the display, nothing reaches the guest until its
 // candidate is chosen (every read for 3 s), and then the candidate (你好,
 // not the text the guest's clipboard still holds) does (screenshots);
@@ -125,8 +128,10 @@ final class GuestUITests: XCTestCase {
         let focused = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) { Self.focusedText($0) != nil }
         XCTAssertTrue(focused.ok, "a focused text field after the tap on the search field at \(search); "
                       + "the guest's last touches: \(touches())")
+        let fullHeight = display.frame.height
         app.buttons["guest.keyboard"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20), "the iOS keyboard")
+        XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height < fullHeight * 0.8 },
+                      "the iOS keyboard: the display above it (\(display.frame.height) of \(fullHeight) points high)")
         app.typeText(Self.latin)
         let typed = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
             Self.focusedText($0) == Self.latin
@@ -140,7 +145,8 @@ final class GuestUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), "typed into the dialer's search")
         try compose(app, after: Self.latin + Self.cjk)
         app.buttons["guest.keyboard"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 20), "the keyboard hidden")
+        XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height >= fullHeight - 1 },
+                      "the keyboard hidden: the display as high again (\(display.frame.height) of \(fullHeight) points)")
         XCTAssertEqual(state.label, "Running")
     }
 
@@ -195,6 +201,17 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(committed.ok, "the field holds \(typed + Self.candidate): "
                       + "\(Self.focusedText(committed.last) ?? committed.last)")
         attach(XCUIScreen.main.screenshot(), "composition committed")
+    }
+
+    /// Polls `done` every half second until it holds, up to `timeout` s
+    @MainActor
+    private static func wait(timeout: TimeInterval, _ done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() >= end { return false }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return true
     }
 
     /// What a keyboard shows (its keys' and other elements' labels), for a
