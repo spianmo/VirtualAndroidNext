@@ -63,7 +63,8 @@ public:
         }
         props = bits(in::kCfgPropBits, 0);
         rep = select(in::kCfgEvBits, in::kEvRep) != 0;
-        for (uint16_t type : {in::kEvKey, in::kEvRel, in::kEvAbs, in::kEvMsc, in::kEvSw, in::kEvLed, in::kEvSnd}) {
+        for (uint16_t type :
+             {in::kEvKey, in::kEvRel, in::kEvAbs, in::kEvMsc, in::kEvSw, in::kEvLed, in::kEvSnd, in::kEvFf}) {
             std::set<unsigned> b = bits(in::kCfgEvBits, static_cast<uint8_t>(type));
             if (!b.empty()) ev[type] = b;
         }
@@ -334,6 +335,7 @@ TEST(keyboard_keys_leds_and_home)
     for (unsigned k : {102u, 158u, 116u, 115u, 114u, 580u, 30u, 28u, 57u}) CHECK(want.count(k));
     CHECK(!want.count(172));  // KEY_HOMEPAGE is not in the layout
     CHECK(gi.ev[in::kEvLed] == std::set<unsigned>({in::kLedNumLock, in::kLedCapsLock, in::kLedScrollLock}));
+    CHECK(gi.ev[in::kEvFf] == std::set<unsigned>({in::kFfRumble}));  // the input-device vibrator
     REQUIRE(kb.key(158, true));
     REQUIRE(kb.key(158, false));
     CHECK(gi.events() == std::vector<InputEvent>({E(in::kEvKey, 158, 1), kSyn, E(in::kEvKey, 158, 0), kSyn}));
@@ -353,4 +355,61 @@ TEST(keyboard_keys_leds_and_home)
     gi.d.w(mmio_reg::kStatus, 0);
     CHECK_EQ(kb.leds(), 0u);
     CHECK(!kb.key(30, true));  // not live
+}
+
+// Force feedback as our kernel's virtio_input sends it: a play is the
+// magnitudes, then the effect id with its length; a stop the effect id
+// with 0
+TEST(keyboard_rumble_plays_and_stops)
+{
+    FakeGuest g;
+    IrqController irqs;
+    VirtioKeyboard kb;
+    VirtioMmioTransport t(g.memory, IrqLine(&irqs, 98), &kb);
+    GuestInput gi(t, g);
+    std::vector<InputRumble> got;
+    std::vector<InputEvent> status;
+    kb.set_rumble_handler([&](const InputRumble& r) { got.push_back(r); });
+    kb.set_status_handler([&](const InputEvent& e) { status.push_back(e); });
+    REQUIRE(gi.probe());
+    auto play = [&](uint16_t id, uint16_t strong, uint16_t weak, int32_t ms) {
+        gi.status(in::kEvFf, in::kFfRumble, static_cast<int32_t>(uint32_t{strong} << 16 | weak));
+        gi.status(in::kEvFf, id, ms);
+    };
+    play(0, 0xffff, 0x8000, 300);
+    gi.status(in::kEvFf, 0, 0);
+    play(3, 0, 0x1234, -1);  // until stopped
+    CHECK(got == (std::vector<InputRumble>{{true, 0, 300, 0xffff, 0x8000}, {false, 0, 0, 0, 0},
+                                           {true, 3, -1, 0, 0x1234}}));
+    CHECK_EQ(status.size(), 5u);  // every event to the status handler as well
+    got.clear();
+    // an effect id without the magnitudes before it, and a length below -1:
+    // guest errors, dropped
+    gi.status(in::kEvFf, 1, 200);
+    gi.status(in::kEvFf, in::kFfRumble, 0x10001);
+    gi.status(in::kEvFf, 1, -5);
+    gi.status(in::kEvFf, 1, 200);  // the magnitudes went with the bad play
+    CHECK(got.empty());
+    // the LEDs are unchanged by it
+    gi.status(in::kEvLed, in::kLedCapsLock, 1);
+    CHECK_EQ(kb.leds(), 1u << in::kLedCapsLock);
+    // a device reset forgets a play's magnitudes
+    gi.status(in::kEvFf, in::kFfRumble, 0x10001);
+    kb.reset();
+    gi.status(in::kEvFf, 2, 100);
+    CHECK(got.empty());
+    play(2, 1, 1, 100);
+    CHECK(got == (std::vector<InputRumble>{{true, 2, 100, 1, 1}}));
+
+    // a device without EV_FF: nothing
+    VirtioTouchscreen ts;
+    VirtioMmioTransport t2(g.memory, IrqLine(&irqs, 99), &ts);
+    GuestInput gt(t2, g);
+    int rumbles = 0;
+    ts.set_rumble_handler([&](const InputRumble&) { rumbles++; });
+    REQUIRE(gt.probe());
+    CHECK(gt.ev.count(in::kEvFf) == 0);
+    gt.status(in::kEvFf, in::kFfRumble, 0x10001);
+    gt.status(in::kEvFf, 0, 100);
+    CHECK_EQ(rumbles, 0);
 }

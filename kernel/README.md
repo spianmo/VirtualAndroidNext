@@ -807,7 +807,14 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   guest stores and answers its complement, which the guest sees while it
   only loads; `vsock` (the pipe services
   on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
-  a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
+  a touch on `virtio_input_multi_touch_1`, injected by the host; then
+  `qwerty2`'s force feedback as Android's EventHub drives it: FF_RUMBLE
+  and 16 effects, a rumble uploaded and played with a count of 1 and 2,
+  stopped, updated in place to a length of 0 (until stopped), erased while
+  it plays, and a last one stopped by the file's close reach the test
+  extension's model as `play <id> 250 32768 16384`, `stop`, `play <id>
+  500 ...`, `play <id> -1 0 65535`, `stop`, `play <id> 1000 ...` and
+  `stop`; a periodic effect is refused with EINVAL); `battery`
   (the option file's capacity, then a host update); `rtc` (PL031 within
   5 s of the system clock); `ports` (the board's option file adds the
   stock board's second console with its `modem` port: the test
@@ -854,6 +861,18 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   generation the run sees, and `os_van_host_devmem_leave()`), so the
   runtime frees host memory it took back (a renderer's) only after the
   runs that could still reach it through the TLB.
+- Force feedback (`drivers/virtio/virtio_input.c`, ours): a virtio
+  input device whose EV_FF bits have FF_RUMBLE (the board's keyboard,
+  `qwerty2`: Android's input-device vibrator) gets a force-feedback device
+  of 16 effects (`input_ff_create()`, not ff-memless: the device plays
+  each effect with its own timing, so its length reaches the host when it
+  starts). Only FF_RUMBLE uploads. A play sends `{EV_FF, FF_RUMBLE,
+  strong << 16 | weak}` and `{EV_FF, <effect id>, <ms>}` on the status
+  queue, ms the effect's length times the play's count (at most
+  `S32_MAX`), or -1 for a length of 0 (until stopped); a stop (a play
+  with count 0, an erase, the file's close) `{EV_FF, <effect id>, 0}`.
+  The effect's delay is not sent. Other events for the device (LEDs,
+  sounds) go to it as before.
 - Drivers: the goldfish pipe, sync and address-space drivers of the
   Android common kernel's virtual-device modules
   (`drivers/platform/goldfish/virtual-device/`, `GOLDFISH_PIPE_DPRCTD`,

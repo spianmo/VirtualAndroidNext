@@ -17,7 +17,16 @@
 //    ABS_MT_POSITION_X/Y and ABS_MT_PRESSURE.
 //  - VirtioKeyboard: "qwerty2" (qwerty2.idc -> keylayout qwerty2.kl), with
 //    exactly the keys that layout maps. KEY_HOMEPAGE (172) is sent as
-//    KEY_HOME (102), the only Home key the layout knows.
+//    KEY_HOME (102), the only Home key the layout knows. It also has a
+//    rumble force-feedback device (EV_FF FF_RUMBLE), Android's input-device
+//    vibrator.
+//
+// Force feedback (our kernel's virtio_input, kernel/README.md): a device
+// whose capabilities have EV_FF FF_RUMBLE plays the guest's rumble effects
+// with its own timing. The driver sends a play as {EV_FF, FF_RUMBLE,
+// strong << 16 | weak} and {EV_FF, <effect id>, <ms>} (ms > 0, or -1 until
+// stopped) and a stop as {EV_FF, <effect id>, 0} on the status queue; the
+// device reports each as an InputRumble.
 //
 // Events queue in a bounded FIFO until the driver has buffers; a frame that
 // does not fit is dropped whole, and nothing is queued while the driver is
@@ -65,6 +74,8 @@ inline constexpr uint16_t kEvSw = 0x05;
 inline constexpr uint16_t kEvLed = 0x11;
 inline constexpr uint16_t kEvSnd = 0x12;
 inline constexpr uint16_t kEvRep = 0x14;
+inline constexpr uint16_t kEvFf = 0x15;
+inline constexpr uint16_t kFfRumble = 0x50;  // also the first code that is not an effect id
 inline constexpr uint16_t kSynReport = 0;
 inline constexpr uint16_t kBtnTouch = 0x14a;
 inline constexpr uint16_t kAbsMtSlot = 0x2f;
@@ -87,6 +98,16 @@ struct InputEvent {
     uint16_t code = 0;
     int32_t value = 0;
     bool operator==(const InputEvent&) const = default;
+};
+
+// A rumble effect the driver started (play) or stopped
+struct InputRumble {
+    bool play = false;
+    uint16_t effect = 0;      // the driver's effect id
+    int32_t duration_ms = 0;  // play: > 0, or -1 until stopped
+    uint16_t strong = 0;      // play: the magnitudes, 0..0xffff
+    uint16_t weak = 0;
+    bool operator==(const InputRumble&) const = default;
 };
 
 struct InputAbsInfo {
@@ -136,6 +157,13 @@ public:
     bool send(std::span<const InputEvent> events);
     // Driver -> device events (LEDs, sounds), under the transport lock.
     void set_status_handler(std::function<void(const InputEvent&)> handler);
+    // The rumbles the driver plays and stops, for a device with EV_FF
+    // FF_RUMBLE, under the transport lock (on the thread that serves the
+    // status queue's notification: the transport's executor, or the
+    // notifying vCPU without one); after the status handler's call for
+    // the event that completes one. A play's effect id event without the
+    // magnitudes before it is a guest error, dropped.
+    void set_rumble_handler(std::function<void(const InputRumble&)> handler);
     size_t queued_events() const;
     // Events not passed on by the driver yet: queued, or in used buffers it
     // has not made available again
@@ -155,6 +183,8 @@ private:
     std::vector<uint8_t> selection() const;
     void flush_events(VirtioTransport& t);
     void drain_status(VirtioTransport& t);
+    // A status event of force feedback (EV_FF), with the transport lock
+    void rumble_status(const InputEvent& e);
     // Takes the buffers the driver made available again since the last call
     // off the used ones it holds
     void count_returns(VirtioTransport& t) const;
@@ -170,6 +200,10 @@ private:
     mutable uint64_t in_driver_ = 0;
     mutable uint16_t seen_avail_ = 0;
     std::function<void(const InputEvent&)> status_handler_;
+    std::function<void(const InputRumble&)> rumble_handler_;
+    // a play's magnitudes, until its effect id event (strong << 16 | weak)
+    bool rumble_pending_ = false;
+    uint32_t rumble_magnitudes_ = 0;
 };
 
 struct TouchPoint {

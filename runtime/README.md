@@ -230,8 +230,9 @@ file's `extensions` enables them by name. `van_runtime_test_extension`
 (`tests/extension/`) is the board boot test's: pipe services `echo` and
 `k4ctl` on the goldfish pipe and on vsock port 5000 (host actions and
 observations, among them device memory: a pattern both ways, a host
-thread that answers a word the guest stores, the model's slot counts, and
-host memory of its own shown as a renderer's), a goldfish_sync
+thread that answers a word the guest stores, the model's slot counts,
+host memory of its own shown as a renderer's, and the keyboard's rumbles
+as its model reported them), a goldfish_sync
 host-wait handler, and echo endpoints on the console ports `bluetooth`
 and `modem` when the board has them. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).

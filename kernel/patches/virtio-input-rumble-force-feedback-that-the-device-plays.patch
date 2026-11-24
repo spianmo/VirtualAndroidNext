@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Tue, 24 Nov 2026 12:00:00 +0000
+Subject: [PATCH] virtio_input: rumble force feedback that the device plays
+
+
+A virtio input device that advertises EV_FF with FF_RUMBLE gets a
+force-feedback device of up to 16 effects whose plays and stops go to
+the device on the status queue, as LEDs and sounds do. The device plays
+them with its own timing, so an effect's duration reaches it when the
+effect starts: Android's input-device vibrators (EventHub uploads an
+FF_RUMBLE effect with the vibration's duration and plays it) reach the
+host as vibrations of a known length.
+
+- A play: {EV_FF, FF_RUMBLE, strong_magnitude << 16 | weak_magnitude},
+  then {EV_FF, <effect id>, <ms>}, ms the effect's length times the
+  play's count (at most S32_MAX), or -1 for an effect without a length,
+  which plays until it is stopped.
+- A stop (a play with count 0, an erase, the file's close):
+  {EV_FF, <effect id>, 0}.
+
+Only rumble effects upload, and their delay is not sent. The input
+core's event handler, which input_ff_create() takes, becomes the
+driver's own: EV_FF goes to the effects (input_ff_event()), everything
+else (LEDs, sounds) to the device as before. A device without
+FF_RUMBLE gets no force feedback, as before.
+---
+ drivers/virtio/virtio_input.c | 75 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 75 insertions(+)
+
+diff --git a/drivers/virtio/virtio_input.c b/drivers/virtio/virtio_input.c
+index 698cbaef9eec17322bf91eacc754c6e85fc8a1bd..0910cd6ba1fe69f1a02aa46f8c3a6c1f5dab0d66 100644
+--- a/drivers/virtio/virtio_input.c
++++ b/drivers/virtio/virtio_input.c
+@@ -186,6 +186,78 @@ static void virtinput_cfg_abs(struct virtio_input *vi, int abs)
+ 	input_abs_set_res(vi->idev, abs, re);
+ }
+ 
++/*
++ * Force feedback: a device that advertises EV_FF with FF_RUMBLE plays
++ * rumble effects itself, with its own timing. The effects stay in the
++ * input core (ff->effects[]); when one starts playing the device gets
++ * {EV_FF, FF_RUMBLE, strong_magnitude << 16 | weak_magnitude} and then
++ * {EV_FF, <effect id>, <ms>} on the status queue, ms the effect's length
++ * times the play's count (at most S32_MAX), or -1 for an effect without
++ * a length, which plays until it is stopped; when it stops (a play with
++ * count 0, an erase, the file's close) the device gets
++ * {EV_FF, <effect id>, 0}. The effect's delay is not sent.
++ */
++#define VIRTINPUT_FF_EFFECTS 16
++
++static int virtinput_ff_upload(struct input_dev *idev, struct ff_effect *effect,
++			       struct ff_effect *old)
++{
++	return effect->type == FF_RUMBLE ? 0 : -EINVAL;
++}
++
++/* Under the input device's event lock */
++static int virtinput_ff_playback(struct input_dev *idev, int id, int value)
++{
++	struct virtio_input *vi = input_get_drvdata(idev);
++	const struct ff_effect *effect = &idev->ff->effects[id];
++	u32 magnitudes;
++	s64 ms;
++
++	if (value <= 0)
++		return virtinput_send_status(vi, EV_FF, id, 0);
++	ms = effect->replay.length ? (s64)effect->replay.length * value : -1;
++	magnitudes = (u32)effect->u.rumble.strong_magnitude << 16 |
++		     effect->u.rumble.weak_magnitude;
++	virtinput_send_status(vi, EV_FF, FF_RUMBLE, (s32)magnitudes);
++	return virtinput_send_status(vi, EV_FF, id, (s32)min_t(s64, ms, S32_MAX));
++}
++
++/* The input core's events for the device: force feedback to the input
++ * core's effects (input_ff_event()), the rest (LEDs, sounds) to the
++ * device */
++static int virtinput_event(struct input_dev *idev, unsigned int type,
++			   unsigned int code, int value)
++{
++	if (type == EV_FF)
++		return input_ff_event(idev, type, code, value);
++	return virtinput_status(idev, type, code, value);
++}
++
++static int virtinput_init_ff(struct virtio_input *vi)
++{
++	struct input_dev *idev = vi->idev;
++	int err;
++
++	virtinput_cfg_bits(vi, VIRTIO_INPUT_CFG_EV_BITS, EV_FF,
++			   idev->ffbit, FF_CNT);
++	if (!test_bit(FF_RUMBLE, idev->ffbit)) {
++		/* nothing this driver plays */
++		bitmap_zero(idev->ffbit, FF_CNT);
++		__clear_bit(EV_FF, idev->evbit);
++		return 0;
++	}
++	bitmap_zero(idev->ffbit, FF_CNT);
++	__set_bit(FF_RUMBLE, idev->ffbit);
++	err = input_ff_create(idev, VIRTINPUT_FF_EFFECTS);
++	if (err)
++		return err;
++	idev->ff->upload = virtinput_ff_upload;
++	idev->ff->playback = virtinput_ff_playback;
++	/* input_ff_create() made input_ff_event() the device's handler */
++	idev->event = virtinput_event;
++	return 0;
++}
++
+ static int virtinput_init_vqs(struct virtio_input *vi)
+ {
+ 	struct virtqueue_info vqs_info[] = {
+@@ -302,6 +374,9 @@ static int virtinput_probe(struct virtio_device *vdev)
+ 			   vi->idev->ledbit, LED_CNT);
+ 	virtinput_cfg_bits(vi, VIRTIO_INPUT_CFG_EV_BITS, EV_SND,
+ 			   vi->idev->sndbit, SND_CNT);
++	err = virtinput_init_ff(vi);
++	if (err)
++		goto err_mt_init_slots;
+ 
+ 	if (test_bit(EV_ABS, vi->idev->evbit)) {
+ 		for (abs = 0; abs < ABS_CNT; abs++) {
