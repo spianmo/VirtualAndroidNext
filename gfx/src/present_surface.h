@@ -21,7 +21,10 @@ bool start();
 // Removes the hook (a post in flight still completes)
 void stop();
 // The surface the latest post was blitted into, when its frame number is
-// above `after`; false otherwise
+// above `after`; false otherwise. The surface is retained for the caller
+// (a post of another size releases the ring's surfaces): release() it
+// after present_surface returned.
 bool latest(uint64_t after, VanGfxSurfaceFrame* out);
+void release(const VanGfxSurfaceFrame& frame);
 
 }  // namespace van::gfx::surfaces

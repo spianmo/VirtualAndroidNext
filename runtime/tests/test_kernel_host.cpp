@@ -63,6 +63,12 @@
 // first milliseconds on, must reach the image's hook all the same. Not in
 // a ThreadSanitizer build, whose own pthread_create() must start threads.
 //
+// runtime-kernel-host-fatal ("fatal"): runs of the image's fatal mode (a
+// panic's log line, then the bridge's fatal()) on 1 vCPU and on 2 (vCPU 1
+// panics, vCPU 0 idles): each fails within 5 s with "the kernel panicked:
+// <the line's message>", no vCPU left running; then the image's checks run
+// again in the process and pass.
+//
 // runtime-kernel-host-stuck ("stuck"): a run of the image's stuck mode on 2
 // vCPUs, which never reach a stop point, asked to stop once both started:
 // it fails 30 s to 34 s after the request with the vCPUs left running (the
@@ -71,7 +77,7 @@
 // logs every 5 s after the run returned, and another run in the process is
 // refused.
 //
-//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop|stuck]
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop|stuck|fatal]
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -570,6 +576,49 @@ int stop_test(van_kernel_host_options o)
     return smp_test(o);
 }
 
+// Runs of the image's fatal mode (a panic: its log line, then the bridge's
+// fatal()) on 1 vCPU and on 2 (vCPU 1 panics while vCPU 0 idles): each
+// fails within 5 s with the panic's message as its error, nothing runs
+// after it (van_kernel_host_running() 0) and its RAM is given back; then
+// the image's checks in the same process pass. Before the run's end the
+// panic ended the process.
+int fatal_test(van_kernel_host_options o, int64_t want)
+{
+    o.cmdline = "mem=64M fatal";
+    for (uint64_t vcpus : {1u, 2u}) {
+        o.vcpus = vcpus;
+        char error[512] = {};
+        const uint64_t t0 = now_ns();
+        const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+        const uint64_t ms = (now_ns() - t0) / 1000000ull;
+        std::fprintf(stderr, "fatal on %llu vCPUs: result %lld (%s) after %llu ms\n",
+                     static_cast<unsigned long long>(vcpus), static_cast<long long>(got), error,
+                     static_cast<unsigned long long>(ms));
+        const std::string expected = "the kernel panicked: van-kernel-test: the stand-in panics on vCPU " +
+                                     std::to_string(vcpus - 1);
+        if (got != -1 || expected != error) {
+            std::fprintf(stderr, "FAIL: the run did not fail with the panic's message (%s)\n", expected.c_str());
+            return 1;
+        }
+        if (ms > 5000 || van_kernel_host_running() != 0) {
+            std::fprintf(stderr, "FAIL: a slow end, or a vCPU still runs\n");
+            return 1;
+        }
+    }
+    o.cmdline = "mem=4M";
+    o.vcpus = 1;
+    char error[512] = {};
+    const int64_t got = van_kernel_host_run(&o, error, sizeof(error));
+    std::fprintf(stderr, "the checks after the panics: 0x%02llx (%s), expected 0x%02llx\n",
+                 static_cast<unsigned long long>(got), got < 0 ? error : "", static_cast<unsigned long long>(want));
+    if (got != want) {
+        std::fprintf(stderr, "FAIL: the process did not run the kernel again\n");
+        return 1;
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
 // The lines of the stuck mode's vCPU 1 the run's log sink got
 std::atomic<uint64_t> g_stuck_lines{0};
 
@@ -659,9 +708,10 @@ int VAN_TEST_MAIN(int argc, char** argv)
     const bool release = argc == 4 && std::strcmp(argv[3], "release") == 0;
     const bool stop = argc == 4 && std::strcmp(argv[3], "stop") == 0;
     const bool stuck = argc == 4 && std::strcmp(argv[3], "stuck") == 0;
-    if (argc != 3 && !stall && !smp && !release && !stop && !stuck) {
+    const bool fatal = argc == 4 && std::strcmp(argv[3], "fatal") == 0;
+    if (argc != 3 && !stall && !smp && !release && !stop && !stuck && !fatal) {
         std::fprintf(stderr,
-                     "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp|release|stop|stuck]\n");
+                     "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp|release|stop|stuck|fatal]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -687,6 +737,7 @@ int VAN_TEST_MAIN(int argc, char** argv)
     const uint64_t page = o.host_page_size ? o.host_page_size : static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
     // 4 KiB requests succeed only on a host whose pages are 4 KiB
     const int64_t want = kAlways | (page <= 4096 ? kFineGrained : 0);
+    if (fatal) return fatal_test(o, want);
 
     char error[512] = {};
     const int64_t got = van_kernel_host_run(&o, error, sizeof(error));

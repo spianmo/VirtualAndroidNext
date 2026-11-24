@@ -52,8 +52,9 @@ pull-logs`), what the run did not write goes to `stale/`, and a missing or
 stale log makes `build.sh` exit 1. `steps.txt` gives each step pass or
 FAIL: a check by its report's `host-check: exit 0`, the kernel step by its
 console (Linux's banner, `smp: Brought up 1 node, 4 CPUs` and the panic at
-mounting root, after which the bridge's fatal end ends the process with
-`SIGABRT`); a step that did not pass makes `build.sh` exit 1.
+mounting root, after which the kernel's fatal end ends the run: `host-check:
+kernel result -1: the kernel panicked: VFS: Unable to mount root fs ...`);
+a step that did not pass makes `build.sh` exit 1.
 
 ## Results (iPhone 17 Pro Max, iOS 27.2)
 

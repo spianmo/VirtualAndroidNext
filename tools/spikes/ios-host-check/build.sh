@@ -44,7 +44,7 @@
 # <out>/results/<app>/steps.txt: a check passes with its report's
 # "host-check: exit 0", the kernel step when its console shows Linux's
 # banner, every vCPU brought up and the panic at mounting root (the
-# bridge's fatal end then ends the process); a step that did not pass
+# kernel's fatal end then ends the run); a step that did not pass
 # makes the script exit 1. The app is uninstalled before it is installed, so
 # its data container (Documents) holds only this run's logs; the copy
 # (tools/dev/ios-device pull-logs) requires every step's log written during

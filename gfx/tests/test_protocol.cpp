@@ -64,6 +64,7 @@ struct Api {
     VanGfxReadScreenFn read_screen = nullptr;
     VanGfxTeardownFn teardown = nullptr;
     VanGfxWritePngFn write_png = nullptr;
+    VanGfxSetDisplayFn set_display = nullptr;
 } g_api;
 
 bool load_api()
@@ -80,8 +81,9 @@ bool load_api()
     g_api.read_screen = reinterpret_cast<VanGfxReadScreenFn>(dlsym(h, "van_gfx_read_screen"));
     g_api.teardown = reinterpret_cast<VanGfxTeardownFn>(dlsym(h, "van_gfx_teardown"));
     g_api.write_png = reinterpret_cast<VanGfxWritePngFn>(dlsym(h, "van_gfx_write_png"));
+    g_api.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(h, "van_gfx_set_display"));
     if (!g_api.init || !g_api.register_services || !g_api.get_info || !g_api.read_screen ||
-        !g_api.teardown || !g_api.write_png) {
+        !g_api.teardown || !g_api.write_png || !g_api.set_display) {
         return false;
     }
     // Nothing but the C API may be exported by libvan_gfx itself (dlsym also
@@ -1188,6 +1190,80 @@ TEST(processes)
     const VanGfxInfo i = info();
     CHECK(i.opengles_pipes == 0 && i.process_pipes == 0 && i.refcount_pipes == 0);
     CHECK(g_api.teardown(10000) == 0);
+}
+
+// The display of the next guest (van_gfx_set_display()): refused while a
+// guest connection is open and for a display van_gfx_init() refuses; once
+// the guest's connections closed, the next guest's rcGetFBParam has the new
+// size and density, a post of a color buffer of that size reaches the
+// present callback (and on Apple hosts a surface) at that size with its
+// pixels, and van_gfx_read_screen() reads that size (a buffer of the old
+// size is too small now)
+TEST(display)
+{
+    constexpr uint32_t kW2 = 400, kH2 = 640, kDpi2 = 320;
+    REQUIRE(start_renderer() == 0);
+    {
+        GuestPipe proc;
+        GuestPipe pipe;
+        Gl gl(pipe);
+        open_gl(pipe, gl, open_process(proc));
+        CHECK(gl.call(OP_rcGetFBParam, {FB_WIDTH}, true) == kW);
+        CHECK(g_api.set_display(kW2, kH2, kDpi2) == -1);
+        pipe.close();
+        proc.close();
+    }
+    const VanGfxInfo closed = info();
+    CHECK(closed.opengles_pipes == 0 && closed.process_pipes == 0 && closed.refcount_pipes == 0);
+    CHECK(g_api.set_display(0, kH2, kDpi2) == -1);
+    CHECK(g_api.set_display(kW2, 8193, kDpi2) == -1);
+    CHECK(g_api.set_display(kW2, kH2, kDpi2) == 0);
+
+    GuestPipe proc;
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, open_process(proc));
+    CHECK(gl.call(OP_rcGetFBParam, {FB_WIDTH}, true) == kW2);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_HEIGHT}, true) == kH2);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_XDPI}, true) == kDpi2);
+    CHECK(gl.call(OP_rcGetFBParam, {FB_FPS}, true) == 60);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW2, kH2, GL_RGBA}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    const std::vector<uint8_t> pattern = gradient(kW2, kH2);
+    CHECK(gl.update_color_buffer(cb, kW2, kH2, pattern) == 0);
+    uint64_t before;
+    {
+        std::lock_guard lock(g_frames.mu);
+        before = g_frames.count;
+    }
+    REQUIRE(post_and_wait(gl, cb, before));
+    std::printf("after the display change: frame %ux%u\n", g_frames.width, g_frames.height);
+    CHECK(g_frames.width == kW2 && g_frames.height == kH2);
+    CHECK(last_frame() == pattern);
+    std::vector<uint8_t> screen(size_t{kW2} * kH2 * 4);
+    uint32_t sw = 0, sh = 0;
+    CHECK(g_api.read_screen(screen.data(), screen.size(), &sw, &sh) == 0);
+    CHECK(sw == kW2 && sh == kH2 && screen == pattern);
+    std::vector<uint8_t> small(size_t{kW} * kH * 4);
+    CHECK(g_api.read_screen(small.data(), small.size(), &sw, &sh) == -1);
+    CHECK(sw == kW2 && sh == kH2);
+#ifdef __APPLE__
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        std::printf("after the display change: surface %ux%u\n", g_surfaces.width, g_surfaces.height);
+        CHECK(g_surfaces.width == kW2 && g_surfaces.height == kH2);
+        CHECK(g_surfaces.rgba == pattern);
+    }
+#endif
+    ref.close();
+    (void)gl.renderer_version();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(10000) == 0);
+    CHECK(g_api.set_display(kW, kH, kDpi) == -1);  // no renderer
 }
 
 TEST(teardown_open)
