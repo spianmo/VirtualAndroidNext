@@ -25,6 +25,8 @@ set(VAN_DEVICES_TESTS
     pl031
     board
     teardown
+    at_modem
+    uci_controller
 )
 foreach(name IN LISTS VAN_DEVICES_TESTS)
     add_executable(van-devices-test-${name} test_${name}.cpp)
