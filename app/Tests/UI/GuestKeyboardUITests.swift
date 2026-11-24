@@ -134,10 +134,9 @@ final class GuestKeyboardUITests: XCTestCase {
         // either types into the same field; the panel's button names the
         // iOS keyboard (English and Simplified Chinese alike)
         let full = display.frame
-        let toggle = element(app, "guest.keyboard")
-        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the panel's keyboard button")
-        XCTAssertTrue(toggle.label.contains("iOS"), "the button names the iOS keyboard: \(toggle.label)")
-        tapPanel(app, "guest.keyboard")
+        tapPanel(app, "guest.keyboard") { key in
+            XCTAssertTrue(key.label.contains("iOS"), "the button names the iOS keyboard: \(key.label)")
+        }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20), "the iOS keyboard over the Android one")
         app.typeText("a")
         let both = GuestAdb.poll(port: port, Self.dump, timeout: 60, interval: 2) {
@@ -372,9 +371,9 @@ final class GuestKeyboardUITests: XCTestCase {
     }
 
     /// A tap on a key of the panel, opened first (a tap on its handles when
-    /// it is collapsed)
+    /// it is collapsed); `check` looks at the key before the tap
     @MainActor
-    private func tapPanel(_ app: XCUIApplication, _ id: String) {
+    private func tapPanel(_ app: XCUIApplication, _ id: String, check: ((XCUIElement) -> Void)? = nil) {
         let panel = element(app, "guest.panel")
         if !panel.exists {
             let handle = element(app, "guest.panel.handle")
@@ -383,6 +382,7 @@ final class GuestKeyboardUITests: XCTestCase {
         }
         let key = element(app, id)
         XCTAssertTrue(key.waitForExistence(timeout: 5), "the panel's \(id)")
+        check?(key)
         key.tap()
     }
 
