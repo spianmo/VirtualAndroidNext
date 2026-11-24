@@ -14,7 +14,7 @@ engine or the runtime.
 | `include/van/devices/guest_memory.h` | `GuestMemory` (guest-physical regions, bounds-checked access) |
 | `include/van/devices/clock.h`, `event_loop.h` | `Clock`, `Scheduler`, `Timer`, `Executor`, `EventLoop` |
 | `include/van/devices/fdt.h` | FDT tree, writer (version 17) and strict reader (16 and 17) |
-| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard); the device IDs, virtio-snd's and mac80211_hwsim's among them |
+| `include/van/devices/virtio/` | virtio-mmio v2 transport, split virtqueue, virtio-blk (+ `BlockBackend`), virtio-rng, virtio-net (+ `NetBackend`), virtio-vsock (+ AndroidPipe on port 5000, `vsock_pipe.h`), virtio-console (multiport), virtio-input (touchscreen, keyboard), virtio mac80211_hwsim with its access point (`wifi_hwsim.h`, `VirtioWifi`); the device IDs, virtio-snd's among them |
 | `include/van/devices/goldfish/` | goldfish_battery, goldfish_sync, goldfish_pipe v2 + pipe core, goldfish_address_space |
 | `include/van/devices/android_pipe.h` | the AndroidPipe service ABI (C) |
 | `include/van/devices/pl031.h` | PL031 RTC |
@@ -233,6 +233,54 @@ memory the device does not own); the device calls it with its lock held.
   (0627:0001) with exactly the keys of `/vendor/usr/keylayout/qwerty2.kl`,
   LEDs on the status queue, no EV_REP (Android repeats keys itself);
   KEY_HOMEPAGE (172) is sent as KEY_HOME (102), the layout's only Home key.
+- **virtio mac80211_hwsim** (`VirtioWifi`, device ID 29, no feature
+  bits, queues tx 0 and rx 1): the Wi-Fi of the stock emulator's images
+  from API 31 (`mac80211_create_radios` makes one radio, `wlan0`, and
+  Linux's `mac80211_hwsim.c` then sends every 802.11 frame here as a
+  generic netlink message, one per tx buffer: `HWSIM_CMD_FRAME` with the
+  radio's address, the frame, its flags, frequency, rates and cookie;
+  `ADD_MAC_ADDR`/`DEL_MAC_ADDR` are ignored), with a built-in open access
+  point, ported from the earlier VirtualAndroid project's `va_wifi.c`:
+  - Each frame gets its status first (`HWSIM_CMD_TX_INFO_FRAME`: the
+    radio, the frame's flags with `TX_STAT_ACK` when it went to the
+    access point or a group on its channel, the cookie, the signal and
+    the rates as sent, a try at the lowest rate when it had none), then
+    the access point's answer as `HWSIM_CMD_FRAME` to the radio (the
+    receiver's address, the frame, the rate index, the signal, the
+    frequency). The messages carry exactly the attributes of the driver's
+    policy at their sizes (it parses them with `NL_VALIDATE_STRICT`); the
+    hwsim numbers are facts of its interface, defined in `wifi_hwsim.h`.
+  - The access point (`Config`): SSID "AndroidWifi" (the network the
+    image's first-boot setup saves), channel 6 (2437 MHz), BSSID
+    `02:15:b2:00:00:01`, open 802.11g (rates 1-54 Mb/s, short preamble and
+    slot). Beacons every `beacon_interval_ns` (102.4 ms, the device's
+    `Timer` on the board's `Scheduler`; none without one) while the driver
+    is live and once the radio has sent a frame (the beacon's receiver is
+    the radio's address); probe requests on its channel with its SSID or
+    the wildcard get a probe response; open-system authentication (other
+    algorithms: status 13) and association (another SSID: status 1, AID
+    1) of one station, whose join and leave go to `Config::on_station`
+    (under the transport lock); data or association from a station that
+    is not authenticated or associated is answered with a deauthentication
+    (reason 7 or 6). Power save is ignored: frames go at once, beacons
+    announce no buffered traffic. A frame on another channel (the radio
+    scanning) is not acknowledged and not answered.
+  - Data: the station's ToDS data frames (LLC/SNAP or the bridge-tunnel
+    encapsulation, with or without QoS and HT control; protected or null
+    frames dropped) become Ethernet II (DA = address 3, SA = address 2)
+    to the uplink `NetBackend` under the transport lock; the uplink's
+    frames (`NetReceiver::receive()`, any thread) for the station or a
+    group become FromDS data frames (address 1 DA, 2 BSSID, 3 SA,
+    LLC/SNAP) at 54 Mb/s; others drop. The uplink attaches when the
+    transport binds the device and detaches (before the host link) when
+    it unbinds it, as virtio-net's backend.
+  - `access_point = false` (no uplink): the radio finds no network; every
+    frame's status is "not acknowledged" and nothing else arrives.
+  - Messages for the guest wait for its rx buffers (at most
+    `max_rx_messages`, more are dropped, as on a radio link); a buffer too
+    small for the next message goes back empty and the message drops. A
+    reset forgets the radio and the station (`on_station` with false) and
+    stops the beacons.
 - **goldfish_battery**: every register of the upstream driver; `update()`
   raises AC/BATTERY_STATUS_CHANGED for the fields that changed.
 - **goldfish_sync**: the ACK driver's protocol; host API as the renderer's
@@ -349,11 +397,19 @@ ctest --test-dir .build/devices -L tooling --output-on-failure
 
 Unit tests drive each model as its Linux driver does, against fake guest
 memory (`tests/support/`: the virtio-mmio driver and split rings, the
-console guest of `virtio_console.c`, and the vsock guest of
-`virtio_transport.c`, which also checks the host's credit).
-The vsock, pipe-over-vsock, net and console tests also run host threads
-against the device, and `devices-teardown` destroys transports and the
-board under host threads; run them under ThreadSanitizer on the build
+console guest of `virtio_console.c`, the vsock guest of
+`virtio_transport.c`, which also checks the host's credit, and the radio
+of `mac80211_hwsim.c` with a station's 802.11 frames, `hwsim_guest.h`,
+which parses the device's messages as the driver's policy does).
+`devices-virtio_hwsim` checks the status and probe response, open
+authentication and association (and their refusals), data both ways
+through the uplink, beacons on a manual clock, the access point off,
+messages waiting for rx buffers, malformed messages, a reset, and
+transports destroyed while the uplink's and the beacon timer's threads
+run. The vsock, pipe-over-vsock, net, hwsim and console tests also run
+host threads against the device, and `devices-teardown` destroys
+transports and the board under host threads; run them under
+ThreadSanitizer on the build
 server (`-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-fsanitize=thread
 -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread`) and under `host-asan`.
 `devices-dtb-dtc` (tooling) decompiles the board DTB with `dtc`, checks
