@@ -637,6 +637,11 @@ go on the kernel's command line quoted, as van-run's.
   power cut for its file systems). The guest's RAM then leaves the
   process's footprint, and the engine goes with the run; the renderer
   stays. `van_vm_start()` then boots again in the same process.
+- Failures are the run's, not the process's: a run that ends in the
+  kernel's panic (The freestanding kernel, below: an extension's init or
+  start that fails is one, as the kernel panics on it) reports `FAILED`
+  with `the kernel panicked: <message>` in `van_vm_info.error`; the
+  process lives on and a later `van_vm_start()` boots again.
 - Callbacks: the state (`STOPPED`, `STARTING`, `BOOTING`, `RUNNING` when
   QemuMiscPipe reports the boot completed, `REBOOTING`, `STOPPING`,
   `FAILED`), frames (on Apple hosts the IOSurface of the renderer's ring:
@@ -1036,6 +1041,24 @@ error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
 process`), and the window, the engine and the device runtime stay
 (`van_kernel_host_running()` stays nonzero). The kernel's state is
 discarded.
+The kernel's fatal end (the bridge's `fatal()`, which a panic reaches:
+UML's panic notifier calls `os_dump_core()`) ends the run, not the
+process, when it comes on a vCPU outside an engine run: the host logs
+`van-kernel: the kernel's fatal end on vCPU N: <message>; the run ends`,
+asks for a stop, which the other vCPUs take at their stop points (the
+panic stopped them already: the secondaries return to their carriers,
+vCPU 0 idles), and that vCPU stays parked until every vCPU in the kernel
+is parked or gone, then leaves; the run ends as a stop's does, within its
+bounds, and `van_kernel_host_run()` returns -1 with `the kernel panicked:
+<message>` (the message of the kernel's `Kernel panic - not syncing:`
+line; without one, the reason `fatal()` was given), and the process may
+run a kernel again. The launchers exit 1 with it. What still ends the
+process: a fatal end inside an engine run (the kernel's page provider
+runs in the middle of the engine's run), a vCPU that waited 120 s for
+another one's run to end (a TLB shootdown, `van-kernel: fatal: vCPU N
+waited ...`), and a fault outside the kernel's text (host code: the
+runtime, the device models, the renderer, the engine), which the host
+reports (`van-kernel: fatal SIGSEGV ...`) before the default action.
 `van_kernel_host_options.log` takes the host's and the kernel's log lines
 (else standard error), also those of a carrier that still runs after
 such a run returned. The

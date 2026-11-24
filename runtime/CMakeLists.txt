@@ -412,9 +412,13 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-stuck SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stuck
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-fatal SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 fatal
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         # The in-process guest (van/vm.h) on the same image
         # (tests/vm/test_vm_image.cpp): the boot thread's fault signals, the
-        # kernel's log of a vCPU that never left
+        # kernel's log of a vCPU that never left, a panic that fails the run
+        # and a start after it
         if(TARGET van_vm)
             add_executable(van-runtime-test-vm-image tests/vm/test_vm_image.cpp)
             target_link_libraries(van-runtime-test-vm-image PRIVATE van_vm)
@@ -425,6 +429,9 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
             van_add_test(NAME runtime-vm-darwin-image-stuck SUITE integration TIMEOUT 120
                 COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" stuck
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-fatal SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" fatal
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         endif()
     endif()
@@ -478,6 +485,8 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stop)
         van_add_test(NAME runtime-kernel-host-stuck SUITE unit TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stuck)
+        van_add_test(NAME runtime-kernel-host-fatal SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 fatal)
     endif()
 endif()
 
