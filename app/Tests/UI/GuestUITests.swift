@@ -183,6 +183,8 @@ final class GuestUITests: XCTestCase {
         XCTAssertLessThan(room.maxY, fullRoom.maxY - 100, "the guest screen's room above the keyboard")
         let raised = openPanel(app).frame
         XCTAssertLessThanOrEqual(raised.maxY, room.maxY + 1, "the panel above the keyboard: \(raised) in \(room)")
+        // (the glass's response to the tap settled)
+        Thread.sleep(forTimeInterval: 1.5)
         attach(XCUIScreen.main.screenshot(), "keyboard up")
         app.typeText(Self.latin)
         let typed = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
