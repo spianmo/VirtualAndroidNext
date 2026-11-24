@@ -36,11 +36,49 @@ struct GuestScreen: View {
     private static let compositionRoom: CGFloat = 64
 
     var body: some View {
-        // the room: the whole window (above the keyboard), edge to edge
-        GeometryReader { geo in
-            let room = GuestScreenRoom(size: geo.size, top: geo.safeAreaInsets.top,
-                                       leading: geo.safeAreaInsets.leading, bottom: geo.safeAreaInsets.bottom,
-                                       trailing: geo.safeAreaInsets.trailing)
+        // the safe area (the outer reader, inside it; also above the
+        // keyboard) and the room (the inner one: the whole window above the
+        // keyboard, edge to edge)
+        GeometryReader { outer in
+            let safeFrame = outer.frame(in: .global)
+            GeometryReader { geo in
+                screen(geo, room: GuestScreenRoom(size: geo.size, room: geo.frame(in: .global), safe: safeFrame))
+            }
+            .ignoresSafeArea(.container)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .background(ScreenMetricsReader { model.measured($0) })
+        .preferredColorScheme(.dark)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: .all)
+        .guestPortraitLock(iconAngle: $iconAngle, unlocked: settingsShown)
+        .environmentObject(stats)
+        .onAppear { stats.session = session }
+        .onChange(of: session.phase) { _, phase in
+            if phase != .running { keyboard = false }
+            guard restarting, phase == .stopped || phase == .failed else { return }
+            restarting = false
+            if phase == .stopped { model.restartGuest(session) }
+        }
+        .sheet(isPresented: $settingsShown) {
+            GuestSettingsSheet(power: power)
+                .environmentObject(session)
+                .environmentObject(model)
+                .environmentObject(stats)
+        }
+        .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
+        .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    /// The guest screen in its room: the display edge to edge, the rest in
+    /// the safe area
+    private func screen(_ geo: GeometryProxy, room: GuestScreenRoom) -> some View {
+        Group {
             let drawn = GuestDisplayGeometry(guest: session.guestSize, view: geo.size,
                                              fill: GuestDisplayGeometry.screenFill).displayRect
             let safe = room.safe
@@ -84,34 +122,6 @@ struct GuestScreen: View {
             .accessibilityIdentifier("guest.screen")
             // the safe area in the room, for the UI tests
             .accessibilityValue(Text(verbatim: room.safeAreaValue))
-        }
-        .ignoresSafeArea(.container)
-        .background(Color.black.ignoresSafeArea())
-        .background(ScreenMetricsReader { model.measured($0) })
-        .preferredColorScheme(.dark)
-        .statusBarHidden()
-        .persistentSystemOverlays(.hidden)
-        .defersSystemGestures(on: .all)
-        .guestPortraitLock(iconAngle: $iconAngle, unlocked: settingsShown)
-        .environmentObject(stats)
-        .onAppear { stats.session = session }
-        .onChange(of: session.phase) { _, phase in
-            if phase != .running { keyboard = false }
-            guard restarting, phase == .stopped || phase == .failed else { return }
-            restarting = false
-            if phase == .stopped { model.restartGuest(session) }
-        }
-        .sheet(isPresented: $settingsShown) {
-            GuestSettingsSheet(power: power)
-                .environmentObject(session)
-                .environmentObject(model)
-                .environmentObject(stats)
-        }
-        .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
-        .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK", role: .cancel) { message = nil }
-        } message: {
-            Text(message ?? "")
         }
     }
 

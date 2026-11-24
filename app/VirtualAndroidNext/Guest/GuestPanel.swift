@@ -111,6 +111,22 @@ struct GuestScreenRoom: Equatable, Sendable {
     var bottom: CGFloat = 0
     var trailing: CGFloat = 0
 
+    init(size: CGSize, top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0) {
+        self.size = size
+        self.top = top
+        self.leading = leading
+        self.bottom = bottom
+        self.trailing = trailing
+    }
+
+    /// A room of `size` at `room` and the safe area at `safe`, both in one
+    /// coordinate space (the window's): the insets are how far the safe
+    /// area is inside the room (none where it reaches past it)
+    init(size: CGSize, room: CGRect, safe: CGRect) {
+        self.init(size: size, top: max(safe.minY - room.minY, 0), leading: max(safe.minX - room.minX, 0),
+                  bottom: max(room.maxY - safe.maxY, 0), trailing: max(room.maxX - safe.maxX, 0))
+    }
+
     /// The safe area in the room's coordinates
     var safe: CGRect {
         let t = max(top, 0), l = max(leading, 0)

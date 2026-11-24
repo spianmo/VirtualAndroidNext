@@ -182,6 +182,19 @@ final class GuestScreenTests: XCTestCase {
         // insets larger than the room, a display outside it
         XCTAssertEqual(GuestScreenRoom(size: CGSize(width: 100, height: 50), top: 40, bottom: 40).safe.height, 0)
         XCTAssertEqual(room.safePart(of: CGRect(x: 500, y: 0, width: 10, height: 10)), room.safe)
+        // from the frames the guest screen reads (the window's coordinates):
+        // the room, the window, and the safe area inside it
+        let window = CGRect(x: 0, y: 0, width: 440, height: 956)
+        XCTAssertEqual(GuestScreenRoom(size: window.size, room: window,
+                                       safe: CGRect(x: 0, y: 62, width: 440, height: 860)), room)
+        // the keyboard up: the room and the safe area end at its top
+        let above = CGRect(x: 0, y: 0, width: 440, height: 600)
+        XCTAssertEqual(GuestScreenRoom(size: above.size, room: above,
+                                       safe: CGRect(x: 0, y: 62, width: 440, height: 538)).safe,
+                       CGRect(x: 0, y: 62, width: 440, height: 538))
+        // a safe area past the room (no insets): the room
+        XCTAssertEqual(GuestScreenRoom(size: window.size, room: window, safe: window.insetBy(dx: -5, dy: -5)).safe,
+                       window)
         // the guest screen's accessibility value, which the UI tests read
         XCTAssertEqual(room.safeAreaValue, "safe area 0.0 62.0 440.0 860.0")
         XCTAssertEqual(GuestScreenRoom.safeArea(fromValue: room.safeAreaValue), room.safe)
