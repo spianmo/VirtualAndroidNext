@@ -36,10 +36,13 @@ enum GuestCutout {
 
     /// Whether `display`, drawn aspect-fit and centred in the window of
     /// `screen`, reaches into the window's top inset (by more than half a
-    /// point): the guest needs to know of the cutout. False without a
-    /// measured screen or a top inset, and for an unusable size.
+    /// point) where that is a sensor housing's (deeper than the status
+    /// bar's, ScreenMetrics.statusBarInset): the guest needs to know of the
+    /// cutout. False without a measured screen or a sensor housing (an
+    /// iPad, an iPhone with a home button), and for an unusable size.
     static func needed(_ display: DisplayChoice, screen: ScreenMetrics?) -> Bool {
-        guard let screen, screen.top > 0.5, screen.width > 0, screen.height > 0 else { return false }
+        guard let screen, screen.top > ScreenMetrics.statusBarInset + 0.5, screen.width > 0, screen.height > 0
+        else { return false }
         let wh = display.skin.split(separator: "x").compactMap { Double($0) }
         guard wh.count == 2, wh[0] > 0, wh[1] > 0 else { return false }
         let scale = min(screen.width / wh[0], screen.height / wh[1])

@@ -26,6 +26,8 @@ final class GuestScreenTests: XCTestCase {
     static let iPhone16e = ScreenMetrics(pixelWidth: 1170, width: 390, height: 844, top: 47, bottom: 34)
     /// a home button: no insets
     static let se = ScreenMetrics(pixelWidth: 750, width: 375, height: 667)
+    /// an iPad: the status bar's inset alone at the top
+    static let iPadPro13 = ScreenMetrics(pixelWidth: 2064, width: 1032, height: 1376, top: 24, bottom: 20)
 
     func testFitThisScreen() throws {
         struct Case {
@@ -41,9 +43,7 @@ final class GuestScreenTests: XCTestCase {
             Case(name: "iPhone 16e", metrics: Self.iPhone16e, skin: "1080x2336", density: 440),
             // narrower than 1080 pixels: at most the screen's width, a multiple of 8
             Case(name: "iPhone SE", metrics: Self.se, skin: "736x1312", density: 320),
-            Case(name: "iPad Pro 13-inch", metrics: ScreenMetrics(pixelWidth: 2064, width: 1032, height: 1376,
-                                                                 top: 24, bottom: 20),
-                 skin: "1080x1440", density: 160),
+            Case(name: "iPad Pro 13-inch", metrics: Self.iPadPro13, skin: "1080x1440", density: 160),
         ]
         for c in cases {
             let fit = try XCTUnwrap(c.metrics.fit, c.name)
@@ -80,6 +80,41 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: 0, height: 844).fit, "no window")
         XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: .nan, height: 844).fit)
         XCTAssertNil(ScreenMetrics(pixelWidth: 1170, width: 390, height: .infinity).fit)
+    }
+
+    /// A window no width fits within a point (none of the iPhones' and
+    /// iPads' full screens, but a window such as 523 x 1043 points): the
+    /// width that falls the least short, aspect-fit with a bar that thin,
+    /// not the interpreter's default size
+    func testFitThisScreenClosest() throws {
+        let odd = ScreenMetrics(pixelWidth: 1046, width: 523, height: 1043)
+        let fit = try XCTUnwrap(odd.fit, "a fitted display")
+        let wh = fit.skin.split(separator: "x").compactMap { Int($0) }
+        XCTAssertEqual(wh.count, 2)
+        XCTAssertEqual(wh[0] % 8, 0)
+        XCTAssertEqual(wh[1] % 8, 0)
+        XCTAssertNotEqual(fit.skin, "720x1280")
+        XCTAssertEqual(fit.note, AppSettings.fitNote)
+        let short = odd.slack(width: wh[0], height: wh[1])
+        XCTAssertGreaterThanOrEqual(short, ScreenMetrics.fitSlack, "no width fits within a point")
+        // every candidate (each width from the widest down, its two heights)
+        // falls at least as short; of those as short, it is the widest
+        var w = min(odd.pixelWidth, ScreenMetrics.maxWidth) / 8 * 8
+        while w >= 320 {
+            let exact = Double(w) * odd.height / odd.width
+            for h in [Int(exact / 8) * 8, Int(exact / 8) * 8 + 8] {
+                let other = odd.slack(width: w, height: h)
+                XCTAssertGreaterThanOrEqual(other, ScreenMetrics.fitSlack, "\(w)x\(h)")
+                XCTAssertGreaterThanOrEqual(other, short, "\(w)x\(h)")
+                if other == short { XCTAssertLessThanOrEqual(w, wh[0], "the widest of the closest") }
+            }
+            w -= 8
+        }
+        XCTAssertLessThan(short, 2, "a thin bar")
+        // its density as for any fitted display: the one nearest 160 dpi
+        // times pixels per point
+        let ideal = Double(wh[0]) * 160 / odd.width
+        XCTAssertEqual(fit.density, ScreenMetrics.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) })
     }
 
     func testPortraitWindowMetrics() throws {
@@ -147,6 +182,20 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertFalse(GuestCutout.needed(choice("1080x1920"), screen: Self.pro17Max), "16:9: below the island")
         XCTAssertFalse(GuestCutout.needed(choice("720x1280"), screen: Self.pro17Max))
         XCTAssertFalse(GuestCutout.needed(try XCTUnwrap(Self.se.fit), screen: Self.se), "no sensor housing")
+        // an iPad: its top inset is the status bar's (24 points), no
+        // sensor housing, though the display reaches under it
+        let iPadFit = try XCTUnwrap(Self.iPadPro13.fit)
+        XCTAssertEqual(iPadFit.skin, "1080x1440")
+        XCTAssertFalse(GuestCutout.needed(iPadFit, screen: Self.iPadPro13), "an iPad")
+        XCTAssertEqual(GuestCutout.props(iPadFit, screen: Self.iPadPro13), [:])
+        let iPadMini = ScreenMetrics(pixelWidth: 1488, width: 744, height: 1133, top: 24, bottom: 20)
+        XCTAssertFalse(GuestCutout.needed(try XCTUnwrap(iPadMini.fit), screen: iPadMini), "an iPad mini")
+        // a home button with the status bar's inset kept: none
+        let seInset = ScreenMetrics(pixelWidth: 750, width: 375, height: 667, top: 20)
+        XCTAssertFalse(GuestCutout.needed(try XCTUnwrap(seInset.fit), screen: seInset))
+        // just deeper than the status bar's: a housing
+        let housing = ScreenMetrics(pixelWidth: 1170, width: 390, height: 844, top: 25, bottom: 34)
+        XCTAssertTrue(GuestCutout.needed(try XCTUnwrap(housing.fit), screen: housing))
         XCTAssertFalse(GuestCutout.needed(fit, screen: nil), "not measured")
         XCTAssertFalse(GuestCutout.needed(choice("fit"), screen: Self.pro17Max), "no size")
         XCTAssertEqual(GuestCutout.props(fit, screen: Self.pro17Max),
@@ -195,11 +244,9 @@ final class GuestScreenTests: XCTestCase {
         // a safe area past the room (no insets): the room
         XCTAssertEqual(GuestScreenRoom(size: window.size, room: window, safe: window.insetBy(dx: -5, dy: -5)).safe,
                        window)
-        // the guest screen's accessibility value, which the UI tests read
+        // the guest screen's accessibility value with -VANSafeAreaValue,
+        // which the UI tests read
         XCTAssertEqual(room.safeAreaValue, "safe area 0.0 62.0 440.0 860.0")
-        XCTAssertEqual(GuestScreenRoom.safeArea(fromValue: room.safeAreaValue), room.safe)
-        XCTAssertNil(GuestScreenRoom.safeArea(fromValue: "safe area 1 2 3"))
-        XCTAssertNil(GuestScreenRoom.safeArea(fromValue: ""))
     }
 
     func testDisplayChoiceSettings() throws {
@@ -375,6 +422,17 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(LaunchOptions.fromArguments(defaults).panelIdleSeconds, 10)
         defaults.set(-5, forKey: "VANPanelIdleSeconds")
         XCTAssertEqual(LaunchOptions.fromArguments(defaults).panelIdleSeconds, 0)
+    }
+
+    /// -VANSafeAreaValue (Debug builds): the guest screen's accessibility
+    /// value is its safe area only with it
+    func testSafeAreaValueLaunchArgument() throws {
+        let name = "GuestScreenTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(LaunchOptions.fromArguments(defaults).safeAreaValue, "off by default")
+        defaults.set(true, forKey: "VANSafeAreaValue")
+        XCTAssertTrue(LaunchOptions.fromArguments(defaults).safeAreaValue)
     }
 
     /// The statistics: the CPU share of all cores between samples, its

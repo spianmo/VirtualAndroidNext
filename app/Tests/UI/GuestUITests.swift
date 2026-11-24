@@ -17,7 +17,8 @@
 // guest's display cutout and status bar reach below the sensor housing and
 // its status bar clock and navigation keys are on the screen, the clock
 // beside the housing and inside the rounded corner (uiautomator; a
-// screenshot); the panel's room is the window's safe area. The control
+// screenshot); the panel's room is the window's safe area (the guest
+// screen's value with -VANSafeAreaValue). The control
 // panel collapses into its handles after the launch argument's idle time
 // and at a touch on the display, opens from its handles, and moves with a
 // vertical drag; the guest screen closed (Close, in the power menu) and
@@ -101,7 +102,7 @@ final class GuestUITests: XCTestCase {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
-                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle))]
+                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANSafeAreaValue", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
@@ -271,14 +272,18 @@ final class GuestUITests: XCTestCase {
         let clock = onScreen(try XCTUnwrap(Self.node(laidOut.last, "com.android.systemui:id/clock"), "the clock"))
         XCTAssertTrue(window.contains(clock), "the clock at \(clock) on the screen \(window)")
         XCTAssertFalse(clock.intersects(housing), "the clock at \(clock) beside the housing \(housing)")
-        // clear of the screen's rounded corner: inside a corner of 62 points
-        // (without SystemUI's padding the clock is 4 points from the edge,
-        // outside it)
-        let radius: CGFloat = 62
+        // clear of the screen's rounded corner: the clock view's top
+        // leading corner inside a corner of 62 points, give or take 3 (the
+        // view's box has the text's padding, and the screen's continuous
+        // corner is outside a circle of its radius towards its middle;
+        // 62.0 on an iPhone 17 Pro, 59.5 on a Pro Max; without SystemUI's
+        // padding the clock is 4 dp from the edge, over 70 points away)
+        let radius: CGFloat = 62, give: CGFloat = 3
         let corner = CGPoint(x: window.minX + radius, y: window.minY + radius)
         let topLeft = CGPoint(x: clock.minX - corner.x, y: clock.minY - corner.y)
-        XCTAssertTrue(topLeft.x >= 0 || topLeft.y >= 0 || (topLeft.x * topLeft.x + topLeft.y * topLeft.y).squareRoot() <= radius,
-                      "the clock at \(clock) inside the screen's rounded corner")
+        let distance = (topLeft.x * topLeft.x + topLeft.y * topLeft.y).squareRoot()
+        XCTAssertTrue(topLeft.x >= 0 || topLeft.y >= 0 || distance <= radius + give,
+                      "the clock at \(clock) inside the screen's rounded corner (\(distance) points from its centre)")
         for key in keys {
             let rect = onScreen(try XCTUnwrap(Self.navigationKey(laidOut.last, key), key))
             XCTAssertTrue(window.contains(rect), "\(key) at \(rect) on the screen \(window)")

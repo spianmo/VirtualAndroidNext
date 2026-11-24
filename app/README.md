@@ -130,15 +130,17 @@ runs but not across a key, a paste or a tap), `GuestSessionTests`
 the start, a frame's surface in use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
 (Fit this screen for five screens filling their whole windows less
-than a point short, the next width up not fitting; the window's metrics
-and their old form, the safe area alone, read from `settings.json`; the
-display cutout where the display reaches under the top inset, and the
-prepare's `props`; the guest screen's room and its safe area; the
+than a point short, the next width up not fitting, and a window no width
+fits within a point getting the closest; the window's metrics and their
+old form, the safe area alone, read from `settings.json`; the display
+cutout where the display reaches under a sensor housing's top inset, none
+for an iPad's or a home button's status bar inset, and the prepare's
+`props`; the guest screen's room and its safe area; the
 iPhone's default display, an explicit one kept and the old default
 migrated; the panel's collapse by its timer, at a touch on the display,
 never under VoiceOver; its track clamped above the keyboard and the
 composition, its position kept; its icons' angle;
-`-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
+`-VANPanelIdleSeconds`, `-VANSafeAreaValue`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
 `Model`, `Guest` and `GuestVM`.
@@ -496,12 +498,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   (uiautomator, every read from a dump written anew; a screenshot); the
   guest screen's room the whole window and the default display filling
   it edge to edge, each edge within a point of the window's, the panel's
-  room the window's safe area; the guest's display cutout
+  room the window's safe area (`-VANSafeAreaValue`); the guest's display cutout
   (`dumpsys window displays`) and status bar (its `statusBars` frame) at
   least as deep as the window's top inset, and its clock and Back and
   Home keys (uiautomator, every window) on the screen, the clock clear
   of the middle 40 % above the top inset (the sensor housing) and inside
-  a rounded corner of 62 points (a screenshot); the panel's keys, 44
+  a rounded corner of 62 points, give or take 3 for the clock view's
+  padded box (a screenshot); the panel's keys, 44
   points high at least, at the trailing edge (a screenshot), collapsed
   into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
@@ -851,7 +854,7 @@ prepare delivers exactly the current ones:
 | SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
-| (no setting) | the display's cutout | `props`: `vendor.overlay.theme` = `com.android.internal.display.cutout.emulation.emu01;com.android.systemui.emulation.pixel_8_pro` when the display, drawn edge to edge, reaches under the window's top inset (`GuestCutout`), else none |
+| (no setting) | the display's cutout | `props`: `vendor.overlay.theme` = `com.android.internal.display.cutout.emulation.emu01;com.android.systemui.emulation.pixel_8_pro` when the display, drawn edge to edge, reaches under the window's top inset and that inset is a sensor housing's, deeper than 24 points (`GuestCutout`), else none |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
 display that fills the whole screen, edge to edge (under the sensor
@@ -862,7 +865,11 @@ point short of the portrait window both ways; at the standard density
 nearest to the one that makes Android as many dp wide as the window is
 points wide (an iPhone 17 Pro Max: 1072 × 2328 at 400 dpi, 1080 wide
 would fall 1.04 points short; an iPhone 17 Pro: 1080 × 2352 at 420; an
-iPhone 16e: 1080 × 2336 at 440; an iPhone SE: 736 × 1312 at 320). The app
+iPhone 16e: 1080 × 2336 at 440; an iPhone SE: 736 × 1312 at 320). A
+window no width fits within a point (none of the iPhones' or iPads'
+whole screens; a window such as 523 × 1043 points) gets the width that
+falls the least short, the widest of those, aspect-fit with a bar that
+thin. The app
 measures its window in portrait (`ScreenMetricsReader`: the root view at
 launch, the guest screen): its size, its safe-area insets and the screen's
 pixels across, kept in `settings.json` (`screen`: `pixelWidth`, `width`,
@@ -870,13 +877,10 @@ pixels across, kept in `settings.json` (`screen`: `pixelWidth`, `width`,
 area alone, `safeWidth` and `safeHeight`, read as a window of that size
 without insets until the next measurement, at launch); until then the
 fitted display is 720 × 1280 at 320 dpi. An instance prepared with the
-earlier fitted size gets the new one at its next start in a new app
-process: a start of another display size in the process that already ran
-the guest does not work yet (the renderer keeps its first size), so after
-the display changes reopen the app before the start. The cutout (Guest
-screen) goes with the display: a display that reaches under the window's
-top inset has it, one drawn below the inset (such as 1080 × 1920 on an
-iPhone 17 Pro Max) has none. A display picked in Settings or in the
+earlier fitted size gets the new one at its next start. The cutout (Guest
+screen) goes with the display: a display that reaches under a sensor
+housing's top inset has it, one drawn below the inset (such as 1080 ×
+1920 on an iPhone 17 Pro Max) has none. A display picked in Settings or in the
 guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
@@ -922,11 +926,13 @@ tabs), as on a phone whose whole screen is Android's:
   frame (`guest.display`) is the drawn rectangle. With the iOS keyboard
   shown the room ends above the keyboard and the display shrinks into
   it. The panel, the statistics and the composition stay in the
-  window's safe area (`GuestScreenRoom`; `guest.screen`'s accessibility
-  value is `safe area <x> <y> <width> <height>` in its points, which the
-  UI tests read).
+  window's safe area (`GuestScreenRoom`; with `-VANSafeAreaValue`,
+  `guest.screen`'s accessibility value is `safe area <x> <y> <width>
+  <height>` in its points, which the UI tests read).
 - Display cutout, as on a phone with one: a display that reaches under
-  the window's top inset (a Dynamic Island, a notch) is booted with two
+  the window's top inset where that is a sensor housing's (a Dynamic
+  Island, a notch: deeper than 24 points, the status bar's inset of an
+  iPad or an iPhone with a home button, which get none) is booted with two
   of the image's emulation overlays named as Android's default overlays
   (`GuestCutout`: the boot property `vendor.overlay.theme`, Launch
   options): the framework's emulator cutout,
@@ -1043,6 +1049,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
+| `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic

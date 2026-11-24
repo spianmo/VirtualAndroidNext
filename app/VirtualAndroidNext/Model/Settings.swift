@@ -209,31 +209,43 @@ struct ScreenMetrics: Codable, Equatable, Sendable {
     /// Points the fitted display, drawn aspect-fit, may fall short of the
     /// window in each direction (less than)
     static let fitSlack = 1.0
+    /// The top inset of a screen without a sensor housing: the status bar's
+    /// alone, at most this many points (an iPad's, an iPhone with a home
+    /// button)
+    static let statusBarInset = 24.0
 
     /// The display that fills the whole window, edge to edge: the widest
     /// width of at most the screen's pixels and 1080, a multiple of 8, whose
     /// height (the multiple of 8 nearest the window's aspect, else the
     /// other neighbour) draws it aspect-fit less than a point short of the
-    /// window both ways; its density the standard one nearest to the
-    /// density that gives Android as many dp across as the window has
-    /// points (the guest's controls as large as iOS's). nil for an unusable
-    /// size.
+    /// window both ways (where no width does, the one that falls the least
+    /// short, the widest of those: aspect-fit, a bar of that much); its
+    /// density the standard one nearest to the density that gives Android
+    /// as many dp across as the window has points (the guest's controls as
+    /// large as iOS's). nil for an unusable size.
     var fit: DisplayChoice? {
         guard pixelWidth >= 320, width.isFinite, height.isFinite, width >= 100, height >= 100 else { return nil }
         var w = min(pixelWidth, Self.maxWidth) / 8 * 8
+        var closest: (w: Int, h: Int, slack: Double)?
         while w >= 320 {
             let exact = Double(w) * height / width
             let below = Int(exact / 8) * 8
             let heights = [below, below + 8].filter { $0 > 0 }
                 .sorted { abs(Double($0) - exact) < abs(Double($1) - exact) }
-            if let h = heights.first(where: { slack(width: w, height: $0) < Self.fitSlack }) {
-                let ideal = Double(w) * 160 / width
-                let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
-                return DisplayChoice(skin: "\(w)x\(h)", density: density, note: AppSettings.fitNote)
+            for h in heights {
+                let short = slack(width: w, height: h)
+                if short < Self.fitSlack { return choice(width: w, height: h) }
+                if short < closest?.slack ?? .infinity { closest = (w, h, short) }
             }
             w -= 8
         }
-        return nil
+        return closest.map { choice(width: $0.w, height: $0.h) }
+    }
+
+    private func choice(width w: Int, height h: Int) -> DisplayChoice {
+        let ideal = Double(w) * 160 / width
+        let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
+        return DisplayChoice(skin: "\(w)x\(h)", density: density, note: AppSettings.fitNote)
     }
 
     /// Points a display of w x h pixels drawn aspect-fit in the window falls
@@ -253,7 +265,7 @@ struct ScreenMetrics: Codable, Equatable, Sendable {
     static func portrait(width: Double, height: Double, insets: (top: Double, left: Double, bottom: Double, right: Double),
                          pixelWidth: Int, statusBarShown: Bool) -> ScreenMetrics? {
         guard height >= width, width > 0 else { return nil }
-        let top = statusBarShown && insets.top <= 24 ? 0 : insets.top
+        let top = statusBarShown && insets.top <= statusBarInset ? 0 : insets.top
         return ScreenMetrics(pixelWidth: pixelWidth, width: width, height: height, top: top, left: insets.left,
                              bottom: insets.bottom, right: insets.right)
     }
@@ -466,6 +478,8 @@ enum LaunchOptionNotes {
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
 ///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
 ///                              touch on it (0: never by itself; default 4)
+///   -VANSafeAreaValue YES      the guest screen's accessibility value is its safe area
+///                              (GuestScreenRoom.safeAreaValue, which the UI tests read)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -476,6 +490,7 @@ struct LaunchOptions: Equatable, Sendable {
     var resetData = false
     /// nil: the panel's default
     var panelIdleSeconds: Double?
+    var safeAreaValue = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -501,6 +516,7 @@ struct LaunchOptions: Equatable, Sendable {
             o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
         }
         o.resetData = defaults.bool(forKey: "VANResetData")
+        o.safeAreaValue = defaults.bool(forKey: "VANSafeAreaValue")
         return o
 #else
         return LaunchOptions()

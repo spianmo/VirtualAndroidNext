@@ -120,8 +120,8 @@ struct GuestScreen: View {
             .frame(width: geo.size.width, height: geo.size.height)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("guest.screen")
-            // the safe area in the room, for the UI tests
-            .accessibilityValue(Text(verbatim: room.safeAreaValue))
+            // the safe area in the room, for the UI tests (-VANSafeAreaValue)
+            .accessibilityValue(Text(verbatim: model.launchOptions.safeAreaValue ? room.safeAreaValue : ""))
         }
     }
 
