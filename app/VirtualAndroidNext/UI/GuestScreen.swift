@@ -133,6 +133,9 @@ struct GuestScreen: View {
                     .accessibilityIdentifier("guest.error")
                 Button("Export log bundle") { exportLogs() }
                     .buttonStyle(.borderedProminent)
+                    // white on the accent's fill shade (the root's tint is its
+                    // text shade, light in dark mode)
+                    .tint(Theme.accent)
                     .accessibilityIdentifier("guest.exportLogs")
             }
             .padding(24)
