@@ -706,10 +706,11 @@ to the run in progress.
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
   1; runtime/README.md, The Wi-Fi); off, its radio finds no network.
-- Fingerprint: the guest screen's fingerprint button touches the guest's
-  sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
-  ID or Touch ID passed (or at once where neither is set up), finger 2
-  when they failed, none when the check was cancelled.
+- Fingerprint: the fingerprint key of the guest screen's panel
+  (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
+  the guest's sensor (`van_vm_fingerprint_touch()`, half a second):
+  finger 1 after Face ID or Touch ID passed (or at once where neither is
+  set up), finger 2 when they failed, none when the check was cancelled.
 - Time zone: every prepare passes the device's (`TimeZone.current`) as
   `timezone` (Launch options), which the guest takes as
   `persist.sys.timezone`.
