@@ -5,9 +5,10 @@
 # runtime/README.md, Host bridges): an installed stock image (default API
 # 37.0) booted by van-run-bridges, van-run with the synthetic host of
 # tests/bridges/test_host.cpp (a camera, motion sensors, a fix, battery
-# steps), with the app's defaults (no hardware timeout multiplier, as
-# GuestSession prepares an instance; --low-window and 4 vCPUs as on an
-# iPhone are the caller's), SELinux enforcing; then stages, each checked
+# steps, a speaker and a microphone), with the app's defaults (no
+# hardware timeout multiplier, as GuestSession prepares an instance;
+# --low-window and 4 vCPUs as on an iPhone are the caller's), SELinux
+# enforcing; then stages, each checked
 # with the guest's own tools over the adb forward (runtime/scripts/
 # adb.py) and tests/bridges/bridges-check.py:
 #
@@ -35,6 +36,21 @@
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   audio-out
+#            guest-probe plays 4 s of a 1 kHz tone through AAudio (the
+#            guest's audio HAL on the board's virtio-snd: card 0, device
+#            0); the synthetic host's speaker gets the frames and at least
+#            1 s of the tone in its 20 ms windows; dumpsys
+#            media.audio_flinger meanwhile has the speaker's output thread
+#            out of standby; the HAL never fell back to its null sink or
+#            tone source (logcat)
+#   audio-in guest-probe records 4 s through AAudio (as the shell, or as
+#            root where the shell's capture is refused or silenced) while
+#            the synthetic host feeds its microphone a 1 kHz tone: the
+#            capture is the tone (its RMS, at least 1 s of it in 20 ms
+#            windows); dumpsys media.audio_flinger meanwhile has an input
+#            thread on the built-in microphone out of standby; no HAL
+#            fallback
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
 #            report but the known failures of PLAN items not done yet
 #            (Bluetooth: no controller, so no Bluetooth in the kernel and
@@ -47,7 +63,8 @@
 #            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
 #            no guest shutdown) ends the run within 120 s; the runtime
 #            turned both off at the run's end and nothing the run turned
-#            on is left on (runtime.log); it ends the run, so it is last
+#            on is left on (runtime.log; also its sound card's counts); it
+#            ends the run, so it is last
 #
 #   android-bridges-test.sh (--work <kernel work dir> | --kernel <freestanding image>)
 #                           --launcher <van-run-bridges> --image <installed image dir>
@@ -57,7 +74,8 @@
 #
 # --work builds the freestanding kernel there as android-boot-test.sh
 # --freestanding does (its kernel-src from the series). Aarch64 Linux with
-# Mesa's EGL (the renderer on llvmpipe), clang and ld for the probe, and
+# Mesa's EGL (the renderer on llvmpipe), clang and ld for the probe (linked
+# against the guest's libc.so, libm.so, libandroid.so and libaaudio.so), and
 # Python's Pillow for the photo. Every wait is bounded; a guest that does
 # not answer adb twice in a row fails at once, and so does a kernel that
 # exits before the offs stage. Exit status 0 on success, 1 on a failure,
@@ -69,7 +87,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="camera sensors gps battery health offs"
+vcpus=4 low_window=0 stages="camera sensors gps battery audio-out audio-in health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -94,7 +112,9 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
+	case $s in camera|sensors|gps|battery|audio-out|audio-in|health|offs) ;;
+	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
+	esac
 done
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
@@ -363,11 +383,13 @@ guest_probe() {
 	rm -rf "$p"
 	mkdir -p "$p"
 	adb_to 'cat /apex/com.android.runtime/lib64/bionic/libc.so' "$p/libc.so"
+	adb_to 'cat /apex/com.android.runtime/lib64/bionic/libm.so' "$p/libm.so"
 	adb_to 'cat /system/lib64/libandroid.so' "$p/libandroid.so"
+	adb_to 'cat /system/lib64/libaaudio.so' "$p/libaaudio.so"
 	"$cc" --target=aarch64-linux-android30 -O2 -fPIE -fno-stack-protector -fno-builtin -ffreestanding \
 		-Wall -Wextra -Werror -c "$here/bridges/guest_probe.c" -o "$p/probe.o"
 	"$ld" -pie -z now -z noexecstack --hash-style=both --dynamic-linker /system/bin/linker64 --allow-shlib-undefined \
-		-s -o "$p/guest-probe" "$p/probe.o" "$p/libc.so" "$p/libandroid.so"
+		-s -o "$p/guest-probe" "$p/probe.o" "$p/libc.so" "$p/libm.so" "$p/libandroid.so" "$p/libaaudio.so"
 	# into the guest, base64 in pieces through the shell
 	base64 -w0 "$p/guest-probe" >"$p/probe.b64"
 	adb 'rm -f /data/local/tmp/guest-probe /data/local/tmp/guest-probe.b64' >/dev/null
@@ -427,6 +449,48 @@ stage_battery() {
 	say "battery: PASS"
 }
 
+# guest-probe's AAudio stream ($1: play or record, as $2: shell or root) of
+# 4 s into $out/$1.txt, with dumpsys media.audio_flinger 2 s into it in
+# $out/flinger-$1.txt
+audio_probe() {
+	local running cmd="/data/local/tmp/guest-probe $1 4"
+	[ "$2" = shell ] || cmd="su 0 $cmd"
+	(adb "$cmd" >"$out/$1.txt") &
+	running=$!
+	sleep 2
+	adb 'dumpsys media.audio_flinger' >"$out/flinger-$1.txt"
+	wait "$running" || true
+	alive
+}
+
+stage_audio_out() {
+	local from
+	guest_probe
+	from=$(wc -l <"$logs/kernel.log")
+	audio_probe play shell
+	sleep 2  # the speaker's last half seconds
+	tail -n +"$((from + 1))" "$logs/kernel.log" | grep -a '^van-run-bridges: audio' >"$out/speaker.txt" || true
+	python3 -I -B "$check" audio-out "$out/play.txt" "$out/speaker.txt" --flinger "$out/flinger-play.txt" \
+		--logcat "$logs/logcat.log" || fail "audio-out"
+	say "audio-out: PASS"
+}
+
+stage_audio_in() {
+	local who=shell
+	guest_probe
+	audio_probe record shell
+	if ! grep -q 'result AAUDIO_OK' "$out/record.txt" || grep -q ' rms 0\.0 ' "$out/record.txt"; then
+		# the shell's capture refused or silenced: as root (a userdebug image)
+		say "audio-in: as the shell: $(cat "$out/record.txt")"
+		who=root
+		audio_probe record root
+	fi
+	say "audio-in: the capture as $who"
+	python3 -I -B "$check" audio-in "$out/record.txt" --flinger "$out/flinger-record.txt" \
+		--logcat "$logs/logcat.log" --host "$logs/kernel.log" || fail "audio-in"
+	say "audio-in: PASS"
+}
+
 stage_health() {
 	local t=$((booted + 90))
 	# every process's CPU time, 30 s apart, once the boot's own work
@@ -462,13 +526,14 @@ stage_offs() {
 	say "the run ended: $(tail -n 1 "$scratch/run.out")"
 	grep -q '^van-rt: stopped' "$logs/runtime.log" || fail "the runtime did not stop"
 	python3 -I -B "$check" offs "$logs/runtime.log" --at-end "camera 0" --at-end location || fail "offs"
-	grep -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\)" "$logs/kernel.log" |
-		sed 's/^/android-bridges-test: host: /' | head -n 8
+	grep -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\|audio \(in\|out\) off\)" \
+		"$logs/kernel.log" | sed 's/^/android-bridges-test: host: /' | head -n 10
+	grep -h '^van-rt: sound: ' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	say "offs: PASS"
 }
 
 for s in $stages; do
 	alive
-	"stage_$s"
+	"stage_${s//-/_}"
 done
 say "PASS ($stages; $vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux)"

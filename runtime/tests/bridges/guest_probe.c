@@ -2,9 +2,9 @@
 /*
  * guest-probe: a guest program of the bridges boot test (tests/
  * android-bridges-test.sh), which builds it at test time against the
- * running image's own libc.so and libandroid.so (no NDK: the declarations
- * below are the NDK's stable C ABI of <android/sensor.h> and
- * <android/looper.h>).
+ * running image's own libc.so, libm.so, libandroid.so and libaaudio.so
+ * (no NDK: the declarations below are the NDK's stable C ABI of
+ * <android/sensor.h>, <android/looper.h> and <aaudio/AAudio.h>).
  *
  *   guest-probe sensors [seconds]
  *       a client of the guest's sensor service: registers the
@@ -12,6 +12,19 @@
  *       the seconds given (default 10), then prints one line per sensor
  *       type (n 0: the sensor is missing or sent nothing):
  *         probe: type <t> events <n> last <v0> <v1> <v2> name <name>
+ *   guest-probe play [seconds] [rate] [channels]
+ *       an AAudio output stream (S16, shared, default 3 s at 48000 Hz,
+ *       2 channels) that plays a 1 kHz tone at half of full scale on every
+ *       channel, written blocking; then
+ *         probe: play rate <r> channels <c> frames <n> xruns <x> result <text>
+ *   guest-probe record [seconds] [rate] [channels]
+ *       an AAudio input stream (S16, shared, default 3 s at 48000 Hz, 1
+ *       channel), read blocking; of what came after its first half
+ *       second, channel 0's RMS, the share of its power at 1 kHz
+ *       (Goertzel; a pure tone 1.0) and its 20 ms windows: those with an
+ *       RMS of at least 1000 and at least 0.9 of their power at 1 kHz
+ *       are "tonal":
+ *         probe: record rate <r> channels <c> frames <n> rms <v> tone1k <f> windows <w> tonal <t> xruns <x> result <text>
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -43,6 +56,30 @@ long ASensorEventQueue_getEvents(ASensorEventQueue *queue, Event *events, size_t
 const char *ASensor_getName(const ASensor *sensor);
 ALooper *ALooper_prepare(int opts);
 int ALooper_pollOnce(int timeout_ms, int *fd, int *events, void **data);
+/* <aaudio/AAudio.h> */
+typedef struct AAudioStreamBuilderStruct AAudioStreamBuilder;
+typedef struct AAudioStreamStruct AAudioStream;
+enum { kAAudioOutput = 0, kAAudioInput = 1, kAAudioI16 = 1, kAAudioShared = 1 };
+int32_t AAudio_createStreamBuilder(AAudioStreamBuilder **builder);
+void AAudioStreamBuilder_setDirection(AAudioStreamBuilder *builder, int32_t direction);
+void AAudioStreamBuilder_setSampleRate(AAudioStreamBuilder *builder, int32_t rate);
+void AAudioStreamBuilder_setChannelCount(AAudioStreamBuilder *builder, int32_t channels);
+void AAudioStreamBuilder_setFormat(AAudioStreamBuilder *builder, int32_t format);
+void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder *builder, int32_t mode);
+int32_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *builder, AAudioStream **stream);
+int32_t AAudioStreamBuilder_delete(AAudioStreamBuilder *builder);
+int32_t AAudioStream_requestStart(AAudioStream *stream);
+int32_t AAudioStream_requestStop(AAudioStream *stream);
+int32_t AAudioStream_close(AAudioStream *stream);
+int32_t AAudioStream_write(AAudioStream *stream, const void *buffer, int32_t frames, int64_t timeout_ns);
+int32_t AAudioStream_read(AAudioStream *stream, void *buffer, int32_t frames, int64_t timeout_ns);
+int32_t AAudioStream_getSampleRate(AAudioStream *stream);
+int32_t AAudioStream_getChannelCount(AAudioStream *stream);
+int32_t AAudioStream_getXRunCount(AAudioStream *stream);
+const char *AAudio_convertResultToText(int32_t result);
+double sin(double x);
+double cos(double x);
+double sqrt(double x);
 int printf(const char *format, ...);
 long time(long *t);
 int atoi(const char *s);
@@ -96,12 +133,160 @@ static int sensors(long seconds)
 	return 0;
 }
 
+static const double kPi = 3.14159265358979323846;
+
+static AAudioStream *open_stream(int32_t direction, int32_t rate, int32_t channels, int32_t *result)
+{
+	AAudioStreamBuilder *b = 0;
+	AAudioStream *stream = 0;
+	*result = AAudio_createStreamBuilder(&b);
+	if (*result != 0)
+		return 0;
+	AAudioStreamBuilder_setDirection(b, direction);
+	AAudioStreamBuilder_setSampleRate(b, rate);
+	AAudioStreamBuilder_setChannelCount(b, channels);
+	AAudioStreamBuilder_setFormat(b, kAAudioI16);
+	AAudioStreamBuilder_setSharingMode(b, kAAudioShared);
+	*result = AAudioStreamBuilder_openStream(b, &stream);
+	AAudioStreamBuilder_delete(b);
+	if (*result == 0 && (*result = AAudioStream_requestStart(stream)) != 0) {
+		AAudioStream_close(stream);
+		stream = 0;
+	}
+	return *result == 0 ? stream : 0;
+}
+
+enum { kChunk = 480, kMaxChannels = 2 };
+
+static int play(long seconds, int32_t rate, int32_t channels)
+{
+	int32_t r = 0;
+	AAudioStream *s = open_stream(kAAudioOutput, rate, channels, &r);
+	if (!s) {
+		printf("probe: play rate %d channels %d frames 0 xruns 0 result %s\n", rate, channels,
+		       AAudio_convertResultToText(r));
+		return 1;
+	}
+	rate = AAudioStream_getSampleRate(s);
+	channels = AAudioStream_getChannelCount(s);
+	if (channels < 1 || channels > kMaxChannels)
+		channels = 1;
+	static int16_t pcm[kChunk * kMaxChannels];
+	long frames = 0;
+	const long total = seconds * rate;
+	double phase = 0;
+	const double step = 2 * kPi * 1000.0 / rate;
+	while (frames < total) {
+		for (int i = 0; i < kChunk; i++) {
+			const int16_t v = (int16_t)(16383 * sin(phase));
+			for (int c = 0; c < channels; c++)
+				pcm[i * channels + c] = v;
+			phase += step;
+			if (phase > 2 * kPi)
+				phase -= 2 * kPi;
+		}
+		const int32_t n = AAudioStream_write(s, pcm, kChunk, 1000000000LL);
+		if (n < 0) {
+			r = n;
+			break;
+		}
+		if (n < kChunk) /* a timeout: the stream does not move */
+			r = -1;
+		frames += n;
+		if (r)
+			break;
+	}
+	const int32_t xruns = AAudioStream_getXRunCount(s);
+	AAudioStream_requestStop(s);
+	AAudioStream_close(s);
+	printf("probe: play rate %d channels %d frames %ld xruns %d result %s\n", rate, channels, frames, xruns,
+	       r == -1 ? "timeout" : AAudio_convertResultToText(r));
+	return r ? 1 : 0;
+}
+
+static int record(long seconds, int32_t rate, int32_t channels)
+{
+	int32_t r = 0;
+	AAudioStream *s = open_stream(kAAudioInput, rate, channels, &r);
+	if (!s) {
+		printf("probe: record rate %d channels %d frames 0 rms 0 tone1k 0 windows 0 tonal 0 xruns 0 result %s\n", rate,
+		       channels,
+		       AAudio_convertResultToText(r));
+		return 1;
+	}
+	rate = AAudioStream_getSampleRate(s);
+	channels = AAudioStream_getChannelCount(s);
+	if (channels < 1 || channels > kMaxChannels)
+		channels = 1;
+	static int16_t pcm[kChunk * kMaxChannels];
+	long frames = 0, used = 0;
+	const long total = seconds * rate, skip = rate / 2;
+	/* Goertzel at 1 kHz over channel 0 after the first half second */
+	const double coeff = 2 * cos(2 * kPi * 1000.0 / rate);
+	double s1 = 0, s2 = 0, energy = 0;
+	/* the same over 20 ms windows (whole periods of 1 kHz at these rates) */
+	const long window = rate / 50;
+	double w1 = 0, w2 = 0, wenergy = 0;
+	long wframes = 0, windows = 0, tonal = 0;
+	while (frames < total) {
+		const int32_t n = AAudioStream_read(s, pcm, kChunk, 1000000000LL);
+		if (n < 0) {
+			r = n;
+			break;
+		}
+		if (n == 0) {
+			r = -1;
+			break;
+		}
+		for (int i = 0; i < n; i++) {
+			if (frames + i < skip)
+				continue;
+			const double x = pcm[i * channels];
+			const double s0 = x + coeff * s1 - s2;
+			s2 = s1;
+			s1 = s0;
+			energy += x * x;
+			used++;
+			const double v0 = x + coeff * w1 - w2;
+			w2 = w1;
+			w1 = v0;
+			wenergy += x * x;
+			if (++wframes == window) {
+				const double wp = w1 * w1 + w2 * w2 - coeff * w1 * w2;
+				const double share = wenergy > 0 ? 2 * wp / ((double)window * wenergy) : 0;
+				windows++;
+				if (share >= 0.9 && wenergy >= 1000.0 * 1000.0 * (double)window)
+					tonal++;
+				w1 = w2 = wenergy = 0;
+				wframes = 0;
+			}
+		}
+		frames += n;
+	}
+	const int32_t xruns = AAudioStream_getXRunCount(s);
+	AAudioStream_requestStop(s);
+	AAudioStream_close(s);
+	const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+	const double tone = energy > 0 && used > 0 ? 2 * power / ((double)used * energy) : 0;
+	const double rms = used > 0 ? sqrt(energy / (double)used) : 0;
+	printf("probe: record rate %d channels %d frames %ld rms %.1f tone1k %.3f windows %ld tonal %ld xruns %d result %s\n",
+	       rate, channels, frames, rms, tone, windows, tonal, xruns, r == -1 ? "timeout" : AAudio_convertResultToText(r));
+	return r ? 1 : 0;
+}
+
 int main(int argc, char **argv, char **envp)
 {
 	(void)envp;
 	if (argc > 1 && strcmp(argv[1], "sensors") == 0)
 		return sensors(argc > 2 ? atoi(argv[2]) : 10);
-	printf("usage: guest-probe sensors [seconds]\n");
+	if (argc > 1 && (strcmp(argv[1], "play") == 0 || strcmp(argv[1], "record") == 0)) {
+		const long seconds = argc > 2 ? atoi(argv[2]) : 3;
+		const int32_t rate = argc > 3 ? atoi(argv[3]) : 48000;
+		const int out = strcmp(argv[1], "play") == 0;
+		const int32_t channels = argc > 4 ? atoi(argv[4]) : out ? 2 : 1;
+		return out ? play(seconds, rate, channels) : record(seconds, rate, channels);
+	}
+	printf("usage: guest-probe sensors [seconds] | play|record [seconds] [rate] [channels]\n");
 	return 2;
 }
 

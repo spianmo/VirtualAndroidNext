@@ -28,7 +28,14 @@
 //              discharging, 50 % charging, 100 % on external power, 15 %
 //              discharging, round and round
 //   audio      both directions taken: a 1 kHz tone (S16, a quarter of full
-//              scale) to the microphone, the speaker's frames counted
+//              scale) to the microphone at the stream's rate in real time;
+//              the speaker drained and every half second of it analysed
+//              ("audio: speaker at T s: R Hz, N frames, rms V, F at 1000
+//              Hz, S silent, T of W windows tonal": channel 0's RMS, the
+//              share of its power at 1 kHz, Goertzel, a pure tone 1.0, the
+//              frames in runs of at least 32 silent ones and its 20 ms
+//              windows with an RMS of at least 30 and at least 0.9 of their
+//              power at 1 kHz), and every 10 s the totals
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -192,6 +199,16 @@ void feed()
     uint64_t speaker_frames = 0, speaker_nonzero = 0, mic_frames = 0;
     double tone_phase = 0;
     auto next_audio_log = t0;
+    // the speaker's half-second blocks (Goertzel at 1 kHz on channel 0)
+    bool was_on[2] = {};
+    uint32_t block_frames = 0, block_silent = 0, zero_run = 0;
+    double block_energy = 0, g1 = 0, g2 = 0;
+    // ... and its 20 ms windows (tonal: rms at least 30, 0.9 at 1 kHz)
+    uint32_t win_frames = 0, windows = 0, tonal = 0;
+    double win_energy = 0, h1 = 0, h2 = 0;
+    // the microphone's stream: when it began, the frames written since
+    Clock::time_point mic_since{};
+    uint64_t mic_written = 0;
     auto next_counts = t0;
     for (;;) {
         write_lines();
@@ -287,21 +304,82 @@ void feed()
         // audio (van_vm_audio_read() and _write()'s rings): the speaker
         // drained and counted, the microphone fed a tone
         audio::HostAudio& a = audio::host_audio();
-        if (audio_on[VAN_VM_AUDIO_OUT] && audio_ch[VAN_VM_AUDIO_OUT]) {
+        const uint32_t out_rate = audio_rate[VAN_VM_AUDIO_OUT], in_rate = audio_rate[VAN_VM_AUDIO_IN];
+        if (!audio_on[VAN_VM_AUDIO_OUT] || !was_on[VAN_VM_AUDIO_OUT]) {
+            block_frames = block_silent = zero_run = win_frames = windows = tonal = 0;
+            block_energy = g1 = g2 = win_energy = h1 = h2 = 0;
+        }
+        if (audio_on[VAN_VM_AUDIO_OUT] && audio_ch[VAN_VM_AUDIO_OUT] && out_rate) {
             const uint32_t ch = audio_ch[VAN_VM_AUDIO_OUT];
-            const size_t n = a.host_read(pcm.data(), 480, ch);
-            for (size_t i = 0; i < n * ch; i++) speaker_nonzero += pcm[i] != 0;
-            speaker_frames += n;
-        }
-        if (audio_on[VAN_VM_AUDIO_IN] && audio_ch[VAN_VM_AUDIO_IN] && audio_rate[VAN_VM_AUDIO_IN]) {
-            const uint32_t ch = audio_ch[VAN_VM_AUDIO_IN];
-            for (size_t f = 0; f < 480; f++) {
-                const auto v = static_cast<int16_t>(8191 * std::sin(tone_phase));
-                for (uint32_t c = 0; c < ch; c++) pcm[f * ch + c] = v;
-                tone_phase = std::fmod(tone_phase + 2 * kPi * 1000.0 / audio_rate[VAN_VM_AUDIO_IN], 2 * kPi);
+            const double coeff = 2 * std::cos(2 * kPi * 1000.0 / out_rate);
+            for (;;) {
+                const size_t n = a.host_read(pcm.data(), 4800, ch);
+                for (size_t f = 0; f < n; f++) {
+                    bool zero = true;
+                    for (uint32_t c = 0; c < ch; c++) {
+                        speaker_nonzero += pcm[f * ch + c] != 0;
+                        zero = zero && pcm[f * ch + c] == 0;
+                    }
+                    // silence inside the stream: runs of at least 32 zero frames
+                    zero_run = zero ? zero_run + 1 : 0;
+                    if (zero_run == 32) block_silent += 32;
+                    else if (zero_run > 32) block_silent++;
+                    const double x = pcm[f * ch];
+                    const double g0 = x + coeff * g1 - g2;
+                    g2 = g1;
+                    g1 = g0;
+                    block_energy += x * x;
+                    const double k0 = x + coeff * h1 - h2;
+                    h2 = h1;
+                    h1 = k0;
+                    win_energy += x * x;
+                    if (++win_frames == out_rate / 50) {
+                        const double wp = h1 * h1 + h2 * h2 - coeff * h1 * h2;
+                        windows++;
+                        if (win_energy >= 30.0 * 30.0 * win_frames && 2 * wp / (win_frames * win_energy) >= 0.9)
+                            tonal++;
+                        win_frames = 0;
+                        win_energy = h1 = h2 = 0;
+                    }
+                    if (++block_frames < out_rate / 2) continue;
+                    const double power = g1 * g1 + g2 * g2 - coeff * g1 * g2;
+                    const double tone = block_energy > 0 ? 2 * power / (block_frames * block_energy) : 0;
+                    say("audio: speaker at %.3f s: %u Hz, %u frames, rms %.1f, %.3f at 1000 Hz, %u silent, %u of %u "
+                        "windows tonal",
+                        std::chrono::duration<double>(Clock::now() - t0).count(), out_rate, block_frames,
+                        std::sqrt(block_energy / block_frames), tone, block_silent, tonal, windows);
+                    block_frames = block_silent = windows = tonal = 0;
+                    block_energy = g1 = g2 = 0;
+                }
+                speaker_frames += n;
+                if (n < 4800) break;
             }
-            mic_frames += a.host_write(pcm.data(), 480, ch);
         }
+        if (audio_on[VAN_VM_AUDIO_IN] && !was_on[VAN_VM_AUDIO_IN]) {
+            mic_since = now;
+            mic_written = 0;
+            tone_phase = 0;
+        }
+        if (audio_on[VAN_VM_AUDIO_IN] && audio_ch[VAN_VM_AUDIO_IN] && in_rate) {
+            // the frames due since the stream began, as a microphone makes
+            // them; one that fell behind (a full ring) starts again at now
+            const uint32_t ch = audio_ch[VAN_VM_AUDIO_IN];
+            const auto due = static_cast<uint64_t>(std::chrono::duration<double>(now - mic_since).count() * in_rate);
+            if (due > mic_written + in_rate / 5) mic_written = due - in_rate / 50;
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(due - std::min(due, mic_written), 4800));
+            for (size_t f = 0; f < want; f++) {
+                const double ph = tone_phase + 2 * kPi * 1000.0 * static_cast<double>(f) / in_rate;
+                const auto v = static_cast<int16_t>(8191 * std::sin(ph));
+                for (uint32_t c = 0; c < ch; c++) pcm[f * ch + c] = v;
+            }
+            const size_t n = want ? a.host_write(pcm.data(), want, ch) : 0;
+            // the tone goes on from the last frame taken
+            tone_phase = std::fmod(tone_phase + 2 * kPi * 1000.0 * static_cast<double>(n) / in_rate, 2 * kPi);
+            mic_written += want;
+            mic_frames += n;
+        }
+        was_on[VAN_VM_AUDIO_OUT] = audio_on[VAN_VM_AUDIO_OUT];
+        was_on[VAN_VM_AUDIO_IN] = audio_on[VAN_VM_AUDIO_IN];
         if (now >= next_audio_log) {
             if (speaker_frames || mic_frames) {
                 say("audio: speaker %llu frames (%llu samples not 0), microphone %llu frames",

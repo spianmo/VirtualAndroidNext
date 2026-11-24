@@ -736,7 +736,10 @@ only): a back camera of NV21 full-range colour bars at 30 frames a
 second (and its latest-frame counts each second), gravity turning in the
 x-y plane with the matching gyroscope, a
 fixed magnetic field and pressure, a fixed GPS fix, battery steps every
-15 s, a microphone tone and a speaker counter; its callbacks keep vm.h's
+15 s, a 1 kHz tone at a quarter of full scale to the microphone at the
+stream's rate in real time, and the speaker drained, each half second of
+it logged with its RMS, the share of its power at 1 kHz, its silent runs
+and its 20 ms windows of the tone; its callbacks keep vm.h's
 rules (no I/O: its feeder thread writes their lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
@@ -764,6 +767,18 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   location on) and the gps provider's last location in `dumpsys
   location` is the host's fix;
 - battery: `dumpsys battery` goes through the host's steps in order;
+- audio-out: the guest probe (`guest_probe.c`, linked against the
+  guest's `libaaudio.so` and `libm.so` too) plays 4 s of a 1 kHz tone
+  through AAudio, the host's speaker gets at least 1 s of the tone in its
+  20 ms windows (the guest's own late writes on a loaded host break up
+  the rest), `dumpsys media.audio_flinger` meanwhile has the speaker's
+  output thread out of standby, and the audio HAL never fell back to its
+  null sink or tone source (logcat);
+- audio-in: the probe records 4 s through AAudio (as the shell, or as root
+  where the shell's capture is refused or silenced) while the host feeds
+  its microphone tone: the capture is the tone (RMS of at least 1000, at
+  least 1 s of it in 20 ms windows), an input thread on the built-in
+  microphone is out of standby, and no HAL fallback;
 - health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
   report but the known failures of items still open (Bluetooth, whose HAL
   and app fail and restart without the kernel's Bluetooth, the modem,

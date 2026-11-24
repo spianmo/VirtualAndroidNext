@@ -51,6 +51,28 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         such as a HAL polling for a device that never comes: 0.57 to 0.98;
         the busiest otherwise, Camera2 with its preview, about 0.25), the
         known ones (KNOWN_BUSY) listed
+    bridges-check.py audio-out <probe output> <speaker lines> [--flinger <dumpsys>] [--logcat <log>]
+        the guest probe's AAudio playback (its line "probe: play rate R
+        channels C frames F xruns X result T") played at least 3 s of
+        frames without an error, and the synthetic host's speaker (its
+        lines "van-run-bridges: audio: speaker at T s: R Hz, N frames, rms
+        V, F at 1000 Hz, S silent, K of W windows tonal") had at least 50
+        tonal 20 ms windows (1 s) of the 1 kHz tone (rms at least 30: the
+        guest's media volume scales it; the guest's own glitches, on a
+        loaded host, break up the rest); with --flinger, dumpsys
+        media.audio_flinger has an output
+        thread on AUDIO_DEVICE_OUT_SPEAKER out of standby; with --logcat,
+        the audio HAL never fell back (no NullSink, no tone source, no
+        failed pcm_open or pcm_prepare)
+    bridges-check.py audio-in <probe output> [--flinger <dumpsys>] [--logcat <log>] [--host <kernel.log>]
+        the guest probe's AAudio capture (its line "probe: record rate R
+        channels C frames F rms V tone1k F windows W tonal K xruns X result
+        T") recorded at least 3 s, its RMS at least 1000 (the host's tone,
+        a quarter of full scale, has 5792) and at least 50 tonal 20 ms
+        windows (1 s) of it;
+        with --flinger, an input thread on AUDIO_DEVICE_IN_BUILTIN_MIC out
+        of standby; --logcat as above; with --host, the synthetic host's
+        microphone stream was on ("van-run-bridges: audio in on")
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -524,6 +546,142 @@ def check_health(logcat: str, crash: str, windows: str, props: str, busy: list[s
     return rc
 
 
+# ---- audio ----
+
+SPEAKER_RMS_MIN = 30.0
+MIC_RMS_MIN = 1000.0
+AUDIO_SECONDS = 3
+TONAL_WINDOWS_MIN = 50  # 20 ms each: 1 s of the clean tone
+# The image's audio HAL (android.hardware.audio@7.1-impl.ranchu) when it
+# finds no sound card: a null sink for the speaker, a tone for the mic
+HAL_FALLBACK = re.compile(r"failed to create alsa (?:sink|source)|creating NullSink|creating a tone source|"
+                          r"pcm_open (?:returned nullptr|failed)|pcm_prepare failed")
+THREAD = re.compile(r"^(Output|Input) thread 0x[0-9a-f]+, name (\S+), tid \d+, type \d+ \((\w+)\):", re.M)
+
+
+def flinger_threads(text: str) -> list[dict[str, str]]:
+    """The open threads of dumpsys media.audio_flinger (not the "- "
+    prefixed history of closed ones): kind, name, type, standby, devices"""
+    threads = []
+    marks = list(THREAD.finditer(text))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        block = text[m.end():end]
+        cut = re.search(r"^(?:Historical Thread Log|- |\S)", block, re.M)
+        if cut:
+            block = block[:cut.start()]
+        t = {"kind": m.group(1), "name": m.group(2), "type": m.group(3)}
+        for key, pattern in (("standby", r"^\s+Standby: (\w+)"), ("out", r"^\s+Output devices: (.*)$"),
+                             ("in", r"^\s+Input device: (.*)$")):
+            f = re.search(pattern, block, re.M)
+            t[key] = f.group(1).strip() if f else ""
+        threads.append(t)
+    return threads
+
+
+def check_flinger(path: str, kind: str, device: str) -> int:
+    threads = flinger_threads(read_text(path))
+    say("audio_flinger threads: " + "; ".join(
+        f"{t['kind']} {t['name']} {t['type']} standby {t['standby']} out [{t['out']}] in [{t['in']}]"
+        for t in threads))
+    key = "out" if kind == "Output" else "in"
+    if any(t["kind"] == kind and device in t[key] and t["standby"] == "no" for t in threads):
+        say(f"audio_flinger: an {kind.lower()} thread on {device}, not in standby")
+        return 0
+    say(f"FAIL: audio_flinger has no {kind.lower()} thread on {device} out of standby")
+    return 1
+
+
+def check_hal(path: str) -> int:
+    lines = [line for line in read_text(path).splitlines() if HAL_FALLBACK.search(line)]
+    for line in lines[:5]:
+        say(f"FAIL: audio HAL: {line.strip()}")
+    if lines:
+        return 1
+    say("audio HAL: no fallback to a null sink or a tone source, no failed pcm_open")
+    return 0
+
+
+def probe_line(path: str, what: str) -> dict[str, str]:
+    for line in read_text(path).splitlines():
+        if line.startswith(f"probe: {what} "):
+            head, _, result = line.partition(" result ")
+            words = head.split()[2:]
+            fields = dict(zip(words[0::2], words[1::2]))
+            fields["result"] = result.strip()
+            return fields
+    raise Usage(f"{path}: no 'probe: {what}' line")
+
+
+def number(fields: dict[str, str], key: str) -> float:
+    try:
+        return float(fields.get(key, "0"))
+    except ValueError:
+        return 0.0
+
+
+SPEAKER = re.compile(r"van-run-bridges: audio: speaker at ([\d.]+) s: (\d+) Hz, (\d+) frames, rms ([\d.]+), "
+                     r"([\d.]+) at 1000 Hz, (\d+) silent, (\d+) of (\d+) windows tonal")
+
+
+def check_audio_out(play: str, speaker: str, flinger: str | None, logcat: str | None) -> int:
+    rc = 0
+    p = probe_line(play, "play")
+    rate, frames = number(p, "rate"), number(p, "frames")
+    say(f"guest playback: {frames:.0f} frames at {rate:.0f} Hz, {p.get('channels')} channels, xruns "
+        f"{p.get('xruns')}, {p['result']}")
+    if p["result"] != "AAUDIO_OK" or rate <= 0 or frames < AUDIO_SECONDS * rate:
+        say(f"FAIL: the guest did not play {AUDIO_SECONDS} s")
+        rc = 1
+    blocks = [(int(m.group(3)), float(m.group(4)), int(m.group(6)), int(m.group(7)), int(m.group(8)))
+              for m in SPEAKER.finditer(read_text(speaker))]
+    heard = sum(b[0] for b in blocks)
+    silent = sum(b[2] for b in blocks)
+    tonal = sum(b[3] for b in blocks)
+    windows = sum(b[4] for b in blocks)
+    loud = [b[1] for b in blocks if b[3]]
+    say(f"host speaker: {len(blocks)} half seconds ({heard} frames, {silent} in silent runs), {tonal} of {windows} "
+        f"20 ms windows of the 1 kHz tone" + (f" (rms {min(loud):.0f}..{max(loud):.0f})" if loud else ""))
+    if tonal < TONAL_WINDOWS_MIN:
+        say(f"FAIL: fewer than {TONAL_WINDOWS_MIN} windows of the tone reached the host's speaker")
+        rc = 1
+    if flinger:
+        rc |= check_flinger(flinger, "Output", "AUDIO_DEVICE_OUT_SPEAKER")
+    if logcat:
+        rc |= check_hal(logcat)
+    return rc
+
+
+def check_audio_in(record: str, flinger: str | None, logcat: str | None, host: str | None) -> int:
+    rc = 0
+    p = probe_line(record, "record")
+    rate, frames = number(p, "rate"), number(p, "frames")
+    rms, tone = number(p, "rms"), number(p, "tone1k")
+    tonal, windows = number(p, "tonal"), number(p, "windows")
+    say(f"guest capture: {frames:.0f} frames at {rate:.0f} Hz, {p.get('channels')} channels, rms {rms:.0f}, "
+        f"{tone:.3f} at 1 kHz, {tonal:.0f} of {windows:.0f} 20 ms windows of the tone, xruns {p.get('xruns')}, "
+        f"{p['result']}")
+    if p["result"] != "AAUDIO_OK" or rate <= 0 or frames < AUDIO_SECONDS * rate:
+        say(f"FAIL: the guest did not record {AUDIO_SECONDS} s")
+        rc = 1
+    if rms < MIC_RMS_MIN or tonal < TONAL_WINDOWS_MIN:
+        say(f"FAIL: the capture is not the host's tone (rms at least {MIC_RMS_MIN:.0f}, at least "
+            f"{TONAL_WINDOWS_MIN} windows of it)")
+        rc = 1
+    if flinger:
+        rc |= check_flinger(flinger, "Input", "AUDIO_DEVICE_IN_BUILTIN_MIC")
+    if logcat:
+        rc |= check_hal(logcat)
+    if host:
+        on = re.findall(r"van-run-bridges: audio in on (\d+) Hz, (\d+) channels", read_text(host))
+        if on:
+            say(f"host microphone: on at {on[-1][0]} Hz, {on[-1][1]} channels")
+        else:
+            say("FAIL: the host's microphone stream was never on")
+            rc = 1
+    return rc
+
+
 ON_OFF = [
     # runtime.log line -> resource, on
     (re.compile(r"^van-rt: android: host camera (\d+) started at "), "camera", True),
@@ -635,6 +793,16 @@ def main() -> int:
     p.add_argument("windows")
     p.add_argument("props")
     p.add_argument("--busy", nargs=2)
+    p = sub.add_parser("audio-out")
+    p.add_argument("play")
+    p.add_argument("speaker")
+    p.add_argument("--flinger")
+    p.add_argument("--logcat")
+    p = sub.add_parser("audio-in")
+    p.add_argument("record")
+    p.add_argument("--flinger")
+    p.add_argument("--logcat")
+    p.add_argument("--host")
     p = sub.add_parser("offs")
     p.add_argument("runtime_log")
     p.add_argument("--at-end", action="append", default=[])
@@ -656,6 +824,10 @@ def main() -> int:
             return check_location(a.dumpsys, a.lat, a.lon)
         if a.op == "battery":
             return check_battery(a.samples)
+        if a.op == "audio-out":
+            return check_audio_out(a.play, a.speaker, a.flinger, a.logcat)
+        if a.op == "audio-in":
+            return check_audio_in(a.record, a.flinger, a.logcat, a.host)
         if a.op == "offs":
             return check_offs(a.runtime_log, a.at_end)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
