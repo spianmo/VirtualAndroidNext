@@ -10,11 +10,14 @@ import SwiftUI
 /// where it is set up, decides whose finger touches it
 @MainActor
 enum GuestFingerprint {
-    static var symbol: String {
+    /// The panel item's symbol: the device's biometry, asked once (an
+    /// LAContext's query is a call to the system, too slow for every
+    /// redraw of the guest screen)
+    static let symbol: String = {
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         return context.biometryType == .faceID ? "faceid" : "touchid"
-    }
+    }()
 
     /// A touch: the owner's finger once the device's biometrics passed (or
     /// at once without them), another finger when they failed, none when
@@ -26,8 +29,8 @@ enum GuestFingerprint {
             press(session, GuestPeripheralDecision.fingerprint(biometrics: false, passed: false, cancelled: false))
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                               localizedReason: "Touch Android's fingerprint sensor") { passed, error in
+        let reason = String(localized: "Touch Android's fingerprint sensor")
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { passed, error in
             let cancelled = (error as? LAError).map { [.userCancel, .systemCancel, .appCancel].contains($0.code) }
                 ?? false
             DispatchQueue.main.async {
