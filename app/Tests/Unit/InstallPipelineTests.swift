@@ -230,6 +230,17 @@ final class InstallPipelineTests: XCTestCase {
         model.setDevice(DeviceSettings(vcpus: 2, ramMiB: 3072, includeInBackup: false), for: installed)
         XCTAssertEqual(Fixtures.backupExcluded(instance), true, "applied at once")
 
+        // the host peripherals' switches are the device's too: set through
+        // the model (the Device features card), its other settings kept;
+        // the guest's start reads them with peripherals(for:)
+        var switches = GuestPeripheralSwitches()
+        switches.microphone = false
+        model.setPeripherals(switches, for: installed)
+        XCTAssertEqual(model.peripherals(for: installed), switches)
+        XCTAssertEqual(model.device(for: installed), DeviceSettings(vcpus: 2, ramMiB: 3072, peripherals: switches))
+        XCTAssertEqual(model.settings.peripherals(for: installed.dir.lastPathComponent), switches)
+        XCTAssertEqual(Fixtures.backupExcluded(instance), true, "the backup flag untouched")
+
         try await Fixtures.wait(timeout: 30, "the instance's usage") {
             model.storage?.perInstance[instance.lastPathComponent]?.userdataSize != nil
         }
@@ -253,6 +264,8 @@ final class InstallPipelineTests: XCTestCase {
 
         model.delete(installed)
         XCTAssertNil(model.settings.devices[installed.dir.lastPathComponent], "its settings go with it")
+        XCTAssertEqual(model.settings.peripherals(for: installed.dir.lastPathComponent), GuestPeripheralSwitches(),
+                       "its switches too")
     }
 
     /// The vCPUs of the next start: the device's own when it has them,

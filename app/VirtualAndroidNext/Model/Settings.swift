@@ -287,7 +287,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         // device without an entry gets one with the shared RAM, as
         // device(_:) gives it.
         let legacy = (try? decoder.container(keyedBy: LegacyKeys.self))
-            .flatMap { try? $0.decodeIfPresent([String: GuestPeripheralSwitches].self, forKey: .peripherals) } ?? [:]
+            .flatMap { try? $0.decodeIfPresent([String: Lenient<GuestPeripheralSwitches>].self, forKey: .peripherals) }
+            .map { $0.compactMapValues(\.value) } ?? [:]
         if !legacy.isEmpty {
             let named = (try? c.decodeIfPresent([String: SwitchesNamed].self, forKey: .devices)) ?? [:]
             for (name, switches) in legacy where named[name]?.named != true {
@@ -302,6 +303,15 @@ struct AppSettings: Codable, Equatable, Sendable {
     private enum LegacyKeys: String, CodingKey {
         /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
         case peripherals
+    }
+
+    /// A dictionary entry that may be broken (nil), leaving the others
+    private struct Lenient<T: Decodable>: Decodable {
+        var value: T?
+
+        init(from decoder: Decoder) throws {
+            value = try? T(from: decoder)
+        }
     }
 
     /// Whether a device entry names its peripheral switches

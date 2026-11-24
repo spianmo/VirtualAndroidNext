@@ -155,8 +155,67 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(s.devices, [:])
         XCTAssertEqual(s.device("android-37.0_default_arm64-v8a-r6"), DeviceSettings(vcpus: 0, ramMiB: 3072),
                        "the old RAM, the default vCPUs, not backed up")
+        XCTAssertEqual(s.peripherals(for: "android-37.0_default_arm64-v8a-r6"), GuestPeripheralSwitches(),
+                       "every host peripheral on")
         // saved and loaded again: the same, the old RAM still the shared one
         try s.save(to: file)
+        XCTAssertEqual(AppSettings.load(from: file), s)
+    }
+
+    /// A settings.json of the app with the host peripherals' switches by
+    /// instance (`peripherals`, before they joined the device's settings):
+    /// they become the devices' (a device without an entry gets one with
+    /// the shared RAM), a device entry's own switches win, and the file is
+    /// saved in the one form
+    func testPeripheralSwitchesFromBeforeTheyJoinedTheDevice() throws {
+        let old = Data(#"""
+            {
+              "ramMiB" : 3072,
+              "skin" : "fit",
+              "displayChosen" : true,
+              "peripherals" : {
+                "a-r1" : {"camera" : false, "network" : false},
+                "b-r1" : {"microphone" : false},
+                "c-r1" : {"location" : false},
+                "d-r1" : 7
+              },
+              "devices" : {
+                "b-r1" : {"vcpus" : 2, "includeInBackup" : true},
+                "c-r1" : {"ramMiB" : 4096, "peripherals" : {"camera" : false}}
+              }
+            }
+            """#.utf8)
+        let dir = try Fixtures.scratch(self)
+        let file = dir.appendingPathComponent("settings.json")
+        try old.write(to: file)
+        let s = AppSettings.load(from: file)
+        var a = GuestPeripheralSwitches()
+        a.camera = false
+        a.network = false
+        XCTAssertEqual(s.device("a-r1"), DeviceSettings(ramMiB: 3072, peripherals: a),
+                       "no entry: one with the shared RAM and the old switches")
+        var b = GuestPeripheralSwitches()
+        b.microphone = false
+        XCTAssertEqual(s.device("b-r1"), DeviceSettings(vcpus: 2, includeInBackup: true, peripherals: b),
+                       "an entry without switches: the old ones")
+        var c = GuestPeripheralSwitches()
+        c.camera = false
+        XCTAssertEqual(s.device("c-r1"), DeviceSettings(ramMiB: 4096, peripherals: c), "its own switches win")
+        XCTAssertEqual(s.peripherals(for: "a-r1"), a)
+        XCTAssertEqual(s.peripherals(for: "e-r1"), GuestPeripheralSwitches(), "none: every one on")
+        XCTAssertEqual(s.skin, "fit", "the rest kept")
+        XCTAssertEqual(s.ramMiB, 3072)
+        // a broken old entry ("d-r1": 7): the old switches are left out, the
+        // rest kept
+        XCTAssertNil(s.devices["d-r1"])
+
+        // saved: one form, no `peripherals` beside `devices`; loaded again
+        // the same
+        try s.save(to: file)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertNil(saved["peripherals"], "the old key is not written")
+        let devices = try XCTUnwrap(saved["devices"] as? [String: Any])
+        XCTAssertNotNil((devices["a-r1"] as? [String: Any])?["peripherals"])
         XCTAssertEqual(AppSettings.load(from: file), s)
     }
 
