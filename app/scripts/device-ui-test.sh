@@ -7,12 +7,16 @@
 # ignore; signed with the team of Config/Signing.local.xcconfig, the
 # guest's frameworks of scripts/build-core.sh --runtime) and its UI-test
 # runner in a fresh derived-data directory, runs GuestUITests on the device
-# with TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the
-# screenshots it attached; --pinyin (the iPhone's current keyboard is
+# with TEST_RUNNER_VAN_UI_GUEST=1 in its environment, and LibraryUITests
+# on the synthetic repository of images/fixtures, which it first copies
+# into the app's temporary directory (tmp/uitest-repository of its data
+# container: the app cannot read the runner's bundle on an iPhone;
+# TEST_RUNNER_VAN_UI_REPOSITORY names it), and exports the screenshots
+# they attached; --pinyin (the iPhone's current keyboard is
 # Apple's Pinyin: XCUITest does not reach a keyboard extension's keys) also
 # checks a composition typed on it. A run whose result bundle
-# does not show GuestUITests passed (not skipped) with its screenshots
-# fails (scripts/check-ui-results.py):
+# does not show GuestUITests passed (not skipped) with its screenshots and
+# each LibraryUITests test passed fails (scripts/check-ui-results.py):
 #
 #   app/scripts/device-ui-test.sh <output dir> [--adb-port N] [--pinyin]
 #
@@ -57,9 +61,17 @@ dd="$derived/device-ui-test"
 rm -rf "$dd"
 set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -configuration Debug \
     -derivedDataPath "$dd" -allowProvisioningUpdates -resultBundlePath "$out/result.xcresult" \
-    -only-testing:VirtualAndroidNextUITests/GuestUITests VAN_CORE_DIR="$core"
+    -only-testing:VirtualAndroidNextUITests/GuestUITests -only-testing:VirtualAndroidNextUITests/LibraryUITests \
+    VAN_CORE_DIR="$core"
+# the library's repository where the app reads it (the app is installed:
+# the image is in its store)
+bid=$(sed -n 's/^[[:space:]]*VAN_BUNDLE_ID[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' \
+    "$app/Config/Signing.local.xcconfig" 2>/dev/null | tail -1)
+[ -n "$bid" ] || { echo "device-ui-test: no VAN_BUNDLE_ID in app/Config/Signing.local.xcconfig" >&2; exit 2; }
+"$root/tools/dev/ios-device" push --timeout 300 "$bid" "$root/images/fixtures/repository" tmp/uitest-repository \
+    >"$out/push-repository.log" 2>&1 || { cat "$out/push-repository.log" >&2; exit 1; }
 # TEST_RUNNER_<name> in xcodebuild's environment is <name> in the runner's
-export TEST_RUNNER_VAN_UI_GUEST=1
+export TEST_RUNNER_VAN_UI_GUEST=1 TEST_RUNNER_VAN_UI_EXPECT_GUEST=1 TEST_RUNNER_VAN_UI_REPOSITORY=uitest-repository
 [ -z "$port" ] || export TEST_RUNNER_VAN_UI_ADB_PORT="$port"
 [ "$pinyin" = 0 ] || export TEST_RUNNER_VAN_UI_PINYIN=1
 rc=0
@@ -74,6 +86,10 @@ fi
 if [ "$rc" = 0 ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     set -- --passed "$guest_test"
+    for t in testAndroid17IsPreselectedAndTheLicenceIsShownBeforeDownload testRestrictedLicenceCarriesAWarning \
+        testDeviceScreenCannotStartWithoutAnImage; do
+        set -- "$@" --passed "LibraryUITests/$t()"
+    done
     for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" \
         "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"

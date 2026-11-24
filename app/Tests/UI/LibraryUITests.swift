@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Launches the app on the synthetic SDK repository of images/fixtures
-// (bundled with this test target, read through a file:// repository URL; no
-// network) with a fresh data directory.
+// (bundled with this test target, read through a file:// repository URL;
+// on an iPhone, whose app cannot read the runner's bundle, the copy that
+// scripts/device-ui-test.sh put below the app's temporary directory,
+// VAN_UI_REPOSITORY; no network) with a fresh data directory.
 import XCTest
 
 final class LibraryUITests: XCTestCase {
@@ -12,11 +14,19 @@ final class LibraryUITests: XCTestCase {
 
     @MainActor
     private func launch() throws -> XCUIApplication {
-        let bundle = Bundle(for: LibraryUITests.self)
-        let repository = try XCTUnwrap(bundle.url(forResource: "repository", withExtension: nil))
+        // the repository: VAN_UI_REPOSITORY, the directory below the app's
+        // temporary directory where scripts/device-ui-test.sh put it (on an
+        // iPhone the app cannot read this bundle), else this bundle's
+        let repository: String
+        if let relative = ProcessInfo.processInfo.environment["VAN_UI_REPOSITORY"], !relative.isEmpty {
+            repository = relative
+        } else {
+            let bundle = Bundle(for: LibraryUITests.self)
+            repository = try XCTUnwrap(bundle.url(forResource: "repository", withExtension: nil)).absoluteString
+        }
         let app = XCUIApplication()
         app.launchArguments = [
-            "-VANRepositoryURL", repository.absoluteString,
+            "-VANRepositoryURL", repository,
             // Relative: below the app's temporary directory, a fresh state.
             "-VANDataRoot", "uitest-\(UUID().uuidString)",
         ]

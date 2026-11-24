@@ -111,8 +111,10 @@ binaries' notices, and every embedded framework loaded on the device) and
 `app/scripts/device-ui-test.sh <dir>` (`GuestUITests` on the device, after
 `app/scripts/push-image.sh` put the image in the app's store: the stock
 image boots in the app to Running, the launcher in a device screenshot, a
-UIKit tap on the launcher's Phone icon and a screenshot after it;
-`app/README.md`, The guest on the iPhone).
+UIKit tap on the launcher's Phone icon and a screenshot after it, text
+typed on the iOS keyboard, the app 60 s in the background and back; and
+`LibraryUITests` on the synthetic repository, which the script copies into
+the app's container; `app/README.md`, The guest on the iPhone).
 
 The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
 `--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use

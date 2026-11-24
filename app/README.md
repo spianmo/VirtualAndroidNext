@@ -377,7 +377,11 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
   guest on the Simulator below, with the guest's adb forward on the
   device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
-  reaches on the same device; the screenshots are exported to
+  reaches on the same device, and `LibraryUITests` on the synthetic
+  repository of `images/fixtures`, copied first into
+  `tmp/uitest-repository` of the app's data container (the app cannot
+  read the runner's bundle on an iPhone; `-VANRepositoryURL
+  uitest-repository`); the screenshots are exported to
   `<output dir>/attachments/`. Installing the test build keeps the app's
   data.
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
@@ -617,7 +621,7 @@ while it runs shows that run's progress.
 
 | Argument | Effect |
 |---|---|
-| `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror) |
+| `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror; a relative path is a directory below the app's temporary directory) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |

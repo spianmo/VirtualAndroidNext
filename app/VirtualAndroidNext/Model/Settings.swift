@@ -263,7 +263,9 @@ enum LaunchOptionNotes {
 ///   -VANDataRoot <path>        keep all data below <path>, a fresh state; a
 ///                              relative path is below the app's temporary
 ///                              directory
-///   -VANRepositoryURL <url>    repository base for this run (https or file)
+///   -VANRepositoryURL <url>    repository base for this run (https or file;
+///                              a relative path is a directory below the
+///                              app's temporary directory)
 ///   -VANAutoStart YES          boot the Device tab's image at launch
 ///   -VANVcpus N                vCPUs offered to the kernel (0: the runtime's default)
 ///   -VANAdbPort N              the guest's adb forward on 127.0.0.1:N (0: a free port)
@@ -292,7 +294,7 @@ struct LaunchOptions: Equatable, Sendable {
                 : FileManager.default.temporaryDirectory.appendingPathComponent(root, isDirectory: true)
         }
         if let repo = defaults.string(forKey: "VANRepositoryURL") {
-            o.repositoryOverride = RepositorySetting.normalized(repo)
+            o.repositoryOverride = repositoryOverride(repo)
         }
         o.autoStart = defaults.bool(forKey: "VANAutoStart")
         o.vcpus = UInt64(min(max(defaults.integer(forKey: "VANVcpus"), 0), 64))
@@ -303,6 +305,17 @@ struct LaunchOptions: Equatable, Sendable {
 #else
         return LaunchOptions()
 #endif
+    }
+
+    /// -VANRepositoryURL's value: a URL (https or file), or a relative path,
+    /// a directory below the app's temporary directory (a repository a
+    /// script put into the app's container: on an iPhone the app cannot
+    /// read the UI-test runner's bundle)
+    static func repositoryOverride(_ value: String,
+                                   temporary: URL = FileManager.default.temporaryDirectory) -> URL? {
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty, !v.contains("://"), !v.hasPrefix("/") else { return RepositorySetting.normalized(v) }
+        return temporary.appendingPathComponent(v, isDirectory: true)
     }
 }
 
