@@ -41,11 +41,25 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the samples, in order, go through the host's four steps (80 %
         discharging, 50 % charging, 100 % on external power, 15 %
         discharging) in their cyclic order, each seen
+    bridges-check.py modem <logcat> <crash log> <getprop> <getprop later>
+        the radio HAL on the runtime's modem: vendor.qemu.vport.modem is
+        /dev/vport9p1 (the second console's port 1); vendor.radio-ranchu
+        running with the same pid in both captures, started at most once and
+        never ended in the log, no tombstone of it, no "is empty" or "Can't
+        init the host channel"; gsm.sim.state ABSENT;
+        sys.init.updatable_crashing not set; com.android.phone neither ANRs
+        nor waits for the radio services
+    bridges-check.py uwb <logcat> <crash log> <getprop>
+        the UWB stack on the runtime's controller: UwbServiceCore's
+        "Initialization success", vendor.uwb_hal running; no UWB enable
+        error, no bug report (UwbDiagnostics, bugreportd) and no SIGSYS of
+        android-hardware-media-c2-goldfish (a bug report's backtrace kills it)
     bridges-check.py health <logcat> <crash log> <dumpsys window> <getprop>
                             [--busy <proc stats> <proc stats>]
         no tombstone, ANR, crash or ANR dialog, restart loop (a service
         that ended abnormally 3 times) or bug report, but the known ones of
-        PLAN items not done yet, which are listed (KNOWN); with --busy (two
+        PLAN items not done yet, which are listed (KNOWN; never a bug
+        report); with --busy (two
         captures of "cat /proc/uptime /proc/[0-9]*/stat"), no process that
         ran in both used more than half a CPU between them (a busy loop,
         such as a HAL polling for a device that never comes: 0.57 to 0.98;
@@ -95,16 +109,15 @@ KNOWN_CRASHES = {
     "vendor.bluetooth-default": "BT",
     "/vendor/bin/hw/android.hardware.bluetooth-service.default": "BT",
     "com.android.bluetooth": "BT",
-    # its seccomp policy's SIGSYS
+    # its seccomp policy's SIGSYS when a native-stack dump (an ANR's, a bug
+    # report's) asks it for a backtrace
     "android-hardware-media-c2-goldfish": "C2SYS",
 }
-KNOWN_ANRS = {"com.android.phone": "MDM"}
-KNOWN_LOOPS = {"vendor.radio-ranchu": "MDM", "vendor.bluetooth-default": "BT"}
-KNOWN_DIALOGS = {"com.android.bluetooth": "BT", "com.android.phone": "MDM"}
-KNOWN_BUGREPORT = "UWB"
-# Processes allowed to keep a CPU busy: the bug report the UWB failure
-# starts (dumpstate gathers for minutes)
-KNOWN_BUSY = {"dumpstate": "UWB"}
+KNOWN_ANRS: dict[str, str] = {}
+KNOWN_LOOPS = {"vendor.bluetooth-default": "BT"}
+KNOWN_DIALOGS = {"com.android.bluetooth": "BT"}
+# Processes allowed to keep a CPU busy
+KNOWN_BUSY: dict[str, str] = {}
 BUSY_CPU = 0.5
 CLK_TCK = 100  # USER_HZ: /proc's clock ticks
 
@@ -427,6 +440,95 @@ def check_battery(paths: list[str]) -> int:
     return 0
 
 
+# ---- the modem and UWB ports ----
+
+def getprop(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]", text, re.M))
+
+
+def tombstones(text: str, cmdline: str) -> int:
+    """debuggerd's Cmdline lines of a process (the same line in the crash
+    log and the log counted once)"""
+    return len({m.group(0) for m in re.finditer(r"^.*F DEBUG\s*: Cmdline: " + re.escape(cmdline) + r"(?:\s.*)?$",
+                                                  text, re.M)})
+
+
+RADIO = "vendor.radio-ranchu"
+
+
+def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
+    log = read_text(logcat)
+    p0, p1 = getprop(read_text(props0)), getprop(read_text(props1))
+    problems: list[str] = []
+    port = p1.get("vendor.qemu.vport.modem", "")
+    if port != "/dev/vport9p1":
+        problems.append(f"vendor.qemu.vport.modem is {port!r}, not /dev/vport9p1")
+    for when, p in (("first", p0), ("second", p1)):
+        if p.get(f"init.svc.{RADIO}") != "running":
+            problems.append(f"{RADIO} is {p.get(f'init.svc.{RADIO}', '')!r} at the {when} capture")
+    pid0, pid1 = p0.get(f"init.svc_debug_pid.{RADIO}", ""), p1.get(f"init.svc_debug_pid.{RADIO}", "")
+    if not pid0 or pid0 != pid1:
+        problems.append(f"{RADIO}'s pid {pid0!r}, then {pid1!r}")
+    starts = len(re.findall(r"init\s*: starting service '" + re.escape(RADIO) + "'", log))
+    if starts > 1:
+        problems.append(f"{RADIO} started x{starts}")
+    ends = len(re.findall(r"init\s*: Service '" + re.escape(RADIO) + r"' \(pid \d+\) (?:exited|received)", log))
+    if ends:
+        problems.append(f"{RADIO} ended x{ends}")
+    n = tombstones(read_text(crash) + "\n" + log, "/vendor/bin/hw/android.hardware.radio-service.ranchu")
+    if n:
+        problems.append(f"tombstones of the radio HAL x{n}")
+    for what in ("'vendor.qemu.vport.modem' is empty", "Can't init the host channel"):
+        if log.count(what):
+            problems.append(f"{what!r} x{log.count(what)}")
+    sim = p1.get("gsm.sim.state", "")
+    if sim != "ABSENT":
+        problems.append(f"gsm.sim.state is {sim!r}, not ABSENT")
+    if p1.get("sys.init.updatable_crashing", ""):
+        problems.append(f"sys.init.updatable_crashing {p1['sys.init.updatable_crashing']} "
+                        f"({p1.get('sys.init.updatable_crashing_process_name', '')})")
+    anrs = len(re.findall(r"ActivityManager: ANR in com\.android\.phone\b", log))
+    if anrs:
+        problems.append(f"ANR com.android.phone x{anrs}")
+    waits = len(re.findall(r"Waited one second for android\.hardware\.radio\.", log))
+    if waits:
+        problems.append(f"waits for the radio services x{waits}")
+    for p in problems:
+        say(f"FAIL: {p}")
+    if problems:
+        return 1
+    say(f"modem: {port}; {RADIO} running as pid {pid1} (starts in the log: {starts}); gsm.sim.state {sim}")
+    return 0
+
+
+def check_uwb(logcat: str, crash: str, props: str) -> int:
+    log = read_text(logcat)
+    p = getprop(read_text(props))
+    problems: list[str] = []
+    if not re.search(r"UwbServiceCore\s*: Initialization success", log):
+        problems.append("no 'UwbServiceCore: Initialization success'")
+    if p.get("init.svc.vendor.uwb_hal") != "running":
+        problems.append(f"vendor.uwb_hal is {p.get('init.svc.vendor.uwb_hal', '')!r}")
+    for what in ("Error enabling UWB", "nativeDoInitialize failed", "UwbDiagnostics: Taking the bugreport"):
+        if log.count(what):
+            problems.append(f"{what!r} x{log.count(what)}")
+    bug = len(re.findall(r"init\s*: starting service 'bugreportd'", log))
+    if bug:
+        problems.append(f"bugreportd started x{bug}")
+    sigsys = len(re.findall(r"init\s*: Service 'android-hardware-media-c2-goldfish' \(pid \d+\) received SIGSYS", log))
+    if sigsys:
+        problems.append(f"SIGSYS of android-hardware-media-c2-goldfish x{sigsys}")
+    n = tombstones(read_text(crash) + "\n" + log, "/vendor/bin/hw/android.hardware.uwb-service")
+    if n:
+        problems.append(f"tombstones of the UWB HAL x{n}")
+    for q in problems:
+        say(f"FAIL: {q}")
+    if problems:
+        return 1
+    say("uwb: UwbServiceCore initialized, vendor.uwb_hal running; no bug report, no SIGSYS of media.c2")
+    return 0
+
+
 # ---- health ----
 
 def proc_stats(path: str) -> tuple[float, dict[tuple[int, int], tuple[str, int]]]:
@@ -500,7 +602,8 @@ def check_health(logcat: str, crash: str, windows: str, props: str, busy: list[s
     report("restart loop", loops, KNOWN_LOOPS)
     report("dialog", dialogs, KNOWN_DIALOGS)
     if bugreports:
-        say(f"KNOWN ({KNOWN_BUGREPORT}): bug reports x{bugreports}")
+        say(f"FAIL: a bug report (init's bugreportd lines x{bugreports})")
+        rc = 1
     if busy:
         procs = busy_processes(busy[0], busy[1])
         say("busiest: " + ", ".join(f"{name} ({pid}) {cpus:.2f}" for cpus, name, pid in procs[:3]))
@@ -629,6 +732,15 @@ def main() -> int:
     p.add_argument("--lon", type=float, required=True)
     p = sub.add_parser("battery")
     p.add_argument("samples", nargs="+")
+    p = sub.add_parser("modem")
+    p.add_argument("logcat")
+    p.add_argument("crash")
+    p.add_argument("props0")
+    p.add_argument("props1")
+    p = sub.add_parser("uwb")
+    p.add_argument("logcat")
+    p.add_argument("crash")
+    p.add_argument("props")
     p = sub.add_parser("health")
     p.add_argument("logcat")
     p.add_argument("crash")
@@ -658,6 +770,10 @@ def main() -> int:
             return check_battery(a.samples)
         if a.op == "offs":
             return check_offs(a.runtime_log, a.at_end)
+        if a.op == "modem":
+            return check_modem(a.logcat, a.crash, a.props0, a.props1)
+        if a.op == "uwb":
+            return check_uwb(a.logcat, a.crash, a.props)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)

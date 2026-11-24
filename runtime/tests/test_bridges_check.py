@@ -9,8 +9,12 @@ one frame for a preview at 30 a second, a camera started again); the
 host's sensor values in dumpsys sensorservice and the probe's lines (and a
 sensor at rest); the gps fix (and another); the battery steps in order
 (and out of order, and one missing); health with only the known failures
-(and an unknown crash, ANR, restart loop and dialog), its busy check (a
-HAL that keeps a vCPU busy, the known bug report); the offs of a run that
+(and the radio HAL's restarts and the phone's ANR, an unknown crash, ANR,
+restart loop and dialog, a bug report), its busy check (a HAL that keeps
+a vCPU busy, dumpstate); the radio HAL on the runtime's modem (and started
+again, on the first console, with a SIM, without the port, a tombstone);
+the UWB stack initialized (and media.c2's SIGSYS, a stack that timed out
+into a bug report); the offs of a run that
 ended, by the guest and at the run's end (and an off wanted at the run's
 end that the guest made, a camera left on, a run that did not end). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
@@ -134,16 +138,34 @@ def battery(level: int, status: int, ac: bool) -> str:
 LOG_KNOWN = """11-24 02:06:52.594  2316  2316 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.bluetooth-service.default
 11-24 02:06:52.039  2222  2222 F DEBUG   : Cmdline: com.android.bluetooth
 11-24 02:06:53.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2316) received SIGABRT
-11-24 02:06:54.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 1) exited with status 1
-11-24 02:06:55.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 2) exited with status 1
-11-24 02:06:56.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 3) exited with status 1
+11-24 02:06:54.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2317) received SIGABRT
+11-24 02:06:55.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2318) received SIGABRT
 11-24 02:06:57.000     0     0 I init    : Service 'misctrl' (pid 4) exited with status 1 oneshot service took 0.087000 seconds in background
 11-24 02:06:58.000     0     0 I init    : Service 'idmap2d' (pid 5) received SIGKILL
 11-24 02:06:59.412     0     0 I init    : Service 'android-hardware-media-c2-goldfish' (pid 438) received SIGSYS
-11-24 02:14:45.430   605  6060 E ActivityManager: ANR in com.android.phone
 """
 WINDOWS_KNOWN = "  Window #10 Window{1234 u0 Application Error: com.android.bluetooth}:\n"
-PROPS_KNOWN = "[sys.init.updatable_crashing]: [1]\n[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]\n"
+PROPS_KNOWN = "[sys.init.updatable_crashing]: [1]\n[sys.init.updatable_crashing_process_name]: [vendor.bluetooth-default]\n"
+# The radio HAL before the runtime's modem: restarts, the phone's ANR
+LOG_NO_MODEM = """11-24 02:06:54.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 1) exited with status 1
+11-24 02:06:55.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 2) exited with status 1
+11-24 02:06:56.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 3) exited with status 1
+11-24 02:14:45.430   605  6060 E ActivityManager: ANR in com.android.phone
+"""
+# The modem and UWB ports answered (a boot's lines and properties)
+LOG_PORTS = """11-24 02:24:13.100     0     0 I init    : starting service 'vendor.radio-ranchu'...
+11-24 02:24:13.300     0     0 I init    : ... started service 'vendor.radio-ranchu' has pid 443
+11-24 02:24:14.379     0     0 I init    : Parsing file /apex/com.android.hardware.uwb/etc/uwb-service.rc...
+11-24 02:24:27.611  1000  1300 I UwbServiceCore: Initialization success
+11-24 02:24:27.612  1000  1300 I UwbServiceCore: enabling chip default
+"""
+PROPS_PORTS = """[gsm.sim.state]: [ABSENT]
+[init.svc.vendor.radio-ranchu]: [running]
+[init.svc.vendor.uwb_hal]: [running]
+[init.svc_debug_pid.vendor.radio-ranchu]: [443]
+[sys.init.updatable_crashing]: []
+[vendor.qemu.vport.modem]: [/dev/vport9p1]
+"""
 
 RUNTIME_LOG = """van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
 van-rt: board: API 37, profile x
@@ -229,7 +251,21 @@ def main() -> int:
         logcat = write(d, "logcat.txt", LOG_KNOWN)
         windows = write(d, "windows.txt", WINDOWS_KNOWN)
         props = write(d, "props.txt", PROPS_KNOWN)
-        expect("health: known only", 0, ["health", logcat, crash, windows, props], "KNOWN (MDM): ANR com.android.phone x1")
+        expect("health: known only", 0, ["health", logcat, crash, windows, props],
+               "KNOWN (C2SYS): crash android-hardware-media-c2-goldfish x1")
+        # the modem's failures are no longer known
+        no_modem = write(d, "no-modem.txt", LOG_KNOWN + LOG_NO_MODEM)
+        no_modem_props = write(d, "no-modem-props.txt", "[sys.init.updatable_crashing]: [1]\n"
+                                                        "[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]\n")
+        rc, out = run("health", no_modem, crash, windows, no_modem_props)
+        want = ["FAIL: ANR com.android.phone x1", "FAIL: restart loop vendor.radio-ranchu x3",
+                "FAIL: sys.init.updatable_crashing vendor.radio-ranchu"]
+        global failures
+        if rc != 1 or any(w not in out for w in want):
+            failures += 1
+            print(f"FAIL health: the modem's failures: rc {rc}\n{out}")
+        else:
+            print("ok   health: the modem's failures")
         # the busy check: per process from two captures 20 s apart (2000
         # ticks are one CPU)
         quiet = [(1, "init", 50, 10), (605, "system_server", 900, 300), (2316, "android.hardwar", 30, 4000)]
@@ -254,8 +290,12 @@ def main() -> int:
         p0d = write(d, "proc-0d.txt", proc_capture(200.0, quiet + [(4000, "dumpstate", 0, 9000)]))
         dump1 = write(d, "proc-1d.txt", proc_capture(220.0, quiet[:2] + [(2316, "android.hardwar", 31, 4000),
                                                                           (4000, "dumpstate", 1800, 9000)]))
-        expect("health: the known bug report", 0, ["health", logcat, crash, windows, props, "--busy", p0d, dump1],
-               "KNOWN (UWB): busy dumpstate (4000) 0.90")
+        expect("health: a busy dumpstate", 1, ["health", logcat, crash, windows, props, "--busy", p0d, dump1],
+               "FAIL: busy dumpstate (4000): 0.90 of a CPU")
+        reported = write(d, "bugreport.txt", LOG_KNOWN + (
+            "11-24 02:09:22.434     0     0 I init    : starting service 'bugreportd'...\n"
+            "11-24 02:09:22.440     0     0 I init    : ... started service 'bugreportd' has pid 2900\n"))
+        expect("health: a bug report", 1, ["health", reported, crash, windows, props], "FAIL: a bug report")
         expect("health: captures out of order", 2, ["health", logcat, crash, windows, props, "--busy", p1, p0])
         bad_log = write(d, "bad-log.txt", LOG_KNOWN + (
             "11-24 02:20:00.000  1  1 F DEBUG   : Cmdline: /system/bin/cameraserver\n"
@@ -268,12 +308,45 @@ def main() -> int:
         rc, out = run("health", bad_log, crash, bad_windows, props)
         want = ["FAIL: crash /system/bin/cameraserver", "FAIL: ANR com.android.camera2",
                 "FAIL: restart loop vendor.gnss", "FAIL: dialog com.android.camera2"]
-        global failures
         if rc != 1 or any(w not in out for w in want):
             failures += 1
             print(f"FAIL health: unknown failures: rc {rc}\n{out}")
         else:
             print("ok   health: unknown failures")
+
+        # the modem and UWB ports
+        ports_log = write(d, "ports.txt", LOG_KNOWN + LOG_PORTS)
+        ports_props = write(d, "ports-props.txt", PROPS_PORTS)
+        no_crash = write(d, "no-crash.txt", "")
+        expect("modem", 0, ["modem", ports_log, no_crash, ports_props, ports_props],
+               "modem: /dev/vport9p1; vendor.radio-ranchu running as pid 443 (starts in the log: 1)")
+        expect("modem: the HAL started again", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-pid.txt", PROPS_PORTS.replace("[443]", "[2735]"))], "pid '443', then '2735'")
+        expect("modem: on the first console", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-port.txt", PROPS_PORTS.replace("vport9p1", "vport8p4"))], "not /dev/vport9p1")
+        expect("modem: a SIM", 1,
+               ["modem", ports_log, no_crash, ports_props,
+                write(d, "props-sim.txt", PROPS_PORTS.replace("[ABSENT]", "[LOADED]"))], "gsm.sim.state is 'LOADED'")
+        expect("modem: no port", 1,
+               ["modem", write(d, "ports-empty.txt", LOG_PORTS + LOG_NO_MODEM + (
+                   "11-24 02:06:54.100   438   438 E radio-service.ranchu: 'vendor.qemu.vport.modem' is empty\n")),
+                no_crash, ports_props, ports_props], "ANR com.android.phone x1")
+        expect("modem: a tombstone", 1,
+               ["modem", ports_log,
+                write(d, "crash-radio.txt", "11-24 02:09:20.234  2  2 F DEBUG   : Cmdline: "
+                                            "/vendor/bin/hw/android.hardware.radio-service.ranchu\n"),
+                ports_props, ports_props], "tombstones of the radio HAL x1")
+        expect("uwb", 0, ["uwb", write(d, "uwb-ok.txt", LOG_PORTS), no_crash, ports_props],
+               "uwb: UwbServiceCore initialized")
+        expect("uwb: the c2 HAL's SIGSYS", 1, ["uwb", ports_log, no_crash, ports_props],
+               "SIGSYS of android-hardware-media-c2-goldfish x1")
+        expect("uwb: no controller", 1, ["uwb", write(d, "uwb-none.txt", (
+            "11-24 02:09:21.760  1000  1300 E UwbServiceCore: Error enabling UWB\n"
+            "11-24 02:09:21.773  1000  1300 D UwbDiagnostics: Taking the bugreport through bugreportManager\n"
+            "11-24 02:09:22.434     0     0 I init    : starting service 'bugreportd'...\n")), no_crash, ports_props],
+               "bugreportd started x1")
 
         offs = write(d, "rt.log", RUNTIME_LOG.format(middle=(
             "van-rt: android: host location off\n"

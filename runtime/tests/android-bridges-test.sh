@@ -35,14 +35,23 @@
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   modem    from 240 s of guest uptime on and 60 s after its first
+#            capture: the radio HAL on the runtime's modem (the second
+#            console's vport9p1) started once and running with the same
+#            pid, no tombstone of it, gsm.sim.state ABSENT,
+#            sys.init.updatable_crashing not set, no ANR of
+#            com.android.phone and no wait of it for the radio services
+#   uwb      from 240 s of guest uptime on: the UWB stack initialized on
+#            the runtime's controller (UwbServiceCore "Initialization
+#            success"), no bug report, no SIGSYS of media.c2's HAL
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
 #            report but the known failures of PLAN items not done yet
 #            (Bluetooth: no controller, so no Bluetooth in the kernel and
-#            the HAL fails and restarts; the modem, UWB, media.c2's
-#            SIGSYS), which are listed, and no process that keeps more
-#            than half a vCPU busy over 30 s (/proc/<pid>/stat), sampled
-#            from 90 s after boot completion on (the boot's own work
-#            settled), but UWB's bug report
+#            the HAL fails and restarts; media.c2's SIGSYS, which any
+#            native-stack dump brings), which are listed, and no process
+#            that keeps more than half a vCPU busy over 30 s
+#            (/proc/<pid>/stat), sampled from 90 s after boot completion
+#            on (the boot's own work settled)
 #   offs     with the camera and location on, a stop request (the
 #            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
 #            no guest shutdown) ends the run within 120 s; the runtime
@@ -69,7 +78,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="camera sensors gps battery health offs"
+vcpus=4 low_window=0 stages="camera sensors gps battery modem uwb health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -94,7 +103,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
+	case $s in camera|sensors|gps|battery|modem|uwb|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
 done
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
@@ -425,6 +434,44 @@ stage_battery() {
 	done
 	python3 -I -B "$check" battery "$out"/battery-*.txt || fail "battery"
 	say "battery: PASS"
+}
+
+# Waits until the guest has run $1 seconds (/proc/uptime)
+wait_uptime() {
+	local up t=$(( $(date +%s) + $1 + 300 ))
+	while :; do
+		alive
+		up=$(adb 'cut -d. -f1 /proc/uptime' | tr -d '\r\n')
+		case $up in ''|*[!0-9]*) up=0 ;; esac
+		[ "$up" -lt "$1" ] || return 0
+		before "$t" || fail "the guest's uptime did not reach $1 s"
+		sleep 5
+	done
+}
+
+stage_modem() {
+	local t=$(( $(date +%s) + 60 ))
+	adb 'getprop' >"$out/modem-props-0.txt"
+	wait_uptime 240
+	while before "$t"; do
+		alive
+		sleep 5
+	done
+	adb 'getprop' >"$out/modem-props-1.txt"
+	adb 'logcat -b crash -d' >"$out/modem-crash.txt"
+	alive
+	python3 -I -B "$check" modem "$logs/logcat.log" "$out/modem-crash.txt" "$out/modem-props-0.txt" \
+		"$out/modem-props-1.txt" || fail "modem"
+	say "modem: PASS"
+}
+
+stage_uwb() {
+	wait_uptime 240
+	adb 'getprop' >"$out/uwb-props.txt"
+	adb 'logcat -b crash -d' >"$out/uwb-crash.txt"
+	alive
+	python3 -I -B "$check" uwb "$logs/logcat.log" "$out/uwb-crash.txt" "$out/uwb-props.txt" || fail "uwb"
+	say "uwb: PASS"
 }
 
 stage_health() {
