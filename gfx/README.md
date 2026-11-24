@@ -333,7 +333,10 @@ timer). The guest's vsync stays at `refresh_hz` (60).
   the surface after the last one that is not in use (`IOSurfaceIsInUse()`;
   a host that shows a surface increments its use count), never to the last
   one, and to the one after the last when all others are in use. No pixel
-  passes through the CPU. The surfaces live as long as the process.
+  passes through the CPU. A post of another size (the next guest's
+  display) releases the three surfaces and makes them anew at that size;
+  the library retains the surface it passes until `present_surface`
+  returns, and a host that keeps one retains it.
 - Readback (`present`): RGBA8 frames of display size, row 0 = top: the
   frame thread reads the last posted color buffer synchronously after the
   surface. `van_gfx_read_screen()` does the same read on demand

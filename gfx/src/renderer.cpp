@@ -415,6 +415,7 @@ void Renderer::frame_loop()
         if (surfaces_ && surfaces::latest(surface_frame_, &sf)) {
             surface_frame_ = sf.frame_number;
             config_.present_surface(config_.present_surface_opaque, &sf);
+            surfaces::release(sf);
         }
 #endif
         // Color buffers keep Android's layout: row 0 is the top of the screen.
