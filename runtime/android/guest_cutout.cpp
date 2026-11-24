@@ -164,6 +164,30 @@ Answer answer(const std::string& output)
     return a;
 }
 
+std::vector<std::string> in_effect(const Decision& d, const Answer& a)
+{
+    const auto state = [&](const std::string& o, State& s) {
+        for (const auto& [name, st] : a.overlays)
+            if (name == o) {
+                s = st;
+                return true;
+            }
+        return false;
+    };
+    std::vector<std::string> out;
+    State s{};
+    for (const auto& o : d.check) {
+        const bool taken = state(o, s) && (s == State::On || s == State::Default || s == State::Early ||
+                                           s == State::Late || s == State::Absent);
+        if (taken && !contains(out, o)) out.push_back(o);
+    }
+    for (const auto& o : d.disable) {
+        const bool off = state(o, s) && (s == State::Disabled || s == State::Off || s == State::Absent);
+        if (!off && !contains(out, o)) out.push_back(o);
+    }
+    return out;
+}
+
 bool reboot(const Answer& answer, bool fresh)
 {
     return std::any_of(answer.overlays.begin(), answer.overlays.end(), [&](const auto& o) {

@@ -811,8 +811,9 @@ battery).
     stop), then the record `<instance>/guest-settings`
     (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
     userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is the only guest setting the runtime
-    changes, approved by the user; no image or init script is changed
+    this userdata's sets nothing. The guest settings the runtime changes
+    are this one, approved by the user, and the emulation overlays a boot
+    names (the display cutout, below); no image or init script is changed
     (a `qemu.settings.*` boot property does not reach Settings.System on
     this image). The runtime log has `android: guest setting
     vibrate_input_devices = 1 (once for this instance's data)`.
@@ -840,13 +841,17 @@ battery).
     guest's adbd (`guest_adb.h`), as soon as the guest's overlay service
     answers (`cmd overlay list`): turns off the recorded overlays it does
     not name, enables those it names that are off (`cmd overlay enable`,
-    noting whether SystemUI runs yet: `pidof`), writes the record, and
-    boots the guest once more 3 s later (`svc power reboot`; the next
+    noting whether SystemUI runs yet: `pidof`), writes the record of the
+    overlays then in effect (one the overlay service refused to enable
+    stays out of it and one it refused to turn off stays in, so the next
+    boot tries again; no record when none is in effect), and boots the
+    guest once more 3 s later (`svc power reboot`; the next
     run's record has them) when one came too late for this boot: on the
     data's first boot one enabled while SystemUI ran, on a later boot one
     the overlay manager (its `Enabling default overlay '<overlay>'` in the
     log) or the check enabled at this boot. A boot that names none turns
-    the recorded ones off in the same way and drops the record; a record of
+    the recorded ones off in the same way and drops the record (keeps the
+    ones the service refused to turn off); a record of
     another userdata (a data reset) goes at init. Only overlays a boot
     named are changed, never Developer options' Display cutout choices
     (another category); one the image lacks is logged and left alone. The

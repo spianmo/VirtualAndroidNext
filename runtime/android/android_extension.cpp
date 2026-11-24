@@ -52,17 +52,19 @@
 // (vm_host.h, Vibrator), and once the guest's boot completed the guest's
 // Settings.System vibrate_input_devices is set to 1 through its adbd
 // (guest_adb.h) unless the instance's record (<instance>/guest-settings)
-// says that was done for its userdata: the only guest setting the runtime
-// changes, approved by the user.
+// says that was done for its userdata. The guest settings the runtime
+// changes are that one, approved by the user, and the emulation overlays
+// a boot names (Display cutout).
 //
 // Display cutout (guest_cutout.h): the overlays a boot names in its
 // default overlays (the embedder's cutout) are kept in effect. A boot whose
 // overlays the record (<instance>/guest-cutout) does not have for its data
 // enables those that are off as soon as the guest's overlay service
-// answers, records them, and boots the guest once more when one came too
-// late for this boot (they take effect at the next); recorded overlays a
-// boot no longer names are turned off early in it. Nothing else of the
-// guest's overlays is changed.
+// answers, records the ones in effect (one the service refused to change
+// is tried again at the next boot), and boots the guest once more when one
+// came too late for this boot (they take effect at the next); recorded
+// overlays a boot no longer names are turned off early in it. Nothing else
+// of the guest's overlays is changed.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -314,8 +316,8 @@ struct State {
     std::atomic<bool> settings_cancel{false};  // the overlays' thread's too
     // the boot's default overlays, the display cutout (guest_cutout.h; set at init)
     cutout::Decision cutout;
-    std::string cutout_record;  // <instance>/guest-cutout
-    std::string cutout_line;    // what it holds for the boot's overlays and this userdata
+    std::string cutout_record;    // <instance>/guest-cutout
+    std::string cutout_userdata;  // the userdata the record is of
     std::thread cutout_thread;
 };
 
@@ -522,7 +524,7 @@ void plan_guest_cutout(Runtime& rt)
     const std::vector<std::string> named = it == cfg.androidboot.end() ? std::vector<std::string>{}
                                                                          : cutout::overlays(it->second);
     const std::string userdata = userdata_identity(cfg.boot_json);
-    g->cutout_line = named.empty() ? std::string() : cutout::record_line(named, userdata);
+    g->cutout_userdata = userdata;
     std::string had;
     if (!read_small_file(g->cutout_record, had)) had.clear();
     g->cutout = cutout::plan(named, had, userdata, userdata_fresh(cfg.boot_json));
@@ -550,9 +552,10 @@ void plan_guest_cutout(Runtime& rt)
 
 // On its own thread from the run's start: the plan's check and changes
 // through the guest's adbd as soon as its overlay service answers, then
-// the record written (Check) or dropped (Disable), and the guest booted
-// once more when an overlay was enabled too late for this boot
-// (cutout::reboot); bounded, cancelled by the run's stop
+// the record of the overlays in effect written, or dropped when none is
+// (cutout::in_effect), and the guest booted once more when an overlay was
+// enabled too late for this boot (cutout::reboot); bounded, cancelled by
+// the run's stop
 void guest_cutout_job(Runtime* rt, State* s)
 {
     auto* vsock = rt->board().vsock();
@@ -578,13 +581,13 @@ void guest_cutout_job(Runtime* rt, State* s)
         if (a.wait) continue;
         for (const auto& [overlay, state] : a.overlays)
             rt->log("android: guest overlay %s: %s (try %d)", overlay.c_str(), cutout::name(state), tries);
-        if (s->cutout.plan == cutout::Plan::Disable) {
+        const std::vector<std::string> kept = cutout::in_effect(s->cutout, a);
+        if (kept.empty()) {
             unlink(s->cutout_record.c_str());
-            return;
-        }
-        if (!write_small_file(s->cutout_record, s->cutout_line))
+        } else if (!write_small_file(s->cutout_record, cutout::record_line(kept, s->cutout_userdata))) {
             rt->log("android: guest overlays: cannot record them in %s", s->cutout_record.c_str());
-        if (!cutout::reboot(a, s->cutout.fresh)) return;
+        }
+        if (s->cutout.plan == cutout::Plan::Disable || !cutout::reboot(a, s->cutout.fresh)) return;
         // the window manager and SystemUI lay out with them from the next boot
         if (!wait(kCutoutSettle)) return;
         rt->log("android: guest overlays: enabled too late for this boot, the guest boots once more");

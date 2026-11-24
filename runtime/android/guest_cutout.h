@@ -18,7 +18,8 @@
 // this data named and this one does not (that takes effect at once), and
 // boots the guest once more when an overlay was enabled too late for this
 // boot. The record <instance>/guest-cutout has the overlays in effect for
-// the data. Only overlays a boot named are touched; Developer options'
+// the data (in_effect: a change the overlay service refused is tried
+// again at the next boot). Only overlays a boot named are touched; Developer options'
 // Display cutout choices (another category) stay the user's. Pure logic
 // here; the extension runs it (android_extension.cpp).
 #pragma once
@@ -91,6 +92,14 @@ struct Answer {
 };
 
 Answer answer(const std::string& output);
+
+// The overlays in effect for the data once the overlay service answered,
+// the ones the record keeps: of the boot's overlays (Check) those it took
+// (on, enabled, or not in the image), and of the ones to turn off those it
+// did not turn off (refused, or not answered). An overlay it refused to
+// enable stays out of the record and one it refused to turn off stays in,
+// so the next boot of the data tries again; empty: no record.
+std::vector<std::string> in_effect(const Decision& decision, const Answer& answer);
 
 // Whether the guest boots once more for the overlays to take effect: on
 // the data's first boot when one was enabled after SystemUI started, on

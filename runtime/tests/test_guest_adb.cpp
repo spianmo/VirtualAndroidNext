@@ -14,7 +14,9 @@
 // display cutout (guest_cutout.h): the boot property's list, the record,
 // each run's plan (a check, overlays no longer named turned off, another
 // userdata's record dropped), the command and its markers (also as a
-// scripted adbd answers them), when the guest boots once more.
+// scripted adbd answers them), the overlays recorded after an answer (a
+// change the overlay service refused tried again), when the guest boots
+// once more.
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -415,6 +417,58 @@ TEST(cutout_command_and_answer)
     CHECK(co::reboot(of(co::State::Late), true) && co::reboot(of(co::State::Late), false));
     CHECK(!co::reboot(of(co::State::Absent), false) && !co::reboot(of(co::State::Failed), false));
     CHECK(!co::reboot(of(co::State::Disabled), false));
+}
+
+TEST(cutout_in_effect)
+{
+    // what the record keeps after an answer: a change the overlay service
+    // refused is tried again at the data's next boot
+    namespace co = van::runtime::android::cutout;
+    using List = std::vector<std::string>;
+    const std::string a = "com.android.internal.display.cutout.emulation.emu01";
+    const std::string b = "com.android.systemui.emulation.pixel_8_pro";
+    const std::string c = "com.example.older";
+    const std::string mine = "66:1234";
+    const auto answered = [](std::vector<std::pair<std::string, co::State>> o) {
+        co::Answer x;
+        x.wait = false;
+        x.overlays = std::move(o);
+        return x;
+    };
+    // all taken: the boot's overlays, as before
+    auto d = co::plan({a, b}, "", mine, true);
+    CHECK(co::in_effect(d, answered({{a, co::State::Default}, {b, co::State::Early}})) == (List{a, b}));
+    CHECK(co::in_effect(d, answered({{a, co::State::On}, {b, co::State::Late}})) == (List{a, b}));
+    CHECK(co::in_effect(d, answered({{a, co::State::Default}, {b, co::State::Absent}})) == (List{a, b}));
+    // an enable refused: left out, so the next boot checks it again (and
+    // the one in effect stays on)
+    const List kept = co::in_effect(d, answered({{a, co::State::Default}, {b, co::State::Failed}}));
+    CHECK(kept == List{a});
+    auto next = co::plan({a, b}, co::record_line(kept, mine), mine, false);
+    CHECK(next.plan == co::Plan::Check && next.check == (List{a, b}) && next.disable.empty());
+    // every enable refused, or not answered: no record
+    CHECK(co::in_effect(d, answered({{a, co::State::Failed}, {b, co::State::Failed}})).empty());
+    CHECK(co::in_effect(d, answered({{a, co::State::Default}})) == List{a});
+    // another set named: the one turned off leaves the record, one the
+    // service refused to turn off stays in it and is turned off at the
+    // next boot
+    d = co::plan({a}, co::record_line({a, c}, mine), mine, false);
+    CHECK(d.disable == List{c});
+    CHECK(co::in_effect(d, answered({{c, co::State::Disabled}, {a, co::State::On}})) == List{a});
+    CHECK(co::in_effect(d, answered({{c, co::State::Off}, {a, co::State::On}})) == List{a});
+    const List stuck = co::in_effect(d, answered({{c, co::State::Failed}, {a, co::State::On}}));
+    CHECK(stuck == (List{a, c}));
+    next = co::plan({a}, co::record_line(stuck, mine), mine, false);
+    CHECK(next.plan == co::Plan::Check && next.check == List{a} && next.disable == List{c});
+    // none named: a refused turn-off keeps the record (Disable again at
+    // the next boot); all off drops it
+    d = co::plan({}, co::record_line({a, b}, mine), mine, false);
+    CHECK(d.plan == co::Plan::Disable);
+    CHECK(co::in_effect(d, answered({{a, co::State::Disabled}, {b, co::State::Absent}})).empty());
+    const List left = co::in_effect(d, answered({{a, co::State::Disabled}, {b, co::State::Failed}}));
+    CHECK(left == List{b});
+    next = co::plan({}, co::record_line(left, mine), mine, false);
+    CHECK(next.plan == co::Plan::Disable && next.disable == List{b});
 }
 
 TEST(cutout_command_over_the_guest_vsock)
