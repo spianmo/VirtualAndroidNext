@@ -87,7 +87,7 @@ paths (fstab, ueventd, SELinux genfscon):
 | `virtio_mmio@a003200` | | `<0 57 1>` | virtio-rng, probes as virtio0 |
 | `virtio_mmio@a003400` | | `<0 58 1>` | virtio-net, virtio1 |
 | `virtio_mmio@a003600` .. `@a003e00` | | `<0 59..63 1>` | disks vda system, vdb cache, vdc userdata, vdd metadata, vde vendor = virtio2..6; a read-only disk with `DiskSpec::host_window` has `van,host-window = <base size>` (2 + 2 cells): the embedder maps the disk's contents read-only at that guest-physical range |
-| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, console2, touchscreens 1..N, keyboard, sound (virtio-snd, ID 25), wifi (virtio mac80211_hwsim, ID 29), then `BoardOptions::extra_virtio`; an absent device takes no slot (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`; with console2, as the stock board's second virtio-serial device: a004400 console2 = virtio9, its port 1 `vport9p1`) |
+| `virtio_mmio@a004000` .. | | `<0 64+ 1>` | extra virtio devices, virtio7+, in this order: vsock, console, console2, touchscreens 1..N, keyboard, sound (virtio-snd, ID 25), wifi (virtio mac80211_hwsim, ID 29), then `BoardOptions::extra_virtio`; an absent device takes no slot (API 37 defaults: a004000 vsock, a004200 console, a004400 `virtio_input_multi_touch_1`, a004600 `qwerty2`; the API 37 profile's board adds virtio-snd at a004800 = virtio11; with console2, as the stock board's second virtio-serial device: a004400 console2 = virtio9, its port 1 `vport9p1`) |
 | `goldfish_sync@a070000` | 0x2000 | `<0 21 4>` | `google,goldfish-sync` |
 | `goldfish_pipe@a060000` | 0x2000 | `<0 20 4>` | `google,android-pipe`; when `BoardOptions::pipe` is set |
 | `goldfish_battery@a040000` | 0x1000 | `<0 17 4>` | `google,goldfish-battery` |
@@ -362,8 +362,9 @@ the default boards' layout and device tree do not change: `console2` with
 `console2_ports` is a second virtio-console the board owns, right after
 the first (qemu-props names a port's device by its name, so a name may
 appear on one console only; `create()` fails otherwise); `sound` and
-`wifi` are the embedder's virtio-snd (`VirtioSound`) and virtio
-mac80211_hwsim models, whose device IDs `create()` checks (25 and 29).
+`wifi` are the embedder's virtio-snd (`VirtioSound`, which the runtime
+owns on its audio rings) and virtio mac80211_hwsim models, whose device
+IDs `create()` checks (25 and 29).
 
 `BoardOptions::for_api_level(api)` is a default for tools and tests, not a
 second profile: the MMIO pipe on 28-32, goldfish_address_space and

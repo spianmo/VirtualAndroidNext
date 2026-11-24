@@ -425,7 +425,16 @@ TEST(profiles, format)
     // generic named ports of its own; each device's kernel feature.
     CHECK_EQ(problems("[devices]\nsound = 0\nwifi = 0\nconsole2 = 0\n"), std::string());
     CHECK(problems("[devices]\nsound = on\n").find("devices.sound must be 0 or 1") != std::string::npos);
-    CHECK(problems("[devices]\nsound = 1\n").find("needs kernel feature virtio_snd") != std::string::npos);
+    // (api33.profile has the sound card and its feature; api32 has neither)
+    CHECK(problems("[devices]\nsound = 0\n").empty());
+    {
+        const std::string text32 = io::read_file(vt::profiles_dir() / "api32.profile");
+        io::write_file_atomic(dir / "t32.profile", text32 + "\n[devices]\nsound = 1\n");
+        std::string all;
+        for (const auto &b : Profile::load(dir / "t32.profile").validate())
+            all += b + "\n";
+        CHECK(all.find("needs kernel feature virtio_snd") != std::string::npos);
+    }
     CHECK(problems("[devices]\nwifi = 1\n").find("needs kernel feature mac80211_hwsim") != std::string::npos);
     CHECK_EQ(problems("[devices]\nsound = 1\nwifi = 1\n[kernel]\nfeatures += virtio_snd mac80211_hwsim\n"),
              std::string());

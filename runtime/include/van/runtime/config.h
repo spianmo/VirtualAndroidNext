@@ -68,8 +68,9 @@ struct Config {
     // the stock board's "modem" port. A port name is on one device only.
     bool console2 = false;
     std::vector<ConsolePortSpec> console2_ports;
-    // virtio-snd and the virtio mac80211_hwsim radio: the runtime refuses
-    // them until it has their models.
+    // virtio-snd (the runtime's, on the process's audio rings) and the
+    // virtio mac80211_hwsim radio, which the runtime refuses until it has
+    // its model.
     bool sound = false;
     bool wifi = false;
     std::array<DiskConfig, kDiskSlots> disks{};

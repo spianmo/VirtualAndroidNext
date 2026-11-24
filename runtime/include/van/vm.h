@@ -299,8 +299,9 @@ typedef struct van_vm_host {
 	 * (on 1) or stopped a stream of S16LE frames of channels interleaved
 	 * samples at rate: pull what it plays with van_vm_audio_read(), push
 	 * what it records with van_vm_audio_write(). A direction the host does
-	 * not take plays to, or records, paced silence. (The board has no
-	 * sound device yet: no stream starts.) */
+	 * not take plays to, or records, paced silence. (The guest's sound
+	 * card, its virtio-snd, is on the board where the image's profile has
+	 * one: API 33 and later.) */
 	uint32_t audio;
 	/* Network: 0 none, 1 the guest's Wi-Fi reaches the host's network
 	 * through a NAT. (The board has no Wi-Fi yet: no network either way.) */

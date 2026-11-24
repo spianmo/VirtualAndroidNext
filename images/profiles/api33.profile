@@ -12,7 +12,11 @@ android = 13
 tier = 1
 
 [kernel]
-features += cgroup1_memory
+features += cgroup1_memory virtio_snd
+
+[devices]
+# the sound card, as the stock emulator's board has it from 33 on (VirtioSndCard)
+sound = 1
 
 [transport]
 pipe_device = goldfish_pipe

@@ -25,8 +25,11 @@ GRAPHICS_SERVICES = ["opengles", "GLProcessPipe", "refcount"]
 DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
                    "keyboard", "goldfish_events"]
 # Optional switches (absent: 0) of devices the board has a slot for; the
-# runtime refuses sound and wifi until it has their models.
+# runtime refuses wifi until it has its model. The sound card (virtio-snd)
+# from 33 on, as the stock emulator gives those images (VirtioSndCard in
+# their advancedFeatures.ini).
 OPTIONAL_DEVICE_SWITCHES = ["console2", "sound", "wifi"]
+SOUND_FROM = 33
 # The B1 bootconfig (research R1): every bootconfig-era profile delivers
 # exactly these keys (plus the optional adb key and first-stage console).
 B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
@@ -127,6 +130,12 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
         for sw in OPTIONAL_DEVICE_SWITCHES:
+            if sw == "sound":
+                want_sound = "1" if major >= SOUND_FROM else "0"
+                expect(problems, pid, devices.get(sw, "0") == want_sound, f"devices.sound {want_sound} (33+)")
+                expect(problems, pid, ("virtio_snd" in features) == (want_sound == "1"),
+                       "kernel feature virtio_snd exactly with the sound card")
+                continue
             expect(problems, pid, devices.get(sw, "0") == "0", f"devices.{sw} off (no model yet)")
         expect(problems, pid, devices.get("console2_ports", "") == "", "no console2 ports")
         # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API

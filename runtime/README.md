@@ -41,7 +41,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 |---|---|
 | `boot_json` | path of an instance's boot.json; absent: a test board |
 | `api_level` | 21..99: the stock device set and console ports |
-| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound` and `wifi`: refused until the runtime has their models) |
+| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound`: virtio-snd on the process's audio rings, Sound; `wifi`: refused until the runtime has its model) |
 | `console_ports`, `console2_ports` | the ports of the console and the second console, tokens as in the profiles (`images/README.md`): `hvc`, `hvc:<name>`, `port:<name>` or `-` (no port with this id), the id is the position; `console_ports` replaces boot.json's or `api_level`'s stock ports; the second console holds named generic ports only and needs them |
 | `touchscreens` | 0..11 |
 | `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
@@ -89,10 +89,31 @@ handler callback comes after it), and before the board goes. Adding fails for a 
 gives a sink, or a port that has an endpoint. The runtime adds none of its
 own yet.
 
-The board's sound (virtio-snd) and Wi-Fi (virtio mac80211_hwsim) slots
-(`devices/README.md`) stay empty: `sound` or `wifi` in the device set
-(boot.json or `devices`) fails the board until the runtime has those
-models.
+The board's Wi-Fi slot (virtio mac80211_hwsim, `devices/README.md`)
+stays empty: `wifi` in the device set (boot.json or `devices`) fails the
+board until the runtime has its model.
+
+## Sound
+
+`sound` in the device set (boot.json's, from the API 33+ profiles) puts
+the runtime's virtio-snd (`devices/README.md`, `VirtioSound`) in the
+board's sound slot, after the keyboard: the guest's card 0, device 0,
+one output and one input stream. It is paced on a loop of its own
+(`van-sound`, the runtime's `Clock`: no other model's work delays its
+timers) and its backend is the process's
+audio rings (`src/host_audio.h`, `HostAudioBackend`): a stream's START
+starts the ring's direction (the embedder's `audio_stream` callback hears
+it when the run's `van_vm_host` takes that direction), output frames go
+into the ring the host drains with `van_vm_audio_read()` (what does not
+fit is dropped: the guest never waits for the host) and input frames come
+from the one it fills with `van_vm_audio_write()`, silence where it has
+none. A direction the host does not take, or a run without an embedder
+(`van-run`, `van-kernel`), plays to and records paced silence. The
+device goes with the board at the runtime's stop, after the extensions' stop detached the
+rings (the balanced off); the runtime log then has each direction's
+counts (`sound: output: N starts, F frames (H to the host, D dropped), G
+gaps, K holds, L late (at most M ms)`, the input's with the host's silent
+frames).
 
 ## Lifecycle, threads and signals
 
@@ -697,11 +718,13 @@ at rest, no location, its own test-scene camera, boot.json's battery).
   stream (8-48 kHz, 1 or 2 channels), lock-free and allocation-free on the
   host's side (`van_vm_audio_read()` drains what the guest played,
   `van_vm_audio_write()` fills what it records, in whole frames of the
-  stream's channels). The sound device (a later item; the board has none
-  yet, so no stream starts) is the other side: `start(dir, rate,
-  channels)` (true when the host takes that direction, so the device
-  moves frames through the ring; false: it paces silence itself),
-  `stop(dir)`, `device_write()` and `device_read()`; the extension
+  stream's channels). The board's virtio-snd (Sound) is the other side,
+  through `HostAudioBackend`: `start(dir, rate, channels)` at a stream's
+  START (true when the host takes that direction, so the device moves
+  frames through the ring; false: it paces silence itself), `stop(dir)`
+  500 ms after its STOP or RELEASE unless it starts again in the same
+  format (ALSA's xrun recovery keeps the host's stream), `device_write()`
+  and `device_read()` as its messages complete; the extension
   attaches the run's directions and `audio_stream` at each start and
   detaches at its stop, which stops each stream still on. Each start is a
   new stream generation: neither side reads what the ring holds of the
@@ -761,8 +784,9 @@ each also failing; `runtime-vm-host` (unit) checks `copy_host()`, the
 battery mapping, the fix and sensor checks and the latest-frame buffer
 (also from two threads); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
-streams' listener and balanced off, and both sides on threads of their
-own while streams restart; `runtime-android` (unit) the extension with a
+streams' listener and balanced off, both sides on threads of their
+own while streams restart, and virtio-snd's backend on the rings
+(`HostAudioBackend`); `runtime-android` (unit) the extension with a
 host of two cameras through the guest's pipes; these three also under
 ThreadSanitizer on the build server.
 
@@ -1229,8 +1253,8 @@ host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
 memory through the board's bus (one host page for the model, device memory
 and a host process's mapping), the board on fake RAM (also with the
-second console at virtio9, endpoints added by name and stopped once, and
-sound or Wi-Fi refused), the console ports' host ends driven by a guest
+second console at virtio9, endpoints added by name and stopped once,
+virtio-snd at a004800, and Wi-Fi refused), the console ports' host ends driven by a guest
 on both consoles (the option file's sinks, endpoints, every other port
 read and discarded), the kick
 against device threads that raise lines while the kernel's side drains, the

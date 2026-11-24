@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include "host_audio.h"
 #include "host_io.h"
 #include "working_set.h"
 #include "van/devices/goldfish/battery.h"
@@ -479,6 +480,7 @@ ranchu::BoardOptions Runtime::board_options()
     }
     o.touchscreens = config_.touchscreens;
     o.keyboard = config_.keyboard;
+    o.sound = sound_.get();
     for (unsigned i = 0; i < kDiskSlots; i++) {
         o.disks[i].backend = backends_[i].get();
         o.disks[i].config.read_only = config_.disks[i].read_only;
@@ -557,9 +559,18 @@ bool Runtime::build(std::string* error)
     virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
     device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
 
-    // The board's sound and Wi-Fi slots stay empty until the runtime has
-    // their models (devices/README.md, Board options).
-    if (config_.sound) return fail(error, "board: the runtime has no virtio-snd model (devices sound)");
+    // The sound card: virtio-snd on the process's audio rings, paced on
+    // its own loop. The Wi-Fi slot stays empty until the runtime has its
+    // model (devices/README.md, Board options).
+    if (config_.sound) {
+        sound_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-sound", dev::EventLoop::Start::Later);
+        sound_backend_ = std::make_unique<audio::HostAudioBackend>(audio::host_audio());
+        dev::virtio::VirtioSound::Options so;
+        so.clock = &clock_;
+        so.scheduler = sound_loop_.get();
+        so.backend = sound_backend_.get();
+        sound_ = std::make_unique<dev::virtio::VirtioSound>(so);
+    }
     if (config_.wifi) return fail(error, "board: the runtime has no mac80211_hwsim model (devices wifi)");
     std::string why;
     board_ = ranchu::RanchuBoard::create(memory_, irqs_, board_options(), &why);
@@ -601,9 +612,9 @@ bool Runtime::build(std::string* error)
         extensions_.push_back(found);
         log("extension %s", name.c_str());
     }
-    log("board: API %d%s%s, %zu-byte device tree, %u MMIO windows", config_.api_level,
+    log("board: API %d%s%s, %zu-byte device tree, %u MMIO windows%s", config_.api_level,
         config_.profile.empty() ? "" : ", profile ", config_.profile.c_str(), dtb_.size(),
-        static_cast<unsigned>(board_->bus().regions().size()));
+        static_cast<unsigned>(board_->bus().regions().size()), sound_ ? ", virtio-snd" : "");
     return true;
 }
 
@@ -625,6 +636,7 @@ bool Runtime::start(std::string* error)
         pthread_sigmask(SIG_SETMASK, &all, &old);
         virtio_loop_->start();
         device_loop_->start();
+        if (sound_loop_) sound_loop_->start();
         pthread_sigmask(SIG_SETMASK, &old, nullptr);
     }
     if (auto* battery = board_->battery()) {
@@ -662,9 +674,29 @@ void Runtime::stop()
     // transports wait for host calls in flight), then the backends.
     if (virtio_loop_) virtio_loop_->stop();
     if (device_loop_) device_loop_->stop();
+    if (sound_loop_) sound_loop_->stop();
     if (consoles_) consoles_->stop_endpoints();
+    if (sound_ && started_) {
+        // what the sound card moved this run (the loops have stopped)
+        for (uint32_t id : {dev::virtio::snd::kStreamOutput, dev::virtio::snd::kStreamInput}) {
+            const dev::virtio::VirtioSound::Counts n = sound_->counts(id);
+            if (!n.starts) continue;
+            log("sound: %s: %llu starts, %llu frames (%llu %s the host, %llu %s), %llu gaps, %llu holds, %llu late "
+                "(at most %llu ms)",
+                id == dev::virtio::snd::kStreamOutput ? "output" : "input", static_cast<unsigned long long>(n.starts),
+                static_cast<unsigned long long>(n.frames), static_cast<unsigned long long>(n.host_frames),
+                id == dev::virtio::snd::kStreamOutput ? "to" : "from",
+                static_cast<unsigned long long>(id == dev::virtio::snd::kStreamOutput ? n.dropped_frames
+                                                                                      : n.silent_frames),
+                id == dev::virtio::snd::kStreamOutput ? "dropped" : "silent", static_cast<unsigned long long>(n.gaps),
+                static_cast<unsigned long long>(n.holds), static_cast<unsigned long long>(n.late),
+                static_cast<unsigned long long>(n.max_late_ns / dev::kNsPerMs));
+        }
+    }
     adb_.reset();
     board_.reset();
+    sound_.reset();  // after its transport, with the board
+    sound_backend_.reset();
     net_.reset();  // after the board, which detaches from it
     for (auto& b : backends_) {
         if (b) b->flush();

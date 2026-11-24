@@ -28,6 +28,7 @@
 #include "van/devices/guest_memory.h"
 #include "van/devices/irq.h"
 #include "van/devices/ranchu_board.h"
+#include "van/devices/virtio/sound.h"
 #include "van/runtime/config.h"
 #include "van/runtime/device_memory.h"
 #include "van/runtime/port_endpoint.h"
@@ -190,6 +191,12 @@ private:
     void* kick_opaque_ = nullptr;
     std::unique_ptr<devices::EventLoop> virtio_loop_;
     std::unique_ptr<devices::EventLoop> device_loop_;
+    // The board's virtio-snd (the device set's sound) on the process's
+    // audio rings (src/host_audio.h), paced on a loop of its own (no other
+    // model's work delays its timers); after the loops, before the board
+    std::unique_ptr<devices::EventLoop> sound_loop_;
+    std::unique_ptr<devices::virtio::SoundBackend> sound_backend_;
+    std::unique_ptr<devices::virtio::VirtioSound> sound_;
     std::vector<std::unique_ptr<devices::virtio::BlockBackend>> backends_;
     std::unique_ptr<ConsoleSinks> consoles_;
     std::unique_ptr<AdbForward> adb_;

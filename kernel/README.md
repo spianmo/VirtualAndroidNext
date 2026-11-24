@@ -175,9 +175,11 @@ emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
 `board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
 `SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
 emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
-not `UML_SOUND`, the host-audio relay). The board has none of these devices
-yet (`devices/README.md`): the guest gets `/sys/class/sound` without a card
-and the two virtio drivers. Bluetooth (`BT`, `BT_HCIVHCI`: the socket
+not `UML_SOUND`, the host-audio relay). The runtime's board has the
+virtio-snd card where the image profile sets `sound` (API 33 and later;
+`devices/README.md`) and no hwsim radio yet; the board boot test's board
+has neither: the guest gets `/sys/class/sound` without a card and the two
+virtio drivers. Bluetooth (`BT`, `BT_HCIVHCI`: the socket
 family of the Bluetooth HAL and the `/dev/vhci` that `bt_vhci_forwarder`
 joins to the console port `bluetooth`) is off (`# CONFIG_BT is not set`)
 until that port has a controller: with them and no controller, `hci0`'s

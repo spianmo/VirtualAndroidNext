@@ -450,8 +450,8 @@ public:
 
 // The second console and the named ports' host ends on the runtime's
 // board: the stock layout with the second console at virtio9, its ports
-// attached, the endpoints by name, the sound and Wi-Fi slots refused
-// without their models
+// attached, the endpoints by name; virtio-snd after the keyboard, the
+// Wi-Fi slot refused without its model
 TEST(board_second_console_and_port_endpoints)
 {
     FakeRam ram;
@@ -512,12 +512,26 @@ TEST(board_second_console_and_port_endpoints)
     CHECK(rt->board().console2() == nullptr);
     CHECK_EQ(rt->board().virtio_slot_count(), 36u);
     rt.reset();
-    for (bool sound : {true, false}) {
-        Config s = d;
-        (sound ? s.sound : s.wifi) = true;
-        CHECK(!Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
-        CHECK(err.find(sound ? "virtio-snd" : "mac80211_hwsim") != std::string::npos);
-    }
+    // the sound card: vsock a004000, console a004200, touchscreen a004400,
+    // keyboard a004600, virtio-snd a004800 (virtio11)
+    Config s = d;
+    s.sound = true;
+    rt = Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    CHECK_EQ(rt->board().virtio_slot_count(), 37u);
+    const std::optional<uint64_t> sid = rt->board().bus().read_phys(0xa004800 + 8, 4);
+    CHECK(sid && *sid == 25);
+    fdt = dev::Fdt::parse(rt->dtb(), &err);
+    REQUIRE(fdt);
+    CHECK(fdt->find("/virtio_mmio@a004800"));
+    REQUIRE(rt->start(&err));
+    rt->stop();
+    rt.reset();
+    s = d;
+    s.wifi = true;
+    CHECK(!Runtime::create(s, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("mac80211_hwsim") != std::string::npos);
 }
 
 // The console ports' host ends driven by a guest (the console on fake
