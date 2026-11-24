@@ -124,6 +124,22 @@ struct GuestScreenRoom: Equatable, Sendable {
         let part = rect.intersection(safe)
         return part.isNull || part.isEmpty ? safe : part
     }
+
+    /// The guest screen's accessibility value (the UI tests read it): the
+    /// safe area in the room, "safe area x y width height" in points
+    var safeAreaValue: String {
+        let r = safe
+        return "safe area " + [r.minX, r.minY, r.width, r.height].map { String(format: "%.1f", Double($0)) }
+            .joined(separator: " ")
+    }
+
+    /// The rectangle of a `safeAreaValue`; nil for another text
+    static func safeArea(fromValue text: String) -> CGRect? {
+        guard text.hasPrefix("safe area ") else { return nil }
+        let v = text.dropFirst(10).split(separator: " ").compactMap { Double($0) }
+        guard v.count == 4 else { return nil }
+        return CGRect(x: v[0], y: v[1], width: v[2], height: v[3])
+    }
 }
 
 /// The device's orientation as UIDeviceOrientation numbers it

@@ -182,7 +182,13 @@ final class GuestScreenTests: XCTestCase {
         // insets larger than the room, a display outside it
         XCTAssertEqual(GuestScreenRoom(size: CGSize(width: 100, height: 50), top: 40, bottom: 40).safe.height, 0)
         XCTAssertEqual(room.safePart(of: CGRect(x: 500, y: 0, width: 10, height: 10)), room.safe)
+        // the guest screen's accessibility value, which the UI tests read
+        XCTAssertEqual(room.safeAreaValue, "safe area 0.0 62.0 440.0 860.0")
+        XCTAssertEqual(GuestScreenRoom.safeArea(fromValue: room.safeAreaValue), room.safe)
+        XCTAssertNil(GuestScreenRoom.safeArea(fromValue: "safe area 1 2 3"))
+        XCTAssertNil(GuestScreenRoom.safeArea(fromValue: ""))
     }
+
     func testDisplayChoiceSettings() throws {
         var s = AppSettings()
         XCTAssertEqual(AppSettings.displaySkins, ["fit", "720x1280", "1080x1920", "1080x2340"])

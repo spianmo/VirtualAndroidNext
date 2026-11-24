@@ -55,7 +55,7 @@ struct GuestScreen: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 stateOverlay
                     .frame(width: safe.width, height: safe.height)
-                    .offset(x: safe.minX, y: safe.minY)
+                    .position(x: safe.midX, y: safe.midY)
                 compositionOverlay
                     .frame(width: shown.width, height: shown.height, alignment: .bottom)
                     .offset(x: shown.minX, y: shown.minY)
@@ -76,13 +76,14 @@ struct GuestScreen: View {
                                   idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
                                   iconAngle: iconAngle, accessories: accessories,
                                   openSettings: { settingsShown = true }, power: power)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("guest.panel.room")
-                    .offset(x: safe.minX, y: safe.minY)
+                    .frame(width: safe.width, height: safe.height)
+                    .position(x: safe.midX, y: safe.midY)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("guest.screen")
+            // the safe area in the room, for the UI tests
+            .accessibilityValue(Text(verbatim: room.safeAreaValue))
         }
         .ignoresSafeArea(.container)
         .background(Color.black.ignoresSafeArea())

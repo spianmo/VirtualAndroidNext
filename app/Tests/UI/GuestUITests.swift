@@ -228,7 +228,8 @@ final class GuestUITests: XCTestCase {
     private func fullScreen(_ app: XCUIApplication, display: XCUIElement, screen: XCUIElement) throws {
         let window = app.windows.firstMatch.frame
         let room = screen.frame
-        let safe = element(app, "guest.panel.room").frame
+        let safe = try XCTUnwrap(Self.safeArea(screen),
+                                 "the guest screen's safe area: \(String(describing: screen.value))")
         let shown = display.frame
         let note = "the display \(shown) for \(guestSize) in the room \(room) of the window \(window), "
             + "safe area \(safe)"
@@ -322,7 +323,7 @@ final class GuestUITests: XCTestCase {
         // pills), 120 points towards the end of the room it is further from
         // (its place is kept from earlier runs) in its room, the safe area
         let from = openPanel(app).frame
-        let room = element(app, "guest.panel.room").frame
+        let room = try XCTUnwrap(Self.safeArea(element(app, "guest.screen")), "the guest screen's safe area")
         let up = from.minY - room.minY > room.maxY - from.maxY
         let by: CGFloat = up ? -120 : 120
         let middle = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -758,6 +759,18 @@ final class GuestUITests: XCTestCase {
     /// Every window's hierarchy (the status bar's and the navigation bar's too)
     private static let windowsDump = "f=/data/local/tmp/van-ui-windows.xml; rm -f $f; "
         + "uiautomator dump --windows $f >/dev/null 2>&1; [ -s $f ] && cat $f"
+
+    /// The guest screen's safe area on the screen: its accessibility value
+    /// ("safe area x y width height", points in the guest screen;
+    /// GuestScreenRoom.safeAreaValue) moved to the element's origin
+    @MainActor
+    static func safeArea(_ screen: XCUIElement) -> CGRect? {
+        guard let text = screen.value as? String, text.hasPrefix("safe area ") else { return nil }
+        let v = text.dropFirst(10).split(separator: " ").compactMap { Double($0) }
+        guard v.count == 4 else { return nil }
+        let origin = screen.frame.origin
+        return CGRect(x: origin.x + v[0], y: origin.y + v[1], width: v[2], height: v[3])
+    }
 
     /// The bounds of the node with a resource id
     static func node(_ xml: String, _ id: String) -> CGRect? {

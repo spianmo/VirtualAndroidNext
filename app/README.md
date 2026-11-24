@@ -921,8 +921,9 @@ tabs), as on a phone whose whole screen is Android's:
   frame (`guest.display`) is the drawn rectangle. With the iOS keyboard
   shown the room ends above the keyboard and the display shrinks into
   it. The panel, the statistics and the composition stay in the
-  window's safe area (`GuestScreenRoom`; the panel's room is
-  `guest.panel.room`).
+  window's safe area (`GuestScreenRoom`; `guest.screen`'s accessibility
+  value is `safe area <x> <y> <width> <height>` in its points, which the
+  UI tests read).
 - Display cutout, as on a phone with one: a display that reaches under
   the window's top inset (a Dynamic Island, a notch) is booted with two
   of the image's emulation overlays named as Android's default overlays
