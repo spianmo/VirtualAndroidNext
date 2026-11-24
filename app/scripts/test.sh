@@ -31,11 +31,12 @@
 # installed, the image cloned into its store, the guest's adb forward on
 # 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
 # must then show GuestUITests passed (not skipped) with the composition
-# checked (scripts/check-ui-results.py), and the guest's own Simulator is
-# shut down at the end when this run booted it. Step 5 runs while this
-# user's other runs of it wait (an flock(2) on
-# $TMPDIR/VirtualAndroidNext-simulator.lock, up to VAN_SIMULATOR_LOCK_WAIT
-# seconds, default 3600). The result bundle and its attachments
+# checked and HomeUITests' two tests passed (the Device tab in English and
+# Chinese, without the image and with it) (scripts/check-ui-results.py),
+# and the guest's own Simulator is shut down at the end when this run
+# booted it. Step 5 runs while this user's other runs of it wait (an
+# flock(2) on $TMPDIR/VirtualAndroidNext-simulator.lock, up to
+# VAN_SIMULATOR_LOCK_WAIT seconds, default 3600). The result bundle and its attachments
 # (screenshots) go to <derived>/logs/simulator-tests.xcresult and
 # simulator-attachments/.
 # Exit status: 0 all steps passed, 1 a step failed, 2 no iPhone Simulator is
@@ -296,7 +297,8 @@ fi
 # checked what it checks
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
-    set --
+    # the Device tab's tests with the image (HomeUITests) ran too
+    set -- --passed 'HomeUITests/testDeviceTab()' --passed 'HomeUITests/testWithoutAnImageStartIsDisabled()'
     for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" composing \
         "composition committed" "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"

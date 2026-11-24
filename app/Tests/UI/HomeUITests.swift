@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The Device tab (the app's home) in English and in Simplified Chinese
+// (-AppleLanguages, -AppleLocale), found by accessibility identifiers, with
+// a few labels of each language checked (Language.labels, as the catalog
+// has them): without an image Start is disabled and the empty state points
+// to the Images tab, on the Installed tab too; with the image
+// scripts/test.sh put into the app's store (VAN_UI_GUEST_IMAGE, the
+// runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
+// System sheet's sliders change its values, Save keeps them and Cancel
+// does not, the Resolution sheet chooses another display, the Backup
+// switch turns, Erase asks first and Cancel keeps the data. The device's
+// vCPUs, display and backup switch are put back as they were, also when a
+// step fails (a teardown block; GuestUITests boots the same device). Every
+// screen and sheet is attached as a screenshot, in light and dark (the
+// app's -VANAppearance: the device's appearance is not changed) and at an
+// accessibility text size.
+import XCTest
+
+final class HomeUITests: XCTestCase {
+    enum Language: String, CaseIterable, Sendable {
+        case english = "en"
+        case chinese = "zh-Hans"
+
+        var arguments: [String] {
+            switch self {
+            case .english: ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            case .chinese: ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            }
+        }
+
+        /// Labels of the Device tab and its sheets, as Localizable.xcstrings
+        /// has them
+        var labels: Labels {
+            switch self {
+            case .english:
+                Labels(deviceTab: "Device", start: "Start", virtualMachine: "Virtual machine", save: "Save",
+                       cancel: "Cancel", eraseTitle: "Erase this device?", openImages: "Open Images")
+            case .chinese:
+                Labels(deviceTab: "设备", start: "启动", virtualMachine: "虚拟机", save: "保存",
+                       cancel: "取消", eraseTitle: "要抹掉此设备吗？", openImages: "打开“镜像”")
+            }
+        }
+    }
+
+    struct Labels: Sendable {
+        var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages: String
+    }
+
+    /// What testDeviceTab changes and puts back
+    struct DeviceState: Sendable {
+        /// The System sheet's vCPU value, and whether it is the default
+        var vcpus: String
+        var vcpusDefault: Bool
+        /// The Resolution sheet's selected row ("resolution.<skin>") and the
+        /// Device tab's Resolution row
+        var resolutionRow: String
+        var resolution: String
+        /// The Backup switch's value
+        var backup: String?
+    }
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private var hasImage: Bool { ProcessInfo.processInfo.environment["VAN_UI_GUEST"] == "1" }
+
+    /// The app in `language`: with a fresh data root (no image), or on the
+    /// app's own data (the store test.sh put the image into); the
+    /// repository is the bundled synthetic one either way (no network)
+    @MainActor
+    private static func launch(_ language: Language, fresh: Bool, extra: [String] = []) throws -> XCUIApplication {
+        let bundle = Bundle(for: HomeUITests.self)
+        let repository: String
+        if let relative = ProcessInfo.processInfo.environment["VAN_UI_REPOSITORY"], !relative.isEmpty {
+            repository = relative
+        } else {
+            repository = try XCTUnwrap(bundle.url(forResource: "repository", withExtension: nil)).absoluteString
+        }
+        let app = XCUIApplication()
+        app.launchArguments = language.arguments + ["-VANRepositoryURL", repository]
+        if fresh {
+            app.launchArguments += ["-VANDataRoot", "uitest-\(UUID().uuidString)"]
+        }
+        app.launchArguments += extra
+        app.launch()
+        let tab = app.tabBars.buttons.element(boundBy: 2)
+        XCTAssertTrue(tab.waitForExistence(timeout: 60), "the tab bar")
+        XCTAssertEqual(app.tabBars.buttons.count, 4, "four tabs")
+        XCTAssertEqual(tab.label, language.labels.deviceTab, "the Device tab in \(language.rawValue)")
+        tab.tap()
+        return app
+    }
+
+    @MainActor
+    private static func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    @MainActor
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        Self.element(app, id)
+    }
+
+    @MainActor
+    private func shot(_ name: String, _ language: Language, dark: Bool = false) {
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        a.name = "home \(language.rawValue) \(dark ? "dark" : "light") \(name)"
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// Taps a tick slider at a fraction of its width, in its 44 pt track
+    @MainActor
+    private static func tapSlider(_ slider: XCUIElement, at fraction: CGFloat) {
+        let y = min(0.5, 22 / max(slider.frame.height, 1))
+        slider.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: y)).tap()
+    }
+
+    /// Taps tick `index` of `count` (TickSlider: 14 pt from each end)
+    @MainActor
+    private static func tapTick(_ slider: XCUIElement, _ index: Int, of count: Int) {
+        let w = max(slider.frame.width, 1)
+        let x = count > 1 ? 14 + CGFloat(index) * (w - 28) / CGFloat(count - 1) : w / 2
+        tapSlider(slider, at: x / w)
+    }
+
+    /// Scrolls until `e` is on screen and clear of the Device tab's
+    /// floating bar (a tap on a row under the bar lands on Start, which
+    /// isHittable does not tell)
+    @MainActor
+    private static func reveal(_ app: XCUIApplication, _ e: XCUIElement) {
+        let bar = app.buttons.matching(NSPredicate(format: "identifier IN {'device.start', 'device.show'}")).firstMatch
+        func clear() -> Bool {
+            guard e.exists, e.isHittable else { return false }
+            return !bar.exists || e.frame.maxY <= bar.frame.minY - 4
+        }
+        for _ in 0..<10 where !clear() {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(clear(), "on screen above the floating bar: \(e)")
+    }
+
+    @MainActor
+    private func scrollTo(_ app: XCUIApplication, _ e: XCUIElement) {
+        Self.reveal(app, e)
+    }
+
+    /// The first number in a label ("4 vCPUs", "4 个 vCPU")
+    private static func number(_ label: String) -> Int? {
+        Int(label.split(whereSeparator: { !$0.isNumber }).first ?? "")
+    }
+
+    // MARK: Without an image
+
+    @MainActor
+    func testWithoutAnImageStartIsDisabled() throws {
+        for language in Language.allCases {
+            let app = try Self.launch(language, fresh: true)
+            XCTAssertTrue(element(app, "device.noImage").waitForExistence(timeout: 20), "no image")
+            let open = element(app, "device.openImages")
+            XCTAssertTrue(open.exists, "the way to the Images tab")
+            XCTAssertEqual(open.label, language.labels.openImages)
+            let start = app.buttons["device.start"]
+            XCTAssertTrue(start.exists)
+            XCTAssertFalse(start.isEnabled, "nothing to start")
+            XCTAssertEqual(start.label, language.labels.start)
+            XCTAssertFalse(element(app, "device.startReason").exists, "the card says why, not Start again")
+            let unavailable = element(app, "device.engineUnavailable")
+            if ProcessInfo.processInfo.environment["VAN_UI_EXPECT_GUEST"] == "1" {
+                XCTAssertFalse(unavailable.exists, "a build with the guest's frameworks")
+            } else {
+                XCTAssertTrue(unavailable.exists, "a build without them says so")
+            }
+            shot("device without an image", language)
+            // the Installed tab's empty state is the same card
+            app.tabBars.buttons.element(boundBy: 1).tap()
+            XCTAssertTrue(element(app, "installed.empty").waitForExistence(timeout: 10), "Installed: empty")
+            shot("installed without an image", language)
+            element(app, "installed.openImages").tap()
+            XCTAssertTrue(app.staticTexts["selectedImage.title"].waitForExistence(timeout: 30), "the Images tab")
+            app.terminate()
+        }
+    }
+
+    // MARK: With the image
+
+    @MainActor
+    func testDeviceTab() throws {
+        guard hasImage else {
+            throw XCTSkip("no image in the app's store (test.sh with VAN_UI_GUEST_IMAGE)")
+        }
+        // what the test changes, as it was; put back after the last step,
+        // or after a failed one
+        let app = try Self.launch(.english, fresh: false)
+        let original = try Self.state(app)
+        app.terminate()
+        addTeardownBlock { @MainActor in
+            try Self.restore(original)
+        }
+        for language in Language.allCases {
+            try deviceTab(language)
+        }
+    }
+
+    /// The device's state from the Device tab and its sheets
+    @MainActor
+    private static func state(_ app: XCUIApplication) throws -> DeviceState {
+        let summary = element(app, "device.systemSummary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 30), "CPU and memory")
+        let resolution = element(app, "device.resolution")
+        element(app, "device.editSystem").tap()
+        let vcpuValue = element(app, "system.vcpus.value")
+        XCTAssertTrue(vcpuValue.waitForExistence(timeout: 10), "the System sheet")
+        let vcpus = vcpuValue.label
+        let isDefault = !app.buttons["system.vcpus.default"].exists
+        app.buttons["system.cancel"].tap()
+        XCTAssertTrue(vcpuValue.waitForNonExistence(timeout: 10))
+        element(app, "device.changeResolution").tap()
+        let selected = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'resolution.' AND isSelected == 1"))
+            .firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 10), "the Resolution sheet's selected row")
+        let row = selected.identifier
+        app.buttons["resolution.cancel"].tap()
+        XCTAssertTrue(selected.waitForNonExistence(timeout: 10))
+        let backup = app.switches["device.backup"]
+        reveal(app, backup)
+        let state = DeviceState(vcpus: vcpus, vcpusDefault: isDefault, resolutionRow: row,
+                                resolution: resolution.label, backup: backup.value as? String)
+        app.swipeDown()
+        app.swipeDown()
+        return state
+    }
+
+    /// Puts the device's vCPUs, display and backup switch back as `original`
+    /// has them; a relaunch in English first (after a failed step the app
+    /// may show anything)
+    @MainActor
+    private static func restore(_ original: DeviceState) throws {
+        XCUIApplication().terminate()
+        let app = try launch(.english, fresh: false)
+        let now = try state(app)
+        if now.vcpus != original.vcpus || now.vcpusDefault != original.vcpusDefault {
+            element(app, "device.editSystem").tap()
+            let slider = element(app, "system.vcpus")
+            XCTAssertTrue(slider.waitForExistence(timeout: 10))
+            if original.vcpusDefault {
+                app.buttons["system.vcpus.default"].tap()
+            } else {
+                // the range is 1...the last tick's value
+                tapSlider(slider, at: 0.99)
+                let count = number(element(app, "system.vcpus.value").label) ?? 1
+                let want = try XCTUnwrap(number(original.vcpus))
+                tapTick(slider, want - 1, of: count)
+            }
+            XCTAssertEqual(element(app, "system.vcpus.value").label, original.vcpus, "the vCPUs back")
+            if app.buttons["system.save"].isEnabled {
+                app.buttons["system.save"].tap()
+            } else {
+                app.buttons["system.cancel"].tap()
+            }
+            XCTAssertTrue(slider.waitForNonExistence(timeout: 10))
+        }
+        if now.resolutionRow != original.resolutionRow {
+            element(app, "device.changeResolution").tap()
+            let row = app.buttons[original.resolutionRow]
+            XCTAssertTrue(row.waitForExistence(timeout: 10), original.resolutionRow)
+            row.tap()
+            app.buttons["resolution.save"].tap()
+            XCTAssertTrue(row.waitForNonExistence(timeout: 10))
+        }
+        XCTAssertEqual(element(app, "device.resolution").label, original.resolution, "the display back")
+        let backup = app.switches["device.backup"]
+        reveal(app, backup)
+        if backup.value as? String != original.backup {
+            backup.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(backup.value as? String, original.backup, "the backup switch back")
+        app.terminate()
+    }
+
+    @MainActor
+    private func deviceTab(_ language: Language) throws {
+        let labels = language.labels
+        let app = try Self.launch(language, fresh: false)
+        let summary = element(app, "device.systemSummary")
+        XCTAssertTrue(summary.waitForExistence(timeout: 30), "CPU and memory")
+        for id in ["device.image", "device.guestState", "device.editSystem", "device.resolution",
+                   "device.changeResolution", "device.storage", "device.details", "device.backup", "device.erase"] {
+            XCTAssertTrue(element(app, id).exists, id)
+        }
+        let start = app.buttons["device.start"]
+        XCTAssertTrue(start.isEnabled, "the image can start")
+        XCTAssertEqual(start.label, labels.start)
+        XCTAssertTrue(app.staticTexts[labels.virtualMachine].exists, "the Virtual machine header")
+        XCTAssertFalse(element(app, "device.startReason").exists)
+        let before = summary.label
+        shot("device", language)
+
+        // System: Cancel keeps the values
+        element(app, "device.editSystem").tap()
+        let vcpus = element(app, "system.vcpus")
+        XCTAssertTrue(vcpus.waitForExistence(timeout: 10), "the System sheet")
+        let vcpuValue = element(app, "system.vcpus.value")
+        let memoryValue = element(app, "system.memory.value")
+        let values = (vcpuValue.label, memoryValue.label)
+        let save = app.buttons["system.save"]
+        XCTAssertFalse(save.isEnabled, "nothing changed yet")
+        XCTAssertEqual(save.label, labels.save)
+        XCTAssertEqual(app.buttons["system.cancel"].label, labels.cancel)
+        shot("system sheet", language)
+        // the first tick, or the second when the first is the device's own
+        let first = Self.number(values.0) == 1 ? 0.3 : 0.02
+        Self.tapSlider(vcpus, at: first)
+        XCTAssertNotEqual(vcpuValue.label, values.0, "another vCPU count")
+        Self.tapSlider(element(app, "system.memory"), at: 0.02)
+        XCTAssertNotEqual(memoryValue.label, values.1, "2 GiB")
+        XCTAssertTrue(save.isEnabled)
+        shot("system sheet changed", language)
+        app.buttons["system.cancel"].tap()
+        XCTAssertTrue(vcpus.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(summary.label, before, "Cancel keeps the device's values")
+
+        // System: Save keeps them (put back at the end)
+        element(app, "device.editSystem").tap()
+        XCTAssertTrue(vcpus.waitForExistence(timeout: 10))
+        Self.tapSlider(vcpus, at: first)
+        let chosen = vcpuValue.label
+        save.tap()
+        XCTAssertTrue(vcpus.waitForNonExistence(timeout: 10))
+        XCTAssertNotEqual(summary.label, before, "Save keeps the new vCPUs")
+        element(app, "device.editSystem").tap()
+        XCTAssertTrue(vcpus.waitForExistence(timeout: 10))
+        XCTAssertEqual(vcpuValue.label, chosen, "the saved value")
+        XCTAssertTrue(app.buttons["system.vcpus.default"].exists, "a value of its own: Use the default")
+        app.buttons["system.cancel"].tap()
+        XCTAssertTrue(vcpus.waitForNonExistence(timeout: 10))
+
+        // Resolution: Save chooses another one
+        let resolution = element(app, "device.resolution")
+        let size = resolution.label
+        element(app, "device.changeResolution").tap()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'resolution.' AND identifier != 'resolution.save' AND identifier != 'resolution.cancel'"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "the Resolution sheet")
+        shot("resolution sheet", language)
+        let other = try XCTUnwrap(rows.allElementsBoundByIndex.first { !$0.isSelected }, "a display not chosen")
+        let otherID = other.identifier
+        other.tap()
+        app.buttons["resolution.save"].tap()
+        XCTAssertTrue(app.buttons[otherID].waitForNonExistence(timeout: 10))
+        XCTAssertNotEqual(resolution.label, size, "the display chosen")
+        let skin = otherID.dropFirst("resolution.".count).split(separator: "x")
+        XCTAssertTrue(skin.allSatisfy { resolution.label.contains($0) }, "\(resolution.label): \(otherID)")
+
+        // Backup: the switch turns (back at the end)
+        let backup = app.switches["device.backup"]
+        scrollTo(app, backup)
+        let wasOn = backup.value as? String
+        backup.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertNotEqual(backup.value as? String, wasOn, "turned")
+        shot("device scrolled", language)
+
+        // Erase: asks first; Cancel keeps the data. Erase needs the device's
+        // data: prepared first when this is a device's first test
+        let erase = app.buttons["device.erase"]
+        scrollTo(app, erase)
+        if !erase.isEnabled {
+            app.swipeDown()
+            app.swipeDown()
+            element(app, "device.details").tap()
+            let prepare = app.buttons["device.prepare"]
+            XCTAssertTrue(prepare.waitForExistence(timeout: 10), "the boot plan, not prepared")
+            prepare.tap()
+            XCTAssertTrue(app.buttons["device.prepareAgain"].waitForExistence(timeout: 300), "prepared")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            scrollTo(app, erase)
+            let enabled = expectation(for: NSPredicate(format: "isEnabled == 1"), evaluatedWith: erase)
+            wait(for: [enabled], timeout: 30)
+        }
+        let storage = element(app, "device.storage")
+        let details = element(app, "device.details")
+        let used = storage.label
+        let plan = details.label
+        erase.tap()
+        let confirm = app.buttons["device.erase.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "the confirmation")
+        XCTAssertTrue(app.staticTexts[labels.eraseTitle].exists, "the confirmation's title")
+        shot("erase confirmation", language)
+        let cancel = app.buttons["device.erase.cancel"]
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            // a popover without a Cancel button: a tap outside it
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 10))
+        // an erase would prepare (the boot plan Preparing…, then Prepared)
+        // and measure the storage again: neither within a few seconds
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertEqual(details.label, plan, "no prepare after Cancel")
+        XCTAssertEqual(storage.label, used, "the data is kept")
+
+        // the boot plan's details and the About sheet
+        app.swipeDown()
+        app.swipeDown()
+        details.tap()
+        let prepareButton = app.buttons.matching(NSPredicate(format: "identifier IN {'device.prepare', 'device.prepareAgain'}"))
+        XCTAssertTrue(prepareButton.firstMatch.waitForExistence(timeout: 10), "the boot plan")
+        shot("boot plan", language)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        element(app, "device.about").tap()
+        XCTAssertTrue(element(app, "about.version").waitForExistence(timeout: 10), "the About sheet")
+        shot("about sheet", language)
+        app.buttons["about.done"].tap()
+
+        // the other tabs, for the screenshots
+        let tabs = app.tabBars.buttons
+        tabs.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["selectedImage.title"].waitForExistence(timeout: 30))
+        shot("images", language)
+        tabs.element(boundBy: 1).tap()
+        shot("installed", language)
+        tabs.element(boundBy: 3).tap()
+        shot("settings", language)
+
+        app.terminate()
+
+        // dark (the app's -VANAppearance): every tab, the Device tab
+        // scrolled, the sheets (System changed: Save enabled)
+        let dark = try Self.launch(language, fresh: false, extra: ["-VANAppearance", "dark"])
+        let darkSummary = element(dark, "device.systemSummary")
+        XCTAssertTrue(darkSummary.waitForExistence(timeout: 30))
+        shot("device", language, dark: true)
+        element(dark, "device.editSystem").tap()
+        let darkVcpus = element(dark, "system.vcpus")
+        XCTAssertTrue(darkVcpus.waitForExistence(timeout: 10))
+        Self.tapSlider(element(dark, "system.memory"), at: 0.02)
+        shot("system sheet changed", language, dark: true)
+        dark.buttons["system.cancel"].tap()
+        XCTAssertTrue(darkVcpus.waitForNonExistence(timeout: 10))
+        element(dark, "device.changeResolution").tap()
+        let darkRows = dark.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'resolution.' AND identifier != 'resolution.save' AND identifier != 'resolution.cancel'"))
+        XCTAssertTrue(darkRows.firstMatch.waitForExistence(timeout: 10))
+        shot("resolution sheet", language, dark: true)
+        dark.buttons["resolution.cancel"].tap()
+        XCTAssertTrue(darkRows.firstMatch.waitForNonExistence(timeout: 10))
+        scrollTo(dark, element(dark, "device.erase"))
+        shot("device scrolled", language, dark: true)
+        let darkTabs = dark.tabBars.buttons
+        darkTabs.element(boundBy: 0).tap()
+        XCTAssertTrue(dark.staticTexts["selectedImage.title"].waitForExistence(timeout: 30))
+        shot("images", language, dark: true)
+        darkTabs.element(boundBy: 1).tap()
+        shot("installed", language, dark: true)
+        darkTabs.element(boundBy: 3).tap()
+        shot("settings", language, dark: true)
+        dark.terminate()
+
+        // an accessibility text size: the Device tab and the System sheet
+        let large = try Self.launch(language, fresh: false,
+                                    extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        XCTAssertTrue(element(large, "device.systemSummary").waitForExistence(timeout: 30))
+        shot("device AX", language)
+        scrollTo(large, element(large, "device.erase"))
+        shot("device AX scrolled", language)
+        large.swipeDown()
+        large.swipeDown()
+        large.swipeDown()
+        element(large, "device.editSystem").tap()
+        XCTAssertTrue(element(large, "system.vcpus").waitForExistence(timeout: 10))
+        shot("system sheet AX", language)
+        large.buttons["system.cancel"].tap()
+        large.terminate()
+    }
+}

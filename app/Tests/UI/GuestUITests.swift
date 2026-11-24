@@ -66,7 +66,9 @@ final class GuestUITests: XCTestCase {
     func testBootShowsTheLauncherAndATapOpensPhone() throws {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
-        app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port)]
+        app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
+                               // the labels below are the English ones
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let deviceTab = app.tabBars.buttons["Device"]
         XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")

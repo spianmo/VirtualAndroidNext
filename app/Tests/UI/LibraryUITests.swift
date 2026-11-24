@@ -4,7 +4,8 @@
 // (bundled with this test target, read through a file:// repository URL;
 // on an iPhone, whose app cannot read the runner's bundle, the copy that
 // scripts/device-ui-test.sh put below the app's temporary directory,
-// VAN_UI_REPOSITORY; no network) with a fresh data directory.
+// VAN_UI_REPOSITORY; no network) with a fresh data directory, in English.
+// The Device tab's tests are HomeUITests.
 import XCTest
 
 final class LibraryUITests: XCTestCase {
@@ -26,6 +27,8 @@ final class LibraryUITests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launchArguments = [
+            // the labels below are the English ones
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-VANRepositoryURL", repository,
             // Relative: below the app's temporary directory, a fresh state.
             "-VANDataRoot", "uitest-\(UUID().uuidString)",
@@ -77,24 +80,5 @@ final class LibraryUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["license.id"].label, "Licence: android-sdk-arm-dbt-license")
         XCTAssertTrue(app.descendants(matching: .any)["license.warning"].exists, "the arm-dbt warning")
         app.buttons["license.decline"].tap()
-    }
-
-    /// The Device tab of a fresh data root: no image, Start disabled; a
-    /// build without the guest's frameworks says so, one with them
-    /// (VAN_UI_EXPECT_GUEST=1 in the runner's environment) does not
-    @MainActor
-    func testDeviceScreenCannotStartWithoutAnImage() throws {
-        let app = try launch()
-        XCTAssertTrue(app.staticTexts["selectedImage.title"].waitForExistence(timeout: 30))
-        app.tabBars.buttons["Device"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["device.noImage"].waitForExistence(timeout: 10), "no image")
-        let unavailable = app.descendants(matching: .any)["device.engineUnavailable"]
-        if ProcessInfo.processInfo.environment["VAN_UI_EXPECT_GUEST"] == "1" {
-            XCTAssertFalse(unavailable.exists, "a build with the guest's frameworks")
-            XCTAssertTrue(app.staticTexts["device.guestState"].exists, "the guest's state")
-        } else {
-            XCTAssertTrue(unavailable.exists, "a build without the guest's frameworks says so")
-        }
-        XCTAssertFalse(app.buttons["device.start"].isEnabled)
     }
 }
