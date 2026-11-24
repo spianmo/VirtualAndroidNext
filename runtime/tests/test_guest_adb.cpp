@@ -10,7 +10,9 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once.
+// a live driver it fails at once. The display cutout overlay's plan and
+// command (guest_cutout.h): the boot property's list, the record, the
+// command's markers (also as a scripted adbd answers them).
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -21,6 +23,7 @@
 #include "check.h"
 #include "fake_guest.h"
 #include "guest_adb.h"
+#include "guest_cutout.h"
 #include "van/devices/irq.h"
 #include "van/devices/virtio/mmio_transport.h"
 #include "van/devices/virtio/vsock.h"
@@ -148,12 +151,12 @@ struct Result {
 // guest_shell() on a thread while the test plays the guest (once its
 // driver probed) until it returns (bounded by limit)
 void run_shell(Rig& rig, FakeAdbd& adbd, std::chrono::milliseconds timeout, std::atomic<bool>& cancel, Result& res,
-               std::chrono::milliseconds cancel_after = std::chrono::milliseconds::max(), bool guest = true)
+               std::chrono::milliseconds cancel_after = std::chrono::milliseconds::max(), bool guest = true,
+               const std::string& command = "settings get system vibrate_input_devices")
 {
     const auto t0 = Clock::now();
     std::thread t([&] {
-        res.ok = guest_shell(rig.vsock, vs::kAdbGuestPort, "settings get system vibrate_input_devices", timeout,
-                             cancel, &res.output, &res.why);
+        res.ok = guest_shell(rig.vsock, vs::kAdbGuestPort, command, timeout, cancel, &res.output, &res.why);
         res.seconds = std::chrono::duration<double>(Clock::now() - t0).count();
         res.done.store(true);
     });
@@ -287,4 +290,58 @@ TEST(shell_over_the_guest_vsock)
         CHECK(!res.ok && res.why == "cancelled");
         CHECK(res.seconds < 1.5);
     }
+}
+
+TEST(cutout_plan_and_command)
+{
+    namespace co = van::runtime::android::cutout;
+    const std::string overlay = co::kOverlay;
+    CHECK(std::string(co::kProperty) == "androidboot.vendor.overlay.theme");
+    // the property's list
+    CHECK(co::named(overlay));
+    CHECK(co::named("com.example.a;" + overlay));
+    CHECK(co::named(overlay + ";com.example.b"));
+    CHECK(!co::named(""));
+    CHECK(!co::named("com.example.a;com.example.b"));
+    CHECK(!co::named(overlay + "x"));
+    CHECK(!co::named("x" + overlay));
+    CHECK(!co::named("com.android.internal.display.cutout.emulation.tall"));
+    // the plan: named -> recorded; not named -> off where this userdata's
+    // record says an earlier boot named it, the record dropped for another
+    const std::string line = co::record_line("66:1234");
+    CHECK(line == overlay + " userdata=66:1234\n");
+    CHECK(co::plan(true, "", line) == co::Plan::Record);
+    CHECK(co::plan(true, line, line) == co::Plan::Record);
+    CHECK(co::plan(false, "", line) == co::Plan::None);
+    CHECK(co::plan(false, line, line) == co::Plan::Disable);
+    CHECK(co::plan(false, co::record_line("66:99"), line) == co::Plan::Forget);
+    // the command: this overlay only, with a marker for each outcome
+    const std::string cmd = co::disable_command();
+    CHECK(cmd.find("cmd overlay list") != std::string::npos);
+    CHECK(cmd.find("cmd overlay disable " + overlay) != std::string::npos);
+    CHECK(cmd.find("enable") == std::string::npos);
+    CHECK(cmd.find("[x] " + overlay) != std::string::npos);
+    CHECK(co::answer("van-cutout:disabled\n") == co::Answer::Disabled);
+    CHECK(co::answer("van-cutout:off\n") == co::Answer::Off);
+    CHECK(co::answer("van-cutout:failed\n") == co::Answer::Failed);
+    CHECK(co::answer("van-cutout:wait\n") == co::Answer::NotYet);
+    CHECK(co::answer("") == co::Answer::NotYet);
+    CHECK(co::answer("/system/bin/sh: cmd: not found\n") == co::Answer::NotYet);
+}
+
+TEST(cutout_command_over_the_guest_vsock)
+{
+    // the command reaches the guest's adbd as it is, its marker comes back
+    namespace co = van::runtime::android::cutout;
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    std::atomic<bool> cancel{false};
+    Result res;
+    FakeAdbd adbd;
+    adbd.output = "van-cutout:disabled\n";
+    run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
+              co::disable_command());
+    CHECK(res.ok);
+    CHECK(adbd.command == "shell:" + co::disable_command() + std::string(1, '\0'));
+    CHECK(co::answer(res.output) == co::Answer::Disabled);
 }

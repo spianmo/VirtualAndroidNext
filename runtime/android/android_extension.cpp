@@ -55,6 +55,13 @@
 // says that was done for its userdata: the only guest setting the runtime
 // changes, approved by the user.
 //
+// Display cutout (guest_cutout.h): a boot that names the emulator's cutout
+// overlay in its default overlays is recorded (<instance>/guest-cutout);
+// a later boot of the same userdata that does not name it turns the
+// overlay, which the guest keeps enabled, off again as soon as the
+// guest's overlay service answers. Nothing else of the guest's overlays
+// is changed.
+//
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
 // has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
@@ -85,6 +92,7 @@
 
 #include "android_host.h"
 #include "guest_adb.h"
+#include "guest_cutout.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
@@ -106,6 +114,7 @@ namespace gf = van::devices::goldfish;
 namespace svc = van::services;
 namespace vmh = van::runtime::vm;
 namespace audio = van::runtime::audio;
+namespace cutout = van::runtime::android::cutout;
 
 constexpr bool same(int a, int b) { return a == b; }
 static_assert(same(VAN_VM_SENSOR_COUNT, VAN_SENSOR_COUNT) && same(VAN_VM_SENSOR_PRESSURE, VAN_SENSOR_PRESSURE) &&
@@ -300,7 +309,11 @@ struct State {
     std::string settings_record;  // <instance>/guest-settings
     std::string settings_line;    // what the record holds once it is done
     std::thread settings_thread;
-    std::atomic<bool> settings_cancel{false};
+    std::atomic<bool> settings_cancel{false};  // the cutout's thread's too
+    // the display cutout overlay (guest_cutout.h; set at init)
+    cutout::Plan cutout_plan = cutout::Plan::None;
+    std::string cutout_record;  // <instance>/guest-cutout
+    std::thread cutout_thread;
 };
 
 State* g = nullptr;
@@ -449,6 +462,101 @@ void start_guest_settings(Runtime& rt)
         if (s->stopping || s->settings_thread.joinable()) return;
         s->settings_thread = van::runtime::start_host_thread([r, s] { guest_settings_job(r, s); });
     });
+}
+
+// ---- the display cutout overlay (guest_cutout.h) ----
+
+// a try of at most 30 s, one a second, for at most 30 minutes from the
+// run's start (a boot takes up to 15)
+constexpr auto kCutoutTry = std::chrono::seconds(30);
+constexpr auto kCutoutPoll = std::chrono::seconds(1);
+constexpr auto kCutoutLimit = std::chrono::minutes(30);
+
+// At init: what this run does with the overlay, by boot.json's
+// androidboot properties and the instance's record
+void plan_guest_cutout(Runtime& rt)
+{
+    const auto& cfg = rt.config();
+    g->cutout_plan = cutout::Plan::None;
+    if (cfg.boot_json.empty()) return;
+    const size_t slash = cfg.boot_json.rfind('/');
+    g->cutout_record = (slash == std::string::npos ? std::string(".") : cfg.boot_json.substr(0, slash)) +
+                       "/guest-cutout";
+    const auto it = cfg.androidboot.find(cutout::kProperty);
+    const bool named = it != cfg.androidboot.end() && cutout::named(it->second);
+    const std::string line = cutout::record_line(userdata_identity(cfg.boot_json));
+    std::string had;
+    if (!read_small_file(g->cutout_record, had)) had.clear();
+    g->cutout_plan = cutout::plan(named, had, line);
+    switch (g->cutout_plan) {
+    case cutout::Plan::None:
+        break;
+    case cutout::Plan::Record:
+        if (had != line && !write_small_file(g->cutout_record, line))
+            rt.log("android: guest cutout: cannot record it in %s", g->cutout_record.c_str());
+        rt.log("android: guest cutout %s: named by this boot", cutout::kOverlay);
+        break;
+    case cutout::Plan::Forget:
+        unlink(g->cutout_record.c_str());
+        g->cutout_plan = cutout::Plan::None;
+        rt.log("android: guest cutout: the record is another userdata's, dropped");
+        break;
+    case cutout::Plan::Disable:
+        rt.log("android: guest cutout %s: not named by this boot, turned off once the guest's overlay service answers",
+               cutout::kOverlay);
+        break;
+    }
+}
+
+// On its own thread from the run's start: the overlay turned off through
+// the guest's adbd as soon as its overlay service answers, then the record
+// dropped; bounded, cancelled by the run's stop
+void guest_cutout_job(Runtime* rt, State* s)
+{
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: guest cutout: no vsock, not turned off");
+        return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + kCutoutLimit;
+    const std::string command = cutout::disable_command();
+    std::string out, why;
+    for (int tries = 1; !s->settings_cancel.load() && std::chrono::steady_clock::now() < deadline; tries++) {
+        if (tries > 1) {
+            std::unique_lock lock(s->mu);
+            s->cv.wait_for(lock, kCutoutPoll, [s] { return s->settings_cancel.load(); });
+            if (s->settings_cancel.load()) break;
+        }
+        out.clear();
+        if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, command, kCutoutTry,
+                                                s->settings_cancel, &out, &why))
+            continue;
+        switch (cutout::answer(out)) {
+        case cutout::Answer::NotYet:
+            continue;
+        case cutout::Answer::Failed:
+            rt->log("android: guest cutout %s: the guest's overlay service did not turn it off", cutout::kOverlay);
+            return;
+        case cutout::Answer::Disabled:
+        case cutout::Answer::Off:
+            unlink(s->cutout_record.c_str());
+            rt->log("android: guest cutout %s: %s (try %d)", cutout::kOverlay,
+                    cutout::answer(out) == cutout::Answer::Disabled ? "turned off" : "off already", tries);
+            return;
+        }
+    }
+    if (!s->settings_cancel.load())
+        rt->log("android: guest cutout %s: the guest's overlay service did not answer", cutout::kOverlay);
+}
+
+// At the run's start (once it started): the cutout's thread when the plan
+// turns the overlay off
+void start_guest_cutout(Runtime& rt)
+{
+    if (!g || g->cutout_plan != cutout::Plan::Disable || g->cutout_thread.joinable()) return;
+    Runtime* r = &rt;
+    State* s = g;
+    g->cutout_thread = van::runtime::start_host_thread([r, s] { guest_cutout_job(r, s); });
 }
 
 const std::string* option(const Runtime& rt, const char* key)
@@ -1151,6 +1259,7 @@ bool android_init(Runtime& rt, std::string* error)
         }
     }
     plan_guest_settings(rt);
+    plan_guest_cutout(rt);
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -1204,6 +1313,7 @@ bool android_start(Runtime& rt, std::string* error)
     if (p.bridges.have) audio::host_audio().attach(p.bridges.host.audio, audio_stream, &p);
     if (g->gfx_path.empty()) {
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
+        start_guest_cutout(rt);
         return true;
     }
     if (p.gfx.down) {
@@ -1235,6 +1345,7 @@ bool android_start(Runtime& rt, std::string* error)
     }
     check_guest_vulkan(rt, p.renderer_vulkan);
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
+    start_guest_cutout(rt);
     return true;
 }
 
@@ -1252,10 +1363,11 @@ void android_stop(Runtime& rt)
     }
     g->cv.notify_all();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
-    // the guest setting's thread waits for the guest in slices that see
-    // the cancel (guest_adb.h), and the board, whose vsock it uses, is
-    // still there
+    // the guest setting's and the cutout's threads wait for the guest in
+    // slices that see the cancel (guest_adb.h), and the board, whose vsock
+    // they use, is still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
+    if (g->cutout_thread.joinable()) g->cutout_thread.join();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);
