@@ -808,7 +808,7 @@ stage_offs() {
 		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
 	fi
 	grep -a -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\|vibrate 0 ms\|audio \(in\|out\) off\)" \
-		"$logs/kernel.log" | sed 's/^/android-bridges-test: host: /' | head -n 12
+		"$logs/kernel.log" | awk '!seen[$0]++' | sed 's/^/android-bridges-test: host: /' | head -n 12
 	grep -h '^van-rt: sound: ' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	grep -m 1 '^van-rt: wifi: [0-9]* frames from the radio' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	say "offs: PASS"
