@@ -8,7 +8,9 @@
 // is made or put on screen (the session's last frame; no redraw timer).
 // The surface is in use from the frame callback (CallbackBox) until the
 // GPU copied it, so the renderer writes newer frames into the others
-// meanwhile. Touches: every UIKit touch that
+// meanwhile. The view's accessibility value counts the frames it
+// presented ("N frames presented": the UI tests read it, as frames that
+// came in the background were posted, not presented). Touches: every UIKit touch that
 // begins on the display is a guest finger (GuestTouchTracker) in display
 // pixels; one that leaves the display stays on its edge.
 import IOSurface
@@ -31,6 +33,8 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
     private var textures: [IOSurfaceID: (surface: IOSurfaceRef, texture: MTLTexture)] = [:]
     private var surfaceSize = CGSize.zero
     private var tracker = GuestTouchTracker<ObjectIdentifier>()
+    /// Frames this view presented
+    private var presented = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -55,6 +59,12 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// The frames presented, read when asked (nothing per frame)
+    override var accessibilityValue: String? {
+        get { "\(presented) frames presented" }
+        set {}
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -104,6 +114,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
         commands.addCompletedHandler { _ in IOSurfaceDecrementUseCount(held.surface) }
         commands.present(drawable)
         commands.commit()
+        presented += 1
     }
 
     private func texture(for surface: IOSurfaceRef, width: Int, height: Int, device: MTLDevice) -> MTLTexture? {

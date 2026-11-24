@@ -308,7 +308,7 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
     set --
     for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search" composing \
-        "composition committed"; do
+        "composition committed" "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"
     done
     for a in "camera preview" "camera preview (guest)" landscape licences; do

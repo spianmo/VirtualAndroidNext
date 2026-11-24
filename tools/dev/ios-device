@@ -15,6 +15,8 @@
 #                                              (--keep: a running instance is brought to
 #                                              the front, not ended first)
 #   tools/dev/ios-device pull <bundle id> <path in the data container> <local dir>
+#                                              (a directory into <local dir>, a file
+#                                              into <local dir>/<its name>)
 #   tools/dev/ios-device push [--timeout S] <bundle id> <local file or dir> <path in the data container>
 #                                              (devicectl copy to: files that were not
 #                                              modified are skipped; default bound 1800 s)
@@ -28,7 +30,10 @@
 #                                              <local dir>/logs.txt says fresh,
 #                                              missing or stale for each; stale
 #                                              logs and files no <log> names
-#                                              go to <local dir>/stale/; exits 1
+#                                              go to <local dir>/stale/ (at
+#                                              their path in Documents: a <log>
+#                                              may be in a subdirectory, as
+#                                              logs/<image>/session.log); exits 1
 #                                              when a log is missing or stale
 #   tools/dev/ios-device info                  model and OS version
 #   tools/dev/ios-device xcodebuild <arguments>  xcodebuild with -destination the
@@ -167,12 +172,17 @@ pull)
 	[ $# -eq 3 ] || die "usage: ios-device pull <bundle id> <path in the data container> <local dir>"
 	resolve
 	mkdir -p "$3"
+	rc=0
 	"$to" 300 xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
-		--domain-identifier "$1" --source "$2" --destination "$3" </dev/null >"$tmp/out" 2>&1 || {
-		scrub <"$tmp/out"
-		die "copy failed"
-	}
+		--domain-identifier "$1" --source "$2" --destination "$3" </dev/null >"$tmp/out" 2>&1 || rc=$?
+	# a file: devicectl wants a file as its destination
+	if [ "$rc" -ne 0 ] && grep -q 'Is a directory' "$tmp/out"; then
+		rc=0
+		"$to" 300 xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
+			--domain-identifier "$1" --source "$2" --destination "$3/${2##*/}" </dev/null >"$tmp/out" 2>&1 || rc=$?
+	fi
 	scrub <"$tmp/out"
+	[ "$rc" -eq 0 ] || die "copy failed"
 	;;
 push)
 	limit=1800
@@ -225,15 +235,19 @@ pull-logs)
 		echo "$log $state" >>"$dir/logs.txt"
 		[ "$state" = fresh ] || { echo "ios-device: $log is $state" >&2; bad=1; }
 	done
-	# what this run did not write is kept aside
-	for f in "$dir/Documents"/* "$dir/Documents"/.[!.]*; do
-		[ -e "$f" ] || continue
-		name=${f##*/}
-		case " $* " in *" $name "*) [ "$(stat -f %m "$f")" -lt "$since" ] || continue ;; esac
-		mkdir -p "$dir/stale"
-		mv "$f" "$dir/stale/"
+	# what this run did not write is kept aside, each file at its path
+	# below stale/ (a <log> may be in a subdirectory: logs/<image>/...)
+	printf '%s\n' "$@" >"$tmp/names"
+	(cd "$dir/Documents" && find . -type f | sed 's|^\./||') | while IFS= read -r name; do
+		f="$dir/Documents/$name"
+		if grep -Fqx -- "$name" "$tmp/names"; then
+			[ "$(stat -f %m "$f")" -lt "$since" ] || continue
+		fi
+		mkdir -p "$dir/stale/$(dirname "$name")"
+		mv "$f" "$dir/stale/$name"
 		echo "ios-device: $name is not this run's: moved to stale/" >&2
 	done
+	find "$dir/Documents" -mindepth 1 -type d -empty -delete
 	exit "$bad"
 	;;
 xcodebuild)

@@ -211,8 +211,8 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   Command-V.
 - Started from a terminal (`Contents/MacOS/VirtualAndroidNextViewer -VANImage
   <dir> -VANAutoStart YES`), it writes its state changes (with the time
-  since the start), the boot time with the footprint, and the first frame
-  shown after each state (and every thousandth) to standard error
+  since the start), the boot time with the footprint, its peak and the
+  thermal state, and the first frame shown after each state (and every thousandth) to standard error
   (`guest: ` lines) and to `session.log` in the log directory.
 - vCPUs: `-VANVcpus N` (a user default) offers the kernel N vCPUs; without
   it the runtime's default (4 where the Mac has at least 4 cores, else 1);
@@ -320,7 +320,10 @@ guest), development-signed with both kernel entitlements (Signing).
   one comes or the guest stops or fails (the renderer never writes the
   last posted surface anyway). In the background no frame is presented
   (iOS refuses a background app's GPU work): the last one that came
-  meanwhile is shown on return. The device stays awake while a guest runs
+  meanwhile is shown on return. The display's accessibility value counts
+  the frames it presented (`N frames presented`; the status line's `N
+  frames` is the guest's frame number, which frames that came in the
+  background raise too). The device stays awake while a guest runs
   (the idle timer is off).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
@@ -373,9 +376,12 @@ guest), development-signed with both kernel entitlements (Signing).
   clipboard (the host's text through the guest's paste).
 - Logs: `Documents/logs/<image>/` (the runtime's `console.log`,
   `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
-  every state with the time since the start, the vCPUs and the adb port,
-  the boot time with the footprint and `os_proc_available_memory()` at
-  boot completion and 60 s later, the frames shown, the app's scene phase
+  the thermal state at the start, every state with the time since the
+  start, the vCPUs and the adb port, the boot time, with the footprint,
+  the highest footprint since the process started (`TASK_VM_INFO`'s
+  ledger peak), `os_proc_available_memory()` and the thermal state
+  (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
+  frames shown, the app's scene phase
   changes while a guest runs and the frames that came in the background; `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
 
@@ -407,7 +413,11 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
   guest on the Simulator below, with the guest's adb forward on the
   device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
-  reaches on the same device; the screenshots are exported to
+  reaches on the same device, and `LibraryUITests` on the synthetic
+  repository of `images/fixtures`, copied first into
+  `tmp/uitest-repository` of the app's data container (the app cannot
+  read the runner's bundle on an iPhone; `-VANRepositoryURL
+  uitest-repository`); the screenshots are exported to
   `<output dir>/attachments/`. Installing the test build keeps the app's
   data.
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
@@ -460,20 +470,33 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   screenshot); the guest screen closed (the chevron) and opened again
   (Show Android), its display not black 2 s later though the idle launcher
   posts no frame (a screenshot); a tap on the Phone icon
-  through the display's touches, the dialer with the focus (a
+  through the display's touches (at its pixel in the guest's display
+  size, `wm size`: Settings' Display), the dialer with the focus (a
   screenshot); a tap on the dialer's search field, a focused text field;
-  the keyboard button, the iOS keyboard shown; `android` typed on it, the
+  the keyboard button, the iOS keyboard shown (the display shrinks above
+  it: any keyboard, also another app's keyboard extension, which XCUITest
+  does not list); `android` typed on it, the
   field's text (keys); `世界` typed on it, the field's text then
   `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
-  (the current keyboard Pinyin, as `test.sh` sets it; `device-ui-test.sh
-  --pinyin` on an iPhone whose keyboard is) the keys n, i, h, a, o tapped
+  (the current keyboard Apple's Pinyin, as `test.sh` sets it;
+  `device-ui-test.sh --pinyin` on an iPhone whose current keyboard is: a
+  keyboard extension's keys are not XCUITest's) the keys n, i, h, a, o tapped
   on the keyboard, their composition (`ni hao`) shown over the display and
   nothing more in the field (three reads a second apart), then the
   candidate 你好 tapped, the composition gone and the field
   `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
   keys compose nothing the test fails and names what the keyboard shows),
   without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden. `GuestBridgesUITests` boots it as
+  button again, the keyboard hidden (the display as high as before); the
+  app in the background for 60 s (the home button) and back: the guest
+  screen with Running, the guest's boot completed and its boot id as
+  before, the launcher with the focus after the guest's Home key, and the
+  display presenting frames again (its count of presented frames higher
+  than when the app was back) and lit (a screenshot). Whether iOS
+  suspended the process meanwhile is not checked: in the three iPhone
+  runs (iOS 27.2) whose app logs were read, the app XCUITest launched was
+  not suspended (142-143 frames came in the background, the guest logged
+  on, no suspension in `kernel.log`). `GuestBridgesUITests` boots it as
   well and reads the host bridges in the guest: `persist.sys.timezone` is
   the Simulator's time zone; `vendor.qemu.sf.fake_camera` is `none`, the
   ranchu camera provider lists 1 camera and Google's emulated one 0, and
@@ -759,7 +782,7 @@ while it runs shows that run's progress.
 
 | Argument | Effect |
 |---|---|
-| `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror) |
+| `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror; a relative path is a directory below the app's temporary directory) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |

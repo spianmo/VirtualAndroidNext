@@ -11,7 +11,8 @@
 // is in use from the frame callback until it was shown, and the last
 // frame's until a newer one came; a display attached later (the guest
 // screen opened again) is shown the last frame at once; in the background
-// frames wait, the last one shown on return.
+// frames wait, the last one shown on return; the session log's footprint
+// line carries the peak footprint, and the thermal state is named.
 import Foundation
 import IOSurface
 import XCTest
@@ -159,6 +160,20 @@ private func makeSurface() throws -> IOSurfaceRef {
 }
 
 final class GuestSessionTests: XCTestCase {
+    /// The session log's resources: the footprint with the highest it has
+    /// been (at least the footprint), and the thermal state by its name
+    func testTheSessionLogsThePeakFootprintAndTheThermalState() throws {
+        let memory = GuestSession.memory()
+        let m = try XCTUnwrap(memory.firstMatch(of: /^footprint (\d+) MiB, peak (\d+) MiB/), memory)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(Int(m.2)), try XCTUnwrap(Int(m.1)), memory)
+        XCTAssertNotNil(GuestSession.thermal().wholeMatch(of: /thermal (nominal|fair|serious|critical)/),
+                        GuestSession.thermal())
+        XCTAssertEqual(GuestSession.thermalName(.nominal), "nominal")
+        XCTAssertEqual(GuestSession.thermalName(.fair), "fair")
+        XCTAssertEqual(GuestSession.thermalName(.serious), "serious")
+        XCTAssertEqual(GuestSession.thermalName(.critical), "critical")
+    }
+
     /// A frame's surface is in use from the renderer's callback until the
     /// display was shown it, and as the last frame until a newer one was;
     /// one replaced before the main thread took it is let go at once

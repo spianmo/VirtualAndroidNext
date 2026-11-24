@@ -297,6 +297,20 @@ final class CatalogModelTests: XCTestCase {
         XCTAssertNil(RepositorySetting.normalized("https:///nohost"))
         XCTAssertNil(RepositorySetting(choice: .custom, customURL: " ").baseURL)
 
+        // -VANRepositoryURL: a URL as above, a relative path below the
+        // temporary directory
+        let tmp = URL(fileURLWithPath: "/tmp/app tmp", isDirectory: true)
+        XCTAssertEqual(LaunchOptions.repositoryOverride("uitest-repository", temporary: tmp)?.path,
+                       "/tmp/app tmp/uitest-repository")
+        XCTAssertEqual(LaunchOptions.repositoryOverride("uitest-repository", temporary: tmp)?.hasDirectoryPath, true)
+        XCTAssertEqual(LaunchOptions.repositoryOverride("https://mirror.example.org/sdk", temporary: tmp)?
+            .absoluteString, "https://mirror.example.org/sdk/")
+        XCTAssertEqual(LaunchOptions.repositoryOverride("file:///srv/repository", temporary: tmp)?.absoluteString,
+                       "file:///srv/repository/")
+        XCTAssertNil(LaunchOptions.repositoryOverride("ftp://mirror.example.org/", temporary: tmp))
+        XCTAssertNil(LaunchOptions.repositoryOverride("/srv/repository", temporary: tmp))
+        XCTAssertNil(LaunchOptions.repositoryOverride(" ", temporary: tmp))
+
         var s = AppSettings()
         s.ramMiB = 4096
         s.filters.tags = ["default"]

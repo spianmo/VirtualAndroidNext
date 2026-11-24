@@ -11,17 +11,27 @@
 // again (Show Android) shows the launcher's last frame at once, though the
 // idle launcher posts none (a screenshot); a real tap on the launcher's
 // Phone icon goes through UIKit's touches to the guest and the dialer takes
-// the focus (a screenshot); a tap on the dialer's search field (where
+// the focus (a screenshot; the tap at the icon's guest pixel in the display
+// of the guest's size, as `wm size` reports it, whichever display Settings
+// chose); a tap on the dialer's search field (where
 // uiautomator has it) focuses a text field, the keyboard button shows the
-// iOS keyboard, and text typed on it reaches the field: "android" as keys,
+// iOS keyboard (the display shrinks above it: any keyboard, also another
+// app's keyboard extension, which XCUITest does not list among the
+// app's keyboards), and text typed on it reaches the field: "android" as keys,
 // then CJK text (世界) through the guest's clipboard and paste (a
 // screenshot); with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1:
 // scripts/test.sh sets it once it set the Simulator's keyboard to Pinyin;
-// device-ui-test.sh --pinyin) a composition typed on the Pinyin keyboard's
+// device-ui-test.sh --pinyin, with Apple's Pinyin the iPhone's current
+// keyboard) a composition typed on the Pinyin keyboard's
 // keys is shown over the display, nothing reaches the guest until its
 // candidate is chosen (every read for 3 s), and then the candidate (你好,
 // not the text the guest's clipboard still holds) does (screenshots);
-// without it the test says it did not check that. The guest's state is
+// without it the test says it did not check that. Then the app goes to the
+// background for 60 s (the home button) and comes back: the same guest
+// runs on, answers adb, and its display presents frames again (counted by
+// the display, not the frames the guest posted, which come in the
+// background too; a screenshot); whether iOS suspended the process
+// meanwhile is not checked (README.md). The guest's state is
 // read through its adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default
 // 15555; GuestAdb), its window hierarchy from a uiautomator dump written
 // anew for every read. Each wait is bounded.
@@ -30,15 +40,19 @@ import UIKit
 import XCTest
 
 final class GuestUITests: XCTestCase {
-    /// The display's guest pixels (the default display, 720 x 1280)
-    private static let guestSize = CGSize(width: 720, height: 1280)
     private static let latin = "android"
     /// Pasted; the composition then commits 你好, which differs from it
     private static let cjk = "世界"
     private static let candidate = "你好"
+    /// How long the app stays in the background
+    private static let backgroundSeconds: TimeInterval = 60
 
     private var port: UInt16 = 15555
     private var pinyin = false
+    /// The guest display's pixels, as the guest reports them once it booted
+    /// (Settings' Display: 720 x 1280 by default, also 1080 x 1920 or 1080 x
+    /// 2340), in which uiautomator's bounds and the touches are
+    private var guestSize = CGSize.zero
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -64,6 +78,8 @@ final class GuestUITests: XCTestCase {
         // the guest as it booted
         XCTAssertEqual(try sh("getenforce"), "Enforcing")
         XCTAssertEqual(try sh("nproc"), "4", "the runtime's default vCPUs")
+        let size = try sh("wm size")
+        guestSize = try XCTUnwrap(Self.physicalSize(size), "the guest display's size: \(size)")
         // the launcher settles after the boot completed: it has the focus
         // (no dialog over it, such as an ANR's) and its hotseat's Phone icon
         // is laid out
@@ -111,8 +127,10 @@ final class GuestUITests: XCTestCase {
         let focused = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) { Self.focusedText($0) != nil }
         XCTAssertTrue(focused.ok, "a focused text field after the tap on the search field at \(search); "
                       + "the guest's last touches: \(touches())")
+        let fullHeight = display.frame.height
         app.buttons["guest.keyboard"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20), "the iOS keyboard")
+        XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height < fullHeight * 0.8 },
+                      "the iOS keyboard: the display above it (\(display.frame.height) of \(fullHeight) points high)")
         app.typeText(Self.latin)
         let typed = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
             Self.focusedText($0) == Self.latin
@@ -126,8 +144,73 @@ final class GuestUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), "typed into the dialer's search")
         try compose(app, after: Self.latin + Self.cjk)
         app.buttons["guest.keyboard"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 20), "the keyboard hidden")
+        XCTAssertTrue(Self.wait(timeout: 20) { display.frame.height >= fullHeight - 1 },
+                      "the keyboard hidden: the display as high again (\(display.frame.height) of \(fullHeight) points)")
         XCTAssertEqual(state.label, "Running")
+        try background(app, display: display, state: state)
+    }
+
+    /// The app in the background for `backgroundSeconds` (the home button)
+    /// and back: the same process and guest (Running, the guest's boot id
+    /// as before), the guest answers adb with its boot completed, and its
+    /// display presents frames again: the display's count of presented
+    /// frames, read once the app is back, grows after the guest's Home key
+    /// (the launcher has the focus), and the display is lit (a screenshot;
+    /// the counts as an activity). The guest's own frame number would not
+    /// show it: frames the guest posted in the background raise it, though
+    /// none is presented
+    @MainActor
+    private func background(_ app: XCUIApplication, display: XCUIElement, state: XCUIElement) throws {
+        let boot = try sh("cat /proc/sys/kernel/random/boot_id")
+        let posted = Self.framesPosted(app)
+        XCUIDevice.shared.press(.home)
+        // (the application's state reaches the test on the main run loop)
+        let left = expectation(for: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue),
+                               evaluatedWith: app)
+        wait(for: [left], timeout: 30)
+        Thread.sleep(forTimeInterval: Self.backgroundSeconds)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app on the screen again")
+        XCTAssertTrue(display.waitForExistence(timeout: 30), "the display as it was left")
+        let back = Self.presented(display)
+        XCTAssertGreaterThanOrEqual(back, 0, "the display's count of presented frames: "
+                                    + ((display.value as? String) ?? "none"))
+        XCTAssertTrue(state.waitForExistence(timeout: 30), "the guest screen as it was left")
+        XCTAssertEqual(state.label, "Running", "the same guest, still running")
+        XCTAssertEqual(try sh("getprop sys.boot_completed"), "1")
+        XCTAssertEqual(try sh("cat /proc/sys/kernel/random/boot_id"), boot, "the guest did not boot again")
+        app.buttons["guest.key.home"].tap()
+        let launcher = focused(contains: "com.android.launcher3/", timeout: 60)
+        XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
+        XCTAssertTrue(Self.wait(timeout: 30) { Self.presented(display) > back && Self.lit(display) > 0.2 },
+                      "frames presented after the return (\(Self.presented(display)) by the display, \(back) when "
+                      + "the app was back; the guest posted \(Self.framesPosted(app)), \(posted) before the "
+                      + "background), the display lit (\(Self.lit(display)))")
+        let counts = "frames presented: \(back) when the app was back, \(Self.presented(display)) after Home; "
+            + "the guest's frame number \(posted) before the background, \(Self.framesPosted(app)) now"
+        print("GuestUITests: \(counts)")
+        XCTContext.runActivity(named: counts) { _ in }
+        attach(XCUIScreen.main.screenshot(), "back from the background")
+        XCTAssertEqual(state.label, "Running")
+    }
+
+    /// The frames the display presented (its accessibility value, "N
+    /// frames presented"), -1 when it gives none
+    @MainActor
+    private static func presented(_ display: XCUIElement) -> Int {
+        guard let value = display.value as? String, let m = value.firstMatch(of: /(\d+) frames presented/) else {
+            return -1
+        }
+        return Int(m.1) ?? -1
+    }
+
+    /// The guest's frame number (the guest screen's status line, "N
+    /// frames"): frames posted, also those that came in the background
+    @MainActor
+    private static func framesPosted(_ app: XCUIApplication) -> Int {
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' frames'")).firstMatch
+        guard line.exists, let m = line.label.firstMatch(of: /(\d+) frames/) else { return 0 }
+        return Int(m.1) ?? 0
     }
 
     /// An input method's composition, with VAN_UI_PINYIN=1: the current
@@ -181,6 +264,17 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(committed.ok, "the field holds \(typed + Self.candidate): "
                       + "\(Self.focusedText(committed.last) ?? committed.last)")
         attach(XCUIScreen.main.screenshot(), "composition committed")
+    }
+
+    /// Polls `done` every half second until it holds, up to `timeout` s
+    @MainActor
+    private static func wait(timeout: TimeInterval, _ done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() >= end { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        return true
     }
 
     /// What a keyboard shows (its keys' and other elements' labels), for a
@@ -240,6 +334,13 @@ final class GuestUITests: XCTestCase {
         return out
     }
 
+    /// The physical size of `wm size`'s output ("Physical size: 1080x1920")
+    static func physicalSize(_ out: String) -> CGSize? {
+        guard let m = out.firstMatch(of: /Physical size: (\d+)x(\d+)/),
+              let w = Double(m.1), let h = Double(m.2), w > 0, h > 0 else { return nil }
+        return CGSize(width: w, height: h)
+    }
+
     /// The centre of a node's bounds ("[x1,y1][x2,y2]", display pixels)
     static func center(_ node: [String: String]) -> CGPoint? {
         let v = (node["bounds"] ?? "").split(whereSeparator: { "[],".contains($0) }).compactMap { Double($0) }
@@ -296,8 +397,8 @@ final class GuestUITests: XCTestCase {
     @MainActor
     private func tap(_ display: XCUIElement, at p: CGPoint) {
         let frame = display.frame
-        let scale = min(frame.width / Self.guestSize.width, frame.height / Self.guestSize.height)
-        let shown = CGSize(width: Self.guestSize.width * scale, height: Self.guestSize.height * scale)
+        let scale = min(frame.width / guestSize.width, frame.height / guestSize.height)
+        let shown = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
         let x = (frame.width - shown.width) / 2 + p.x * scale
         let y = (frame.height - shown.height) / 2 + p.y * scale
         display.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
