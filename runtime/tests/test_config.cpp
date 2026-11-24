@@ -171,6 +171,23 @@ TEST(options_adb_forward)
     CHECK(c.adb_forward.empty());
 }
 
+// The networks of virtio-net and of the Wi-Fi's access point, by backend name
+TEST(options_network_backends)
+{
+    Config c;
+    std::string err;
+    REQUIRE(parse_config("format = 1\n", nullptr, c, &err));
+    CHECK(c.net_backend.empty() && c.wifi_backend.empty());
+    REQUIRE(parse_config("format = 1\nwifi.backend = slirp\n", nullptr, c, &err));
+    CHECK_EQ(c.wifi_backend, std::string("slirp"));
+    CHECK(c.net_backend.empty());
+    REQUIRE(parse_config("format = 1\nwifi.backend = none\nnet.backend = slirp\n", nullptr, c, &err));
+    CHECK(c.wifi_backend.empty());
+    CHECK_EQ(c.net_backend, std::string("slirp"));
+    CHECK(!parse_config("format = 1\nwifi.backend = Slirp!\n", nullptr, c, &err));
+    CHECK(!parse_config("format = 1\nwifi.backend = slirp\nwifi.backend = none\n", nullptr, c, &err));
+}
+
 TEST(options_device_list)
 {
     Config c;
@@ -196,6 +213,7 @@ TEST(options_peripheral_devices_and_ports)
                          "console2_ports = - port:modem\n",
                          nullptr, c, &err));
     CHECK(c.console && c.console2 && c.sound && c.wifi && !c.rng);
+    CHECK(c.wifi_backend.empty());  // the access point off
     REQUIRE(c.console2_ports.size() == 1);
     CHECK_EQ(c.console2_ports[0].id, 1u);
     CHECK_EQ(c.console2_ports[0].name, std::string("modem"));

@@ -69,8 +69,7 @@ struct Config {
     bool console2 = false;
     std::vector<ConsolePortSpec> console2_ports;
     // virtio-snd (the runtime's, on the process's audio rings) and the
-    // virtio mac80211_hwsim radio, which the runtime refuses until it has
-    // its model.
+    // virtio mac80211_hwsim radio with its access point (wifi_backend).
     bool sound = false;
     bool wifi = false;
     std::array<DiskConfig, kDiskSlots> disks{};
@@ -104,6 +103,10 @@ struct Config {
     // virtio-net's network: a backend the build links (van_runtime_net_backends(),
     // runtime.h) by name ("slirp"); empty: none (the link is down).
     std::string net_backend;
+    // The Wi-Fi's network, the same way: its access point's uplink; empty:
+    // the access point is off (the radio finds no network). Unused on a
+    // board without the wifi device.
+    std::string wifi_backend;
     Sink log{Sink::Kind::Stderr, {}};
     bool log_debug = false;
     int battery_capacity = 100;

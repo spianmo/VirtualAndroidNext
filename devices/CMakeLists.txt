@@ -27,6 +27,7 @@ add_library(van_devices STATIC
     src/virtio/console.cpp
     src/virtio/input.cpp
     src/virtio/sound.cpp
+    src/virtio/wifi_hwsim.cpp
     src/goldfish/battery.cpp
     src/goldfish/sync.cpp
     src/goldfish/pipe_core.cpp

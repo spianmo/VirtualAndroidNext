@@ -14,8 +14,8 @@
 // back camera (640x480, 320x240) fed with red frames while the guest has it
 // started, the acceleration (0.5, 9.5, 2.0) and the pressure 990.5 at the
 // guest's periods, location (a fix of 48.8584, 2.2945 each second while
-// the guest's GNSS HAL runs); each callback is an event line "host
-// <what> ...".
+// the guest's GNSS HAL runs), the network (the Wi-Fi's access point on
+// the slirp network); each callback is an event line "host <what> ...".
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
@@ -269,6 +269,7 @@ van_vm_host make_host()
     h.camera_stop = host_camera_stop;
     h.audio = 3;
     h.audio_stream = host_audio;
+    h.network = 1;
     return h;
 }
 

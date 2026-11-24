@@ -35,7 +35,10 @@ with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
 an audio HAL that fell back to its null sink), a capture of the host's
 tone on the microphone's input thread (and a silent capture, a short one,
-no input thread, a host microphone never on). The
+no input thread, a host microphone never on).; the
+Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
+validated or not (and another SSID, no lease, another default network, a
+cut body, an external fetch that failed, an unresolved name). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -639,6 +642,57 @@ def main() -> int:
                ["audio-in", rec_ok, "--host", write(d, "kernel-0.log", "van-run-bridges: audio out on 48000 Hz\n")],
                "never on")
         expect("audio-in: no probe line", 2, ["audio-in", write(d, "record-none.txt", "usage\n")])
+
+        # the Wi-Fi
+        status = write(d, "wifi-status.txt", "Wifi is enabled\nWifi scanning is only available when wifi is enabled\n"
+                       "Wifi is connected to \"AndroidWifi\"\nWifiInfo: SSID: \"AndroidWifi\", BSSID: 02:15:b2:00:00:01, "
+                       "MAC: 02:00:00:00:00:00, IP: /10.0.2.16, Supplicant state: COMPLETED, RSSI: -50\n")
+        addr = write(d, "wifi-addr.txt", "12: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+                     "    inet 10.0.2.16/24 brd 10.0.2.255 scope global wlan0\n")
+        conn = ("Active default network: 100\n\nCurrent Networks:\n"
+                "  NetworkAgentInfo{network{100}  handle{430570882574}  ni{WIFI CONNECTED extra: }  created=2026-11-24 "
+                "nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&{caps}"
+                "NOT_ROAMING&FOREGROUND LinkUpBandwidth>=1048576Kbps]}}\n")
+        validated = write(d, "conn-v.txt", conn.replace("{caps}", "VALIDATED&"))
+        unvalidated = write(d, "conn-u.txt", conn.replace("{caps}", ""))
+        dns = write(d, "dns.txt", "PING localhost. (10.0.2.2) 56(84) bytes of data.\n")
+        blob = d / "blob"
+        blob.write_bytes(bytes(range(256)) * 400)
+        local = d / "local.http"
+        local.write_bytes(b"HTTP/1.0 200 OK\r\nServer: SimpleHTTP/0.6\r\nContent-Length: 102400\r\n\r\n" +
+                          blob.read_bytes())
+        ext = write(d, "ext.http", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>Example Domain</html>")
+        base = ["wifi", "--status", status, "--addr", addr, "--dns", dns, "--dns-want", "10.0.2.2",
+                "--local", str(local), "--blob", str(blob)]
+        expect("wifi validated", 0, base + ["--connectivity", validated, "--external", ext], "validated: yes")
+        # a VALIDATED of a request's capabilities is not the network's
+        expect("validated", 0, ["validated", validated])
+        expect("not validated", 1, ["validated", write(d, "conn-r.txt", conn.replace("{caps}", "") +
+               "  NetworkRequest [ LISTEN id=14, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ] ]\n")])
+        expect("wifi not validated, no internet", 0, base + ["--connectivity", unvalidated],
+               "validated: no")
+        def but(opt: str, value: str) -> list[str]:
+            args = list(base)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("wifi another SSID", 1, ["wifi", "--status", write(d, "ws2.txt", "Wifi is connected to \"Other\"\n"),
+                                       "--addr", addr, "--dns", dns, "--local", str(local), "--blob", str(blob),
+                                       "--connectivity", validated], "no connection to AndroidWifi")
+        expect("wifi no lease", 1, but("--addr", write(d, "wa2.txt", "    inet 169.254.1.2/16 scope link wlan0\n")) +
+               ["--connectivity", validated], "no 10.0.2.16/24")
+        other = write(d, "conn-o.txt", conn.replace("{caps}", "").replace("Active default network: 100",
+                                                                          "Active default network: 101"))
+        expect("wifi another default", 1, base + ["--connectivity", other], "not the Wi-Fi's 100")
+        cut = d / "cut.http"
+        cut.write_bytes(local.read_bytes()[:50000])
+        expect("wifi a cut body", 1, but("--local", str(cut)) + ["--connectivity", validated], "of 102400 bytes")
+        expect("wifi external failed", 1, base + ["--connectivity", validated, "--external", write(d, "ext2.http", "")],
+               "HTTP from the internet")
+        expect("wifi an unresolved name", 1, but("--dns", write(d, "dns2.txt", "ping: unknown host localhost.\n")) +
+               ["--connectivity", validated], "did not resolve")
+        expect("wifi another address for the name", 1,
+               but("--dns", write(d, "dns3.txt", "PING localhost. (127.0.0.1) 56(84) bytes of data.\n")) +
+               ["--connectivity", validated], "not 10.0.2.2")
 
         try:
             from PIL import Image

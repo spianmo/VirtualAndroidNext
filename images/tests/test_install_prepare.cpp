@@ -351,11 +351,12 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(bc.at("androidboot.extra.key"), std::string("yes"));
     CHECK_EQ(bc.at("androidboot.dalvik.vm.heapsize"), std::string("576m"));
     CHECK_EQ(bc.at("androidboot.qemu.skin"), std::string("720x1280"));
-    // Not in the B1 set: the host has no Wi-Fi, codecs or Vulkan; gralloc
+    // The Wi-Fi's radio (devices.wifi, the host's access point)
+    CHECK_EQ(bc.at("androidboot.qemu.virtiowifi"), std::string("1"));
+    // Not in the B1 set: the host has no codecs or Vulkan; gralloc
     // defaults to ranchu.
     for (const char *k : {"androidboot.hardware.gralloc", "androidboot.hardware.vulkan",
-                          "androidboot.qemu.cpuvulkan.version",
-                          "androidboot.qemu.virtiowifi", "androidboot.qemu.hwcodec.avcdec",
+                          "androidboot.qemu.cpuvulkan.version", "androidboot.qemu.hwcodec.avcdec",
                           "androidboot.qemu.avd_name", "androidboot.qemu.camera_hq_edge_processing"})
         CHECK(!bc.count(k));
     CHECK(!bc.count("androidboot.logcat"));
@@ -450,9 +451,8 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     CHECK_EQ(ports[3].get_string("name"), std::string("bluetooth"));
     CHECK(!ports[3].at("console").as_bool());
     CHECK_EQ(ports[3].at("id").as_int(), std::int64_t(3));
-    // The second console with the radio HAL's "modem" (port 1: vport9p1)
-    // and the sound card from API 33 on; no profile turns on the
-    // peripheral devices without a model yet.
+    // The second console with the radio HAL's "modem" (port 1: vport9p1),
+    // the sound card from API 33 on and the Wi-Fi radio from 31.
     CHECK(dev.at("console2").as_bool());
     const auto &ports2 = dev.at("console2_ports").items();
     CHECK_EQ(ports2.size(), std::size_t(1));
@@ -462,8 +462,7 @@ TEST(prepare, api37_bootconfig_initrd_disks)
         CHECK(!ports2[0].at("console").as_bool());
     }
     CHECK(dev.at("sound").as_bool());
-    for (const char *k : {"wifi"})
-        CHECK(!dev.at(k).as_bool());
+    CHECK(dev.at("wifi").as_bool());
     CHECK_EQ(boot.at("display").at("width").as_int(), std::int64_t(720));
     CHECK_EQ(boot.at("display").at("density").as_int(), std::int64_t(320));
     CHECK(boot.at("boot_animation").as_bool());
@@ -486,6 +485,7 @@ TEST(prepare, api37_bootconfig_initrd_disks)
     {
         BootInputs p = back;
         p.devices.console2 = p.devices.sound = true;
+        p.devices.wifi = false;
         p.devices.console2_ports = parse_console_ports("- port:modem");
         BootInputs q = BootInputs::from_json(p.to_json());
         CHECK(q.devices.console2 && q.devices.sound && !q.devices.wifi);
@@ -495,7 +495,7 @@ TEST(prepare, api37_bootconfig_initrd_disks)
         plain.devices.console2_ports.clear();
         plain.devices.sound = false;  // (API 37's boot.json has the sound card)
         std::string old_json = plain.to_json();
-        for (const char *k : {"\"console2\": false,", "\"sound\": false,", "\"wifi\": false,",
+        for (const char *k : {"\"console2\": false,", "\"sound\": false,", "\"wifi\": true,",
                               "\"console2_ports\": [],"}) {
             const auto at = old_json.find(k);
             CHECK(at != std::string::npos);
@@ -606,7 +606,7 @@ TEST(prepare, api37_b1_options)
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
     CHECK_EQ(r.boot.kernel_cmdline, std::string("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 "
                                                 "printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig"));
-    // research R1 section 6: the exact bootconfig.
+    // research R1 section 6: the exact bootconfig, with the Wi-Fi.
     const std::map<std::string, std::string> want = {
         {"androidboot.boot_devices", "a003600.virtio_mmio"},
         {"androidboot.dalvik.vm.heapsize", "576m"},
@@ -622,6 +622,7 @@ TEST(prepare, api37_b1_options)
         {"androidboot.qemu.gltransport.name", "pipe"},
         {"androidboot.qemu.settings.system.screen_off_timeout", "2147483647"},
         {"androidboot.qemu.skin", "720x1280"},
+        {"androidboot.qemu.virtiowifi", "1"},
         {"androidboot.qemu.vsync", "60"},
         {"androidboot.selinux", "permissive"},
         {"androidboot.serialno", "B1SERIAL"},

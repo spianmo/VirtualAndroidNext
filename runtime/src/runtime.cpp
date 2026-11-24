@@ -487,6 +487,7 @@ ranchu::BoardOptions Runtime::board_options()
     }
     for (const auto& w : windows_) o.disks[w.slot].host_window = ranchu::MemoryRange{w.gpa, w.size};
     o.net_backend = net_.get();
+    o.wifi = wifi_.get();
     // /firmware/android/fstab/<partition> nodes, properties in order.
     for (const auto& [key, value] : config_.dt_fstab) {
         const size_t dot = key.find('.');
@@ -508,6 +509,17 @@ ranchu::BoardOptions Runtime::board_options()
     o.virtio_executor = virtio_loop_.get();
     o.address_space_memory = &device_memory_;
     return o;
+}
+
+std::unique_ptr<HostNetBackend> Runtime::make_net_backend(const std::string& name, const HostNetOptions& options,
+                                                          std::string* error)
+{
+    const NetBackendProvider* const* providers = van_runtime_net_backends();
+    for (size_t i = 0; providers && providers[i]; i++) {
+        if (name == providers[i]->name) return providers[i]->create(*this, options, error);
+    }
+    fail(error, options.device + ".backend " + name + " is not in this build");
+    return nullptr;
 }
 
 bool Runtime::build(std::string* error)
@@ -546,22 +558,22 @@ bool Runtime::build(std::string* error)
 
     if (!config_.net_backend.empty()) {
         if (!config_.net) return fail(error, "net.backend " + config_.net_backend + " needs the net device");
-        const NetBackendProvider* const* providers = van_runtime_net_backends();
-        const NetBackendProvider* found = nullptr;
-        for (size_t i = 0; providers && providers[i]; i++) {
-            if (config_.net_backend == providers[i]->name) found = providers[i];
-        }
-        if (!found) return fail(error, "net.backend " + config_.net_backend + " is not in this build");
-        net_ = found->create(*this, error);
+        net_ = make_net_backend(config_.net_backend, HostNetOptions{"net", 0x0a00020f}, error);
         if (!net_) return false;
+    }
+    // The Wi-Fi's uplink (its DHCP from 10.0.2.16, as the stock emulator's)
+    if (config_.wifi && !config_.wifi_backend.empty()) {
+        wifi_net_ = make_net_backend(config_.wifi_backend, HostNetOptions{"wifi", 0x0a000210}, error);
+        if (!wifi_net_) return false;
+    } else if (!config_.wifi_backend.empty()) {
+        log("wifi: the board has no Wi-Fi: wifi.backend %s unused", config_.wifi_backend.c_str());
     }
 
     virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
     device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
 
     // The sound card: virtio-snd on the process's audio rings, paced on
-    // its own loop. The Wi-Fi slot stays empty until the runtime has its
-    // model (devices/README.md, Board options).
+    // its own loop (devices/README.md, Board options).
     if (config_.sound) {
         sound_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-sound", dev::EventLoop::Start::Later);
         sound_backend_ = std::make_unique<audio::HostAudioBackend>(audio::host_audio());
@@ -571,7 +583,25 @@ bool Runtime::build(std::string* error)
         so.backend = sound_backend_.get();
         sound_ = std::make_unique<dev::virtio::VirtioSound>(so);
     }
-    if (config_.wifi) return fail(error, "board: the runtime has no mac80211_hwsim model (devices wifi)");
+    if (config_.wifi) {
+        // The access point is on with an uplink; without one the radio
+        // finds no network
+        dev::virtio::VirtioWifi::Config w;
+        w.access_point = wifi_net_ != nullptr;
+        w.on_station = [this](bool joined, const dev::virtio::MacAddress& s) {
+            log("wifi: station %02x:%02x:%02x:%02x:%02x:%02x %s", s[0], s[1], s[2], s[3], s[4], s[5],
+                joined ? "joined the access point" : "left the access point");
+        };
+        wifi_ = std::make_unique<dev::virtio::VirtioWifi>(wifi_net_.get(), device_loop_.get(), std::move(w));
+        const dev::virtio::MacAddress& b = wifi_->config().bssid;
+        if (wifi_net_) {
+            log("wifi: access point \"%s\" on channel %u (BSSID %02x:%02x:%02x:%02x:%02x:%02x), uplink %s",
+                wifi_->config().ssid.c_str(), static_cast<unsigned>(wifi_->config().channel), b[0], b[1], b[2], b[3],
+                b[4], b[5], config_.wifi_backend.c_str());
+        } else {
+            log("wifi: the radio finds no network (no wifi.backend: the access point is off)");
+        }
+    }
     std::string why;
     board_ = ranchu::RanchuBoard::create(memory_, irqs_, board_options(), &why);
     if (!board_) return fail(error, "board: " + why);
@@ -647,6 +677,7 @@ bool Runtime::start(std::string* error)
     }
     if (adb_ && !adb_->start(error)) return false;
     if (net_ && !net_->start(error)) return false;
+    if (wifi_net_ && !wifi_net_->start(error)) return false;
     if (stdin_pump_) stdin_pump_->start();
     if (working_set_) working_set_->start(ram_);
     for (const Extension* ext : extensions_) {
@@ -667,6 +698,7 @@ void Runtime::stop()
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
     if (net_) net_->stop();
+    if (wifi_net_) wifi_net_->stop();
     if (working_set_) working_set_->stop();
     // Host threads have stopped calling the models; now the workers, then
     // the port endpoints (no handler callback follows their stop: the
@@ -697,7 +729,18 @@ void Runtime::stop()
     board_.reset();
     sound_.reset();  // after its transport, with the board
     sound_backend_.reset();
+    if (wifi_ && started_) {
+        const dev::virtio::VirtioWifi::Stats s = wifi_->stats();
+        log("wifi: %llu frames from the radio (%llu acknowledged), %llu messages to it (%llu dropped), %llu beacons, "
+            "%llu frames to the uplink, %llu from it (%llu dropped)",
+            static_cast<unsigned long long>(s.tx_frames), static_cast<unsigned long long>(s.tx_acked),
+            static_cast<unsigned long long>(s.rx_messages), static_cast<unsigned long long>(s.rx_dropped),
+            static_cast<unsigned long long>(s.beacons), static_cast<unsigned long long>(s.to_uplink),
+            static_cast<unsigned long long>(s.from_uplink), static_cast<unsigned long long>(s.uplink_dropped));
+    }
+    wifi_.reset();  // after the board's transport, which unbinds it
     net_.reset();  // after the board, which detaches from it
+    wifi_net_.reset();
     for (auto& b : backends_) {
         if (b) b->flush();
     }

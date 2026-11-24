@@ -128,7 +128,8 @@ typedef struct van_vm_options {
 	uint64_t host_page;	/* the host page the bridge enforces: 0 for the system's */
 	/* NULL: <instance>/working-set; "none": no working set */
 	const char *working_set;
-	/* NULL-terminated "<key>=<value>" lines added to the runtime's option file */
+	/* NULL-terminated "<key>=<value>" lines added to the runtime's option
+	 * file (wifi.backend is van_vm_host.network's: not among them) */
 	const char *const *options;
 	/* vCPUs offered to the kernel: 0 for the default, 4 where the host has
 	 * at least 4 cores, else 1 (van/kernel_host.h,
@@ -306,8 +307,12 @@ typedef struct van_vm_host {
 	 * card, its virtio-snd, is on the board where the image's profile has
 	 * one: API 33 and later.) */
 	uint32_t audio;
-	/* Network: 0 none, 1 the guest's Wi-Fi reaches the host's network
-	 * through a NAT. (The board has no Wi-Fi yet: no network either way.) */
+	/* Network: 1 the guest's Wi-Fi reaches the host's network through a
+	 * NAT (the access point "AndroidWifi" with the slirp network; a
+	 * build without libslirp refuses it); 0 the guest's Wi-Fi finds no
+	 * network (its radio is there, the access point is off). Images
+	 * without the Wi-Fi device (API 30 and older) have no network
+	 * either way. */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 

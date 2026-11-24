@@ -5,8 +5,10 @@
 // guest's virtio-net would see it, and every peer is a socket on the host's
 // loopback (10.0.2.2), so the test needs no network: also bursts of
 // datagrams sent back to back, each at the host's socket at once (no wake
-// of the slirp thread lost), and a host port the backend refuses. Then the
-// option through Runtime::create().
+// of the slirp thread lost), and a host port the backend refuses; the same
+// guest as a Wi-Fi station through the access point (VirtioWifi, driven as
+// Linux's mac80211_hwsim: devices/tests/support/hwsim_guest.h) with the
+// backend as its uplink. Then the options through Runtime::create().
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -28,7 +30,11 @@
 #include <vector>
 
 #include "check.h"
+#include "hwsim_guest.h"
 #include "net_slirp.h"
+#include "van/devices/irq.h"
+#include "van/devices/virtio/mmio_transport.h"
+#include "van/devices/virtio/wifi_hwsim.h"
 #include "van/runtime/runtime.h"
 
 using namespace van::runtime;
@@ -142,7 +148,7 @@ Packet parse(const Frame& f)
 // The guest side: what the device would deliver, and frames it sends
 class Guest final : public virtio::NetReceiver {
 public:
-    explicit Guest(SlirpNetBackend& backend) : backend_(backend) { backend_.attach(this); }
+    explicit Guest(virtio::NetBackend& backend) : backend_(backend) { backend_.attach(this); }
     ~Guest() { backend_.attach(nullptr); }
 
     uint32_t ip = 0x0a00020f;  // 10.0.2.15
@@ -283,7 +289,7 @@ public:
     std::atomic<unsigned> arp_answered{0};
 
 private:
-    SlirpNetBackend& backend_;
+    virtio::NetBackend& backend_;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<Frame> frames_;
@@ -482,6 +488,63 @@ bool readable(int fd, int ms)
     pollfd p{fd, POLLIN, 0};
     return ::poll(&p, 1, ms) == 1;
 }
+
+// The stand-in guest as a Wi-Fi station: its Ethernet frames go out as
+// 802.11 data frames of the station through the radio (to the access
+// point), the radio's data frames come back as Ethernet, from a thread
+// that reaps the rx ring as the driver's rx work does
+class RadioLink final : public virtio::NetBackend {
+public:
+    RadioLink(van_test::wifi::GuestRadio& radio, const uint8_t* sta) : radio_(radio), sta_(sta) {}
+    ~RadioLink() override { stop(); }
+
+    void attach(virtio::NetReceiver* receiver) override
+    {
+        std::lock_guard lock(mutex_);
+        receiver_ = receiver;
+    }
+    void send(std::span<const uint8_t> eth) override
+    {
+        if (eth.size() < 14) return;
+        const Frame payload(eth.begin() + 14, eth.end());
+        const uint16_t type = rd16(&eth[12]);
+        std::lock_guard lock(tx_mutex_);
+        radio_.send_frame(van_test::wifi::data_frame(eth.data(), type, payload, false, sta_));
+    }
+    void start()
+    {
+        thread_ = std::thread([this] {
+            while (!stop_.load()) {
+                for (const Frame& f : radio_.frames(radio_.receive())) {
+                    const auto e = van_test::wifi::to_ethernet(f);
+                    if (!e) continue;
+                    virtio::NetReceiver* r = nullptr;
+                    {
+                        std::lock_guard lock(mutex_);
+                        r = receiver_;
+                    }
+                    if (r) r->receive(*e);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+    }
+    // Before the receiver goes
+    void stop()
+    {
+        stop_.store(true);
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    van_test::wifi::GuestRadio& radio_;
+    const uint8_t* sta_;
+    std::mutex mutex_;
+    virtio::NetReceiver* receiver_ = nullptr;
+    std::mutex tx_mutex_;  // the radio's tx ring: the test's thread and the ARP answers of the reaper's
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
 
 }  // namespace
 
@@ -799,6 +862,55 @@ TEST(a_refused_host_port)
     ::close(open);
 }
 
+// A Wi-Fi station through the access point with the backend as its
+// uplink (DHCP from 10.0.2.16, the Wi-Fi's): its lease, the host's
+// resolver, a connection to a listener on the host's loopback through
+// 10.0.2.2; then the radio's transport goes while the backend runs
+TEST(wifi_station_through_the_access_point)
+{
+    uint16_t port = 0;
+    const int ls = bound_socket(SOCK_STREAM, port);
+    REQUIRE(ls >= 0);
+    auto b = make_backend(0x0a000210);
+    std::string err;
+    REQUIRE(b->start(&err));
+    van_test::FakeGuest mem(16 << 20);
+    van::devices::IrqController irqs;
+    virtio::VirtioWifi dev(b.get(), nullptr);
+    auto t = std::make_unique<virtio::VirtioMmioTransport>(mem.memory, van::devices::IrqLine(&irqs, 70), &dev);
+    van_test::wifi::GuestRadio radio(*t, mem);
+    REQUIRE(radio.probe());
+    REQUIRE(radio.associate(kGuestMac));
+    {
+        RadioLink link(radio, kGuestMac);
+        Guest g(link);
+        link.start();
+        run_dhcp(g, 0x0a000210);
+        g.send_udp(kDns, 40011, 53, dns_query(0x5151, "localhost", 1));
+        auto r = g.wait_for([](const Packet& p) { return parse_dns(p).has_value(); });
+        REQUIRE(r);
+        const auto a = parse_dns(*r);
+        REQUIRE(a.has_value() && !a->a.empty());
+        CHECK_EQ(ip_text(a->a[0]), ip_text(kHost));
+        g.send_tcp(kHost, 40500, port, 3000, 0, 0x02);  // SYN
+        auto synack = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_TCP && p.dport == 40500; });
+        REQUIRE(synack);
+        CHECK_EQ(synack->flags & 0x12, 0x12);
+        CHECK(readable(ls, 5000));
+        link.stop();
+    }
+    const virtio::VirtioWifi::Stats s = dev.stats();
+    CHECK(s.associated);
+    CHECK(s.to_uplink >= 4);    // DISCOVER, REQUEST, the query, the SYN
+    CHECK(s.from_uplink >= 4);  // OFFER, ACK, the answer, the SYN-ACK
+    CHECK_EQ(radio.malformed, 0u);
+    // the transport goes: the device detaches from the backend first
+    t.reset();
+    CHECK(b->stats().to_guest >= 4);
+    b->stop();
+    ::close(ls);
+}
+
 TEST(frames_after_stop_are_dropped)
 {
     auto b = make_backend();
@@ -848,6 +960,23 @@ TEST(the_option_selects_the_backend)
         c.net_backend = "tap";
         CHECK(!Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err));
         CHECK(err.find("not in this build") != std::string::npos);
+    }
+    {
+        // the Wi-Fi: its access point on with the backend as its uplink
+        Config c = base;
+        c.wifi = true;
+        c.wifi_backend = "slirp";
+        auto rt = Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err);
+        if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+        REQUIRE(rt);
+        REQUIRE(rt->wifi());
+        CHECK(rt->wifi()->config().access_point);
+        CHECK(!rt->board().net()->link_up());  // virtio-net keeps its own backend: none
+        REQUIRE(rt->start(&err));
+        rt->stop();
+        c.wifi_backend = "tap";
+        CHECK(!Runtime::create(c, RamInfo{static_cast<uint8_t*>(ram), kRam}, UserMode::Engine, &err));
+        CHECK(err.find("wifi.backend tap is not in this build") != std::string::npos);
     }
     {
         Config c = base;

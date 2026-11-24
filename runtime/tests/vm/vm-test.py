@@ -30,8 +30,11 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     van_vm_set_host()): the ranchu camera provider lists its camera and
     vendor.qemu.sf.fake_camera is none, its acceleration is in the recent
     events of the guest's sensor service, dumpsys battery follows
-    van_vm_battery_set(); every host callback a run turned on is off
-    before the run's REBOOTING or STOPPED state;
+    van_vm_battery_set(), its network (van_vm_host.network) gives the
+    guest's Wi-Fi the access point (runtime.log), 10.0.2.16 on wlan0 and
+    an HTTP fetch from a server on the host's 127.0.0.1 through 10.0.2.2;
+    every host callback a run turned on is off before the run's
+    REBOOTING or STOPPED state;
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -53,6 +56,9 @@ usage.
 from __future__ import annotations
 
 import argparse
+import functools
+import hashlib
+import http.server
 import os
 import queue
 import re
@@ -564,6 +570,42 @@ def check_text_and_clipboard(probe: Probe, guest: Guest, logs: str) -> None:
     guest.wait("the launcher", lambda: "com.android.launcher3/" in guest.resumed(), 120, 3)
 
 
+def check_wifi(guest: Guest, logs: str, scratch: str) -> None:
+    """van_vm_host.network = 1: the guest's Wi-Fi joined the access point
+    (runtime.log), wlan0 has 10.0.2.16/24, and a file from an HTTP server
+    on the host's 127.0.0.1 reaches the guest whole through 10.0.2.2"""
+    def joined() -> bool:
+        try:
+            with open(os.path.join(logs, "runtime.log"), encoding="utf-8", errors="replace") as f:
+                return re.search(r"^van-rt: wifi: station \S+ joined the access point", f.read(), re.M) is not None
+        except OSError:
+            return False
+    guest.wait("the guest's Wi-Fi joined the access point", joined, 300, 3)
+    guest.wait("10.0.2.16/24 on wlan0", lambda: "inet 10.0.2.16/24" in guest.sh("ip -4 addr show wlan0"), 300, 5)
+    www = os.path.join(scratch, "www")
+    os.makedirs(www, exist_ok=True)
+    blob = os.urandom(65536)
+    with open(os.path.join(www, "blob"), "wb") as f:
+        f.write(blob)
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=www))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        # the reply's last 64 KiB: the body (Content-Length 65536)
+        got = guest.sh(f"(printf 'GET /blob HTTP/1.0\\r\\n\\r\\n'; sleep 3) | nc -w 20 10.0.2.2 {port} | "
+                       "tail -c 65536 | md5sum", timeout=90)
+    finally:
+        server.shutdown()
+        server.server_close()
+    if got.split()[:1] != [hashlib.md5(blob).hexdigest()]:
+        raise Failure(f"HTTP from the host's 127.0.0.1 through 10.0.2.2: md5 {got.strip()!r}")
+    log("host: the Wi-Fi joined the access point, wlan0 10.0.2.16/24, 64 KiB over HTTP from the host's "
+        "127.0.0.1 through 10.0.2.2")
+
+
 def check_host(probe: Probe, guest: Guest) -> None:
     """The probe's synthetic van_vm_host (--host) in the guest: its camera
     listed by the ranchu provider (the stock fake camera off), its
@@ -727,6 +769,7 @@ def main() -> int:
         check_input(probe, guest)
         check_text_and_clipboard(probe, guest, logs)
         check_host(probe, guest)
+        check_wifi(guest, logs, args.scratch)
 
         # a guest reboot: the kernel runs again in this process; the host's
         # callbacks the run turned on are off before REBOOTING

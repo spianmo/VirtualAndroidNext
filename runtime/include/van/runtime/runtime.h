@@ -29,6 +29,7 @@
 #include "van/devices/irq.h"
 #include "van/devices/ranchu_board.h"
 #include "van/devices/virtio/sound.h"
+#include "van/devices/virtio/wifi_hwsim.h"
 #include "van/runtime/config.h"
 #include "van/runtime/device_memory.h"
 #include "van/runtime/port_endpoint.h"
@@ -67,13 +68,21 @@ public:
     virtual void stop() = 0;
 };
 
+// What a network backend serves: a board device ("net": virtio-net,
+// net.backend; "wifi": the Wi-Fi's access point, wifi.backend) and the
+// first address its DHCP server leases (host byte order)
+struct HostNetOptions {
+    std::string device = "net";
+    uint32_t dhcp_start = 0x0a00020f;  // 10.0.2.15 (the Wi-Fi's: 10.0.2.16)
+};
+
 // A network backend a library of the build provides, by name. The build
 // links the list (van_runtime_net_backends()); the runtime's weak
 // definition lists none.
 struct NetBackendProvider {
     const char* name;
     // In Runtime::create(), before the board is built (no threads yet)
-    std::unique_ptr<HostNetBackend> (*create)(Runtime& runtime, std::string* error);
+    std::unique_ptr<HostNetBackend> (*create)(Runtime& runtime, const HostNetOptions& options, std::string* error);
 };
 
 struct RamInfo {
@@ -131,6 +140,8 @@ public:
     devices::GuestMemory& memory() { return memory_; }
     devices::IrqController& irqs() { return irqs_; }
     devices::ranchu::RanchuBoard& board() { return *board_; }
+    // The Wi-Fi radio (the wifi device), or null
+    devices::virtio::VirtioWifi* wifi() { return wifi_.get(); }
     DeviceMemory& device_memory() { return device_memory_; }
     const devices::Clock& clock() const { return clock_; }
     // The models' background executor and scheduler; extensions may post
@@ -169,6 +180,8 @@ public:
 private:
     Runtime(Config config, RamInfo ram, UserMode mode);
     bool build(std::string* error);
+    std::unique_ptr<HostNetBackend> make_net_backend(const std::string& name, const HostNetOptions& options,
+                                                     std::string* error);
     bool open_disks(std::string* error);
     devices::ranchu::BoardOptions board_options();
     static void kick(void* opaque, unsigned line);
@@ -201,6 +214,8 @@ private:
     std::unique_ptr<ConsoleSinks> consoles_;
     std::unique_ptr<AdbForward> adb_;
     std::unique_ptr<HostNetBackend> net_;
+    std::unique_ptr<HostNetBackend> wifi_net_;  // the access point's uplink
+    std::unique_ptr<devices::virtio::VirtioWifi> wifi_;  // after the loops, before the board
     std::unique_ptr<StdinPump> stdin_pump_;
     std::vector<const Extension*> extensions_;
     std::unique_ptr<devices::ranchu::RanchuBoard> board_;

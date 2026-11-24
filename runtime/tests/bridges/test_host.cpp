@@ -43,6 +43,8 @@
 //              once from the call (the guest's sensor client sees the
 //              host's call in the guest's own clock: the guest's realtime
 //              is not the host's to the millisecond)
+//   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
+//              which the bridges boot test sets, as libvan_vm does for it)
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -545,6 +547,10 @@ van_vm_host make_host()
     h.audio = 3;
     h.audio_stream = audio_stream;
     h.vibrate = vibrate;
+    // the network (recorded: the embedder level has no option file of its
+    // own, so the bridges boot test passes wifi.backend = slirp itself, as
+    // libvan_vm does for this value)
+    h.network = 1;
     return h;
 }
 

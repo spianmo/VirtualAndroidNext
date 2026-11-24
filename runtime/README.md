@@ -25,7 +25,7 @@ the fault hook).
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network, `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
@@ -41,7 +41,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 |---|---|
 | `boot_json` | path of an instance's boot.json; absent: a test board |
 | `api_level` | 21..99: the stock device set and console ports |
-| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound`: virtio-snd on the process's audio rings, Sound; `wifi`: refused until the runtime has its model) |
+| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound`: virtio-snd on the process's audio rings, Sound; `wifi`: The Wi-Fi) |
 | `console_ports`, `console2_ports` | the ports of the console and the second console, tokens as in the profiles (`images/README.md`): `hvc`, `hvc:<name>`, `port:<name>` or `-` (no port with this id), the id is the position; `console_ports` replaces boot.json's or `api_level`'s stock ports; the second console holds named generic ports only and needs them |
 | `touchscreens` | 0..11 |
 | `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
@@ -51,6 +51,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `console.input` | `stdin` (copied to hvc0) or `none` |
 | `adb.forward` | `<IPv4 or localhost>:<port>` or `none`; port 0 picks a free port |
 | `net.backend` | `none` (default: virtio-net's link is down) or a network backend linked into the build: `slirp` (The slirp network); needs the `net` device |
+| `wifi.backend` | `none` (default: the Wi-Fi's access point is off, the radio finds no network) or a network backend linked into the build: `slirp`, the access point's uplink (The Wi-Fi); unused (logged) on a board without the `wifi` device |
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
@@ -104,9 +105,8 @@ bytes still held are read and dropped. From `stop()` on it answers
 nothing and logs its counts once. `ModemEndpoint` holds devices'
 `AtModem`, `UwbEndpoint` its `UciController`.
 
-The board's Wi-Fi slot (virtio mac80211_hwsim, `devices/README.md`)
-stays empty: `wifi` in the device set (boot.json or `devices`) fails the
-board until the runtime has its model.
+The board's Wi-Fi slot holds the runtime's virtio mac80211_hwsim radio
+(The Wi-Fi).
 
 ## Sound
 
@@ -139,10 +139,11 @@ frames).
 - `van_um_host_start()` (core_initcall, before drivers probe): starts the
   two device loops (`van-virtio`: the transports' queue work; `van-devices`:
   the models' scheduler and executor), the adb forward, the network
-  backend (`net.backend`), the stdin pump and the extensions' `start`.
+  backends (`net.backend`, `wifi.backend`), the stdin pump and the
+  extensions' `start`.
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
-  `stop`, forwards, the network backend, the loops, then the board, then
-  disk flushes.
+  `stop`, forwards, the network backends, the loops, then the board (and
+  the Wi-Fi radio after it, which logs its counts), then disk flushes.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`
@@ -273,24 +274,30 @@ host-wait handler, and echo endpoints on the console ports `bluetooth`
 and `modem` when the board has them. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).
 
-## The slirp network (`net.backend = slirp`)
+## The slirp network (`net.backend`, `wifi.backend` = `slirp`)
 
-`net.backend` names a `HostNetBackend` (`include/van/runtime/runtime.h`:
-virtio-net's `NetBackend` with a `start()` and `stop()` the runtime calls
-with its own) from the build's list (`van_runtime_net_backends()`, weak
-and empty in the runtime). `van_runtime_net_slirp` (`src/net_slirp.*`)
-lists `slirp`, linked whole into `van-kernel` and `van-run`; the in-process
-guest (`libvan_vm`) and the Linux-host kernel's bundle do not link it yet,
-so no board has a network by default. It is built only when
+`net.backend` and `wifi.backend` name a `HostNetBackend`
+(`include/van/runtime/runtime.h`: virtio-net's `NetBackend` with a
+`start()` and `stop()` the runtime calls with its own) from the build's
+list (`van_runtime_net_backends()`, weak and empty in the runtime), made
+with a `HostNetOptions`: the device it serves (`net` or `wifi`) and the
+first address its DHCP server leases. `van_runtime_net_slirp`
+(`src/net_slirp.*`) lists `slirp`, linked whole into `van-kernel`,
+`van-run`, `van-run-bridges` and the in-process guest (`libvan_vm`,
+`VanVM.framework`); the Linux-host kernel's bundle does not link it. No
+board has a network by default. It is built only when
 `VAN_LIBSLIRP_SOURCE` names the tree that `third_party/libslirp/fetch.sh`
-extracts (the default: that script's default destination, when present).
+extracts (the default: that script's default destination, when present);
+`libvan_vm` without it refuses `van_vm_host.network` (Host bridges).
 
 The backend runs libslirp (`third_party/libslirp`), a user-mode TCP/IP
 stack: the guest's connections become ordinary sockets of the process, so
 it needs no tun device and no privilege. The guest's network is the stock
 emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
-10.0.2.2 reaches 127.0.0.1), DNS 10.0.2.3, DHCP leases from 10.0.2.15
-(`SlirpOptions`, the router 10.0.2.2, DNS 10.0.2.3, a /24 mask).
+10.0.2.2 reaches 127.0.0.1), DNS 10.0.2.3, DHCP leases from 10.0.2.15 for
+virtio-net and from 10.0.2.16 for the Wi-Fi, as the stock emulator gives
+them (`SlirpOptions`, the router 10.0.2.2, DNS 10.0.2.3, a /24 mask). Each
+device with a network has a backend (a libslirp instance) of its own.
 
 - The host's loopback through 10.0.2.2: every TCP and UDP port the host
   listens on, but the runtime's own adb forward (`refused_host_ports`:
@@ -333,10 +340,47 @@ emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
   detached helpers). The slirp thread clears the wake flag only after it
   drained the wake pipe, so a `send()` never finds the flag set with no
   wake pending (its frame would wait for the poll's timeout).
-- libslirp's messages reach the runtime log as `net: slirp: Slirp
+- libslirp's messages reach the runtime log as `<device>: slirp: Slirp
   <level>: ...` (debug and info only with `log.level = debug`); the
-  backend logs `net: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from ...
-  (libslirp <version>)` at start and its frame counts at stop.
+  backend logs `<device>: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from
+  ... (libslirp <version>)` at start and its frame counts at stop
+  (`<device>`: `net` or `wifi`).
+
+## The Wi-Fi (`devices wifi`, `wifi.backend`)
+
+The board's `wifi` device (on from API 31 in the profiles, with
+`androidboot.qemu.virtiowifi=1`: the image's `ranchu-net` makes one
+mac80211_hwsim radio, `wlan0`, which the kernel's built-in driver gives
+this device's virtqueues) is the runtime's `VirtioWifi`
+(`devices/README.md`, virtio mac80211_hwsim) in the slot after the
+keyboard, with the board's `Scheduler` for its beacons and the runtime's
+log for its joins and leaves (`wifi: station <MAC> joined the access
+point`, `... left the access point`):
+
+- With `wifi.backend` (`slirp`) its access point "AndroidWifi" (open,
+  channel 6, BSSID 02:15:b2:00:00:01) is on, with that backend as its
+  uplink: the guest's first-boot setup saves the network, Android joins it
+  and gets 10.0.2.16 from the backend's DHCP, the slirp network's DNS
+  (10.0.2.3) and the host's loopback through 10.0.2.2. The runtime logs
+  `wifi: access point "AndroidWifi" on channel 6 (BSSID ...), uplink
+  slirp`.
+- Without it the access point is off: the radio is there and finds no
+  network (`wifi: the radio finds no network`); `van-run` passes none
+  unless asked (`--option wifi.backend=slirp`), nor does the Linux-host
+  kernel's bundle, which has no slirp network.
+- At the run's end the runtime logs the radio's counts (`wifi: N frames
+  from the radio (A acknowledged), M messages to it (D dropped), B
+  beacons, U frames to the uplink, F from it (X dropped)`).
+
+Whether Android validates the network is its own probes' result
+(`http://connectivitycheck.gstatic.com/generate_204` and
+`https://www.google.com/generate_204`): where the host cannot reach
+Google, the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
+the HTTP probe answers) and apps still use it; the runtime changes no
+guest setting for it. The in-process guest sets `wifi.backend = slirp`
+for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
+own `net.backend`, none by default (this image's eth0 is the radio's
+data link).
 
 ## Android extension (`extensions = android`)
 
@@ -670,9 +714,11 @@ With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
 bridges, below), and the test also checks that the ranchu camera provider
 lists its camera (`vendor.qemu.sf.fake_camera` none), that its
 acceleration is in the recent events of the guest's sensor service, that
-`dumpsys battery` follows `van_vm_battery_set()`, and that every host
-callback a run turned on is off before the run's `REBOOTING` and `STOPPED`
-states.
+`dumpsys battery` follows `van_vm_battery_set()`, that its network (1)
+gives the guest's Wi-Fi the access point (`wifi: station ... joined`),
+10.0.2.16/24 on `wlan0` and 64 KiB from an HTTP server on the host's
+127.0.0.1 through 10.0.2.2, and that every host callback a run turned on
+is off before the run's `REBOOTING` and `STOPPED` states.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
@@ -741,8 +787,10 @@ at rest, no location, its own test-scene camera, boot.json's battery).
   - the fingerprint: `van_vm_fingerprint_touch()` to the guest's
     fingerprint HAL;
   - audio: `host.audio`'s directions to the process's rings
-    (`src/host_audio.h`); network: recorded only (the board has no Wi-Fi
-    yet);
+    (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
+    start's option file (The Wi-Fi: the access point on the slirp
+    network), 0 leaves the access point off; `van_vm_set_host()` refuses
+    1 in a build without libslirp;
   - vibration: the guest's vibrations reach `vibrate(duration_ms,
     amplitude)`. Android sends them to input-device vibrators when its
     Settings.System `vibrate_input_devices` is 1; the virtio keyboard has
@@ -818,9 +866,11 @@ fixed magnetic field and pressure, a fixed GPS fix, battery steps every
 15 s, a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
-and its 20 ms windows of the tone, and a `vibrate` that logs each call
-with the host's realtime; its callbacks keep vm.h's
-rules (no I/O: its feeder thread writes their lines). The bridges boot test
+and its 20 ms windows of the tone, the network (its uplink is the option
+`wifi.backend = slirp`, which the boot test passes as libvan_vm does),
+and a `vibrate` that logs each call with the host's realtime; its
+callbacks keep vm.h's rules (no I/O: its feeder thread writes their
+lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
@@ -873,6 +923,18 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its microphone tone: the capture is the tone (RMS of at least 1000, at
   least 1 s of it in 20 ms windows), an input thread on the built-in
   microphone is out of standby, and no HAL fallback;
+- wifi: the guest's Wi-Fi joins the access point (`wifi: station ...
+  joined the access point`), `wlan0` has 10.0.2.16/24 and `cmd wifi
+  status` the connection to "AndroidWifi"; `localhost.` (absolute, so
+  not the guest's hosts file) resolves through 10.0.2.3 to 10.0.2.2 (the
+  host's resolver's loopback answer); 100 KiB from an HTTP server on the
+  host's 127.0.0.1 reach the guest's `toybox nc` whole through 10.0.2.2;
+  when the host reaches `http://example.com/`, so does the guest, by
+  name; the Wi-Fi is the default network in `dumpsys connectivity`. The
+  stage reports, without checking, whether Android validated the network
+  (it waits 120 s for it when the host reaches
+  `connectivitycheck.gstatic.com`), the host's answers from Google's probe
+  addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
 - vibrate: the runtime set the guest's `vibrate_input_devices` to 1 and
   recorded it in the instance; three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
@@ -909,7 +971,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its kernel restarts, so the guest stops everything first).
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
-each also failing; `runtime-vm-host` (unit) checks `copy_host()` (a
+each also failing (the Wi-Fi's: another SSID, no lease, another default
+network, a cut body, a failed external fetch, an unresolved name or
+another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
@@ -1377,21 +1441,30 @@ request one way and 20000 bytes and the close the other; ten bursts of
 200 datagrams sent back to back, none waiting more than 250 ms after the
 one before it at the host's socket, none lost (a lost wake would hold
 the rest of a burst for the poll's timeout); a refused host port, whose listener sees no connection
-while another port connects; frames after `stop()` dropped and no second start; and `net.backend` through
+while another port connects; a Wi-Fi station through the access point
+(`VirtioWifi` driven as Linux's mac80211_hwsim, `devices/tests/support/
+hwsim_guest.h`, with the backend as its uplink): authentication,
+association, the lease of 10.0.2.16, DNS and a TCP connection through
+10.0.2.2, then its transport destroyed while the backend runs; frames after `stop()` dropped and no second start; and `net.backend` and `wifi.backend` through
 `Runtime::create()` and the option file (default: the link down; an unknown
-backend or one without the net device refused). `runtime-slirp-fetch`
+backend or one without the net device refused; the Wi-Fi's access point
+on with its backend, virtio-net's link still down). `runtime-slirp-fetch`
 (tooling) runs `third_party/libslirp/fetch.sh` with a stub `curl`: the pin,
 a wrong archive refused, a tree of the pin kept without a download.
 `runtime-config` checks the option file and boot.json (the
-second console, sound and Wi-Fi switches and the port tokens among them;
-a boot.json without those keys reads them as off); `runtime-board`
+second console, sound and Wi-Fi switches, the port tokens and
+`net.backend` and `wifi.backend` among them; a boot.json without those
+keys reads them as off); `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
 memory through the board's bus (one host page for the model, device memory
 and a host process's mapping), the board on fake RAM (also with the
 second console at virtio9, endpoints added by name and stopped once,
-virtio-snd at a004800, and Wi-Fi refused), the console ports' host ends driven by a guest
+virtio-snd at a004800 after the keyboard, and the Wi-Fi radio after the
+keyboard, at a004a00 after virtio-snd with both, with its access point
+off without `wifi.backend`, a backend the build lacks refused), the
+console ports' host ends driven by a guest
 on both consoles (the option file's sinks, endpoints, every other port
 read and discarded), the kick
 against device threads that raise lines while the kernel's side drains, the
