@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The app's localization (README.md, Localization), three checks:
+"""The app's localization (README.md, Localization), four checks:
 
 catalogs  every key of the String Catalogs (Support/Localizable.xcstrings,
           Support/InfoPlist.xcstrings) has a translated zh-Hans value (each
           plural variation translated) with the key's format specifiers (the
           same types in the same argument order; positional %1$@ allowed),
-          and English plural variations, where a key has them, are
-          translated and keep its specifiers.
+          a value in Chinese: not the English source copied, and with a
+          Chinese character, unless the key is a technical token of
+          UNTRANSLATED or marked shouldTranslate false; English plural
+          variations, where a key has them, are translated and keep its
+          specifiers.
+infoplist InfoPlist.xcstrings has exactly the localizable keys of
+          Support/Info.plist (NS...UsageDescription, CFBundleDisplayName,
+          CFBundleName), each with an English value equal to the plist's
+          (a value naming a build setting, $(...), is not compared): the
+          catalog's English is what iOS shows, so a usage string changed in
+          one place alone fails.
 swift     no Swift file of the app outside the guest screen's (localized
           by its own contract: README.md, Guest screen), the guest
           session's (the session log and the runtime's texts, shared with
@@ -25,8 +34,11 @@ keys      with --stringsdata (a build's object directory): every key of the
           files (the .stringsdata of sources below app/VirtualAndroidNext,
           the guest screen's and the bridges' among them) is in
           Localizable.xcstrings, and every entry of the catalog is a key
-          some source of the app has (none stale). This is the check of the
-          types the literal check cannot see.
+          some source of the app has (none stale). A .stringsdata whose
+          source no longer exists is left out (an earlier build's). Pass
+          one configuration's directory (Debug-iphonesimulator): another
+          one's older files would hide a stale key. This is the check of
+          the types the literal check cannot see.
 
 usage: check-localization.py --source <checkout> [--catalog FILE ...] [--swift-root DIR]
                              [--stringsdata DIR]
@@ -36,11 +48,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import plistlib
 import re
 import sys
 from pathlib import Path
 
 LANGUAGE = "zh-Hans"
+# keys whose zh-Hans value is the English one, rightly: units, file and
+# protocol names, product names
+UNTRANSLATED = {
+    "%@ of %@", "%@ · %u dpi", "%lld Hz", "%lld dpi", "%lld fps", "%u dpi", "%u dpi · %@", "ABI", "Android",
+    "Binder", "Bootconfig", "CPU", "Initrd", "RAM", "SHA-1", "URL", "VirtualAndroidNext", "adb", "boot.json",
+    "vsock CIDs", "CFBundleDisplayName", "CFBundleName",
+}
+CJK = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
+# Info.plist's keys that InfoPlist.xcstrings localizes
+PLIST_LOCALIZED = re.compile(r"^(NS\w+UsageDescription|CFBundleDisplayName|CFBundleName)$")
 SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@dDuUxXoOfeEgGcCsSpaA%])")
 
 # Files the literal check leaves out (the keys they localize are checked):
@@ -69,7 +92,7 @@ SKIP_LABELS = {"comment", "forResource", "withExtension", "forKey", "forHTTPHead
                "systemImage", "valueIdentifier", "named"}
 SKIP_CALLEES = {"fatalError", "precondition", "preconditionFailure", "assert", "assertionFailure", "print",
                 "debugPrint", "NSLog", "log", "accessibilityIdentifier", "url", "appendingPathComponent",
-                "NSPredicate", "DispatchQueue", "Image"}
+                "NSPredicate", "DispatchQueue", "Image", "Color"}
 LOCALIZED_TYPE = r"(?:LocalizedStringKey|LocalizedStringResource|String\.LocalizationValue)\??"
 DECL = re.compile(r"\b(?:struct|class|enum|extension)\s+(\w+)|\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\(|"
                   r"\binit\s*(?:<[^>]*>)?\s*\(")
@@ -120,6 +143,7 @@ def check_catalog(path: Path) -> list[str]:
         units = list(leaves(zh))
         if not units:
             problems.append(f"{path.name}: {key!r}: {LANGUAGE} has no value")
+        english = {key} | {u.get("value", "") for _, u in leaves(locs.get("en", {}))}
         for where, unit in units:
             value = unit.get("value", "")
             if unit.get("state") != "translated" or not value.strip():
@@ -127,6 +151,9 @@ def check_catalog(path: Path) -> list[str]:
             elif specifiers(value) != want:
                 problems.append(f"{path.name}: {key!r}: {LANGUAGE} {where} has the specifiers "
                                 f"{specifiers(value)}, the key {want}")
+            elif key not in UNTRANSLATED and (value in english or not CJK.search(value)):
+                why = "the English copied" if value in english else "no Chinese character"
+                problems.append(f"{path.name}: {key!r}: {LANGUAGE} {where} is not Chinese ({why}): {value[:60]!r}")
         if "en" in locs:
             for where, unit in leaves(locs["en"]):
                 value = unit.get("value", "")
@@ -135,6 +162,37 @@ def check_catalog(path: Path) -> list[str]:
                 elif specifiers(value) != want:
                     problems.append(f"{path.name}: {key!r}: en {where} has the specifiers {specifiers(value)}, "
                                     f"the key {want}")
+    return problems
+
+
+def check_infoplist(plist: Path, catalog: Path) -> list[str]:
+    """InfoPlist.xcstrings against Info.plist: the same localizable keys,
+    the catalog's English the plist's"""
+    try:
+        with plist.open("rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException) as e:
+        return [f"{plist}: cannot read: {e}"]
+    try:
+        strings = json.loads(catalog.read_text(encoding="utf-8")).get("strings", {})
+    except (OSError, ValueError) as e:
+        return [f"{catalog}: cannot read: {e}"]
+    problems = []
+    wanted = {k: v for k, v in info.items() if PLIST_LOCALIZED.match(k) and isinstance(v, str)}
+    for key in sorted(wanted):
+        if key not in strings:
+            problems.append(f"{catalog.name}: {key!r} of Info.plist is not in the catalog")
+    for key, entry in sorted(strings.items()):
+        if key not in wanted:
+            problems.append(f"{catalog.name}: {key!r} is not a localizable key of Info.plist")
+            continue
+        plain = wanted[key]
+        unit = entry.get("localizations", {}).get("en", {}).get("stringUnit", {})
+        if "$(" in plain:
+            continue
+        if unit.get("value") != plain:
+            problems.append(f"{catalog.name}: {key!r}: the English value {unit.get('value')!r} is not "
+                            f"Info.plist's {plain!r}")
     return problems
 
 
@@ -358,10 +416,13 @@ def extracted(objroot: Path, app: Path) -> dict[str, set[str]]:
             doc = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise ValueError(f"{f}: cannot read: {e}") from e
+        source = Path(doc.get("source", ""))
         try:
-            rel = Path(doc.get("source", "")).resolve().relative_to(app.resolve()).as_posix()
+            rel = source.resolve().relative_to(app.resolve()).as_posix()
         except ValueError:
             continue  # a test target's own source
+        if not source.is_file():
+            continue  # an earlier build's, of a source since removed
         for entry in doc.get("tables", {}).get("Localizable", []):
             keys.setdefault(entry.get("key", ""), set()).add(rel)
     return keys
@@ -405,6 +466,8 @@ def main() -> int:
     problems = []
     for c in catalogs:
         problems += check_catalog(c)
+        if c.name == "InfoPlist.xcstrings":
+            problems += check_infoplist(app / "Support" / "Info.plist", c)
     problems += check_swift(root, sorted(root.rglob("*.swift")))
     what = "the Swift sources"
     if a.stringsdata:

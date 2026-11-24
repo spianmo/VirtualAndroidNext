@@ -108,8 +108,10 @@ if [ "$with_builds" = 1 ]; then
     run build-simulator 1800 xcodebuild -project "$project" -sdk iphonesimulator -configuration Debug \
         -target VirtualAndroidNext -target VirtualAndroidNextTests -target VirtualAndroidNextUITests \
         SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" build
+    # the Simulator build's keys alone (the device build's, of an earlier
+    # run, would hide a stale entry)
     run localization 300 python3 -I -B "$app/scripts/check-localization.py" --source "$root" \
-        --stringsdata "$derived/obj/VirtualAndroidNext.build"
+        --stringsdata "$derived/obj/VirtualAndroidNext.build/Debug-iphonesimulator"
     run build-device 1800 xcodebuild -project "$project" -sdk iphoneos -configuration Release \
         -target VirtualAndroidNext SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" \
         CODE_SIGNING_ALLOWED=NO build

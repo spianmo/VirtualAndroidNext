@@ -4,21 +4,27 @@ made-up catalogs, Swift sources and .stringsdata files.
 
 The checkout's catalogs and sources pass. A made-up app passes, and each of
 these fails it: a zh-Hans value missing, one not translated (state new), one
-with other format specifiers, an English plural variation with other
-specifiers, a literal joined with +, one in a ternary, one in no localizing
-call, one passed as verbatim: without the mark, a key the compiler
-extracted that the catalog lacks, and a catalog entry no source has
-(stale), also one of the guest screen's files. A literal on a line marked
-i18n-verbatim, one to an app function that takes a LocalizedStringKey, a
-literal of the bridges' or the guest screen's files (left to them: the
-session log's lines) and a missing key of a test target's source pass. Bad
-arguments exit 2.
+with other format specifiers, one that is the English copied, one without a
+Chinese character, an English plural variation with other specifiers, a
+literal joined with +, one in a ternary, one in no localizing call, one
+passed as verbatim: without the mark, a key the compiler extracted that the
+catalog lacks, and a catalog entry no source has (stale), also one of the
+guest screen's files, also when an earlier build's .stringsdata of a
+removed source still has it; a usage string of Info.plist that
+InfoPlist.xcstrings lacks, an InfoPlist.xcstrings entry Info.plist does not
+have, and an English value of InfoPlist.xcstrings other than Info.plist's.
+A literal on a line marked i18n-verbatim, one to an app function that
+takes a LocalizedStringKey, a literal of the bridges' or the guest screen's
+files (left to them: the session log's lines), a missing key of a test
+target's source, a technical key's English value in zh-Hans and an
+Info.plist value naming a build setting pass. Bad arguments exit 2.
 
 usage: test_localization.py --source <checkout>
 """
 import argparse
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -50,6 +56,16 @@ GOOD = {
         "en": {"variations": {"plural": {"one": unit("%lld vCPU"), "other": unit("%lld vCPUs")}}},
         "zh-Hans": unit("%lld 个 vCPU")}},
     "Back up device data": {"localizations": {"zh-Hans": unit("备份设备数据")}},
+    "ABI": {"localizations": {"zh-Hans": unit("ABI")}},
+}
+
+INFO = {"CFBundleDisplayName": "VirtualAndroid", "CFBundleName": "$(PRODUCT_NAME)",
+        "NSCameraUsageDescription": "Android sees this camera.", "CFBundleVersion": "1"}
+INFO_STRINGS = {
+    "CFBundleDisplayName": {"localizations": {"en": unit("VirtualAndroid"), "zh-Hans": unit("VirtualAndroid")}},
+    "CFBundleName": {"localizations": {"en": unit("VirtualAndroidNext"), "zh-Hans": unit("VirtualAndroidNext")}},
+    "NSCameraUsageDescription": {"localizations": {"en": unit("Android sees this camera."),
+                                                   "zh-Hans": unit("Android 可以使用这个摄像头。")}},
 }
 
 SWIFT = '''import SwiftUI
@@ -65,6 +81,7 @@ struct Probe: View {
             Text("\\\\(used) of \\\\(size) used")
             Text("\\\\(n) vCPUs")
             Row(title: "Back up device data")
+            Text("ABI")
             Text(verbatim: "Some data shown as it is")  // i18n-verbatim
         }
     }
@@ -98,7 +115,8 @@ def main():
     rc, out = run("--source", source)
     check("the checkout's catalogs and sources pass", rc == 0, out)
 
-    def app(name, strings=None, swift=SWIFT, extra_swift=None, objects=None, files=None):
+    def app(name, strings=None, swift=SWIFT, extra_swift=None, objects=None, files=None, info=None,
+            info_strings=None):
         """A made-up checkout; returns its arguments for the script"""
         root = os.path.join(work, name)
         support = os.path.join(root, "app", "VirtualAndroidNext", "Support")
@@ -108,8 +126,9 @@ def main():
         with open(os.path.join(support, "Localizable.xcstrings"), "w", encoding="utf-8") as f:
             json.dump(catalog(GOOD if strings is None else strings), f, ensure_ascii=False)
         with open(os.path.join(support, "InfoPlist.xcstrings"), "w", encoding="utf-8") as f:
-            json.dump(catalog({"CFBundleDisplayName": {"localizations": {"zh-Hans": unit("虚拟安卓")}}}), f,
-                      ensure_ascii=False)
+            json.dump(catalog(INFO_STRINGS if info_strings is None else info_strings), f, ensure_ascii=False)
+        with open(os.path.join(support, "Info.plist"), "wb") as f:
+            plistlib.dump(INFO if info is None else info, f)
         with open(os.path.join(ui, "Probe.swift"), "w", encoding="utf-8") as f:
             f.write(swift + (extra_swift or ""))
         for rel, text in (files or {}).items():
@@ -146,6 +165,14 @@ def main():
     strings["%@ of %@ used"]["localizations"]["zh-Hans"] = unit("%1$@ / %2$lld 已用")
     check("other specifiers in zh-Hans fail", *problems("spec", "has the specifiers", strings=strings))
     strings = json.loads(json.dumps(GOOD))
+    strings["Back up device data"]["localizations"]["zh-Hans"] = unit("Back up device data")
+    check("a zh-Hans value copied from the English fails",
+          *problems("copied", "is not Chinese (the English copied)", strings=strings))
+    strings = json.loads(json.dumps(GOOD))
+    strings["Start"]["localizations"]["zh-Hans"] = unit("Go")
+    check("a zh-Hans value without a Chinese character fails",
+          *problems("latin", "is not Chinese (no Chinese character)", strings=strings))
+    strings = json.loads(json.dumps(GOOD))
     strings["%lld vCPUs"]["localizations"]["en"]["variations"]["plural"]["one"] = unit("one vCPU")
     check("an English plural variation without the specifier fails",
           *problems("plural", "en plural.one/ has the specifiers", strings=strings))
@@ -167,7 +194,22 @@ def main():
         objects=[("UI/Probe.swift", [k for k in all_keys if k != "Back up device data"])]))
     check("a missing key of the guest screen's files fails", *problems(
         "guest-key", "'Export log bundle' (from UI/GuestScreen.swift) is not in the catalog",
-        objects=[("UI/Probe.swift", all_keys), ("UI/GuestScreen.swift", ["Export log bundle"])]))
+        objects=[("UI/Probe.swift", all_keys), ("UI/GuestScreen.swift", ["Export log bundle"])],
+        files={"UI/GuestScreen.swift": "// the guest screen\n"}))
+    check("a stale entry fails beside an earlier build's .stringsdata of a removed source", *problems(
+        "removed", "'Back up device data' is stale",
+        objects=[("UI/Probe.swift", [k for k in all_keys if k != "Back up device data"]),
+                 ("UI/Removed.swift", ["Back up device data"])]))
+
+    info = dict(INFO, NSMicrophoneUsageDescription="Android records from this microphone.")
+    check("a usage string of Info.plist missing from InfoPlist.xcstrings fails", *problems(
+        "plist-missing", "'NSMicrophoneUsageDescription' of Info.plist is not in the catalog", info=info))
+    info = {k: v for k, v in INFO.items() if k != "NSCameraUsageDescription"}
+    check("an InfoPlist.xcstrings entry Info.plist does not have fails", *problems(
+        "plist-stale", "'NSCameraUsageDescription' is not a localizable key of Info.plist", info=info))
+    info = dict(INFO, NSCameraUsageDescription="A changed camera prompt.")
+    check("an InfoPlist.xcstrings English value other than Info.plist's fails", *problems(
+        "plist-changed", "is not Info.plist's 'A changed camera prompt.'", info=info))
     ok, out = problems("test-key", None, objects=[("UI/Probe.swift", all_keys),
                                                   ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
     check("a missing key of a test's source passes", ok, out)
