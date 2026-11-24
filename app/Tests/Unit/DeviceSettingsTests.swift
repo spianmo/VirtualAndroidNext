@@ -78,6 +78,94 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(DeviceResources(cores: 6, availableMiB: 2400).fittedRam(2048), 0)
     }
 
+    /// The System sheet's notes give sizes in GiB, rounded down to a tenth,
+    /// beside the slider's GiB: never more than there is
+    func testMemoryNotesInGiB() {
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(4608), 45, "4.5 GiB, the slider's tick")
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(4600), 44, "below the 4.5 GiB tick: 4.4")
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(1536), 15)
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(4352), 42)
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(6136), 59)
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(6144), 60)
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(1023), 9)
+        XCTAssertEqual(ByteFormat.tenthsOfGiB(0), 0)
+    }
+
+    /// The labels of a stepped slider at accessibility text sizes: the
+    /// first, the last and the selected one, no two others side by side
+    func testSliderLabelsAtLargeText() {
+        // vCPUs 1...8, 4 selected
+        XCTAssertEqual(SliderLabels.shown(Array(0...7), selected: 3), [0, 3, 5, 7])
+        // the first selected
+        XCTAssertEqual(SliderLabels.shown(Array(0...7), selected: 0), [0, 2, 4, 7])
+        // the last selected
+        XCTAssertEqual(SliderLabels.shown(Array(0...7), selected: 7), [0, 2, 4, 7])
+        // next to the first
+        XCTAssertEqual(SliderLabels.shown(Array(0...7), selected: 1), [0, 1, 3, 5, 7])
+        // memory 2...8 GiB by 512 MiB, whole GiB labelled; 4.5 GiB (no label) selected
+        let gib = [0, 2, 4, 6, 8, 10, 12]
+        XCTAssertEqual(SliderLabels.shown(gib, selected: 5), [0, 4, 8, 12])
+        XCTAssertEqual(SliderLabels.shown(gib, selected: 6), [0, 6, 12], "5 GiB: its neighbours 4 and 6 GiB left out")
+        XCTAssertEqual(SliderLabels.shown([], selected: 0), [])
+        XCTAssertEqual(SliderLabels.shown([3], selected: 3), [3])
+        for n in 2...13 {
+            let labelled = Array(0..<n)
+            for selected in labelled {
+                let shown = SliderLabels.shown(labelled, selected: selected)
+                XCTAssertTrue(shown.isSuperset(of: [0, n - 1, selected]), "\(n) \(selected)")
+                for i in shown where i != selected && i + 1 < n && shown.contains(i + 1) && i + 1 != selected {
+                    XCTFail("\(i) and \(i + 1) side by side (\(n), \(selected) selected)")
+                }
+            }
+        }
+    }
+
+    // MARK: Device features
+
+    /// Each switch row of the Device features card stores the switch of
+    /// its own name, and every switch of the settings has its row
+    func testDeviceFeatureSwitchesAreTheirRowsOwn() throws {
+        let all = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GuestPeripheralSwitches())) as? [String: Bool]
+        XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(DeviceFeatures.switches.keys.map(\.rawValue)),
+                       "a row for every switch, a switch for no row without one")
+        for (id, key) in DeviceFeatures.switches {
+            var s = GuestPeripheralSwitches()
+            XCTAssertTrue(s[keyPath: key], "\(id) on by default")
+            s[keyPath: key] = false
+            let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Bool])
+            XCTAssertEqual(json.filter { !$0.value }.map(\.key), [id.rawValue], "\(id) writes its own switch")
+        }
+        XCTAssertNil(DeviceFeatures.switches[.speaker], "no switch yet: always on")
+        XCTAssertNil(DeviceFeatures.switches[.motion])
+        XCTAssertNil(DeviceFeatures.switches[.vibration])
+    }
+
+    /// The state line of a switch row: iOS's refusal first, then the
+    /// running Android's use, then iOS's question at the next start
+    func testDeviceFeatureStates() {
+        typealias S = DeviceFeatures.State
+        func state(_ on: Bool, _ permission: GuestPermission?, _ inUse: Bool?) -> S {
+            DeviceFeatures.state(on: on, permission: permission, inUse: inUse)
+        }
+        // refused by iOS: off in Settings while on, running or not
+        XCTAssertEqual(state(true, .denied, nil), .offInSettings)
+        XCTAssertEqual(state(true, .denied, false), .offInSettings)
+        XCTAssertEqual(state(true, .denied, true), .offInSettings)
+        XCTAssertEqual(state(false, .denied, nil), .none, "off: nothing to say")
+        // Android runs
+        XCTAssertEqual(state(true, .granted, true), .inUse)
+        XCTAssertEqual(state(true, nil, true), .inUse, "no permission needed")
+        XCTAssertEqual(state(false, .granted, true), .inUseUntilStop, "turned off since the start")
+        XCTAssertEqual(state(true, .granted, false), .notInThisRun, "turned on since the start")
+        XCTAssertEqual(state(true, .undecided, false), .notInThisRun)
+        XCTAssertEqual(state(false, .granted, false), .none)
+        // Android stopped
+        XCTAssertEqual(state(true, .undecided, nil), .askedAtNextStart)
+        XCTAssertEqual(state(false, .undecided, nil), .none)
+        XCTAssertEqual(state(true, .granted, nil), .none)
+        XCTAssertEqual(state(true, nil, nil), .none)
+    }
+
     /// The process's own host: the Mac running the tests has no limit
     func testCurrentHost() {
         let r = DeviceResources.current()

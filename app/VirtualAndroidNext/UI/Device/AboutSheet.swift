@@ -82,10 +82,10 @@ struct LicenceSection: View {
     var body: some View {
         Section {
             Text("""
-                VirtualAndroidNext is free software under the GNU GPL, version 2 or later. Android system \
+                \(AboutInfo.appName) is free software under the GNU GPL, version 2 or later. Android system \
                 images are not part of it: each user downloads them from Google under the licence shown \
                 before the download.
-                """)
+                """, comment: "About: the app's name")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             LabeledContent("Images library API") { Text(verbatim: "\(Images.apiVersion)") }

@@ -103,7 +103,7 @@ struct CatalogStatusSection: View {
                                 Image(systemName: "icloud.slash")
                             }
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Theme.warning)
                             .accessibilityIdentifier("catalog.offline")
                         }
                         if problems > 0 {
@@ -120,7 +120,7 @@ struct CatalogStatusSection: View {
                             Text("Profiles not loaded (\(e)); support tiers are unknown.",
                                  comment: "The reason the profiles were not loaded")
                                 .font(.footnote)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Theme.danger)
                         }
                     }
                 }
@@ -214,13 +214,13 @@ struct CatalogRow: View {
                         Badge("Extension", color: .gray)
                     }
                     if image.licenseWarning {
-                        Badge("Restricted licence", color: .orange)
+                        Badge("Restricted licence", color: Theme.warning)
                     }
                 }
                 if !image.supported {
-                    Text(verbatim: image.supportReason)
+                    Text(verbatim: image.localizedSupportReason)
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.warning)
                 }
                 if let job = downloads.jobs[image.id], let f = job.fraction {
                     UsageBar(fraction: f).padding(.top, 3)

@@ -23,12 +23,12 @@ struct DownloadControls: View {
             JobProgressView(job: job)
         } else if !image.supported {
             Label {
-                Text("Not supported yet: \(image.supportReason)")
+                Text("Not supported yet: \(image.localizedSupportReason)")
             } icon: {
                 Image(systemName: "exclamationmark.triangle")
             }
             .font(.footnote)
-            .foregroundStyle(.orange)
+            .foregroundStyle(Theme.warning)
         } else {
             Button {
                 requestDownload()
@@ -38,6 +38,9 @@ struct DownloadControls: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
+            // the fill shade behind its white text (the root's tint is the
+            // text shade, light lavender in dark mode)
+            .tint(Theme.accent)
             .accessibilityIdentifier("\(idPrefix).download")
         }
     }
@@ -67,7 +70,7 @@ struct JobProgressView: View {
             case .failed(let message, let retry):
                 Text(verbatim: message)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Theme.danger)
                     .accessibilityIdentifier("download.error")
                 switch retry {
                 case .install: actions(resume: "Retry install")
@@ -143,9 +146,9 @@ struct LicenseSheet: View {
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill")
                         }
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.warning)
                         .padding(12)
-                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Theme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("license.warning")
                     }
@@ -160,8 +163,8 @@ struct LicenseSheet: View {
                     }
                     Text("""
                         The image is downloaded from \(host(image.url)) under the terms below. \
-                        VirtualAndroidNext does not distribute it.
-                        """, comment: "Licence sheet; the host the image comes from")
+                        \(AboutInfo.appName) does not distribute it.
+                        """, comment: "Licence sheet; the host the image comes from, the app's name")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if let text {
@@ -172,7 +175,7 @@ struct LicenseSheet: View {
                             .accessibilityIdentifier("license.text")
                     } else {
                         Text("The index has no text for this licence, so the image cannot be downloaded.")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(Theme.danger)
                     }
                 }
                 .padding()

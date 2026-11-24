@@ -13,6 +13,43 @@ final class CatalogModelTests: XCTestCase {
         return try await service.fetchLive(base: Fixtures.repository)
     }
 
+    /// The library's reasons in the user's language: every reason of an
+    /// unsupported image of the fixture is one of the kinds the app says
+    /// itself (none shown in the library's English), each kind with the
+    /// image's own fields; a supported image's reason is its tier
+    func testSupportReasonsAreTheApps() async throws {
+        let snap = try await loadFixture(cache: try Fixtures.scratch(self)).snapshot
+        let unsupported = snap.images.filter { !$0.supported }
+        XCTAssertFalse(unsupported.isEmpty)
+        for image in unsupported {
+            XCTAssertFalse(image.supportReason.isEmpty, image.path)
+            XCTAssertNotNil(SupportReason.kind(image.supportReason),
+                            "\(image.path): \(image.supportReason) is a kind the app says itself")
+        }
+        XCTAssertTrue(unsupported.contains { SupportReason.kind($0.supportReason) == .pageSize }, "a 16 KiB image")
+        XCTAssertTrue(unsupported.contains { SupportReason.kind($0.supportReason) == .belowAPI28 }, "below API 28")
+        let supported = try XCTUnwrap(snap.images.first { $0.supported })
+        XCTAssertNil(SupportReason.kind(supported.supportReason), "a tier: shown as the Status")
+        XCTAssertEqual(supported.localizedSupportReason, supported.supportReason)
+
+        // each kind, as the library words it (images/src/catalog.cpp)
+        func text(_ reason: String) -> String {
+            SupportReason.text(reason, abi: "x86_64", apiMajor: 27, android: "8.1")
+        }
+        XCTAssertEqual(text("ABI x86_64 is not arm64-v8a"), "ABI x86_64 is not arm64-v8a")
+        XCTAssertEqual(text("16 KiB page-size image (page_size_16kb); the kernel offers 4 KiB guest pages only"),
+                       "16 KiB page-size image: the kernel offers 4 KiB guest pages only")
+        XCTAssertEqual(text("API 27 (Android 8.1) is below 28 and not supported yet"),
+                       "API 27 (Android 8.1) is below 28 and not supported yet")
+        XCTAssertEqual(text("no profiles loaded"), "The app's profiles are missing.")
+        XCTAssertEqual(text("no profile for API 38.0"), "No profile for API 38.0")
+        XCTAssertEqual(text("form factor 'android-wear' has no profile (phone images only)"),
+                       "No profile for the form factor android-wear: phone images only")
+        XCTAssertEqual(text("profile marks API 29 unsupported"), "The profile of API 29 marks it unsupported")
+        XCTAssertEqual(text("a profile's own note"), "a profile's own note", "another kind: as it is")
+        XCTAssertEqual(text("tier 1 (profile api37.0)"), "tier 1 (profile api37.0)")
+    }
+
     func testCAPIVersionMatchesHeader() {
         XCTAssertEqual(Images.apiVersion, Images.headerAPIVersion)
         XCTAssertEqual(Images.siteListNames.first, "addons_list-7.xml")

@@ -110,14 +110,14 @@ struct InstalledRow: View {
                     if image.verified {
                         Badge("SHA-1 verified", color: .green)
                     } else {
-                        Badge("Unverified", color: .red)
+                        Badge("Unverified", color: Theme.danger)
                     }
                     if let size {
                         Text(verbatim: ByteFormat.string(size)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if image.tier == 0 && !image.supportReason.isEmpty {
-                    Text(verbatim: image.supportReason).font(.caption2).foregroundStyle(.orange)
+                    Text(verbatim: image.localizedSupportReason).font(.caption2).foregroundStyle(Theme.warning)
                 }
             }
             .accessibilityElement(children: .combine)

@@ -60,7 +60,7 @@ struct ImageDetailView: View {
                         Image(systemName: "externaldrive.badge.exclamationmark")
                     }
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.warning)
                 }
             }
             Section("Package") {
@@ -81,7 +81,8 @@ struct ImageDetailView: View {
                 row("Status", image.supported
                     ? String(localized: "Tier \(image.tier) (profile \(image.profileID))", comment: "Support status")
                     : String(localized: "Unsupported", comment: "Support tier"))
-                if !image.supportReason.isEmpty { row("Reason", image.supportReason) }
+                // a supported image's reason is its Status
+                if !image.supported, !image.supportReason.isEmpty { row("Reason", image.localizedSupportReason) }
                 row("Guest page size", image.pageSizeLabel)
             }
             Section("Archive") {
@@ -92,7 +93,7 @@ struct ImageDetailView: View {
             Section("Licence") {
                 row("Licence", image.licenseID, mono: true)
                 if let warning = Images.licenseWarning(image.licenseID) {
-                    Text(verbatim: warning).font(.footnote).foregroundStyle(.orange)
+                    Text(verbatim: warning).font(.footnote).foregroundStyle(Theme.warning)
                 }
                 Button("Read the licence") { showLicense = true }
             }

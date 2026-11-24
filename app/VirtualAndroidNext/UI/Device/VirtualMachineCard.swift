@@ -126,8 +126,8 @@ struct VirtualMachineCard: View {
     private func notes(_ device: DeviceSettings) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if image.tier == 0 {
-                // the images library's reason, as it words it
-                Footnote(Text("Not supported yet: \(image.supportReason)"), color: Theme.warning)
+                // the images library's reason (SupportReason)
+                Footnote(Text("Not supported yet: \(image.localizedSupportReason)"), color: Theme.warning)
             }
             if let conflict = LaunchOptionNotes.conflict(model.settings, apiMajor: image.apiMajor) {
                 Footnote(verbatim: conflict, color: Theme.warning)

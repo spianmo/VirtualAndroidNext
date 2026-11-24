@@ -553,6 +553,18 @@ enum ByteFormat {
         mib % 1024 == 0 ? binary(Double(mib / 1024), .gibibytes) : binary(Double(mib), .mebibytes)
     }
 
+    /// A memory size in GiB rounded down to a tenth (tenthsOfGiB), as the
+    /// System sheet's notes give it beside its slider's GiB: "4.5 GiB"
+    /// (4608 MiB), "4.4 GiB" (4600 MiB), "1.5 GiB", "6 GiB"
+    static func gibibytes(mib: UInt64) -> String {
+        binary(Double(tenthsOfGiB(mib)) / 10, .gibibytes)
+    }
+
+    /// Tenths of a GiB in `mib`, rounded down (never more than there is)
+    static func tenthsOfGiB(_ mib: UInt64) -> UInt64 {
+        mib * 10 / 1024
+    }
+
     /// Bytes in binary units, MiB below 1 GiB, else GiB with at most one
     /// decimal: "357 MiB", "5.8 GiB"
     static func binaryBytes(_ bytes: UInt64) -> String {

@@ -34,6 +34,17 @@
         }
       }
     },
+    "%@ is free software under the GNU GPL, version 2 or later. Android system images are not part of it: each user downloads them from Google under the licence shown before the download." : {
+      "comment" : "About: the app's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
+          }
+        }
+      }
+    },
     "%@ is not an installed image" : {
       "comment" : "Error; a directory",
       "localizations" : {
@@ -467,6 +478,17 @@
         }
       }
     },
+    "16 KiB page-size image: the kernel offers 4 KiB guest pages only" : {
+      "comment" : "Unsupported image",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "16 KiB 页面大小的镜像：内核只提供 4 KiB 的客户机页面"
+          }
+        }
+      }
+    },
     "4 KB pages" : {
       "comment" : "Guest page size",
       "localizations" : {
@@ -523,6 +545,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ABI"
+          }
+        }
+      }
+    },
+    "ABI %@ is not arm64-v8a" : {
+      "comment" : "Unsupported image; its ABI",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ABI %@ 不是 arm64-v8a"
+          }
+        }
+      }
+    },
+    "API %lld (Android %@) is below 28 and not supported yet" : {
+      "comment" : "Unsupported image; its API level and Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API %1$lld（Android %2$@）低于 28，暂不支持"
           }
         }
       }
@@ -709,13 +753,13 @@
         }
       }
     },
-    "Android's accelerometer, gyroscope, magnetometer and barometer follow this %@'s." : {
+    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的加速度计、陀螺仪、磁力计和气压计跟随此 %@ 的传感器。"
+            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。"
           }
         }
       }
@@ -836,6 +880,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "备份"
+          }
+        }
+      }
+    },
+    "Barometer off in iOS Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "气压计已在 iOS“设置”中关闭"
           }
         }
       }
@@ -2200,6 +2254,28 @@
         }
       }
     },
+    "No profile for API %@" : {
+      "comment" : "Unsupported image; its API level",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有 API %@ 的配置"
+          }
+        }
+      }
+    },
+    "No profile for the form factor %@: phone images only" : {
+      "comment" : "Unsupported image; its tag (a form factor)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有外形规格 %@ 的配置：仅支持手机镜像"
+          }
+        }
+      }
+    },
     "No profiles: %@" : {
       "comment" : "Prepare error; the reason",
       "localizations" : {
@@ -2682,7 +2758,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在重启…"
+            "value" : "正在重新启动…"
           }
         }
       }
@@ -3169,7 +3245,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在开机…"
+            "value" : "正在准备…"
           }
         }
       }
@@ -3485,13 +3561,13 @@
         }
       }
     },
-    "The image is downloaded from %@ under the terms below. VirtualAndroidNext does not distribute it." : {
-      "comment" : "Licence sheet; the host the image comes from",
+    "The image is downloaded from %@ under the terms below. %@ does not distribute it." : {
+      "comment" : "Licence sheet; the host the image comes from, the app's name",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "镜像将按以下条款从 %@ 下载。VirtualAndroidNext 不分发该镜像。"
+            "value" : "镜像将按以下条款从 %1$@ 下载。%2$@ 不分发该镜像。"
           }
         }
       }
@@ -3552,6 +3628,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安装未完成。"
+          }
+        }
+      }
+    },
+    "The profile of API %@ marks it unsupported" : {
+      "comment" : "Unsupported image; its API level",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API %@ 的配置将其标为不支持"
           }
         }
       }
@@ -4004,16 +4091,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VirtualAndroidNext"
-          }
-        }
-      }
-    },
-    "VirtualAndroidNext is free software under the GNU GPL, version 2 or later. Android system images are not part of it: each user downloads them from Google under the licence shown before the download." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VirtualAndroidNext 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
           }
         }
       }

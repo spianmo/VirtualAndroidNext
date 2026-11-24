@@ -5,8 +5,9 @@
 // 512 MiB steps, the profile's default among them), each a tick slider; RAM
 // sizes that fit the memory the app may use now with little to spare are
 // orange, those the runtime would lower or refuse red (DeviceResources;
-// not marked while Android runs, which holds that memory). Save stores them
-// in the device's settings; they apply at the next start.
+// not marked while Android runs, which holds that memory); the notes give
+// sizes in the slider's GiB. Save stores them in the device's settings;
+// they apply at the next start.
 import SwiftUI
 
 struct SystemSheet: View {
@@ -166,7 +167,7 @@ struct SystemSheet: View {
             Footnote("This \(host) leaves the app too little memory to start Android now.", color: Theme.danger)
                 .accessibilityIdentifier("system.memory.note")
         case .danger:
-            Footnote("More than the runtime can give now: Android would start with \(ByteFormat.mib(fitted)).",
+            Footnote("More than the runtime can give now: Android would start with \(ByteFormat.gibibytes(mib: fitted)).",
                      color: Theme.danger)
                 .accessibilityIdentifier("system.memory.note")
         case .warning:
@@ -187,15 +188,15 @@ struct SystemSheet: View {
             } else if let available = resources.availableMiB, let most = resources.mostMiB {
                 if most > 0 {
                     Footnote("""
-                        This \(host) leaves the app about \(ByteFormat.mib(available)) now. The runtime keeps \
-                        \(ByteFormat.mib(DeviceResources.runtimeMarginMiB)) of it for the renderer, the engine and \
-                        the host, so Android starts with at most \(ByteFormat.mib(most)).
+                        This \(host) leaves the app about \(ByteFormat.gibibytes(mib: available)) now. The runtime \
+                        keeps \(ByteFormat.gibibytes(mib: DeviceResources.runtimeMarginMiB)) of it for the renderer, \
+                        the engine and the host, so Android starts with at most \(ByteFormat.gibibytes(mib: most)).
                         """)
                 } else {
                     Footnote("""
-                        This \(host) leaves the app about \(ByteFormat.mib(available)) now: Android needs \
-                        \(ByteFormat.mib(DeviceResources.runtimeMinimumMiB)) and the runtime \
-                        \(ByteFormat.mib(DeviceResources.runtimeMarginMiB)) beside it.
+                        This \(host) leaves the app about \(ByteFormat.gibibytes(mib: available)) now: Android \
+                        needs \(ByteFormat.gibibytes(mib: DeviceResources.runtimeMinimumMiB)) and the runtime \
+                        \(ByteFormat.gibibytes(mib: DeviceResources.runtimeMarginMiB)) beside it.
                         """)
                 }
             } else {

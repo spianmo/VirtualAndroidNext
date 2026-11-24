@@ -284,8 +284,10 @@ struct ValueRow<Accessory: View>: View {
 /// A row with a switch: tile, title, the switch (in the controls' tint,
 /// Theme.accentText); a footnote under the title and an optional status
 /// line under that (StatusLine: why the switch has no effect, with a link
-/// to change it)
+/// to change it). At accessibility text sizes the switch goes under the
+/// title.
 struct ToggleRow<Status: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let systemImage: String
     private let tile: IconTile.Style
     private let title: Text
@@ -325,26 +327,50 @@ struct ToggleRow<Status: View>: View {
     }
 
     var body: some View {
-        // the tile centred on the switch's line, the footnote under it
-        HStack(alignment: .switchLine, spacing: Theme.tileSpacing) {
-            IconTile(systemImage: systemImage, style: tile)
+        if typeSize.isAccessibilitySize {
+            // accessibility text sizes: the title beside the tile, the
+            // switch under them (the title keeps the row's width)
             VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: $isOn) {
-                    title.font(.body)
+                HStack(spacing: Theme.tileSpacing) {
+                    IconTile(systemImage: systemImage, style: tile)
+                    title.font(.body).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .tint(Theme.accentText)
-                .frame(minHeight: Theme.minimumTarget)
-                .alignmentGuide(.switchLine) { $0[VerticalAlignment.center] }
-                .accessibilityIdentifier(identifier ?? "")
+                .accessibilityHidden(true)
+                Toggle(isOn: $isOn) { title }
+                    .labelsHidden()
+                    .tint(Theme.accentText)
+                    .frame(minHeight: Theme.minimumTarget)
+                    .accessibilityIdentifier(identifier ?? "")
                 if let footnote {
                     Footnote(footnote)
                 }
                 status
             }
+            .padding(.horizontal, Theme.rowPadding)
+            .padding(.vertical, 6)
+            .frame(minHeight: Theme.rowMinHeight)
+        } else {
+            // the tile centred on the switch's line, the footnote under it
+            HStack(alignment: .switchLine, spacing: Theme.tileSpacing) {
+                IconTile(systemImage: systemImage, style: tile)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $isOn) {
+                        title.font(.body)
+                    }
+                    .tint(Theme.accentText)
+                    .frame(minHeight: Theme.minimumTarget)
+                    .alignmentGuide(.switchLine) { $0[VerticalAlignment.center] }
+                    .accessibilityIdentifier(identifier ?? "")
+                    if let footnote {
+                        Footnote(footnote)
+                    }
+                    status
+                }
+            }
+            .padding(.horizontal, Theme.rowPadding)
+            .padding(.vertical, 6)
+            .frame(minHeight: Theme.rowMinHeight)
         }
-        .padding(.horizontal, Theme.rowPadding)
-        .padding(.vertical, 6)
-        .frame(minHeight: Theme.rowMinHeight)
     }
 }
 
@@ -397,6 +423,7 @@ struct StatusLine: View {
 /// A row that leads somewhere: tile, title, value, chevron (the label of a
 /// NavigationLink or a Button)
 struct DisclosureRowLabel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let systemImage: String
     private let title: Text
     private let value: Text?
@@ -409,15 +436,25 @@ struct DisclosureRowLabel: View {
         self.tile = tile
     }
 
+    /// At accessibility text sizes the value goes under the title, whole
     var body: some View {
+        let stacked = typeSize.isAccessibilitySize
         HStack(spacing: Theme.tileSpacing) {
             IconTile(systemImage: systemImage, style: tile)
-            title
-                .font(.body)
-                .foregroundStyle(tile == .destructive ? Theme.destructive : Color.primary)
-            Spacer(minLength: 8)
-            if let value {
-                value.font(.body).foregroundStyle(.secondary).lineLimit(1)
+            if stacked {
+                VStack(alignment: .leading, spacing: 3) {
+                    titleText
+                    if let value {
+                        value.font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                titleText
+                Spacer(minLength: 8)
+                if let value {
+                    value.font(.body).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
@@ -428,6 +465,12 @@ struct DisclosureRowLabel: View {
         .padding(.vertical, 10)
         .frame(minHeight: Theme.rowMinHeight)
         .contentShape(Rectangle())
+    }
+
+    private var titleText: some View {
+        title
+            .font(.body)
+            .foregroundStyle(tile == .destructive ? Theme.destructive : Color.primary)
     }
 }
 
@@ -478,7 +521,8 @@ struct TintedCapsuleStyle: ButtonStyle {
 }
 
 /// The screen's main action: a full-width capsule filled with the accent
-/// (Theme.accent, white text; Liquid Glass, prominent, on iOS 26)
+/// (Theme.accent, white text; Liquid Glass, prominent, on iOS 26), about
+/// 50 pt high at the body size
 struct PrimaryCapsuleButton: View {
     private let title: Text
     private let systemImage: String
@@ -494,7 +538,7 @@ struct PrimaryCapsuleButton: View {
         let button = Button(action: action) {
             Label { title } icon: { Image(systemName: systemImage) }
                 .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 50)
+                .frame(maxWidth: .infinity, minHeight: Theme.primaryLabelHeight)
         }
         .buttonBorderShape(.capsule)
         .controlSize(.large)
@@ -550,7 +594,7 @@ struct FloatingBar<Bar: View>: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.safeAreaBar(edge: .bottom) {
-                bar.padding(.horizontal, Theme.rowPadding).padding(.top, 8).padding(.bottom, 4)
+                bar.padding(.horizontal, Theme.rowPadding).padding(.top, 8).padding(.bottom, 10)
             }
         } else {
             content.safeAreaInset(edge: .bottom) {
@@ -575,8 +619,9 @@ extension View {
 /// the unit is in the row's value); the thumb snaps to a tick. Ticks can be
 /// marked as a warning (orange) or a danger (red); ticks below
 /// `minimumIndex` are hatched and cannot be chosen. The track is 30 pt high
-/// in a 44 pt touch area; at accessibility text sizes every other label is
-/// left out. VoiceOver adjusts it a tick at a time and reads `valueText`.
+/// in a 44 pt touch area; at accessibility text sizes labels are left out
+/// so that none crowd (SliderLabels.shown). VoiceOver adjusts it a
+/// tick at a time and reads `valueText`.
 struct TickSlider: View {
     enum Level: Sendable {
         case normal, warning, danger
@@ -632,14 +677,12 @@ struct TickSlider: View {
         if c != index { index = c }
     }
 
-    /// The labels shown: every one, or at accessibility sizes every other
-    /// one counted from the first (the chosen tick's always)
+    /// The labels shown: every one, or at accessibility sizes a thinner set
+    /// (SliderLabels.shown)
     private var shownLabels: Set<Int> {
         let labelled = ticks.indices.filter { ticks[$0].label != nil }
         guard typeSize.isAccessibilitySize else { return Set(labelled) }
-        var shown = Set(labelled.enumerated().filter { $0.offset % 2 == 0 }.map(\.element))
-        if ticks.indices.contains(index), ticks[index].label != nil { shown.insert(index) }
-        return shown
+        return SliderLabels.shown(labelled, selected: index)
     }
 
     var body: some View {
@@ -766,7 +809,7 @@ struct SupportBadge: View {
         if tier > 0 {
             Badge("Tier \(tier)", color: tier == 1 ? .green : (tier == 2 ? .teal : .blue))
         } else {
-            Badge("Unsupported", color: .orange)
+            Badge("Unsupported", color: Theme.warning)
         }
     }
 }

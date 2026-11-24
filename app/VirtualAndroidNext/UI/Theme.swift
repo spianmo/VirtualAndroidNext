@@ -2,9 +2,10 @@
 //
 // The app's look in one place: the accent in two shades (the asset
 // catalog's AccentColor, a fill behind white text, and AccentText, text and
-// symbols in the accent, which the root view makes every control's tint),
-// the grouped backgrounds, and the sizes of the shared components
-// (Components.swift).
+// symbols in the accent, which the root view makes every control's tint;
+// a prominent button sets the fill shade itself), the warning and danger
+// colours (Warning, Danger: readable as text), the grouped backgrounds, and
+// the sizes of the shared components (Components.swift).
 import SwiftUI
 
 enum Theme {
@@ -19,10 +20,15 @@ enum Theme {
     /// on dark cards and sheets (6.9:1 on #2C2C2E, 5.2:1 on its capsule)
     static let accentText = Color("AccentText")
     static let destructive = Color.red
-    /// A choice that risks something (the memory slider's orange range)
-    static let warning = Color.orange
-    /// A choice that will not be honoured as given (the red range)
-    static let danger = Color.red
+    /// A choice that risks something (the memory slider's orange range, its
+    /// note), and the warning tiles and status icons: an orange that reads
+    /// as small text, #B5500A in light mode (5.1:1 on a white card) and the
+    /// system's #FF9230 in dark mode (6.2:1 on #2C2C2E)
+    static let warning = Color("Warning")
+    /// A choice that will not be honoured as given (the red range, its
+    /// note): #C9261F in light mode (5.5:1 on white), #FF6961 in dark mode
+    /// (4.9:1 on #2C2C2E)
+    static let danger = Color("Danger")
 
     /// Behind cards, and the cards themselves
     static let background = Color(uiColor: .systemGroupedBackground)
@@ -40,6 +46,9 @@ enum Theme {
     static let rowMinHeight: CGFloat = 58
     /// Icon tiles at the body size (they scale with Dynamic Type)
     static let tileSize: CGFloat = 32
+    /// The least height of the floating primary button's label (the large
+    /// control size adds its padding: about 50 pt in all)
+    static let primaryLabelHeight: CGFloat = 30
     /// Space between a row's tile and its text
     static let tileSpacing: CGFloat = 12
     /// Between cards

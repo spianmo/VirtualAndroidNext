@@ -24,7 +24,7 @@ struct BootPlanView: View {
                    state.failureMessage?.contains(conflict) != true {
                     Label { Text(verbatim: conflict) } icon: { Image(systemName: "exclamationmark.triangle") }
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.warning)
                 }
                 switch state {
                 case .none:
@@ -34,7 +34,7 @@ struct BootPlanView: View {
                 case .preparing(let f):
                     ProgressView(value: f) { Text("Preparing the boot inputs…") }
                 case .failed(let message):
-                    Text(verbatim: message).font(.footnote).foregroundStyle(.red)
+                    Text(verbatim: message).font(.footnote).foregroundStyle(Theme.danger)
                         .accessibilityIdentifier("device.prepareError")
                     Button("Try again") { Task { await model.prepareBootPlan(for: image) } }
                         .disabled(guest.isActive)
@@ -80,7 +80,7 @@ struct BootPlanSections: View {
                     if selinuxNote != nil {
                         Badge("ignored", color: .secondary)
                     } else if plan.selinux == "permissive" {
-                        Badge("bring-up", color: .orange)
+                        Badge("bring-up", color: Theme.warning)
                     }
                 }
             }

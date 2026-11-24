@@ -30,7 +30,7 @@ struct SettingsView: View {
                         if model.settings.repository.baseURL == nil {
                             Text("Enter an https URL with the layout of Google's repository.")
                                 .font(.footnote)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(Theme.danger)
                         }
                     }
                     if let base = model.repositoryBase {
@@ -99,7 +99,7 @@ struct SettingsView: View {
                                 }
                             }
                             .font(.caption)
-                            .foregroundStyle(model.settings.selinuxPermissive ? Color.orange : Color.secondary)
+                            .foregroundStyle(model.settings.selinuxPermissive ? Theme.warning : Color.secondary)
                         }
                     }
                     .accessibilityIdentifier("settings.selinuxPermissive")
