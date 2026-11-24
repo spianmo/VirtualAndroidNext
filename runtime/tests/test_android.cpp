@@ -24,7 +24,9 @@
 // the host after it. The console ports' model endpoints: the modem and the
 // UWB controller on the API 37 board's ports of those names, their counts
 // logged at the run's stop; a port the option file gives a sink keeps it;
-// none on a board without the ports.
+// none on a board without the ports. The Bluetooth controller is the
+// endpoint of the console port "bluetooth" where the board has one and the
+// option file gives it no sink, and logs its counts at the run's end.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -589,11 +591,71 @@ TEST(console_port_models_on_the_boards_ports)
         ::unlink(log_path.c_str());
         auto rt = Runtime::create(config(35), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
         REQUIRE(rt);
-        CHECK(rt->add_port_endpoint("bluetooth", other, &err));
+        CHECK(!rt->add_port_endpoint("uwb", other, &err));
+        CHECK(err.find("no console port is named uwb") != std::string::npos);
         rt.reset();
         const std::string log = read_file(log_path);
         CHECK(log.find("console port endpoints") == std::string::npos);
         CHECK(log.find("console port uwb") == std::string::npos);
+    }
+    ::munmap(ram, kRamSize);
+}
+
+// The Bluetooth controller on the console port "bluetooth" (API 31+), not
+// where the option file gives the port a sink or the board has none; its
+// counts in the log at the run's end
+TEST(bluetooth_controller_on_its_port)
+{
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
+    const std::string log_path = std::string(scratch ? scratch : "/tmp") + "/van-rt-bluetooth.log";
+    auto lines = [&] {
+        std::vector<std::string> out;
+        std::ifstream in(log_path);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("van-rt: android: bluetooth: ", 0) == 0) out.push_back(line.substr(28));
+        }
+        return out;
+    };
+    for (int api : {37, 33, 30}) {
+        for (bool sink : {false, true}) {
+            if (api == 30 && sink) continue;
+            ::unlink(log_path.c_str());
+            Config c;
+            c.api_level = api;
+            c.console_ports = stock_console_ports(api);
+            c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+            if (sink) c.console_sinks["bluetooth"] = Sink{Sink::Kind::Null, {}};
+            c.log = Sink{Sink::Kind::File, log_path};
+            c.extensions = {"android"};
+            std::string err;
+            auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+            REQUIRE(rt);
+            std::vector<std::string> l = lines();
+            REQUIRE(l.size() == 1);
+            if (api == 30) {
+                CHECK(l[0] == std::string("no controller: no console port is named bluetooth"));
+            } else if (sink) {
+                CHECK(l[0] == std::string("no controller: console port bluetooth: the option file gives it a sink"));
+            } else {
+                CHECK(l[0] == std::string("controller on console port bluetooth (Bluetooth 4.2, no radio)"));
+                CHECK(!rt->add_port_endpoint("bluetooth", std::make_shared<NullEndpoint>(), &err));
+                CHECK(err.find("has an endpoint") != std::string::npos);
+            }
+            REQUIRE(rt->start(&err));
+            rt->stop();
+            l = lines();
+            if (api == 30 || sink) {
+                CHECK_EQ(l.size(), 1u);
+            } else {
+                REQUIRE(l.size() == 2);
+                CHECK(l[1] == std::string("0 commands (0 unknown), 0 resets, 0 inquiries (0 ended), 0 pages, 0 "
+                                          "events (0 dropped), 0 data packets dropped"));
+            }
+            rt.reset();
+        }
     }
     ::munmap(ram, kRamSize);
 }

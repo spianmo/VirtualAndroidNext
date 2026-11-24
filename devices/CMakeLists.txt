@@ -13,6 +13,7 @@ add_library(van_devices STATIC
     src/event_loop.cpp
     src/fdt.cpp
     src/pl031.cpp
+    src/bluetooth/hci_controller.cpp
     src/ranchu_board.cpp
     src/virtio/split_queue.cpp
     src/virtio/host_link.cpp

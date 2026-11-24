@@ -10,11 +10,19 @@ host's sensor values in dumpsys sensorservice and the probe's lines (and a
 sensor at rest); the gps fix (and another); the battery steps in order
 (and out of order, and one missing); health with only the known failures
 (and the radio HAL's restarts and the phone's ANR, an unknown crash, ANR,
-restart loop and dialog, a bug report), its busy check (a HAL that keeps
-a vCPU busy, dumpstate); the radio HAL on the runtime's modem (and started
-again, on the first console, with a SIM, without the port, a tombstone);
-the UWB stack initialized (and media.c2's SIGSYS, a stack that timed out
-into a bug report); the offs of a run that
+restart loop and dialog, a Bluetooth crash, no longer known, a bug
+report), its busy check (a HAL that keeps a vCPU busy, dumpstate); the
+radio HAL on the runtime's modem (and started again, on the first
+console, with a SIM, without the port, a tombstone); the UWB stack
+initialized (and media.c2's SIGSYS, a stack that timed out into a bug
+report); Bluetooth on (and off, and crashed once), the adapter's start
+within the stack's limit with the margin (and a step over 4 s, one that
+timed out, the limit of a hardware timeout multiplier), a discovery that
+ran to its end (and one cancelled at once, none), Bluetooth 5 minutes on,
+a oneshot service's exit no restart (and a HAL started again, a
+tombstone, a FORTIFY abort, an init restart, a "keeps stopping" dialog,
+the port closed, Bluetooth off), the controller's counts (and no inquiry
+ended, none at all); the offs of a run that
 ended, by the guest and at the run's end (and an off wanted at the run's
 end that the guest made, a camera left on, a run that did not end, a
 vibration stopped at the run's end, or not); the
@@ -140,17 +148,13 @@ def battery(level: int, status: int, ac: bool) -> str:
     return f"Current Battery Service state:\n  AC powered: {'true' if ac else 'false'}\n  status: {status}\n  level: {level}\n"
 
 
-LOG_KNOWN = """11-24 02:06:52.594  2316  2316 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.bluetooth-service.default
-11-24 02:06:52.039  2222  2222 F DEBUG   : Cmdline: com.android.bluetooth
-11-24 02:06:53.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2316) received SIGABRT
-11-24 02:06:54.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2317) received SIGABRT
-11-24 02:06:55.000     0     0 I init    : Service 'vendor.bluetooth-default' (pid 2318) received SIGABRT
+LOG_KNOWN = """11-24 02:06:52.594   438   438 F DEBUG   : Cmdline: android-hardware-media-c2-goldfish
 11-24 02:06:57.000     0     0 I init    : Service 'misctrl' (pid 4) exited with status 1 oneshot service took 0.087000 seconds in background
 11-24 02:06:58.000     0     0 I init    : Service 'idmap2d' (pid 5) received SIGKILL
 11-24 02:06:59.412     0     0 I init    : Service 'android-hardware-media-c2-goldfish' (pid 438) received SIGSYS
 """
-WINDOWS_KNOWN = "  Window #10 Window{1234 u0 Application Error: com.android.bluetooth}:\n"
-PROPS_KNOWN = "[sys.init.updatable_crashing]: [1]\n[sys.init.updatable_crashing_process_name]: [vendor.bluetooth-default]\n"
+WINDOWS_KNOWN = ""
+PROPS_KNOWN = "[sys.init.updatable_crashing]: []\n"
 # The radio HAL before the runtime's modem: restarts, the phone's ANR
 LOG_NO_MODEM = """11-24 02:06:54.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 1) exited with status 1
 11-24 02:06:55.000     0     0 I init    : Service 'vendor.radio-ranchu' (pid 2) exited with status 1
@@ -204,6 +208,30 @@ def light(markers) -> str:
 
 RUMBLES = "0015 0050 00ffc800\n0015 0000 00000001\n0015 0000 00000000\n" * 3
 
+
+BT_STATUS = """Bluetooth Status:
+  State:         {state}
+  Address:       XX:XX:XX:XX:71:13
+  Name:          Android SDK built for arm64
+
+Bluetooth crashed {crashed} times
+
+BluetoothManagerService:
+  mEnable:{enable}
+  mQuietEnable:false
+"""
+
+BT_LOG = """11-24 02:24:21.508  1181  1181 I BluetoothAdapterState: OFF : State entered
+11-24 02:24:23.438  1181  1181 I BluetoothAdapterState: BLE_TURNING_ON : State entered
+11-24 02:24:23.893  1181  1181 I BluetoothAdapterState: BLE_ON : State entered
+11-24 02:24:23.944  1181  1181 I BluetoothAdapterState: TURNING_ON : State entered
+11-24 02:24:{on} 1181  1181 I BluetoothAdapterState: ON : State entered
+11-24 02:26:28.299  1181  1356 I BluetoothAdapterProperties: Callback:discoveryStateChangeCallback with state:1
+11-24 02:26:{scan_end}  1181  1356 I BluetoothAdapterProperties: Callback:discoveryStateChangeCallback with state:0
+"""
+
+BT_COUNTS = ("van-rt: android: bluetooth: 132 commands (1 unknown, the last 0xfd53), 3 resets, {inq} inquiries "
+             "({ended} ended), 0 pages, 134 events (0 dropped), 0 data packets dropped\n")
 
 RUNTIME_LOG = """van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
 van-rt: board: API 37, profile x
@@ -290,7 +318,7 @@ def main() -> int:
         windows = write(d, "windows.txt", WINDOWS_KNOWN)
         props = write(d, "props.txt", PROPS_KNOWN)
         expect("health: known only", 0, ["health", logcat, crash, windows, props],
-               "KNOWN (C2SYS): crash android-hardware-media-c2-goldfish x1")
+               "KNOWN (C2SYS): crash android-hardware-media-c2-goldfish x2")
         # the modem's failures are no longer known
         no_modem = write(d, "no-modem.txt", LOG_KNOWN + LOG_NO_MODEM)
         no_modem_props = write(d, "no-modem-props.txt", "[sys.init.updatable_crashing]: [1]\n"
@@ -343,6 +371,10 @@ def main() -> int:
             "11-24 02:20:04.000  0  0 I init    : Service 'vendor.gnss' (pid 9) exited with status 2\n"))
         bad_windows = write(d, "bad-windows.txt",
                             WINDOWS_KNOWN + "  Window #11 Window{5678 u0 Application Not Responding: com.android.camera2}:\n")
+        bt_crash = write(d, "bt-crash.txt", LOG_KNOWN +
+                         "11-24 02:20:00.000  1  1 F DEBUG   : Cmdline: com.android.bluetooth\n")
+        expect("health: a Bluetooth crash is no longer known", 1, ["health", bt_crash, crash, windows, props],
+               "FAIL: crash com.android.bluetooth x1")
         rc, out = run("health", bad_log, crash, bad_windows, props)
         want = ["FAIL: crash /system/bin/cameraserver", "FAIL: ANR com.android.camera2",
                 "FAIL: restart loop vendor.gnss", "FAIL: dialog com.android.camera2"]
@@ -394,6 +426,61 @@ def main() -> int:
             "11-24 02:09:21.773  1000  1300 D UwbDiagnostics: Taking the bugreport through bugreportManager\n"
             "11-24 02:09:22.434     0     0 I init    : starting service 'bugreportd'...\n")), no_crash, ports_props],
                "bugreportd started x1")
+
+        def bt(name: str, state="ON", enable="true", crashed=0) -> str:
+            return write(d, name, BT_STATUS.format(state=state, enable=enable, crashed=crashed))
+        expect("bluetooth on", 0, ["bluetooth-on", bt("bt-on.txt")], "State ON, mEnable true, crashed 0 times")
+        expect("bluetooth off", 1, ["bluetooth-on", bt("bt-off.txt", "OFF", "false")], "not on")
+        expect("bluetooth crashed", 1, ["bluetooth-on", bt("bt-crashed.txt", crashed=1)], "crashed 1 times")
+        expect("bluetooth: no status", 1, ["bluetooth-on", write(d, "bt-none.txt", "")])
+        bt_log = write(d, "bt-log.txt", BT_LOG.format(on="24.432 ", scan_end="41.197"))
+        no_mult = write(d, "props-nomult.txt", "[ro.build.version.sdk]: [37]\n")
+        expect("bluetooth enable", 0, ["bluetooth-enable", bt_log, no_mult],
+               "BLE 0.455 s, profiles 0.488 s; the stack's limit 4 s each, the least margin 3.512 s")
+        slow = write(d, "bt-slow.txt", BT_LOG.format(on="32.610 ", scan_end="41.197"))
+        expect("bluetooth enable over 4 s", 1, ["bluetooth-enable", slow, no_mult], "took 8.666 s, over the stack's 4 s")
+        mult = write(d, "props-mult.txt", "[ro.hw_timeout_multiplier]: [20]\n")
+        expect("bluetooth enable with a multiplier", 0, ["bluetooth-enable", slow, mult], "the stack's limit 160 s")
+        timed_out = write(d, "bt-timeout.txt", BT_LOG.format(on="24.432 ", scan_end="41.197").replace(
+            "I BluetoothAdapterState: TURNING_ON : State entered",
+            "E BluetoothAdapterState: BREDR_START_TIMEOUT\n11-24 02:24:23.950  1181  1181 I BluetoothAdapterState: "
+            "TURNING_OFF : State entered"))
+        expect("bluetooth enable timed out", 1, ["bluetooth-enable", timed_out, no_mult], "BREDR_START_TIMEOUT")
+        expect("bluetooth discovery", 0, ["bluetooth-scan", bt_log], "ended 12.9 s later")
+        cancelled = write(d, "bt-cancel.txt", BT_LOG.format(on="24.432 ", scan_end="29.000"))
+        expect("bluetooth discovery cancelled", 1, ["bluetooth-scan", cancelled], "no discovery")
+        expect("bluetooth: no discovery", 1, ["bluetooth-scan", no_mult], "no discovery")
+        rt_open = write(d, "bt-rt.log", "van-rt: android: bluetooth: the guest opened the port\n")
+        end = ["bluetooth-end", bt("bt-end.txt"), logcat, crash, windows, props, rt_open]
+        expect("bluetooth after 5 minutes", 0, end + ["--pids", "2316 2400", "2316 2400"], "no crash")
+        expect("bluetooth: a HAL started again", 1, end + ["--pids", "2316 2400", "2500 2400"], "not the processes")
+        expect("bluetooth: a tombstone", 1, ["bluetooth-end", bt("bt-end.txt"), bt_crash, crash, windows, props,
+                                             rt_open, "--pids", "1 2", "1 2"], "tombstone")
+        fortify = write(d, "bt-fortify.txt", "11-24 02:20:00.000 99 99 F libc    : FORTIFY: FD_SET: file descriptor -1 < 0\n")
+        expect("bluetooth: a FORTIFY abort", 1, ["bluetooth-end", bt("bt-end.txt"), fortify, crash, windows, props,
+                                                 rt_open, "--pids", "1 2", "1 2"], "FORTIFY")
+        restarted_bt = write(d, "bt-init.txt", "11-24 02:20:00.000 0 0 I init    : Service 'vendor.bluetooth-default' "
+                                               "(pid 7) received SIGABRT\n")
+        expect("bluetooth: an init restart", 1, ["bluetooth-end", bt("bt-end.txt"), restarted_bt, crash, windows,
+                                                 props, rt_open, "--pids", "1 2", "1 2"], "vendor.bluetooth-default")
+        clean_exit = write(d, "bt-oneshot.txt", "11-24 02:20:00.000 0 0 I init    : Service 'bluetooth_x' (pid 7) "
+                                                "exited with status 0 oneshot service took 0.1 seconds\n")
+        expect("bluetooth: a oneshot service's exit", 0, ["bluetooth-end", bt("bt-end.txt"), clean_exit, crash,
+                                                          windows, props, rt_open, "--pids", "1 2", "1 2"])
+        stopping = write(d, "bt-windows.txt", "  Window #3 Window{99 u0 Application Error: com.android.bluetooth}:\n")
+        expect("bluetooth: keeps stopping", 1, ["bluetooth-end", bt("bt-end.txt"), logcat, crash, stopping, props,
+                                                rt_open, "--pids", "1 2", "1 2"], "dialog")
+        closed = write(d, "bt-rt-closed.log", "van-rt: android: bluetooth: the guest opened the port\n"
+                                              "van-rt: android: bluetooth: the guest closed the port\n")
+        expect("bluetooth: the port closed", 1, ["bluetooth-end", bt("bt-end.txt"), logcat, crash, windows, props,
+                                                 closed, "--pids", "1 2", "1 2"], "keep it open")
+        expect("bluetooth: off after 5 minutes", 1, ["bluetooth-end", bt("bt-end-off.txt", "OFF", "false"), logcat,
+                                                     crash, windows, props, rt_open, "--pids", "1 2", "1 2"])
+        expect("bluetooth counts", 0, ["bluetooth-counts", write(d, "bt-counts.log", BT_COUNTS.format(inq=3, ended=2))],
+               "3 inquiries (2 ended)")
+        expect("bluetooth counts: no inquiry ended", 1,
+               ["bluetooth-counts", write(d, "bt-counts0.log", BT_COUNTS.format(inq=1, ended=0))], "no inquiry ended")
+        expect("bluetooth counts: none", 1, ["bluetooth-counts", rt_open], "no counts")
 
         offs = write(d, "rt.log", RUNTIME_LOG.format(middle=(
             "van-rt: android: host location off\n"

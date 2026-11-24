@@ -66,6 +66,31 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         such as a HAL polling for a device that never comes: 0.57 to 0.98;
         the busiest otherwise, Camera2 with its preview, about 0.25), the
         known ones (KNOWN_BUSY) listed
+    bridges-check.py bluetooth-on <dumpsys bluetooth_manager>
+        Bluetooth is on (State ON, mEnable true) and crashed 0 times
+    bridges-check.py bluetooth-enable <logcat> <getprop>
+        the adapter's start (BluetoothAdapterState): each BLE_TURNING_ON to
+        BLE_ON and TURNING_ON to ON within the stack's limit (AdapterState's
+        start timeouts: 4 s, or 8 s times ro.hw_timeout_multiplier where a
+        multiplier is set), with the least margin, and no timeout of the
+        adapter's state machine
+    bridges-check.py bluetooth-scan <logcat>
+        a discovery started (discoveryStateChangeCallback state 1) and
+        ended (state 0) at least 10 s later: its inquiry ran to its end
+        (12.8 s), with no device found
+    bridges-check.py bluetooth-end <dumpsys bluetooth_manager> <logcat> <crash log>
+                                   <dumpsys window> <getprop> <runtime.log>
+                                   --pids <before> <after>
+        still on, crashed 0 times; the HAL and the app the same processes
+        as before (pidof of each); no tombstone, FORTIFY abort or init
+        restart of a Bluetooth process, no "keeps stopping" or ANR dialog
+        of com.android.bluetooth, no Bluetooth service in
+        sys.init.updatable_crashing; the guest opened the controller's
+        port once and never closed it (runtime.log)
+    bridges-check.py bluetooth-counts <runtime.log>
+        the controller's counts at the run's end: at least 50 commands
+        answered, at most 2 unknown (the vendor capabilities of each
+        enable), an inquiry ended with Inquiry Complete
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -120,19 +145,13 @@ BATTERY_STEPS = [(80, "3", "false"), (50, "2", "true"), (100, "5", "true"), (15,
 # Failures of the stock image on this board that belong to PLAN items not
 # done yet: listed, not failed
 KNOWN_CRASHES = {
-    # the Bluetooth HAL (its init service and its command line) and app:
-    # no Bluetooth in the kernel until its port has a controller
-    # (kernel/README.md), so both fail and restart
-    "vendor.bluetooth-default": "BT",
-    "/vendor/bin/hw/android.hardware.bluetooth-service.default": "BT",
-    "com.android.bluetooth": "BT",
     # its seccomp policy's SIGSYS when a native-stack dump (an ANR's, a bug
     # report's) asks it for a backtrace
     "android-hardware-media-c2-goldfish": "C2SYS",
 }
 KNOWN_ANRS: dict[str, str] = {}
-KNOWN_LOOPS = {"vendor.bluetooth-default": "BT"}
-KNOWN_DIALOGS = {"com.android.bluetooth": "BT"}
+KNOWN_LOOPS: dict[str, str] = {}
+KNOWN_DIALOGS: dict[str, str] = {}
 # Processes allowed to keep a CPU busy
 KNOWN_BUSY: dict[str, str] = {}
 BUSY_CPU = 0.5
@@ -459,7 +478,7 @@ def check_battery(paths: list[str]) -> int:
 
 # ---- the modem and UWB ports ----
 
-def getprop(text: str) -> dict[str, str]:
+def getprops(text: str) -> dict[str, str]:
     return dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]", text, re.M))
 
 
@@ -475,7 +494,7 @@ RADIO = "vendor.radio-ranchu"
 
 def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     log = read_text(logcat)
-    p0, p1 = getprop(read_text(props0)), getprop(read_text(props1))
+    p0, p1 = getprops(read_text(props0)), getprops(read_text(props1))
     problems: list[str] = []
     port = p1.get("vendor.qemu.vport.modem", "")
     if port != "/dev/vport9p1":
@@ -521,7 +540,7 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
 
 def check_uwb(logcat: str, crash: str, props: str) -> int:
     log = read_text(logcat)
-    p = getprop(read_text(props))
+    p = getprops(read_text(props))
     problems: list[str] = []
     if not re.search(r"UwbServiceCore\s*: Initialization success", log):
         problems.append("no 'UwbServiceCore: Initialization success'")
@@ -642,6 +661,189 @@ def check_health(logcat: str, crash: str, windows: str, props: str, busy: list[s
             rc = 1
     if rc == 0:
         say("health: nothing but the known failures")
+    return rc
+
+
+# ---- bluetooth ----
+
+BT_APP = "com.android.bluetooth"
+LOGCAT_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\s")
+
+
+def logcat_time(line: str) -> float | None:
+    """seconds of a threadtime line's stamp (the day counts, not the month)"""
+    m = LOGCAT_TIME.match(line)
+    if not m:
+        return None
+    _, day, h, mi, s, ms = (int(g) for g in m.groups())
+    return ((day * 24 + h) * 60 + mi) * 60 + s + ms / 1000
+
+
+def getprop(text: str, name: str) -> str:
+    m = re.search(r"^\[" + re.escape(name) + r"\]: \[([^\]]*)\]", text, re.M)
+    return m.group(1) if m else ""
+
+
+def bt_start_limit(props: str) -> float:
+    """the stack's limit, in seconds, of each step of the adapter's start
+    (AdapterState's BLE and BR/EDR start timeouts): 4 s, or 8 s times
+    ro.hw_timeout_multiplier with a multiplier or the degraded mode"""
+    text = read_text(props)
+    m = re.fullmatch(r"0*([1-9]\d*)", getprop(text, "ro.hw_timeout_multiplier"))
+    multiplier = int(m.group(1)) if m else 1
+    degraded = getprop(text, "bluetooth.hardware.degraded_performance_mode.enabled") in ("1", "true")
+    return 8.0 * multiplier if degraded or multiplier != 1 else 4.0
+
+
+def bt_status(text: str) -> tuple[str | None, str | None, int | None]:
+    """dumpsys bluetooth_manager: State, mEnable, crash count"""
+    status = text.split("Bluetooth Status:", 1)
+    state = re.search(r"^\s+State:\s+(\S+)", status[1], re.M) if len(status) == 2 else None
+    enable = re.search(r"^\s+mEnable:(\w+)", text, re.M)
+    crashed = re.search(r"^Bluetooth crashed (\d+) times", text, re.M)
+    return (state.group(1) if state else None, enable.group(1) if enable else None,
+            int(crashed.group(1)) if crashed else None)
+
+
+def check_bluetooth_on(path: str) -> int:
+    state, enable, crashed = bt_status(read_text(path))
+    say(f"bluetooth_manager: State {state}, mEnable {enable}, crashed {crashed} times")
+    if state == "ON" and enable == "true" and crashed == 0:
+        return 0
+    say("FAIL: Bluetooth is not on, or it crashed")
+    return 1
+
+
+def check_bluetooth_enable(logcat: str, props: str) -> int:
+    limit = bt_start_limit(props)
+    entered = []
+    timeouts = []
+    for line in read_text(logcat).splitlines():
+        if "BluetoothAdapterState" not in line:
+            continue
+        m = re.search(r"BluetoothAdapterState: (\w+) : State entered", line)
+        t = logcat_time(line)
+        if m and t is not None:
+            entered.append((t, m.group(1)))
+        elif re.search(r"timeout|timed out", line, re.I):
+            timeouts.append(line.strip())
+    rc = 0
+    steps = []
+    for i, (t, state) in enumerate(entered):
+        then, what = {"BLE_TURNING_ON": ("BLE_ON", "BLE"), "TURNING_ON": ("ON", "profiles")}.get(state, (None, None))
+        if not then:
+            continue
+        nxt = entered[i + 1] if i + 1 < len(entered) else None
+        if not nxt or nxt[1] != then:
+            say(f"FAIL: {state} did not reach {then} (next: {nxt[1] if nxt else 'none'})")
+            rc = 1
+            continue
+        took = nxt[0] - t
+        steps.append((what, took))
+        if took > limit:
+            say(f"FAIL: {state} -> {then} took {took:.3f} s, over the stack's {limit:g} s")
+            rc = 1
+    for line in timeouts:
+        say(f"FAIL: {line}")
+        rc = 1
+    if not any(w == "profiles" for w, _ in steps):
+        say("FAIL: the adapter never reached ON")
+        rc = 1
+    if steps:
+        worst = max(took for _, took in steps)
+        say("adapter start: " + ", ".join(f"{w} {took:.3f} s" for w, took in steps) +
+            f"; the stack's limit {limit:g} s each, the least margin {limit - worst:.3f} s")
+    return rc
+
+
+def check_bluetooth_scan(logcat: str) -> int:
+    changes = []
+    for line in read_text(logcat).splitlines():
+        m = re.search(r"discoveryStateChangeCallback with state:(\d)", line)
+        t = logcat_time(line)
+        if m and t is not None:
+            changes.append((t, int(m.group(1))))
+    for i, (t, state) in enumerate(changes):
+        if state != 1:
+            continue
+        end = next((t2 for t2, s2 in changes[i + 1:] if s2 == 0), None)
+        if end is not None and end - t >= 10:
+            say(f"discovery: started, ended {end - t:.1f} s later ({len(changes)} changes)")
+            return 0
+    say(f"FAIL: no discovery that started and ran to its end (changes: {changes})")
+    return 1
+
+
+def check_bluetooth_end(dumpsys: str, logcat: str, crash: str, windows: str, props: str, runtime_log: str,
+                        pids: list[str]) -> int:
+    rc = 0
+    state, enable, crashed = bt_status(read_text(dumpsys))
+    say(f"bluetooth_manager: State {state}, mEnable {enable}, crashed {crashed} times")
+    if not (state == "ON" and enable == "true" and crashed == 0):
+        say("FAIL: Bluetooth is not on, or it crashed")
+        rc = 1
+    before, after = (p.split() for p in pids)
+    say(f"HAL and app: {' '.join(before)} then {' '.join(after)}")
+    if len(before) != 2 or before != after:
+        say("FAIL: the Bluetooth HAL and app are not the processes they were")
+        rc = 1
+    log = read_text(logcat)
+    text = read_text(crash) + "\n" + log
+    for line in sorted({m.group(0) for m in re.finditer(r"^.*F DEBUG\s*: Cmdline: \S*bluetooth\S*.*$", text, re.M)}):
+        say(f"FAIL: tombstone: {line.strip()}")
+        rc = 1
+    for line in re.findall(r"^.*FORTIFY.*$", text, re.M):
+        say(f"FAIL: {line.strip()}")
+        rc = 1
+    # an end that init restarts (a oneshot service's, or a clean exit, is none)
+    for m in re.finditer(r"init\s*: Service '([^']*(?:bluetooth|bt_vhci)[^']*)' \(pid \d+\) "
+                         r"(exited with status (\d+)|received SIG\w+)([^\n]*)", log):
+        if m.group(3) == "0" or "oneshot" in m.group(4):
+            continue
+        say(f"FAIL: {m.group(0).strip()}")
+        rc = 1
+    for m in re.finditer(r"Window\{\S+ u\d+ Application (Error|Not Responding): (\S+?)\}", read_text(windows)):
+        if m.group(2) == BT_APP:
+            say(f"FAIL: dialog: Application {m.group(1)}: {BT_APP}")
+            rc = 1
+    crashing = re.search(r"\[sys\.init\.updatable_crashing_process_name\]: \[([^\]]*)\]", read_text(props))
+    if crashing and "bluetooth" in crashing.group(1):
+        say(f"FAIL: sys.init.updatable_crashing {crashing.group(1)}")
+        rc = 1
+    rt = read_text(runtime_log)
+    opened = rt.count("van-rt: android: bluetooth: the guest opened the port")
+    closed = rt.count("van-rt: android: bluetooth: the guest closed the port")
+    say(f"the controller's port: opened {opened}, closed {closed} times")
+    if opened != 1 or closed:
+        say("FAIL: the guest did not open the controller's port once and keep it open")
+        rc = 1
+    if rc == 0:
+        say("bluetooth: on, the same HAL and app, no crash")
+    return rc
+
+
+BT_COUNTS = re.compile(r"^van-rt: android: bluetooth: (\d+) commands \((\d+) unknown(?:, the last 0x([0-9a-f]+))?\), "
+                       r"(\d+) resets, (\d+) inquiries \((\d+) ended\), (\d+) pages, (\d+) events \((\d+) dropped\)",
+                       re.M)
+
+
+def check_bluetooth_counts(path: str) -> int:
+    m = BT_COUNTS.search(read_text(path))
+    if not m:
+        say(f"FAIL: {path} has no counts of the Bluetooth controller (its stop)")
+        return 1
+    commands, unknown, inquiries, ended, events = (int(m.group(i)) for i in (1, 2, 5, 6, 8))
+    say(m.group(0)[len("van-rt: android: "):])
+    rc = 0
+    if commands < 50 or not events:
+        say("FAIL: the controller answered too few commands for the stack's enable")
+        rc = 1
+    if unknown > 2:
+        say(f"FAIL: {unknown} unknown commands (the stack sends its vendor capabilities once per enable)")
+        rc = 1
+    if inquiries < 1 or ended < 1:
+        say("FAIL: no inquiry ended with Inquiry Complete")
+        rc = 1
     return rc
 
 
@@ -920,6 +1122,23 @@ def main() -> int:
     p.add_argument("--count", type=int, default=3)
     p.add_argument("--within", type=int, default=100)
     p.add_argument("--amplitude", type=int)
+    p = sub.add_parser("bluetooth-on")
+    p.add_argument("dumpsys")
+    p = sub.add_parser("bluetooth-enable")
+    p.add_argument("logcat")
+    p.add_argument("props")
+    p = sub.add_parser("bluetooth-scan")
+    p.add_argument("logcat")
+    p = sub.add_parser("bluetooth-counts")
+    p.add_argument("runtime_log")
+    p = sub.add_parser("bluetooth-end")
+    p.add_argument("dumpsys")
+    p.add_argument("logcat")
+    p.add_argument("crash")
+    p.add_argument("windows")
+    p.add_argument("props")
+    p.add_argument("runtime_log")
+    p.add_argument("--pids", nargs=2, required=True)
     a = ap.parse_args()
     try:
         if a.op == "ui":
@@ -949,6 +1168,16 @@ def main() -> int:
             return check_modem(a.logcat, a.crash, a.props0, a.props1)
         if a.op == "uwb":
             return check_uwb(a.logcat, a.crash, a.props)
+        if a.op == "bluetooth-on":
+            return check_bluetooth_on(a.dumpsys)
+        if a.op == "bluetooth-enable":
+            return check_bluetooth_enable(a.logcat, a.props)
+        if a.op == "bluetooth-scan":
+            return check_bluetooth_scan(a.logcat)
+        if a.op == "bluetooth-counts":
+            return check_bluetooth_counts(a.runtime_log)
+        if a.op == "bluetooth-end":
+            return check_bluetooth_end(a.dumpsys, a.logcat, a.crash, a.windows, a.props, a.runtime_log, a.pids)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)

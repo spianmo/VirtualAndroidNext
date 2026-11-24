@@ -168,23 +168,23 @@ fragment has to be updated. Pending in `android.fragment` today:
 | FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil) |
 
 The peripherals' drivers, which the image loads as vendor modules that
-the module sink drops, are built in: `android.fragment` has
+the module sink drops, are built in: `android.fragment` has Bluetooth (`BT`,
+`BT_BREDR`, `BT_LE`: the socket family and the HCI core of the Bluetooth
+HAL; `BT_HCIVHCI`, the `/dev/vhci` that `bt_vhci_forwarder` joins to the
+console port `bluetooth`, whose host end is the runtime's controller:
+`devices/README.md`, Bluetooth) and
 `MAC80211_HWSIM` (with its virtio transport, virtio ID 29, where the board
 has virtio; the profiles pass `mac80211_hwsim.radios=0`, as the stock
 emulator does, so it makes no radio of its own; `VIRT_WIFI` is off), and
 `board.fragment` the sound card's (`SOUND`, `SND`, `SND_PCM`,
 `SND_VIRTIO`, virtio ID 25; `SOUND` needs the board's I/O memory
 emulation, `INDIRECT_IOMEM`, so a kernel without the board has no sound;
-not `UML_SOUND`, the host-audio relay). The board has none of these devices
-yet (`devices/README.md`): the guest gets `/sys/class/sound` without a card
-and the two virtio drivers. Bluetooth (`BT`, `BT_HCIVHCI`: the socket
-family of the Bluetooth HAL and the `/dev/vhci` that `bt_vhci_forwarder`
-joins to the console port `bluetooth`) is off (`# CONFIG_BT is not set`)
-until that port has a controller: with them and no controller, `hci0`'s
-reset times out, `hci0` is never listed, and the HAL re-reads the
-management socket's controller list for it without end, about one vCPU for
-good; without them the HAL and `com.android.bluetooth` fail and restart
-(the bridges boot test lists their crashes as known).
+not `UML_SOUND`, the host-audio relay). The board has neither the sound
+card nor the Wi-Fi device yet (`devices/README.md`): the guest gets
+`/sys/class/sound` without a card and the two virtio drivers. Without a
+controller on the port (a board without the Android extension), `hci0`'s
+reset times out, `hci0` is never listed, and the Bluetooth HAL re-reads the
+management socket's controller list for it without end, about one vCPU.
 
 `android.fragment` follows AOSP `kernel/configs`
 `c/android-6.12/android-base.config` and `android-base-conditional.xml`; the
@@ -736,8 +736,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `MIDR_EL1`, `ID_AA64ISAR0_EL1` and `ID_AA64PFR0_EL1`.
 - The android suite (`tests/k3/k3.sh`, after the common steps) mounts
   cgroup2 on `/sys/fs/cgroup` and binderfs on `/dev/binderfs`, checks the
-  Android options in `/proc/config.gz` (mac80211_hwsim among them; no
-  Bluetooth), and runs: `k3binder` (binderfs, its
+  Android options in `/proc/config.gz` (Bluetooth, hci_vhci and
+  mac80211_hwsim among them), and runs: `k3binder` (binderfs, its
   control device and `BINDER_CTL_ADD`, a context manager and a client
   exchanging a transaction on several devices, and the misc devices only
   with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
@@ -780,10 +780,9 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
   from `van-intc`; the peripherals' drivers without their devices
-  (`k4-peripherals`): `/sys/class/sound` with
+  (`k4-peripherals`): `/dev/vhci`, `/sys/class/sound` with
   `/proc/asound/cards` reporting no card, the `virtio_snd` and
-  `mac80211_hwsim` virtio drivers, no `/sys/class/ieee80211` radio, no
-  `/dev/vhci`;
+  `mac80211_hwsim` virtio drivers, no `/sys/class/ieee80211` radio;
   `k4words` reached init's environment as `two words`
   and `/proc/cmdline` has it quoted (`k4-cmdline`). `k4test` then checks: `pipe` (256 KiB through the
   `echo` service of the goldfish pipe, an unknown service refused, two
