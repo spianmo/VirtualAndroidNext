@@ -1153,7 +1153,10 @@ of the fault: a thread of the process and a thread started by a thread
 of the runtime's (`start_host_thread()`), as a renderer starts its own,
 while the image spins, and the thread that runs the kernel, started with
 every signal blocked, when the host logs the run's end; the last two
-named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
+named in the report; a sanitizer's report in a child (a ThreadSanitizer
+build's data race of the fault handler, which reads the kernel's text
+range a load publishes in atomics) fails it, with the child's standard
+error shown. `runtime-kernel-host-smp` (16 KiB host pages)
 runs the image's smp mode with four vCPUs: the other three started (a
 start of vCPU 0, of one beyond the count and a second start refused),
 each one's idle wait ended by a kernel bit in its pending word and a
