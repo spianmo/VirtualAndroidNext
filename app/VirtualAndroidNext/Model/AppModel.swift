@@ -85,7 +85,13 @@ final class AppModel: ObservableObject {
         } catch {
             createError = "Cannot create the data directory: \(error.localizedDescription)"
         }
-        settings = AppSettings.load(from: paths.settingsFile, defaultSkin: defaultSkin)
+        var loaded = AppSettings.load(from: paths.settingsFile, defaultSkin: defaultSkin)
+        if launchOptions.forgetKeyboards, !loaded.keyboards.isEmpty {
+            // every instance's keyboard never chosen again (-VANForgetKeyboards)
+            loaded.keyboards = [:]
+            try? loaded.save(to: paths.settingsFile)
+        }
+        settings = loaded
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
         downloads = DownloadManager(paths: paths, profiles: profiles)
         alert = createError

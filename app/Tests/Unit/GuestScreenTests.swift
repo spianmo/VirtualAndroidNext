@@ -253,6 +253,19 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(android.reserved(composing: true, displayTop: 30).bottom, 0)
         XCTAssertEqual(android.reserved(composing: true, displayTop: -4).top, GuestCompositionPlace.room)
         XCTAssertEqual(android.reserved(composing: false, displayTop: 30).top, 0)
+        XCTAssertEqual(android.clearTop, 0, "no statistics shown")
+        // the statistics' card at the display's top: the composition below it
+        let below = GuestCompositionPlace(keyboard: .android, statsHeight: 72)
+        XCTAssertEqual(below.clearTop, 72)
+        XCTAssertEqual(below.reserved(composing: true, displayTop: 30).top, 30 + 72 + GuestCompositionPlace.room)
+        XCTAssertEqual(below.reserved(composing: false, displayTop: 30).top, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: -3).clearTop, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: .nan).clearTop, 0)
+        // at the bottom the card is not in the way
+        let iosStats = GuestCompositionPlace(keyboard: .ios, statsHeight: 72)
+        XCTAssertEqual(iosStats.clearTop, 0)
+        XCTAssertEqual(iosStats.reserved(composing: true, displayTop: 30).top, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: nil, statsHeight: 72).clearTop, 0)
     }
 
     /// The panel's icons upright for the way the device is held

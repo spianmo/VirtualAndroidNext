@@ -402,6 +402,8 @@ enum LaunchOptionNotes {
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
 ///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
 ///                              touch on it (0: never by itself; default 4)
+///   -VANForgetKeyboards YES    every instance's keyboard choice dropped at launch
+///                              (never chosen again; settings.json saved)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -412,6 +414,7 @@ struct LaunchOptions: Equatable, Sendable {
     var resetData = false
     /// nil: the panel's default
     var panelIdleSeconds: Double?
+    var forgetKeyboards = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -437,6 +440,7 @@ struct LaunchOptions: Equatable, Sendable {
             o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
         }
         o.resetData = defaults.bool(forKey: "VANResetData")
+        o.forgetKeyboards = defaults.bool(forKey: "VANForgetKeyboards")
         return o
 #else
         return LaunchOptions()

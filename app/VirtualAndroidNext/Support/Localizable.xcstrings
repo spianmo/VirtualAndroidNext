@@ -505,20 +505,20 @@
         }
       }
     },
-    "Hide the keyboard" : {
-      "comment" : "The keyboard toggle (accessibility)",
+    "Hide the iOS keyboard" : {
+      "comment" : "The iOS keyboard's toggle in the panel (accessibility)",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hide the keyboard"
+            "value" : "Hide the iOS keyboard"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隐藏键盘"
+            "value" : "隐藏 iOS 键盘"
           }
         }
       }
@@ -865,20 +865,20 @@
         }
       }
     },
-    "Show the keyboard" : {
-      "comment" : "The keyboard toggle (accessibility)",
+    "Show the iOS keyboard" : {
+      "comment" : "The iOS keyboard's toggle in the panel (accessibility)",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show the keyboard"
+            "value" : "Show the iOS keyboard"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示键盘"
+            "value" : "显示 iOS 键盘"
           }
         }
       }

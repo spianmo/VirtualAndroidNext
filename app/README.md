@@ -368,7 +368,8 @@ guest), development-signed with both kernel entitlements (Signing).
   it; the display shrinks to the space above the keyboard. The input's
   document is only the input method's composition (`GuestComposition`):
   marked text (Chinese, Japanese and Korean keyboards) is shown at the
-  bottom of the display until it is committed; committed text goes to the
+  bottom of the display until it is committed (at its top with the
+  Android keyboard: Keyboard); committed text goes to the
   guest with `van_vm_text()` (US-layout keys, everything else through the
   guest's clipboard and paste key, as the viewer's), Return without a
   composition is the Enter key, Backspace without one the Backspace key; a
@@ -768,11 +769,17 @@ the installed image's directory name; an unknown value is dropped alone):
 - Android keyboard: the image's input method (LatinIME on the stock
   images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches
-  like any other. The panel's keyboard button still opens the iOS
-  keyboard over it: both stay, and either types into the field; the iOS
-  keyboard's composition (Pinyin, kana) is shown at the display's top,
-  clear of LatinIME's keys at its bottom (`GuestCompositionPlace`), with
-  its room kept free by the panel.
+  like any other. The expanded panel covers the display's trailing edge,
+  where LatinIME has its rightmost keys (p, l, Backspace, the action key;
+  o and k too in the display shrunk above the iOS keyboard): it collapses
+  at a touch on the display and after its idle time, which uncovers them. The panel's keyboard button still opens the iOS keyboard
+  over it: both stay, and either types into the field (LatinIME's keys
+  are then smaller, in the display shrunk above the iOS keyboard: about
+  24 points wide on a 402-point-wide iPhone); the iOS keyboard's
+  composition (Pinyin, kana) is shown at the display's top, below the
+  statistics' card when Show on screen draws it there, clear of LatinIME's
+  keys at its bottom (`GuestCompositionPlace`), with its room kept free by
+  the panel.
 - Where: the Device tab's Keyboard (a segmented control under Host
   peripherals) and the guest screen's settings sheet (Keyboard), both the
   instance's choice: a change takes effect at once, and a running guest
@@ -983,8 +990,9 @@ tabs), as on a phone whose whole screen is Android's:
   held half a second KEY_APPSELECT, Recents) and volume up over volume
   down (`guest.volume.up`, `guest.volume.down`: KEY_VOLUMEUP,
   KEY_VOLUMEDOWN, all the virtio keyboard's); and a row of accessories:
-  the keyboard's toggle (`guest.keyboard`), which spans the row alone
-  and shares it with a second item (`GuestPanelItem`). Every key is at
+  the iOS keyboard's toggle (`guest.keyboard`, "Show the iOS keyboard",
+  whichever keyboard the instance has: Keyboard), which spans the row
+  alone and shares it with a second item (`GuestPanelItem`). Every key is at
   least 44 points both ways; the keys are disabled while the guest does
   not run, and the state over the display stays as it is while it
   starts, boots or failed (with the log bundle's export).
@@ -1049,6 +1057,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
+| `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again: Keyboard) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic

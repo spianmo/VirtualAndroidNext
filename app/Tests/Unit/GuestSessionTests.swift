@@ -145,7 +145,6 @@ final class GuestInputLanesTests: XCTestCase {
     }
 }
 
-/// A display that records whether each surface it was shown was in use then
 /// The bridges' pushes of a guest, of which only the keyboard is recorded
 private final class KeyboardSink: GuestPeripheralSink, @unchecked Sendable {
     private let lock = NSLock()
@@ -172,6 +171,7 @@ private final class KeyboardSink: GuestPeripheralSink, @unchecked Sendable {
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int { frames }
 }
 
+/// A display that records whether each surface it was shown was in use then
 @MainActor
 private final class RecordingSink: GuestFrameSink {
     var shown: [(surface: IOSurfaceRef, inUse: Bool)] = []

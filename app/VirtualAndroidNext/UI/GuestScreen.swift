@@ -8,8 +8,9 @@
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
 // statistics at the display's top leading corner (GuestStatsOverlay). Text goes to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
-// the display until it is committed, or at its top with the Android
-// keyboard, whose keys fill the display's bottom (GuestCompositionPlace). While the guest starts, boots or has
+// the display until it is committed, or at its top (below the statistics)
+// with the Android keyboard, whose keys fill the display's bottom
+// (GuestCompositionPlace). While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
 // again.
@@ -28,10 +29,14 @@ struct GuestScreen: View {
     @State private var displayTouches = 0
     @State private var restarting = false
     @State private var iconAngle = 0.0
+    /// The statistics' card's height with its margin, as last laid out
+    @State private var statsHeight: CGFloat = 0
     @StateObject private var stats = GuestStatsMonitor()
 
     /// Where the input method's composition goes
-    private var compositionPlace: GuestCompositionPlace { GuestCompositionPlace(keyboard: session.keyboard) }
+    private var compositionPlace: GuestCompositionPlace {
+        GuestCompositionPlace(keyboard: session.keyboard, statsHeight: model.settings.statsOverlay ? statsHeight : 0)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -52,10 +57,12 @@ struct GuestScreen: View {
                     // the display's top leading corner, under no control
                     GuestStatsOverlay()
                         .padding(8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { statsHeight = $0 }
                         .offset(x: drawn.minX, y: drawn.minY)
                         .allowsHitTesting(false)
                 }
                 compositionOverlay(atTop: place.atTop)
+                    .padding(.top, place.clearTop)
                     .frame(width: drawn.width, height: drawn.height, alignment: place.atTop ? .top : .bottom)
                     .offset(x: drawn.minX, y: drawn.minY)
                     .allowsHitTesting(false)
@@ -99,18 +106,20 @@ struct GuestScreen: View {
         }
     }
 
-    /// The panel's accessory row: the keyboard's toggle and the guest's
-    /// fingerprint sensor (GuestFingerprint)
+    /// The panel's accessory row: the iOS keyboard's toggle (whichever
+    /// keyboard the instance has: Keyboard) and the guest's fingerprint
+    /// sensor (GuestFingerprint)
     private var accessories: [GuestPanelItem] {
         [GuestPanelItem(id: "guest.keyboard", symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
-                        label: keyboard ? "Hide the keyboard" : "Show the keyboard",
+                        label: keyboard ? "Hide the iOS keyboard" : "Show the iOS keyboard",
                         enabled: session.phase == .running) { keyboard.toggle() },
          GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
                         label: "Touch the fingerprint sensor",
                         enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
     }
 
-    /// The composition, at the display's bottom or (the Android keyboard) top
+    /// The composition, at the display's bottom or (the Android keyboard)
+    /// top
     @ViewBuilder
     private func compositionOverlay(atTop: Bool) -> some View {
         if !composition.isEmpty {

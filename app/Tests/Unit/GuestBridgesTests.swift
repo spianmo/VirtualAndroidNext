@@ -672,6 +672,37 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(AppSettings().keyboards, [:], "nothing stored by default")
     }
 
+    /// -VANForgetKeyboards (Debug builds): every instance's choice dropped
+    /// at launch and from settings.json, the rest of the settings kept
+    @MainActor
+    func testForgetKeyboardsAtLaunch() throws {
+        let name = "GuestBridgesTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(LaunchOptions.fromArguments(defaults).forgetKeyboards)
+        defaults.set(true, forKey: "VANForgetKeyboards")
+        XCTAssertTrue(LaunchOptions.fromArguments(defaults).forgetKeyboards)
+
+        let root = try Fixtures.scratch(self, "keyboards")
+        let paths = AppPaths.rooted(at: root)
+        try paths.create()
+        var stored = AppSettings()
+        stored.ramMiB = 3072
+        stored.keyboards = ["x-r1": .android, "z-r3": .ios]
+        try stored.save(to: paths.settingsFile)
+        let kept = AppModel(paths: paths, profilesDirectory: nil)
+        XCTAssertEqual(kept.settings.keyboards, ["x-r1": .android, "z-r3": .ios], "kept without the argument")
+        var options = LaunchOptions(dataRoot: root)
+        options.forgetKeyboards = true
+        let forgot = AppModel(paths: paths, profilesDirectory: nil, launchOptions: options)
+        XCTAssertEqual(forgot.settings.keyboards, [:])
+        XCTAssertNil(forgot.settings.keyboard(for: "x-r1"), "never chosen")
+        XCTAssertEqual(forgot.settings.ramMiB, 3072)
+        let saved = AppSettings.load(from: paths.settingsFile)
+        XCTAssertEqual(saved.keyboards, [:], "settings.json without them")
+        XCTAssertEqual(saved.ramMiB, 3072)
+    }
+
     /// The time zone of the prepare is the device's (qemu.timezone)
     func testPrepareTimeZone() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))

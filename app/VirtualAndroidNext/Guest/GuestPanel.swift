@@ -103,16 +103,23 @@ struct GuestPanelTrack: Equatable, Sendable {
 
 /// Where the input method's composition is shown over the guest's display
 /// (README.md, Keyboard): at its bottom, above the iOS keyboard; with the
-/// Android keyboard, whose keys fill the display's bottom, at its top, so
-/// the two never overlap. The panel keeps the composition's room free.
+/// Android keyboard, whose keys fill the display's bottom, at its top,
+/// below the statistics' card when it is shown there, so none of them
+/// overlap. The panel keeps the composition's room free.
 struct GuestCompositionPlace: Equatable, Sendable {
     /// The room the composition takes, from the display's edge
     static let room: CGFloat = 64
 
     var atTop: Bool
+    /// The points kept clear at the display's top above the composition
+    /// (the statistics' card with its margin); 0 at the bottom
+    var clearTop: CGFloat
 
-    init(keyboard: GuestKeyboardChoice?) {
+    /// `statsHeight`: the statistics' card's height with its margin over
+    /// the display's top, 0 when it is not shown
+    init(keyboard: GuestKeyboardChoice?, statsHeight: CGFloat = 0) {
         atTop = keyboard == .android
+        clearTop = atTop && statsHeight.isFinite ? max(statsHeight, 0) : 0
     }
 
     /// The points the panel keeps free at the top and the bottom of its
@@ -120,7 +127,7 @@ struct GuestCompositionPlace: Equatable, Sendable {
     /// in the room); none without one
     func reserved(composing: Bool, displayTop: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
         guard composing else { return (0, 0) }
-        return atTop ? (max(displayTop, 0) + Self.room, 0) : (0, Self.room)
+        return atTop ? (max(displayTop, 0) + clearTop + Self.room, 0) : (0, Self.room)
     }
 }
 
