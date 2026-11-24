@@ -91,6 +91,13 @@ final class HomeUITests: XCTestCase {
         let tab = app.tabBars.buttons.element(boundBy: 2)
         XCTAssertTrue(tab.waitForExistence(timeout: 60), "the tab bar")
         XCTAssertEqual(app.tabBars.buttons.count, 4, "four tabs")
+        // the app opens on the Device tab once an image is installed, else
+        // on Images
+        let installed = !fresh && ProcessInfo.processInfo.environment["VAN_UI_GUEST"] == "1"
+        let home = app.tabBars.buttons.element(boundBy: installed ? 2 : 0)
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == 1"), object: home)
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 30), .completed,
+                       installed ? "opened on the Device tab" : "opened on the Images tab")
         XCTAssertEqual(tab.label, language.labels.deviceTab, "the Device tab in \(language.rawValue)")
         tab.tap()
         return app
@@ -148,6 +155,16 @@ final class HomeUITests: XCTestCase {
     @MainActor
     private func scrollTo(_ app: XCUIApplication, _ e: XCUIElement) {
         Self.reveal(app, e)
+    }
+
+    /// Scrolls back up until `e` (a row near the top) is on screen: the
+    /// page is long, longer still at accessibility text sizes
+    @MainActor
+    private static func revealUp(_ app: XCUIApplication, _ e: XCUIElement) {
+        for _ in 0..<15 where !(e.exists && e.isHittable) {
+            app.swipeDown()
+        }
+        XCTAssertTrue(e.exists && e.isHittable, "on screen again: \(e)")
     }
 
     /// The first number in a label ("4 vCPUs", "4 个 vCPU")
@@ -231,8 +248,7 @@ final class HomeUITests: XCTestCase {
         reveal(app, backup)
         let state = DeviceState(vcpus: vcpus, vcpusDefault: isDefault, resolutionRow: row,
                                 resolution: resolution.label, backup: backup.value as? String)
-        app.swipeDown()
-        app.swipeDown()
+        revealUp(app, element(app, "device.editSystem"))
         return state
     }
 
@@ -347,7 +363,10 @@ final class HomeUITests: XCTestCase {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'resolution.' AND identifier != 'resolution.save' AND identifier != 'resolution.cancel'"))
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "the Resolution sheet")
         shot("resolution sheet", language)
-        let other = try XCTUnwrap(rows.allElementsBoundByIndex.first { !$0.isSelected }, "a display not chosen")
+        XCTAssertTrue(app.buttons["resolution.fit"].exists, "Fit this screen offered")
+        // a fixed display not chosen (its size is the Device tab's row)
+        let other = try XCTUnwrap(rows.allElementsBoundByIndex.first { !$0.isSelected && $0.identifier != "resolution.fit" },
+                                  "a fixed display not chosen")
         let otherID = other.identifier
         other.tap()
         app.buttons["resolution.save"].tap()
@@ -387,8 +406,7 @@ final class HomeUITests: XCTestCase {
         let erase = app.buttons["device.erase"]
         scrollTo(app, erase)
         if !erase.isEnabled {
-            app.swipeDown()
-            app.swipeDown()
+            Self.revealUp(app, element(app, "device.details"))
             element(app, "device.details").tap()
             let prepare = app.buttons["device.prepare"]
             XCTAssertTrue(prepare.waitForExistence(timeout: 10), "the boot plan, not prepared")
@@ -423,8 +441,7 @@ final class HomeUITests: XCTestCase {
         XCTAssertEqual(storage.label, used, "the data is kept")
 
         // the boot plan's details and the About sheet
-        app.swipeDown()
-        app.swipeDown()
+        Self.revealUp(app, details)
         details.tap()
         let prepareButton = app.buttons.matching(NSPredicate(format: "identifier IN {'device.prepare', 'device.prepareAgain'}"))
         XCTAssertTrue(prepareButton.firstMatch.waitForExistence(timeout: 10), "the boot plan")
@@ -485,9 +502,7 @@ final class HomeUITests: XCTestCase {
         shot("device AX", language)
         scrollTo(large, element(large, "device.erase"))
         shot("device AX scrolled", language)
-        large.swipeDown()
-        large.swipeDown()
-        large.swipeDown()
+        Self.revealUp(large, element(large, "device.editSystem"))
         element(large, "device.editSystem").tap()
         XCTAssertTrue(element(large, "system.vcpus").waitForExistence(timeout: 10))
         shot("system sheet AX", language)

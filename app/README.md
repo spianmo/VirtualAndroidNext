@@ -320,19 +320,21 @@ A device build with the guest's frameworks boots an installed image in
 the app's process (`GuestSession`, `runtime/README.md`, The in-process
 guest), development-signed with both kernel entitlements (Signing).
 
-- Start (Device tab, section Android) prepares the image's instance with
-  the launch options of Settings (`AppModel.prepareBootPlan`; the device's
-  data is kept) and boots it with the runtime's defaults: 4 vCPUs (an
-  iPhone 17 Pro Max has 6 cores), RAM 0 (boot.json's, capped under the
-  memory limit), the
+- Start (the Device tab's floating bar) prepares the image's instance
+  with the current launch options (Launch options, under Contracts;
+  `AppModel.prepareBootPlan`; the device's data is kept) and boots it with
+  the device's vCPUs and RAM, by default the runtime's: 4 vCPUs (an iPhone
+  17 Pro Max has 6 cores), RAM 0 (boot.json's, capped under the memory
+  limit), the
   read-only disks in host windows and the instance's working set;
   SELinux as delivered (enforcing unless the bring-up option is on). The
   guest screen (Guest screen, under Contracts) opens full screen: the
   state while it starts and boots, then the display; Stop cuts the
   guest's power (`van_vm_stop()`; while the instance is still being
   prepared it ends the start there, before the boot); Close leaves the
-  guest running (Show Android on the Device tab opens it again). Prepare,
-  Prepare again and Reset are disabled while a guest runs. A failure
+  guest running (Show Android on the Device tab opens it again). Prepare
+  and Prepare again (the boot plan) and Erase are disabled while a guest
+  runs. A failure
   shows its reason and the log bundle's export.
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
@@ -952,7 +954,10 @@ app now (`os_proc_available_memory()`, the runtime's input and rule:
 size or refuse to start, orange when it fits with less than 512 MiB
 beside it (`Model/DeviceResources.swift`); not while Android runs, which
 holds that memory, nor in the Simulator, which has no limit. The
-Resolution sheet chooses the display of every device (Launch options).
+Resolution sheet chooses the display of every device (Launch options):
+Fit this screen first (its size and density as the measured screen gives
+them), then the fixed ones; Save keeps the choice (`chosenSkin`), as the
+guest screen's settings do.
 
 The Boot plan row opens `van_img_prepare`'s result for the instance:
 Prepare writes the boot inputs with the launch options above; the screen
