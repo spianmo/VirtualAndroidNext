@@ -210,9 +210,9 @@ struct BootPlanSections: View {
                 HStack {
                     Text(plan.selinux)
                     if selinuxNote != nil {
-                        Badge(text: "ignored", color: .secondary)
+                        Badge(verbatim: "ignored", color: .secondary)
                     } else if plan.selinux == "permissive" {
-                        Badge(text: "bring-up", color: .orange)
+                        Badge(verbatim: "bring-up", color: .orange)
                     }
                 }
             }
@@ -267,7 +267,7 @@ struct BootPlanSections: View {
                     HStack {
                         Text("\(disk.slot)  \(disk.role)").font(.body.monospaced())
                         Spacer()
-                        Badge(text: disk.readOnly ? "read-only" : "read-write",
+                        Badge(verbatim: disk.readOnly ? "read-only" : "read-write",
                               color: disk.readOnly ? .secondary : .blue)
                     }
                     Text("\(URL(fileURLWithPath: disk.path).lastPathComponent) · virtio-mmio 0x"

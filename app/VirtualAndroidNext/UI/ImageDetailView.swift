@@ -24,10 +24,10 @@ struct ImageDetailView: View {
                     Text(image.tagLabel).foregroundStyle(.secondary)
                     HStack(spacing: 4) {
                         SupportBadge(tier: image.tier)
-                        Badge(text: image.pageSizeLabel)
-                        if image.preview { Badge(text: "Preview", color: .purple) }
+                        Badge(verbatim: image.pageSizeLabel)
+                        if image.preview { Badge(verbatim: "Preview", color: .purple) }
                         if image.id == model.snapshot?.defaultImage?.id {
-                            Badge(text: "Default", color: .accentColor)
+                            Badge(verbatim: "Default", color: .accentColor)
                         }
                     }
                 }

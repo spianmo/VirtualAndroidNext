@@ -77,9 +77,9 @@ struct InstalledRow: View {
             HStack(spacing: 4) {
                 SupportBadge(tier: image.tier)
                 if image.verified {
-                    Badge(text: "SHA-1 verified", color: .green)
+                    Badge(verbatim: "SHA-1 verified", color: .green)
                 } else {
-                    Badge(text: "Unverified", color: .red)
+                    Badge(verbatim: "Unverified", color: .red)
                 }
                 if let size {
                     Text(ByteFormat.string(size)).font(.caption).foregroundStyle(.secondary)

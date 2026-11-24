@@ -139,7 +139,7 @@ struct SelectedImageCard: View {
                     .accessibilityIdentifier("selectedImage.title")
                 Spacer()
                 if isDefault {
-                    Badge(text: "Default", color: .accentColor)
+                    Badge(verbatim: "Default", color: .accentColor)
                         .accessibilityIdentifier("selectedImage.default")
                 }
             }
@@ -154,7 +154,7 @@ struct SelectedImageCard: View {
             }
             HStack(spacing: 6) {
                 SupportBadge(tier: image.tier)
-                Badge(text: image.pageSizeLabel)
+                Badge(verbatim: image.pageSizeLabel)
                 Text("r\(image.revision) · \(ByteFormat.string(image.size))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -189,13 +189,13 @@ struct CatalogRow: View {
                 HStack(spacing: 4) {
                     SupportBadge(tier: image.tier)
                     if image.preview {
-                        Badge(text: "Preview", color: .purple)
+                        Badge(verbatim: "Preview", color: .purple)
                     }
                     if image.isExtension {
-                        Badge(text: "Extension", color: .indigo)
+                        Badge(verbatim: "Extension", color: .indigo)
                     }
                     if image.licenseWarning {
-                        Badge(text: "Restricted licence", color: .orange)
+                        Badge(verbatim: "Restricted licence", color: .orange)
                     }
                 }
                 if !image.supported {
