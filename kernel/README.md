@@ -702,7 +702,13 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   threads with TLS, fork copy-on-write, mmap/mprotect, vfork+exec; ptrace
   regsets, and every register (x18 included) written at a breakpoint and
   read back across a traced syscall's entry and exit stops; the auxiliary
-  vector. It is the same in every mode.
+  vector; a seccomp filter's `SECCOMP_RET_TRAP` as a sandbox's SIGSYS
+  handler (Chromium's) checks it: `si_code` `SYS_SECCOMP`, `si_errno`
+  the filter's data, `si_call_addr` and the frame's `pc` the instruction
+  after the SVC, `si_syscall` the frame's `x8`, `si_arch`
+  `AUDIT_ARCH_AARCH64`, `x0` the argument and the handler's `x0` the
+  syscall's result, and the filter's `instruction_pointer` that address
+  too. It is the same in every mode.
 - `k2test`, also native-correct (only the `--expect-*` values are
   guest-specific), checks: instruction fetches from anonymous read-write
   and read-only pages, the stack, after `mprotect` drops `PROT_EXEC`
@@ -873,6 +879,13 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   `x0 = orig_x0`, `x8 = __NR_restart_syscall` for restart blocks.
   `syscall(-1)` returns `-ENOSYS`; a skip requested by a tracer or seccomp
   leaves `x0` as set.
+- A task's user `pc` and `sp` (`KSTK_EIP()`, `KSTK_ESP()`) are those of
+  its register set, as on native arm64: seccomp's `instruction_pointer`,
+  the `si_call_addr` of its SIGSYS and audit's `ip=` are the `pc` after
+  the SVC, `/proc/<pid>/stat` of a dying task shows them, and SELinux's
+  `execstack` check (`vma_is_stack_for_current()`) finds the user's
+  stack. The saved kernel context of a task that is not running
+  (`KSTK_REG()`, `KSTK_EBP()`) is what stack traces and `wchan` read.
 - Faults: `SEGV_IS_FIXABLE` = data or instruction abort with a translation,
   access-flag or permission fault status; `FAULT_WRITE` = WnR and not cache
   maintenance. The thread's last fault (`thread.arch.faultinfo`, FAR and
