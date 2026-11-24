@@ -73,8 +73,9 @@ app/scripts/test.sh --simulator-only  # steps 1, 2 and 5
 2. `xcodegen generate --spec app/project.yml`.
 3. Model tests on macOS (scheme `VirtualAndroidNextMacTests`).
 4. App, unit-test and UI-test bundles for the iOS Simulator, then
-   `check-localization.py` on that build's extracted keys (Localization);
-   the app for the iOS device SDK, unsigned.
+   `check-localization.py` on that build's extracted keys (its
+   `Debug-iphonesimulator` objects; Localization); the app for the iOS
+   device SDK, unsigned.
 5. Scheme `VirtualAndroidNext` on an iPhone Simulator (`VAN_SIMULATOR` = a
    UDID or name, else the first available iPhone; built for testing, then
    tested): model tests and UI tests. `HomeUITests` expect the Device
@@ -113,10 +114,15 @@ libslirp in it); `app-localization` (tooling) runs
 and extracted keys (Localization). The model tests include
 `DeviceSettingsTests` (the System sheet's vCPU choices, guest RAM under
 the runtime's rule on `fit_guest_ram()`'s own cases and the slider's
-marks, per-device settings and their lenient decoding, an old
-settings.json, the backup exclusion, a device's storage usage, binary
-sizes), `InstallPipelineTests`' device tests (a device's RAM in boot.json,
-its vCPUs over `-VANVcpus`, its backup flag on the instance, Erase), `GuestInputTests` (the key maps against the
+marks, the notes' GiB, the slider's labels at large text, per-device
+settings and their lenient decoding (a broken entry alone dropped), an
+old settings.json, the backup exclusion, a device's storage usage, binary
+sizes, the Device features rows' switches and their state lines),
+`CatalogModelTests`' support reasons (each kind of the fixture's said in
+the app's words), `InstallPipelineTests`' device tests (a device's RAM in
+boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
+Erase, the opening tab's image before a silent repository's fetch ends),
+`GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
@@ -893,7 +899,9 @@ passed by `Images.prepare` but have no setting.
 ### Device screen
 
 The Device tab is the app's home: the app opens on it once an image is
-installed (on the Images tab before). Its large title is the app's name,
+installed (on the Images tab before), decided once the store is listed,
+before the catalog's fetch (`AppModel.start(opened:)`: a slow or silent
+repository does not hold it). Its large title is the app's name,
 an info button opens the About sheet (version, the device's image and
 profile, the licences and the embedded software's notices), and the page
 is cards (`UI/Device/`, one file each):
@@ -917,10 +925,16 @@ is cards (`UI/Device/`, one file each):
   permission (not in the Simulator, whose camera and microphone are
   synthetic), in use while Android runs and has it (the start's plan),
   not in this run when switched on after the start, or that iOS asks at
-  the next start. Speaker, Motion sensors (accelerometer, gyroscope,
-  magnetometer, barometer) and Vibration have no switch yet and say
-  Always on (`DeviceFeature.switched` is the table of these rows: a
-  switch the device's settings gain is named there by its key path).
+  the next start (`DeviceFeatures.state`, `Model/DeviceFeatures.swift`).
+  Speaker, Motion sensors (accelerometer, gyroscope, magnetometer, and
+  the barometer where iOS allows Motion & Fitness: when it does not, the
+  row says the barometer is off in iOS's Settings, with Open Settings)
+  and Vibration have no switch yet and say Always on
+  (`DeviceFeatures.switches` names the rows' switches, each the
+  `GuestPeripheralSwitches` field of the row's name: a switch the
+  device's settings gain becomes its row's by one entry there). At
+  accessibility text sizes a row's switch or Always on goes under its
+  title.
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -954,7 +968,9 @@ app now (`os_proc_available_memory()`, the runtime's input and rule:
 `fit_guest_ram()`, The guest on the iPhone): red when it would lower the
 size or refuse to start, orange when it fits with less than 512 MiB
 beside it (`Model/DeviceResources.swift`); not while Android runs, which
-holds that memory, nor in the Simulator, which has no limit. The
+holds that memory, nor in the Simulator, which has no limit. The notes
+under the sliders give sizes in GiB as the slider does, rounded down to a
+tenth (`ByteFormat.gibibytes(mib:)`). The
 Resolution sheet chooses the display of every device (Launch options):
 Fit this screen first (its size and density as the measured screen gives
 them), then the fixed ones; Save keeps the choice (`chosenSkin`), as the
@@ -986,7 +1002,8 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.changeResolution`, `device.storage`, `device.details`,
 `device.peripheral.<camera, microphone, location, network>` (the
 switches; `.state` their state lines), `device.peripheral.<speaker,
-motion, vibration>`, `device.feature.<battery, fingerprint, clipboard,
+motion, vibration>` (`device.peripheral.motion.state` the barometer's
+line), `device.feature.<battery, fingerprint, clipboard,
 timezone, cellular, bluetooth>`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,
@@ -1001,8 +1018,12 @@ in `Support/Assets.xcassets` (`AccentColor`, #5146D9 light and #6A5AE0
 dark, a fill behind white text: the Start button, icon tiles, the
 slider's thumb; `AccentText`, #5146D9 light and #B4ADFF dark, text,
 symbols and every control's tint, which the root view sets, so switches,
-links and toolbar buttons take it); the grouped backgrounds; the cards'
-corners (those of the system's inset grouped lists: 26 pt on iOS 26, 10 pt
+links and toolbar buttons take it; a prominent button, white on its tint,
+sets `Theme.accent` itself); the warning and danger colours (`Warning`,
+#B5500A light and #FF9230 dark; `Danger`, #C9261F light and #FF6961
+dark: readable as small text on the cards, at least 4.5:1, for the notes,
+the slider's marks and their labels, errors and badges); the grouped
+backgrounds; the cards' corners (those of the system's inset grouped lists: 26 pt on iOS 26, 10 pt
 before); row, tile and target sizes. Liquid Glass (`glassProminent`,
 `glass`, `safeAreaBar`) on iOS 26, materials and bordered styles before.
 
@@ -1020,16 +1041,16 @@ catalog key), `verbatim:` variants take data:
 | `IconTile` | `(systemImage:style:)`, style `.accent`, `.destructive`, `.neutral`, `.warning` | an SF Symbol on a tinted rounded square (growing with the text up to half again its size) |
 | `UsageBar` | `(fraction:tint:)` | a thin bar of how full something is |
 | `ValueRow` | `(systemImage:title:value:progress:tile:valueIdentifier:) { accessory }` | tile, title, value, optional bar, a trailing accessory (under the text at accessibility sizes) |
-| `ToggleRow` | `(systemImage:title:isOn:footnote:tile:identifier:) { status }`, or `footnoteText: Text?` | tile, title, switch; a footnote under the title and an optional status line under it |
+| `ToggleRow` | `(systemImage:title:isOn:footnote:tile:identifier:) { status }`, or `footnoteText: Text?` | tile, title, switch (under the title at accessibility sizes); a footnote under the title and an optional status line under it |
 | `StatusLine` | `(_ text:, systemImage:tint:linkTitle:action:)` | an icon in the status colour and a secondary text, an optional link button (such as Open Settings) |
-| `DisclosureRowLabel` | `(systemImage:title:value:tile:)` | a row that leads somewhere (a chevron) |
+| `DisclosureRowLabel` | `(systemImage:title:value:tile:)` | a row that leads somewhere (a chevron); the value under the title at accessibility sizes |
 | `EmptyStateCard` | `(systemImage:title:message:actionTitle:actionIdentifier:action:)` | a screen with nothing to show yet |
 | `CapsuleButton` | `(_ title:, role:action:)` | a row's action: tinted capsule, at least 88 pt wide (scaled), so a card's actions line up |
 | `TintedCapsuleStyle` | `(tint:)` | its style, also for a `Menu`'s label |
-| `PrimaryCapsuleButton` | `(_ title:, systemImage:action:)` | the screen's main action, full width |
+| `PrimaryCapsuleButton` | `(_ title:, systemImage:action:)` | the screen's main action, full width, about 50 pt high |
 | `RoundIconButton` | `(systemImage:label:role:action:)` | a round symbol button |
-| `.floatingBar { }` | view modifier | the bar of the main actions at the bottom, the content scrolling under it |
-| `TickSlider` | `(index:ticks: [Tick(label:level:)], minimumIndex:accessibilityLabel:valueText:)`, level `.normal`, `.warning`, `.danger` | a stepped slider: ticks (labelled ones major), orange and red ranges, hatched ticks below the minimum, a VoiceOver adjustable; every other label left out at accessibility sizes |
+| `.floatingBar { }` | view modifier | the bar of the main actions at the bottom, 10 pt above the tab bar, the content scrolling under it |
+| `TickSlider` | `(index:ticks: [Tick(label:level:)], minimumIndex:accessibilityLabel:valueText:)`, level `.normal`, `.warning`, `.danger` | a stepped slider: ticks (labelled ones major), orange and red ranges, hatched ticks below the minimum, a VoiceOver adjustable; at accessibility sizes the first, last and selected labels and no two others side by side (`SliderLabels.shown`) |
 | `Badge`, `SupportBadge` | `(_ text:, color:)`, `(tier:)` | small capsule labels |
 
 ### Localization
@@ -1044,8 +1065,13 @@ are the English text as the compiler extracts it
 (`SWIFT_EMIT_LOC_STRINGS`): SwiftUI's `Text`, `Button`, `Label`, ... and
 the app's components with a literal, `String(localized:)` and
 `LocalizedStringResource` in the model; counts have English plural
-variations. Not translated: data (image tags, paths, sizes, the images
-library's and the runtime's messages, the licences), marked
+variations. The images library's reasons why an image is not supported
+are said in the app's words (`Model/SupportReason.swift`, by the start of
+the library's text: ABI, page size, API level, no profile, form factor,
+a profile that marks its API unsupported; another reason, a profile's
+own note, as the library has it). Not translated: data (image tags,
+paths, sizes, the images library's other and the runtime's messages,
+the licences), marked
 `// i18n-verbatim` where a literal is data, and the session log's lines
 (`GuestSession`, the host bridges). Sizes are formatted for the
 locale (`ByteFormat`: decimal units for files, binary units for RAM and
@@ -1054,13 +1080,19 @@ disks).
 `scripts/check-localization.py --source <checkout> [--stringsdata
 <objroot>]` checks that every catalog entry has a translated `zh-Hans`
 value with the key's format specifiers (and English plural variations
-theirs), that no natural-language literal of the app's Swift files misses
-the localizing calls (the guest screen's, the guest session's and the
-host bridges' files left out: their literals are mostly the session
-log's), and, with a build's object directory, that every key the
-compiler extracted from the app's sources is in the catalog and no entry
-is stale. `test.sh` runs it
-on the Simulator build; `app-localization` is its tooling test.
+theirs) that is Chinese (not the English copied, with a Chinese
+character; a short list of technical keys, units and names excepted),
+that `InfoPlist.xcstrings` has exactly the localizable keys of
+`Info.plist` (the usage strings and the bundle's names) with the plist's
+English (iOS shows the catalog's: a usage string is changed in
+`Info.plist` and `InfoPlist.xcstrings` together), that no natural-language
+literal of the app's Swift files misses the localizing calls (the guest
+screen's, the guest session's and the host bridges' files left out: their
+literals are mostly the session log's), and, with one configuration's
+object directory, that every key the compiler extracted from the app's
+sources is in the catalog and no entry is stale (a .stringsdata of a
+removed source is left out). `test.sh` runs it on the Simulator build;
+`app-localization` is its tooling test.
 
 ### Guest screen
 
@@ -1209,7 +1241,10 @@ the unit and UI tests pass there (`test.sh --simulator-only`, The guest
 on the Simulator): the library's, the Device tab's in English and
 Chinese (`HomeUITests`), and the guest's with the dialer from a tap, text
 typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
-and committed. The Device tab's cards and sheets and the Chinese text
+and committed; except `GuestBridgesUITests`, which fails at its start on
+this tree (`GuestStart` waits for the `guest.state` identifier, which the
+guest screen no longer has), so `test.sh --simulator-only` with
+`VAN_UI_GUEST_IMAGE` exits 1 before its result checks. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
 
@@ -1220,11 +1255,13 @@ checked). Not yet in the iOS app: the app's background beyond the
 display (no frame is presented there and the host bridges pause, but the
 guest is not quiesced when the app leaves the foreground, and nothing
 stops it when the app ends; iOS suspends it: H1). The host bridges pass
-`GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
-`GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
-location, the accelerometer of the turned Simulator with the guest screen
-portrait, the battery, the time zone, a guest vibration at the app's
-haptics, the WebView licences without an ANR); not run on an iPhone yet:
+`GuestBridgesTests` (macOS and the Simulator); `GuestBridgesUITests` (the
+synthetic camera's preview, the Simulator's location, the accelerometer
+of the turned Simulator with the guest screen portrait, the battery, the
+time zone, a guest vibration at the app's haptics, the WebView licences
+without an ANR) passed in the Simulator before the guest screen's
+identifiers changed and fails at its start now (above); not run on an
+iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost), Core
 Motion's axes and rates, Core Location, the permission prompts, the
 fingerprint button with Face ID, the microphone and speaker (latency,
