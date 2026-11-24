@@ -3855,7 +3855,7 @@
       }
     },
     "Touch Android's fingerprint sensor" : {
-      "comment" : "Face ID's prompt",
+      "comment" : "Face ID or Touch ID's reason when the panel's fingerprint key is touched",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

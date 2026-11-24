@@ -67,6 +67,7 @@ __attribute__((visibility("default"))) int van_gfx_get_info(VanGfxInfo* info)
     std::snprintf(info->renderer, sizeof(info->renderer), "fake");
     std::snprintf(info->version, sizeof(info->version), "fake");
     info->read_color_buffer_dma = g_state.config.shared_slots && g_state.config.dma_host_addr ? 1 : 0;
+    info->opengles_pipes = g_state.open_pipes;
     return 0;
 }
 
@@ -86,6 +87,16 @@ __attribute__((visibility("default"))) int van_gfx_write_png(const char*, const 
                                                              uint32_t)
 {
     return -1;
+}
+
+__attribute__((visibility("default"))) int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi)
+{
+    if (g_state.refuse_set_display || g_state.open_pipes || !g_state.inits || g_state.teardowns) return -1;
+    g_state.set_displays++;
+    g_state.display_width = width;
+    g_state.display_height = height;
+    g_state.display_dpi = dpi;
+    return 0;
 }
 
 }  // extern "C"

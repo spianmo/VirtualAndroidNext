@@ -15,8 +15,14 @@
 //          van_vm_destroy(), and none reaches a file opened after the stop.
 //          The carriers still spin: the process ends without its exit
 //          handlers.
+//   fatal  a run of the image's fatal mode on 2 vCPUs (vCPU 1 panics):
+//          FAILED within 10 s with "the kernel panicked: <the message>"
+//          as van_vm_info's error, the process alive; then, with the
+//          instance's command line changed, van_vm_start() again: the
+//          image's checks run, STOPPED with their result (before the
+//          run's end a panic ended the process with SIGABRT)
 //
-//   van-runtime-test-vm-image <kernel package> mask|stuck
+//   van-runtime-test-vm-image <kernel package> mask|stuck|fatal
 //
 // The instance and its logs go below VAN_TEST_SCRATCH (else a temporary
 // directory).
@@ -130,10 +136,15 @@ size_t wait_lines(const std::string& log, size_t after, Clock::time_point deadli
     }
 }
 
-van_vm* create(const std::string& package, const std::string& dir, const char* cmdline, uint64_t vcpus)
+void write_boot(const std::string& dir, const char* cmdline)
 {
     std::ofstream(dir + "/instance/boot.json")
         << "{\"format\": 2, \"ram_mib\": 4, \"kernel_cmdline\": \"" << cmdline << "\"}\n";
+}
+
+van_vm* create(const std::string& package, const std::string& dir, const char* cmdline, uint64_t vcpus)
+{
+    write_boot(dir, cmdline);
     const std::string instance = dir + "/instance", logs = dir + "/logs";
     van_vm_options o{};
     o.size = sizeof(o);
@@ -257,14 +268,70 @@ int mask_test(const std::string& package)
     _exit(rc);
 }
 
+int fatal_test(const std::string& package)
+{
+    const std::string dir = scratch_dir("fatal");
+    if (dir.empty()) return 1;
+    van_vm* vm = create(package, dir, "fatal", 2);
+    if (!vm) return 1;
+    Event failed{};
+    if (!wait_state(VAN_VM_FAILED, 0, Clock::now() + std::chrono::seconds(10), &failed)) {
+        std::fprintf(stderr, "FAIL: the panic did not fail the run within 10 s\n");
+        return 1;
+    }
+    van_vm_info info{};
+    info.size = sizeof(info);
+    van_vm_get_info(vm, &info);
+    std::fprintf(stderr, "fatal: state %d, exit status %lld, error \"%s\"\n", info.state,
+                 static_cast<long long>(info.exit_status), info.error);
+    const char* want = "the kernel panicked: van-kernel-test: the stand-in panics on vCPU 1";
+    if (info.state != VAN_VM_FAILED || info.exit_status != -1 || std::strcmp(info.error, want) != 0) {
+        std::fprintf(stderr, "FAIL: the guest did not fail with the panic's message (%s)\n", want);
+        return 1;
+    }
+    const std::string log = read_file(dir + "/logs/kernel.log");
+    if (log.find("Kernel panic - not syncing: van-kernel-test: the stand-in panics on vCPU 1") == std::string::npos) {
+        std::fprintf(stderr, "FAIL: no panic line in kernel.log\n");
+        return 1;
+    }
+    // the same guest again, now with the image's checks
+    write_boot(dir, "");
+    size_t from = 0;
+    {
+        std::lock_guard lock(g_events.mu);
+        from = g_events.all.size();
+    }
+    char error[512] = {};
+    if (van_vm_start(vm, error, sizeof(error)) != 0) {
+        std::fprintf(stderr, "FAIL: van_vm_start after the panic: %s\n", error);
+        return 1;
+    }
+    Event stopped{};
+    if (!wait_state(VAN_VM_STOPPED, from, Clock::now() + std::chrono::seconds(60), &stopped)) {
+        std::fprintf(stderr, "FAIL: no STOPPED of the run after the panic within 60 s\n");
+        return 1;
+    }
+    std::fprintf(stderr, "fatal: the next start ran the image's checks: 0x%llx\n",
+                 static_cast<unsigned long long>(stopped.detail));
+    if (stopped.detail <= 0) {
+        std::fprintf(stderr, "FAIL: the run after the panic did not halt with the checks\n");
+        return 1;
+    }
+    van_vm_destroy(vm);
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || (std::strcmp(argv[2], "mask") != 0 && std::strcmp(argv[2], "stuck") != 0)) {
-        std::fprintf(stderr, "usage: van-runtime-test-vm-image <kernel package> mask|stuck\n");
+    if (argc != 3 || (std::strcmp(argv[2], "mask") != 0 && std::strcmp(argv[2], "stuck") != 0 &&
+                      std::strcmp(argv[2], "fatal") != 0)) {
+        std::fprintf(stderr, "usage: van-runtime-test-vm-image <kernel package> mask|stuck|fatal\n");
         return 2;
     }
     if (std::strcmp(argv[2], "stuck") == 0) stuck_test(argv[1]);
+    if (std::strcmp(argv[2], "fatal") == 0) return fatal_test(argv[1]);
     return mask_test(argv[1]);
 }

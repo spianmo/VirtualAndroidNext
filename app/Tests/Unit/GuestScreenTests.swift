@@ -130,7 +130,8 @@ final class GuestScreenTests: XCTestCase {
 
     /// The panel collapses after its idle time and at a touch on the
     /// display, opens at a touch on it, never collapses by itself under
-    /// VoiceOver and not by the timer while something holds it
+    /// VoiceOver and not by the timer while something holds it, and stays
+    /// collapsed when a hold that closed it ends
     func testPanelCollapse() {
         var p = GuestPanelState(now: 100)
         XCTAssertTrue(p.expanded)
@@ -151,18 +152,26 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertFalse(p.expanded, "a touch on the display")
 
         // held (its menu, a drag, the settings sheet): not by the timer, but
-        // by a touch on the display
+        // by a touch on the display; let go, the timer starts anew
         p.interact(at: 300)
-        p.held = true
+        p.hold(true, at: 300)
         XCTAssertNil(p.deadline)
         p.tick(at: 1000)
         XCTAssertTrue(p.expanded)
-        p.held = false
-        p.interact(at: 1000)
-        XCTAssertEqual(p.deadline, 1004)
-        p.held = true
+        p.hold(false, at: 1000)
+        XCTAssertTrue(p.expanded)
+        XCTAssertEqual(p.deadline, 1004, "the time anew from the release")
+        p.hold(true, at: 1001)
         p.displayTouched()
         XCTAssertFalse(p.expanded)
+        // a swipe towards the edge (a drag holds the panel, then closes it):
+        // the release leaves it collapsed
+        p.interact(at: 2000)
+        p.hold(true, at: 2000)
+        p.displayTouched()
+        p.hold(false, at: 2000.5)
+        XCTAssertFalse(p.expanded, "closed by the swipe, not opened by its release")
+        XCTAssertNil(p.deadline)
 
         // VoiceOver: never by itself
         var v = GuestPanelState(now: 0)

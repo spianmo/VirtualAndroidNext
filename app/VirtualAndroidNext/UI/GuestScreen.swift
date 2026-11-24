@@ -25,7 +25,6 @@ struct GuestScreen: View {
     @State private var composition = ""
     @State private var settingsShown = false
     @State private var displayTouches = 0
-    @State private var restarting = false
     @State private var iconAngle = 0.0
     @StateObject private var stats = GuestStatsMonitor()
 
@@ -78,9 +77,6 @@ struct GuestScreen: View {
         .onAppear { stats.session = session }
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
-            guard restarting, phase == .stopped || phase == .failed else { return }
-            restarting = false
-            if phase == .stopped { model.restartGuest(session) }
         }
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
@@ -169,10 +165,10 @@ struct GuestScreen: View {
             session.press(GuestKeys.power)
         case .restart:
             settingsShown = false
-            if session.isActive {
-                restarting = true
-                session.stop()
-            } else {
+            // the session holds the restart: it goes on if this screen closes
+            let model = self.model, session = self.session
+            session.restart { [weak model, weak session] in
+                guard let model, let session else { return }
                 model.restartGuest(session)
             }
         case .stop:
