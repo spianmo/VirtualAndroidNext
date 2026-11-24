@@ -15,7 +15,8 @@ check mount-binderfs mount -t binder binder /dev/binderfs -o stats=global
 # The Android options of the running kernel (CONFIG_IKCONFIG_PROC)
 k3_config_ok() {
 	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
-		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER; do
+		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER \
+		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM; do
 		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
 			{ echo "config: CONFIG_$o is not y"; return 1; }
 	done

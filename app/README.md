@@ -26,8 +26,15 @@ guest on the iPhone).
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalog (`Localizable.xcstrings`: English and Simplified Chinese) |
+| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
+| `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
+| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward) |
+| `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -94,13 +101,27 @@ iPhone Simulator); `app-viewer-build` (integration, macOS, a build with
 `van_vm`, the kernel package and the renderer) runs `build-viewer.sh` on
 the same build directory; `app-key-table` (tooling) compares the key
 lists; `app-notices` (tooling) runs `notices.py` on a made-up prefix,
-kernel image and bundles: `stage` writes every notice and refuses a prefix
-that lacks one, `check` fails a bundle without them (or without the
-kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
+kernel image, libslirp tree and bundles: `stage` writes every notice and
+refuses a prefix that lacks one, `check` fails a bundle without them (or
+without the kernel's, one of ANGLE's, or libslirp's for a `VanVM` with
+libslirp in it). The model tests include `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
+`GuestBridgesTests` (the host bridges without a guest: the sensor ids
+against `van/vm.h`'s, iOS's axes and units as Android's, the synthetic
+gravity of each orientation, the legacy orientation's degrees, NV12 to
+NV21, the synthetic camera's frame and the colours its bars decode to, its
+frames after the guest's start and none after its stop, the audio ring
+adapters and the tone, the decision before a boot (what is asked, the
+plan, the fingerprint's finger), the `van_vm_host` of a plan and its
+callbacks reaching the bridges with everything off after a run's end, the
+battery's, location's and haptics' conversions, the guest's vibrations
+through `vibrate` to the haptics on the main queue only while the runs
+last and in the foreground, a vibration still playing stopped once at the
+runs' end and in the background, the switches in
+`settings.json`, the prepare's time zone, a bounded wait),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
@@ -116,6 +137,9 @@ the composition, its position kept; its icons' angle;
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
 `Model`, `Guest` and `GuestVM`.
+the background and the last one shown on return); the model tests
+compile `Core`, `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s
+types through `Tests/VanVMTypes`, no guest).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -167,7 +191,12 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
   user-initiated activity, so App Nap does not throttle the guest's
   threads when its window is hidden.
 - The guest is the shared `GuestSession` (`VirtualAndroidNext/GuestVM/`),
-  as in the iOS app; the viewer's prepare is its own (above).
+  as in the iOS app; the viewer's prepare is its own (above), with the
+  Mac's time zone. Its host bridges (Host bridges) with every switch on:
+  the synthetic camera, the Mac's battery (its power sources; unknown
+  without one), the Mac's location (Core Location, after its prompt) and
+  microphone (after its prompt); no motion sensors (the guest's stay at
+  rest).
 - Display: a layer whose contents are the IOSurface of the frame the guest
   last posted, set only when a frame comes and when the display is
   attached (the session's last frame; no redraw timer; the guest's vsync
@@ -223,7 +252,10 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
 - `build-core.sh --runtime` builds one Release tree per SDK it is given a
   prefix for (`<core>/ios-device-runtime` with the `ios-device` preset,
   `<core>/ios-simulator-runtime` with `ios-simulator`; runtime/README.md,
-  iOS), the same kernel image in both, and makes
+  iOS), the same kernel image in both and libslirp, the guest's network
+  (`third_party/libslirp/fetch.sh` into its default cache, which needs the
+  network the first time; `VanVM.framework` links it: runtime/README.md,
+  The Wi-Fi), and makes
   `<core>/VanVM.xcframework` (`VanVM.framework` with `van/vm.h` and the
   module `VanVM`) and `<core>/VanKernel.xcframework` (the kernel package),
   each with the slices built (`ios-arm64`, `ios-arm64-simulator`), and
@@ -255,8 +287,10 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   banner); `gfxstream/` (Apache-2.0 `LICENSE`, `third_party/` licences,
   `patches/`, `source.env`, `build.env`) for `libgfxstream_backend.dylib`;
   `angle/` (BSD-3-Clause `LICENSE`, `third_party/<name>/` for each
-  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`. The app does not
-  show them yet.
+  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`; `libslirp/`
+  (BSD-3-Clause `LICENSE`, `COPYRIGHT`, `MIT-NOTICES`: the notice of each
+  of its MIT-licensed files, `SOURCE`: the pin) for the libslirp in
+  `VanVM.framework`. The app does not show them yet.
 - `install-device.sh` builds in a fresh derived-data directory, requires
   `codesign --verify --deep --strict`, every embedded item signed by the
   app's team and every embedded binary's notices (`notices.py check`),
@@ -309,6 +343,14 @@ guest), development-signed with both kernel entitlements (Signing).
   display stays on its edge. The screen edges' system gestures are
   deferred. Touches on the guest screen's control panel and its handles
   never reach the guest.
+  deferred. Below the display: Back, Home and Recents (the virtio keyboard's
+  KEY_BACK, KEY_HOME, KEY_APPSELECT), the fingerprint sensor (Host
+  bridges) and the keyboard button.
+- Orientation: the guest screen stays portrait whatever the device's
+  orientation (the app's other screens rotate): the guest's display is
+  the device's own, and Android rotates its content when its auto-rotate
+  is on (off in a new device; the guest's accelerometer follows the
+  device, Host bridges).
 - Input order and latency (`GuestInputLanes`): touches go to the guest on
   a lane of their own and never wait behind a paste (about 1.3 s or more
   each: the guest's clipboard, runtime/README.md, The in-process guest),
@@ -355,7 +397,9 @@ guest), development-signed with both kernel entitlements (Signing).
   ledger peak), `os_proc_available_memory()` and the thermal state
   (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
   frames shown, the app's scene phase
-  changes while a guest runs and the frames that came in the background; `screen.png` with `-VANReadbackPeriod`),
+  changes while a guest runs and the frames that came in the background,
+  the host peripherals' plan, the first vibrations and each bridge's
+  state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
 
 The developer path to a booting app, with a Mac that has the image
@@ -392,7 +436,9 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   read the runner's bundle on an iPhone; `-VANRepositoryURL
   uitest-repository`); the screenshots are exported to
   `<output dir>/attachments/`. Installing the test build keeps the app's
-  data.
+  data. The iPhone's current keyboard must be one of Apple's: XCUITest
+  types nothing on a keyboard extension, so with one the test fails
+  where `android` is typed (the field keeps its hint).
 - With `-VANAdbPort 5555` the guest's adb listens on the device's
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
@@ -427,8 +473,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   else it covers the keys), boots the Simulator again when it changed
   them, and passes `VAN_UI_PINYIN=1` to the test; the Simulator's
   language is not changed.
-- `test.sh` boots the Simulator, installs the app, clones the image
-  into its store (`Library/Application Support/VirtualAndroidNext/images/
+- `test.sh` boots the Simulator, installs the app, grants it the
+  location, microphone and motion permissions (`simctl privacy`; the
+  start would ask for them, Host bridges), sets the Simulator's location
+  to 51.477928, -0.001545 (`simctl location`, cleared at the end), clones
+  the image into its store (`Library/Application Support/VirtualAndroidNext/images/
   <name>` of the data container, `xcrun simctl get_app_container <udid>
   <bundle id> data`; an APFS clone takes no space) unless it is there, and
   runs the unit and UI tests. `GuestUITests` does what a user does,
@@ -495,6 +544,65 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   `GuestUITests` passed, not skipped, with every screenshot and no note
   that the composition was left out (xcodebuild counts a skipped test as
   passed). A hardware keyboard is
+  runs the unit and UI tests. `GuestUITests` does what a user does and
+  reads the guest's state through its adb forward (`GuestAdb.swift`, on
+  the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
+  Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
+  `nproc`); the launcher with the input focus (no dialog over it) and its
+  Phone icon laid out (uiautomator, every read from a dump written anew; a
+  screenshot); the guest screen closed (the chevron) and opened again
+  (Show Android), its display not black 2 s later though the idle launcher
+  posts no frame (a screenshot); a tap on the Phone icon
+  through the display's touches (at its pixel in the guest's display
+  size, `wm size`: Settings' Display), the dialer with the focus (a
+  screenshot); a tap on the dialer's search field, a focused text field;
+  the keyboard button, the iOS keyboard shown (the display shrinks above
+  it: any keyboard, also another app's keyboard extension, which XCUITest
+  does not list); `android` typed on it, the
+  field's text (keys); `世界` typed on it, the field's text then
+  `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
+  (the current keyboard Apple's Pinyin, as `test.sh` sets it;
+  `device-ui-test.sh --pinyin` on an iPhone whose current keyboard is: a
+  keyboard extension's keys are not XCUITest's) the keys n, i, h, a, o tapped
+  on the keyboard, their composition (`ni hao`) shown over the display and
+  nothing more in the field (three reads a second apart), then the
+  candidate 你好 tapped, the composition gone and the field
+  `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
+  keys compose nothing the test fails and names what the keyboard shows),
+  without it a note that the composition was not checked; the keyboard
+  button again, the keyboard hidden (the display as high as before); the
+  app in the background for 60 s (the home button) and back: the guest
+  screen with Running, the guest's boot completed and its boot id as
+  before, the launcher with the focus after the guest's Home key, and the
+  display presenting frames again (its count of presented frames higher
+  than when the app was back) and lit (a screenshot). Whether iOS
+  suspended the process meanwhile is not checked: in the three iPhone
+  runs (iOS 27.2) whose app logs were read, the app XCUITest launched was
+  not suspended (142-143 frames came in the background, the guest logged
+  on, no suspension in `kernel.log`). `GuestBridgesUITests` boots it as
+  well and reads the host bridges in the guest: `persist.sys.timezone` is
+  the Simulator's time zone; `vendor.qemu.sf.fake_camera` is `none`, the
+  ranchu camera provider lists 1 camera and Google's emulated one 0, and
+  Camera2's preview (its permissions granted, its first-run prompt
+  answered with photo locations on) shows the synthetic camera's bars
+  (`screencap`: each on at least 10000 pixels within 3 per channel; the
+  capture and a screenshot attached); Camera2's location request gives
+  the gps provider the Simulator's location (`dumpsys location`, within
+  1e-5); the device turned to landscape left, the accelerometer's recent
+  events (`dumpsys sensorservice`; Camera2's orientation listener keeps
+  it on) read the gravity along +x and the guest screen stays portrait (a
+  screenshot), upright again along +y; `dumpsys battery`'s level and AC
+  power are what `UIDevice` says (the Simulator's: unknown, 100 % on AC);
+  the runtime set the guest's `vibrate_input_devices` to 1, and a guest
+  vibration (`cmd vibrator_manager synced oneshot`), forwarded to the
+  input devices, shows on the guest screen as "1 vibration";
+  the licences screen (`android.settings.LICENSE`) opens in the HTML
+  viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
+  screenshot). Both tests allow a permission prompt if one shows
+  (`GuestStart`). `test.sh` then reads the result bundle
+  (`scripts/check-ui-results.py`): the run fails unless both passed, not
+  skipped, with every screenshot and no note that the composition was
+  left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
@@ -526,6 +634,105 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   N shell <command>`), `xcrun simctl io <udid> screenshot <png>` takes the
   Simulator's screen.
 
+## Host bridges
+
+The guest's peripherals that the device feeds (`VirtualAndroidNext/
+Bridges/`, through `van/vm.h`'s `van_vm_host` and its pushes;
+runtime/README.md, Host bridges). `GuestBridges` holds the bridges;
+`GuestSession` gives the guest a plan at each start and their pushes go
+to the run in progress.
+
+- Before the boot (after the prepare; the state "Settling the host's
+  peripherals"): the guest lists its cameras and sensors once per boot,
+  so the permissions are settled first. What the instance's switches
+  allow and the user has not answered is asked (the system's prompts,
+  each waited for up to 300 s; an unanswered one is off for this start);
+  then the plan (`GuestPeripheralDecision`): a camera listed only with
+  the camera permission (else none, and the guest shows its own test
+  camera), the microphone with its permission (else the guest records
+  silence), the location with When In Use (else no fix), the speaker
+  always, the network as switched. While the guest runs nothing asks. A
+  build without the guest asks nothing. `session.log` names the plan and
+  why something is off.
+- Switches (Device tab, Host peripherals; per instance, in
+  `settings.json`, each on by default): Camera, Microphone, Location,
+  Network; a change takes effect at the next start. The Device tab shows
+  the running guest's plan.
+- Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
+  front camera (270), each at 1280 x 720, 640 x 480 and 320 x 240; the
+  guest's start runs an `AVCaptureSession` (420f, the preset of the size),
+  `VTPixelTransferSession` crops and scales to the size, the chroma is
+  swapped to NV21 (full range) and pushed (`van_vm_camera_frame()`); its
+  stop ends the capture. Without camera hardware (the Simulator, macOS)
+  one synthetic back camera: colour bars (white, yellow, cyan, green,
+  magenta, red, blue, black, left to right), a black and white checker in
+  the top-left quarter and a blue square moving across the middle, at 30
+  frames a second (what `runtime/tests/bridges/test_host.cpp` draws).
+- Motion (`MotionBridge`): the guest's sensor ids are `van/vm.h`'s
+  (`GuestSensor`); the iPhone feeds the acceleration (Core Motion's, as
+  Android's: -iOS x 9.80665 m/s^2), the gyroscope and the calibrated
+  magnetic field (device motion; the raw field while it is uncalibrated),
+  the orientation (azimuth, pitch, roll from the attitude turned into
+  Android's east-north-up frame) and the pressure (the altimeter's kPa x
+  10, unless the motion permission was denied); the uncalibrated twins
+  follow in the runtime; each runs while the guest has it on, at its
+  period (at least 10 ms). The Simulator feeds the acceleration as the
+  gravity of the device's physical orientation (`UIDevice`; turning the
+  Simulator turns it), once a second and at each turn; macOS feeds none.
+- Location (`LocationBridge`): Core Location's fixes while the guest's
+  GNSS HAL has the location on (`van_vm_location_update()`; unknown
+  altitude, speed, bearing and accuracy as NaN).
+- Battery (`BatteryBridge`): `UIDevice`'s level and state (charging,
+  full) at the start and at each change (`van_vm_battery_set()`, which
+  later runs keep); unknown (the Simulator) shows as 100 % on AC.
+- Audio (`AudioBridge`): the guest's streams (`audio_stream`) start an
+  `AVAudioEngine`: the speaker pulls the guest's S16 frames on the render
+  thread (`van_vm_audio_read()`, real-time safe, silence for what is
+  missing), the microphone's tap converts to the stream's rate and
+  channels and pushes them (`van_vm_audio_write()`); the session is
+  `.playAndRecord` (speaker default, Bluetooth) while the microphone
+  records, else `.playback` mixing with others, with a 5 ms buffer;
+  interruptions, route and configuration changes start the engines again.
+  In the Simulator the microphone is a 300 Hz tone unless
+  `-VANSimulatorMic YES` (Debug builds) asks for the Mac's. The streams
+  are the board's sound card's (virtio-snd, from API 33: the guest's
+  audio HAL plays and records through it; runtime/README.md, Sound).
+- Network (the switch): on, the guest's Wi-Fi joins the host's access
+  point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
+  1; runtime/README.md, The Wi-Fi); off, its radio finds no network.
+- Fingerprint: the guest screen's fingerprint button touches the guest's
+  sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
+  ID or Touch ID passed (or at once where neither is set up), finger 2
+  when they failed, none when the check was cancelled.
+- Time zone: every prepare passes the device's (`TimeZone.current`) as
+  `timezone` (Launch options), which the guest takes as
+  `persist.sys.timezone`.
+- Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
+  `vibrate` (van_vm_host version 2), so the runtime sets the guest's
+  `vibrate_input_devices` to 1 once per instance (the only guest setting it
+  changes, approved by the user; runtime/README.md, Host bridges) and
+  Android's vibrations reach the app. The call (the device models' event
+  loop thread) hops to the main queue; there a vibration plays while the
+  start's runs last (`GuestSession` opens the haptics at the boot and
+  closes them when the guest stops, fails or is freed) and the app is in
+  the foreground, and is dropped otherwise; the guest's stop (0 ms or
+  amplitude 0) stops the one playing, and the runs' end and the
+  background stop a vibration that may still play. `HapticsBridge`
+  plays a Core Haptics continuous event (amplitude 1-255 as its
+  intensity, at most 30 s, also for a vibration until stopped;
+  `UIImpactFeedbackGenerator` without Core Haptics; nothing where the
+  device has no haptics, as the Simulator and a Mac, where it only
+  counts). The guest screen's status shows how many played since the
+  start; `session.log` has a line of each of a start's first 10
+  vibrations and then of every 100th (`vibration N: 300 ms at amplitude
+  200, played`, or dropped with why: no run, in the background) and the
+  counts at the end.
+- Background and the end of a run: in the background the camera,
+  motion, location and audio pause and come back with what the guest has
+  on, and no vibration plays; when the guest stops or fails every bridge
+  is off (the runtime's balanced offs, and the session's own for what they
+  missed); the last state of each is in `session.log`.
+
 ## Signing
 
 - Simulator: no team, no entitlements (the Simulator's processes have no
@@ -551,6 +758,7 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
 Application Support/VirtualAndroidNext/   (excluded from backup)
   settings.json            repository, RAM, userdata size, launch options, selection, filters,
                            the guest screen's metrics
+                           the instances' host peripheral switches
   images/                  the image store of images/README.md
     licenses.json          accepted licences (id, SHA-1 of the text)
     <store-id>-r<rev>/     installed images
@@ -631,6 +839,7 @@ prepare delivers exactly the current ones:
 | Boot animation | on | off: `no_boot_animation` |
 | SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
+| (no setting) | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
 display that fills the guest screen: as wide as the screen's portrait
@@ -654,7 +863,9 @@ passed by `Images.prepare` but have no setting.
 ### Device screen
 
 Android: Start, Stop and the guest's state (The guest on the iPhone); a
-build without the guest's frameworks says so and Start is disabled. `van_img_prepare` writes the instance's boot inputs with the
+build without the guest's frameworks says so and Start is disabled. Host
+peripherals: the instance's switches and the running guest's plan (Host
+bridges). `van_img_prepare` writes the instance's boot inputs with the
 launch options above; the screen reads boot.json (format 2 only; another format is
 reported, not read) and shows the profile and tier, the SELinux mode as
 delivered (permissive marked as bring-up, or as ignored with a note on a
@@ -780,6 +991,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
+| `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
@@ -817,10 +1029,19 @@ The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not
 reached the guest in a test (only the decision which keys go is
 checked). Not yet in the iOS app: the app's background beyond the
-display (no frame is presented there, but the guest is not quiesced when
-the app leaves the foreground, and nothing stops it when the app ends;
-iOS suspends it: H1), a rotation of the guest's display, the host bridges
-beyond the clipboard.
+display (no frame is presented there and the host bridges pause, but the
+guest is not quiesced when the app leaves the foreground, and nothing
+stops it when the app ends; iOS suspends it: H1). The host bridges pass
+`GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
+`GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
+location, the accelerometer of the turned Simulator with the guest screen
+portrait, the battery, the time zone, a guest vibration at the app's
+haptics, the WebView licences without an ANR); not run on an iPhone yet:
+the real cameras (orientation, the front camera's mirroring, cost), Core
+Motion's axes and rates, Core Location, the permission prompts, the
+fingerprint button with Face ID, the microphone and speaker (latency,
+interruptions, routes), the Wi-Fi over the phone's own networks, the
+haptics on a device that has them.
 The download path is not
 tested on the device with the full image (the pushed image is). Downloads
 run in a foreground URLSession: leaving the app for long can interrupt a

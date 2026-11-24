@@ -13,7 +13,9 @@
 # iOS Simulator (--gfx-prefix-simulator, an iphonesimulator prefix) or for
 # both, each from one Release build tree of its SDK
 # (<core>/ios-device-runtime, <core>/ios-simulator-runtime) with the
-# renderer and the kernel image:
+# renderer, the kernel image and libslirp (the guest's network:
+# third_party/libslirp/fetch.sh into its default cache, which needs the
+# network once):
 #
 #   app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
 #       [--gfx-prefix <gfxstream prefix for iphoneos, with ANGLE>] \
@@ -32,9 +34,10 @@
 #                                   ANGLE's libGLESv2.dylib
 #   <core>/ios-<sdk>-notices/       the notices of all of them (the project's
 #                                   licence, the kernel's NOTICE with its
-#                                   source, gfxstream's and ANGLE's licences;
-#                                   scripts/notices.py stage), which the app
-#                                   embeds as Acknowledgements/
+#                                   source, gfxstream's, ANGLE's and
+#                                   libslirp's licences; scripts/notices.py
+#                                   stage), which the app embeds as
+#                                   Acknowledgements/
 #
 # A --runtime run removes the slice it does not build, so the guest's
 # frameworks of a core are of one revision. <core> is
@@ -143,13 +146,17 @@ echo "build-core: $xcf"
 [ "$runtime" = yes ] || exit 0
 
 # ---- the guest's libraries (--runtime) ---------------------------------------------
+# libslirp of the pin (the guest's network, linked into VanVM.framework)
+slirp=$("$root/third_party/libslirp/fetch.sh" </dev/null | sed -n 's/^libslirp: //p' | tail -n 1)
+[ -f "$slirp/.van-pin" ] || { echo "build-core: no libslirp tree (third_party/libslirp/fetch.sh)" >&2; exit 1; }
+
 # runtime_slice <device|simulator> <preset> <gfxstream prefix of its SDK>
 runtime_slice() {
     local sdk=$1 preset=$2 gfx_prefix=$3
     local rt="$out/ios-$sdk-runtime" stage="$out/ios-$sdk-frameworks" renderer="$out/ios-$sdk-renderer"
     build_slice "ios-$sdk-runtime" "van_vm van_kernel_package van_gfx" --preset "$preset" \
         -DCMAKE_BUILD_TYPE=Release -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
-        -DVAN_GFXSTREAM_PREFIX="$gfx_prefix" -DVAN_KERNEL_IMAGE="$kernel"
+        -DVAN_GFXSTREAM_PREFIX="$gfx_prefix" -DVAN_KERNEL_IMAGE="$kernel" -DVAN_LIBSLIRP_SOURCE="$slirp"
     rm -rf "${stage:?}"
     mkdir -p "$stage"
     cp -R "$rt/runtime/VanVM.framework" "$rt/runtime/VanKernel.framework" "$stage/"
@@ -172,7 +179,7 @@ EOF
     "$timeout" 60 install_name_tool -add_rpath @loader_path "$renderer/libvan_gfx.dylib" </dev/null
     echo "build-core: $renderer"
     "$timeout" 300 python3 -I -B "$root/app/scripts/notices.py" stage --root "$root" \
-        --out "$out/ios-$sdk-notices" --kernel "$kernel" --gfx-prefix "$gfx_prefix" </dev/null
+        --out "$out/ios-$sdk-notices" --kernel "$kernel" --gfx-prefix "$gfx_prefix" --slirp "$slirp" </dev/null
 }
 
 # drop_slice <device|simulator>: the slice this run does not build

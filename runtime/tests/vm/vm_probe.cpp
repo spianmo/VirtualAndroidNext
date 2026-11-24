@@ -4,18 +4,28 @@
 // runtime-vm-darwin (tests/vm/vm-test.py). It creates the guest with a
 // headless present sink (it keeps the last frame's surface and counts the
 // frames) and answers each command on standard input with one line on
-// standard output; events (state changes, the guest's clipboard) are lines
-// of their own. Text travels hex-encoded.
+// standard output; events (state changes, the guest's clipboard, the host
+// peripherals' callbacks) are lines of their own. Text travels
+// hex-encoded.
 //
-//   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N]
+//   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N] [--host]
+//
+// --host gives the guest a synthetic van_vm_host (van_vm_set_host()): a
+// back camera (640x480, 320x240) fed with red frames while the guest has it
+// started, the acceleration (0.5, 9.5, 2.0) and the pressure 990.5 at the
+// guest's periods, location (a fix of 48.8584, 2.2945 each second while
+// the guest's GNSS HAL runs), the network (the Wi-Fi's access point on
+// the slirp network); each callback is an event line "host <what> ...".
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
-// keyup CODE | text HEX | paste HEX | clip HEX | footprint | stop MS | quit
+// keyup CODE | text HEX | paste HEX | clip HEX | footprint |
+// battery PERCENT CHARGING AC | fingerprint ID | stop MS | quit
 // (footprint: the process's physical footprint in bytes)
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -183,23 +193,157 @@ int touch(van_vm* vm, uint32_t id, bool down, float x, float y)
     return van_vm_touch(vm, &p, 1);
 }
 
+// ---- the synthetic host (--host) ----
+
+struct Host {
+    std::mutex mu;
+    uint32_t sensor_ms[VAN_VM_SENSOR_COUNT] = {};  // 0: off
+    bool location = false;
+    bool camera = false;
+    uint32_t width = 0, height = 0;
+    van_vm* vm = nullptr;
+    std::atomic<bool> quit{false};
+} g_host;
+
+void host_sensor(void*, int32_t sensor, int32_t on, uint32_t period_ms)
+{
+    if (sensor < 0 || sensor >= VAN_VM_SENSOR_COUNT) return;
+    {
+        std::lock_guard lock(g_host.mu);
+        g_host.sensor_ms[sensor] = on ? std::max<uint32_t>(period_ms, 10) : 0;
+    }
+    say("host sensor " + std::to_string(sensor) + " " + std::to_string(on) + " " + std::to_string(period_ms));
+}
+
+void host_location(void*, int32_t on)
+{
+    {
+        std::lock_guard lock(g_host.mu);
+        g_host.location = on != 0;
+    }
+    say("host location " + std::to_string(on));
+}
+
+int32_t host_camera_start(void*, uint32_t index, uint32_t w, uint32_t h)
+{
+    {
+        std::lock_guard lock(g_host.mu);
+        g_host.camera = true;
+        g_host.width = w;
+        g_host.height = h;
+    }
+    say("host camera " + std::to_string(index) + " start " + std::to_string(w) + "x" + std::to_string(h));
+    return 0;
+}
+
+void host_camera_stop(void*, uint32_t index)
+{
+    {
+        std::lock_guard lock(g_host.mu);
+        g_host.camera = false;
+    }
+    say("host camera " + std::to_string(index) + " stop");
+}
+
+void host_audio(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channels)
+{
+    say("host audio " + std::to_string(dir) + " " + std::to_string(on) + " " + std::to_string(rate) + " " +
+        std::to_string(channels));
+}
+
+van_vm_host make_host()
+{
+    van_vm_host h{};
+    h.size = sizeof(h);
+    h.version = VAN_VM_HOST_VERSION;
+    h.sensors = 1u << VAN_VM_SENSOR_ACCELERATION | 1u << VAN_VM_SENSOR_PRESSURE;
+    h.sensor_enable = host_sensor;
+    h.location = 1;
+    h.location_enable = host_location;
+    h.camera_count = 1;
+    h.cameras[0].facing = 0;
+    h.cameras[0].orientation_deg = 90;
+    h.cameras[0].sizes[0] = {640, 480};
+    h.cameras[0].sizes[1] = {320, 240};
+    h.camera_start = host_camera_start;
+    h.camera_stop = host_camera_stop;
+    h.audio = 3;
+    h.audio_stream = host_audio;
+    h.network = 1;
+    return h;
+}
+
+// The pushes: sensors at their periods, red frames at 30 a second, a fix
+// each second (dropped without a run)
+void feed()
+{
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    clock::time_point next[VAN_VM_SENSOR_COUNT] = {}, next_frame = t0, next_fix = t0;
+    std::vector<uint8_t> frame;
+    while (!g_host.quit.load()) {
+        const auto now = clock::now();
+        uint32_t ms[VAN_VM_SENSOR_COUNT];
+        bool location, camera;
+        uint32_t w, h;
+        {
+            std::lock_guard lock(g_host.mu);
+            std::copy(std::begin(g_host.sensor_ms), std::end(g_host.sensor_ms), ms);
+            location = g_host.location;
+            camera = g_host.camera;
+            w = g_host.width;
+            h = g_host.height;
+        }
+        for (int s : {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_PRESSURE}) {
+            if (!ms[s] || now < next[s]) continue;
+            const float accel[3] = {0.5f, 9.5f, 2.0f}, pressure[1] = {990.5f};
+            van_vm_sensor_event(g_host.vm, s, s == VAN_VM_SENSOR_PRESSURE ? pressure : accel,
+                                s == VAN_VM_SENSOR_PRESSURE ? 1 : 3);
+            next[s] = now + std::chrono::milliseconds(ms[s]);
+        }
+        if (camera && now >= next_frame) {
+            frame.resize(size_t{w} * h * 3 / 2);
+            std::memset(frame.data(), 76, size_t{w} * h);  // JFIF red: Y 76, Cb 85, Cr 255
+            for (size_t i = size_t{w} * h; i + 1 < frame.size(); i += 2) {
+                frame[i] = 255;     // V
+                frame[i + 1] = 85;  // U
+            }
+            van_vm_camera_frame(g_host.vm, 0, frame.data(), frame.size(), w, h,
+                                std::chrono::duration_cast<std::chrono::nanoseconds>(now - t0).count());
+            next_frame = now + std::chrono::milliseconds(33);
+        }
+        if (location && now >= next_fix) {
+            const van_vm_location fix{48.8584, 2.2945, 35.0, 0, 0, 5.0};
+            van_vm_location_update(g_host.vm, &fix);
+            next_fix = now + std::chrono::seconds(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
 {
     std::string kernel, instance, logs, gfx;
     uint64_t vcpus = 0;
-    for (int i = 1; i + 1 < argc; i += 2) {
+    bool with_host = false;
+    for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
-        if (a == "--kernel") kernel = argv[i + 1];
-        else if (a == "--instance") instance = argv[i + 1];
-        else if (a == "--logs") logs = argv[i + 1];
-        else if (a == "--gfx") gfx = argv[i + 1];
-        else if (a == "--vcpus") vcpus = std::strtoull(argv[i + 1], nullptr, 10);
+        if (a == "--host") {
+            with_host = true;
+            continue;
+        }
+        if (i + 1 >= argc) break;
+        if (a == "--kernel") kernel = argv[++i];
+        else if (a == "--instance") instance = argv[++i];
+        else if (a == "--logs") logs = argv[++i];
+        else if (a == "--gfx") gfx = argv[++i];
+        else if (a == "--vcpus") vcpus = std::strtoull(argv[++i], nullptr, 10);
     }
     if (kernel.empty() || instance.empty() || logs.empty()) {
         std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>] "
-                     "[--vcpus N]\n");
+                     "[--vcpus N] [--host]\n");
         return 2;
     }
     van_vm_options o{};
@@ -220,6 +364,17 @@ int main(int argc, char** argv)
     if (van_vm_create(&o, &cb, &vm, error, sizeof(error)) != 0) {
         std::fprintf(stderr, "van-vm-probe: %s\n", error);
         return 1;
+    }
+    std::thread feeder;
+    if (with_host) {
+        const van_vm_host h = make_host();
+        if (van_vm_set_host(vm, &h, error, sizeof(error)) != 0) {
+            std::fprintf(stderr, "van-vm-probe: van_vm_set_host: %s\n", error);
+            van_vm_destroy(vm);
+            return 1;
+        }
+        g_host.vm = vm;
+        feeder = std::thread(feed);
     }
     say("ready");
     for (std::string line; std::getline(std::cin, line);) {
@@ -299,6 +454,15 @@ int main(int argc, char** argv)
             say(rc ? "err " + cmd : "ok");
         } else if (cmd == "footprint") {
             say("ok footprint " + std::to_string(footprint()));
+        } else if (cmd == "battery") {
+            van_vm_battery b{};
+            b.size = sizeof(b);
+            in >> b.percent >> b.charging >> b.ac;
+            say(van_vm_battery_set(vm, &b) ? "err battery" : "ok");
+        } else if (cmd == "fingerprint") {
+            int32_t id = 0;
+            in >> id;
+            say(van_vm_fingerprint_touch(vm, id) ? "err fingerprint" : "ok");
         } else if (cmd == "stop") {
             uint32_t ms = 30000;
             in >> ms;
@@ -314,6 +478,8 @@ int main(int argc, char** argv)
         }
     }
     van_vm_destroy(vm);
+    g_host.quit.store(true);
+    if (feeder.joinable()) feeder.join();
     say("bye");
     return 0;
 }

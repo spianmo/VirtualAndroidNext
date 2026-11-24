@@ -58,7 +58,7 @@ typedef enum VanSensor {
     VAN_SENSOR_RGBC_LIGHT = 15,               /* r g b c */
     VAN_SENSOR_WRIST_TILT = 16,
     VAN_SENSOR_ACCELERATION_UNCALIBRATED = 17,
-    VAN_SENSOR_HEADING = 18,                  /* radians */
+    VAN_SENSOR_HEADING = 18,                  /* degrees */
     VAN_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,
     VAN_SENSOR_COUNT = 20
 } VanSensor;
@@ -134,7 +134,8 @@ typedef struct VanServicesHost {
     bool (*camera_info)(void *opaque, int index, VanCameraInfo *out);
     bool (*camera_start)(void *opaque, int index, int width, int height);
     void (*camera_stop)(void *opaque, int index);
-    /* The latest frame as NV21 (width * height * 3 / 2 bytes). */
+    /* The latest frame as NV21, full range (JFIF; AVFoundation's 420f with
+     * U and V swapped), width * height * 3 / 2 bytes. */
     bool (*camera_read_frame)(void *opaque, int index, uint8_t *nv21, size_t len,
                               int64_t *timestamp_ns);
     /*

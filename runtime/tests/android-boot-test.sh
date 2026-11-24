@@ -10,10 +10,12 @@
 #                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
 #                        [--freestanding [--host-page N] [--vcpus N]]
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
 #                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
 #                        [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -32,7 +34,8 @@
 # kernel-src is made from the series when missing or not the series, and
 # the kernel is built in <work>/kernel-build/android-run (common, android,
 # board and renderer fragments, --android-extension). The instance is prepared in <scratch>/vm with fresh
-# data (skin 720x1280, no boot animation, ro.hw_timeout_multiplier 20); the
+# data (skin 720x1280, no boot animation, ro.hw_timeout_multiplier of
+# --hw-timeout-multiplier, default 20; 0: none, as the application); the
 # renderer runs on Mesa's llvmpipe with host composition off (HWC posts
 # frames). The test passes when, within the timeout, sys.boot_completed is
 # 1, the runtime logged the guest's QemuMiscPipe boot completion,
@@ -49,9 +52,23 @@
 # while the screen changed is taken again, one that differs while it did
 # not fails), and logcat has no tombstone of system_server,
 # surfaceflinger, the composer, the allocator or screencap; it prints the
-# boot time (kernel uptime at sys.boot_completed). A bug report the guest
-# asks for (bugreportd: on this board UwbServiceCore requests one when the
-# UWB HAL keeps timing out, soon after boot) redraws the status bar and
+# boot time (kernel uptime at sys.boot_completed). The webview stage then
+# (once no bug report runs) requires ro.hardware.vulkan empty (the renderer has no Vulkan, so the
+# guest has no Vulkan driver), opens Settings' third-party licences
+# (`am start -a android.settings.LICENSE`: HTML Viewer, a WebView), and
+# requires its "Displayed com.android.htmlviewer" within 20 s, no ANR of
+# HTML Viewer or WebView (am_anr) in the 15 s after, and, with --vkprobe
+# (a guest build of tests/guest/vkprobe.c; default VAN_TEST_VKPROBE),
+# vkEnumerateInstanceVersion answered within 1 s; it reports every check
+# that failed (without --vkprobe it says the probe was skipped) and
+# leaves HTML Viewer stopped. A hung WebView fails a different leg at
+# each multiplier: Android's input ANR comes 5 s times the multiplier
+# after it, so the ANR leg sees it within its 15 s only at a multiplier
+# of 0 to 2 (HTML Viewer is then displayed all the same), and at the
+# default 20 it shows as HTML Viewer not displayed within the 20 s; the
+# probe and ro.hardware.vulkan catch it at any multiplier. A bug report the guest
+# asks for (bugreportd: UwbServiceCore requested one soon after boot while
+# nothing answered the UWB HAL's port; any ANR may) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
 # bug report is requested or running, before each capture, and takes a
 # capture that failed or differed while one began again. The freestanding
@@ -92,10 +109,10 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
-profile_root= low_window=0
+profile_root= low_window=0 hw_timeout_multiplier=20 vkprobe=${VAN_TEST_VKPROBE:-}
 vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -118,6 +135,8 @@ while [ $# -gt 0 ]; do
 	--engine-profile) profile_dir=$2; shift 2 ;;
 	--profile-root) profile_root=$2; shift 2 ;;
 	--low-window) low_window=1; shift ;;
+	--hw-timeout-multiplier) hw_timeout_multiplier=$2; shift 2 ;;
+	--vkprobe) vkprobe=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -147,6 +166,8 @@ case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $host_windows in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $hw_timeout_multiplier in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+[ -z "$vkprobe" ] || [ -f "$vkprobe" ] || { echo "android-boot-test: no guest probe at $vkprobe" >&2; exit 2; }
 [ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
 	[ -z "$profile_dir" ] && [ "$low_window" -eq 0 ]; } ||
 	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile and --low-window need --kernel and --launcher" >&2; exit 2; }
@@ -206,8 +227,10 @@ fi
 # The instance, with fresh data
 vm=$scratch/vm logs=$scratch/logs
 rm -rf "$logs"
+multiplier=()
+[ "$hw_timeout_multiplier" -eq 0 ] || multiplier=(--hw-timeout-multiplier "$hw_timeout_multiplier")
 timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-anim \
-	--hw-timeout-multiplier 20 --selinux "$selinux" --reset-data </dev/null >"$scratch/prepare.log"
+	${multiplier[@]+"${multiplier[@]}"} --selinux "$selinux" --reset-data </dev/null >"$scratch/prepare.log"
 
 exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1)
@@ -433,6 +456,55 @@ if [ "$prebuilt" -eq 1 ] && [ "$host_windows" = on ]; then
 	grep -aq '\[vda\] host window .*: DAX device' "$logs/kernel.log" "$logs/console.log" ||
 		fail "the kernel has no DAX device for vda's host window"
 fi
+
+# WebView: Settings' third-party licences are an HTML Viewer activity, a
+# WebView. The guest's Vulkan driver (ro.hardware.vulkan) would send its
+# first call to a renderer without Vulkan and wait forever (WebView's GPU
+# thread at startup, then an ANR of the app); images/README.md.
+webview=()
+# a bug report holds SurfaceFlinger: none may run while the app starts
+wait_bugreports
+vk=$(adb 'getprop ro.hardware.vulkan' | tr -d '\r\n')
+responsive
+[ -z "$vk" ] || webview+=("ro.hardware.vulkan is '$vk', not empty")
+from=$(wc -c <"$logs/logcat.log")
+adb 'am start -a android.settings.LICENSE' >/dev/null
+responsive
+t0=$(date +%s)
+displayed=
+while :; do
+	displayed=$(tail -c +$((from + 1)) "$logs/logcat.log" |
+		grep -a -m 1 -o 'ActivityTaskManager: Displayed com\.android\.htmlviewer/.*' || true)
+	[ -z "$displayed" ] && [ $(($(date +%s) - t0)) -lt 20 ] || break
+	sleep 1
+done
+[ -n "$displayed" ] || webview+=("HTML Viewer was not displayed within 20 s of am start")
+sleep 15
+anrs=$(adb 'logcat -d -b events -s am_anr' | grep -a -E 'com\.android\.(htmlviewer|webview)' | tr -d '\r' || true)
+responsive
+[ -z "$anrs" ] || webview+=("an ANR within 15 s: $(printf '%s\n' "$anrs" | sed -n 1p)")
+probe="skipped (no --vkprobe)"
+if [ -n "$vkprobe" ]; then
+	if ! err=$(timeout 90 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout 60 push "$vkprobe" /data/local/tmp/vkprobe </dev/null 2>&1); then
+		webview+=("the guest probe was not copied: $err")
+	else
+		probe=$(adb '/data/local/tmp/vkprobe' | tr -d '\r' | sed -n 1p)
+		responsive
+		took=$(printf '%s\n' "$probe" | sed -n 's/^vkprobe: vkEnumerateInstanceVersion = 0, .*, \([0-9.]*\) s$/\1/p')
+		[ -n "$took" ] && awk -v t="$took" 'BEGIN { exit !(t < 1) }' ||
+			webview+=("vkEnumerateInstanceVersion did not answer within 1 s: ${probe:-no output}")
+	fi
+fi
+adb 'am force-stop com.android.htmlviewer; am force-stop com.android.settings' >/dev/null
+responsive
+if [ ${#webview[@]} -gt 0 ]; then
+	printf 'android-boot-test: webview: %s\n' "${webview[@]}" >&2
+	fail "webview: ${#webview[@]} of the checks failed"
+fi
+echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s" \
+	"(multiplier $hw_timeout_multiplier: the input ANR would come after $((5 * (hw_timeout_multiplier > 0 ? hw_timeout_multiplier : 1))) s);" \
+	"vkprobe: ${probe#vkprobe: }"
 
 # A suspension of the kernel process (an iOS application in the
 # background): the guest's monotonic clock (and the kernel log's

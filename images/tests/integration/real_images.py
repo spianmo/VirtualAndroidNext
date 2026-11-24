@@ -79,6 +79,7 @@ STOCK_37_CMDLINE = ("console=ttynull stack_depot_disable=on cgroup_disable=press
 # where absent; images/README.md gives the reason of each.
 B1_37_DIFF = {
     "androidboot.debug.sf.nobootanimation": ("1", None),
+    "androidboot.hardware.vulkan": (None, "ranchu"),
     "androidboot.logcat": ("*:I", "*:V"),
     "androidboot.opengles.version": ("196608", "196609"),
     "androidboot.qemu.camera_hq_edge_processing": (None, "0"),
@@ -87,16 +88,16 @@ B1_37_DIFF = {
     "androidboot.qemu.hwcodec.hevcdec": (None, "2"),
     "androidboot.qemu.hwcodec.vpxdec": (None, "2"),
     "androidboot.qemu.skin": ("720x1280", "1080x2340"),
-    "androidboot.qemu.virtiowifi": (None, "1"),
     "androidboot.selinux": ("permissive", None),
     "androidboot.verifiedbootstate": ("orange", None),
 }
-B1_37_CMDLINE = "cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on bootconfig"
+B1_37_CMDLINE = ("cgroup_disable=pressure 8250.nr_uarts=1 loop.max_part=7 printk.devkmsg=on "
+                 "mac80211_hwsim.radios=0 bootconfig")
 # Stock command-line words we do not generate (the runtime adds its own
 # console and memory words).
 STOCK_37_CMDLINE_DROPPED = {"console=ttynull", "stack_depot_disable=on", "kasan.stacktrace=off",
                             "kvm-arm.mode=protected", "no_timer_check", "console=ttyAMA0,38400", "keep_bootcon",
-                            "earlyprintk=ttyAMA0", "ndns=2", "mac80211_hwsim.radios=0"}
+                            "earlyprintk=ttyAMA0", "ndns=2"}
 
 
 def run(args, timeout=3600):
@@ -410,6 +411,9 @@ def check_prepared(inst: Path, out: Path, manifest: dict, profiles_dir: Path, e2
     for sw in DEVICE_SWITCHES:
         if boot["devices"][sw] != (devices[sw] == "1"):
             problems.append(f"devices.{sw}")
+    for sw in ("console2", "sound", "wifi"):
+        if boot["devices"][sw] != (devices.get(sw, "0") == "1"):
+            problems.append(f"devices.{sw}")
     if boot["devices"]["touchscreens"] != int(devices["touchscreens"]):
         problems.append("devices.touchscreens")
     tokens = []
@@ -417,6 +421,11 @@ def check_prepared(inst: Path, out: Path, manifest: dict, profiles_dir: Path, e2
         tokens.append(("hvc" if port["console"] else "port") + (":" + port["name"] if port["name"] else ""))
     if tokens != devices["console_ports"].split():
         problems.append(f"console ports {tokens}")
+    tokens2 = ["-"] * (max([p["id"] for p in boot["devices"]["console2_ports"]], default=-1) + 1)
+    for port in boot["devices"]["console2_ports"]:
+        tokens2[port["id"]] = "port:" + port["name"]
+    if tokens2 != devices.get("console2_ports", "").split():
+        problems.append(f"console2 ports {tokens2}")
     tr = boot["transport"]
     for k in ("pipe_device", "graphics", "services", "services_fallback", "adb", "binder"):
         if tr[k] != prof[f"transport.{k}"]:

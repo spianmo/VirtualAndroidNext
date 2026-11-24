@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include "host_audio.h"
 #include "host_io.h"
 #include "working_set.h"
 #include "van/devices/goldfish/battery.h"
@@ -19,6 +20,12 @@
 
 // No extensions unless the build links a list (a strong definition).
 extern "C" __attribute__((weak)) const van::runtime::Extension* const* van_runtime_extensions(void)
+{
+    return nullptr;
+}
+
+// No network backends unless the build links a list.
+extern "C" __attribute__((weak)) const van::runtime::NetBackendProvider* const* van_runtime_net_backends(void)
 {
     return nullptr;
 }
@@ -433,6 +440,13 @@ bool Runtime::open_disks(std::string* error)
     return true;
 }
 
+bool Runtime::add_port_endpoint(const std::string& name, std::shared_ptr<PortEndpoint> endpoint, std::string* error)
+{
+    if (!endpoint) return fail(error, "console port " + name + ": no endpoint");
+    if (started_) return fail(error, "console port " + name + ": the runtime has started");
+    return consoles_->add_endpoint(name, std::move(endpoint), error);
+}
+
 void Runtime::guest_boot_completed()
 {
     if (KernelServices* ks = kernel_services()) ks->report("boot completed");
@@ -453,20 +467,27 @@ ranchu::BoardOptions Runtime::board_options()
     o.vsock_guest_cid = config_.vsock_guest_cid;
     o.vsock_pipe = true;
     o.console = config_.console;
-    for (const auto& p : config_.console_ports) {
-        dev::virtio::ConsolePortConfig c;
-        c.id = p.id;
-        c.name = p.name;
-        c.console = p.console;
-        o.console_ports.push_back(std::move(c));
+    o.console2 = config_.console2;
+    for (auto [specs, ports] : {std::pair{&config_.console_ports, &o.console_ports},
+                                std::pair{&config_.console2_ports, &o.console2_ports}}) {
+        for (const auto& p : *specs) {
+            dev::virtio::ConsolePortConfig c;
+            c.id = p.id;
+            c.name = p.name;
+            c.console = p.console;
+            ports->push_back(std::move(c));
+        }
     }
     o.touchscreens = config_.touchscreens;
     o.keyboard = config_.keyboard;
+    o.sound = sound_.get();
     for (unsigned i = 0; i < kDiskSlots; i++) {
         o.disks[i].backend = backends_[i].get();
         o.disks[i].config.read_only = config_.disks[i].read_only;
     }
     for (const auto& w : windows_) o.disks[w.slot].host_window = ranchu::MemoryRange{w.gpa, w.size};
+    o.net_backend = net_.get();
+    o.wifi = wifi_.get();
     // /firmware/android/fstab/<partition> nodes, properties in order.
     for (const auto& [key, value] : config_.dt_fstab) {
         const size_t dot = key.find('.');
@@ -488,6 +509,17 @@ ranchu::BoardOptions Runtime::board_options()
     o.virtio_executor = virtio_loop_.get();
     o.address_space_memory = &device_memory_;
     return o;
+}
+
+std::unique_ptr<HostNetBackend> Runtime::make_net_backend(const std::string& name, const HostNetOptions& options,
+                                                          std::string* error)
+{
+    const NetBackendProvider* const* providers = van_runtime_net_backends();
+    for (size_t i = 0; providers && providers[i]; i++) {
+        if (name == providers[i]->name) return providers[i]->create(*this, options, error);
+    }
+    fail(error, options.device + ".backend " + name + " is not in this build");
+    return nullptr;
 }
 
 bool Runtime::build(std::string* error)
@@ -524,17 +556,62 @@ bool Runtime::build(std::string* error)
     if (config_.address_space && !device_memory_.init(error)) return false;
     if (!open_disks(error)) return false;
 
+    if (!config_.net_backend.empty()) {
+        if (!config_.net) return fail(error, "net.backend " + config_.net_backend + " needs the net device");
+        net_ = make_net_backend(config_.net_backend, HostNetOptions{"net", 0x0a00020f}, error);
+        if (!net_) return false;
+    }
+    // The Wi-Fi's uplink (its DHCP from 10.0.2.16, as the stock emulator's)
+    if (config_.wifi && !config_.wifi_backend.empty()) {
+        wifi_net_ = make_net_backend(config_.wifi_backend, HostNetOptions{"wifi", 0x0a000210}, error);
+        if (!wifi_net_) return false;
+    } else if (!config_.wifi_backend.empty()) {
+        log("wifi: the board has no Wi-Fi: wifi.backend %s unused", config_.wifi_backend.c_str());
+    }
+
     virtio_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-virtio", dev::EventLoop::Start::Later);
     device_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-devices", dev::EventLoop::Start::Later);
 
+    // The sound card: virtio-snd on the process's audio rings, paced on
+    // its own loop (devices/README.md, Board options).
+    if (config_.sound) {
+        sound_loop_ = std::make_unique<dev::EventLoop>(clock_, "van-sound", dev::EventLoop::Start::Later);
+        sound_backend_ = std::make_unique<audio::HostAudioBackend>(audio::host_audio());
+        dev::virtio::VirtioSound::Options so;
+        so.clock = &clock_;
+        so.scheduler = sound_loop_.get();
+        so.backend = sound_backend_.get();
+        sound_ = std::make_unique<dev::virtio::VirtioSound>(so);
+    }
+    if (config_.wifi) {
+        // The access point is on with an uplink; without one the radio
+        // finds no network
+        dev::virtio::VirtioWifi::Config w;
+        w.access_point = wifi_net_ != nullptr;
+        w.on_station = [this](bool joined, const dev::virtio::MacAddress& s) {
+            log("wifi: station %02x:%02x:%02x:%02x:%02x:%02x %s", s[0], s[1], s[2], s[3], s[4], s[5],
+                joined ? "joined the access point" : "left the access point");
+        };
+        wifi_ = std::make_unique<dev::virtio::VirtioWifi>(wifi_net_.get(), device_loop_.get(), std::move(w));
+        const dev::virtio::MacAddress& b = wifi_->config().bssid;
+        if (wifi_net_) {
+            log("wifi: access point \"%s\" on channel %u (BSSID %02x:%02x:%02x:%02x:%02x:%02x), uplink %s",
+                wifi_->config().ssid.c_str(), static_cast<unsigned>(wifi_->config().channel), b[0], b[1], b[2], b[3],
+                b[4], b[5], config_.wifi_backend.c_str());
+        } else {
+            log("wifi: the radio finds no network (no wifi.backend: the access point is off)");
+        }
+    }
     std::string why;
     board_ = ranchu::RanchuBoard::create(memory_, irqs_, board_options(), &why);
     if (!board_) return fail(error, "board: " + why);
     dtb_ = board_->dtb();
 
+    consoles_ = std::make_unique<ConsoleSinks>(config_, [this](const std::string& line) {
+        debug("%s", line.c_str());
+    });
+    if (!consoles_->attach(board_->console(), board_->console2(), error)) return false;
     if (board_->console()) {
-        consoles_ = std::make_unique<ConsoleSinks>(*this);
-        if (!consoles_->attach(*board_->console(), error)) return false;
         if (config_.console_input) {
             for (const auto& spec : config_.console_ports) {
                 if (!spec.console) continue;
@@ -565,9 +642,9 @@ bool Runtime::build(std::string* error)
         extensions_.push_back(found);
         log("extension %s", name.c_str());
     }
-    log("board: API %d%s%s, %zu-byte device tree, %u MMIO windows", config_.api_level,
+    log("board: API %d%s%s, %zu-byte device tree, %u MMIO windows%s", config_.api_level,
         config_.profile.empty() ? "" : ", profile ", config_.profile.c_str(), dtb_.size(),
-        static_cast<unsigned>(board_->bus().regions().size()));
+        static_cast<unsigned>(board_->bus().regions().size()), sound_ ? ", virtio-snd" : "");
     return true;
 }
 
@@ -589,6 +666,7 @@ bool Runtime::start(std::string* error)
         pthread_sigmask(SIG_SETMASK, &all, &old);
         virtio_loop_->start();
         device_loop_->start();
+        if (sound_loop_) sound_loop_->start();
         pthread_sigmask(SIG_SETMASK, &old, nullptr);
     }
     if (auto* battery = board_->battery()) {
@@ -598,6 +676,8 @@ bool Runtime::start(std::string* error)
         battery->update(s);
     }
     if (adb_ && !adb_->start(error)) return false;
+    if (net_ && !net_->start(error)) return false;
+    if (wifi_net_ && !wifi_net_->start(error)) return false;
     if (stdin_pump_) stdin_pump_->start();
     if (working_set_) working_set_->start(ram_);
     for (const Extension* ext : extensions_) {
@@ -617,14 +697,50 @@ void Runtime::stop()
     }
     if (stdin_pump_) stdin_pump_->stop();
     if (adb_) adb_->stop();
+    if (net_) net_->stop();
+    if (wifi_net_) wifi_net_->stop();
     if (working_set_) working_set_->stop();
     // Host threads have stopped calling the models; now the workers, then
-    // the board (its transports wait for host calls in flight), then the
-    // backends.
+    // the port endpoints (no handler callback follows their stop: the
+    // console's queue work runs on the workers), then the board (its
+    // transports wait for host calls in flight), then the backends.
     if (virtio_loop_) virtio_loop_->stop();
     if (device_loop_) device_loop_->stop();
+    if (sound_loop_) sound_loop_->stop();
+    if (consoles_) consoles_->stop_endpoints();
+    if (sound_ && started_) {
+        // what the sound card moved this run (the loops have stopped)
+        for (uint32_t id : {dev::virtio::snd::kStreamOutput, dev::virtio::snd::kStreamInput}) {
+            const dev::virtio::VirtioSound::Counts n = sound_->counts(id);
+            if (!n.starts) continue;
+            log("sound: %s: %llu starts, %llu frames (%llu %s the host, %llu %s), %llu gaps, %llu holds, %llu late "
+                "(at most %llu ms)",
+                id == dev::virtio::snd::kStreamOutput ? "output" : "input", static_cast<unsigned long long>(n.starts),
+                static_cast<unsigned long long>(n.frames), static_cast<unsigned long long>(n.host_frames),
+                id == dev::virtio::snd::kStreamOutput ? "to" : "from",
+                static_cast<unsigned long long>(id == dev::virtio::snd::kStreamOutput ? n.dropped_frames
+                                                                                      : n.silent_frames),
+                id == dev::virtio::snd::kStreamOutput ? "dropped" : "silent", static_cast<unsigned long long>(n.gaps),
+                static_cast<unsigned long long>(n.holds), static_cast<unsigned long long>(n.late),
+                static_cast<unsigned long long>(n.max_late_ns / dev::kNsPerMs));
+        }
+    }
     adb_.reset();
     board_.reset();
+    sound_.reset();  // after its transport, with the board
+    sound_backend_.reset();
+    if (wifi_ && started_) {
+        const dev::virtio::VirtioWifi::Stats s = wifi_->stats();
+        log("wifi: %llu frames from the radio (%llu acknowledged), %llu messages to it (%llu dropped), %llu beacons, "
+            "%llu frames to the uplink, %llu from it (%llu dropped)",
+            static_cast<unsigned long long>(s.tx_frames), static_cast<unsigned long long>(s.tx_acked),
+            static_cast<unsigned long long>(s.rx_messages), static_cast<unsigned long long>(s.rx_dropped),
+            static_cast<unsigned long long>(s.beacons), static_cast<unsigned long long>(s.to_uplink),
+            static_cast<unsigned long long>(s.from_uplink), static_cast<unsigned long long>(s.uplink_dropped));
+    }
+    wifi_.reset();  // after the board's transport, which unbinds it
+    net_.reset();  // after the board, which detaches from it
+    wifi_net_.reset();
     for (auto& b : backends_) {
         if (b) b->flush();
     }

@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Validates every images profile: an independent reading of the per-API
 contract (reports in docs/architecture.md and images/README.md), then the
-library's own validator through `vanimg profiles --check`."""
+library's own validator through `vanimg profiles --check`. Its own rules
+are checked too: a trailing comment and a guest Vulkan driver (a copy of
+the profiles with `vulkan = ranchu` in one of them) are refused."""
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,14 +24,23 @@ EXPECTED_APIS = ["28", "29", "30", "31", "32", "33", "34", "35", "36", "37.0"]
 GRAPHICS_SERVICES = ["opengles", "GLProcessPipe", "refcount"]
 DEVICE_SWITCHES = ["rng", "net", "battery", "sync", "rtc", "pipe", "address_space", "vsock", "console",
                    "keyboard", "goldfish_events"]
-# The B1 bootconfig (research R1): every bootconfig-era profile delivers
-# exactly these keys (plus the optional adb key and first-stage console).
+# The optional devices (absent: 0) of the board's slots: the second
+# console with the radio HAL's modem from 36 on; the sound card
+# (virtio-snd) from 33 on, as the stock emulator gives those images
+# (VirtioSndCard in their advancedFeatures.ini); wifi (virtio
+# mac80211_hwsim) exactly where the image makes its radio (31+,
+# qemu.virtiowifi=1).
+SOUND_FROM = 33
+# The B1 bootconfig (research R1) and the Wi-Fi's qemu.virtiowifi: every
+# bootconfig-era profile delivers exactly these keys (plus the optional adb
+# key and first-stage console).
 B1_PROPS = {"boot_devices", "dalvik.vm.heapsize", "debug.hwui.renderer", "hardware", "hardware.gltransport",
-            "hardware.vulkan", "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
+            "logcat", "opengles.version", "qemu", "qemu.camera_protocol_ver",
             "qemu.gltransport.drawFlushInterval", "qemu.gltransport.name",
-            "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.vsync", "serialno", "vbmeta.digest",
-            "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
-OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console"}
+            "qemu.settings.system.screen_off_timeout", "qemu.skin", "qemu.virtiowifi", "qemu.vsync", "serialno",
+            "vbmeta.digest", "vbmeta.hash_alg", "vbmeta.size", "veritymode"}
+# hardware.vulkan: set only for a host renderer with Vulkan (the `vulkan` default).
+OPTIONAL_PROPS = {"qemu.adb.pubkey", "first_stage_console", "hardware.vulkan"}
 DISKS = {"vda": "system", "vdb": "cache", "vdc": "userdata", "vdd": "metadata", "vde": "vendor"}
 # docs/architecture.md, "Virtual hardware": disks a003600..a003e00.
 DISK_MMIO = [0xa003600, 0xa003800, 0xa003a00, 0xa003c00, 0xa003e00]
@@ -119,7 +131,34 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         want_ports = ["hvc", "hvc", "hvc:uwb", "port:bluetooth"] if major >= 36 else \
             ["hvc", "hvc", "port:bluetooth"] if major >= 31 else []
         expect(problems, pid, devices.get("console_ports", "").split() == want_ports, f"console ports {want_ports}")
+        # The second console with the radio HAL's "modem" where the image's
+        # android.hardware.radio-service.ranchu opens it (36+; 30-35 have
+        # libgoldfish-rild, 28/29 rild)
+        want_modem = major >= 36
+        expect(problems, pid, devices.get("console2", "0") == ("1" if want_modem else "0"),
+               f"devices.console2 {'on' if want_modem else 'off'}")
+        expect(problems, pid, devices.get("console2_ports", "").split() == (["-", "port:modem"] if want_modem else []),
+               "console2 ports" + (" - port:modem" if want_modem else ": none"))
+        want_sound = "1" if major >= SOUND_FROM else "0"
+        expect(problems, pid, devices.get("sound", "0") == want_sound, f"devices.sound {want_sound} (33+)")
+        expect(problems, pid, ("virtio_snd" in features) == (want_sound == "1"),
+               "kernel feature virtio_snd exactly with the sound card")
+        want_wifi = major >= 31
+        expect(problems, pid, devices.get("wifi", "0") == ("1" if want_wifi else "0"), "devices.wifi from 31")
+        expect(problems, pid, ("mac80211_hwsim" in features) == want_wifi, "kernel feature mac80211_hwsim from 31")
+        expect(problems, pid, props.get("qemu.virtiowifi", "") == ("1" if want_wifi else ""),
+               "androidboot.qemu.virtiowifi=1 from 31 (the radio of devices.wifi)")
+        # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API
+        # override, may name the guest's Vulkan driver (it would wait for
+        # the renderer for good: images/README.md)
+        expect(problems, pid, get("defaults.vulkan", "") == "",
+               f"defaults.vulkan is '{get('defaults.vulkan', '')}': the renderer has no Vulkan")
+        for sec in ("props", "cmdline_props"):
+            v = vanprofile.section(p, sec).get("hardware.vulkan", "")
+            expect(problems, pid, v in ("", "${vulkan?}"), f"{sec} hardware.vulkan is '{v}', not the empty vulkan")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
+        expect(problems, pid, "mac80211_hwsim.radios=0" in get("kernel.cmdline", "").split(),
+               "mac80211_hwsim.radios=0 (the built-in hwsim makes no radio)")
         expect(problems, pid, misc == (major <= 29), "binder.misc_devices=1 on 28/29 only")
         # 29-31 first-stage init also needs /userdebug_plat_sepolicy.cil.
         expect(problems, pid, get("boot.debug_ramdisk") == ("none" if major <= 31 else "force_debuggable"),
@@ -189,6 +228,27 @@ def check_comment_rule(scratch: Path, vanimg: str) -> list[str]:
     return problems
 
 
+def check_vulkan_rule(scratch: Path, directory: Path) -> list[str]:
+    """A copy of the profiles with `vulkan = ranchu` in api36's defaults (a
+    per-API override) is refused, as the real images-unit-prepare test
+    checks API 37's only."""
+    problems = []
+    copy = scratch / "profiles"
+    shutil.rmtree(copy, ignore_errors=True)
+    copy.mkdir(parents=True)
+    for f in list(directory.glob("*.profile")) + list(directory.glob("*.inc")):
+        shutil.copy(f, copy / f.name)
+    api36 = copy / "api36.profile"
+    text = api36.read_text(encoding="utf-8")
+    if "\n[defaults]\n" not in text:
+        return ["api36.profile has no [defaults] section for the Vulkan rule's check"]
+    api36.write_text(text.replace("\n[defaults]\n", "\n[defaults]\nvulkan = ranchu\n", 1), encoding="utf-8")
+    found = [p for p in check(vanprofile.load_dir(copy), copy) if p.startswith("api36:") and "Vulkan" in p]
+    if not found:
+        problems.append("a profile with vulkan = ranchu passes")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--profiles", type=Path, required=True)
@@ -203,6 +263,7 @@ def main() -> int:
         problems.append(f"vanimg profiles --check failed ({r.returncode}): {r.stderr.strip()}")
     scratch = Path(os.environ.get("VAN_TEST_SCRATCH", "/tmp/vanimg-profiles"))
     problems += check_comment_rule(scratch / "comment-rule", args.vanimg)
+    problems += check_vulkan_rule(scratch / "vulkan-rule", args.profiles)
     for p in problems:
         print("error:", p, file=sys.stderr)
     print(f"{len(profiles)} profiles, {len(problems)} problems")

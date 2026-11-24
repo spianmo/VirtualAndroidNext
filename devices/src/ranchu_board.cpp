@@ -118,10 +118,27 @@ bool RanchuBoard::build(std::string* error)
     if (o.touchscreens > kMaxTouchscreens) {
         return fail(error, "at most 11 touchscreens");
     }
-    const size_t extras = (o.vsock ? 1 : 0) + (o.console ? 1 : 0) + o.touchscreens + (o.keyboard ? 1 : 0) +
-                          o.extra_virtio.size();
+    const size_t extras = (o.vsock ? 1 : 0) + (o.console ? 1 : 0) + (o.console2 ? 1 : 0) + o.touchscreens +
+                          (o.keyboard ? 1 : 0) + (o.sound ? 1 : 0) + (o.wifi ? 1 : 0) + o.extra_virtio.size();
     if (extras > kMaxExtraVirtio) {
         return fail(error, "too many extra virtio devices");
+    }
+    if (o.sound && o.sound->device_id() != virtio::kDeviceIdSound) {
+        return fail(error, "the sound device is not virtio-snd (device ID 25)");
+    }
+    if (o.wifi && o.wifi->device_id() != virtio::kDeviceIdMac80211Hwsim) {
+        return fail(error, "the wifi device is not virtio mac80211_hwsim (device ID 29)");
+    }
+    if (o.console && o.console2) {
+        // qemu-props names each port's device after its name
+        // (vendor.qemu.vport.<name>): one name, one port
+        for (const auto& p : o.console2_ports) {
+            for (const auto& q : o.console_ports) {
+                if (!p.name.empty() && p.name == q.name) {
+                    return fail(error, "console port '" + p.name + "' is on both consoles");
+                }
+            }
+        }
     }
     const unsigned slots = kVirtioStockSlots + static_cast<unsigned>(extras);
     const unsigned highest_line = spi_line(kVirtioSpiBase + slots - 1);
@@ -225,6 +242,12 @@ bool RanchuBoard::build(std::string* error)
         console_ = std::make_unique<virtio::VirtioConsole>(co);
         devices[next++] = console_.get();
     }
+    if (o.console2) {
+        virtio::VirtioConsole::Options co;
+        co.ports = o.console2_ports;
+        console2_ = std::make_unique<virtio::VirtioConsole>(co);
+        devices[next++] = console2_.get();
+    }
     for (unsigned i = 1; i <= o.touchscreens; i++) {
         virtio::VirtioTouchscreen::Options to;
         to.index = i;
@@ -235,6 +258,8 @@ bool RanchuBoard::build(std::string* error)
         keyboard_ = std::make_unique<virtio::VirtioKeyboard>(o.keyboard_name);
         devices[next++] = keyboard_.get();
     }
+    if (o.sound) devices[next++] = o.sound;
+    if (o.wifi) devices[next++] = o.wifi;
     for (virtio::VirtioDevice* d : o.extra_virtio) {
         devices[next++] = d;
     }

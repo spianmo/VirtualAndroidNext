@@ -130,6 +130,43 @@ void VirtioInput::set_status_handler(std::function<void(const InputEvent&)> hand
     }
 }
 
+void VirtioInput::set_rumble_handler(std::function<void(const InputRumble&)> handler)
+{
+    if (!locked([&](VirtioTransport&) { rumble_handler_ = std::move(handler); })) {
+        rumble_handler_ = std::move(handler);
+    }
+}
+
+void VirtioInput::rumble_status(const InputEvent& e)
+{
+    if (!supports(input::kEvFf, input::kFfRumble)) return;
+    if (e.code == input::kFfRumble) {
+        rumble_pending_ = true;
+        rumble_magnitudes_ = static_cast<uint32_t>(e.value);
+        return;
+    }
+    if (e.code > input::kFfRumble) return;  // FF_GAIN and the like: not advertised
+    InputRumble r;
+    r.effect = e.code;
+    if (e.value != 0) {
+        if (!rumble_pending_ || e.value < -1) {
+            log(LogLevel::GuestError, kLog, "%s: rumble play of effect %u with %s", config_.name.c_str(), e.code,
+                rumble_pending_ ? "a negative length" : "no magnitudes before it");
+            rumble_pending_ = false;
+            return;
+        }
+        r.play = true;
+        r.duration_ms = e.value;
+        r.strong = static_cast<uint16_t>(rumble_magnitudes_ >> 16);
+        r.weak = static_cast<uint16_t>(rumble_magnitudes_ & 0xffff);
+    }
+    rumble_pending_ = false;
+    if (rumble_handler_) {
+        std::function<void(const InputRumble&)> h = rumble_handler_;
+        h(r);
+    }
+}
+
 size_t VirtioInput::queued_events() const
 {
     size_t n = 0;
@@ -255,6 +292,7 @@ void VirtioInput::drain_status(VirtioTransport& t)
             std::function<void(const InputEvent&)> h = status_handler_;
             h(e);
         }
+        if (e.type == input::kEvFf) rumble_status(e);
     }
 }
 
@@ -276,6 +314,8 @@ void VirtioInput::reset()
     seen_avail_ = 0;
     select_ = 0;
     subsel_ = 0;
+    rumble_pending_ = false;
+    rumble_magnitudes_ = 0;
     reset_state();
 }
 
@@ -399,6 +439,8 @@ InputDeviceConfig VirtioKeyboard::make_config(std::string name)
     c.events[input::kEvKey] = stock_keys();
     // No EV_REP: Android repeats keys itself.
     c.events[input::kEvLed] = {input::kLedNumLock, input::kLedCapsLock, input::kLedScrollLock};
+    // Rumble force feedback: Android's input-device vibrator
+    c.events[input::kEvFf] = {input::kFfRumble};
     return c;
 }
 

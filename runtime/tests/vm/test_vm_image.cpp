@@ -16,7 +16,7 @@
 //          The carriers still spin: the process ends without its exit
 //          handlers.
 //
-//   van-runtime-test-vm-host <kernel package> mask|stuck
+//   van-runtime-test-vm-image <kernel package> mask|stuck
 //
 // The instance and its logs go below VAN_TEST_SCRATCH (else a temporary
 // directory).
@@ -262,7 +262,7 @@ int mask_test(const std::string& package)
 int main(int argc, char** argv)
 {
     if (argc != 3 || (std::strcmp(argv[2], "mask") != 0 && std::strcmp(argv[2], "stuck") != 0)) {
-        std::fprintf(stderr, "usage: van-runtime-test-vm-host <kernel package> mask|stuck\n");
+        std::fprintf(stderr, "usage: van-runtime-test-vm-image <kernel package> mask|stuck\n");
         return 2;
     }
     if (std::strcmp(argv[2], "stuck") == 0) stuck_test(argv[1]);

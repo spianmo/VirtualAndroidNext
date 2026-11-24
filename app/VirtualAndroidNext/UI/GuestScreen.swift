@@ -96,11 +96,15 @@ struct GuestScreen: View {
         }
     }
 
-    /// The panel's accessory row: the keyboard's toggle
+    /// The panel's accessory row: the keyboard's toggle and the guest's
+    /// fingerprint sensor (GuestFingerprint)
     private var accessories: [GuestPanelItem] {
         [GuestPanelItem(id: "guest.keyboard", symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
                         label: keyboard ? "Hide the keyboard" : "Show the keyboard",
-                        enabled: session.phase == .running) { keyboard.toggle() }]
+                        enabled: session.phase == .running) { keyboard.toggle() },
+         GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
+                        label: "Touch the fingerprint sensor",
+                        enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
     }
 
     @ViewBuilder
@@ -267,6 +271,7 @@ extension AppModel {
         config.vcpus = launchOptions.vcpus
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
+        config.peripherals = peripherals(for: image)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)

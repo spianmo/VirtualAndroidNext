@@ -21,15 +21,19 @@
 # guest's frameworks when the core has them for the Simulator
 # (build-core.sh --runtime --gfx-prefix-simulator, run before); with them
 # and VAN_UI_GUEST_IMAGE (an installed image directory, as vanimg install
-# makes it) step 5 also boots the guest (GuestUITests): the Simulator
-# booted, its keyboards set for the composition (Pinyin first and current,
-# English, emoji; QuickPath's introduction marked as shown, which would
-# cover the keys; the Simulator booted again when they changed), the app
-# installed, the image cloned into its store, the guest's adb forward on
+# makes it) step 5 also boots the guest (GuestUITests, GuestBridgesUITests):
+# the Simulator booted, its keyboards set for the composition (Pinyin first
+# and current, English, emoji; QuickPath's introduction marked as shown,
+# which would cover the keys; the Simulator booted again when they
+# changed), the app installed, its location, microphone and motion
+# permissions granted (simctl privacy; the Simulator's camera is the app's
+# synthetic one, which needs none), the Simulator's location set to
+# 51.477928, -0.001545 (simctl location; cleared at the end), the image
+# cloned into its store, the guest's adb forward on
 # 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
-# must then show GuestUITests passed (not skipped) with the composition
-# checked (scripts/check-ui-results.py), and the guest's own Simulator is
-# shut down at the end when this run booted it. Step 5 runs while this
+# must then show both passed (not skipped) with their screenshots and the
+# composition checked (scripts/check-ui-results.py), and the guest's own
+# Simulator is shut down at the end when this run booted it. Step 5 runs while this
 # user's other runs of it wait (an flock(2) on
 # $TMPDIR/VirtualAndroidNext-simulator.lock, up to VAN_SIMULATOR_LOCK_WAIT
 # seconds, default 3600). The result bundle and its attachments
@@ -163,6 +167,7 @@ done
 # tests' own Simulator, created when it is missing; else the first
 # available iPhone of the newest iOS runtime
 image=${VAN_UI_GUEST_IMAGE:-}
+location_set=0
 guest_simulator="VirtualAndroidNext guest"
 want=${VAN_SIMULATOR:-}
 create=0
@@ -255,6 +260,15 @@ if [ -n "$image" ]; then
     app_bundle="$derived/sim/Build/Products/Debug-iphonesimulator/VirtualAndroidNext.app"
     run simulator-install 600 xcrun simctl install "$simulator" "$app_bundle"
     bundle_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app_bundle/Info.plist")
+    # the host bridges' permissions (asked before the guest's boot
+    # otherwise) and the location the guest's GPS gets
+    for service in location microphone motion; do
+        "$timeout" 60 xcrun simctl privacy "$simulator" grant "$service" "$bundle_id" </dev/null >/dev/null 2>&1 ||
+            echo "test.sh: simctl privacy grant $service failed (the test allows the prompt)" >&2
+    done
+    latitude=51.477928 longitude=-0.001545
+    "$timeout" 60 xcrun simctl location "$simulator" set "$latitude,$longitude" </dev/null
+    location_set=1
     data=$("$timeout" 60 xcrun simctl get_app_container "$simulator" "$bundle_id" data </dev/null)
     store="$data/Library/Application Support/VirtualAndroidNext/images"
     name=$(basename "$image")
@@ -270,7 +284,7 @@ if [ -n "$image" ]; then
         mv "$store/$name.partial" "$store/$name"
     fi
     export TEST_RUNNER_VAN_UI_GUEST=1 TEST_RUNNER_VAN_UI_ADB_PORT=${VAN_UI_ADB_PORT:-15571} \
-        TEST_RUNNER_VAN_UI_PINYIN=1
+        TEST_RUNNER_VAN_UI_PINYIN=1 TEST_RUNNER_VAN_UI_LATITUDE=$latitude TEST_RUNNER_VAN_UI_LONGITUDE=$longitude
 else
     own=0
     echo "== GuestUITests skipped (no VAN_UI_GUEST_IMAGE)"
@@ -291,15 +305,22 @@ fi
 # checked what it checks
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
+    bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
     set --
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
         settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents volume \
         statistics "stats overlay" landscape "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"
     done
+    for a in "camera preview" "camera preview (guest)" landscape licences; do
+        set -- "$@" --attached "$bridges_test=$a"
+    done
     echo "== simulator-results"
     "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$result" --passed "$guest_test" \
-        "$@" --not-noted "$guest_test=no composition checked" </dev/null || rc=1
+        --passed "$bridges_test" "$@" --not-noted "$guest_test=no composition checked" </dev/null || rc=1
+fi
+if [ "$location_set" = 1 ]; then
+    "$timeout" 60 xcrun simctl location "$simulator" clear </dev/null >/dev/null 2>&1 || true
 fi
 if [ "$own" = 1 ]; then
     echo "== Simulator \"$guest_simulator\" shut down"

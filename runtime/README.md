@@ -19,14 +19,15 @@ the fault hook).
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
 | `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
-| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest) |
+| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
+| `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `van_vm.exp` its exported symbols |
-| `android/` | the Android extension (`android_extension.cpp`) and what an embedder gets from it (`android_host.h`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-android`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -40,14 +41,17 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 |---|---|
 | `boot_json` | path of an instance's boot.json; absent: a test board |
 | `api_level` | 21..99: the stock device set and console ports |
-| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console touchscreen keyboard` |
+| `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound`: virtio-snd on the process's audio rings, Sound; `wifi`: The Wi-Fi) |
+| `console_ports`, `console2_ports` | the ports of the console and the second console, tokens as in the profiles (`images/README.md`): `hvc`, `hvc:<name>`, `port:<name>` or `-` (no port with this id), the id is the position; `console_ports` replaces boot.json's or `api_level`'s stock ports; the second console holds named generic ports only and needs them |
 | `touchscreens` | 0..11 |
 | `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
 | `dt_fstab.<partition>.<property>` | `/firmware/android/fstab` properties, in order |
 | `vsock.guest_cid` | 3..2^32-1 (default 77) |
-| `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ...); default hvc0 to stdout, others dropped |
+| `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ... or a port's name, `uwb`, `modem`, ...), on either console; default: Console ports |
 | `console.input` | `stdin` (copied to hvc0) or `none` |
 | `adb.forward` | `<IPv4 or localhost>:<port>` or `none`; port 0 picks a free port |
+| `net.backend` | `none` (default: virtio-net's link is down) or a network backend linked into the build: `slirp` (The slirp network); needs the `net` device |
+| `wifi.backend` | `none` (default: the Wi-Fi's access point is off, the radio finds no network) or a network backend linked into the build: `slirp`, the access point's uplink (The Wi-Fi); unused (logged) on a board without the `wifi` device |
 | `log` | `null`, `stdout`, `stderr` (default), `file:<path>` or `append:<path>` (both append) |
 | `log.level` | `info` or `debug` |
 | `battery.capacity`, `battery.ac` | 0..100; `online` or `offline` |
@@ -63,6 +67,69 @@ Log lines start with `van-rt: `. With `adb.forward` the runtime logs exactly
 one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
 <n>` with the port it got (the board boot test reads it).
 
+## Console ports
+
+Every port of the board's consoles (`console_ports`, the second console's
+`console2_ports`) gets a host end when the board is built: the option
+file's `console.<hvcN>` or `console.<name>` sink when there is one;
+otherwise hvc0 writes to stdout, a named port has the endpoint added for
+its name if any, and every other port is read and discarded (the guest's
+writes complete; nothing answers). hvcN counts the first console's console
+ports in id order. A port name is on one console only.
+
+An endpoint (`PortEndpoint`, `van/runtime/port_endpoint.h`) is a device
+model's host end of a port, added by name with
+`Runtime::add_port_endpoint()` from an extension's `init` (before
+`start()`): a `ConsolePortHandler` (guest bytes, the guest's open and
+close, buffer space after a short write; under the console's transport
+lock, never blocking) that `attached()` hands its port, which it may write
+to from any thread until its `stop()` returns. `Runtime::stop()` calls
+`stop()` of every endpoint after the extensions' `stop` and after the
+board's workers stopped, whose tasks run the console's queues (so no
+handler callback comes after it), and before the board goes. Adding fails for a name no port has, a port the option file
+gives a sink, or a port that has an endpoint. The runtime adds none of its
+own; the Android extension adds the stock HALs' (Android extension): the
+modem and the UWB controller (below) and the Bluetooth controller on
+`bluetooth` (Bluetooth, below).
+
+`ModelEndpoint` (`src/port_models.h`) is the endpoint of a byte-stream
+protocol of `devices/` (bytes in, reply bytes out): the guest's bytes go
+to the model as they come, in pieces of at most 256 bytes, and its
+replies go to the port in order from the callback that completed them.
+Replies the port has no room for (the guest reads nothing) wait in the
+endpoint; while more than 16 KiB wait it takes no more guest bytes (a
+generic port's guest writes wait, a console port buffers them) until the
+port has room again. The guest's open of the port restarts the model's
+framing and drops the replies still waiting; after its close the guest
+bytes still held are read and dropped. From `stop()` on it answers
+nothing and logs its counts once. `ModemEndpoint` holds devices'
+`AtModem`, `UwbEndpoint` its `UciController`.
+
+The board's Wi-Fi slot holds the runtime's virtio mac80211_hwsim radio
+(The Wi-Fi).
+
+## Sound
+
+`sound` in the device set (boot.json's, from the API 33+ profiles) puts
+the runtime's virtio-snd (`devices/README.md`, `VirtioSound`) in the
+board's sound slot, after the keyboard: the guest's card 0, device 0,
+one output and one input stream. It is paced on a loop of its own
+(`van-sound`, the runtime's `Clock`: no other model's work delays its
+timers) and its backend is the process's
+audio rings (`src/host_audio.h`, `HostAudioBackend`): a stream's START
+starts the ring's direction (the embedder's `audio_stream` callback hears
+it when the run's `van_vm_host` takes that direction), output frames go
+into the ring the host drains with `van_vm_audio_read()` (what does not
+fit is dropped: the guest never waits for the host) and input frames come
+from the one it fills with `van_vm_audio_write()`, silence where it has
+none. A direction the host does not take, or a run without an embedder
+(`van-run`, `van-kernel`), plays to and records paced silence. The
+device goes with the board at the runtime's stop, after the extensions' stop detached the
+rings (the balanced off); the runtime log then has each direction's
+counts (`sound: output: N starts, F frames (H to the host, D dropped), G
+gaps, K holds, L late (at most M ms)`, the input's with the host's silent
+frames).
+
 ## Lifecycle, threads and signals
 
 - `van_um_host_init()` (in `setup_arch()`, before the kernel's allocator):
@@ -71,10 +138,12 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   backends, runs the extensions' `init`. No thread starts.
 - `van_um_host_start()` (core_initcall, before drivers probe): starts the
   two device loops (`van-virtio`: the transports' queue work; `van-devices`:
-  the models' scheduler and executor), the adb forward, the stdin pump and
-  the extensions' `start`.
+  the models' scheduler and executor), the adb forward, the network
+  backends (`net.backend`, `wifi.backend`), the stdin pump and the
+  extensions' `start`.
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
-  `stop`, forwards, the loops, then the board, then disk flushes.
+  `stop`, forwards, the network backends, the loops, then the board (and
+  the Wi-Fi radio after it, which logs its counts), then disk flushes.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`
@@ -90,9 +159,10 @@ one line `van-rt: adb: listening on <address>:<port> -> guest vsock port
   thread (which calls the state callbacks between runs too): blocked, a
   fault runs no handler and its report would be missing (Linux kills the
   process, on Darwin the thread takes the fault again for ever and the
-  process hangs). The thread that calls `van_kernel_host_run()` (the
-  in-process guest's boot thread, `van-run`'s main thread) has them
-  unblocked for the run, whatever its own mask.
+  process hangs). The thread that calls `van_kernel_host_run()`
+  (`van-run`'s main thread, the in-process guest's boot thread) has them
+  unblocked for the run, whatever its own mask; the boot thread already
+  has them from its start, so that changes nothing there.
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
@@ -197,10 +267,120 @@ file's `extensions` enables them by name. `van_runtime_test_extension`
 (`tests/extension/`) is the board boot test's: pipe services `echo` and
 `k4ctl` on the goldfish pipe and on vsock port 5000 (host actions and
 observations, among them device memory: a pattern both ways, a host
-thread that answers a word the guest stores, the model's slot counts, and
-host memory of its own shown as a renderer's), and a goldfish_sync
-host-wait handler. Only test kernels link it (`kernel/scripts/build.sh
+thread that answers a word the guest stores, the model's slot counts,
+host memory of its own shown as a renderer's, and the keyboard's rumbles
+as its model reported them), a goldfish_sync
+host-wait handler, and echo endpoints on the console ports `bluetooth`
+and `modem` when the board has them. Only test kernels link it (`kernel/scripts/build.sh
 --test-extension`).
+
+## The slirp network (`net.backend`, `wifi.backend` = `slirp`)
+
+`net.backend` and `wifi.backend` name a `HostNetBackend`
+(`include/van/runtime/runtime.h`: virtio-net's `NetBackend` with a
+`start()` and `stop()` the runtime calls with its own) from the build's
+list (`van_runtime_net_backends()`, weak and empty in the runtime), made
+with a `HostNetOptions`: the device it serves (`net` or `wifi`) and the
+first address its DHCP server leases. `van_runtime_net_slirp`
+(`src/net_slirp.*`) lists `slirp`, linked whole into `van-kernel`,
+`van-run`, `van-run-bridges` and the in-process guest (`libvan_vm`,
+`VanVM.framework`); the Linux-host kernel's bundle does not link it. No
+board has a network by default. It is built only when
+`VAN_LIBSLIRP_SOURCE` names the tree that `third_party/libslirp/fetch.sh`
+extracts (the default: that script's default destination, when present);
+`libvan_vm` without it refuses `van_vm_host.network` (Host bridges).
+
+The backend runs libslirp (`third_party/libslirp`), a user-mode TCP/IP
+stack: the guest's connections become ordinary sockets of the process, so
+it needs no tun device and no privilege. The guest's network is the stock
+emulator's: 10.0.2.0/24, the host 10.0.2.2 (its loopback: a connection to
+10.0.2.2 reaches 127.0.0.1), DNS 10.0.2.3, DHCP leases from 10.0.2.15 for
+virtio-net and from 10.0.2.16 for the Wi-Fi, as the stock emulator gives
+them (`SlirpOptions`, the router 10.0.2.2, DNS 10.0.2.3, a /24 mask). Each
+device with a network has a backend (a libslirp instance) of its own.
+
+- The host's loopback through 10.0.2.2: every TCP and UDP port the host
+  listens on, but the runtime's own adb forward (`refused_host_ports`:
+  the guest's SYNs to its port are dropped, counted and logged once,
+  `net: slirp: refused the guest's connection to the host's port N`),
+  since this image's adbd takes the forward's connections without
+  authentication, as the shell user, which a guest app must not become.
+  Every other service on the host's loopback is the guest's to reach, as
+  with the stock emulator; an adb forward bound to another address than
+  the loopback (`adb.forward`) is reachable by that address.
+
+- Outbound TCP and UDP to any address; ICMP echo: 10.0.2.2 and 10.0.2.3
+  answer themselves, other addresses through an unprivileged ICMP socket
+  where the host allows one (else libslirp's UDP echo, port 7, which is
+  rarely answered). No inbound connections (adb is the vsock forward's),
+  no IPv6, no TFTP, no exec or guest forwards (the GLib shim refuses to
+  spawn).
+- DNS: an A query (class IN, one question) to 10.0.2.3 or 10.0.2.2 port 53
+  is answered from `getaddrinfo()`, the host's resolver (on iOS and macOS
+  the system's: its hosts file, mDNS, VPN and per-interface DNS; no
+  `/etc/resolv.conf` read), loopback answers as 10.0.2.2, TTL 60 s, at most
+  16 answers; AAAA gets an empty NOERROR answer; each lookup runs on a
+  thread of its own (16 at once; more A queries go to libslirp). Any other
+  query goes to libslirp, which sends it to the host's first nameserver
+  (Apple: `res_ninit()`; Linux: `/etc/resolv.conf`).
+- Threads and locks: one thread (`start_host_thread()`) makes
+  the backend's libslirp calls, polling libslirp's sockets and a wake pipe
+  (at most 1 s at a time); every libslirp call in the process holds one
+  lock (libslirp has process-wide state). A write to a socket whose peer
+  closed fails with EPIPE, never a SIGPIPE (Apple: `SO_NOSIGPIPE` on each
+  of libslirp's sockets; Linux: the signal is the thread's, which blocks it). `send()` (the virtio thread,
+  under the transport lock) copies the frame into a queue of at most 1024
+  (more are dropped and counted) and wakes the thread. Frames reach the
+  guest from that thread and from the DNS lookups, never under a lock
+  `send()` takes; `stop()` and `attach(nullptr)` wait for those in
+  progress (10 s, then abort). `stop()` joins the thread and waits up to
+  2 s for DNS lookups; one still running then ends on its own, after
+  `stop()` and after the backend is gone too, and delivers nothing (it
+  holds only its own shared state; `HostNetBackend::stop()` allows such
+  detached helpers). The slirp thread clears the wake flag only after it
+  drained the wake pipe, so a `send()` never finds the flag set with no
+  wake pending (its frame would wait for the poll's timeout).
+- libslirp's messages reach the runtime log as `<device>: slirp: Slirp
+  <level>: ...` (debug and info only with `log.level = debug`); the
+  backend logs `<device>: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from
+  ... (libslirp <version>)` at start and its frame counts at stop
+  (`<device>`: `net` or `wifi`).
+
+## The Wi-Fi (`devices wifi`, `wifi.backend`)
+
+The board's `wifi` device (on from API 31 in the profiles, with
+`androidboot.qemu.virtiowifi=1`: the image's `ranchu-net` makes one
+mac80211_hwsim radio, `wlan0`, which the kernel's built-in driver gives
+this device's virtqueues) is the runtime's `VirtioWifi`
+(`devices/README.md`, virtio mac80211_hwsim) in the slot after the
+keyboard, with the board's `Scheduler` for its beacons and the runtime's
+log for its joins and leaves (`wifi: station <MAC> joined the access
+point`, `... left the access point`):
+
+- With `wifi.backend` (`slirp`) its access point "AndroidWifi" (open,
+  channel 6, BSSID 02:15:b2:00:00:01) is on, with that backend as its
+  uplink: the guest's first-boot setup saves the network, Android joins it
+  and gets 10.0.2.16 from the backend's DHCP, the slirp network's DNS
+  (10.0.2.3) and the host's loopback through 10.0.2.2. The runtime logs
+  `wifi: access point "AndroidWifi" on channel 6 (BSSID ...), uplink
+  slirp`.
+- Without it the access point is off: the radio is there and finds no
+  network (`wifi: the radio finds no network`); `van-run` passes none
+  unless asked (`--option wifi.backend=slirp`), nor does the Linux-host
+  kernel's bundle, which has no slirp network.
+- At the run's end the runtime logs the radio's counts (`wifi: N frames
+  from the radio (A acknowledged), M messages to it (D dropped), B
+  beacons, U frames to the uplink, F from it (X dropped)`).
+
+Whether Android validates the network is its own probes' result
+(`http://connectivitycheck.gstatic.com/generate_204` and
+`https://www.google.com/generate_204`): where the host cannot reach
+Google, the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
+the HTTP probe answers) and apps still use it; the runtime changes no
+guest setting for it. The in-process guest sets `wifi.backend = slirp`
+for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
+own `net.backend`, none by default (this image's eth0 is the radio's
+data link).
 
 ## Android extension (`extensions = android`)
 
@@ -209,7 +389,8 @@ the host side the board's models do not: it installs the AndroidPipe
 services of `services/` (`qemud`, `QemuMiscPipe`, `clipboard`,
 `multidisplay`) on the pipe core at `init`, with the boot properties of
 `services` followed by boot.json's `qemud_props` and the display density,
-and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
+adds the Bluetooth controller on the console port `bluetooth` (Bluetooth,
+below), and at `start` loads the host renderer of `gfx/` (`libvan_gfx.so`) with
 `dlopen()`, registers its graphics pipes and wires goldfish_sync and
 goldfish_address_space to it: DMA (`dma_host_addr` = the model's
 `host_range()`: an access reaches only the allocation it starts in), the
@@ -239,24 +420,68 @@ resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
 renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
 The runtime log has `android: renderer <GL_RENDERER> ..., read color buffer
 DMA on|off` once it runs and `android: guest boot completed` when
-`QemuMiscPipe` reports it. `gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
+`QemuMiscPipe` reports it. At each start it logs `android: warning:
+androidboot.hardware.vulkan=<value> but the renderer has no Vulkan ...`
+when the instance's bootconfig names the guest's Vulkan driver while the
+renderer's Vulkan is off (gfxstream's default, unless the last `Vulkan:`
+item of `gfx_features` or `VAN_GFX_FEATURES` enables it): that driver's
+first call never gets an answer, so WebView and Vulkan apps hang. Profiles
+leave `hardware.vulkan` out (`images/README.md`); the bootconfig is
+prepare's, so an instance prepared before that is prepared again.
+`gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
 turns read color buffer DMA off (gralloc then uses the host-memory
 allocator, and `screencap` aborts in mapper.ranchu). The services are not
 destroyed at stop (the board may still hold guest pipes); the next run's
 `init` destroys them, after that run's board is gone, before it installs
 its own.
 
+Console ports: at each `init` the extension adds the endpoints of the
+ports the stock HALs speak on, on the ports the board has (Console ports,
+`src/port_models.h`): `ModemEndpoint` on "modem" (the radio HAL of API 36
+and 37.0, on the second console's `vport9p1`: no SIM, "No service") and
+`UwbEndpoint` on "uwb" (hvc2, the UWB HAL of 36+: the stack's
+initialization succeeds, so it requests no bug report). A port the option
+file gives a sink keeps it (`android: console port <name>: the option
+file gives it a sink`). The runtime log has `android: console port
+endpoints modem uwb` (the names added) at `init` and each endpoint's
+counts at the run's stop (`android: modem: <n> commands (not supported
+<m>), radio on|off`, `android: uwb: <n> commands (resets <r>, rejected
+<j>)`).
+
 Runs and the renderer: the pipe services are a run's; the renderer is the
-process's (one per process, gfx/README.md). Without an embedder it is torn
-down at stop, as the process ends after the kernel. With one
-(`android/android_host.h`, set by the in-process guest) it stays and
-serves the next run's board, which must have the same display; its
-callbacks (goldfish_sync, DMA, renderer memory, the log) reach the run in
-progress and nothing between runs. The embedder gets the frames
-(`present_surface` on Apple hosts, else `present`), the guest's clipboard
-and its boot completion, and passes the host's clipboard to every run
+process's (one per process, gfx/README.md). Without an embedder, or with
+one that does not keep it (`Embedder::keep_renderer`, `van-run-bridges`'),
+it is torn down at stop, as the process ends after the kernel. With the
+in-process guest's (`android/android_host.h`) it stays and serves the
+next run's board, which must have the same display; its callbacks
+(goldfish_sync, DMA, renderer memory, the log) reach the run in progress
+and nothing between runs. The embedder gets the frames (`present_surface`
+on Apple hosts, else `present`), the guest's clipboard and its boot
+completion, passes the host's clipboard to every run
 (`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
-read it).
+read it), and gives the host's peripherals (`Embedder::host` and the
+pushes: Host bridges).
+
+### Bluetooth
+
+At `init` the extension adds the Bluetooth controller of `devices/`
+(`van/devices/bluetooth/hci_controller.h`; `devices/README.md`,
+Bluetooth) as the endpoint of the console port `bluetooth` (vport8p3 of
+the stock port sets of API 31 and later), where the guest's
+`bt_vhci_forwarder` joins it to `/dev/vhci` (the kernel's `BT_HCIVHCI`;
+`kernel/README.md`), so the guest's kernel, Bluetooth HAL and stack get
+`hci0`: a dual-mode Bluetooth 4.2 controller without a radio (scans find
+nothing, connections fail with page timeout). Its timers run on the
+runtime's device loop; its writes go to the port, and what the port does
+not take waits in the controller until the port's `on_writable()`. The
+guest's open and close of the port start and end an H4 stream. The log
+has `android: bluetooth: controller on console port bluetooth ...` (or
+`no controller: <why>`: no such port, below API 31; the option file gives
+the port a sink), a line at each open and close of the port by the guest,
+and at the run's end the controller's counts (commands, unknown ones and
+the last, resets, inquiries started and ended, pages, events and dropped
+ones, dropped data packets). The guest's stack turns Bluetooth on at boot
+by itself (its persisted state); the runtime changes no guest setting.
 
 ## Running Android
 
@@ -313,7 +538,8 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   the first vendor (the NVIDIA EGL device on the build server).
 - `adb.py` speaks the adb protocol on the forwarded port itself (the image
   sets `ro.adb.secure=0`; no Android SDK on the server) and takes the port
-  from the runtime's `adb: listening on` line.
+  from the runtime's `adb: listening on` line; `push <file> <guest path>`
+  copies a file with mode 0755 (the sync service's `SEND`).
 - The kernel's console (`console=hvc0`) is the image's `/dev/console`; a
   debuggable image starts its console shell there, which `--stdin` feeds
   from the script's stdin (a pipe or a file: the kernel runs in a process
@@ -484,10 +710,283 @@ probe's footprint falls by at least 512 MiB) and a start in the same
 process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
+With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
+bridges, below), and the test also checks that the ranchu camera provider
+lists its camera (`vendor.qemu.sf.fake_camera` none), that its
+acceleration is in the recent events of the guest's sensor service, that
+`dumpsys battery` follows `van_vm_battery_set()`, that its network (1)
+gives the guest's Wi-Fi the access point (`wifi: station ... joined`),
+10.0.2.16/24 on `wlan0` and 64 KiB from an HTTP server on the host's
+127.0.0.1 through 10.0.2.2, and that every host callback a run turned on
+is off before the run's `REBOOTING` and `STOPPED` states.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
+
+## Host bridges (`van_vm_host`)
+
+The guest's peripherals that an application's bridges feed (`van/vm.h`,
+`VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
+(`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
+the host offers, and pushes feed the run in progress. The application's
+host bridges build it at each start (`app/README.md`, Host bridges);
+without a `van_vm_host` the guest sees the stock emulator's defaults (the
+sensors at rest, no location, its own test-scene camera, boot.json's
+battery).
+
+- `van_vm_set_host()` checks and copies it while no run is in progress
+  (`src/vm_host.*`, `copy_host()`: a version other than 1 to
+  `VAN_VM_HOST_VERSION`, a size below that version's, a sensor bit past
+  the last sensor or of one the guest's sensor HAL lacks (15 rgbc light,
+  18 heading, 19 off-body detect: its list has an empty entry for the
+  first and none for the others), more than two cameras, a camera
+  without a size or with a size that is odd or above 1280 on a side, a
+  bad facing, orientation, audio or network value are refused with the
+  reason); `van_vm_start()` takes it for all of that start's runs. The
+  caller's `size` is its `sizeof`: the runtime reads the fields up to it
+  and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
+  which is then NULL), not the bytes past its own struct, and a later
+  version only appends fields.
+- The Android extension takes it at each run's init through the embedder
+  (`android/android_host.h`, `Embedder::host`) and gives the pipe services
+  (`services/`, `VanServicesHost`):
+  - sensors: the mask `kDefaultSensorsMask | host.sensors` (the stock set,
+    ids 0-10 and 17, and the host's); the guest's enables and periods
+    (the union of its clients, at least `sensors_min_period`) go to
+    `sensor_enable` only for the host's sensors, an uncalibrated twin's
+    (9, 10, 17) as its calibrated sensor's (2, 1, 0) when the host feeds
+    that one and not the twin (`host_sensor_for()`: on while either is,
+    at the faster period); `van_vm_sensor_event()` sets a sensor's values
+    (a calibrated one also sets its uncalibrated twin), which the services
+    report at the guest's period;
+  - location: with `host.location` the guest's GNSS HAL's start and stop
+    go to `location_enable`; `van_vm_location_update()` gives the fix,
+    which the services send as `$GPGGA` and `$GPRMC` and repeat each
+    second (the API 37 GNSS HAL takes the fix from these two alone and the
+    framework's gps provider reports it, with 0 satellites, a fixed 5 m
+    accuracy whatever `horizontal_accuracy_m` is (that sets only the HDOP)
+    and speed and bearing as measured, 0 when unknown);
+  - cameras: `host.cameras` are the qemud camera list (so the boot
+    property `qemu.sf.fake_camera` is `none`, the ranchu provider lists
+    them and Google's emulated camera lists none); the guest's start at
+    one of a camera's sizes goes to `camera_start` (-1 fails the guest's
+    open; a second guest client at the same size shares the start; a
+    size the camera does not list fails without a call), its stop to
+    `camera_stop`; `van_vm_camera_frame()` copies a frame of the
+    started size (NV21, full range) into the camera's latest-frame buffer
+    (`vm_host.h`, `LatestFrame`: one copy under a short lock; another size,
+    or none started, is dropped), from which the services read each frame
+    the guest asks for, so no application code runs for a frame (the
+    same frame again until the next; `android_host.h`, `camera_counts()`:
+    the frames pushed, dropped, read and read new since the start);
+  - the battery: `van_vm_battery_set()` updates the board's
+    goldfish_battery now and at every later run's start (after boot.json's;
+    `battery_state()`: a percent below 0 is unknown, shown as 100 % on
+    external power; charging implies external power);
+  - the fingerprint: `van_vm_fingerprint_touch()` to the guest's
+    fingerprint HAL;
+  - audio: `host.audio`'s directions to the process's rings
+    (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
+    start's option file (The Wi-Fi: the access point on the slirp
+    network), 0 leaves the access point off; `van_vm_set_host()` refuses
+    1 in a build without libslirp;
+  - vibration: the guest's vibrations reach `vibrate(duration_ms,
+    amplitude)`. Android sends them to input-device vibrators when its
+    Settings.System `vibrate_input_devices` is 1; the virtio keyboard has
+    one (EV_FF FF_RUMBLE, our kernel's `virtio_input` force feedback:
+    `kernel/README.md`, `devices/README.md`), whose rumble plays and stops
+    the extension turns into calls on the device models' event loop
+    (`vm_host.h`, `Vibrator`): a play is its duration (`UINT32_MAX` for
+    one until stopped) at the larger magnitude's high byte, at least 1
+    (Android's 0-255 amplitude, which EventHub sends as `a << 8`,
+    exactly), replacing the one before; a
+    stop of the vibration that plays, before its end, is `vibrate(0, 0)`
+    (Android's own stop at the end is no call). With `vibrate`, the
+    extension sets the guest's `vibrate_input_devices` to 1 once per
+    instance: after the guest's boot completed, on a thread of its own,
+    `settings put system vibrate_input_devices 1` through the guest's
+    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
+    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
+    stop), then the record `<instance>/guest-settings`
+    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
+    userdata disk, so a data reset sets it again); a run whose record is
+    this userdata's sets nothing. It is the only guest setting the runtime
+    changes, approved by the user; no image or init script is changed
+    (a `qemu.settings.*` boot property does not reach Settings.System on
+    this image). The runtime log has `android: guest setting
+    vibrate_input_devices = 1 (once for this instance's data)`.
+- Threads: the callbacks run on the pipe services' thread with the pipe
+  lock held, on the sound device's, or (`vibrate`) on the device models'
+  event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
+  guest; without a run they are dropped (-1), but the battery, which
+  later runs take too.
+- Balanced off: when a run stops (a stop, a failure, a guest reboot
+  between two runs), the extension's stop calls every callback still on
+  off, on the stopping thread, before the boot thread reports `STOPPED`,
+  `FAILED` or `REBOOTING`; a run that cannot stop (a vCPU left in the
+  kernel) keeps its device runtime, and the boot thread calls them off
+  (`stop_host_peripherals()`) before `FAILED`. That is each started
+  camera's `camera_stop` (its buffer freed and its counts logged:
+  `android: host camera <i> stopped at the run's end: N frames pushed (M
+  dropped), K read (F new)`), `location_enable` with 0, `sensor_enable`
+  with 0 for each host sensor on, `audio_stream` with 0 for each stream,
+  `vibrate(0, 0)` for a vibration not at its end (and the run's count of
+  `vibrate` calls logged); from then on the pushes are dropped and the guest's own late stops are
+  not passed on. The offs take the pipe lock within 2 s
+  (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
+  vCPU stuck in a callback) leaves them uncalled, logged (`android: the
+  pipe lock stayed held ...`), and the stop or failure is reported all
+  the same; no callback starts after it either way. The runtime log has each on and off (`android: host camera
+  <i> started at WxH`, `android: host location on`, `android: host sensor
+  <id> on`, ...).
+- Audio (`src/host_audio.h`, `HostAudio`): one single-producer,
+  single-consumer ring of int16 samples per direction, 100 ms of the
+  stream (8-48 kHz, 1 or 2 channels), lock-free and allocation-free on the
+  host's side (`van_vm_audio_read()` drains what the guest played,
+  `van_vm_audio_write()` fills what it records, in whole frames of the
+  stream's channels). The board's virtio-snd (Sound) is the other side,
+  through `HostAudioBackend`: `start(dir, rate, channels)` at a stream's
+  START (true when the host takes that direction, so the device moves
+  frames through the ring; false: it paces silence itself), `stop(dir)`
+  500 ms after its STOP or RELEASE unless it starts again in the same
+  format (ALSA's xrun recovery keeps the host's stream), `device_write()`
+  and `device_read()` as its messages complete; the extension
+  attaches the run's directions and `audio_stream` at each start and
+  detaches at its stop, which stops each stream still on. Each start is a
+  new stream generation: neither side reads what the ring holds of the
+  last one.
+
+`van-run-bridges` (`tests/bridges/test_host.cpp`, a test target) is
+`van-run` with a synthetic host at the embedder level (vm.h is Apple's
+only): a back camera of NV21 full-range colour bars at 30 frames a
+second (and its latest-frame counts each second), gravity turning in the
+x-y plane with the matching gyroscope, a
+fixed magnetic field and pressure, a fixed GPS fix, battery steps every
+15 s, a 1 kHz tone at a quarter of full scale to the microphone at the
+stream's rate in real time, the speaker drained, each half second of it
+logged with its RMS, the share of its power at 1 kHz, its silent runs
+and its 20 ms windows of the tone, the network (its uplink is the option
+`wifi.backend = slirp`, which the boot test passes as libvan_vm does),
+and a `vibrate` that logs each call with the host's realtime; its
+callbacks keep vm.h's rules (no I/O: its feeder thread writes their
+lines). The bridges boot test
+(`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
+on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
+`vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
+the iPhone's low window with the app's defaults (no hardware timeout
+multiplier) and SELinux enforcing, and checks with the guest's tools
+(`tests/bridges/bridges-check.py`):
+
+- bluetooth (first, by default): the controller (Bluetooth, above) turned
+  on by the stack's own enable at boot (`dumpsys bluetooth_manager`:
+  State ON, `mEnable` true, crashed 0 times, within 120 s of boot
+  completion); each step of the adapter's start (`BluetoothAdapterState`:
+  BLE_TURNING_ON to BLE_ON, TURNING_ON to ON) within the stack's limit,
+  4 s with the app's defaults (8 s times `ro.hw_timeout_multiplier` where
+  one is set), and the least margin printed; Settings' pairing page starts
+  a discovery that runs to its end (the inquiry's 12.8 s); 5 minutes after
+  boot completion Bluetooth is still on, the HAL and the app are the same
+  processes, and there is no Bluetooth tombstone, FORTIFY abort, init
+  restart, "keeps stopping" or ANR dialog, the guest opened the
+  controller's port once and never closed it; at the run's end (the offs
+  stage) the controller's counts show the stack's enable and an inquiry
+  that ended;
+- camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
+  (its VINTF instance) has 1 device and Google's 0; Camera2, with its
+  camera and location permissions granted and its first-run prompt
+  answered with photo locations on, shows the bars in its preview
+  (`screencap`, every bar within 3 per channel), the preview stream makes
+  at least 20 frames a second and at least 20 of the host's frames a
+  second reach the guest new (the host's counts: a preview that repeats
+  one frame does not pass) in one of up to six 10 s windows, and a
+  photo has full-range levels (0-255), the bars within 8 and the host's
+  fix as its EXIF position (none fails);
+- sensors: `guest_probe.c`, built at test time with `clang
+  --target=aarch64-linux-android30` and the system's `ld` against the
+  running guest's own `libc.so` and `libandroid.so`, reads the host's
+  accelerometer, gyroscope, magnetometer and barometer values, and
+  `dumpsys sensorservice` meanwhile has them in its recent events;
+- gps: Camera2's location request starts the GNSS HAL (the host's
+  location on) and the gps provider's last location in `dumpsys
+  location` is the host's fix;
+- battery: `dumpsys battery` goes through the host's steps in order;
+- audio-out: the guest probe (`guest_probe.c`, linked against the
+  guest's `libaaudio.so` and `libm.so` too) plays 4 s of a 1 kHz tone
+  through AAudio, the host's speaker gets at least 1 s of the tone in its
+  20 ms windows (the guest's own late writes on a loaded host break up
+  the rest), `dumpsys media.audio_flinger` meanwhile has the speaker's
+  output thread out of standby, and the audio HAL never fell back to its
+  null sink or tone source (logcat);
+- audio-in: the probe records 4 s through AAudio (as the shell, or as root
+  where the shell's capture is refused or silenced) while the host feeds
+  its microphone tone: the capture is the tone (RMS of at least 1000, at
+  least 1 s of it in 20 ms windows), an input thread on the built-in
+  microphone is out of standby, and no HAL fallback;
+- wifi: the guest's Wi-Fi joins the access point (`wifi: station ...
+  joined the access point`), `wlan0` has 10.0.2.16/24 and `cmd wifi
+  status` the connection to "AndroidWifi"; `localhost.` (absolute, so
+  not the guest's hosts file) resolves through 10.0.2.3 to 10.0.2.2 (the
+  host's resolver's loopback answer); 100 KiB from an HTTP server on the
+  host's 127.0.0.1 reach the guest's `toybox nc` whole through 10.0.2.2;
+  when the host reaches `http://example.com/`, so does the guest, by
+  name; the Wi-Fi is the default network in `dumpsys connectivity`. The
+  stage reports, without checking, whether Android validated the network
+  (it waits 120 s for it when the host reaches
+  `connectivitycheck.gstatic.com`), the host's answers from Google's probe
+  addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
+- vibrate: the runtime set the guest's `vibrate_input_devices` to 1 and
+  recorded it in the instance; three vibrations of 300 ms through
+  VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
+  200`), which forwards them to the input devices, each reach the host's
+  `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
+  service's record of the vibration (`dumpsys vibrator_manager`; the
+  guest's realtime is the host's), and the keyboard's event device
+  (`getevent -t`) shows each rumble's play;
+- modem: from 240 s of guest uptime on, and 60 s after its first
+  capture, the radio HAL runs on the extension's modem:
+  `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
+  started once and has the same pid (the properties read as root: the
+  vendor services' `init.svc.*` are not the shell's), no tombstone of
+  it, `gsm.sim.state` is ABSENT, `sys.init.updatable_crashing` is not
+  set for it, and `com.android.phone` neither ANRs nor waits for the
+  radio services;
+- uwb: from 240 s of guest uptime on, the UWB stack initialized on the
+  extension's controller (`UwbServiceCore: Initialization success`,
+  `vendor.uwb_hal` running), no bug report, no SIGSYS of
+  `media.c2.goldfish`'s HAL;
+- health: no tombstone, ANR, crash or ANR dialog, restart loop or bug
+  report but the known failures of items still open (`media.c2.goldfish`'s
+  SIGSYS, which any native-stack dump brings), which it lists, and no
+  process that keeps more than half a vCPU busy over 30 s
+  (`/proc/<pid>/stat`, from 90 s after boot completion on; a busy loop
+  such as the Bluetooth HAL's with the kernel's Bluetooth but no
+  controller, 0.57 to 0.98 of a vCPU);
+- offs: with the camera and location on and a vibration of a minute
+  playing, a stop request (the synthetic host's `VAN_BRIDGES_STOP_FILE`:
+  `van_kernel_host_request_stop()`, as `van_vm_stop()` asks; the guest
+  gets no shutdown and closes nothing) ends the run, whose end turned all
+  three off (`vibrate(0, 0)`), and nothing the run turned on is
+  left on (a guest reboot would not test it: the guest's pipes close when
+  its kernel restarts, so the guest stops everything first).
+
+`runtime-bridges-check` (tooling) runs those checks on synthetic captures,
+each also failing (the Wi-Fi's: another SSID, no lease, another default
+network, a cut body, a failed external fetch, an unresolved name or
+another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
+version 1 struct without `vibrate`), the battery mapping, the fix and
+sensor checks, the latest-frame buffer (also from two threads) and the
+`Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
+and a shell command over a guest's vsock driver with a scripted adbd
+(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+limit, wrap and generations, an order-keeping producer and consumer, the
+streams' listener and balanced off, both sides on threads of their
+own while streams restart, and virtio-snd's backend on the rings
+(`HostAudioBackend`); `runtime-android` (unit) the extension with a
+host of two cameras through the guest's pipes, and its Bluetooth
+controller on the port (not where the option file gives the port a sink
+or the board has none) with its counts at the run's end; these three also
+under ThreadSanitizer on the build server.
 
 ## The freestanding kernel (`van-kernel`)
 
@@ -742,8 +1241,7 @@ The bridge's errors are Linux errno values on both.
   the thread that called `van_kernel_host_run()` until it returns (its
   mask restored then), so a fault of the device runtime's or the
   renderer's threads, or of the calling thread's loading and clean-up
-  (the in-process guest's boot thread, which `van_vm_start()` starts
-  before the process's first run), is reported too; a
+  (also where its caller started it with them blocked), is reported too; a
   thread whose stack overflowed without an alternate signal stack (the
   renderer's own threads have none) cannot run the handler and dies
   unreported.
@@ -876,9 +1374,11 @@ with a faulting host thread must die of SIGSEGV with the host's report
 of the fault: a thread of the process and a thread started by a thread
 of the runtime's (`start_host_thread()`), as a renderer starts its own,
 while the image spins, and the thread that runs the kernel, started with
-every signal blocked as `van_vm_start()` starts its boot thread before
-the process's first run, when the host logs the run's end; the last two
-named in the report. `runtime-kernel-host-smp` (16 KiB host pages)
+every signal blocked, when the host logs the run's end; the last two
+named in the report; a sanitizer's report in a child (a ThreadSanitizer
+build's data race of the fault handler, which reads the kernel's text
+range a load publishes in atomics) fails it, with the child's standard
+error shown. `runtime-kernel-host-smp` (16 KiB host pages)
 runs the image's smp mode with four vCPUs: the other three started (a
 start of vCPU 0, of one beyond the count and a second start refused),
 each one's idle wait ended by a kernel bit in its pending word and a
@@ -930,20 +1430,91 @@ with readers on four threads), the platform timer armed again from its
 own callback, every vCPU hint class's QoS class, the default vCPUs of
 fake core counts (1 to 3 cores: 1, 4 and more: 4) and of the host's, the
 working set file's format and refusals, the granule trace and RAM
-residency. `runtime-config` checks the option file and boot.json; `runtime-board`
+residency. `runtime-net-slirp` (unit, offline) puts a stand-in guest's
+frames through the slirp backend: DHCP DISCOVER, OFFER (10.0.2.15, and
+10.0.2.16 with `dhcp_start` so, the mask, router, DNS and server), REQUEST
+and ACK; ARP and ICMP echo of 10.0.2.2 and 10.0.2.3; DNS A of `localhost`
+from the host's resolver (10.0.2.2) and AAAA with EDNS (empty), with
+correct checksums; a UDP datagram to a socket on the host's loopback
+through 10.0.2.2 and its answer; a TCP connection to a listener there, a
+request one way and 20000 bytes and the close the other; ten bursts of
+200 datagrams sent back to back, none waiting more than 250 ms after the
+one before it at the host's socket, none lost (a lost wake would hold
+the rest of a burst for the poll's timeout); a refused host port, whose listener sees no connection
+while another port connects; a Wi-Fi station through the access point
+(`VirtioWifi` driven as Linux's mac80211_hwsim, `devices/tests/support/
+hwsim_guest.h`, with the backend as its uplink): authentication,
+association, the lease of 10.0.2.16, DNS and a TCP connection through
+10.0.2.2, then its transport destroyed while the backend runs; frames after `stop()` dropped and no second start; and `net.backend` and `wifi.backend` through
+`Runtime::create()` and the option file (default: the link down; an unknown
+backend or one without the net device refused; the Wi-Fi's access point
+on with its backend, virtio-net's link still down). `runtime-slirp-fetch`
+(tooling) runs `third_party/libslirp/fetch.sh` with a stub `curl`: the pin,
+a wrong archive refused, a tree of the pin kept without a download.
+`runtime-config` checks the option file and boot.json (the
+second console, sound and Wi-Fi switches, the port tokens and
+`net.backend` and `wifi.backend` among them; a boot.json without those
+keys reads them as off); `runtime-board`
 checks device memory (on Linux also a host process's mapping of a block the
 host took back, and the fault backing; `discard()`; a removal of external
 memory waiting for an engine run in progress), shared slots and renderer
 memory through the board's bus (one host page for the model, device memory
-and a host process's mapping), the board on fake RAM, the kick
+and a host process's mapping), the board on fake RAM (also with the
+second console at virtio9, endpoints added by name and stopped once,
+virtio-snd at a004800 after the keyboard, and the Wi-Fi radio after the
+keyboard, at a004a00 after virtio-snd with both, with its access point
+off without `wifi.backend`, a backend the build lacks refused), the
+console ports' host ends driven by a guest
+on both consoles (the option file's sinks, endpoints, every other port
+read and discarded), the kick
 against device threads that raise lines while the kernel's side drains, the
 adb forward's port line, and the C ABI as the kernel calls it.
+`runtime-port-models` drives the model endpoints with the devices'
+console guest: the modem on a generic port and the UWB controller on a
+console port answer byte for byte in any split of the guest's writes,
+garbage gets its error and the stream stays framed, replies wait while
+the guest reads nothing and, past the endpoint's bound, the guest's
+write waits too, until all flows once it reads; the guest's close drops a
+partial command, the waiting replies and the bytes it left; `stop()`
+answers nothing more and logs once, also when another thread stops the
+endpoints while the guest talks.
 `runtime-android` runs the Android extension in a runtime on fake RAM with
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the
 calling thread does not, and leave SIGSEGV unblocked
 (`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
-shared slot (not into the adjacent slot, the free space or past the area).
+shared slot (not into the adjacent slot, the free space or past the area);
+with a bootconfig that names the guest's Vulkan driver and overrides whose
+last `Vulkan:` item turns it off (and `VAN_GFX_FEATURES` unset), the run
+logs the Vulkan warning once; `android/guest_vulkan.h` alone: the
+renderer's Vulkan from the overrides and the environment (the last exact
+item wins, both ways) and the guest's driver waiting only without it.
+With an embedder's `van_vm_host` of two cameras (the front one refusing
+its start), the acceleration and a hinge angle, through the guest's pipes
+(`services/tests/support/fake_pipe.h` on the pipe core): both cameras
+listed and `qemu.sf.fake_camera=none`; the refused start failing the
+guest's, and a start at a size the camera does not list failing without
+a call; the back camera's frame read from its latest-frame buffer (one of
+another size, or of a camera not started, dropped; read twice, counted
+new once); the sensor mask the stock set and the hinge angle; only the
+acceleration's enables forwarded, its uncalibrated twin's included (on
+while either is, at the faster of two clients' periods), and its pushed
+values in the guest's report; the GNSS client's start
+forwarded and the fix in its NMEA; the fingerprint touch; the battery on
+the board; at the run's stop the camera, the location and the
+acceleration called off once, nothing passed on afterwards (the guest's
+late closes neither); the next run's battery the host's and its camera
+started and stopped anew; a host with three cameras refused at init; a
+balanced off while another thread holds the pipe lock gives up within 2
+s, calls nothing and passes nothing on afterwards. On the API 37 board
+with its second console the extension's modem and UWB endpoints take
+their ports (no other endpoint fits) and log their counts at the run's
+stop; a port the option file gives a sink keeps it; a board without the
+ports gets none. The Bluetooth
+controller is the endpoint of `bluetooth` on API 37 and 33 boards (a
+second endpoint for the port refused) and logs its counts at the run's
+end; not with an option file sink for the port or on an API 30 board,
+which has no such port (the log says why).
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.
@@ -972,12 +1543,28 @@ and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
 of Running Android, then `screencap -p` in the guest against the
 renderer's readback of the same screen, pixel for pixel
 (`tests/png-compare.py`; the screenshot period is 1 s, and a capture
-that differs while the screen changed is taken again). The guest asks for
-a bug report soon after boot (`UwbServiceCore`, when the UWB HAL keeps
-timing out on this board), and `dumpstate` then redraws the status bar
-and holds SurfaceFlinger for minutes: the screencap stage waits until no
-bug report is requested or running before each capture and takes a
-capture again that failed or differed while one began. With
+that differs while the screen changed is taken again). Its webview stage
+(once no bug report runs) requires `ro.hardware.vulkan` empty, opens
+Settings' third-party licences (`am start -a android.settings.LICENSE`,
+HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
+20 s and no `am_anr` of HTML Viewer or WebView in the 15 s after, and with
+`--vkprobe <file>` (`-DVAN_TEST_VKPROBE`, or `VAN_TEST_VKPROBE`: a guest
+build of `tests/guest/vkprobe.c`, pushed to `/data/local/tmp`)
+`vkEnumerateInstanceVersion` answered within 1 s; without it the stage
+says that it skipped the probe. A hung WebView fails a different leg at
+each multiplier: Android's input ANR comes 5 s times the multiplier
+after the hang, so the ANR leg sees it only at a multiplier of 0 to 2
+(HTML Viewer is then displayed all the same), while at the default 20 the
+hang shows as HTML Viewer not displayed within 20 s; the probe and
+`ro.hardware.vulkan` catch it at any multiplier.
+`--hw-timeout-multiplier N` prepares the
+instance with `ro.hw_timeout_multiplier` N (default 20; 0: none, as the
+application). A bug report the guest
+asks for (`UwbServiceCore` asked for one soon after boot while nothing
+answered the UWB HAL's port; any app's ANR may) makes `dumpstate` redraw
+the status bar and hold SurfaceFlinger for minutes: the screencap stage
+waits until no bug report is requested or running before each capture
+and takes a capture again that failed or differed while one began. With
 `--freestanding` the host must have refused no window call and reported
 no stall (the stall report's kernel locations are resolved with
 `addr2line` when the image is an ELF). adb.py failing twice in a row (a

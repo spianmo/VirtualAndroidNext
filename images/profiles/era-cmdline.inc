@@ -10,7 +10,9 @@ include = common.inc
 props = cmdline
 
 [kernel]
-cmdline = printk.devkmsg=on loop.max_part=7
+# mac80211_hwsim.radios=0: the built-in hwsim makes no radio of its own
+# (kernel/config/android.fragment).
+cmdline = printk.devkmsg=on loop.max_part=7 mac80211_hwsim.radios=0
 features = ashmem selinux ext4 dm_linear loop fuse cgroup1_memory cgroup1_cpuset goldfish_battery goldfish_sync goldfish_pipe
 
 [transport]

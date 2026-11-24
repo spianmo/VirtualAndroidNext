@@ -2,10 +2,12 @@
 //
 // The virtual device: the installed image it boots, its profile tier,
 // Start and Stop of the guest in this process (GuestSession; the running
-// guest is GuestScreen) with its state, and the boot plan prepared by the
-// images library (display, board devices, pipe transports, kernel command
-// line, initrd, disks, launch options). A build without the guest's
-// frameworks says so and cannot start.
+// guest is GuestScreen) with its state, the host's peripherals the
+// instance may offer (per-instance switches, taken at the next start) and
+// what the running guest got, and the boot plan prepared by the images
+// library (display, board devices, pipe transports, kernel command line,
+// initrd, disks, launch options). A build without the guest's frameworks
+// says so and cannot start.
 import SwiftUI
 
 struct DeviceView: View {
@@ -21,6 +23,7 @@ struct DeviceView: View {
                 if let image = model.vmImage {
                     imageSection(image)
                     guestSection(image)
+                    peripheralsSection(image)
                     planSections(image)
                 } else {
                     ContentUnavailableView("No image installed", systemImage: "iphone.slash",
@@ -129,6 +132,46 @@ struct DeviceView: View {
                      + "cuts its power, as pulling a plug.")
             }
         }
+    }
+
+    /// The instance's switches (README.md, Host bridges)
+    private func peripheralsSection(_ image: InstalledImage) -> some View {
+        Section {
+            Toggle("Camera", isOn: peripheral(image, \.camera))
+                .accessibilityIdentifier("device.peripheral.camera")
+            Toggle("Microphone", isOn: peripheral(image, \.microphone))
+                .accessibilityIdentifier("device.peripheral.microphone")
+            Toggle("Location", isOn: peripheral(image, \.location))
+                .accessibilityIdentifier("device.peripheral.location")
+            Toggle("Network", isOn: peripheral(image, \.network))
+                .accessibilityIdentifier("device.peripheral.network")
+            if guest.isActive, let plan = guest.peripheralPlan {
+                LabeledContent("This run") {
+                    Text(plan.summary).font(.footnote).multilineTextAlignment(.trailing)
+                }
+                .accessibilityIdentifier("device.peripheral.plan")
+                ForEach(plan.notes, id: \.self) { note in
+                    Text(note).font(.footnote).foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("Host peripherals")
+        } footer: {
+            Text("Each change takes effect at the next start. Before the boot the app asks for the camera, the "
+                 + "microphone and the location the switches allow; without them the guest shows its own test "
+                 + "camera, records silence or gets no fix. The motion sensors and the battery always reach the "
+                 + "guest; the network waits for the guest's Wi-Fi.")
+        }
+    }
+
+    private func peripheral(_ image: InstalledImage,
+                            _ key: WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable) -> Binding<Bool> {
+        Binding(get: { model.peripherals(for: image)[keyPath: key] },
+                set: { on in
+                    var s = model.peripherals(for: image)
+                    s[keyPath: key] = on
+                    model.setPeripherals(s, for: image)
+                })
     }
 
     private func bootPlanBusy(_ image: InstalledImage?) -> Bool {

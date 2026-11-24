@@ -186,9 +186,9 @@ inherited entry is removed by setting it empty.
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
 | `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
-| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens; port id = position; set exactly when `console = 1`) |
+| `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only; set from 36, Per API level), `sound` (virtio-snd: 1 from API 33 on, with the kernel feature `virtio_snd`, as the stock emulator gives those images a sound card) and `wifi` (virtio mac80211_hwsim, the radio of the host's access point), on in every profile from 31 (`era-bootconfig.inc`) with `androidboot.qemu.virtiowifi=1` |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
-| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan`, `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
+| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan`, the host renderer has no Vulkan), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
 | `board` | `hardware` (`/firmware/android/hardware`), `disk_mmio_base` and `disk_mmio_stride` (`0x...`: slot n of vda..vde is at base + n * stride; `common.inc` has `0xa003600` and `0x200`, the table in docs/architecture.md) |
 | `dt_fstab` | `<partition>.<property>` nodes under `/firmware/android/fstab` (API 28) |
@@ -197,9 +197,9 @@ Kernel feature tokens: `ashmem binder_devices binderfs bootconfig
 bpf_jit_sysctl bpf_jited_len cgroup1_memory cgroup1_cpuset cgroup2_freezer
 devicetree_fstab dm_bow dm_crypt dm_default_key dm_linear dm_verity dma_heap
 erofs_lz4 ext4 fscrypt fsverity fuse goldfish_address_space goldfish_battery
-goldfish_events goldfish_pipe goldfish_sync loop module_sink quota selinux
-unicode userfaultfd virtio_console virtio_input vsock` (meanings in
-`src/profile.cpp`).
+goldfish_events goldfish_pipe goldfish_sync loop mac80211_hwsim module_sink
+quota selinux unicode userfaultfd virtio_console virtio_input virtio_snd
+vsock` (meanings in `src/profile.cpp`).
 
 `Profile::validate()` (and `vanimg profiles --check`) checks required keys,
 enumerations, the disk order and addresses, the transport keys and their
@@ -208,9 +208,15 @@ needs it, vsock transports need `devices.vsock`, the graphics pipes need
 `devices.pipe`), that every device switch agrees with its kernel feature
 (`pipe`/`goldfish_pipe`, `sync`, `battery`, `address_space`, `vsock`,
 `console`/`virtio_console`, `goldfish_events`, touchscreens or keyboard /
-`virtio_input`), that `binder = devices` comes with `binder.misc_devices=1` on
+`virtio_input`; `console2`, `sound` and `wifi` need `virtio_console`,
+`virtio_snd` and `mac80211_hwsim`), that `binder = devices` comes with `binder.misc_devices=1` on
 the command line and `binderfs` without it, the `[options]` tokens, known
-features and placeholders.
+features and placeholders. The tooling test `images-profiles`
+(`tests/tooling/check_profiles.py`) reads every profile again on its own
+against the per-API contract, which includes no guest Vulkan driver in
+any profile (`defaults.vulkan` empty, `hardware.vulkan` only as the empty
+`${vulkan?}`), and checks that its rules refuse a profile that breaks them
+(a trailing comment; `vulkan = ranchu` in one profile's defaults).
 
 ### Per API level
 
@@ -223,11 +229,17 @@ goldfish pipe device on every level; the other services:
 | 28-30 | `goldfish_pipe` | `goldfish_pipe` (no vsock client) | `none` | `qemud` (`qemud:adb`) | 28, 29: `devices` + `binder.misc_devices=1`; 30: `binderfs` | none |
 | 31-33 | `goldfish_pipe` | `vsock` CID 2 port 5000 | `goldfish_pipe` when the connect fails | `vsock` 5555 | `binderfs` | `hvc hvc port:bluetooth` |
 | 34, 35 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | as 31 |
-| 36, 37.0 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | `hvc hvc hvc:uwb port:bluetooth` |
+| 36, 37.0 | `goldfish_pipe_dprctd` | `vsock` | `none` | `vsock` | `binderfs` | `hvc hvc hvc:uwb port:bluetooth`; the second console `- port:modem` |
 
 Devices: rng, net, battery, sync, rtc and the goldfish pipe on every level;
 goldfish_address_space, one touchscreen and the keyboard from 29;
-goldfish_events instead on 28; vsock and the console from 31. The debug
+goldfish_events instead on 28; vsock and the console from 31, and from 31
+the Wi-Fi (`wifi`, kernel feature `mac80211_hwsim`,
+`androidboot.qemu.virtiowifi=1`: every image from 31 makes its radio in
+`ranchu-net` with that property, as its `advancedFeatures.ini` has
+`VirtioWifi`); the second console with the radio HAL's `modem` port
+(vport9p1: `android.hardware.radio-service.ranchu` opens it; 30-35 have
+`libgoldfish-rild`) from 36. The debug
 ramdisk exists from 32: first-stage init of 29-31 sets
 `INIT_FORCE_DEBUGGABLE` only when it can also copy
 `/userdebug_plat_sepolicy.cil`, which second-stage init would then compile
@@ -294,7 +306,7 @@ none of `display`, `devices`, `boot_animation`, `hw_timeout_multiplier`,
 | `serial` | string | `androidboot.serialno` |
 | `ram_mib` | int | guest RAM |
 | `display` | object | `width`, `height` (the skin), `density` (dpi), `vsync` (Hz): what the host renderer reports as the framebuffer (HWC asks the host) |
-| `devices` | object | the board's switches as booleans (`rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events`), `touchscreens` (int), `console_ports` (array of `id` int, `name` string, `console` bool); the five disks are always present |
+| `devices` | object | the board's switches as booleans (`rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events console2 sound wifi`), `touchscreens` (int), `console_ports` and `console2_ports` (arrays of `id` int, `name` string, `console` bool); the five disks are always present; readers take a missing `console2`, `sound`, `wifi` or `console2_ports` (older files) as off |
 | `kernel_cmdline` | string | the command line above |
 | `initrd` | object or null | `path`, `size`, `ramdisk_size`, `overlay_offset`, `overlay_size`, `bootconfig_offset`, `bootconfig_size` (ints; size 0: absent); null when the kernel mounts `root=` itself |
 | `props_delivery` | string | `bootconfig` or `cmdline` |
@@ -321,22 +333,23 @@ adds quota, project, encrypt and verity with tune2fs at mount.
 `vanimg prepare <image> --out <vm> --no-boot-anim --selinux permissive
 --hw-timeout-multiplier 20` on `system-images;android-37.0;default;arm64-v8a`
 r6 gives the command line `cgroup_disable=pressure 8250.nr_uarts=1
-loop.max_part=7 printk.devkmsg=on bootconfig` (plus the runtime's console and
-memory words) and this bootconfig (`androidboot.` omitted):
+loop.max_part=7 printk.devkmsg=on mac80211_hwsim.radios=0 bootconfig` (plus
+the runtime's console and memory words) and this bootconfig (`androidboot.`
+omitted):
 
 ```text
 boot_devices=a003600.virtio_mmio              dalvik.vm.heapsize=576m
 debug.hwui.renderer=skiagl                    debug.sf.nobootanimation=1
 hardware=ranchu                               hardware.gltransport=pipe
-hardware.vulkan=ranchu                        logcat=*:I
-opengles.version=196608                       qemu=1
-qemu.camera_protocol_ver=1                    qemu.gltransport.drawFlushInterval=800
-qemu.gltransport.name=pipe                    qemu.settings.system.screen_off_timeout=2147483647
-qemu.skin=720x1280                            qemu.vsync=60
-selinux=permissive                            serialno=<instance>
-vbmeta.digest=3f7c1a0d...d4ca84 (archive)     vbmeta.hash_alg=sha256
-vbmeta.size=6784                              verifiedbootstate=orange
-veritymode=enforcing
+logcat=*:I                                    opengles.version=196608
+qemu=1                                        qemu.camera_protocol_ver=1
+qemu.gltransport.drawFlushInterval=800        qemu.gltransport.name=pipe
+qemu.settings.system.screen_off_timeout=2147483647
+qemu.skin=720x1280                            qemu.virtiowifi=1
+qemu.vsync=60                                 selinux=permissive
+serialno=<instance>                           vbmeta.digest=3f7c1a0d...d4ca84 (archive)
+vbmeta.hash_alg=sha256                        vbmeta.size=6784
+verifiedbootstate=orange                      veritymode=enforcing
 ```
 
 Differences from the stock emulator 37.2.13 on the same image
@@ -347,8 +360,8 @@ Differences from the stock emulator 37.2.13 on the same image
 | `opengles.version=196609` | `196608` | gfxstream over ANGLE reports GLES 3.0 |
 | `qemu.skin=1080x2340` | `720x1280` (320 dpi) | smaller frames for the interpreter; a launch option |
 | `logcat=*:V` | `*:I` | the log stream costs guest CPU |
-| `qemu.virtiowifi=1` | absent | no Wi-Fi device |
 | `qemu.hwcodec.{avcdec,hevcdec,vpxdec}=2` | absent | no host codec service; software codecs |
+| `hardware.vulkan=ranchu` | absent | host Vulkan is off: the guest's Vulkan driver would wait forever for the renderer (the stock emulator also sets it only with Vulkan on) |
 | `qemu.cpuvulkan.version=4210688` | absent | host Vulkan is off |
 | `qemu.camera_hq_edge_processing=0` | absent | camera HAL tuning; the camera is a stub |
 | `qemu.avd_name` | absent | no consumer in the image |
@@ -357,7 +370,7 @@ Differences from the stock emulator 37.2.13 on the same image
 | none | `verifiedbootstate=orange` | the debug ramdisk (`ro.hw_timeout_multiplier=20`) |
 | `console=ttynull`, `console=ttyAMA0,38400`, `keep_bootcon`, `earlyprintk=ttyAMA0` | absent | no PL011; the runtime chooses the console |
 | `stack_depot_disable=on`, `kasan.stacktrace=off`, `kvm-arm.mode=protected` | absent | GKI debug and KVM options our kernel does not have |
-| `no_timer_check`, `ndns=2`, `mac80211_hwsim.radios=0` | absent | not an arm64 option; no consumer of `ndns` in the image; no Wi-Fi |
+| `no_timer_check`, `ndns=2` | absent | not an arm64 option; no consumer of `ndns` in the image |
 | `cgroup_disable=pressure` (built in) | on the command line | our kernel has no built-in command line |
 
 ## vanimg

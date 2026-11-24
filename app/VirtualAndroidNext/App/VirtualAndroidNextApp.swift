@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import UIKit
 
+/// The orientations the app's window takes: all, but portrait only while
+/// the guest screen shows (GuestOrientation)
+@MainActor
 @main
 struct VirtualAndroidNextApp: App {
     // the interface's orientations: portrait only under the guest screen

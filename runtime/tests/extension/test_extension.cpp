@@ -5,11 +5,18 @@
 // test build of the kernel only (kernel/scripts/build.sh
 // --test-extension), never into the production runtime.
 //
+// Console ports "bluetooth" and "modem" (when the board has them): echo
+// endpoints, which return every byte the guest writes.
+//
 // Pipe services (goldfish pipe and vsock port 5000 alike):
 //   echo   returns every byte it receives
 //   k4ctl  one command line in, one reply line out:
 //          input key <code>          press and release a key on the keyboard
 //          input touch <x> <y>       touch down and up on touchscreen 1
+//          input rumbles             the keyboard's rumbles since the last
+//                                    such command ("none", or "play <effect>
+//                                    <ms> <strong> <weak>" and "stop
+//                                    <effect>" joined by ";")
 //          aspace <gpa> <len> <seed> check the guest's pattern in device
 //                                    memory, then write the host's
 //          aspace-watch <gpa> <token> on a thread: wait (10 s) for the
@@ -37,6 +44,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <map>
+#include <memory>
 #include <sys/mman.h>
 #include <condition_variable>
 #include <cstdio>
@@ -47,6 +55,7 @@
 #include <thread>
 
 #include "van/devices/android_pipe.h"
+#include "van/devices/virtio/input.h"
 #include "van/runtime/runtime.h"
 
 namespace {
@@ -94,6 +103,13 @@ void watch_word(uint64_t* word, uint64_t token)
     std::lock_guard lock(g_watch->mu);
     g_watch->state = result;
 }
+
+// The keyboard's rumbles (its force feedback), for "input rumbles"
+struct Rumbles {
+    std::mutex mu;
+    std::string seen;
+};
+Rumbles* g_rumbles = nullptr;
 
 // The extension's stand-in for renderer memory: gpa -> its host buffer.
 std::map<uint64_t, std::pair<uint8_t*, uint64_t>>* g_renderer = nullptr;
@@ -163,6 +179,12 @@ std::string run_command(const std::string& line)
             kbd->key(code, false);
         });
         return "ok";
+    }
+    if (line == "input rumbles") {
+        std::lock_guard lock(g_rumbles->mu);
+        std::string out = g_rumbles->seen.empty() ? "none" : g_rumbles->seen;
+        g_rumbles->seen.clear();
+        return out;
     }
     if (std::sscanf(line.c_str(), "input touch %llu %llu", &a, &b) == 2) {
         auto* ts = board.touchscreen(1);
@@ -368,6 +390,16 @@ const AndroidPipeFuncs kPipeFuncs = {pipe_init, pipe_close, pipe_send, pipe_recv
 
 int g_ctl_tag;
 
+// A console port's host end that returns what the guest writes
+class EchoEndpoint final : public van::runtime::PortEndpoint {
+public:
+    size_t on_data(van::devices::virtio::ConsolePort& port, const uint8_t* data, size_t len) override
+    {
+        return port.write(data, len);  // the rest once the guest has taken it
+    }
+    void on_writable(van::devices::virtio::ConsolePort& port) override { port.resume_read(); }
+};
+
 bool test_init(Runtime& rt, std::string* error)
 {
     (void)error;
@@ -375,6 +407,19 @@ bool test_init(Runtime& rt, std::string* error)
     g_sync = new SyncStats;
     g_watch = new Watch;
     g_renderer = new std::map<uint64_t, std::pair<uint8_t*, uint64_t>>;
+    g_rumbles = new Rumbles;
+    if (auto* kbd = rt.board().keyboard()) {
+        kbd->set_rumble_handler([](const van::devices::virtio::InputRumble& r) {
+            char item[96];
+            if (r.play)
+                std::snprintf(item, sizeof(item), "play %u %d %u %u", r.effect, r.duration_ms, r.strong, r.weak);
+            else
+                std::snprintf(item, sizeof(item), "stop %u", r.effect);
+            std::lock_guard lock(g_rumbles->mu);
+            if (!g_rumbles->seen.empty()) g_rumbles->seen += ";";
+            g_rumbles->seen += item;
+        });
+    }
     android_pipe_add_type("echo", nullptr, &kPipeFuncs);
     android_pipe_add_type("k4ctl", &g_ctl_tag, &kPipeFuncs);
     if (auto* sync = rt.board().sync()) {
@@ -390,7 +435,18 @@ bool test_init(Runtime& rt, std::string* error)
                                   [sync, timeline] { sync->timeline_inc(timeline, 1); });
         });
     }
-    rt.log("test extension: pipe services echo, k4ctl");
+    // Echo endpoints on the ports the board suite names (k4test ports);
+    // a board without them has none
+    std::string ports;
+    for (const char* name : {"bluetooth", "modem"}) {
+        std::string why;
+        if (rt.add_port_endpoint(name, std::make_shared<EchoEndpoint>(), &why)) {
+            ports += std::string(" ") + name;
+        } else {
+            rt.log("test extension: %s", why.c_str());
+        }
+    }
+    rt.log("test extension: pipe services echo, k4ctl; echo ports%s", ports.empty() ? " none" : ports.c_str());
     return true;
 }
 

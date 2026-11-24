@@ -4,11 +4,12 @@
  * stock drivers against the host runtime's device models, driven by the
  * runtime's test extension (runtime/tests/extension/), which serves the
  * pipe services "echo" (returns what it gets) and "k4ctl" (one command
- * line in, one reply line out: host-side actions and observations).
+ * line in, one reply line out: host-side actions and observations), and
+ * echo endpoints on the console ports "bluetooth" and "modem".
  *
  *   k4test pipe | sync | aspace [--unbacked sigbus] | aspace-shared |
  *          aspace-renderer engine|ptrace|seccomp | vsock | input |
- *          battery <capacity> | rtc | adb-listen <port> <seconds>
+ *          battery <capacity> | rtc | ports | adb-listen <port> <seconds>
  *
  * Each check prints "K4TEST <check> ok" or "K4TEST <check> FAIL: <why>"
  * and exits 0 or 1. Every wait is bounded.
@@ -724,9 +725,121 @@ static void expect_events(int fd, const struct want_event *want, int n, const ch
 	}
 }
 
+/* An input event the guest writes to a device */
+static void write_event(int fd, unsigned short type, unsigned short code, int value)
+{
+	struct input_event ev;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.type = type;
+	ev.code = code;
+	ev.value = value;
+	if (write(fd, &ev, sizeof(ev)) != (ssize_t)sizeof(ev))
+		fail("write of event %u/%u/%d: errno %d", type, code, value, errno);
+}
+
+/*
+ * The rumbles the host's model reported since the last call are want
+ * ("none" for none): the status queue's notifications may reach the
+ * model after the write returned (the freestanding kernel's host runs
+ * them on a thread of its own), so they are gathered for up to 5 s, and
+ * 200 ms more for any that should not be there
+ */
+static void expect_rumbles(const char *want)
+{
+	char reply[256], got[512] = "";
+	uint64_t deadline = now_ms() + 5000, settle = 0;
+
+	for (;;) {
+		ctl("input rumbles", reply, sizeof(reply));
+		if (strcmp(reply, "none")) {
+			if (got[0] && strlen(got) + 1 < sizeof(got))
+				strcat(got, ";");
+			strncat(got, reply, sizeof(got) - strlen(got) - 1);
+		}
+		if (!strcmp(got[0] ? got : "none", want)) {
+			if (!settle)
+				settle = now_ms() + 200;
+			if (now_ms() >= settle)
+				return;
+		} else if (settle || now_ms() >= deadline) {
+			fail("the keyboard's rumbles at the host: '%s', not '%s'", got[0] ? got : "none", want);
+		}
+		usleep(10000);
+	}
+}
+
+/*
+ * The keyboard's force feedback (our kernel's virtio_input, as Android's
+ * EventHub drives an input-device vibrator): FF_RUMBLE and 16 effects; a
+ * rumble effect uploaded and played reaches the host's model with its
+ * magnitudes and its length times the play's count, a stop as a stop, an
+ * erase of a playing effect stops it, the file's close stops what it
+ * played, and an effect other than rumble is refused
+ */
+static void check_rumble(const char *kbd_path)
+{
+	unsigned long ff[(FF_CNT + 8 * sizeof(long) - 1) / (8 * sizeof(long))];
+	struct ff_effect e, periodic;
+	char want[160];
+	int fd, n = 0;
+
+	fd = open(kbd_path, O_RDWR);
+	if (fd < 0)
+		fail("open %s read-write: errno %d", kbd_path, errno);
+	memset(ff, 0, sizeof(ff));
+	if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ff)), ff) < 0 ||
+	    !(ff[FF_RUMBLE / (8 * sizeof(long))] & (1ul << (FF_RUMBLE % (8 * sizeof(long))))))
+		fail("qwerty2 has no FF_RUMBLE");
+	if (ioctl(fd, EVIOCGEFFECTS, &n) < 0 || n != 16)
+		fail("qwerty2 plays %d effects, not 16", n);
+	expect_rumbles("none");
+	memset(&e, 0, sizeof(e));
+	e.type = FF_RUMBLE;
+	e.id = -1;
+	e.u.rumble.strong_magnitude = 0x8000;
+	e.u.rumble.weak_magnitude = 0x4000;
+	e.replay.length = 250;
+	if (ioctl(fd, EVIOCSFF, &e) < 0 || e.id < 0)
+		fail("EVIOCSFF of a rumble: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	write_event(fd, EV_FF, e.id, 0);
+	write_event(fd, EV_FF, e.id, 2);
+	snprintf(want, sizeof(want), "play %d 250 32768 16384;stop %d;play %d 500 32768 16384", e.id, e.id, e.id);
+	expect_rumbles(want);
+	/* the effect updated in place (EventHub's next element), then erased while it plays */
+	e.u.rumble.strong_magnitude = 0;
+	e.u.rumble.weak_magnitude = 0xffff;
+	e.replay.length = 0;
+	if (ioctl(fd, EVIOCSFF, &e) < 0)
+		fail("EVIOCSFF of the effect again: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	if (ioctl(fd, EVIOCRMFF, e.id) < 0)
+		fail("EVIOCRMFF: errno %d", errno);
+	snprintf(want, sizeof(want), "play %d -1 0 65535;stop %d", e.id, e.id);
+	expect_rumbles(want);
+	/* only rumble effects */
+	memset(&periodic, 0, sizeof(periodic));
+	periodic.type = FF_PERIODIC;
+	periodic.id = -1;
+	periodic.u.periodic.waveform = FF_SINE;
+	periodic.replay.length = 100;
+	if (ioctl(fd, EVIOCSFF, &periodic) == 0 || errno != EINVAL)
+		fail("EVIOCSFF of a periodic effect: not refused with EINVAL (errno %d)", errno);
+	/* the file's close stops what it plays */
+	e.id = -1;
+	e.replay.length = 1000;
+	if (ioctl(fd, EVIOCSFF, &e) < 0 || e.id < 0)
+		fail("EVIOCSFF of a second rumble: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	close(fd);
+	snprintf(want, sizeof(want), "play %d 1000 0 65535;stop %d", e.id, e.id);
+	expect_rumbles(want);
+}
+
 static int check_input(void)
 {
-	char path[64], reply[64];
+	char path[64], kpath[64], reply[64];
 	int kbd, ts;
 	static const struct want_event key[] = {
 		{ EV_KEY, KEY_A, 1 }, { EV_SYN, SYN_REPORT, 0 },
@@ -738,7 +851,7 @@ static int check_input(void)
 		{ EV_KEY, BTN_TOUCH, 0 }, { EV_SYN, SYN_REPORT, 0 },
 	};
 
-	kbd = open_input("qwerty2", path, sizeof(path));
+	kbd = open_input("qwerty2", kpath, sizeof(kpath));
 	if (kbd < 0)
 		fail("no input device qwerty2");
 	ts = open_input("virtio_input_multi_touch_1", path, sizeof(path));
@@ -754,6 +867,7 @@ static int check_input(void)
 	expect_events(ts, touch, 6, "virtio_input_multi_touch_1");
 	close(kbd);
 	close(ts);
+	check_rumble(kpath);
 	return ok();
 }
 
@@ -828,6 +942,90 @@ static int check_rtc(void)
 	return ok();
 }
 
+/* ---- the virtio-serial ports' host ends ---- */
+
+/* The device node of the named port (/sys/class/virtio-ports/<dev>/name) */
+static void find_port(const char *name, char *dev, size_t size)
+{
+	char path[128], got[64];
+	int vdev, id;
+
+	for (vdev = 0; vdev < 32; vdev++) {
+		for (id = 0; id < 32; id++) {
+			FILE *f;
+
+			snprintf(path, sizeof(path), "/sys/class/virtio-ports/vport%dp%d/name", vdev, id);
+			f = fopen(path, "r");
+			if (!f)
+				continue;
+			got[0] = 0;
+			if (!fgets(got, sizeof(got), f))
+				got[0] = 0;
+			fclose(f);
+			got[strcspn(got, "\n")] = 0;
+			if (!strcmp(got, name)) {
+				snprintf(dev, size, "vport%dp%d", vdev, id);
+				return;
+			}
+		}
+	}
+	fail("no virtio-serial port is named %s", name);
+}
+
+/*
+ * The test extension's echo endpoints on "bluetooth" (the first console,
+ * virtio8, port 3) and "modem" (the second console, virtio9, port 1, as
+ * the stock board's vport9p1) return what the guest writes; hvc2 ("uwb",
+ * no endpoint) takes every byte, which the host reads and discards.
+ */
+static int check_ports(void)
+{
+	static const char *const names[] = { "bluetooth", "modem" };
+	static const char *const want[] = { "vport8p3", "vport9p1" };
+	static char big[64 * 1024];
+	char dev[32], path[48], msg[32], back[32];
+	size_t i, left;
+	uint64_t deadline;
+	int fd;
+
+	for (i = 0; i < 2; i++) {
+		find_port(names[i], dev, sizeof(dev));
+		if (strcmp(dev, want[i]))
+			fail("port %s is %s, not %s", names[i], dev, want[i]);
+		snprintf(path, sizeof(path), "/dev/%s", dev);
+		fd = open(path, O_RDWR);
+		if (fd < 0)
+			fail("open %s", path);
+		snprintf(msg, sizeof(msg), "k4 %s\n", names[i]);
+		write_all(fd, msg, strlen(msg), names[i]);
+		read_all(fd, back, strlen(msg), 5000, names[i]);
+		if (memcmp(back, msg, strlen(msg)))
+			fail("port %s echoed '%.*s'", names[i], (int)strlen(msg), back);
+		close(fd);
+	}
+	fd = open("/dev/hvc2", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+	if (fd < 0)
+		fail("open /dev/hvc2");
+	memset(big, 'u', sizeof(big));
+	deadline = now_ms() + 10000;
+	for (left = 4 * sizeof(big); left;) {
+		struct pollfd pfd = { fd, POLLOUT, 0 };
+		ssize_t n;
+
+		if (now_ms() > deadline)
+			fail("hvc2 took %zu of %zu bytes in 10 s", 4 * sizeof(big) - left, 4 * sizeof(big));
+		poll(&pfd, 1, 100);
+		n = write(fd, big, left < sizeof(big) ? left : sizeof(big));
+		if (n < 0 && (errno == EAGAIN || errno == EINTR))
+			continue;
+		if (n <= 0)
+			fail("write /dev/hvc2");
+		left -= (size_t)n;
+	}
+	close(fd);
+	return ok();
+}
+
 /* ---- the adb forward: a guest listener on a vsock port ---- */
 
 static int check_adb_listen(unsigned port, int seconds)
@@ -890,6 +1088,8 @@ int main(int argc, char **argv)
 		return check_battery(atoi(argv[2]));
 	if (!strcmp(argv[1], "rtc"))
 		return check_rtc();
+	if (!strcmp(argv[1], "ports"))
+		return check_ports();
 	if (!strcmp(argv[1], "adb-listen") && argc > 3)
 		return check_adb_listen((unsigned)atoi(argv[2]), atoi(argv[3]));
 	fprintf(stderr, "k4test: unknown check %s\n", argv[1]);

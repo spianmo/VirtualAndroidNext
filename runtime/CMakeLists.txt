@@ -4,13 +4,24 @@
 #
 #   van_runtime                 the board, its backends, device memory, the
 #                               interrupt kick and the C ABI of
-#                               include/van/um_host.h; linked into the Linux
-#                               kernel's host bundle by kernel/scripts/build.sh
+#                               include/van/um_host.h, the in-process
+#                               guest's host-peripheral checks and audio
+#                               rings (src/vm_host.*, src/host_audio.*);
+#                               linked into the Linux kernel's host bundle
+#                               by kernel/scripts/build.sh
 #   van_runtime_instance        an instance's boot planned (src/instance.h)
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
-#   van_runtime_android         the Android extension: pipe services and the
-#                               host renderer (with services/)
+#   van_runtime_android         the Android extension: pipe services, the
+#                               host renderer (with services/) and the
+#                               Bluetooth controller's port endpoint
+#   van_runtime_net_slirp       the slirp network (net.backend and
+#                               wifi.backend = slirp, src/net_slirp.*) on
+#                               van_slirp, libslirp of third_party/libslirp/
+#                               fetch.sh with the GLib shim van_slirp_glib;
+#                               built when VAN_LIBSLIRP_SOURCE names the
+#                               fetched tree; linked whole into van-kernel,
+#                               van-run, van-run-bridges and libvan_vm
 #   van_runtime_test_extension  test pipe services for the kernel's board
 #                               boot test (a test target: only test kernels
 #                               link it)
@@ -40,6 +51,9 @@
 #                               ios-host-check)
 #   van-kernel-test             the launcher with the test extension, for the
 #                               kernel's boot tests (a test target)
+#   van-run-bridges             van-run with a synthetic host for the guest's
+#                               peripherals, for the bridges boot test (a
+#                               test target)
 
 add_library(van_runtime STATIC
     src/config.cpp
@@ -47,8 +61,11 @@ add_library(van_runtime STATIC
     src/host_io.cpp
     src/json.cpp
     src/kernel_cmdline.cpp
+    src/port_models.cpp
     src/runtime.cpp
     src/um_host.cpp
+    src/host_audio.cpp
+    src/vm_host.cpp
     src/vm_input.cpp
     src/working_set.cpp
 )
@@ -71,8 +88,10 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # here). Linked whole into the kernel's host bundle by
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
-    add_library(van_runtime_android STATIC android/android_extension.cpp)
-    target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include")
+    add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
+        android/guest_adb.cpp)
+    target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
     van_target_defaults(van_runtime_android NO_EXCEPTIONS)
     target_compile_options(van_runtime_android PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
@@ -82,6 +101,91 @@ add_library(van_runtime_test_extension STATIC tests/extension/test_extension.cpp
 target_link_libraries(van_runtime_test_extension PUBLIC van_runtime)
 van_target_defaults(van_runtime_test_extension NO_EXCEPTIONS)
 target_compile_options(van_runtime_test_extension PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+
+# The slirp network (README.md, The slirp network): libslirp from the tree
+# third_party/libslirp/fetch.sh extracted (the pin of source.env; its
+# default destination is the default here), built with the GLib shim of
+# src/slirp_glib/, the upstream warning flags (meson's warning_level 1) and
+# its assert()s, and the backend on it. Without the tree neither is built.
+file(STRINGS "${PROJECT_SOURCE_DIR}/third_party/libslirp/source.env" slirp_pin REGEX "^LIBSLIRP_[A-Z0-9_]+=")
+foreach(line IN LISTS slirp_pin)
+    string(REGEX MATCH "^(LIBSLIRP_[A-Z0-9_]+)=\"?([^\"]*)\"?$" _ "${line}")
+    set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+endforeach()
+set(slirp_default "${PROJECT_SOURCE_DIR}/.build/third_party/libslirp/${LIBSLIRP_TOP}")
+if(NOT EXISTS "${slirp_default}")
+    set(slirp_default "")
+endif()
+set(VAN_LIBSLIRP_SOURCE "${slirp_default}" CACHE PATH
+    "The libslirp tree of third_party/libslirp/fetch.sh (empty: no slirp network)")
+if(VAN_LIBSLIRP_SOURCE)
+    set(slirp_src "${VAN_LIBSLIRP_SOURCE}/src")
+    set(slirp_pin_file "${VAN_LIBSLIRP_SOURCE}/.van-pin")
+    set(slirp_want "LIBSLIRP_VERSION=${LIBSLIRP_VERSION}\nLIBSLIRP_ARCHIVE_SHA256=${LIBSLIRP_ARCHIVE_SHA256}\n")
+    if(EXISTS "${slirp_pin_file}")
+        file(READ "${slirp_pin_file}" slirp_have)
+    else()
+        set(slirp_have "")
+    endif()
+    if(NOT slirp_have STREQUAL slirp_want)
+        message(FATAL_ERROR "VAN_LIBSLIRP_SOURCE ${VAN_LIBSLIRP_SOURCE} is not libslirp ${LIBSLIRP_VERSION} "
+            "of third_party/libslirp/source.env: run third_party/libslirp/fetch.sh")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/third_party/libslirp/source.env" "${slirp_pin_file}")
+
+    # libslirp's public header and its version header, alone in one directory
+    set(slirp_include "${CMAKE_CURRENT_BINARY_DIR}/slirp/include")
+    string(REPLACE "." ";" slirp_v "${LIBSLIRP_VERSION}")
+    list(GET slirp_v 0 SLIRP_MAJOR_VERSION)
+    list(GET slirp_v 1 SLIRP_MINOR_VERSION)
+    list(GET slirp_v 2 SLIRP_MICRO_VERSION)
+    set(SLIRP_VERSION_STRING "\"${LIBSLIRP_VERSION}\"")
+    configure_file("${slirp_src}/libslirp-version.h.in" "${slirp_include}/libslirp-version.h" @ONLY)
+    configure_file("${slirp_src}/libslirp.h" "${slirp_include}/libslirp.h" COPYONLY)
+
+    # The GLib shim (first-party)
+    add_library(van_slirp_glib STATIC src/slirp_glib/glib.c)
+    target_include_directories(van_slirp_glib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/slirp_glib")
+    van_target_defaults(van_slirp_glib)
+
+    # libslirp's sources, as its meson.build lists them
+    set(slirp_sources)
+    foreach(f arp_table bootp cksum dhcpv6 dnssearch if ip6_icmp ip6_input ip6_output ip_icmp ip_input
+            ip_output mbuf misc ncsi ndp_table sbuf slirp socket state stream tcp_input tcp_output tcp_subr
+            tcp_timer tftp udp udp6 util version vmstate)
+        list(APPEND slirp_sources "${slirp_src}/${f}.c")
+    endforeach()
+    add_library(van_slirp STATIC ${slirp_sources})
+    target_include_directories(van_slirp PUBLIC "${slirp_include}"
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/slirp_glib" "${slirp_src}")
+    target_compile_definitions(van_slirp PRIVATE "G_LOG_DOMAIN=\"Slirp\"" BUILDING_LIBSLIRP)
+    # its assert()s stay in every build type, as meson builds it (b_ndebug=false)
+    target_compile_options(van_slirp PRIVATE -Wall -Wmissing-prototypes -Wstrict-prototypes
+        -Wredundant-decls -Wundef -Wwrite-strings -fno-omit-frame-pointer -UNDEBUG)
+    if(VAN_PLATFORM STREQUAL "linux")
+        target_compile_options(van_slirp PRIVATE -ffixed-x18)
+    endif()
+    if(VAN_SANITIZE)
+        # all but the alignment check: libslirp's TCP reassembly queue
+        # (tcpip.h, tcpiphdr2qlink) overlays a struct qlink 4 bytes off its
+        # alignment in every mbuf, by design; plain loads and stores, which
+        # arm64 allows unaligned
+        target_compile_options(van_slirp PRIVATE -fsanitize=address,undefined -fno-sanitize=alignment
+            -fno-sanitize-recover=all)
+    endif()
+    target_link_libraries(van_slirp PRIVATE van_slirp_glib)
+    if(APPLE)
+        # res_ninit() and res_getservers() for the host's nameservers
+        target_link_libraries(van_slirp PUBLIC resolv)
+    endif()
+
+    find_package(Threads REQUIRED)
+    add_library(van_runtime_net_slirp STATIC src/net_slirp.cpp)
+    target_link_libraries(van_runtime_net_slirp PUBLIC van_runtime PRIVATE van_slirp Threads::Threads)
+    van_target_defaults(van_runtime_net_slirp NO_EXCEPTIONS)
+    target_compile_options(van_runtime_net_slirp PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+endif()
 
 # The freestanding kernel (README.md, "The freestanding kernel")
 add_library(van_kernel_image STATIC src/kernel_image.cpp)
@@ -152,6 +256,9 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
         target_link_libraries(van-kernel PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     endif()
+    if(TARGET van_runtime_net_slirp)
+        target_link_libraries(van-kernel PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+    endif()
     van_target_defaults(van-kernel)
 
     # van-run: an instance (boot.json) booted in a child process, with its
@@ -162,7 +269,26 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
         target_link_libraries(van-run PRIVATE
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     endif()
+    if(TARGET van_runtime_net_slirp)
+        target_link_libraries(van-run PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+    endif()
     van_target_defaults(van-run)
+
+    # van-run-bridges: van-run with a synthetic host for the guest's
+    # peripherals (tests/bridges/test_host.cpp: a camera, sensors, a fix,
+    # battery steps, audio, vibration), the launcher of the bridges boot test (a test
+    # target)
+    if(TARGET van_runtime_android)
+        add_executable(van-run-bridges src/van_run_main.cpp tests/bridges/test_host.cpp)
+        target_include_directories(van-run-bridges PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
+        target_link_libraries(van-run-bridges PRIVATE van_kernel_host van_runtime_instance
+            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        if(TARGET van_runtime_net_slirp)
+            target_link_libraries(van-run-bridges PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+        endif()
+        van_target_defaults(van-run-bridges)
+    endif()
 
     add_executable(van-kernel-test src/van_kernel_main.cpp)
     target_link_libraries(van-kernel-test PRIVATE van_kernel_host
@@ -179,6 +305,12 @@ if(TARGET van_kernel_host)
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+        # the network of van_vm_host.network (the Wi-Fi's uplink); without
+        # libslirp the build refuses it
+        if(TARGET van_runtime_net_slirp)
+            target_link_libraries(van_vm PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
+            target_compile_definitions(van_vm PRIVATE VAN_VM_SLIRP=1)
+        endif()
         target_link_options(van_vm PRIVATE
             "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
         set_target_properties(van_vm PROPERTIES
@@ -281,18 +413,18 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stuck
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         # The in-process guest (van/vm.h) on the same image
-        # (tests/vm/test_vm_host.cpp): the boot thread's fault signals, the
+        # (tests/vm/test_vm_image.cpp): the boot thread's fault signals, the
         # kernel's log of a vCPU that never left
         if(TARGET van_vm)
-            add_executable(van-runtime-test-vm-host tests/vm/test_vm_host.cpp)
-            target_link_libraries(van-runtime-test-vm-host PRIVATE van_vm)
-            van_target_defaults(van-runtime-test-vm-host)
-            add_dependencies(van-runtime-test-vm-host van_kernel_test_image_package)
+            add_executable(van-runtime-test-vm-image tests/vm/test_vm_image.cpp)
+            target_link_libraries(van-runtime-test-vm-image PRIVATE van_vm)
+            van_target_defaults(van-runtime-test-vm-image)
+            add_dependencies(van-runtime-test-vm-image van_kernel_test_image_package)
             van_add_test(NAME runtime-vm-darwin-image-mask SUITE integration TIMEOUT 120
-                COMMAND van-runtime-test-vm-host "$<TARGET_FILE:van_kernel_test_image_package>" mask
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" mask
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
             van_add_test(NAME runtime-vm-darwin-image-stuck SUITE integration TIMEOUT 120
-                COMMAND van-runtime-test-vm-host "$<TARGET_FILE:van_kernel_test_image_package>" stuck
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" stuck
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         endif()
     endif()
@@ -389,15 +521,62 @@ target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SO
 van_target_defaults(van-runtime-test-vm-input)
 van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
 
+# The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
+# its size and version, the battery, a camera's latest frame
+add_executable(van-runtime-test-vm-host tests/test_vm_host.cpp)
+target_link_libraries(van-runtime-test-vm-host PRIVATE van_runtime)
+target_include_directories(van-runtime-test-vm-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-vm-host)
+van_add_test(NAME runtime-vm-host SUITE unit COMMAND van-runtime-test-vm-host)
+
+# The host's side of the guest's sound (src/host_audio.h): the SPSC rings
+# and their streams, from threads (also under ThreadSanitizer)
+add_executable(van-runtime-test-audio-ring tests/test_audio_ring.cpp)
+target_link_libraries(van-runtime-test-audio-ring PRIVATE van_runtime)
+target_include_directories(van-runtime-test-audio-ring PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+van_target_defaults(van-runtime-test-audio-ring)
+van_add_test(NAME runtime-audio-ring SUITE unit COMMAND van-runtime-test-audio-ring)
+
+# The slirp network without a guest: a stand-in guest's frames through the
+# backend (DHCP, DNS, ICMP, UDP and TCP to listeners on the host's
+# loopback), offline; and the option through Runtime::create(). The
+# library is linked whole, as in van-run (its van_runtime_net_backends()
+# replaces the runtime's weak one).
+if(TARGET van_runtime_net_slirp)
+    add_executable(van-runtime-test-net-slirp tests/test_net_slirp.cpp)
+    target_link_libraries(van-runtime-test-net-slirp PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>" Threads::Threads)
+    target_include_directories(van-runtime-test-net-slirp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-net-slirp)
+    van_add_test(NAME runtime-net-slirp SUITE unit COMMAND van-runtime-test-net-slirp)
+endif()
+# third_party/libslirp/fetch.sh: the pin's format, a wrong archive refused,
+# the cache's archive (when there) extracted for the pin
+van_add_python_test(NAME runtime-slirp-fetch SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_slirp_fetch.py")
+
 add_executable(van-runtime-test-runtime tests/test_runtime.cpp)
 target_link_libraries(van-runtime-test-runtime PRIVATE van_runtime)
+# the console guest of the devices' tests drives the console sinks
+target_include_directories(van-runtime-test-runtime PRIVATE "${PROJECT_SOURCE_DIR}/devices/tests/support")
 van_target_defaults(van-runtime-test-runtime)
 van_add_test(NAME runtime-board SUITE unit COMMAND van-runtime-test-runtime)
 
+# The console ports' model endpoints (src/port_models.h: the modem, the UWB
+# controller) driven by the devices' console guest
+add_executable(van-runtime-test-port-models tests/test_port_models.cpp)
+target_link_libraries(van-runtime-test-port-models PRIVATE van_runtime)
+target_include_directories(van-runtime-test-port-models PRIVATE "${PROJECT_SOURCE_DIR}/devices/tests/support")
+van_target_defaults(van-runtime-test-port-models)
+van_add_test(NAME runtime-port-models SUITE unit COMMAND van-runtime-test-port-models)
+
 # The Android extension without a kernel, with a stand-in renderer
 # (tests/android/fake_gfx.cpp, loaded with dlopen()): renderer threads and
-# the DMA hook's bounds. The extension is linked whole, as in the kernel's
-# bundle (its van_runtime_extensions() replaces the runtime's weak one).
+# the DMA hook's bounds; an embedder's host peripherals through the guest's
+# pipes (services/tests/support/fake_pipe.h). The extension is linked
+# whole, as in the kernel's bundle (its van_runtime_extensions() replaces
+# the runtime's weak one).
 if(TARGET van_runtime_android)
     find_package(Threads REQUIRED)
     add_library(van_runtime_test_fake_gfx MODULE tests/android/fake_gfx.cpp)
@@ -411,12 +590,23 @@ if(TARGET van_runtime_android)
     target_link_libraries(van-runtime-test-android PRIVATE
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
     target_include_directories(van-runtime-test-android PRIVATE
-        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/services/tests/support")
     target_compile_definitions(van-runtime-test-android PRIVATE
         "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
     add_dependencies(van-runtime-test-android van_runtime_test_fake_gfx)
     van_target_defaults(van-runtime-test-android)
     van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
+
+    # The Android extension's adb client of the guest's adbd
+    # (android/guest_adb.h): its messages, and a shell command over a
+    # guest's vsock driver (devices/tests/support) with a scripted adbd
+    add_executable(van-runtime-test-guest-adb tests/test_guest_adb.cpp)
+    target_link_libraries(van-runtime-test-guest-adb PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-adb PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-guest-adb)
+    van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:
@@ -442,6 +632,11 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # search activity.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
+
+# The bridges boot test's checks (tests/bridges/bridges-check.py) on
+# synthetic captures of the guest's tools, each also failing
+van_add_python_test(NAME runtime-bridges-check SUITE tooling TIMEOUT 120
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bridges_check.py")
 
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace
@@ -483,6 +678,13 @@ endif()
 # sys.boot_completed with the renderer and SELinux enforcing, in engine and
 # ptrace mode; the kernel is built from the series in VAN_KERNEL_WORK.
 set(VAN_ANDROID_IMAGE "" CACHE PATH "An installed image (vanimg install) for the Android boot test")
+# The webview stage's guest probe (tests/guest/vkprobe.c built with the
+# NDK); without it the stage skips the probe and says so.
+set(VAN_TEST_VKPROBE "" CACHE FILEPATH "A guest build of runtime/tests/guest/vkprobe.c for the Android boot test")
+set(vkprobe_args)
+if(VAN_TEST_VKPROBE)
+    set(vkprobe_args --vkprobe "${VAN_TEST_VKPROBE}")
+endif()
 # On macOS: the freestanding image of VAN_KERNEL_IMAGE (common, android,
 # board and freestanding fragments, built on the build server), packaged,
 # booted by van-run with the renderer on ANGLE Metal.
@@ -492,14 +694,14 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 2400
+            --selinux enforcing --timeout 2400 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # on 4 vCPUs (SMP)
     van_add_test(NAME runtime-android-boot-darwin-smp SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 2400 --vcpus 4
+            --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # The same boot on 4 vCPUs (van-run's default on a Mac), then the kernel
     # process stopped for 10 minutes (an application in the background): no
@@ -509,7 +711,7 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 3200 --suspend 600 --vcpus 4
+            --selinux enforcing --timeout 3200 --suspend 600 --vcpus 4 ${vkprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 # The in-process guest (include/van/vm.h): the same image booted inside
@@ -543,8 +745,24 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
                 --work "${VAN_KERNEL_WORK}" --image "${VAN_ANDROID_IMAGE}"
                 --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-                ${boot_mode} --selinux enforcing --timeout 2400
+                ${boot_mode} --selinux enforcing --timeout 2400 ${vkprobe_args}
             REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
             RESOURCE_LOCK van-kernel-work)
     endforeach()
+endif()
+# The bridges boot test (tests/android-bridges-test.sh; README.md, Host
+# bridges): the freestanding kernel of VAN_KERNEL_WORK on 4 vCPUs in an
+# iPhone's low window, SELinux enforcing, the app's defaults, booted by
+# van-run-bridges (the synthetic host of tests/bridges/test_host.cpp): the
+# camera, the sensors, the fix, the battery, the guest's health, every
+# enable off at the run's end
+if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx AND TARGET van-run-bridges
+   AND VAN_PLATFORM STREQUAL "linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    van_add_test(NAME runtime-android-bridges-freestanding-smp SUITE integration TIMEOUT 3600
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-bridges-test.sh"
+            --work "${VAN_KERNEL_WORK}" --launcher "$<TARGET_FILE:van-run-bridges>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --vcpus 4 --low-window --selinux enforcing --timeout 2400
+        REQUIRES "${VAN_KERNEL_WORK}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-kernel-work)
 endif()

@@ -128,6 +128,7 @@ struct ViewerView: View {
             settings.lcdDensity = 320
             settings.noBootAnimation = true
             settings.hwTimeoutMultiplier = 20
+            settings.timezone = TimeZone.current.identifier
             _ = try Images.prepare(installed: image, instance: instance,
                                    profiles: try ProfileSet(directory: profiles), settings: settings)
         }

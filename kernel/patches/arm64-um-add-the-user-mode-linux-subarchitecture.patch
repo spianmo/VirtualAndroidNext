@@ -37,6 +37,11 @@ skas:
   without SA_RESTORER; AT_MINSIGSTKSZ. Every frame carries the thread's
   last fault (fault_address and an esr_context), which fork inherits and
   exec keeps, as natively.
+- KSTK_EIP() and KSTK_ESP() are the task's user pc and sp, as on
+  native arm64, so seccomp's instruction_pointer and the si_call_addr
+  of its SIGSYS are the pc after the SVC, audit records carry it, and
+  SELinux's execstack check finds the user's stack; KSTK_EBP() and
+  stack traces keep the saved kernel context.
 - ELF: EM_AARCH64, AT_HWCAP/AT_HWCAP2 from CONFIG_UML_ARM64_ELF_HWCAP*
   (default 0x32bfff, 0) limited to the host's, top-down mmap, a 39-bit
   user address space, regset-based core dumps and ptrace for guest
@@ -59,7 +64,7 @@ lines.
  arch/arm64/um/asm/hwcap.h                    |  16 ++
  arch/arm64/um/asm/linkage.h                  |   8 +
  arch/arm64/um/asm/mman.h                     |   8 +
- arch/arm64/um/asm/processor.h                |  55 ++++
+ arch/arm64/um/asm/processor.h                |  61 +++++
  arch/arm64/um/asm/ptrace-abi.h               |   8 +
  arch/arm64/um/asm/ptrace.h                   |  49 ++++
  arch/arm64/um/asm/segment.h                  |   7 +
@@ -96,7 +101,7 @@ lines.
  arch/arm64/um/tls.c                          |  23 ++
  arch/arm64/um/user-offsets.c                 |  26 ++
  arch/um/configs/arm64_defconfig              |  36 +++
- 46 files changed, 2361 insertions(+)
+ 46 files changed, 2367 insertions(+)
  create mode 100644 arch/arm64/Makefile.um
  create mode 100644 arch/arm64/um/Kconfig
  create mode 100644 arch/arm64/um/Makefile
@@ -439,10 +444,10 @@ index 0000000000000000000000000000000000000000..ea1d87786ac139aba0437d12d449d343
 +#endif
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c0a29171b76e09bedd86b2d9c1a5f334b6b9612
+index 0000000000000000000000000000000000000000..c1145b378a2175931b6927bf6c00d54e135def7c
 --- /dev/null
 +++ b/arch/arm64/um/asm/processor.h
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,61 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Derived from arch/x86/um/asm/processor_64.h:
@@ -477,8 +482,14 @@ index 0000000000000000000000000000000000000000..8c0a29171b76e09bedd86b2d9c1a5f33
 +#define current_sp() ({ void *__sp; asm ("mov %0, sp" : "=r" (__sp)); __sp; })
 +#define current_bp() ((unsigned long)__builtin_frame_address(0))
 +
-+#define KSTK_EIP(tsk) KSTK_REG(tsk, HOST_PC)
-+#define KSTK_ESP(tsk) KSTK_REG(tsk, HOST_SP)
++/*
++ * The user pc and sp the task entered the kernel with, as on native
++ * arm64: seccomp's instruction_pointer, SIGSYS's si_call_addr, audit,
++ * the stack of vma_is_stack_for_current(), /proc/<pid>/stat of a dying
++ * task. A task's saved kernel context is KSTK_REG()'s (stack traces).
++ */
++#define KSTK_EIP(tsk) UPT_IP(&task_pt_regs(tsk)->regs)
++#define KSTK_ESP(tsk) UPT_SP(&task_pt_regs(tsk)->regs)
 +#define KSTK_EBP(tsk) KSTK_REG(tsk, HOST_FP)
 +
 +static __always_inline void cpu_relax(void)

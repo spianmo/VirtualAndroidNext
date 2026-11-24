@@ -48,6 +48,24 @@ struct Rig {
     }
 };
 
+// A device of one ID without queues: stands in for the embedder's sound
+// and Wi-Fi models.
+class StubDevice final : public virtio::VirtioDevice {
+public:
+    explicit StubDevice(uint32_t id) : id_(id) {}
+    uint32_t device_id() const override { return id_; }
+    uint64_t device_features() const override { return 0; }
+    unsigned num_queues() const override { return 0; }
+    void queue_notify(virtio::VirtioTransport& transport, unsigned index) override
+    {
+        (void)transport;
+        (void)index;
+    }
+
+private:
+    uint32_t id_;
+};
+
 // What Linux does with the DT: of_platform_populate() names each top-level
 // node "<unit address>.<node name>" and probes in DT order; virtio_mmio
 // skips device ID 0 and register_virtio_device() hands out virtioN in probe
@@ -386,6 +404,85 @@ TEST(bootargs_initrd_and_extra_virtio)
     CHECK_EQ(*rig2.board->device_tree().find("/chosen")->prop("linux,initrd-start")->u64(), 0x100000000ull);
 }
 
+TEST(second_console_sound_and_wifi_slots)
+{
+    StubDevice sound(virtio::kDeviceIdSound);
+    StubDevice wifi(virtio::kDeviceIdMac80211Hwsim);
+    virtio::VirtioRng extra_rng;
+    BoardOptions o = BoardOptions::for_api_level(37);
+    o.console2 = true;
+    o.console2_ports.push_back(virtio::ConsolePortConfig{1, "modem", false, true, 0, 0});
+    o.sound = &sound;
+    o.wifi = &wifi;
+    o.extra_virtio.push_back(&extra_rng);
+    Rig rig(o);
+    REQUIRE(rig.board != nullptr);
+    // vsock, console, console2, touchscreen 1, keyboard, sound, wifi, then
+    // the embedder's extra device.
+    CHECK_EQ(rig.board->virtio_slot_count(), 40u);
+    const uint32_t ids[] = {virtio::kDeviceIdVsock, virtio::kDeviceIdConsole, virtio::kDeviceIdConsole,
+                            virtio::kDeviceIdInput, virtio::kDeviceIdInput,   virtio::kDeviceIdSound,
+                            virtio::kDeviceIdMac80211Hwsim, virtio::kDeviceIdEntropy};
+    const auto fdt = rig.board->device_tree();
+    for (unsigned n = 32; n < 40; n++) {
+        CHECK_EQ(*rig.board->bus().read_phys(virtio_slot_base(n) + virtio::mmio_reg::kDeviceId, 4), ids[n - 32]);
+        char path[64];
+        std::snprintf(path, sizeof(path), "/virtio_mmio@%" PRIx64, virtio_slot_base(n));
+        const FdtNode* node = fdt.find(path);
+        REQUIRE(node != nullptr);
+        CHECK((*node->prop("interrupts")->cells()) == std::vector<uint32_t>({0, 32 + n, 1}));
+    }
+    // Linux numbers the second console virtio9, so its port 1 is vport9p1
+    // as on the stock board; the port is on that device only.
+    REQUIRE(rig.board->console2() != nullptr);
+    CHECK(rig.board->console2() != rig.board->console());
+    CHECK(rig.board->console2()->find_port("modem") == rig.board->console2()->port(1));
+    CHECK(rig.board->console()->find_port("modem") == nullptr);
+    CHECK(rig.board->console2()->find_port("bluetooth") == nullptr);
+    const auto devices = rig.board->platform_devices();
+    std::vector<std::pair<std::string, uint32_t>> after;
+    for (const PlatformDevice& d : devices) {
+        if (d.virtio_index >= 7) after.emplace_back(d.sysfs_path(), d.virtio_device_id);
+    }
+    const std::vector<std::pair<std::string, uint32_t>> want = {
+        {"/devices/platform/a004000.virtio_mmio/virtio7", virtio::kDeviceIdVsock},
+        {"/devices/platform/a004200.virtio_mmio/virtio8", virtio::kDeviceIdConsole},
+        {"/devices/platform/a004400.virtio_mmio/virtio9", virtio::kDeviceIdConsole},
+        {"/devices/platform/a004600.virtio_mmio/virtio10", virtio::kDeviceIdInput},
+        {"/devices/platform/a004800.virtio_mmio/virtio11", virtio::kDeviceIdInput},
+        {"/devices/platform/a004a00.virtio_mmio/virtio12", virtio::kDeviceIdSound},
+        {"/devices/platform/a004c00.virtio_mmio/virtio13", virtio::kDeviceIdMac80211Hwsim},
+        {"/devices/platform/a004e00.virtio_mmio/virtio14", virtio::kDeviceIdEntropy},
+    };
+    CHECK(after == want);
+    // The stock slots keep their paths.
+    Rig plain;
+    REQUIRE(plain.board != nullptr);
+    std::vector<std::string> stock, here;
+    for (const std::string& p : simulate_linux(*plain.board, plain.board->device_tree())) {
+        if (p < "/devices/platform/a004000" || p.find("virtio_mmio") == std::string::npos) stock.push_back(p);
+    }
+    for (const std::string& p : simulate_linux(*rig.board, fdt)) {
+        if (p < "/devices/platform/a004000" || p.find("virtio_mmio") == std::string::npos) here.push_back(p);
+    }
+    CHECK(here == stock);
+    // Without them the board is the default one: no console2 and the
+    // default slots (stock_layout_on_the_bus).
+    CHECK(plain.board->console2() == nullptr);
+    CHECK_EQ(plain.board->virtio_slot_count(), 36u);
+    // A second console alone (no vsock or first console) takes the first
+    // slot after a003e00.
+    BoardOptions alone = BoardOptions::for_api_level(37);
+    alone.vsock = alone.console = alone.keyboard = false;
+    alone.touchscreens = 0;
+    alone.console2 = true;
+    alone.console2_ports = o.console2_ports;
+    Rig rig_alone(alone);
+    REQUIRE(rig_alone.board != nullptr);
+    CHECK_EQ(rig_alone.board->virtio_slot_count(), 33u);
+    CHECK_EQ(*rig_alone.board->bus().read_phys(0xa004000 + virtio::mmio_reg::kDeviceId, 4), virtio::kDeviceIdConsole);
+}
+
 TEST(tool_defaults_per_api_level)
 {
     // for_api_level() is a default for tools and tests, not the profile.
@@ -410,6 +507,8 @@ TEST(tool_defaults_per_api_level)
         CHECK_EQ(o.console, api >= 31);
         CHECK_EQ(o.console_ports.size(), api >= 36 ? 4u : api >= 31 ? 3u : 0u);
         CHECK_EQ(o.vsock_guest_cid, 77u);
+        CHECK(!o.console2 && o.console2_ports.empty());
+        CHECK(o.sound == nullptr && o.wifi == nullptr);
     }
 
     Rig r28(BoardOptions::for_api_level(28));
@@ -536,6 +635,27 @@ TEST(bad_options_are_refused)
         BoardOptions o = BoardOptions::for_api_level(37);
         o.memory_node = MemoryRange{0x100000000ull, 0};
         CHECK(refused(o));
+    }
+    {
+        // The sound and Wi-Fi slots take their device kinds only; a port
+        // name is on one console only.
+        StubDevice rng_id(virtio::kDeviceIdEntropy);
+        StubDevice sound(virtio::kDeviceIdSound);
+        BoardOptions o = BoardOptions::for_api_level(37);
+        o.sound = &rng_id;
+        CHECK(refused(o));
+        CHECK(error.find("virtio-snd") != std::string::npos);
+        o.sound = nullptr;
+        o.wifi = &sound;
+        CHECK(refused(o));
+        CHECK(error.find("mac80211_hwsim") != std::string::npos);
+        o.wifi = nullptr;
+        o.console2 = true;
+        o.console2_ports.push_back(virtio::ConsolePortConfig{1, "bluetooth", false, true, 0, 0});
+        CHECK(refused(o));
+        CHECK(error.find("both consoles") != std::string::npos);
+        o.console2_ports[0].name = "modem";
+        CHECK(!refused(o));
     }
     {
         BoardOptions o = BoardOptions::for_api_level(37);

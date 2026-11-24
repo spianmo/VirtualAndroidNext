@@ -278,7 +278,11 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   (the window and the renderer stay, the device runtime, the engine and
   RAM are made anew), a stop parks every vCPU at a safe point and all of
   them leave the kernel once all are parked; every run gives its RAM back
-  when it ends (runtime/README.md, The in-process guest).
+  when it ends (runtime/README.md, The in-process guest). The
+  application's peripherals reach the guest through one versioned struct,
+  `van_vm_host` (cameras, sensors, location, audio directions), and
+  pushes; the runtime calls every enable still on off when a run ends
+  (runtime/README.md, Host bridges).
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and
@@ -414,8 +418,8 @@ paths:
 
 | Device | Address | Notes |
 |---|---|---|
-| virtio-mmio slots | `0xa000000 + n*0x200`, SPI 32+n | rng a003200 (virtio0), net a003400 (virtio1), disks a003600..a003e00 (virtio2..6); extra devices only after a003e00 |
-| extra virtio devices | a004000.. (virtio7+) | vsock (CID 77; port 5000 pipe services, others RST), console (hvc0, hvc1, "uwb" on 36+, "bluetooth"), `virtio_input_multi_touch_1`, `qwerty2` (`devices/README.md`) |
+| virtio-mmio slots | `0xa000000 + n*0x200`, SPI 32+n | rng a003200 (virtio0), net a003400 (virtio1; link down unless the option file names a network backend, runtime/README.md, The slirp network), disks a003600..a003e00 (virtio2..6); extra devices only after a003e00 |
+| extra virtio devices | a004000.. (virtio7+) | vsock (CID 77; port 5000 pipe services, others RST), console (hvc0, hvc1, "uwb" on 36+, "bluetooth"), `virtio_input_multi_touch_1`, `qwerty2` (`devices/README.md`); after the keyboard virtio-snd where the profile sets `sound` (API 33+: card 0, device 0, on the host's audio rings, `devices/README.md`), then from API 31 virtio mac80211_hwsim (the Wi-Fi: the guest's `wlan0` radio and the host's open access point "AndroidWifi", bridged to the slirp network; runtime/README.md, The Wi-Fi); a slot that is off until a profile turns it on: a second console after the first (the stock board's "modem" port, vport9p1; from API 36); a named console port's host end is the option file's sink, the endpoint an extension added for its name (the Android extension's: the modem on "modem", the UWB controller on "uwb", the HCI controller of `devices/` on "bluetooth": H4, a Bluetooth 4.2 controller without a radio, which the guest's `bt_vhci_forwarder` joins to `/dev/vhci`, `devices/README.md`, Bluetooth), or read and discarded (`runtime/README.md`, Console ports) |
 | disks | vda system, vdb cache, vdc userdata, vdd metadata, vde vendor | `/dev/block/vdc` and `platform/a003c00.virtio_mmio/by-name/metadata` are in the fstab |
 | goldfish_battery | `0xa040000` | upstream driver |
 | goldfish_pipe | `0xa060000` | every tier: API 34+ only the graphics pipes (opengles, GLProcessPipe, refcount) as `/dev/goldfish_pipe_dprctd`; API 31-33 also the fallback of the other services; API 28-30 every service and adb |
@@ -516,9 +520,17 @@ correctness.
 GPL-2.0-or-later, except where a file's SPDX header says otherwise. Code
 derived from Linux or from GPL-2.0-only originals is GPL-2.0-only. Combining
 the GPL-2.0-only kernel with Apache-2.0 components (gfxstream support code,
-MoltenVK) and BSD-3-Clause ANGLE (with the xxHash, BSD-2-Clause, and
+MoltenVK, the app's host bridges ported from the user's earlier
+VirtualAndroid app, kept Apache-2.0 as the user decided:
+`LICENSES/README.md`) and BSD-3-Clause ANGLE (with the xxHash, BSD-2-Clause, and
 Chromium zlib wrapper, BSD-3-Clause, code it compiles in, and Apache-2.0
 font data; `gfx/README.md`, Licensing) in one process needs a licensing
-decision before distribution. The device build carries the licences and
+decision before distribution. The guest's user-mode network is libslirp
+(BSD-3-Clause and MIT, fetched at build time from a pinned release by
+`third_party/libslirp/fetch.sh`, linked into `VanVM.framework`) built
+against the project's own GLib shim (`runtime/src/slirp_glib/`), so no
+GLib (LGPL) is linked or shipped;
+gVisor's netstack (Apache-2.0) and passt (Linux-only) are not used. The
+device build carries the licences and
 notices of everything it embeds, and the kernel's source location, in
 `Acknowledgements/` (`app/scripts/notices.py`).

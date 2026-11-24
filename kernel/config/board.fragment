@@ -34,6 +34,14 @@ CONFIG_VIRTIO_VSOCKETS=y
 CONFIG_INPUT=y
 CONFIG_INPUT_EVDEV=y
 CONFIG_VIRTIO_INPUT=y
+# The sound card (virtio-snd, virtio ID 25: the image's virtio_snd module
+# built in) and the ALSA core with PCM it needs; SOUND needs the board's
+# I/O memory emulation (INDIRECT_IOMEM). Not the UML host-audio relay.
+CONFIG_SOUND=y
+CONFIG_SND=y
+CONFIG_SND_PCM=y
+CONFIG_SND_VIRTIO=y
+# CONFIG_UML_SOUND is not set
 
 # The goldfish devices: the pipe of the virtual-device modules
 # (/dev/goldfish_pipe_dprctd), sync, address space, battery; the PL031 RTC

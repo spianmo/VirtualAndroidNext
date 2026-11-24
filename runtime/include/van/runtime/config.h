@@ -64,6 +64,14 @@ struct Config {
     unsigned touchscreens = 1;
     bool keyboard = true;
     std::vector<ConsolePortSpec> console_ports;  // empty: the stock ports of api_level
+    // A second virtio-serial device after the first (devices/README.md):
+    // the stock board's "modem" port. A port name is on one device only.
+    bool console2 = false;
+    std::vector<ConsolePortSpec> console2_ports;
+    // virtio-snd (the runtime's, on the process's audio rings) and the
+    // virtio mac80211_hwsim radio with its access point (wifi_backend).
+    bool sound = false;
+    bool wifi = false;
     std::array<DiskConfig, kDiskSlots> disks{};
     // /firmware/android/fstab properties "<partition>.<property>" in order.
     std::vector<std::pair<std::string, std::string>> dt_fstab;
@@ -83,13 +91,22 @@ struct Config {
     std::map<std::string, std::string> qemud_props;
 
     // ---- host side ----
-    // Console port name ("hvc0", "hvc1", "uwb", ...) -> sink. Console ports
-    // without an entry: hvc0 to stdout, others dropped.
+    // Console port name ("hvc0", "hvc1", "uwb", ...) -> sink. A port
+    // without an entry: hvc0 to stdout, a named port to the runtime's
+    // endpoint for its name if it has one (runtime/README.md, Console
+    // ports), every other port read and discarded.
     std::map<std::string, Sink> console_sinks;
     bool console_input = false;  // stdin -> hvc0
     // adb: host TCP address "host:port" forwarded to guest vsock adb_port
     // (port 0: a free port, which the log names); empty: none.
     std::string adb_forward;
+    // virtio-net's network: a backend the build links (van_runtime_net_backends(),
+    // runtime.h) by name ("slirp"); empty: none (the link is down).
+    std::string net_backend;
+    // The Wi-Fi's network, the same way: its access point's uplink; empty:
+    // the access point is off (the radio finds no network). Unused on a
+    // board without the wifi device.
+    std::string wifi_backend;
     Sink log{Sink::Kind::Stderr, {}};
     bool log_debug = false;
     int battery_capacity = 100;
@@ -136,5 +153,11 @@ bool apply_boot_json(std::string_view text, Config& cfg, std::string* error);
 // The stock emulator's virtio-console ports of an API level (the devices'
 // VirtioConsole::stock_ports()).
 std::vector<ConsolePortSpec> stock_console_ports(int api_level);
+
+// Console port tokens, as the image profiles write them: "hvc" (an unnamed
+// console port), "hvc:<name>", "port:<name>" (a generic port) or "-" (no
+// port with this id); the id is the token's position. False with a reason
+// on a bad token or a name given twice.
+bool parse_console_ports(std::string_view tokens, std::vector<ConsolePortSpec>& out, std::string* error);
 
 }  // namespace van::runtime

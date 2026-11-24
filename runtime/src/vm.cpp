@@ -5,7 +5,8 @@
 // kernel run in this process on a boot thread (van/kernel_host.h) and run
 // again on a guest reboot, the Android extension's renderer kept across
 // runs (android/android_host.h), input to the board's virtio touchscreen
-// and keyboard, the clipboard both ways.
+// and keyboard, the clipboard both ways, the host's peripherals (vm_host.h,
+// host_audio.h: what van_vm_set_host() offers each run, and the pushes).
 #include "van/vm.h"
 
 #include <fcntl.h>
@@ -36,11 +37,13 @@
 #include <vector>
 
 #include "android_host.h"
+#include "host_audio.h"
 #include "instance.h"
 #include "van/devices/virtio/input.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
 #include "van/runtime/runtime.h"
+#include "vm_host.h"
 #include "vm_input.h"
 
 #define VAN_VM_EXPORT extern "C" __attribute__((visibility("default")))
@@ -65,6 +68,8 @@ struct van_vm {
     std::atomic<bool> stop_requested{false};
     std::atomic<uint64_t> frames{0};
     uint32_t display_width = 0, display_height = 0, display_dpi = 0;
+    bool has_host = false;  // van_vm_set_host()'s, for the next start
+    van_vm_host host{};
 };
 
 namespace {
@@ -130,7 +135,11 @@ void on_boot_completed(void*)
     if (g_vm) set_state(g_vm, VAN_VM_RUNNING, 0);
 }
 
-const android::Embedder kEmbedder = {
+// The host peripherals of the runs of the last start (its copy of
+// van_vm_set_host()'s), which the extension takes at each run's init
+van_vm_host g_host{};
+
+android::Embedder g_embedder = {
     nullptr,
 #ifdef __APPLE__
     on_surface,
@@ -141,6 +150,7 @@ const android::Embedder kEmbedder = {
 #endif
     on_clipboard,
     on_boot_completed,
+    nullptr,
 };
 
 // ---- the kernel's log: <logs>/kernel.log (write(2) only: the vCPU's
@@ -207,6 +217,10 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
             continue;
         }
         if (rc < 0) {
+            // a run that could not stop keeps its device runtime: its host
+            // peripherals are called off here (a stopped run's were), within
+            // 2 s (its stuck vCPU may hold the pipe lock in a callback)
+            android::stop_host_peripherals();
             set_state(vm, VAN_VM_FAILED, rc);
         } else {
             set_state(vm, VAN_VM_STOPPED, rc);
@@ -342,7 +356,9 @@ VAN_VM_EXPORT int van_vm_create(const van_vm_options* options, const van_vm_call
     if (options->working_set) vm->working_set = options->working_set;
     for (const char* const* o = options->options; o && *o; o++) vm->option_lines.emplace_back(*o);
     // the extension's frames, clipboard and boot (kept by it for the process)
-    android::set_embedder(&kEmbedder);
+    android::set_embedder(&g_embedder);
+    // made now: van_vm_audio_read() and _write() take no lock
+    van::runtime::audio::host_audio();
     g_vm = vm;
     *out = vm;
     return 0;
@@ -370,6 +386,9 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     }
     io.working_set = vm->working_set;
     io.option = vm->option_lines;
+    // the host's network: the Wi-Fi access point's uplink (runtime/README.md,
+    // The Wi-Fi), else the access point is off
+    if (vm->has_host && vm->host.network) io.option.push_back("wifi.backend=slirp");
     van::runtime::InstancePlan plan;
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) {
@@ -411,6 +430,9 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     }
     van::runtime::empty_logs(plan.logs);
     if (!ram_note.empty()) std::ofstream(plan.logs + "/runtime.log", std::ios::app) << ram_note;
+    // the host's peripherals of every run of this start
+    g_host = vm->host;
+    g_embedder.host = vm->has_host ? &g_host : nullptr;
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
@@ -571,4 +593,73 @@ VAN_VM_EXPORT int van_vm_read_screen(van_vm* vm, uint8_t* rgba, size_t size, uin
 {
     if (!vm) return -1;
     return android::read_screen(rgba, size, width, height);
+}
+
+VAN_VM_EXPORT int van_vm_set_host(van_vm* vm, const van_vm_host* host, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::lock_guard lock(vm->mu);
+    if (vm->booting) {
+        set_error(error, error_size, "the guest runs");
+        return -1;
+    }
+    if (!host) {
+        vm->has_host = false;
+        vm->host = van_vm_host{};
+        return 0;
+    }
+    van_vm_host h{};
+    std::string why;
+    if (!vmi::copy_host(*host, &h, &why)) {
+        set_error(error, error_size, why);
+        return -1;
+    }
+#ifndef VAN_VM_SLIRP
+    if (h.network) {
+        set_error(error, error_size, "network: this build has no network (libslirp)");
+        return -1;
+    }
+#endif
+    vm->host = h;
+    vm->has_host = true;
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_sensor_event(van_vm* vm, int32_t sensor, const float* values, uint32_t count)
+{
+    return vm && android::sensor_event(sensor, values, count) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_location_update(van_vm* vm, const van_vm_location* fix)
+{
+    return vm && fix && android::location_update(*fix) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_camera_frame(van_vm* vm, uint32_t index, const uint8_t* nv21, size_t len, uint32_t width,
+                                      uint32_t height, int64_t timestamp_ns)
+{
+    return vm && android::camera_frame(index, nv21, len, width, height, timestamp_ns) ? 0 : -1;
+}
+
+VAN_VM_EXPORT size_t van_vm_audio_read(van_vm* vm, int16_t* pcm, size_t frames, uint32_t channels)
+{
+    return vm ? van::runtime::audio::host_audio().host_read(pcm, frames, channels) : 0;
+}
+
+VAN_VM_EXPORT size_t van_vm_audio_write(van_vm* vm, const int16_t* pcm, size_t frames, uint32_t channels)
+{
+    return vm ? van::runtime::audio::host_audio().host_write(pcm, frames, channels) : 0;
+}
+
+VAN_VM_EXPORT int van_vm_battery_set(van_vm* vm, const van_vm_battery* battery)
+{
+    van_vm_battery b{};
+    if (!vm || !battery || !vmi::copy_battery(*battery, &b)) return -1;
+    android::battery_set(b);
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_fingerprint_touch(van_vm* vm, int32_t finger_id)
+{
+    return vm && android::fingerprint_touch(finger_id) ? 0 : -1;
 }

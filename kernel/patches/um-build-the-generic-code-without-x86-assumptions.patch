@@ -20,6 +20,9 @@ path:
   exist; a 64-byte L1 cache line on arm64.
 - CFLAGS_NO_HARDENING_ARCH adds subarchitecture flags for the stub code.
 - __sprintf_chk is declared variadic, as the compiler's builtin is.
+- A stack trace of a task that is not running starts at its saved
+  kernel stack pointer (KSTK_REG()), not at KSTK_ESP(), which a
+  subarchitecture may define as the user's, as native kernels do.
 
 CONFIG_WERROR and W=e make warnings errors through KBUILD_CPPFLAGS,
 which the host objects (USER_CFLAGS) do not use; they get -Werror too.
@@ -28,13 +31,14 @@ which the host objects (USER_CFLAGS) do not use; they get -Werror too.
  arch/um/include/asm/cache.h             |  2 ++
  arch/um/include/asm/cpufeature.h        |  3 ++-
  arch/um/include/asm/processor-generic.h |  4 ++++
+ arch/um/include/asm/stacktrace.h        |  3 ++-
  arch/um/include/asm/xor.h               |  4 ++++
  arch/um/include/shared/common-offsets.h |  2 ++
  arch/um/kernel/Makefile                 |  3 ++-
  arch/um/kernel/ptrace.c                 |  6 ++++--
  arch/um/kernel/um_arch.c                | 19 +++++++++++++++++++
  arch/um/os-Linux/user_syms.c            |  4 ++--
- 10 files changed, 50 insertions(+), 8 deletions(-)
+ 11 files changed, 52 insertions(+), 9 deletions(-)
 
 diff --git a/arch/um/Makefile b/arch/um/Makefile
 index 721b652ffb6584f10504121303ea8d2bc2b2fe2f..49c770b8147248b006ad9413c8d296f58384bafc 100644
@@ -126,6 +130,20 @@ index 7854d51b663983102cf8b3b6e9c00e3b752de369..ee11744f6693a3d08a39d325c946ea89
  };
  
  extern struct cpuinfo_um boot_cpu_data;
+diff --git a/arch/um/include/asm/stacktrace.h b/arch/um/include/asm/stacktrace.h
+index 436b55952c3a518dce95a9a69782cbfc8d5b4f02..5446c03dc684cceb891bcba393f2505a483c775a 100644
+--- a/arch/um/include/asm/stacktrace.h
++++ b/arch/um/include/asm/stacktrace.h
+@@ -35,7 +35,8 @@ static inline unsigned long
+ {
+ 	if (!task || task == current)
+ 		return segv_regs ? (unsigned long *)PT_REGS_SP(segv_regs) : current_sp();
+-	return (unsigned long *)KSTK_ESP(task);
++	/* its saved kernel context; KSTK_ESP() may be the user's sp */
++	return (unsigned long *)KSTK_REG(task, HOST_SP);
+ }
+ 
+ void dump_trace(struct task_struct *tsk, const struct stacktrace_ops *ops, void *data);
 diff --git a/arch/um/include/asm/xor.h b/arch/um/include/asm/xor.h
 index 647fae200c5d34f103473ec34d136a642e5c2ef1..57cea336b4c2ecae057ff113060599b374504f2d 100644
 --- a/arch/um/include/asm/xor.h

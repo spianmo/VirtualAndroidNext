@@ -2,15 +2,18 @@
 """app-notices: scripts/notices.py on a made-up gfxstream prefix, kernel
 image and app bundle.
 
-stage writes README.txt, the project's licence and source revision, the
+stage writes README.txt, the project's licence (and the Apache-2.0 text of
+the app's ported bridges) and source revision, the
 kernel's NOTICE (the pinned tarball and digest of kernel/source.env, the
 series' patch count and last tree, the fragments, the image's SHA-256 and
 banner) and the prefix's gfxstream and ANGLE notices with the names of
-gfx/angle.env's ANGLE_NOTICES; it refuses a prefix without ANGLE's LICENSE
-or one of those notices. check passes a bundle whose Acknowledgements are
-that directory, fails one without them (as the device build was before the
-embed phase copied them) and one that lacks the kernel's NOTICE or one
-ANGLE notice, and passes a bundle that embeds none of the frameworks.
+gfx/angle.env's ANGLE_NOTICES, and a made-up libslirp tree's licences with
+the notice of each MIT file; it refuses a prefix without ANGLE's LICENSE or
+one of those notices. check passes a bundle whose Acknowledgements are that
+directory, fails one without them (as the device build was before the
+embed phase copied them) and one that lacks the kernel's NOTICE, one ANGLE
+notice or, for a VanVM with libslirp in it, libslirp's notices, and passes
+a bundle that embeds none of the frameworks.
 
 usage: test_notices.py --source <checkout>
 """
@@ -71,9 +74,24 @@ def main():
         f.write(b"\x7fELF" + b"\0" * 60 + b"Linux version 6.18.64 (kernel@virtualandroidnext) #1 SMP\n\0tail")
     digest = hashlib.sha256(open(kernel, "rb").read()).hexdigest()
 
+    slirp = os.path.join(work, "libslirp-v1.0.0")
+    write(os.path.join(slirp, "LICENSE"), "libslirp BSD-3-Clause licence\n")
+    write(os.path.join(slirp, "COPYRIGHT"), "Slirp copyright\n")
+    write(os.path.join(slirp, "src", "slirp.c"),
+          "/* SPDX-License-Identifier: MIT */\n/*\n * libslirp glue\n * Copyright (c) Someone\n */\nint x;\n")
+    write(os.path.join(slirp, "src", "ip_input.c"),
+          "/* SPDX-License-Identifier: BSD-3-Clause */\n/*\n * BSD file\n */\n")
+
     out = os.path.join(work, "ios-device-notices")
-    rc, text = run("stage", "--root", source, "--out", out, "--kernel", kernel, "--gfx-prefix", prefix)
+    rc, text = run("stage", "--root", source, "--out", out, "--kernel", kernel, "--gfx-prefix", prefix,
+                   "--slirp", slirp)
     check("stage exits 0", rc == 0)
+    mit = open(os.path.join(out, "libslirp", "MIT-NOTICES"), encoding="utf-8").read() if rc == 0 else ""
+    check("libslirp's licences and its MIT files' notices are staged",
+          rc == 0 and os.path.isfile(os.path.join(out, "libslirp", "LICENSE"))
+          and os.path.isfile(os.path.join(out, "libslirp", "COPYRIGHT"))
+          and "src/slirp.c" in mit and "Copyright (c) Someone" in mit and "ip_input.c" not in mit
+          and "libslirp" in open(os.path.join(out, "README.txt"), encoding="utf-8").read())
     notice = open(os.path.join(out, "linux", "NOTICE"), encoding="utf-8").read() if rc == 0 else ""
     env = {}
     for line in open(os.path.join(source, "kernel", "source.env"), encoding="utf-8"):
@@ -92,6 +110,9 @@ def main():
     check("the project's licence is the checkout's",
           rc == 0 and open(os.path.join(out, "VirtualAndroidNext", "LICENSE"), "rb").read()
           == open(os.path.join(source, "LICENSE"), "rb").read())
+    check("the Apache-2.0 text of the app's ported bridges is the checkout's",
+          rc == 0 and open(os.path.join(out, "VirtualAndroidNext", "Apache-2.0.txt"), "rb").read()
+          == open(os.path.join(source, "LICENSES", "Apache-2.0.txt"), "rb").read())
     check("gfxstream's and ANGLE's notices are copied",
           all(os.path.isfile(os.path.join(out, *p)) for p in
               [("gfxstream", "LICENSE"), ("gfxstream", "third_party", "stb", "LICENSE"),
@@ -105,7 +126,8 @@ def main():
         shutil.rmtree(os.path.dirname(app), ignore_errors=True)
         for item in ("VanVM.framework/VanVM", "VanKernel.framework/VanKernel", "libvan_gfx.dylib",
                      "libgfxstream_backend.dylib", "libGLESv2.dylib"):
-            write(os.path.join(app, "Frameworks", item), "binary\n")
+            write(os.path.join(app, "Frameworks", item),
+                  "binary net: slirp (libslirp 4.9.7)\n" if item.startswith("VanVM") else "binary\n")
         if notices:
             shutil.copytree(out, os.path.join(app, "Acknowledgements"))
         return app
@@ -123,6 +145,11 @@ def main():
     shutil.rmtree(os.path.join(app, "Acknowledgements", "angle", "third_party", names[-1]))
     rc, text = run("check", app)
     check(f"check: no {names[-1]} notice fails", rc == 1 and f"angle/third_party/{names[-1]}" in text)
+    app = bundle("no-slirp-notice")
+    shutil.rmtree(os.path.join(app, "Acknowledgements", "libslirp"))
+    rc, text = run("check", app)
+    check("check: a VanVM with libslirp and no libslirp notices fails",
+          rc == 1 and "libslirp/LICENSE" in text and "libslirp/MIT-NOTICES" in text)
     app = os.path.join(work, "simulator", "VirtualAndroidNext.app")
     os.makedirs(app)
     rc, text = run("check", app)
