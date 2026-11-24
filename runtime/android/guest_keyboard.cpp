@@ -4,6 +4,7 @@
 #include "guest_keyboard.h"
 
 #include <utility>
+#include <vector>
 
 namespace van::runtime::android {
 
@@ -56,13 +57,6 @@ const char* keyboard_name(Keyboard keyboard)
     return "?";
 }
 
-std::string read_command()
-{
-    const std::string name(kImeSetting);
-    // dumpsys's complaint about the pipe grep closes early stays out
-    return "settings get secure " + name + " && dumpsys settings 2>/dev/null | grep -m 1 ' name:" + name + " '";
-}
-
 bool parse_read(std::string_view output, ImeSetting* out)
 {
     const std::string_view value = first_line(output);
@@ -93,14 +87,6 @@ bool parse_read(std::string_view output, ImeSetting* out)
     return true;
 }
 
-std::string write_command(std::string_view value)
-{
-    const std::string where = "secure " + std::string(kImeSetting);
-    return "settings put " + where + " " + std::string(value) + " && settings get " + where;
-}
-
-bool read_back(std::string_view output, std::string_view value) { return trimmed(output) == value; }
-
 KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now)
 {
     switch (want) {
@@ -112,6 +98,60 @@ KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now)
         return now.value == "1" && now.package == kShellPackage ? KeyboardStep::write_0 : KeyboardStep::none;
     }
     return KeyboardStep::none;
+}
+
+std::string decision_command(Keyboard want)
+{
+    const std::string name(kImeSetting);
+    const std::string get = "v=$(settings get secure " + name + "); ";
+    // dumpsys's complaint about the pipe grep closes early stays out
+    const std::string line = "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:" + name + " '); ";
+    const std::string show = "printf '%s\\n%s\\n' \"$v\" \"$l\"; ";
+    auto put = [&name](const char* value) {
+        return "settings put secure " + name + " " + value + " && settings get secure " + name;
+    };
+    switch (want) {
+    case Keyboard::unset:
+        return {};
+    case Keyboard::guest:
+        // the value read last, right before the put
+        return line + get + show + "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then " + put("1") + "; fi";
+    case Keyboard::host:
+        // the writer read last, right before the put
+        return get + line + show + "if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:" + std::string(kShellPackage) +
+               " value:1 '*) " + put("0") + ";; esac; fi";
+    }
+    return {};
+}
+
+bool parse_decision(std::string_view output, Decision* out)
+{
+    std::vector<std::string_view> lines;
+    while (!output.empty()) {
+        const size_t nl = output.find('\n');
+        lines.push_back(trimmed(output.substr(0, nl == std::string_view::npos ? output.size() : nl + 1)));
+        output.remove_prefix(nl == std::string_view::npos ? output.size() : nl + 1);
+    }
+    if (lines.size() < 2 || lines.size() > 3) return false;
+    Decision d;
+    const std::string two = std::string(lines[0]) + "\n" + std::string(lines[1]) + "\n";
+    if (!parse_read(two, &d.before)) return false;
+    if (lines.size() == 3) d.after = std::string(lines[2]);
+    *out = std::move(d);
+    return true;
+}
+
+bool decision_done(Keyboard want, const Decision& decision)
+{
+    switch (keyboard_step(want, decision.before)) {
+    case KeyboardStep::none:
+        return !decision.after;
+    case KeyboardStep::write_1:
+        return decision.after == "1";
+    case KeyboardStep::write_0:
+        return decision.after == "0";
+    }
+    return false;
 }
 
 // ---- the worker ----
@@ -192,9 +232,8 @@ void GuestKeyboard::run()
     cv_.notify_all();
 }
 
-GuestKeyboard::Outcome GuestKeyboard::attempt(const std::string& command, const char* verb, uint64_t generation,
-                                              const std::function<bool(std::string_view)>& accept,
-                                              std::string* output)
+GuestKeyboard::Outcome GuestKeyboard::attempt(const std::string& command, uint64_t generation,
+                                              const std::function<bool(std::string_view)>& accept)
 {
     const std::string what = "guest setting " + std::string(kImeSetting);
     for (int i = 0; i < o_.tries; i++) {
@@ -212,22 +251,25 @@ GuestKeyboard::Outcome GuestKeyboard::attempt(const std::string& command, const 
             continue;
         }
         if (!accept(out)) {
-            std::string shown(trimmed(out));
-            for (char& c : shown) {
-                if (c == '\n' || c == '\r') c = ' ';
+            // its lines, " | " apart
+            std::string shown;
+            for (std::string_view rest = trimmed(out); !rest.empty();) {
+                const size_t nl = rest.find('\n');
+                if (!shown.empty()) shown += " | ";
+                shown += trimmed(rest.substr(0, nl == std::string_view::npos ? rest.size() : nl + 1));
+                rest.remove_prefix(nl == std::string_view::npos ? rest.size() : nl + 1);
             }
-            if (shown.size() > 96) shown.resize(96);
+            if (shown.size() > 240) shown.resize(240);
             log(what + ": try " + std::to_string(i + 1) + ": the guest's settings gave '" + shown + "'");
             continue;
         }
-        *output = std::move(out);
         return Outcome::done;
     }
     {
         std::lock_guard lock(mu_);
         counts_.failed++;
     }
-    log(what + ": not " + verb + " after " + std::to_string(o_.tries) + " tries");
+    log(what + ": not applied after " + std::to_string(o_.tries) + " tries");
     return Outcome::failed;
 }
 
@@ -244,12 +286,13 @@ void GuestKeyboard::job(Keyboard want, uint64_t generation)
         finish();
         return;
     }
-    std::string out;
-    ImeSetting now;
-    Outcome r = attempt(read_command(), "read", generation,
-                        [&now](std::string_view o) { return parse_read(o, &now); }, &out);
+    Decision d;
+    const Outcome r = attempt(decision_command(want), generation, [want, &d](std::string_view o) {
+        return parse_decision(o, &d) && decision_done(want, d);
+    });
     if (r == Outcome::failed) finish();
     if (r != Outcome::done) return;
+    const ImeSetting& now = d.before;
     const std::string by = now.package.empty() ? std::string("an unknown writer") : now.package;
     const KeyboardStep step = keyboard_step(want, now);
     if (step == KeyboardStep::none) {
@@ -260,13 +303,7 @@ void GuestKeyboard::job(Keyboard want, uint64_t generation)
         } else {
             log(what + ": untouched (the host's keyboard; it is " + now.value + ")");
         }
-        finish();
-        return;
-    }
-    const std::string value = step == KeyboardStep::write_1 ? "1" : "0";
-    r = attempt(write_command(value), "set", generation,
-                [&value](std::string_view o) { return read_back(o, value); }, &out);
-    if (r == Outcome::done) {
+    } else {
         {
             std::lock_guard lock(mu_);
             counts_.writes++;
@@ -274,7 +311,7 @@ void GuestKeyboard::job(Keyboard want, uint64_t generation)
         log(what + (step == KeyboardStep::write_1 ? " = 1 (the guest's keyboard; it was " + now.value + ")"
                                                   : std::string(" = 0 (the host's keyboard; the runtime's 1 undone)")));
     }
-    if (r == Outcome::done || r == Outcome::failed) finish();
+    finish();
 }
 
 }  // namespace van::runtime::android

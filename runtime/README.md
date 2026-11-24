@@ -1017,11 +1017,12 @@ threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb
 client's messages and a shell command over a guest's vsock driver with a
 scripted adbd (refused, silent and cancelled too); `runtime-guest-keyboard`
 (unit) the keyboard's decision on the setting's value and writer, its
-commands and their read-back, and the worker on a scripted shell (nothing
-before the boot, never chosen reading nothing, the user's own 1 left by
-both keyboards, retries and give-ups logged, coalesced changes, a change
-during a retry's wait, a stop in the middle of a write within 1 s,
-changes from several threads); `runtime-android-init` (unit, a process of
+commands and the parse of their output, and the worker on a scripted
+shell (nothing before the boot, never chosen reading nothing, the user's
+own 1 left by both keyboards, another writer's 1 right after a
+decision's command left, retries and give-ups logged, a lost answer
+decided anew, coalesced changes, a change during a retry's wait, a stop
+in the middle of a decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
 its own) extension inits that fail after and before they made the run's
 keyboard worker, with keyboard changes from two threads after each
 reaching no worker of a failed init (under AddressSanitizer on the build
@@ -1077,19 +1078,28 @@ SettingsProvider names each value's last writer (`dumpsys settings`,
 shell (`com.android.shell`), and any other writer is named as itself
 (`root`, an app holding WRITE_SECURE_SETTINGS, the guest's Settings on
 images whose Settings offer the toggle; API 37.0's Settings and input
-method switcher offer none). The read is `settings get secure
-show_ime_with_hard_keyboard && dumpsys settings 2>/dev/null | grep -m 1 '
-name:show_ime_with_hard_keyboard '` (the setting's line of user 0's
-secure table). A user's own `adb shell settings put` is the shell's too,
-so the host's keyboard sets such a 1 back to 0; and a shell write of the
-same value over another writer's 1 makes it the shell's, so the runtime
-never writes 1 over a 1.
+method switcher offer none). Each decision is one shell command
+(`decision_command()`): it reads the value (`settings get secure
+show_ime_with_hard_keyboard`) and the setting's line of `dumpsys settings
+2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '` (user 0's
+secure table), prints both, and only where the decision's condition holds
+in the guest then (the guest's keyboard: the value is not 1, read last;
+the host's: it is 1 on a line of `pkg:com.android.shell value:1`, the
+line read last) runs `settings put ... && settings get ...`, whose
+read-back must be the value written; a try whose answer was lost decides
+anew. A user's own `adb shell settings put` is the shell's too, so the
+host's keyboard sets such a 1 back to 0; a shell write of the same value
+over another writer's 1 makes it the shell's, so the runtime never
+writes 1 over a 1; and another writer's change in the fraction of a
+second between the command's last read and its put is still written over
+(Android's settings have no compare-and-set).
 
 One worker per run (`android/guest_keyboard.h`), started once the boot
 completed: it gets changes from the end of an init that succeeded to the
 run's stop, which cancels a command in progress and joins it; changes
 coalesce (the last one wins, one during a retry's wait takes over at
-once); a read or write given up is tried again at the next change or run.
+once; a command that runs ends in the guest first); a decision given up
+is tried again at the next change or run.
 The keyboard is the process's: `van_vm_start()` gives it
 `van_vm_host.keyboard` (`VAN_VM_KEYBOARD_DEFAULT` without a host), and
 `van_vm_set_keyboard()` changes it for the run in progress and the later
@@ -1103,7 +1113,8 @@ keyboard; it was 0)`, `= 0 (the host's keyboard; the runtime's 1
 undone)`, `: 1 already (...; set by <writer>, left as it is)`, `:
 untouched (the host's keyboard; its 1 was set by <writer>, not the
 runtime)`, `: untouched (the host's keyboard; it is 0)` or `: untouched
-(no keyboard chosen)`, and each try that failed.
+(no keyboard chosen)`, each try that failed and `: not applied after 3
+tries`.
 
 ## The freestanding kernel (`van-kernel`)
 

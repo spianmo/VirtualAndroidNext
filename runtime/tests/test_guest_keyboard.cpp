@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // runtime-guest-keyboard: the guest's keyboard (android/guest_keyboard.h)
-// without a guest. The van/vm.h values; the commands and their read-back;
-// the read's parse of settings get and the setting's dumpsys line (its
-// writer only where the line's value is the one read); the decision table
-// on the value and its writer (the image's 0 by android, the runtime's 1
-// by the shell, another writer's: root's, as on the build server, or an
-// app's such as the guest's Settings, an unknown writer); the worker with a scripted shell in place of the guest's adbd
-// (which keeps the value and its writer as SettingsProvider does):
-// nothing before the boot completed; never chosen reads nothing; the
-// guest's keyboard writes 1 over the image's 0 and leaves any 1; the
-// host's writes 0 only over the shell's 1 and leaves the user's 1 and any
-// 0; changes coalesce (before the boot, and while a command runs: only
-// the last one is applied); an adbd that is not up yet, one that does not
-// answer and a write the guest refuses are retried within their bounds
-// and logged, then given up until the next change; a change during a
-// retry's wait takes over at once; a stop in the middle of a write ends
-// it within 1 s and nothing runs after it.
+// without a guest. The van/vm.h values; each keyboard's one decision
+// command and the parse of its output (settings get and the setting's
+// dumpsys line, its writer only where the line's value is the one read,
+// then the write's read-back) against the decision it asks; the decision
+// table on the value and its writer (the image's 0 by android, the
+// runtime's 1 by the shell, another writer's: root's, as on the build
+// server, or an app's such as the guest's Settings, an unknown writer);
+// the worker with a scripted shell in place of the guest's adbd (which
+// keeps the value and its writer as SettingsProvider does and runs a
+// decision as one command): nothing before the boot completed; never
+// chosen reads nothing; the guest's keyboard writes 1 over the image's 0
+// and leaves any 1; the host's writes 0 only over the shell's 1 and
+// leaves the user's 1 and any 0; another writer's 1 right after a
+// decision's command is left; changes coalesce (before the boot, and
+// while a command runs: only the last one is applied after it); an adbd
+// that is not up yet, one that does not answer, a write the guest refuses
+// and an answer lost after the write are retried within their bounds
+// (each try decided anew) and logged, then given up until the next
+// change; a change during a retry's wait takes over at once; a stop in
+// the middle of a decision ends it within 1 s and nothing runs after it.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -38,25 +42,33 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-const std::string kRead =
-    "settings get secure show_ime_with_hard_keyboard && dumpsys settings 2>/dev/null | grep -m 1 "
-    "' name:show_ime_with_hard_keyboard '";
-const std::string kPut1 =
-    "settings put secure show_ime_with_hard_keyboard 1 && settings get secure show_ime_with_hard_keyboard";
-const std::string kPut0 =
-    "settings put secure show_ime_with_hard_keyboard 0 && settings get secure show_ime_with_hard_keyboard";
+// The guest's keyboard: its 1 only where the value is not 1 (read last)
+const std::string kGuest =
+    "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '); "
+    "v=$(settings get secure show_ime_with_hard_keyboard); printf '%s\\n%s\\n' \"$v\" \"$l\"; "
+    "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then settings put secure show_ime_with_hard_keyboard 1 && settings get "
+    "secure show_ime_with_hard_keyboard; fi";
+// The host's: its 0 only over 1 on a line of the shell's (the line read last)
+const std::string kHost =
+    "v=$(settings get secure show_ime_with_hard_keyboard); "
+    "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '); "
+    "printf '%s\\n%s\\n' \"$v\" \"$l\"; if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:com.android.shell value:1 '*) "
+    "settings put secure show_ime_with_hard_keyboard 0 && settings get secure show_ime_with_hard_keyboard;; esac; fi";
 constexpr const char* kSettings = "com.android.settings";
+const std::string kRefused = "Error: no permission WRITE_SECURE_SETTINGS";
 
 // The guest as the worker sees it: each command recorded, answered from
-// the script or, without one, as the guest's settings would (a put sets
-// the value with the shell as its writer and reads it back; the read
-// gives the value and the setting's dumpsys line)
+// the script or, without one, as the guest's shell runs a decision (the
+// value and the setting's dumpsys line, then, where the decision's
+// condition holds, a put that sets the value with the shell as its writer
+// and its read-back)
 struct FakeGuest {
     struct Reply {
         bool ok = true;
         std::string output;  // empty: the guest's answer
         std::string why;
         bool block = false;  // until release(), a cancel or the timeout
+        bool lost = false;   // the guest's answer applied, then the connection lost (why)
     };
 
     std::mutex mu;
@@ -66,6 +78,10 @@ struct FakeGuest {
     bool released = false;
     std::string value = "0";        // the image's own (API 37.0)
     std::string package = "android";
+    // after the nth command's answer (another writer), with the lock held
+    std::function<void(size_t n)> after;
+    // writes the guest refuses (settings put's error instead of the read-back)
+    int refuse = 0;
 
     void set(const std::string& v, const std::string& pkg)
     {
@@ -103,21 +119,36 @@ struct FakeGuest {
                 *why = r.why;
                 return false;
             }
-            if (r.output.empty()) {
-                if (command == kPut1 || command == kPut0) {
-                    value = command == kPut1 ? "1" : "0";
-                    package = "com.android.shell";
-                    r.output = value + "\n";
-                } else if (command == kRead) {
-                    r.output = value + "\n_id:115 name:show_ime_with_hard_keyboard pkg:" + package + " value:" + value +
-                               " default:0 defaultSystemSet:true\n";
-                } else {
-                    r.output = "?\n";
-                }
+            if (r.output.empty()) r.output = answer(command);
+            if (after) after(commands.size());
+            if (r.lost) {
+                *why = r.why;
+                return false;
             }
             *output = r.output;
             return true;
         };
+    }
+
+    // A decision as the guest's shell runs it (the lock held)
+    std::string answer(const std::string& command)
+    {
+        if (command != kGuest && command != kHost) return "?\n";
+        std::string out = value + "\n";
+        if (value != "null") {
+            out += "_id:115 name:show_ime_with_hard_keyboard pkg:" + package + " value:" + value +
+                   " default:0 defaultSystemSet:true";
+        }
+        out += "\n";
+        const bool write = command == kGuest ? value != "1" : value == "1" && package == "com.android.shell";
+        if (!write) return out;
+        if (refuse > 0) {
+            refuse--;
+            return out + kRefused + "\n";
+        }
+        value = command == kGuest ? "1" : "0";
+        package = "com.android.shell";
+        return out + value + "\n";
     }
 
     void release()
@@ -209,19 +240,57 @@ TEST(vm_values)
     CHECK(!keyboard_from(UINT32_MAX));
 }
 
-TEST(commands_and_read_back)
+TEST(commands_and_outputs)
 {
-    CHECK_EQ(read_command(), kRead);
-    CHECK_EQ(write_command("1"), kPut1);
-    CHECK_EQ(write_command("0"), kPut0);
-    CHECK(read_back("1\n", "1"));
-    CHECK(read_back("1\r\n", "1"));
-    CHECK(read_back("0", "0"));
-    CHECK(!read_back("0\n", "1"));
-    CHECK(!read_back("", "1"));
-    CHECK(!read_back("null\n", "0"));
-    CHECK(!read_back("Error: android.permission.WRITE_SECURE_SETTINGS\n", "1"));
-    CHECK(!read_back("1\n1\n", "1"));
+    CHECK_EQ(decision_command(Keyboard::guest), kGuest);
+    CHECK_EQ(decision_command(Keyboard::host), kHost);
+    CHECK(decision_command(Keyboard::unset).empty());
+    const std::string image = "_id:26 name:show_ime_with_hard_keyboard pkg:android value:0 default:0";
+    const std::string shells = "_id:115 name:show_ime_with_hard_keyboard pkg:com.android.shell value:1 default:0";
+    const std::string roots = "_id:116 name:show_ime_with_hard_keyboard pkg:root value:1 default:0";
+    Decision d;
+    // nothing written: the setting, no read-back
+    REQUIRE(parse_decision("0\n" + image + "\n", &d));
+    CHECK_EQ(d.before.value, std::string("0"));
+    CHECK_EQ(d.before.package, std::string("android"));
+    CHECK(!d.after);
+    CHECK(decision_done(Keyboard::host, d));
+    CHECK(!decision_done(Keyboard::guest, d));
+    // the guest's 1 over the image's 0, read back
+    REQUIRE(parse_decision("0\n" + image + "\n1\n", &d));
+    CHECK(d.after == std::string("1"));
+    CHECK(decision_done(Keyboard::guest, d));
+    CHECK(!decision_done(Keyboard::host, d));
+    // the host's 0 over the shell's 1 (carriage returns dropped)
+    REQUIRE(parse_decision("1\r\n" + shells + "\r\n0\r\n", &d));
+    CHECK_EQ(d.before.package, std::string("com.android.shell"));
+    CHECK(decision_done(Keyboard::host, d));
+    CHECK(!decision_done(Keyboard::guest, d));
+    REQUIRE(parse_decision("1\n" + shells + "\n", &d));
+    CHECK(decision_done(Keyboard::guest, d));
+    CHECK(!decision_done(Keyboard::host, d));
+    // another writer's 1: left by both, a write is not what was asked
+    REQUIRE(parse_decision("1\n" + roots + "\n", &d));
+    CHECK(decision_done(Keyboard::guest, d));
+    CHECK(decision_done(Keyboard::host, d));
+    REQUIRE(parse_decision("1\n" + roots + "\n0\n", &d));
+    CHECK(!decision_done(Keyboard::host, d));
+    // never set: no line
+    REQUIRE(parse_decision("null\n\n1\n", &d));
+    CHECK_EQ(d.before.value, std::string("null"));
+    CHECK(d.before.package.empty());
+    CHECK(decision_done(Keyboard::guest, d));
+    // a write the guest refused, or a read-back of another value
+    REQUIRE(parse_decision("0\n" + image + "\n" + kRefused + "\n", &d));
+    CHECK(!decision_done(Keyboard::guest, d));
+    REQUIRE(parse_decision("0\n" + image + "\n0\n", &d));
+    CHECK(!decision_done(Keyboard::guest, d));
+    // not a decision's output
+    CHECK(!parse_decision("", &d));
+    CHECK(!parse_decision("0\n", &d));
+    CHECK(!parse_decision("0\n" + image + "\n1\n1\n", &d));
+    CHECK(!parse_decision("Error: unknown command\n\n", &d));
+    CHECK(!parse_decision("\n" + image + "\n", &d));
 }
 
 TEST(read_parsed)
@@ -248,8 +317,8 @@ TEST(read_parsed)
     REQUIRE(parse_read("null\n", &s));
     CHECK_EQ(s.value, std::string("null"));
     CHECK(s.package.empty());
-    // a line of another value (changed between the two commands) or
-    // another setting: no writer
+    // a line of another value (changed between the get and the dumpsys)
+    // or another setting: no writer
     REQUIRE(parse_read("1\n_id:9 name:show_ime_with_hard_keyboard pkg:com.android.shell value:0 default:0\n", &s));
     CHECK_EQ(s.value, std::string("1"));
     CHECK(s.package.empty());
@@ -325,7 +394,7 @@ TEST(nothing_before_the_boot)
     CHECK(guest.sent().empty());
     w.ready();
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kPut1}));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest}));
     w.stop();
 }
 
@@ -337,36 +406,33 @@ TEST(guest_then_host)
     w.ready();
     REQUIRE(w.idle_within(5000ms));
     auto sent = guest.sent();
-    REQUIRE(sent.size() == 2u);
-    CHECK_EQ(sent[0], kRead);
-    CHECK_EQ(sent[1], kPut1);
+    CHECK(sent == (std::vector<std::string>{kGuest}));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 1 (the guest's keyboard; it was 0)"));
     CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
     // the host's, live: the shell's 1 back to 0
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
     sent = guest.sent();
-    REQUIRE(sent.size() == 4u);
-    CHECK_EQ(sent[2], kRead);
-    CHECK_EQ(sent[3], kPut0);
+    CHECK(sent == (std::vector<std::string>{kGuest, kHost}));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 0 (the host's keyboard; the runtime's 1 undone)"));
     CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
     // the guest's again: 1; a later run (a reboot, a new start) with the
     // guest's keyboard finds the 1 and leaves it
     w.set(Keyboard::guest);
     REQUIRE(w.idle_within(5000ms));
-    CHECK_EQ(guest.sent().size(), size_t{6});
+    CHECK_EQ(guest.sent().size(), size_t{3});
     w.stop();
     const auto c = w.counts();
-    CHECK_EQ(c.commands, 6u);
+    CHECK_EQ(c.commands, 3u);
     CHECK_EQ(c.writes, 3u);
     CHECK_EQ(c.failed, 0u);
     GuestKeyboard again(options(guest, logs), Keyboard::guest);
     again.ready();
     REQUIRE(again.idle_within(5000ms));
     sent = guest.sent();
-    REQUIRE(sent.size() == 7u);
-    CHECK_EQ(sent[6], kRead);
+    REQUIRE(sent.size() == 4u);
+    CHECK_EQ(sent[3], kGuest);
+    CHECK_EQ(again.counts().writes, 0u);
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: 1 already (the guest's keyboard; set by "
                    "com.android.shell, left as it is)"));
     again.stop();
@@ -374,7 +440,7 @@ TEST(guest_then_host)
     GuestKeyboard host(options(guest, logs), Keyboard::host);
     host.ready();
     REQUIRE(host.idle_within(5000ms));
-    CHECK_EQ(guest.last(), kPut0);
+    CHECK_EQ(guest.last(), kHost);
     CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
     host.stop();
     if (rt_test::failures()) logs.dump();
@@ -392,26 +458,28 @@ TEST(users_own_toggle_left_alone)
     GuestKeyboard w(options(guest, logs), Keyboard::host);
     w.ready();
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead}));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost}));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: untouched (the host's keyboard; its 1 was set by "
                    "com.android.settings, not the runtime)"));
     w.set(Keyboard::guest);
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kRead}));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost, kGuest}));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: 1 already (the guest's keyboard; set by "
                    "com.android.settings, left as it is)"));
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
     CHECK_EQ(guest.sent().size(), size_t{3});
     CHECK_EQ(guest.now(), std::string("1 by com.android.settings"));
+    CHECK_EQ(w.counts().writes, 0u);
     // the user turns it off in the guest's Settings: the guest's keyboard
     // then writes 1 (the shell's), the host's undoes it
     guest.set("0", kSettings);
     w.set(Keyboard::guest);
     REQUIRE(w.idle_within(5000ms));
+    CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kRead, kRead, kRead, kPut1, kRead, kPut0}));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost, kGuest, kHost, kGuest, kHost}));
     CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
     // the user turns it on over the runtime's 1: theirs from then on
     w.set(Keyboard::guest);
@@ -419,7 +487,7 @@ TEST(users_own_toggle_left_alone)
     guest.set("1", kSettings);
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
-    CHECK_EQ(guest.last(), kRead);
+    CHECK_EQ(guest.last(), kHost);
     CHECK_EQ(guest.now(), std::string("1 by com.android.settings"));
     CHECK_EQ(w.counts().failed, 0u);
     w.stop();
@@ -430,10 +498,48 @@ TEST(users_own_toggle_left_alone)
     h.ready();
     REQUIRE(h.idle_within(5000ms));
     CHECK_EQ(guest.sent().size(), before + 1);
-    CHECK_EQ(guest.last(), kRead);
+    CHECK_EQ(guest.last(), kHost);
     CHECK_EQ(guest.now(), std::string("0 by com.android.settings"));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: untouched (the host's keyboard; it is 0)"));
     h.stop();
+    if (rt_test::failures()) logs.dump();
+}
+
+// Another writer's 1 (root's, as `su 0 settings put`) that lands right
+// after the worker's first command of a decision is never written over:
+// the decision's condition and its write are one guest command
+TEST(another_writer_right_after_the_first_command)
+{
+    Logs logs;
+    // the host's keyboard over the runtime's 1 of an earlier run
+    FakeGuest host;
+    host.set("1", "com.android.shell");
+    {
+        std::lock_guard lock(host.mu);
+        host.after = [&host](size_t n) {
+            if (n == 1) host.value = "1", host.package = "root";
+        };
+    }
+    GuestKeyboard h(options(host, logs), Keyboard::host);
+    h.ready();
+    REQUIRE(h.idle_within(5000ms));
+    CHECK(host.sent() == (std::vector<std::string>{kHost}));
+    CHECK_EQ(host.now(), std::string("1 by root"));
+    h.stop();
+    // the guest's keyboard over the image's 0
+    FakeGuest guest;
+    {
+        std::lock_guard lock(guest.mu);
+        guest.after = [&guest](size_t n) {
+            if (n == 1) guest.value = "1", guest.package = "root";
+        };
+    }
+    GuestKeyboard g(options(guest, logs), Keyboard::guest);
+    g.ready();
+    REQUIRE(g.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest}));
+    CHECK_EQ(guest.now(), std::string("1 by root"));
+    g.stop();
     if (rt_test::failures()) logs.dump();
 }
 
@@ -447,18 +553,19 @@ TEST(unknown_writer_left)
     GuestKeyboard w(options(guest, logs), Keyboard::host);
     {
         std::lock_guard lock(guest.mu);
-        guest.script.push_back(FakeGuest::Reply{true, "1\n", "", false});
+        guest.script.push_back(FakeGuest::Reply{
+            true, "1\n_id:9 name:show_ime_with_hard_keyboard pkg:com.android.shell value:0 default:0\n", "", false});
     }
     w.ready();
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead}));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost}));
     CHECK(logs.has("its 1 was set by an unknown writer, not the runtime"));
     w.stop();
 }
 
-// A read the guest never answers: given up after its tries, nothing
+// A decision the guest never answers: given up after its tries, nothing
 // written; the next change tries again
-TEST(read_given_up)
+TEST(decision_given_up)
 {
     FakeGuest guest;
     Logs logs;
@@ -470,14 +577,15 @@ TEST(read_given_up)
     }
     w.ready();
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == std::vector<std::string>(3, kRead));
-    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: not read after 3 tries"));
+    CHECK(guest.sent() == std::vector<std::string>(3, kGuest));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: not applied after 3 tries"));
     CHECK_EQ(w.counts().failed, 1u);
     CHECK_EQ(guest.now(), std::string("0 by android"));
     w.set(Keyboard::host);
     w.set(Keyboard::guest);
     REQUIRE(w.idle_within(5000ms));
-    CHECK_EQ(guest.last(), kPut1);
+    CHECK_EQ(guest.last(), kGuest);
+    CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
     w.stop();
 }
 
@@ -489,8 +597,8 @@ TEST(failures_retried_and_logged)
     o.timeout = 100ms;
     GuestKeyboard w(std::move(o), Keyboard::guest);
     {
-        // adbd not up yet twice (a refused connection, a silent one) for
-        // the read, then the read and the write
+        // adbd not up yet twice (a refused connection, a silent one), then
+        // the decision
         std::lock_guard lock(guest.mu);
         guest.script.push_back(FakeGuest::Reply{false, "", "the guest did not accept vsock port 5555", false});
         guest.script.push_back(FakeGuest::Reply{true, "", "", true});
@@ -499,34 +607,59 @@ TEST(failures_retried_and_logged)
     w.ready();
     REQUIRE(w.idle_within(5000ms));
     CHECK(Clock::now() - t0 < 2000ms);
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kRead, kRead, kPut1}));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kGuest, kGuest}));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: try 1: the guest did not accept vsock port 5555"));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard: try 2: no answer within 100 ms"));
     CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 1 (the guest's keyboard; it was 0)"));
     // the guest refuses the write each time: given up after 3 tries
     {
         std::lock_guard lock(guest.mu);
-        guest.script.push_back(FakeGuest::Reply{});  // the read
-        for (int i = 0; i < 3; i++)
-            guest.script.push_back(FakeGuest::Reply{true, "Error: no permission WRITE_SECURE_SETTINGS\n", "", false});
+        guest.refuse = 3;
     }
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kRead, kRead, kPut1, kRead, kPut0, kPut0, kPut0}));
-    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: try 3: the guest's settings gave 'Error: no permission"));
-    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: not set after 3 tries"));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kGuest, kGuest, kHost, kHost, kHost}));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: try 3: the guest's settings gave '1 | _id:115 "
+                   "name:show_ime_with_hard_keyboard pkg:com.android.shell value:1 default:0 defaultSystemSet:true | " +
+                   kRefused + "'"));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: not applied after 3 tries"));
     const auto c = w.counts();
     CHECK_EQ(c.failed, 1u);
     CHECK_EQ(c.writes, 1u);
-    CHECK_EQ(c.commands, 8u);
+    CHECK_EQ(c.commands, 6u);
     // the 1 is still the shell's: the next change to the host's undoes it
     w.set(Keyboard::guest);
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
-    CHECK_EQ(guest.last(), kPut0);
+    CHECK_EQ(guest.last(), kHost);
     CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
     w.stop();
     if (rt_test::failures()) logs.dump();
+}
+
+// The answer lost after the guest wrote: the next try decides anew and
+// finds the write done (nothing written twice)
+TEST(a_lost_answer_is_decided_again)
+{
+    FakeGuest guest;
+    Logs logs;
+    GuestKeyboard w(options(guest, logs), Keyboard::guest);
+    {
+        std::lock_guard lock(guest.mu);
+        FakeGuest::Reply lost;
+        lost.lost = true;
+        lost.why = "the guest closed the stream";
+        guest.script.push_back(lost);
+    }
+    w.ready();
+    REQUIRE(w.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kGuest}));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: try 1: the guest closed the stream"));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard: 1 already (the guest's keyboard; set by "
+                   "com.android.shell, left as it is)"));
+    CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
+    CHECK_EQ(w.counts().failed, 0u);
+    w.stop();
 }
 
 TEST(changes_coalesce)
@@ -538,22 +671,22 @@ TEST(changes_coalesce)
     for (Keyboard k : {Keyboard::guest, Keyboard::host, Keyboard::guest, Keyboard::host, Keyboard::guest}) w.set(k);
     w.ready();
     REQUIRE(w.idle_within(5000ms));
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kPut1}));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest}));
     // while a command runs: it ends, then only the last change is applied
     {
         std::lock_guard lock(guest.mu);
         guest.script.push_back(FakeGuest::Reply{true, "", "", true});
     }
     w.set(Keyboard::host);
-    REQUIRE(guest.wait_commands(3, 5000ms));
+    REQUIRE(guest.wait_commands(2, 5000ms));
     for (Keyboard k : {Keyboard::guest, Keyboard::unset, Keyboard::guest}) w.set(k);
     std::this_thread::sleep_for(50ms);
-    CHECK_EQ(guest.sent().size(), size_t{3});
+    CHECK_EQ(guest.sent().size(), size_t{2});
     guest.release();
     REQUIRE(w.idle_within(5000ms));
-    // the host's read was superseded before its write: the guest's read
-    // finds the 1 and leaves it
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kPut1, kRead, kRead}));
+    // the host's decision ran to its end in the guest (its 0), then the
+    // last change: the guest's 1 again
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kHost, kGuest}));
     CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
     w.stop();
 }
@@ -566,9 +699,8 @@ TEST(change_during_a_retry_takes_over)
     o.retry = 3000ms;
     GuestKeyboard w(std::move(o), Keyboard::guest);
     {
-        // the read, then a write that fails once
+        // a decision that fails once
         std::lock_guard lock(guest.mu);
-        guest.script.push_back(FakeGuest::Reply{});
         guest.script.push_back(FakeGuest::Reply{false, "", "the guest did not accept vsock port 5555", false});
     }
     w.ready();
@@ -577,13 +709,13 @@ TEST(change_during_a_retry_takes_over)
     w.set(Keyboard::host);
     REQUIRE(w.idle_within(5000ms));
     CHECK(Clock::now() - t0 < 1000ms);
-    // the host's keyboard reads the 0 the failed write left: nothing to undo
-    CHECK(guest.sent() == (std::vector<std::string>{kRead, kPut1, kRead}));
+    // the host's keyboard finds the image's 0: nothing to undo
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kHost}));
     CHECK_EQ(guest.now(), std::string("0 by android"));
     w.stop();
 }
 
-TEST(stop_in_the_middle_of_a_write)
+TEST(stop_in_the_middle_of_a_decision)
 {
     FakeGuest guest;
     Logs logs;
@@ -591,24 +723,23 @@ TEST(stop_in_the_middle_of_a_write)
     o.timeout = 60000ms;
     GuestKeyboard w(std::move(o), Keyboard::guest);
     {
-        // the read, then the write that does not end
+        // a decision that does not end
         std::lock_guard lock(guest.mu);
-        guest.script.push_back(FakeGuest::Reply{});
         guest.script.push_back(FakeGuest::Reply{true, "", "", true});
     }
     w.ready();
-    REQUIRE(guest.wait_commands(2, 5000ms));
-    CHECK_EQ(guest.last(), kPut1);
+    REQUIRE(guest.wait_commands(1, 5000ms));
+    CHECK_EQ(guest.last(), kGuest);
     const auto t0 = Clock::now();
     w.stop();
     CHECK(Clock::now() - t0 < 1000ms);
     CHECK_EQ(w.counts().writes, 0u);
-    CHECK(!logs.has("not set after"));
+    CHECK(!logs.has("not applied after"));
     // nothing after the stop
     w.set(Keyboard::host);
     w.ready();
     std::this_thread::sleep_for(50ms);
-    CHECK_EQ(guest.sent().size(), size_t{2});
+    CHECK_EQ(guest.sent().size(), size_t{1});
     // stopped before the boot completed: nothing at all
     FakeGuest idle;
     GuestKeyboard s(options(idle, logs), Keyboard::guest);

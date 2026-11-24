@@ -22,15 +22,19 @@
 //                           already there, whoever set it, is left: a
 //                           write would make it the shell's)
 //   host's keyboard         read it; a 1 the shell wrote becomes 0, any
-//                           other value or writer is left (the user's own
-//                           1 stays theirs)
+//                           other value or writer is left (another
+//                           writer's 1 stays theirs)
 //
 // A user's own "adb shell settings put" is the shell's too and looks like
-// the runtime's. Each write is one shell command whose read-back must be
-// the value; reads and writes are bounded and retried; changes coalesce
-// (the last one wins); stop() cancels a command in progress and joins.
-// Pure but for the shell, which the caller gives: unit-tested without a
-// guest.
+// the runtime's. Each decision is one shell command: it reads the value
+// and its writer, writes only where the decision's condition holds in the
+// guest at that moment and reads the write back, so another writer's
+// change between a read and a write of the host's is never written over
+// (one between the guest's own check and its put, a fraction of a second,
+// still is: Android's settings have no compare-and-set). Decisions are
+// bounded and retried; changes coalesce (the last one wins); stop()
+// cancels a command in progress and joins. Pure but for the shell, which
+// the caller gives: unit-tested without a guest.
 #pragma once
 
 #include <atomic>
@@ -66,23 +70,36 @@ struct ImeSetting {
     std::string package;  // its last writer (dumpsys settings' pkg:); "" when unknown
 };
 
-// The command that reads it: settings get, then its line of dumpsys
-// settings (the first: user 0's secure table)
-std::string read_command();
-// The value of read_command()'s output, with the package of its dumpsys
-// line when that line names the same value; false when the first line is
-// not one value
+// The setting of its first two lines (settings get's value, then the
+// setting's line of dumpsys settings: the first, user 0's secure table;
+// empty when there is none), with the package of that line when it names
+// the same value; false when the first line is not one value
 bool parse_read(std::string_view output, ImeSetting* out);
-// The command that writes value and reads it back
-std::string write_command(std::string_view value);
-// The command's output is the value read back (one line; its line ending
-// and a carriage return dropped)
-bool read_back(std::string_view output, std::string_view value);
 
 // What a keyboard asks of the setting as the guest has it (never reached
 // for unset, which reads nothing)
 enum class KeyboardStep { none, write_1, write_0 };
 KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now);
+
+// The one guest command of a decision of the guest's or the host's
+// keyboard (unset runs none): the value and its dumpsys line, one line
+// each, then, where keyboard_step()'s condition holds in the guest (the
+// guest's: a value that is not 1; the host's: 1 on a line that names the
+// shell), the write and its read-back as a third line
+std::string decision_command(Keyboard want);
+// A decision's output: the setting before it, and the value read back
+// after its write (none when it wrote nothing)
+struct Decision {
+    ImeSetting before;
+    std::optional<std::string> after;
+};
+// Its lines (each line ending and carriage return dropped): false when
+// there are fewer than two or more than three, or parse_read() refuses
+// the first two
+bool parse_decision(std::string_view output, Decision* out);
+// The output is what keyboard_step() asks of the setting before: nothing
+// written for none, else the value written read back
+bool decision_done(Keyboard want, const Decision& decision);
 
 // The worker: one thread per run, started once the guest's boot completed
 // (ready()). Every call but stop() returns at once (a lock held for no
@@ -98,7 +115,7 @@ public:
         Shell shell;
         std::function<void(const std::string& line)> log;               // lines of the runtime log
         std::function<std::thread(std::function<void()>)> start_thread;  // the worker's (start_host_thread())
-        int tries = 3;  // per read or write, each up to timeout, retry apart
+        int tries = 3;  // per decision, each up to timeout, retry apart
         std::chrono::milliseconds timeout{60000};
         std::chrono::milliseconds retry{5000};
     };
@@ -122,7 +139,7 @@ public:
     struct Counts {
         unsigned commands = 0;  // shell commands run (each try)
         unsigned writes = 0;    // writes read back as asked
-        unsigned failed = 0;    // reads and writes given up after their tries
+        unsigned failed = 0;    // decisions given up after their tries
     };
     Counts counts();
 
@@ -132,8 +149,8 @@ private:
     bool pending_locked() const;
     // A command with its tries, done once its output is accepted;
     // superseded when the keyboard changed meanwhile, stopped by stop()
-    Outcome attempt(const std::string& command, const char* verb, uint64_t generation,
-                    const std::function<bool(std::string_view)>& accept, std::string* output);
+    Outcome attempt(const std::string& command, uint64_t generation,
+                    const std::function<bool(std::string_view)>& accept);
     void job(Keyboard want, uint64_t generation);
     void log(const std::string& line);
 
