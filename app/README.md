@@ -457,10 +457,10 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   before, the launcher with the focus after the guest's Home key, and the
   display presenting frames again (its count of presented frames higher
   than when the app was back) and lit (a screenshot). Whether iOS
-  suspended the process meanwhile is not checked: in the two iPhone runs
-  (iOS 27.2) whose app logs were read, the app XCUITest launched was not
-  suspended (142 and 143 frames came in the background, the guest
-  logged on, no suspension in `kernel.log`). `test.sh` then reads the result
+  suspended the process meanwhile is not checked: in the three iPhone
+  runs (iOS 27.2) whose app logs were read, the app XCUITest launched was
+  not suspended (142-143 frames came in the background, the guest logged
+  on, no suspension in `kernel.log`). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless
   `GuestUITests` passed, not skipped, with every screenshot and no note
   that the composition was left out (xcodebuild counts a skipped test as
