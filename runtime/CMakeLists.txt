@@ -652,7 +652,7 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
 # guest: the frame windows (a static screen, the display off), the search
 # field's text from the window hierarchy, the retry after a recreated
-# search activity.
+# search activity, the waits' end when the probe ended.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
 

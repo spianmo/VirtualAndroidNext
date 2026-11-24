@@ -4,7 +4,8 @@
 // extension's unit test: it keeps the VanGfxConfig the extension passes and
 // records the host signal masks of the threads it would start, as the real
 // renderer starts threads in van_gfx_init() and van_gfx_teardown(), and the
-// displays van_gfx_set_display() set (refused when refuse_set_display).
+// displays van_gfx_set_display() set (refused when refuse_set_display, and
+// while open_pipes, the guest connections van_gfx_get_info() reports).
 #pragma once
 
 #include "van/gfx/van_gfx.h"
@@ -23,6 +24,7 @@ struct FakeGfxState {
     int set_displays = 0;  // van_gfx_set_display() calls taken
     uint32_t display_width = 0, display_height = 0, display_dpi = 0;  // the last one's
     bool refuse_set_display = false;
+    uint32_t open_pipes = 0;  // van_gfx_get_info()'s opengles_pipes
     FakeGfxMask init_caller, init_thread;          // van_gfx_init() and a thread it starts
     FakeGfxMask teardown_caller, teardown_thread;  // van_gfx_teardown() and a thread it starts
 };

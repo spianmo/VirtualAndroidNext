@@ -457,11 +457,13 @@ next run's board; a run whose display (size or density) differs gives
 the renderer its display at its start, before its guest runs
 (`van_gfx_set_display()`, gfx/README.md: the last run's guest connections
 are gone with its board), and the runtime log has `android: renderer <name>
-of an earlier run, display WxH at D dpi (was W0xH0 at D0 dpi)`. A renderer
-torn down, another renderer library, or a renderer without
-`van_gfx_set_display()` and another display, cannot serve a run: its
-start fails, and `renderer_serves()` gives the same answer before a boot
-(the in-process guest asks it in `van_vm_start()`). A renderer is not
+of an earlier run, display WxH at D dpi (was W0xH0 at D0 dpi)`. A display
+the renderer takes in no case (0, or over `VAN_GFX_MAX_DISPLAY` either
+way), a renderer torn down, another renderer library, or another display
+for a renderer without `van_gfx_set_display()` or with guest connections
+of an earlier run still open, cannot serve a run: its start fails, and
+`renderer_serves()` gives the same answer before a boot (the in-process
+guest asks it in `van_vm_start()`). A renderer is not
 made again in a process (gfx/README.md): the display follows the run
 instead. Its callbacks (goldfish_sync, DMA, renderer memory, the log)
 reach the run in progress and nothing between runs. The embedder gets the frames (`present_surface`
@@ -651,14 +653,22 @@ go on the kernel's command line quoted, as van-run's.
   the run's start (Android extension, above), so a start after a stop, in
   the same process, may have another display than the run before.
 - Failures are the run's, not the process's: a start the process's
-  renderer cannot serve (`android::renderer_serves()`: torn down, another
-  library, a library that keeps its display) fails in `van_vm_start()`,
+  renderer cannot serve (`android::renderer_serves()`: a display it takes
+  in no case, torn down, another library, a display it cannot change to)
+  fails in `van_vm_start()`,
   before the boot, with `the display WxH cannot start: <reason>`; a run
   that ends in the kernel's panic (The freestanding kernel, below: an
   extension's init or start that fails is one, as the kernel panics on it)
   reports `FAILED` with `the kernel panicked: <message>` in
   `van_vm_info.error`. Either way the process lives on and a later
-  `van_vm_start()` boots again.
+  `van_vm_start()` boots again. What still ends the process: the kernel
+  host's cases (The freestanding kernel, below), the bounded waits of a
+  run's teardown that would otherwise go on into freed memory (a device
+  model's host call, transport task, timer callback or Bluetooth write
+  still running 10 s into the board's destruction, an event loop's
+  thread not stopped within 10 s, the network backend's receive still
+  running 10 s into its detach: devices/README.md, Threading rules) and
+  the engine out of memory (`van engine: out of memory`).
 - Callbacks: the state (`STOPPED`, `STARTING`, `BOOTING`, `RUNNING` when
   QemuMiscPipe reports the boot completed, `REBOOTING`, `STOPPING`,
   `FAILED`), frames (on Apple hosts the IOSurface of the renderer's ring:
@@ -731,7 +741,8 @@ boot; a stop within its bound that gives the guest's RAM back (the
 probe's footprint falls by at least 512 MiB) and a start in the same
 process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
-windows, its reading of the search field and its retry rule on stand-ins.
+windows, its reading of the search field, its retry rule and its end of a
+wait at once when the probe ended (a process that aborts) on stand-ins.
 With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
 bridges, below), and the test also checks that the ranchu camera provider
 lists its camera (`vendor.qemu.sf.fake_camera` none), that its
@@ -751,8 +762,10 @@ density` in the guest, the runtime log's line of the renderer of an
 earlier run), and the probe lives through all three.
 `runtime-android-renderer` (unit) checks the extension's side with the
 stand-in renderer: the display given to the kept renderer once per change,
-`renderer_serves()`, a refused display failing the run's start, a torn-down
-renderer.
+`renderer_serves()`, a refused display failing the run's start, a display
+the renderer takes in no case and another display while guest
+connections of an earlier run are open failing it before the renderer is
+asked, a torn-down renderer.
 `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a

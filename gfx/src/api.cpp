@@ -35,7 +35,10 @@ Global& global()
     return *g;
 }
 
-bool display_ok(uint32_t width, uint32_t height) { return width && height && width <= 8192 && height <= 8192; }
+bool display_ok(uint32_t width, uint32_t height)
+{
+    return width && height && width <= VAN_GFX_MAX_DISPLAY && height <= VAN_GFX_MAX_DISPLAY;
+}
 
 bool check_config(const VanGfxConfig* c)
 {

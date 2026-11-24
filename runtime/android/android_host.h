@@ -65,9 +65,11 @@ std::string renderer_name();
 // Whether a run of the renderer library gfx (its path as the option file
 // gives it; empty: no renderer) with that display (dpi 0: 320) can start in
 // this process, asked between runs (van_vm_start() before the boot): false
-// with the reason when the process's renderer was torn down, is another
-// library, or keeps its display (a library without van_gfx_set_display())
-// while the run's differs. The run's start makes the same checks.
+// with the reason for a display the renderer takes in no case (0, or over
+// VAN_GFX_MAX_DISPLAY either way), and when the process's renderer was torn
+// down, is another library, or cannot change its display while the run's
+// differs (a library without van_gfx_set_display(), or guest connections
+// of an earlier run still open). The run's start makes the same checks.
 bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why);
 
 // Pushes of the host's peripherals to the run in progress (van/vm.h): any

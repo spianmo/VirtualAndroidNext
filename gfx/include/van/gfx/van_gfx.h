@@ -42,6 +42,9 @@ extern "C" {
 #endif
 
 #define VAN_GFX_ABI_VERSION 4u
+/* The largest display width and height van_gfx_init() and
+ * van_gfx_set_display() take (both at least 1). */
+#define VAN_GFX_MAX_DISPLAY 8192u
 
 struct AndroidPipeFuncs; /* devices/include/van/devices/android_pipe.h */
 

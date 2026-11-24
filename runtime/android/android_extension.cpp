@@ -937,11 +937,19 @@ void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
 }
 
 // Whether this process's renderer can serve a run of the renderer library
-// gfx with that display (renderer_serves())
+// gfx with that display (renderer_serves()): what van_gfx_init() and
+// van_gfx_set_display() would refuse is refused here
 bool serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
 {
     const Process& p = proc();
     if (gfx.empty()) return true;
+    if (!dpi) dpi = 320;  // as the renderer reads it
+    if (!width || !height || width > VAN_GFX_MAX_DISPLAY || height > VAN_GFX_MAX_DISPLAY) {
+        if (why)
+            *why = "the renderer takes no display of " + std::to_string(width) + "x" + std::to_string(height) +
+                   " (1 to " + std::to_string(VAN_GFX_MAX_DISPLAY) + " pixels each way)";
+        return false;
+    }
     if (p.gfx.down) {
         if (why) *why = "this process's renderer was torn down; it starts again with the process";
         return false;
@@ -951,12 +959,25 @@ bool serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dp
         if (why) *why = "this process's renderer is another library (" + p.gfx_path + ")";
         return false;
     }
-    if ((p.width != width || p.height != height || p.dpi != dpi) && !p.gfx.set_display) {
+    if (p.width == width && p.height == height && p.dpi == dpi) return true;
+    if (!p.gfx.set_display) {
         if (why)
             *why = "this process's renderer keeps its display of " + std::to_string(p.width) + "x" +
                    std::to_string(p.height) + " at " + std::to_string(p.dpi) +
                    " dpi; another display starts with the process";
         return false;
+    }
+    // the display changes between guests only (van_gfx_set_display())
+    VanGfxInfo info{};
+    info.struct_size = sizeof(info);
+    if (p.gfx.get_info(&info) == 0) {
+        const uint32_t open = info.opengles_pipes + info.process_pipes + info.refcount_pipes;
+        if (open) {
+            if (why)
+                *why = "guest connections of an earlier run are still open to this process's renderer (" +
+                       std::to_string(open) + ")";
+            return false;
+        }
     }
     return true;
 }

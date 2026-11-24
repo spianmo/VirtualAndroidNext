@@ -10,9 +10,13 @@
 // run with the same display again gets it unchanged; renderer_serves()
 // answers for any display of the same library, not for another library; a
 // renderer that refuses the display fails that run's start with the reason
-// (and the next run with a display it takes starts); once a run without
-// the embedder tore it down, no run with a renderer can start in the
-// process and renderer_serves() says why.
+// (and the next run with a display it takes starts); what the renderer
+// would refuse renderer_serves() refuses and the run's start fails with
+// that reason before the renderer is asked: a display the renderer takes in
+// no case (0, over VAN_GFX_MAX_DISPLAY) and another display while guest
+// connections of an earlier run are open (dpi 0 is 320: the same display
+// then, served); once a run without the embedder tore it down, no run with
+// a renderer can start in the process and renderer_serves() says why.
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -104,6 +108,22 @@ TEST(renderer_follows_the_display)
     CHECK(android::renderer_serves("", 1080, 1920, 420, &why));
     CHECK(!android::renderer_serves("/elsewhere/libvan_gfx.so", 720, 1280, 320, &why));
     CHECK(why.find("another library") != std::string::npos);
+    // what van_gfx_set_display() would refuse
+    why.clear();
+    CHECK(!android::renderer_serves(VAN_TEST_FAKE_GFX, VAN_GFX_MAX_DISPLAY + 1, 1280, 320, &why));
+    CHECK(why.find("takes no display of 8193x1280") != std::string::npos);
+    why.clear();
+    CHECK(!android::renderer_serves(VAN_TEST_FAKE_GFX, 720, 0, 320, &why));
+    CHECK(why.find("takes no display of 720x0") != std::string::npos);
+    CHECK(android::renderer_serves(VAN_TEST_FAKE_GFX, VAN_GFX_MAX_DISPLAY, VAN_GFX_MAX_DISPLAY, 320, &why));
+    fake->open_pipes = 2;
+    why.clear();
+    CHECK(!android::renderer_serves(VAN_TEST_FAKE_GFX, 1080, 1920, 420, &why));
+    CHECK(why.find("connections of an earlier run are still open to this process's renderer (2)") !=
+          std::string::npos);
+    CHECK(android::renderer_serves(VAN_TEST_FAKE_GFX, 720, 1280, 320, &why));
+    CHECK(android::renderer_serves(VAN_TEST_FAKE_GFX, 720, 1280, 0, &why));  // 320 dpi: the same display
+    fake->open_pipes = 0;
 
     // another display: the same renderer, given the run's display once
     rt = make_run(ram, 1080, 1920, 420, &err);
@@ -126,6 +146,28 @@ TEST(renderer_follows_the_display)
     CHECK_EQ(fake->set_displays, 1);
     rt->stop();
     rt.reset();
+
+    // a display renderer_serves() refuses fails the run's start with its
+    // reason, before the renderer is asked
+    rt = make_run(ram, 9000, 1280, 320, &err);
+    REQUIRE(rt);
+    err.clear();
+    CHECK(!rt->start(&err));
+    CHECK(err.find("android: the renderer takes no display of 9000x1280") != std::string::npos);
+    CHECK_EQ(fake->set_displays, 1);
+    rt->stop();
+    rt.reset();
+    fake->open_pipes = 1;
+    rt = make_run(ram, 720, 1280, 320, &err);
+    REQUIRE(rt);
+    err.clear();
+    CHECK(!rt->start(&err));
+    CHECK(err.find("connections of an earlier run are still open to this process's renderer (1)") !=
+          std::string::npos);
+    CHECK_EQ(fake->set_displays, 1);
+    rt->stop();
+    rt.reset();
+    fake->open_pipes = 0;
 
     // a display the renderer refuses fails the run's start, with the reason
     fake->refuse_set_display = true;

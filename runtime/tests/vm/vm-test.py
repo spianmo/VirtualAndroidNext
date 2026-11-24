@@ -126,6 +126,7 @@ class Probe:
         self.clips: list[str] = []
         # the state and host callback lines, in the order the probe wrote them
         self.events: list[str] = []
+        self.ended = threading.Event()  # every line of the probe's output read
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -151,6 +152,7 @@ class Probe:
             else:
                 self.replies.put(line)
         self.replies.put("eof")
+        self.ended.set()
 
     def call(self, line: str, timeout: float = 60) -> str:
         """The reply to line (\"ok ...\"); a stale reply of an earlier
@@ -178,14 +180,34 @@ class Probe:
             raise Failure(f"probe: {line!r}: {reply}")
         return reply
 
+    def gone(self) -> Failure:
+        """The probe's end (its output is over: the process ended, as an
+        abort ends it)"""
+        try:
+            status = str(self.p.wait(timeout=10))
+        except subprocess.TimeoutExpired:
+            status = "none (its output closed)"
+        with self.lock:
+            states = self.states[-5:]
+        return Failure(f"the probe ended with status {status} (states {states})")
+
+    def alive(self) -> None:
+        """A Failure at once when the probe ended"""
+        if self.ended.is_set():
+            raise self.gone()
+
     def wait_state(self, state: int, timeout: float, after: float = 0.0) -> tuple[float, int, int]:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            # before the states: a state of its last lines still counts
+            ended = self.ended.is_set()
             with self.lock:
                 for st in self.states:
                     if st[0] >= after and st[1] == state:
                         return st
                 bad = [st for st in self.states if st[0] >= after and st[1] == 6]
+            if ended:
+                raise self.gone()
             if bad:
                 raise Failure(f"the guest failed: {self.call('info')}")
             time.sleep(0.5)
@@ -252,6 +274,7 @@ class Guest:
         deadline = time.monotonic() + timeout
         last = ""
         while time.monotonic() < deadline:
+            self.probe.alive()
             try:
                 last = pred()
                 if last:
