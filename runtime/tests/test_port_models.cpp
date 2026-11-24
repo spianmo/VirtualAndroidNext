@@ -8,9 +8,13 @@
 // the guest reads nothing the replies wait and, past the endpoint's bound,
 // the guest's writes wait too, then all flow once it reads; the guest's
 // close drops a partial command, the waiting replies and the bytes it
-// left; stop() answers nothing more and logs the counts once.
+// left; stop() answers nothing more and logs the counts once. A host
+// thread reads the counts and stops the endpoints while the guest's thread
+// talks (also under ThreadSanitizer on the build server).
+#include <atomic>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../src/port_models.h"
@@ -220,4 +224,39 @@ TEST(stop_answers_nothing_and_logs_once)
     CHECK_BYTES(r.talk(kUwbPort, kUciInit), "");
     CHECK_EQ(r.modem->commands(), uint64_t{2});
     CHECK_EQ(r.log.size(), 2u);
+}
+
+TEST(counts_and_stop_from_another_thread)
+{
+    Rig r;
+    REQUIRE(r.ok);
+    r.g.open_port(kModemPort, true);
+    std::atomic<bool> go{false}, stopped{false};
+    std::atomic<uint64_t> seen{0};
+    // the host's thread: reads the counts while the guest talks, then
+    // stops both endpoints
+    std::thread host([&] {
+        while (!go) std::this_thread::yield();
+        for (int i = 0; i < 2000; i++) {
+            seen = r.modem->commands() + r.uwb->commands() + r.modem->pending() + r.uwb->reply_bytes();
+            if (i % 64 == 0) std::this_thread::yield();
+        }
+        r.modem->stop();
+        r.uwb->stop();
+        stopped = true;
+    });
+    go = true;
+    uint64_t answered = 0, rounds = 0;
+    while (!stopped && rounds < 200000) {
+        if (r.talk(kModemPort, "AT\r") == "\rOK\r") answered++;
+        if (r.talk(kUwbPort, kUciInit) == kUciReplies) answered++;
+        rounds++;
+    }
+    host.join();
+    CHECK(answered > 0);
+    // after the stop nothing is answered; the logs came once each
+    CHECK_BYTES(r.talk(kModemPort, "AT\r"), "");
+    CHECK_BYTES(r.talk(kUwbPort, kUciInit), "");
+    CHECK_EQ(r.log.size(), 2u);
+    CHECK(seen > 0 || answered > 0);
 }
