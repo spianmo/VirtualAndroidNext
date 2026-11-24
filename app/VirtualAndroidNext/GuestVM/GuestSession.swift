@@ -4,7 +4,10 @@
 // VanVM), shared by the iOS app and the macOS viewer: an instance the
 // caller prepares (the images library), booted in this process; its state,
 // its frames to a display (GuestFrameSink), input (GuestInputLanes), the
-// clipboard both ways, the renderer's readback, a session log and the log
+// clipboard both ways, the host's peripherals (GuestBridges: the
+// permissions settled after the prepare and before the boot, the plan
+// given to the guest as its van_vm_host, the bridges' pushes, the
+// fingerprint sensor), the renderer's readback, a session log and the log
 // bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -102,6 +105,8 @@ struct GuestConfiguration: Equatable, Sendable {
     /// Seconds between readbacks of the screen into <logs>/screen.png while
     /// the guest runs; 0: none
     var readbackPeriod: Double = 0
+    /// The host's peripherals this start may offer (the instance's switches)
+    var peripherals = GuestPeripheralSwitches()
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -152,6 +157,10 @@ final class GuestSession: ObservableObject {
     @Published private(set) var bootSeconds: Double?
     /// The configuration of the last start
     @Published private(set) var configuration: GuestConfiguration?
+    /// What the guest's runs get of the host's peripherals (the last start's)
+    @Published private(set) var peripheralPlan: GuestPeripheralPlan?
+    /// The host's peripherals (README.md, Host bridges)
+    let bridges = GuestBridges()
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -163,6 +172,9 @@ final class GuestSession: ObservableObject {
     let box = CallbackBox()
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
+#if canImport(VanVM)
+    private var sink: VMPeripheralSink?
+#endif
     // a start's instance is being prepared (no boot yet), and a stop was
     // asked for meanwhile
     private var preparing = false
@@ -238,8 +250,16 @@ final class GuestSession: ObservableObject {
                 log("start: image \(config.image), vCPUs \(config.vcpus == 0 ? "default" : String(config.vcpus))")
                 try await prepare()
                 log("prepared \(config.instance.lastPathComponent)")
+                // the permissions before the boot (the guest lists its
+                // cameras and sensors once per boot); a build without the
+                // guest asks for nothing
+                var plan = GuestPeripheralPlan()
+                if Self.hasGuest, !stopWhilePreparing {
+                    detail = "Settling the host's peripherals"
+                    plan = await bridges.settle(config.peripherals)
+                }
                 if endIfStopped() { return }
-                boot(config)
+                boot(config, plan)
             } catch {
                 if endIfStopped() { return }
                 fail("Prepare: \(error.localizedDescription)")
@@ -259,11 +279,12 @@ final class GuestSession: ObservableObject {
         return true
     }
 
-    private func boot(_ config: GuestConfiguration) {
+    private func boot(_ config: GuestConfiguration, _ plan: GuestPeripheralPlan) {
 #if canImport(VanVM)
-        if let vm, vmConfiguration != config {
-            van_vm_destroy(vm.pointer)
-            self.vm = nil
+        // a guest made with other inputs is made anew (the host's
+        // peripherals are each start's own)
+        if vm != nil, vmConfiguration.map(Self.madeWith) != Self.madeWith(config) {
+            destroyGuest()
         }
         var error = [CChar](repeating: 0, count: 512)
         if vm == nil {
@@ -314,14 +335,52 @@ final class GuestSession: ObservableObject {
             vmConfiguration = config
         }
         guard let vm else { return }
+        // the host's peripherals of this start's runs, and their pushes
+        bridges.begin(plan)
+        var host = bridges.makeHost(plan)
+        if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
+            fail("The host's peripherals: \(Self.text(error))")
+            return
+        }
+        if sink == nil {
+            let s = VMPeripheralSink(vm.pointer)
+            sink = s
+            bridges.sink = s
+        }
+        bridges.battery.start()
+        peripheralPlan = plan
+        log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(Self.text(error))
         }
 #else
+        _ = plan
         fail("This build has no guest (a core without the guest's frameworks)")
 #endif
     }
+
+    /// What a guest is made with: the configuration without the host's
+    /// peripherals
+    private static func madeWith(_ config: GuestConfiguration) -> GuestConfiguration {
+        var c = config
+        c.peripherals = GuestPeripheralSwitches()
+        return c
+    }
+
+#if canImport(VanVM)
+    /// Frees the guest: the bridges' pushes end and their audio stops first
+    private func destroyGuest() {
+        guard let handle = vm else { return }
+        bridges.sink = nil
+        bridges.stopAll()
+        bridges.audio.stopAllNow()
+        sink?.invalidate()
+        sink = nil
+        van_vm_destroy(handle.pointer)
+        vm = nil
+    }
+#endif
 
     func stop() {
         guard isActive else { return }
@@ -348,13 +407,11 @@ final class GuestSession: ObservableObject {
 
     /// The process ends: the guest stops (up to 30 s) and is freed
     func shutdown() {
-        guard let handle = vm else { return }
 #if canImport(VanVM)
-        van_vm_destroy(handle.pointer)
+        destroyGuest()
 #else
-        _ = handle
-#endif
         vm = nil
+#endif
     }
 
     /// A NUL-terminated C string in a buffer
@@ -381,10 +438,12 @@ final class GuestSession: ObservableObject {
             phase = .failed
             detail = "Failed: \(info()?.error ?? "")"
             keep(nil)
+            runEnded()
         default:
             phase = .stopped
             detail = value == 257 ? "Stopped" : "Halted (\(value))"
             clearDisplay()
+            runEnded()
         }
 #endif
         let i = info()
@@ -414,6 +473,13 @@ final class GuestSession: ObservableObject {
             readback?.cancel()
             readback = nil
         }
+    }
+
+    /// The guest's runs ended: the host's peripherals are all off (the
+    /// runtime turned off what it could; the rest counts as off as well)
+    private func runEnded() {
+        for line in bridges.statusLines { log("at the end: \(line)") }
+        bridges.stopAll()
     }
 
     struct Info {
@@ -487,6 +553,9 @@ final class GuestSession: ObservableObject {
     func setForeground(_ on: Bool) {
         guard on != foreground else { return }
         foreground = on
+        // the host's sources pause in the background (the camera, motion,
+        // location, audio) and come back with what the guest has on
+        bridges.setForeground(on)
         guard on else {
             framesHeld = 0
             return
@@ -620,6 +689,16 @@ final class GuestSession: ObservableObject {
 #endif
     }
 
+    /// The guest's fingerprint sensor: a finger (id > 0) touches it, 0 lifts it
+    func fingerprint(_ finger: Int32) {
+#if canImport(VanVM)
+        guard let vm, phase == .running else { return }
+        _ = van_vm_fingerprint_touch(vm.pointer, finger)
+#else
+        _ = finger
+#endif
+    }
+
     /// A key pressed and released
     func press(_ code: UInt16) {
         key(code, down: true)
@@ -717,3 +796,71 @@ final class GuestSession: ObservableObject {
                             versions: versions, name: "VirtualAndroidNext-logs", to: url)
     }
 }
+
+#if canImport(VanVM)
+/// The bridges' pushes to the guest (van/vm.h). Every push but the audio
+/// takes a short lock, so none reaches a guest that was freed
+/// (invalidate()); the audio threads' pushes (real-time: no lock) end
+/// before that, as GuestSession stops the audio first.
+final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var vm: OpaquePointer?
+    private let audioVM: OpaquePointer
+
+    init(_ vm: OpaquePointer) {
+        self.vm = vm
+        audioVM = vm
+    }
+
+    func invalidate() {
+        lock.lock()
+        vm = nil
+        lock.unlock()
+    }
+
+    private func with(_ body: (OpaquePointer) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let vm { body(vm) }
+    }
+
+    func sensor(_ sensor: GuestSensor, _ values: [Float]) {
+        values.withUnsafeBufferPointer { b in
+            with { _ = van_vm_sensor_event($0, sensor.rawValue, b.baseAddress, UInt32(b.count)) }
+        }
+    }
+
+    func location(_ fix: GuestLocationFix) {
+        var l = van_vm_location(latitude_deg: fix.latitude, longitude_deg: fix.longitude, altitude_m: fix.altitude,
+                                speed_mps: fix.speed, bearing_deg: fix.bearing,
+                                horizontal_accuracy_m: fix.horizontalAccuracy)
+        with { _ = van_vm_location_update($0, &l) }
+    }
+
+    func cameraFrame(index: UInt32, nv21: UnsafeRawBufferPointer, width: UInt32, height: UInt32, timestampNs: Int64) {
+        guard let base = nv21.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+        with { _ = van_vm_camera_frame($0, index, base, nv21.count, width, height, timestampNs) }
+    }
+
+    func battery(_ state: GuestBattery) {
+        var b = van_vm_battery()
+        b.size = UInt64(MemoryLayout<van_vm_battery>.size)
+        b.percent = state.percent
+        b.charging = state.charging ? 1 : 0
+        b.ac = state.external ? 1 : 0
+        with { _ = van_vm_battery_set($0, &b) }
+    }
+
+    func fingerprint(_ finger: Int32) {
+        with { _ = van_vm_fingerprint_touch($0, finger) }
+    }
+
+    func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int {
+        van_vm_audio_read(audioVM, pcm, frames, UInt32(channels))
+    }
+
+    func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int {
+        van_vm_audio_write(audioVM, pcm, frames, UInt32(channels))
+    }
+}
+#endif

@@ -171,6 +171,7 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertEqual(plan.display, BootPlan.Display(width: 1080, height: 2340, density: 440, vsync: 60))
         XCTAssertEqual(plan.androidboot["androidboot.qemu.skin"], "1080x2340")
         XCTAssertEqual(plan.qemudProps["qemu.sf.lcd_density"], "440")
+        XCTAssertEqual(plan.qemudProps["qemu.timezone"], TimeZone.current.identifier, "the device's time zone")
         XCTAssertFalse(plan.bootAnimation)
         XCTAssertEqual(plan.androidboot["androidboot.debug.sf.nobootanimation"], "1")
         XCTAssertEqual(plan.selinux, "permissive")
@@ -306,6 +307,7 @@ final class InstallPipelineTests: XCTestCase {
         var expected = Images.PrepareSettings()
         expected.skin = "720x1280"
         expected.lcdDensity = 320
+        expected.timezone = TimeZone.current.identifier
         XCTAssertEqual(defaults.prepareSettings(), expected)
 
         var s = AppSettings()
@@ -324,6 +326,7 @@ final class InstallPipelineTests: XCTestCase {
         options.selinux = "permissive"
         options.hwTimeoutMultiplier = 20
         options.resetData = true
+        options.timezone = TimeZone.current.identifier
         XCTAssertEqual(s.prepareSettings(resetData: true), options)
 
         let data = try JSONEncoder().encode(s)

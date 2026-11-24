@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The VirtualAndroid Authors
+//
+// Ported from VirtualAndroid's app/VirtualAndroid/Bridges/HostBridge.swift
+// (Apache-2.0; LICENSES/README.md). Changed for VirtualAndroidNext: the
+// callbacks are van/vm.h's van_vm_host (one versioned struct, taken at the
+// next start) instead of va_host.h's; the pushes go to a GuestPeripheralSink
+// (the run in progress); the clipboard is GuestSession's own.
+//
+// The app's host bridges behind van_vm_host: motion, location, battery,
+// camera and audio, as one plan of a start offers them. The runtime calls
+// the callbacks on the guest's threads (the pipe services' thread with its
+// lock held, or the sound device's): every one only records what it got
+// and hops to its bridge's own queue (no Core Motion, AVFoundation or Core
+// Location call inline). Pushes go the other way through `sink`. The haptics
+// bridge stands alone (van/vm.h has no vibration callback yet).
+import Foundation
+#if canImport(VanVM)
+import VanVM
+#elseif canImport(VanVMTypes)
+import VanVMTypes
+#endif
+
+final class GuestBridges: @unchecked Sendable {
+    let output = GuestSinkBox()
+    let motion: MotionBridge
+    let location: LocationBridge
+    let battery: BatteryBridge
+    let camera: CameraBridge
+    let audio: AudioBridge
+    private let lock = NSLock()
+    private var current: GuestPeripheralPlan?
+
+    init() {
+        motion = MotionBridge(output: output)
+        location = LocationBridge(output: output)
+        battery = BatteryBridge(output: output)
+        camera = CameraBridge(output: output)
+        audio = AudioBridge(output: output)
+    }
+
+    /// Where the pushes go (nil: dropped)
+    var sink: (any GuestPeripheralSink)? {
+        get { output.sink }
+        set { output.sink = newValue }
+    }
+
+    /// What this host has, whatever the user allows
+    var capabilities: GuestHostCapabilities {
+        GuestHostCapabilities(cameras: camera.available, sensors: motion.offered, hasMicrophone: true,
+                              microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true)
+    }
+
+    /// The plan of the runs of the next start (before van_vm_start())
+    func begin(_ plan: GuestPeripheralPlan) {
+        lock.lock()
+        current = plan
+        lock.unlock()
+        audio.setTakes(speaker: plan.speaker, microphone: plan.microphone)
+    }
+
+    var plan: GuestPeripheralPlan? {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+
+    /// A run ended (stopped or failed): everything the guest turned on is
+    /// off, whether or not the runtime called it off
+    func stopAll() {
+        motion.stopAll()
+        location.stopAll()
+        camera.stopAll()
+        audio.stopAll()
+    }
+
+    /// The application left the foreground (false) or came back: the
+    /// host's sources pause; what the guest has on comes back
+    func setForeground(_ on: Bool) {
+        motion.setForeground(on)
+        location.setForeground(on)
+        camera.setForeground(on)
+        audio.setForeground(on)
+    }
+
+    /// One line per bridge, for the session log
+    var statusLines: [String] {
+        let c = camera.state
+        let cam = c.active.map { "camera \($0.index) \($0.width)x\($0.height) frames=\(c.pushed)" } ?? "camera idle"
+        return [motion.status, location.status, battery.status, cam, audio.status]
+    }
+
+    static func from(_ opaque: UnsafeMutableRawPointer?) -> GuestBridges {
+        Unmanaged<GuestBridges>.fromOpaque(opaque!).takeUnretainedValue()
+    }
+
+#if canImport(VanVM) || canImport(VanVMTypes)
+    /// The van_vm_host of a plan. `opaque` is unretained: the owner
+    /// (GuestSession) keeps the bridges alive longer than the guest.
+    func makeHost(_ plan: GuestPeripheralPlan) -> van_vm_host {
+        var h = van_vm_host()
+        h.size = UInt64(MemoryLayout<van_vm_host>.size)
+        h.version = VAN_VM_HOST_VERSION
+        h.opaque = Unmanaged.passUnretained(self).toOpaque()
+
+        h.sensors = plan.sensors
+        h.sensor_enable = { opaque, sensor, on, period in
+            guard let s = GuestSensor(rawValue: sensor) else { return }
+            GuestBridges.from(opaque).motion.setEnabled(s, on: on != 0, periodMs: period)
+        }
+
+        h.location = plan.location ? 1 : 0
+        h.location_enable = { opaque, on in
+            GuestBridges.from(opaque).location.setEnabled(on != 0)
+        }
+
+        let cameras = Array(plan.cameras.prefix(Int(VAN_VM_MAX_CAMERAS)))
+        h.camera_count = UInt32(cameras.count)
+        withUnsafeMutablePointer(to: &h.cameras) {
+            $0.withMemoryRebound(to: van_vm_camera.self, capacity: Int(VAN_VM_MAX_CAMERAS)) { out in
+                for (i, c) in cameras.enumerated() {
+                    var vc = van_vm_camera()
+                    vc.facing = c.facing.rawValue
+                    vc.orientation_deg = c.orientation
+                    withUnsafeMutablePointer(to: &vc.sizes) {
+                        $0.withMemoryRebound(to: van_vm_camera_size.self, capacity: 16) { sizes in
+                            for (j, s) in c.sizes.prefix(16).enumerated() {
+                                sizes[j] = van_vm_camera_size(width: s.width, height: s.height)
+                            }
+                        }
+                    }
+                    out[i] = vc
+                }
+            }
+        }
+        h.camera_start = { opaque, index, width, height in
+            GuestBridges.from(opaque).camera.start(index: Int(index), width: Int(width), height: Int(height)) ? 0 : -1
+        }
+        h.camera_stop = { opaque, index in
+            GuestBridges.from(opaque).camera.stop(index: Int(index))
+        }
+
+        h.audio = plan.audioBits
+        h.network = plan.network ? 1 : 0
+        h.audio_stream = { opaque, dir, on, rate, channels in
+            guard let d = AudioBridge.Direction(rawValue: dir) else { return }
+            GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))
+        }
+        return h
+    }
+#endif
+}

@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import UIKit
+
+/// The orientations the app's window takes: all, but portrait only while
+/// the guest screen shows (GuestOrientation)
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static var orientations: UIInterfaceOrientationMask = .all
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Self.orientations
+    }
+}
 
 @main
 struct VirtualAndroidNextApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel.live()
     @StateObject private var guest = GuestSession()
 

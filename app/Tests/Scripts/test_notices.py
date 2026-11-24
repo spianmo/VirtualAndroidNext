@@ -2,7 +2,8 @@
 """app-notices: scripts/notices.py on a made-up gfxstream prefix, kernel
 image and app bundle.
 
-stage writes README.txt, the project's licence and source revision, the
+stage writes README.txt, the project's licence (and the Apache-2.0 text of
+the app's ported bridges) and source revision, the
 kernel's NOTICE (the pinned tarball and digest of kernel/source.env, the
 series' patch count and last tree, the fragments, the image's SHA-256 and
 banner) and the prefix's gfxstream and ANGLE notices with the names of
@@ -109,6 +110,9 @@ def main():
     check("the project's licence is the checkout's",
           rc == 0 and open(os.path.join(out, "VirtualAndroidNext", "LICENSE"), "rb").read()
           == open(os.path.join(source, "LICENSE"), "rb").read())
+    check("the Apache-2.0 text of the app's ported bridges is the checkout's",
+          rc == 0 and open(os.path.join(out, "VirtualAndroidNext", "Apache-2.0.txt"), "rb").read()
+          == open(os.path.join(source, "LICENSES", "Apache-2.0.txt"), "rb").read())
     check("gfxstream's and ANGLE's notices are copied",
           all(os.path.isfile(os.path.join(out, *p)) for p in
               [("gfxstream", "LICENSE"), ("gfxstream", "third_party", "stb", "LICENSE"),

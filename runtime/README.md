@@ -729,11 +729,11 @@ paste key, from another thread too).
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
 (`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
-the host offers, and pushes feed the
-run in progress. The application itself has no bridges yet (its
-clipboard is the only host side it has: `app/README.md`); without a
-`van_vm_host` the guest sees the stock emulator's defaults (the sensors
-at rest, no location, its own test-scene camera, boot.json's battery).
+the host offers, and pushes feed the run in progress. The application's
+host bridges build it at each start (`app/README.md`, Host bridges);
+without a `van_vm_host` the guest sees the stock emulator's defaults (the
+sensors at rest, no location, its own test-scene camera, boot.json's
+battery).
 
 - `van_vm_set_host()` checks and copies it while no run is in progress
   (`src/vm_host.*`, `copy_host()`: a version other than 1 to
