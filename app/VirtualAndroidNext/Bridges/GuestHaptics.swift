@@ -9,7 +9,8 @@
 // otherwise. The guest's own stop (0 ms or amplitude 0) stops the one
 // playing. Balanced on stop: end() (the runs ended: stopped, failed or
 // the guest freed) and the background stop a vibration that may still
-// play, whatever the guest's last call was.
+// play, whatever the guest's last call was. The session log gets a line of
+// a start's first vibrations, with their length (logLine()).
 import Foundation
 
 final class GuestHaptics: @unchecked Sendable {
@@ -17,6 +18,14 @@ final class GuestHaptics: @unchecked Sendable {
     /// After each vibration that reached the bridge, with the count so far
     /// (main queue)
     var onPlay: (@MainActor @Sendable (Int) -> Void)?
+    /// A line for the session log about a vibration (main queue; logLine())
+    var onLog: (@MainActor @Sendable (String) -> Void)?
+
+    /// The session log names each of a start's first `loggedFirst`
+    /// vibrations and then every `loggedEvery`-th (an app that vibrates at
+    /// each key press would fill it)
+    static let loggedFirst = 10
+    static let loggedEvery = 100
 
     // main queue
     private var open = false
@@ -24,6 +33,7 @@ final class GuestHaptics: @unchecked Sendable {
     private var playing = false
     private var playedCount = 0
     private var droppedCount = 0
+    private var asked = 0
 
     init(bridge: HapticsBridge = HapticsBridge()) {
         self.bridge = bridge
@@ -43,14 +53,22 @@ final class GuestHaptics: @unchecked Sendable {
             stopPlaying()  // the guest stopped it before its end
             return
         }
+        asked += 1
         guard open, foreground else {
             droppedCount += 1
+            if let line = Self.logLine(asked, durationMs: durationMs, amplitude: amplitude,
+                                       dropped: open ? "in the background" : "no run") {
+                onLog?(line)
+            }
             return
         }
         bridge.vibrate(durationMs: durationMs, amplitude: amplitude)
         playing = true
         playedCount += 1
         onPlay?(playedCount)
+        if let line = Self.logLine(asked, durationMs: durationMs, amplitude: amplitude, dropped: nil) {
+            onLog?(line)
+        }
     }
 
     /// A start's runs begin: the guest's vibrations play, counted from 0
@@ -59,6 +77,7 @@ final class GuestHaptics: @unchecked Sendable {
         open = true
         playedCount = 0
         droppedCount = 0
+        asked = 0
     }
 
     /// The runs ended: a vibration still playing stops, later calls drop
@@ -82,6 +101,14 @@ final class GuestHaptics: @unchecked Sendable {
 
     @MainActor
     var status: String { "\(bridge.status) played=\(playedCount) dropped=\(droppedCount)" }
+
+    /// The session log's line of the `n`-th vibration the guest asked for
+    /// since the start (played, or dropped and why); nil for one it skips
+    static func logLine(_ n: Int, durationMs: UInt32, amplitude: UInt32, dropped: String?) -> String? {
+        guard n <= loggedFirst || n % loggedEvery == 0 else { return nil }
+        let length = durationMs == UInt32.max ? "until stopped" : "\(durationMs) ms"
+        return "vibration \(n): \(length) at amplitude \(amplitude), " + (dropped.map { "dropped (\($0))" } ?? "played")
+    }
 
     @MainActor
     private func stopPlaying() {

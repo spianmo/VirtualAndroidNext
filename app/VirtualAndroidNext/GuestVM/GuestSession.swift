@@ -214,6 +214,7 @@ final class GuestSession: ObservableObject {
     init() {
         box.session = self
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
+        bridges.haptics.onLog = { [weak self] line in self?.log(line) }
     }
 
     // ---- lifecycle ----

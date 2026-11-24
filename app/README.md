@@ -382,7 +382,9 @@ guest), development-signed with both kernel entitlements (Signing).
   ledger peak), `os_proc_available_memory()` and the thermal state
   (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
   frames shown, the app's scene phase
-  changes while a guest runs and the frames that came in the background; `screen.png` with `-VANReadbackPeriod`),
+  changes while a guest runs and the frames that came in the background,
+  the host peripherals' plan, the first vibrations and each bridge's
+  state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
 
 The developer path to a booting app, with a Mac that has the image
@@ -640,7 +642,10 @@ to the run in progress.
   `UIImpactFeedbackGenerator` without Core Haptics; nothing where the
   device has no haptics, as the Simulator and a Mac, where it only
   counts). The guest screen's status shows how many played since the
-  start; `session.log` has the counts at the end.
+  start; `session.log` has a line of each of a start's first 10
+  vibrations and then of every 100th (`vibration N: 300 ms at amplitude
+  200, played`, or dropped with why: no run, in the background) and the
+  counts at the end.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when the guest stops or fails every bridge

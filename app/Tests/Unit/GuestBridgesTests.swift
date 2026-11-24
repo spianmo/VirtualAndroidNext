@@ -74,6 +74,10 @@ private final class PlayLog {
     var counts: [Int] = []
 }
 
+private final class LineLog {
+    var lines: [String] = []
+}
+
 private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
     let end = Date().addingTimeInterval(timeout)
     while Date() < end {
@@ -572,6 +576,34 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(haptics.bridge.counts.vibrations, 4)
         XCTAssertEqual(haptics.bridge.counts.stops, 4)
         XCTAssertTrue(haptics.status.contains("played=2 dropped=1"), haptics.status)
+    }
+
+    /// The session log names a start's first vibrations with their length
+    /// and amplitude (played, or dropped and why), then every 100th
+    @MainActor
+    func testHapticsLogTheFirstVibrations() throws {
+        let haptics = GuestBridges().haptics
+        let lines = LineLog()
+        haptics.onLog = { lines.lines.append($0) }
+        haptics.handle(durationMs: 300, amplitude: 200)  // before the runs
+        haptics.begin()
+        haptics.handle(durationMs: 300, amplitude: 200)
+        haptics.handle(durationMs: 0, amplitude: 0)  // a stop: no line
+        haptics.handle(durationMs: UInt32.max, amplitude: 255)
+        haptics.setForeground(false)
+        haptics.handle(durationMs: 40, amplitude: 10)
+        haptics.setForeground(true)
+        XCTAssertEqual(lines.lines, [
+            "vibration 1: 300 ms at amplitude 200, dropped (no run)",
+            "vibration 1: 300 ms at amplitude 200, played",
+            "vibration 2: until stopped at amplitude 255, played",
+            "vibration 3: 40 ms at amplitude 10, dropped (in the background)",
+        ])
+        for _ in 4...250 { haptics.handle(durationMs: 20, amplitude: 100) }
+        XCTAssertEqual(lines.lines.count, 4 + (GuestHaptics.loggedFirst - 3) + 2, "the first 10, then the 100th and 200th")
+        XCTAssertEqual(lines.lines.last, "vibration 200: 20 ms at amplitude 100, played")
+        haptics.end()
+        XCTAssertNil(GuestHaptics.logLine(11, durationMs: 1, amplitude: 1, dropped: nil))
     }
 
     // ---- settings, waits ----
