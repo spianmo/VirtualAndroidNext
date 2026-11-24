@@ -513,7 +513,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
 
 ```text
 Application Support/VirtualAndroidNext/   (excluded from backup)
-  settings.json            repository, RAM, userdata size, launch options, selection, filters
+  settings.json            repository, RAM, userdata size, launch options, selection, filters,
+                           the guest screen's metrics
   images/                  the image store of images/README.md
     licenses.json          accepted licences (id, SHA-1 of the text)
     <store-id>-r<rev>/     installed images
@@ -590,15 +591,29 @@ prepare delivers exactly the current ones:
 | Setting | Default | prepare |
 |---|---|---|
 | RAM, userdata size | profile default | `ram_mib`, `userdata_mib` (0) |
-| Display | 720 × 1280 at 320 dpi (interpreter runs); also 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
+| Display | Fit this screen on an iPhone, else 720 × 1280 at 320 dpi; also 720 × 1280 at 320 (interpreter runs), 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
 | Boot animation | on | off: `no_boot_animation` |
 | SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 
-A stored launch option of the wrong type, or a display or timeout
-multiplier outside the choices, falls back to its default; the other
-settings are kept. Debug props (`debug_prop_*`) are passed by
-`Images.prepare` but have no setting.
+Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
+display that fills the guest screen: as wide as the screen's portrait
+width in pixels, at most 1080, rounded down to a multiple of 8; as high as
+the portrait safe area's aspect makes it (without the status bar: the
+sensor housing and the home indicator stay black), rounded to a multiple
+of 8; at the standard density nearest to the one that makes Android as
+many dp wide as the safe area is points wide (an iPhone 17 Pro Max: 1080 ×
+2112 at 400 dpi; an iPhone 17 Pro: 1080 × 2088 at 420). The app measures
+its window in portrait (`ScreenMetricsReader`: the root view at launch,
+the guest screen) and keeps the metrics in `settings.json`; until then the
+fitted display is 720 × 1280 at 320 dpi. A display picked in Settings or
+in the guest screen's settings is kept (`displayChosen`); settings that
+never picked one get the platform's default, also when they stored 720 ×
+1280, the default before. Like every launch option it applies at the next
+start of the guest (prepare). A stored launch option of the wrong type, or
+a display or timeout multiplier outside the choices, falls back to its
+default; the other settings are kept. Debug props (`debug_prop_*`) are
+passed by `Images.prepare` but have no setting.
 
 ### Device screen
 

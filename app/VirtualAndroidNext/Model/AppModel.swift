@@ -60,7 +60,10 @@ final class AppModel: ObservableObject {
     /// Installed images whose instance prepare() is writing.
     private var preparing: Set<InstalledImage.ID> = []
 
-    init(paths: AppPaths, profilesDirectory: URL?, launchOptions: LaunchOptions = LaunchOptions()) {
+    /// `defaultSkin`: the display of settings without a chosen one
+    /// (AppSettings.fitSkin on an iPhone)
+    init(paths: AppPaths, profilesDirectory: URL?, launchOptions: LaunchOptions = LaunchOptions(),
+         defaultSkin: String = AppSettings.defaultSkin) {
         self.paths = paths
         self.launchOptions = launchOptions
         var profiles: ProfileSet?
@@ -82,7 +85,7 @@ final class AppModel: ObservableObject {
         } catch {
             createError = "Cannot create the data directory: \(error.localizedDescription)"
         }
-        settings = AppSettings.load(from: paths.settingsFile)
+        settings = AppSettings.load(from: paths.settingsFile, defaultSkin: defaultSkin)
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
         downloads = DownloadManager(paths: paths, profiles: profiles)
         alert = createError
@@ -93,11 +96,17 @@ final class AppModel: ObservableObject {
 
     /// The app's own model: data in Application Support (or -VANDataRoot in
     /// Debug builds), profiles from the bundle.
-    static func live() -> AppModel {
+    static func live(defaultSkin: String = AppSettings.defaultSkin) -> AppModel {
         let options = LaunchOptions.fromArguments()
         let paths = options.dataRoot.map(AppPaths.rooted(at:)) ?? AppPaths.standard()
         let profiles = Bundle.main.url(forResource: "profiles", withExtension: nil)
-        return AppModel(paths: paths, profilesDirectory: profiles, launchOptions: options)
+        return AppModel(paths: paths, profilesDirectory: profiles, launchOptions: options, defaultSkin: defaultSkin)
+    }
+
+    /// The guest screen's portrait metrics as a window measured them (the
+    /// "Fit this screen" display's size; kept in the settings)
+    func measured(_ screen: ScreenMetrics) {
+        if settings.screen != screen { settings.screen = screen }
     }
 
     /// First appearance: clean up, restore downloads, list the store, fetch

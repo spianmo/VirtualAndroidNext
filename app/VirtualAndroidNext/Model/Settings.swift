@@ -126,9 +126,61 @@ struct DisplayChoice: Equatable, Sendable, Identifiable {
 
     var id: String { skin }
 
+    /// "W × H · D dpi"
+    var size: String {
+        "\(skin.replacingOccurrences(of: "x", with: " × ")) · \(density) dpi"
+    }
+
     var title: String {
-        let size = skin.replacingOccurrences(of: "x", with: " × ")
-        return note.isEmpty ? "\(size) · \(density) dpi" : "\(size) · \(density) dpi (\(note))"
+        note.isEmpty ? size : "\(size) (\(note))"
+    }
+}
+
+/// The screen a "Fit this screen" display is made for: the device's width
+/// in pixels and the guest screen's safe area (the status bar hidden), both
+/// in portrait, the guest screen's only orientation (UI/GuestOrientation.swift)
+struct ScreenMetrics: Codable, Equatable, Sendable {
+    /// The screen's portrait width in pixels
+    var pixelWidth: Int
+    /// The portrait safe area in points
+    var safeWidth: Double
+    var safeHeight: Double
+
+    /// Android's standard densities (DisplayMetrics' DENSITY_*), the ones a
+    /// fitted display picks from
+    static let densities: [UInt32] = [120, 160, 213, 240, 280, 320, 360, 400, 420, 440, 480, 560, 640]
+    /// The widest fitted display: frames at most as wide as the stock
+    /// emulator's
+    static let maxWidth = 1080
+
+    /// The display that fills the safe area: as wide as the screen in pixels
+    /// (at most 1080, rounded down to a multiple of 8), as high as the safe
+    /// area's aspect makes it (rounded to a multiple of 8); its density the
+    /// standard one nearest to the density that gives Android as many dp
+    /// across as the safe area has points (the guest's controls as large as
+    /// iOS's). nil for an unusable size.
+    var fit: DisplayChoice? {
+        guard pixelWidth >= 320, safeWidth.isFinite, safeHeight.isFinite, safeWidth >= 100, safeHeight >= 100
+        else { return nil }
+        let width = min(pixelWidth, Self.maxWidth) / 8 * 8
+        let height = Int((Double(width) * safeHeight / safeWidth / 8).rounded()) * 8
+        let ideal = Double(width) * 160 / safeWidth
+        let density = Self.densities.min { abs(Double($0) - ideal) < abs(Double($1) - ideal) } ?? 320
+        return DisplayChoice(skin: "\(width)x\(height)", density: density, note: AppSettings.fitNote)
+    }
+
+    /// The metrics of a portrait window: its size and safe-area insets in
+    /// points, the screen's portrait width in pixels. Where the screen has
+    /// no sensor housing, a window that shows the status bar has a top
+    /// inset of the status bar alone (at most 24 points), which the guest
+    /// screen, the status bar hidden, does not have. nil for a landscape
+    /// window.
+    static func portrait(width: Double, height: Double, insets: (top: Double, left: Double, bottom: Double, right: Double),
+                         pixelWidth: Int, statusBarShown: Bool) -> ScreenMetrics? {
+        guard height >= width, width > 0 else { return nil }
+        let top = statusBarShown && insets.top <= 24 ? 0 : insets.top
+        return ScreenMetrics(pixelWidth: pixelWidth, safeWidth: width - insets.left - insets.right,
+                             safeHeight: height - top - insets.bottom)
     }
 }
 
@@ -138,8 +190,20 @@ struct AppSettings: Codable, Equatable, Sendable {
     var ramMiB: UInt32 = 0
     /// userdata size; 0: the profile's default.
     var userdataMiB: UInt64 = 0
-    /// Launch option: the display size, one of displayChoices.
+    /// Launch option: the display size, a skin of displayChoices or fitSkin.
     var skin = AppSettings.defaultSkin
+    /// The user chose the display (`chosenSkin`): the stored skin is kept as
+    /// it is. Settings without it whose skin is the old default (720x1280)
+    /// get the platform's default (`load(from:defaultSkin:)`) instead.
+    var displayChosen = false
+    /// The guest screen's portrait metrics as the app measured them, which
+    /// fitSkin is resolved with
+    var screen: ScreenMetrics?
+    /// The guest screen's control panel: its centre in the height it may
+    /// take, 0 at the top, 1 at the bottom
+    var panelPosition = 0.5
+    /// The guest screen's statistics overlay is shown
+    var statsOverlay = false
     /// Launch option: false sets `no_boot_animation`.
     var bootAnimation = true
     /// Bring-up option: SELinux permissive; false keeps the profile's mode
@@ -159,11 +223,20 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
     /// is the stock emulator's.
     static let displayChoices: [DisplayChoice] = [
-        DisplayChoice(skin: "720x1280", density: 320, note: "interpreter default"),
+        DisplayChoice(skin: "720x1280", density: 320, note: String(localized: "interpreter default")),
         DisplayChoice(skin: "1080x1920", density: 420, note: ""),
-        DisplayChoice(skin: "1080x2340", density: 440, note: "stock emulator"),
+        DisplayChoice(skin: "1080x2340", density: 440, note: String(localized: "stock emulator")),
     ]
     static let defaultSkin = "720x1280"
+    /// The display that fills the guest screen (ScreenMetrics.fit); the
+    /// default on an iPhone
+    static let fitSkin = "fit"
+    static let fitNote = String(localized: "fit this screen")
+    /// Every display the settings offer: the fitted one, then the fixed ones
+    static let displaySkins = [fitSkin] + displayChoices.map(\.skin)
+    /// The decoder's display for settings without a chosen one (a String
+    /// in JSONDecoder.userInfo; load(from:defaultSkin:))
+    static let defaultSkinKey = CodingUserInfoKey(rawValue: "VANDefaultSkin")!
     static let hwTimeoutMultiplierChoices: [UInt32] = [0, 2, 5, 10, 20, 50]
 
     init() {}
@@ -176,8 +249,20 @@ struct AppSettings: Codable, Equatable, Sendable {
         // are kept.
         ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
         userdataMiB = (try? c.decodeIfPresent(UInt64.self, forKey: .userdataMiB)) ?? 0
-        let skin = (try? c.decodeIfPresent(String.self, forKey: .skin)) ?? Self.defaultSkin
-        self.skin = Self.displayChoices.contains { $0.skin == skin } ? skin : Self.defaultSkin
+        // an explicit display is kept; the old default unless chosen, and
+        // one outside the choices, get the platform's default
+        let fallback = decoder.userInfo[Self.defaultSkinKey] as? String ?? Self.defaultSkin
+        displayChosen = (try? c.decodeIfPresent(Bool.self, forKey: .displayChosen)) ?? false
+        if let skin = try? c.decodeIfPresent(String.self, forKey: .skin), Self.displaySkins.contains(skin),
+           displayChosen || skin != Self.defaultSkin {
+            self.skin = skin
+        } else {
+            skin = Self.displaySkins.contains(fallback) ? fallback : Self.defaultSkin
+        }
+        screen = try? c.decodeIfPresent(ScreenMetrics.self, forKey: .screen)
+        let position = (try? c.decodeIfPresent(Double.self, forKey: .panelPosition)) ?? 0.5
+        panelPosition = position.isFinite ? min(max(position, 0), 1) : 0.5
+        statsOverlay = (try? c.decodeIfPresent(Bool.self, forKey: .statsOverlay)) ?? false
         bootAnimation = (try? c.decodeIfPresent(Bool.self, forKey: .bootAnimation)) ?? true
         selinuxPermissive = (try? c.decodeIfPresent(Bool.self, forKey: .selinuxPermissive)) ?? false
         let multiplier = (try? c.decodeIfPresent(UInt32.self, forKey: .hwTimeoutMultiplier)) ?? 0
@@ -187,9 +272,25 @@ struct AppSettings: Codable, Equatable, Sendable {
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
     }
 
-    /// The display choice of `skin`.
-    var display: DisplayChoice {
-        Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
+    /// The display choice of `skin`, fitSkin resolved with `screen`.
+    var display: DisplayChoice { choice(for: skin) }
+
+    /// The display of a skin of displaySkins: fitSkin the one that fills
+    /// `screen` (720 x 1280 at 320 dpi until the screen was measured)
+    func choice(for skin: String) -> DisplayChoice {
+        if skin == Self.fitSkin {
+            return screen?.fit ?? DisplayChoice(skin: Self.defaultSkin, density: 320, note: Self.fitNote)
+        }
+        return Self.displayChoices.first { $0.skin == skin } ?? Self.displayChoices[0]
+    }
+
+    /// The display the user picks (the settings' pickers): kept from then on
+    var chosenSkin: String {
+        get { skin }
+        set {
+            skin = newValue
+            displayChosen = true
+        }
     }
 
     /// The options of the next `prepare` (images/README.md, "Launch options").
@@ -206,11 +307,15 @@ struct AppSettings: Codable, Equatable, Sendable {
         return p
     }
 
-    /// Defaults when the file is missing or unreadable.
-    static func load(from url: URL) -> AppSettings {
-        guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
-            return AppSettings()
+    /// Defaults when the file is missing or unreadable; `defaultSkin` is the
+    /// display of settings without a chosen one (fitSkin on an iPhone).
+    static func load(from url: URL, defaultSkin: String = AppSettings.defaultSkin) -> AppSettings {
+        let decoder = JSONDecoder()
+        decoder.userInfo[defaultSkinKey] = defaultSkin
+        guard let data = try? Data(contentsOf: url), let s = try? decoder.decode(AppSettings.self, from: data) else {
+            var s = AppSettings()
+            if displaySkins.contains(defaultSkin) { s.skin = defaultSkin }
+            return s
         }
         return s
     }
