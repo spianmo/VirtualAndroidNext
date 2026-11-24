@@ -91,6 +91,7 @@ final class GuestScreenTests: XCTestCase {
         var expected = Images.PrepareSettings()
         expected.skin = "1080x2112"
         expected.lcdDensity = 400
+        expected.timezone = TimeZone.current.identifier
         XCTAssertEqual(s.prepareSettings(), expected, "prepare gets the fitted size")
         XCTAssertEqual(s.choice(for: "1080x2340").density, 440)
         XCTAssertFalse(s.displayChosen)
