@@ -38,9 +38,11 @@
 // reaches the guest until its candidate is chosen (every read for 3 s),
 // and then the candidate (你好, not the text the guest's clipboard still
 // holds) does (screenshots); without it the test says it did not check
-// that. Back leaves the dialer for the launcher, Home held opens Recents
-// (the launcher's overview), Home closes it, and the volume keys raise and
-// lower the guest's music volume (screenshots). The settings sheet shows
+// that. Back leaves the dialer for the launcher, Home held sends Recents
+// once (also with the finger moving a little) and a Home tapped right
+// after it goes too, Home held opens Recents (the launcher's overview),
+// Home closes it, and the volume keys raise and lower the guest's music
+// volume (screenshots). The settings sheet shows
 // the app's CPU share, memory and the guest's frame rate, sampled while it
 // is open, and its toggle shows them over the display, clear of the panel
 // (screenshots), and hides them again. With the device turned to
@@ -309,8 +311,11 @@ final class GuestUITests: XCTestCase {
                       + "(touches on the panel only): \(ages) ms ago")
     }
 
-    /// Back leaves the dialer for the launcher; Home held opens Recents (the
-    /// launcher's overview), Home closes it
+    /// Back leaves the dialer for the launcher; Home held sends Recents
+    /// once and a Home tapped right after it goes too (the guest's key
+    /// events); Home held with a finger that moves a little, as a real one
+    /// does, opens Recents (the launcher's overview), sent once and no Home
+    /// at the release; Home closes it
     @MainActor
     private func navigationKeys(_ app: XCUIApplication) throws {
         var back = (ok: false, last: "")
@@ -320,16 +325,35 @@ final class GuestUITests: XCTestCase {
             if back.ok { break }
         }
         XCTAssertTrue(back.ok, "the launcher has the focus after Back: \(back.last)")
+        let home = element(app, "guest.key.home")
         _ = openPanel(app)
-        element(app, "guest.key.home").press(forDuration: 1.5)
+        var t0 = Date()
+        home.press(forDuration: 1)
+        home.tap()
+        var keys = try keysDown(since: t0)
+        XCTAssertEqual(keys[Self.appSwitch], 1, "one Recents for Home held: \(keys)")
+        XCTAssertEqual(keys[Self.homeKey], 1, "the Home tapped right after it: \(keys)")
+        let left = focused(contains: "com.android.launcher3/", timeout: 30)
+        XCTAssertTrue(left.ok, "the launcher has the focus after Recents and Home: \(left.last)")
+        _ = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) {
+            !$0.isEmpty && !$0.contains(Self.overview)
+        }
+        _ = openPanel(app)
+        t0 = Date()
+        let held = home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        held.press(forDuration: 0.7, thenDragTo: held.withOffset(CGVector(dx: 4, dy: 0)), withVelocity: .slow,
+                   thenHoldForDuration: 1.3)
+        keys = try keysDown(since: t0)
+        XCTAssertEqual(keys[Self.appSwitch], 1, "one Recents for Home held with the finger moving: \(keys)")
+        XCTAssertNil(keys[Self.homeKey], "no Home at the release: \(keys)")
         let recents = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) { $0.contains(Self.overview) }
         XCTAssertTrue(recents.ok, "Recents after Home held: \(recents.last.suffix(300))")
         attach(XCUIScreen.main.screenshot(), "recents")
         tapPanel(app, "guest.key.home")
-        let home = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) {
+        let closed = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 3) {
             !$0.isEmpty && !$0.contains(Self.overview)
         }
-        XCTAssertTrue(home.ok, "Recents closed after Home")
+        XCTAssertTrue(closed.ok, "Recents closed after Home")
         let launcher = focused(contains: "com.android.launcher3/", timeout: 30)
         XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
     }
@@ -699,6 +723,32 @@ final class GuestUITests: XCTestCase {
         queue.split(separator: "\n").filter { $0.contains("MotionEvent") }.compactMap { line in
             line.firstMatch(of: /age=(\d+(?:\.\d+)?)ms/).flatMap { Double($0.1) }
         }
+    }
+
+    /// The key codes the navigation keys' checks count
+    private static let appSwitch = 187, homeKey = 3
+
+    /// The guest's key presses (DOWN) since `t0` in the input
+    /// dispatcher's recent queue, by Android key code
+    private func keysDown(since t0: Date) throws -> [Int: Int] {
+        // (the events reach the dispatcher's recent queue once dispatched)
+        Thread.sleep(forTimeInterval: 1)
+        let queue = try sh("dumpsys input | grep -A12 RecentQueue")
+        return Self.keysDown(queue, youngerThan: Date().timeIntervalSince(t0) * 1000)
+    }
+
+    /// The DOWN key events in the input dispatcher's recent queue younger
+    /// than `ms`, counted by key code ("KeyEvent(..., action=DOWN, ...,
+    /// keyCode=KEYCODE_HOME(3), ...), ..., age=12ms")
+    static func keysDown(_ queue: String, youngerThan ms: Double) -> [Int: Int] {
+        var out: [Int: Int] = [:]
+        for line in queue.split(separator: "\n") where line.contains("KeyEvent") && line.contains("action=DOWN") {
+            guard let code = line.firstMatch(of: /keyCode=[A-Za-z0-9_]*\((\d+)\)/).flatMap({ Int($0.1) }),
+                  let age = line.firstMatch(of: /age=(\d+(?:\.\d+)?)ms/).flatMap({ Double($0.1) }), age < ms
+            else { continue }
+            out[code, default: 0] += 1
+        }
+        return out
     }
 
     /// The launcher's overview (Recents)

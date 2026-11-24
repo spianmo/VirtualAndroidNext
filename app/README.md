@@ -521,8 +521,12 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   nothing the test fails and names what the keyboard shows), without it a
   note that the composition was not checked; the keyboard button again,
   the keyboard hidden (the display as high as before); Back until the
-  launcher has the focus, Home held 1.5 s and the launcher's overview
-  (Recents) shown, Home and the overview gone (a screenshot); volume up
+  launcher has the focus; Home held 1 s and tapped at once: one
+  KEYCODE_APP_SWITCH and one KEYCODE_HOME in the input dispatcher's
+  recent key events, the launcher with the focus; Home held with the
+  finger moving 4 points (as a real finger does): one KEYCODE_APP_SWITCH,
+  no KEYCODE_HOME, the launcher's overview (Recents) shown (a
+  screenshot), Home and the overview gone; volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
   volume down three times and it lowered; the settings sheet's CPU share,
@@ -923,11 +927,12 @@ tabs), as on a phone whose whole screen is Android's:
   confirmed with `guest.stop.confirm`; Close `guest.close`, back to the
   tabs, the guest keeps running); two pills, Back over Home
   (`guest.key.back`, `guest.key.home`: KEY_BACK, KEY_HOME, the touch
-  held half a second KEY_APPSELECT, Recents) and volume up over volume
-  down (`guest.volume.up`, `guest.volume.down`: KEY_VOLUMEUP,
-  KEY_VOLUMEDOWN, all the virtio keyboard's); and a row of accessories:
-  the keyboard's toggle (`guest.keyboard`), which spans the row alone
-  and shares it with a second item (`GuestPanelItem`). Every key is at
+  held half a second KEY_APPSELECT, Recents, once per touch, its release
+  then no Home) and volume up over volume down (`guest.volume.up`,
+  `guest.volume.down`: KEY_VOLUMEUP, KEY_VOLUMEDOWN, all the virtio
+  keyboard's); and a row of accessories: the keyboard's toggle
+  (`guest.keyboard`), which spans the row alone and shares it with a
+  second item (`GuestPanelItem`). Every key is at
   least 44 points both ways; the keys are disabled while the guest does
   not run, and the state over the display stays as it is while it
   starts, boots or failed (with the log bundle's export).
