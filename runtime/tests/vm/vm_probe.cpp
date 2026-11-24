@@ -9,6 +9,7 @@
 // hex-encoded.
 //
 //   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N] [--host]
+//                [--keyboard default|host|guest]
 //
 // --host gives the guest a synthetic van_vm_host (van_vm_set_host()): a
 // back camera (640x480, 320x240) fed with red frames while the guest has it
@@ -16,13 +17,16 @@
 // guest's periods, location (a fix of 48.8584, 2.2945 each second while
 // the guest's GNSS HAL runs), the network (the Wi-Fi's access point on
 // the slirp network); each callback is an event line "host <what> ...".
+// --keyboard sets its keyboard (van_vm_host.keyboard; the default without
+// it).
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
 // keyup CODE | text HEX | paste HEX | clip HEX | footprint |
-// battery PERCENT CHARGING AC | fingerprint ID | stop MS | quit
-// (footprint: the process's physical footprint in bytes)
+// battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE | stop MS |
+// quit (footprint: the process's physical footprint in bytes; keyboard:
+// van_vm_set_keyboard() with VALUE as given: 0 default, 1 host, 2 guest)
 #include <unistd.h>
 
 #include <algorithm>
@@ -251,7 +255,7 @@ void host_audio(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channels
         std::to_string(channels));
 }
 
-van_vm_host make_host()
+van_vm_host make_host(uint32_t keyboard)
 {
     van_vm_host h{};
     h.size = sizeof(h);
@@ -270,6 +274,7 @@ van_vm_host make_host()
     h.audio = 3;
     h.audio_stream = host_audio;
     h.network = 1;
+    h.keyboard = keyboard;
     return h;
 }
 
@@ -328,6 +333,7 @@ int main(int argc, char** argv)
     std::string kernel, instance, logs, gfx;
     uint64_t vcpus = 0;
     bool with_host = false;
+    uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--host") {
@@ -340,10 +346,14 @@ int main(int argc, char** argv)
         else if (a == "--logs") logs = argv[++i];
         else if (a == "--gfx") gfx = argv[++i];
         else if (a == "--vcpus") vcpus = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--keyboard") {
+            const std::string k = argv[++i];
+            keyboard = k == "guest" ? VAN_VM_KEYBOARD_GUEST : k == "host" ? VAN_VM_KEYBOARD_HOST : VAN_VM_KEYBOARD_DEFAULT;
+        }
     }
     if (kernel.empty() || instance.empty() || logs.empty()) {
         std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>] "
-                     "[--vcpus N] [--host]\n");
+                     "[--vcpus N] [--host] [--keyboard default|host|guest]\n");
         return 2;
     }
     van_vm_options o{};
@@ -367,7 +377,7 @@ int main(int argc, char** argv)
     }
     std::thread feeder;
     if (with_host) {
-        const van_vm_host h = make_host();
+        const van_vm_host h = make_host(keyboard);
         if (van_vm_set_host(vm, &h, error, sizeof(error)) != 0) {
             std::fprintf(stderr, "van-vm-probe: van_vm_set_host: %s\n", error);
             van_vm_destroy(vm);
@@ -463,6 +473,10 @@ int main(int argc, char** argv)
             int32_t id = 0;
             in >> id;
             say(van_vm_fingerprint_touch(vm, id) ? "err fingerprint" : "ok");
+        } else if (cmd == "keyboard") {
+            uint32_t k = 0;
+            in >> k;
+            say(van_vm_set_keyboard(vm, k) ? "err keyboard" : "ok");
         } else if (cmd == "stop") {
             uint32_t ms = 30000;
             in >> ms;

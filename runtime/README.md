@@ -665,6 +665,8 @@ go on the kernel's command line quoted, as van-run's.
   emulator's ADB keyboard is not in it, and `input text` takes no
   non-ASCII text), so the paste is the input-method-safe way; the guest's
   clipboard keeps the text.
+- The guest's keyboard: `van_vm_host.keyboard` at each start,
+  `van_vm_set_keyboard()` at any time, returning at once (Guest settings).
 - The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
   later runs; in its turn after a paste's clip), the guest's copies to the clipboard callback; each side's
   text is compared with what that side holds (services/README.md), so a
@@ -711,15 +713,21 @@ process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field and its retry rule on stand-ins.
 With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
-bridges, below), and the test also checks that the ranchu camera provider
+bridges, below; with `--keyboard guest` its `keyboard` is the guest's),
+and the test also checks that the ranchu camera provider
 lists its camera (`vendor.qemu.sf.fake_camera` none), that its
 acceleration is in the recent events of the guest's sensor service, that
 `dumpsys battery` follows `van_vm_battery_set()`, that its network (1)
 gives the guest's Wi-Fi the access point (`wifi: station ... joined`),
 10.0.2.16/24 on `wlan0` and 64 KiB from an HTTP server on the host's
 127.0.0.1 through 10.0.2.2, and that every host callback a run turned on
-is off before the run's `REBOOTING` and `STOPPED` states.
-`runtime-vm-input` (unit) checks the touch units against Android's mapping
+is off before the run's `REBOOTING` and `STOPPED` states, and the guest's
+keyboard through the C API (Guest settings): the start's guest keyboard
+wrote `show_ime_with_hard_keyboard` 1 (its log line; the shell its writer),
+`van_vm_set_keyboard()` refuses 3 and sets the shell's 1 back to 0 within
+60 s with the host's, the in-process reboot's run keeps the host's (the 0
+read and left), and the start after the stop takes `van_vm_host.keyboard`
+again (1). `runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
@@ -728,8 +736,9 @@ paste key, from another thread too).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
-the host offers, and pushes feed the run in progress. The application's
+(`VAN_VM_HOST_VERSION` 3: version 1's fields, then `vibrate` (2), then
+`keyboard` (3)), says what the host offers, and pushes feed the run in
+progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
 sensors at rest, no location, its own test-scene camera, boot.json's
@@ -742,12 +751,13 @@ battery).
   18 heading, 19 off-body detect: its list has an empty entry for the
   first and none for the others), more than two cameras, a camera
   without a size or with a size that is odd or above 1280 on a side, a
-  bad facing, orientation, audio or network value are refused with the
-  reason); `van_vm_start()` takes it for all of that start's runs. The
-  caller's `size` is its `sizeof`: the runtime reads the fields up to it
-  and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
-  which is then NULL), not the bytes past its own struct, and a later
-  version only appends fields.
+  bad facing, orientation, audio, network or keyboard value are refused
+  with the reason); `van_vm_start()` takes it for all of that start's runs.
+  The caller's `size` is its `sizeof`: the runtime reads the fields up to
+  it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
+  which is then NULL; a version 2 caller's before `keyboard`, which is then
+  `VAN_VM_KEYBOARD_DEFAULT`), not the bytes past its own struct, and a
+  later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
   (`services/`, `VanServicesHost`):
@@ -804,18 +814,10 @@ battery).
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
     extension sets the guest's `vibrate_input_devices` to 1 once per
-    instance: after the guest's boot completed, on a thread of its own,
-    `settings put system vibrate_input_devices 1` through the guest's
-    adbd over the board's vsock (`android/guest_adb.h`, a minimal adb
-    client; up to 3 tries of 60 s, 5 s apart, cancelled by the run's
-    stop), then the record `<instance>/guest-settings`
-    (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
-    userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is the only guest setting the runtime
-    changes, approved by the user; no image or init script is changed
-    (a `qemu.settings.*` boot property does not reach Settings.System on
-    this image). The runtime log has `android: guest setting
-    vibrate_input_devices = 1 (once for this instance's data)`.
+    instance (Guest settings, below);
+  - the keyboard: `keyboard` is the guest's keyboard at the start
+    (Guest settings, below), `van_vm_set_keyboard()` changes it at any
+    time.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -974,19 +976,112 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 each also failing (the Wi-Fi's: another SSID, no lease, another default
 network, a cut body, a failed external fetch, an unresolved name or
 another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
-version 1 struct without `vibrate`), the battery mapping, the fix and
-sensor checks, the latest-frame buffer (also from two threads) and the
-`Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
-and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+version 1 struct without `vibrate`, a version 2 struct without
+`keyboard`, a keyboard past the guest's refused), the battery mapping,
+the fix and sensor checks, the latest-frame buffer (also from two
+threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb
+client's messages and a shell command over a guest's vsock driver with a
+scripted adbd (refused, silent and cancelled too); `runtime-guest-keyboard`
+(unit) the keyboard's decision on the setting's value and writer, its
+commands and their read-back, and the worker on a scripted shell (nothing
+before the boot, never chosen reading nothing, the user's own 1 left by
+both keyboards, retries and give-ups logged, coalesced changes, a change
+during a retry's wait, a stop in the middle of a write within 1 s,
+changes from several threads); `runtime-android-init` (unit, a process of
+its own) extension inits that fail after and before they made the run's
+keyboard worker, with keyboard changes from two threads after each
+reaching no worker of a failed init (under AddressSanitizer on the build
+server, a use after free otherwise); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
 (`HostAudioBackend`); `runtime-android` (unit) the extension with a
 host of two cameras through the guest's pipes, and its Bluetooth
 controller on the port (not where the option file gives the port a sink
-or the board has none) with its counts at the run's end; these three also
-under ThreadSanitizer on the build server.
+or the board has none) with its counts at the run's end; these three,
+`runtime-guest-keyboard` and `runtime-android-init` also under
+ThreadSanitizer on the build server.
+
+## Guest settings
+
+The runtime changes two of the guest's settings, each approved by the
+user for the feature that needs it; this is their one list. No image or
+init script is changed (a `qemu.settings.*` boot property does not reach
+the guest's settings on API 37), and no other setting is written.
+
+| Setting | Written | Approved |
+|---|---|---|
+| Settings.System `vibrate_input_devices` | 1, once per instance's userdata, with `van_vm_host.vibrate` | by the user, for the guest's vibrations at the host (Host bridges) |
+| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen | by the user, only for the keyboard option (the app's Android keyboard) |
+
+Both are written by the Android extension after the guest's boot
+completed, on a thread of its own, through the guest's adbd over the
+board's vsock (`android/guest_adb.h`, a minimal adb client; a command
+waits for the guest in 50 ms slices that see the run's stop), each write
+`settings put ... && settings get ...` with its read-back checked, up to 3
+tries of 60 s, 5 s apart, each logged.
+
+### `vibrate_input_devices` (vibration)
+
+Android sends its vibrations to input-device vibrators (the virtio
+keyboard's rumble) when it is 1. With `van_vm_host.vibrate` the
+extension writes `settings put system vibrate_input_devices 1`, then the
+record `<instance>/guest-settings` (`vibrate_input_devices=1
+userdata=<device>:<inode>` of boot.json's userdata disk, so a data reset
+sets it again); a run whose record is this userdata's sets nothing. The
+runtime log has `android: guest setting vibrate_input_devices = 1 (once
+for this instance's data)`.
+
+### `show_ime_with_hard_keyboard` (the guest's keyboard)
+
+The board's virtio keyboard (`qwerty2`, `qwerty2.idc` `keyboard.builtIn =
+1`) is a built-in hardware keyboard to Android, so while the setting is
+0 (the image's value on fresh data: API 37.0 r6, `dumpsys settings`
+`value:0` by `android`) the image's input method (LatinIME) keeps its
+view hidden on a focused field (`dumpsys input_method`:
+`mIsInputViewShown=false`); with 1 it shows it, and Back hides it without
+changing the setting. The keyboard (`van/vm.h`, `enum van_vm_keyboard`):
+
+- `VAN_VM_KEYBOARD_DEFAULT` (0, an earlier host version's): never chosen;
+  the setting is neither read nor written.
+- `VAN_VM_KEYBOARD_GUEST` (2): the setting is read and, unless it is 1
+  already (whoever wrote it), set to 1.
+- `VAN_VM_KEYBOARD_HOST` (1): the setting is read and set back to 0 only
+  when it is 1 written by the runtime; any other value or writer is left.
+
+The runtime keeps no record of its own for it: the guest's
+SettingsProvider names each value's last writer (`dumpsys settings`,
+`pkg:`, kept across reboots), the runtime's writes go through the guest's
+shell (`com.android.shell`), and any other writer is named as itself
+(`root`, an app holding WRITE_SECURE_SETTINGS, the guest's Settings on
+images whose Settings offer the toggle; API 37.0's Settings and input
+method switcher offer none). The read is `settings get secure
+show_ime_with_hard_keyboard && dumpsys settings 2>/dev/null | grep -m 1 '
+name:show_ime_with_hard_keyboard '` (the setting's line of user 0's
+secure table). A user's own `adb shell settings put` is the shell's too,
+so the host's keyboard sets such a 1 back to 0; and a shell write of the
+same value over another writer's 1 makes it the shell's, so the runtime
+never writes 1 over a 1.
+
+One worker per run (`android/guest_keyboard.h`), started once the boot
+completed: it gets changes from the end of an init that succeeded to the
+run's stop, which cancels a command in progress and joins it; changes
+coalesce (the last one wins, one during a retry's wait takes over at
+once); a read or write given up is tried again at the next change or run.
+The keyboard is the process's: `van_vm_start()` gives it
+`van_vm_host.keyboard` (`VAN_VM_KEYBOARD_DEFAULT` without a host), and
+`van_vm_set_keyboard()` changes it for the run in progress and the later
+runs of the start (a guest reboot). A change during a run reaches the
+field that has the focus within seconds (Android applies the setting to
+the input method that is up; on the build server the write ends about 1 s
+after the change) and every later focus. The runtime log has `android:
+guest keyboard: <keyboard>` at each init and `android: guest setting
+show_ime_with_hard_keyboard ...` for each decision: `= 1 (the guest's
+keyboard; it was 0)`, `= 0 (the host's keyboard; the runtime's 1
+undone)`, `: 1 already (...; set by <writer>, left as it is)`, `:
+untouched (the host's keyboard; its 1 was set by <writer>, not the
+runtime)`, `: untouched (the host's keyboard; it is 0)` or `: untouched
+(no keyboard chosen)`, and each try that failed.
 
 ## The freestanding kernel (`van-kernel`)
 

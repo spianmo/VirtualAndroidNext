@@ -3,9 +3,10 @@
 // runtime-vm-host: the in-process guest's host peripherals (src/vm_host.h)
 // without a guest. van_vm_host copied by its size (a larger struct's
 // extra bytes not read; a version 1 caller's struct, which ends before
-// vibrate, gives vibrate as 0), refused for a version outside 1 to this
-// runtime's, a size below its version's, a sensor the guest's HAL lacks
-// and each bad value; the host sensor of each guest sensor (the
+// vibrate, gives vibrate as 0, a version 2 caller's, which ends before
+// keyboard, VAN_VM_KEYBOARD_DEFAULT), refused for a version outside 1 to
+// this runtime's, a size below its version's, a sensor the guest's HAL
+// lacks and each bad value (a keyboard past the guest's among them); the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -115,6 +116,27 @@ TEST(host_copied_by_size)
     v2.size = kHostSizeV2;
     REQUIRE(copy_host(v2, &out, &why));
     CHECK(out.vibrate == v1.vibrate);
+    // version 2's struct ends before keyboard: the bytes after it are not
+    // read, the keyboard is the default (never chosen); version 3 needs its
+    // whole struct
+    static_assert(kHostSizeV2 == offsetof(van_vm_host, vibrate) + sizeof(void*));
+    v2.keyboard = VAN_VM_KEYBOARD_GUEST;
+    REQUIRE(copy_host(v2, &out, &why));
+    CHECK_EQ(out.keyboard, uint32_t{VAN_VM_KEYBOARD_DEFAULT});
+    CHECK(out.vibrate == v1.vibrate);
+    van_vm_host v3 = v2;
+    v3.version = 3;
+    CHECK(refused(v3, "smaller than version 3"));
+    v3.size = kHostSizeV3;
+    for (const uint32_t k : {VAN_VM_KEYBOARD_DEFAULT, VAN_VM_KEYBOARD_HOST, VAN_VM_KEYBOARD_GUEST}) {
+        v3.keyboard = k;
+        REQUIRE(copy_host(v3, &out, &why));
+        CHECK_EQ(out.keyboard, k);
+    }
+    v3.keyboard = 3;
+    CHECK(refused(v3, "keyboard is"));
+    v3.keyboard = UINT32_MAX;
+    CHECK(refused(v3, "keyboard is"));
 }
 
 TEST(vibrator_calls)

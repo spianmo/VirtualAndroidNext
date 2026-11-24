@@ -6,7 +6,8 @@
 // again on a guest reboot, the Android extension's renderer kept across
 // runs (android/android_host.h), input to the board's virtio touchscreen
 // and keyboard, the clipboard both ways, the host's peripherals (vm_host.h,
-// host_audio.h: what van_vm_set_host() offers each run, and the pushes).
+// host_audio.h: what van_vm_set_host() offers each run, and the pushes),
+// the guest's keyboard (the extension's, android_host.h, set_keyboard()).
 #include "van/vm.h"
 
 #include <fcntl.h>
@@ -430,9 +431,11 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     }
     van::runtime::empty_logs(plan.logs);
     if (!ram_note.empty()) std::ofstream(plan.logs + "/runtime.log", std::ios::app) << ram_note;
-    // the host's peripherals of every run of this start
+    // the host's peripherals of every run of this start, and its keyboard
+    // (van_vm_set_keyboard() changes it for the runs from then on)
     g_host = vm->host;
     g_embedder.host = vm->has_host ? &g_host : nullptr;
+    android::set_keyboard(vm->has_host ? vm->host.keyboard : uint32_t{VAN_VM_KEYBOARD_DEFAULT});
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
@@ -662,4 +665,9 @@ VAN_VM_EXPORT int van_vm_battery_set(van_vm* vm, const van_vm_battery* battery)
 VAN_VM_EXPORT int van_vm_fingerprint_touch(van_vm* vm, int32_t finger_id)
 {
     return vm && android::fingerprint_touch(finger_id) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_set_keyboard(van_vm* vm, uint32_t keyboard)
+{
+    return vm && android::set_keyboard(keyboard) ? 0 : -1;
 }

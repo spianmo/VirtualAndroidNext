@@ -89,7 +89,7 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/guest_adb.cpp)
+        android/guest_adb.cpp android/guest_keyboard.cpp)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -607,6 +607,28 @@ if(TARGET van_runtime_android)
         "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
     van_target_defaults(van-runtime-test-guest-adb)
     van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
+
+    # The guest's keyboard (android/guest_keyboard.h): its decision on the
+    # setting's value and writer, the commands and their read-back, and the
+    # worker with a scripted shell (retries, coalesced changes, a stop in
+    # the middle of a write)
+    add_executable(van-runtime-test-guest-keyboard tests/test_guest_keyboard.cpp)
+    target_link_libraries(van-runtime-test-guest-keyboard PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-keyboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-guest-keyboard)
+    van_add_test(NAME runtime-guest-keyboard SUITE unit COMMAND van-runtime-test-guest-keyboard)
+
+    # Its inits that fail after and before they made the run's keyboard
+    # worker: no keyboard change reaches a failed init's worker (a process
+    # of its own: the test fills the pipe registry)
+    add_executable(van-runtime-test-android-init tests/test_android_init.cpp)
+    target_link_libraries(van-runtime-test-android-init PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS} Threads::Threads)
+    target_include_directories(van-runtime-test-android-init PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-android-init)
+    van_add_test(NAME runtime-android-init SUITE unit COMMAND van-runtime-test-android-init)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:

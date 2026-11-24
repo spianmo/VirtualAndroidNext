@@ -39,7 +39,8 @@ struct Embedder {
     // the run stops, before its stop returns (unless the pipe lock stays
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
     // the guest's vibrate_input_devices once per instance
-    // (runtime/README.md, Host bridges).
+    // (runtime/README.md, Host bridges). Its keyboard is not read here:
+    // the embedder gives it to set_keyboard() at its start.
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process
     // guest, which runs the kernel again in it); false: it is torn down at
@@ -61,6 +62,15 @@ bool clipboard_delivered();
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height);
 // The renderer's strings ("" without one)
 std::string renderer_name();
+
+// The guest's keyboard (van/vm.h, enum van_vm_keyboard) for the run in
+// progress, at once (or once its boot completed), and for every later run
+// until the next call: the run's worker (guest_keyboard.h) applies it to
+// the guest's show_ime_with_hard_keyboard. Any thread, the host's
+// callbacks included; never waits for the guest. False (nothing changed)
+// for another value. The process starts with VAN_VM_KEYBOARD_DEFAULT.
+bool set_keyboard(uint32_t keyboard);
+uint32_t keyboard();
 
 // Pushes of the host's peripherals to the run in progress (van/vm.h): any
 // thread, the host's callbacks included; never wait for the guest. False
