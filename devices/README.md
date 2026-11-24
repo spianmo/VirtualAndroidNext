@@ -425,8 +425,9 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
   opcode, the vendor group's among them (the stack's
   LE_GET_VENDOR_CAPABILITIES, 0xfd53, once per enable), gets Command
   Complete with Unknown HCI Command (0x01), which the stack accepts.
-  Supported Commands lists the table's commands of octets 0..34
-  (Bluetooth 4.2 and LE Data Length) but LE Channel Sounding (OGF 0x08,
+  Supported Commands lists the table's commands of octets 0..34 and LE
+  Read Maximum Data Length (bit 353; Bluetooth 4.2 and LE Data Length;
+  not LE privacy's 350..352, which is not offered) but LE Channel Sounding (OGF 0x08,
   OCF 0x089..0x096, bits of Core 6.0 that the removal of AMP freed).
   Every event lets the host send one more command.
 - Modelled: reset (the stack's settings and every procedure end; also at
@@ -565,7 +566,8 @@ server (`-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-fsanitize=thread
 (`tests/data/bt-api37-enable.txt`, recorded on the build server: hci0's
 setup by the kernel, the stack's enable with its vendor command and three
 discoveries) on a manual clock and requires every reply the stack took
-(LE_Rand's bytes and the bitmap's LE Channel Sounding bits aside), and
+(LE_Rand's bytes, the bitmap's LE Channel Sounding bits and its bit 353
+the earlier controller left out aside), and
 checks every table command's reply kind and size, unknown commands,
 inquiries, pages and their cancels, H4 framing, flow control and the
 output limit, the transport's opens and closes, a writer that calls the
