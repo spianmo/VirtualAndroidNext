@@ -382,7 +382,10 @@ memory the device does not own); the device calls it with its lock held.
     every command the HAL sends gets its whole reply at once (the HAL waits
     3 s for each, then reopens the port), `+CME ERROR: 10` for the SIM's,
     `+CME ERROR: 30` for the network's (operator, calls, USSD, data),
-    `+CMS ERROR: 302` for SMS, `+CME ERROR: 4` (plain `ERROR` before
+    for SMS `+CME ERROR: 10` to delete (AT+CMGD, no SIM storage), `OK` to
+    an acknowledgement (AT+CNMA) and `+CMS ERROR: 302` otherwise (AT+CMGS
+    and AT+CMGW, which the HAL takes only as the `> ` prompt, the one
+    exception: Android sends no SMS without a SIM), `+CME ERROR: 4` (plain `ERROR` before
     `AT+CMEE=1`) for any other command and for garbage; never registered
     (state 0: "No service"). State: radio power (AT+CFUN, off at start, a
     change reports the registration state unsolicited), CMEE and the

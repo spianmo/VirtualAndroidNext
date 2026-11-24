@@ -24,11 +24,14 @@
 //  - No SIM: AT+CPIN? and every SIM command answer +CME ERROR: 10. Never
 //    registered (state 0, not searching); the operator queries answer
 //    +CME ERROR: 30 (no network service), and so do calls, supplementary
-//    services, USSD and data; SMS commands answer +CMS ERROR: 302.
+//    services, USSD and data; SMS: AT+CMGD (no SIM storage) +CME ERROR:
+//    10, AT+CNMA OK, the other SMS commands +CMS ERROR: 302.
 //  - The few queries whose HAL filter takes only their own reply (AT+CTEC,
 //    AT+CFUN?, AT+CGSN, AT+WRMP?, AT+CCSS?, AT+CSCB?, AT+CSCA?, AT+CUSATD?)
-//    get one, so no request waits for the HAL's timeout; every other
-//    command it does not know answers +CME ERROR: 4 (not supported) at once.
+//    get one, so no request waits for the HAL's timeout, but AT+CMGS and
+//    AT+CMGW: the HAL waits for the "> " prompt of a modem that sends, and
+//    without a SIM Android sends no SMS; every other command it does not
+//    know answers +CME ERROR: 4 (not supported) at once.
 //  - A line that is not a command (no "AT" first) answers ERROR (+CME
 //    ERROR: 4 in numeric mode); a line longer than kMaxLine is dropped up
 //    to its CR and answered the same way.

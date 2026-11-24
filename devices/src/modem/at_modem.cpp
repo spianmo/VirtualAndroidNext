@@ -283,7 +283,14 @@ void AtModem::answer(std::string_view raw, std::string& out)
         if (set) return ok();
         return unsupported();
     }
-    if (in(name, {"+CMGS", "+CMGW", "+CMGD", "+CMGR", "+CMGL", "+CMSS", "+CNMA"})) return frame(out, {kCmsNotAllowed});
+    // SMS: no SIM storage (deleting answers as the SIM's commands do, which
+    // the HAL's filter takes), an acknowledgement taken (OK, the only
+    // answer the HAL's filter takes); the rest +CMS ERROR: 302 (sending
+    // and writing wait for a "> " prompt, which no SIM-less modem gives:
+    // the HAL's 3 s timeout, never reached without a SIM)
+    if (name == "+CMGD") return fail(kCmeSimNotInserted);
+    if (name == "+CNMA") return ok();
+    if (in(name, {"+CMGS", "+CMGW", "+CMGR", "+CMGL", "+CMSS"})) return frame(out, {kCmsNotAllowed});
     // Data: no network
     if (in(name, {"+CGDCONT", "+CGCONTRDP", "+CGACT", "+CGATT", "+CGDATA", "+CGPADDR"})) return fail(kCmeNoNetwork);
     return unsupported();
