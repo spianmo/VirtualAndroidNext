@@ -10,7 +10,8 @@
 // VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
 // in another language, such as zh-Hans).
 //
-// As a user starts it: the Device tab, then Start; Android boots in the
+// As a user starts it (every instance's keyboard never chosen first:
+// -VANForgetKeyboards): the Device tab, then Start; Android boots in the
 // app (SELinux enforcing, 4 vCPUs) and its launcher has the focus (a
 // screenshot). The guest screen is full screen: the display is drawn where
 // the guest's size fits aspect-fit in the screen's safe area (within a
@@ -97,8 +98,10 @@ final class GuestUITests: XCTestCase {
     func testBootShowsTheLauncherAndATapOpensPhone() throws {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
+        // every instance's keyboard never chosen: the runtime neither reads
+        // nor writes the guest's keyboard setting (README.md, Keyboard)
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
-                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle))]
+                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANForgetKeyboards", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait

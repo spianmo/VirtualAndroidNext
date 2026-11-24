@@ -606,17 +606,23 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   icon, then the field) LatinIME's keyboard view is in uiautomator's dump
   of every window with its input view shown (`dumpsys input_method`), and
   a tap on its g (the middle of the second of its four key rows) types g;
-  the panel's keyboard button opens the iOS keyboard over it, whose a
-  follows the g while LatinIME's input view stays shown (asserted);
-  Pinyin's n, i then compose at the display's top, clear of LatinIME's
-  keys and of the panel, with nothing sent, and the candidate 你 commits;
-  the settings sheet's Keyboard switched to the iOS keyboard during the
-  run sets the setting to 0 within 60 s and hides LatinIME's view on the
-  focused field within 20 s; on a fresh dialer's search field LatinIME's
-  view stays hidden although the field asked for the input method, and
-  the iOS keyboard types `android` and `世界` (screenshots of each step).
-  A failure on the way sets the Device tab's Keyboard to the iOS keyboard
-  (a fresh launch) for the tests after it. The tests allow a permission
+  the settings sheet's Show on screen puts the statistics over the
+  display; the panel's keyboard button (its label names the iOS
+  keyboard) opens the iOS keyboard over LatinIME, whose a follows the g while LatinIME's input view stays shown
+  (asserted), and a tap on LatinIME's g in the display shrunk above it
+  types a second g; Pinyin's n, i then compose at the display's top,
+  below the statistics and clear of them, of LatinIME's keys and of the
+  panel, with nothing sent, and the candidate 你 commits; Show on screen
+  goes off again and the settings sheet's Keyboard switched to the iOS
+  keyboard during the run sets the setting to 0 within 60 s and hides
+  LatinIME's view on the focused field within 20 s; on a fresh dialer's
+  search field LatinIME's view stays hidden although the field asked for
+  the input method, and the iOS keyboard types `android` and `世界`
+  (screenshots of each step). At its end, passed or not, a launch with
+  `-VANForgetKeyboards YES` leaves every instance's keyboard never
+  chosen (a failure before Show on screen went off leaves the statistics
+  on); `GuestUITests` launches with it too, so it runs the keyboard that
+  was never chosen (`VAN_VM_KEYBOARD_DEFAULT`). The tests allow a permission
   prompt if one shows (`GuestStart`). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless all three
   passed, not skipped, with every screenshot and no note that a
@@ -769,10 +775,11 @@ the installed image's directory name; an unknown value is dropped alone):
 - Android keyboard: the image's input method (LatinIME on the stock
   images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches
-  like any other. The expanded panel covers the display's trailing edge,
-  where LatinIME has its rightmost keys (p, l, Backspace, the action key;
-  o and k too in the display shrunk above the iOS keyboard): it collapses
-  at a touch on the display and after its idle time, which uncovers them. The panel's keyboard button still opens the iOS keyboard
+  like any other. The expanded panel floats over the display's trailing
+  edge and covers the rightmost keys of the LatinIME rows it sits beside
+  (such as p, l and Backspace; with the iOS keyboard up too, the display
+  is narrower and the panel's room shorter): it collapses at a touch on
+  the display and after its idle time, which uncovers them. The panel's keyboard button still opens the iOS keyboard
   over it: both stay, and either types into the field (LatinIME's keys
   are then smaller, in the display shrunk above the iOS keyboard: about
   24 points wide on a 402-point-wide iPhone); the iOS keyboard's

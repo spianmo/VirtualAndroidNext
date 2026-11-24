@@ -11,21 +11,26 @@
 // in a uiautomator dump of every window) shows itself in the display with
 // its input view (dumpsys input_method), and a tap on its "g" key, where
 // its keyboard view has it, types g into the field (a screenshot each).
-// The panel's keyboard button opens the iOS keyboard over it: a typed a
-// follows the g, and LatinIME's input view stays shown (a screenshot);
-// with VAN_UI_PINYIN=1 Pinyin's n, i compose, and the composition's
-// bubble is at the display's top, clear of LatinIME's keys and of the
-// panel (a screenshot), its candidate 你 committing it. Then the settings
-// sheet's Keyboard switches to the iOS keyboard during the run
-// (van_vm_set_keyboard()): the setting is 0 again within 60 s, LatinIME's
-// view hides on the field that has the focus within 20 s, and the next
-// focus of a fresh dialer's search field shows no input view of LatinIME
-// although the field asked for it; the iOS keyboard types "android"
-// (keys) and 世界 (the guest's clipboard and paste) into it (a
-// screenshot). A failure on the way sets the Device tab's Keyboard to the
-// iOS keyboard (a fresh launch), so the tests after it start with it.
-// Each wait is bounded; elements are found by identifier, the segmented
-// controls' choices by their order (iOS, then Android).
+// The settings sheet's Show on screen puts the statistics over the
+// display. The panel's keyboard button, whose label names the iOS
+// keyboard, opens it over LatinIME: a typed a follows the g, LatinIME's input view stays shown,
+// and a tap on its g in the display, smaller now, types a second g (a
+// screenshot); with VAN_UI_PINYIN=1 Pinyin's n, i compose, and the
+// composition's bubble is at the display's top, below the statistics and
+// clear of them, of LatinIME's keys and of the panel (a screenshot), its
+// candidate 你 committing it. Then the settings sheet's Show on screen
+// goes off again and its Keyboard switches to the iOS keyboard during the
+// run (van_vm_set_keyboard()): the setting is 0 again within 60 s,
+// LatinIME's view hides on the field that has the focus within 20 s, and
+// the next focus of a fresh dialer's search field shows no input view of
+// LatinIME although the field asked for it; the iOS keyboard types
+// "android" (keys) and 世界 (the guest's clipboard and paste) into it (a
+// screenshot). At the end, passed or not, a launch with
+// -VANForgetKeyboards YES leaves every instance's keyboard never chosen,
+// so the shared app's later tests and runs start from the default (a
+// failure before Show on screen went off leaves it on). Each wait is
+// bounded; elements are found by identifier, the segmented controls'
+// choices by their order (iOS, then Android).
 import CoreGraphics
 import UIKit
 import XCTest
@@ -49,9 +54,6 @@ final class GuestKeyboardUITests: XCTestCase {
     private var pinyin = false
     /// The guest display's pixels (wm size), in which uiautomator's bounds are
     private var guestSize = CGSize.zero
-    /// The Device tab's Keyboard may be the Android keyboard (set by this
-    /// test and not yet set back)
-    private var chosen = false
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -64,14 +66,14 @@ final class GuestKeyboardUITests: XCTestCase {
     }
 
     override func tearDown() {
-        if chosen {
-            // the iOS keyboard again for the tests after this one
-            MainActor.assumeIsolated {
-                let app = XCUIApplication()
-                app.launch()
-                Self.chooseKeyboard(app, Self.ios)
-                app.terminate()
-            }
+        // every instance's keyboard never chosen again, for the tests and
+        // runs after this one (Debug builds)
+        MainActor.assumeIsolated {
+            let app = XCUIApplication()
+            app.launchArguments = ["-VANForgetKeyboards", "YES"]
+            app.launch()
+            _ = app.tabBars.firstMatch.waitForExistence(timeout: 60)
+            app.terminate()
         }
         super.tearDown()
     }
@@ -84,7 +86,6 @@ final class GuestKeyboardUITests: XCTestCase {
         app.launch()
         XCUIDevice.shared.orientation = .portrait
         // the Device tab's Keyboard, then Start
-        chosen = true
         Self.chooseKeyboard(app, Self.android)
         let start = app.buttons["device.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 30), "Start")
@@ -99,6 +100,14 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(set.ok, "the runtime set show_ime_with_hard_keyboard to 1 at the boot: \(set.last)")
         let size = try GuestAdb.shell(port: port, "wm size", timeout: 60)
         guestSize = try XCTUnwrap(GuestUITests.physicalSize(size), "the guest display's size: \(size)")
+        // the statistics over the display (the settings sheet's Show on screen)
+        tapPanel(app, "guest.settings")
+        let overlay = app.switches["guest.settings.overlay"]
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
+        XCTAssertTrue(Self.turn(overlay, on: true), "Show on screen on")
+        app.buttons["guest.settings.done"].tap()
+        XCTAssertTrue(element(app, "guest.stats").waitForExistence(timeout: 10), "the statistics over the display")
 
         // the dialer's search field: LatinIME shows itself
         let display = element(app, "guest.display")
@@ -121,8 +130,13 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(typed.ok, "LatinIME's g at \(g) typed g: \(GuestUITests.focusedText(typed.last) ?? typed.last)")
         attach(XCUIScreen.main.screenshot(), "typed on the Android keyboard")
 
-        // the iOS keyboard opened while LatinIME is up: both stay, its keys
-        // type into the same field
+        // the iOS keyboard opened while LatinIME is up: both stay, and
+        // either types into the same field; the panel's button names the
+        // iOS keyboard (English and Simplified Chinese alike)
+        let full = display.frame
+        let toggle = element(app, "guest.keyboard")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "the panel's keyboard button")
+        XCTAssertTrue(toggle.label.contains("iOS"), "the button names the iOS keyboard: \(toggle.label)")
         tapPanel(app, "guest.keyboard")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 20), "the iOS keyboard over the Android one")
         app.typeText("a")
@@ -132,19 +146,33 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(both.ok, "the iOS keyboard's a after LatinIME's g: \(GuestUITests.focusedText(both.last) ?? both.last)")
         let still = try imeState()
         XCTAssertTrue(still.shown, "LatinIME's input view stays shown with the iOS keyboard up: \(still.fields)")
+        // LatinIME's g in the display shrunk above the iOS keyboard
+        XCTAssertLessThan(display.frame.height, full.height, "the display shrunk: \(display.frame) from \(full)")
+        tap(display, at: g)
+        let again = GuestAdb.poll(port: port, Self.dump, timeout: 60, interval: 2) {
+            GuestUITests.focusedText($0)?.lowercased() == "gag"
+        }
+        XCTAssertTrue(again.ok, "LatinIME's g at \(screenPoint(display, of: g)) in \(display.frame) with the iOS keyboard up: "
+                      + "\(GuestUITests.focusedText(again.last) ?? again.last)")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the iOS keyboard stays up")
+        print("GuestKeyboardUITests: with both keyboards the display is \(display.frame), LatinIME's keys "
+              + "\(screenRect(display, of: view))")
         attach(XCUIScreen.main.screenshot(), "both keyboards")
-        try composeClearOfLatin(app, display, view, typed: "ga")
+        try composeClearOfLatin(app, display, view, typed: "gag")
         tapPanel(app, "guest.keyboard")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 20), "the iOS keyboard hidden")
 
-        // back to the iOS keyboard during the run (the settings sheet)
+        // the statistics off again, then back to the iOS keyboard during the
+        // run (the settings sheet)
         tapPanel(app, "guest.settings")
+        reveal(app, overlay)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
+        XCTAssertTrue(Self.turn(overlay, on: false), "Show on screen off")
         let sheetPicker = app.segmentedControls["guest.settings.keyboard"]
         reveal(app, sheetPicker)
         XCTAssertTrue(sheetPicker.waitForExistence(timeout: 10), "the settings sheet's Keyboard")
         XCTAssertTrue(sheetPicker.buttons.element(boundBy: Self.android).isSelected, "the sheet shows the Android keyboard")
         sheetPicker.buttons.element(boundBy: Self.ios).tap()
-        chosen = false
         let done = app.buttons["guest.settings.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10), "the sheet's Done")
         done.tap()
@@ -246,8 +274,9 @@ final class GuestKeyboardUITests: XCTestCase {
 
     /// The iOS keyboard's composition with the Android keyboard up
     /// (VAN_UI_PINYIN=1): Pinyin's n, i compose; the bubble is at the
-    /// display's top, clear of LatinIME's keyboard view and of the panel;
-    /// nothing reached the field; the candidate 你 commits it
+    /// display's top, below the statistics and clear of them, of LatinIME's
+    /// keyboard view and of the panel; nothing reached the field; the
+    /// candidate 你 commits it
     @MainActor
     private func composeClearOfLatin(_ app: XCUIApplication, _ display: XCUIElement, _ view: CGRect,
                                      typed: String) throws {
@@ -273,6 +302,10 @@ final class GuestKeyboardUITests: XCTestCase {
         if panel.exists {
             XCTAssertFalse(panel.frame.intersects(bubble.frame), "the panel \(panel.frame) clear of the composition")
         }
+        let stats = element(app, "guest.stats")
+        XCTAssertTrue(stats.exists, "the statistics over the display")
+        XCTAssertFalse(stats.frame.intersects(bubble.frame), "the composition \(bubble.frame) clear of the statistics \(stats.frame)")
+        XCTAssertGreaterThanOrEqual(bubble.frame.minY, stats.frame.maxY, "the composition below the statistics")
         attach(XCUIScreen.main.screenshot(), "composition with the Android keyboard")
         let field = GuestAdb.poll(port: port, Self.dump, timeout: 30, interval: 2) { GuestUITests.focusedText($0) != nil }
         XCTAssertEqual(GuestUITests.focusedText(field.last)?.lowercased(), typed, "nothing committed while composing")
@@ -362,6 +395,30 @@ final class GuestKeyboardUITests: XCTestCase {
             guard sheet.exists else { return }
             sheet.swipeUp(velocity: .slow)
         }
+    }
+
+    /// A switch row of the settings sheet turned on or off (a tap on its
+    /// switch at the row's trailing end, again while a tap did not turn it,
+    /// up to three): whether it is so
+    @MainActor
+    private static func turn(_ row: XCUIElement, on: Bool) -> Bool {
+        let want = on ? "1" : "0"
+        for _ in 0..<3 {
+            if (row.value as? String) == want { return true }
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            if wait(timeout: 5, { (row.value as? String) == want }) { return true }
+        }
+        return (row.value as? String) == want
+    }
+
+    @MainActor
+    private static func wait(timeout: TimeInterval, interval: TimeInterval = 0.5, _ done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() >= end { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(interval))
+        }
+        return true
     }
 
     /// Waits until the guest runs (the panel's Back key enabled)
