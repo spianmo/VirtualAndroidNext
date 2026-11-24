@@ -35,7 +35,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -250,6 +250,8 @@ VanGfxConfig c = {sizeof c, VAN_GFX_ABI_VERSION, w, h, dpi, hz, api, ...};
 VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
 /* bootconfig: androidboot.opengles.version = i.opengles_version */
 ...
+/* between guests: the next guest's display */
+((VanGfxSetDisplayFn)dlsym(h, "van_gfx_set_display"))(w2, h2, dpi2);
 ((VanGfxTeardownFn)dlsym(h, "van_gfx_teardown"))(5000);       /* bounded */
 ```
 
@@ -272,7 +274,17 @@ Rules:
 
 - One renderer per process. `van_gfx_init()` before the guest runs;
   `van_gfx_register_pipe_services()` after it. After `van_gfx_teardown()` no
-  renderer can be created again in that process.
+  renderer can be created again in that process (gfxstream's and ANGLE's
+  process-wide state is set up once).
+- Between guests, with none of their connections open (the pipe counts of
+  `van_gfx_get_info()` 0; refused otherwise),
+  `van_gfx_set_display(width, height, dpi)` gives the renderer the next
+  guest's display: gfxstream's display config 0 (what `rcGetFBParam` and
+  the guest's HWC read) with its size and density, the active config
+  (the framebuffer's size, display 0's pose) and the size of the readback
+  (`present`, `van_gfx_read_screen()`); the surfaces follow the posted
+  color buffers' size by themselves. The renderer, its threads and its
+  surfaces stay.
 - Environment: on Linux `van_gfx_init()` sets `ANDROID_EMU_HEADLESS=1`
   unless it is already 1, and `EGL_PLATFORM=surfaceless` unless
   `EGL_PLATFORM` is set. `setenv()` races `getenv()` on other threads: call
@@ -369,6 +381,7 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS, iOS and the iOS Simulator, on Linux and macOS also without a recorded SDK; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, a gfxstream id without `patches/apple/`, an `iphoneos` prefix or ANGLE for `iphoneos` fail, on iOS a macOS prefix (no `patches/ios/`), no ANGLE, an `iphonesimulator` prefix (and the reverse for the Simulator), ANGLE for the other SDK or no recorded SDK; the ids are the shell scripts' |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
+| `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
 | `gfx-environment` | integration | with `ANDROID_EMU_HEADLESS` and `EGL_PLATFORM` already set, `van_gfx_init()` leaves the environment untouched |

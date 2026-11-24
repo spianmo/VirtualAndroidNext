@@ -12,7 +12,9 @@
  * of the runtime or of devices/.
  *
  * One renderer per process: van_gfx_init() succeeds once, and after
- * van_gfx_teardown() the process cannot create another one.
+ * van_gfx_teardown() the process cannot create another one. Between two
+ * guests (no guest connection open) van_gfx_set_display() gives the
+ * renderer the next guest's display.
  *
  * Threading:
  *  - Pipe service callbacks (AndroidPipeFuncs) run with the pipe lock held,
@@ -213,6 +215,14 @@ int van_gfx_teardown(uint32_t timeout_ms);
 /* Writes an RGBA8 image (row 0 = top) as a PNG file. 0 on success. */
 int van_gfx_write_png(const char *path, const uint8_t *rgba, uint32_t width, uint32_t height,
                       uint32_t stride);
+/* The display of the next guest: display 0's size and density as
+ * rcGetFBParam and the HWC's display config give them, and the size of the
+ * readback (van_gfx_read_screen(), present); surfaces follow the posted
+ * color buffers' size. Between guests only: -1 while a guest connection is
+ * open (van_gfx_get_info()'s pipe counts), without a renderer, or for a
+ * display van_gfx_init() would refuse (dpi 0: 320); else 0. Call without
+ * the pipe lock. */
+int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi);
 
 typedef int (*VanGfxInitFn)(const VanGfxConfig *);
 typedef int (*VanGfxRegisterPipeServicesFn)(void);
@@ -220,6 +230,7 @@ typedef int (*VanGfxGetInfoFn)(VanGfxInfo *);
 typedef int (*VanGfxReadScreenFn)(uint8_t *, size_t, uint32_t *, uint32_t *);
 typedef int (*VanGfxTeardownFn)(uint32_t);
 typedef int (*VanGfxWritePngFn)(const char *, const uint8_t *, uint32_t, uint32_t, uint32_t);
+typedef int (*VanGfxSetDisplayFn)(uint32_t, uint32_t, uint32_t);
 
 #ifdef __cplusplus
 }

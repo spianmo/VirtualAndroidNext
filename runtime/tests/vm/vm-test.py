@@ -49,6 +49,19 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
+               [--display-change]
+
+runtime-vm-darwin-display (--display-change) checks instead the display
+across starts of one process: the instance prepared at 720x1280 boots
+(frames of that size, the surface equal to the readback), is stopped,
+prepared again at 1080x1920 (420 dpi, its data kept) and started in the
+same process: it boots with the renderer of the first run at the new
+display (van_vm_info's display, frames and surface of 1080x1920 equal to
+the readback, the guest's `wm size` and `wm density`); stopped, prepared
+at 720x1280 again and started, it boots at that display once more. The
+probe must live through all of it (before the renderer followed the
+display, the second start's kernel panicked and the process died of
+SIGABRT).
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -705,6 +718,73 @@ def stop_and_check_footprint(probe: Probe) -> None:
                       "the guest's RAM stayed")
 
 
+def frame_size(probe: Probe) -> str:
+    """The last frame's WxH (the probe's frames reply)"""
+    return probe.call("frames").split()[4]
+
+
+def display_change(args, data: str) -> int:
+    """runtime-vm-darwin-display: start, stop, start with another display
+    in the same process (module docstring)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+
+    def prepare(skin: str, density: int, reset: bool) -> None:
+        cmd = [args.vanimg, "prepare", args.image, "--out", vm, "--skin", skin, "--density", str(density),
+               "--no-boot-anim", "--hw-timeout-multiplier", "20", "--selinux", "enforcing"]
+        prep = subprocess.run(cmd + (["--reset-data"] if reset else []), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600)
+        if prep.returncode:
+            print(prep.stdout, file=sys.stderr)
+            raise Failure(f"vanimg prepare --skin {skin} failed")
+
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        for n, (skin, density) in enumerate([("720x1280", 320), ("1080x1920", 420), ("720x1280", 320)]):
+            prepare(skin, density, n == 0)
+            t0 = time.monotonic()
+            reply = probe.call("start")
+            log(f"start {n + 1} ({skin} at {density} dpi): {reply}")
+            probe.wait_state(3, args.timeout, t0)
+            guest.boot(600)
+            info = probe.info()
+            if info["display"] != skin:
+                raise Failure(f"start {n + 1}: the guest's display is {info['display']}, not {skin}")
+            guest.wait(f"a frame of {skin}", lambda: frame_size(probe) == skin, 120, 1)
+            check_surface(probe)
+            size = guest.sh("wm size").strip()
+            dens = guest.sh("wm density").strip()
+            log(f"start {n + 1}: booted in {time.monotonic() - t0:.0f} s; {size}; {dens}; frames of {skin}")
+            if f"Physical size: {skin}" not in size or f"Physical density: {density}" not in dens:
+                raise Failure(f"start {n + 1}: the guest's display is not {skin} at {density} dpi")
+            reply = probe.call("stop 60000", timeout=90)
+            if probe.info()["state"] != "0":
+                raise Failure(f"start {n + 1}: not stopped: {reply}")
+        with open(os.path.join(logs, "runtime.log"), encoding="utf-8", errors="replace") as f:
+            kept = [line.strip() for line in f if "of an earlier run, display" in line]
+        log(f"the last run's renderer: {kept[-1] if kept else '(no line)'}")
+        if not kept or "(was 1080x1920 at 420 dpi)" not in kept[-1]:
+            raise Failure("the last run did not get the earlier run's renderer at its display")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        if probe.p.poll() is not None:
+            log(f"the probe ended with status {probe.p.returncode}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
@@ -715,6 +795,7 @@ def main() -> int:
     ap.add_argument("--scratch", default=os.environ.get("VAN_TEST_SCRATCH", ""))
     ap.add_argument("--timeout", type=float, default=1500, help="per boot")
     ap.add_argument("--vcpus", type=int, default=0, help="0: the runtime's default")
+    ap.add_argument("--display-change", action="store_true", help="runtime-vm-darwin-display's checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -724,6 +805,8 @@ def main() -> int:
     # application's data ("Application Support"): its paths go on the
     # kernel's command line quoted
     data = os.path.join(args.scratch, "Application Support", "VM one")
+    if args.display_change:
+        return display_change(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],

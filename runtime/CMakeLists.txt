@@ -607,6 +607,20 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-android)
     van_add_test(NAME runtime-android SUITE unit COMMAND van-runtime-test-android)
 
+    # The process's renderer across runs (tests/test_android_renderer.cpp,
+    # a process of its own): each run's display given to it, the checks of
+    # renderer_serves()
+    add_executable(van-runtime-test-android-renderer tests/test_android_renderer.cpp)
+    target_link_libraries(van-runtime-test-android-renderer PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android-renderer PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    target_compile_definitions(van-runtime-test-android-renderer PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android-renderer van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android-renderer)
+    van_add_test(NAME runtime-android-renderer SUITE unit COMMAND van-runtime-test-android-renderer)
+
     # The Android extension's adb client of the guest's adbd
     # (android/guest_adb.h): its messages, and a shell command over a
     # guest's vsock driver (devices/tests/support) with a scripted adbd
@@ -737,6 +751,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # start, stop, start with another display in one process: the renderer
+    # of the first run takes each run's display
+    van_add_python_test(NAME runtime-vm-darwin-display SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --display-change
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

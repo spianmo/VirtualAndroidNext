@@ -226,6 +226,8 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
 
     auto* self = new Renderer;
     self->config_ = cfg;
+    self->width_.store(cfg.display_width);
+    self->height_.store(cfg.display_height);
     self->lib_ = gfxstream::initLibrary();
     gfxstream::RenderLib& lib = *self->lib_;
     lib.setLogger(gfxstream_log);
@@ -342,7 +344,27 @@ void Renderer::fill_info(VanGfxInfo& info) const
     info.read_color_buffer_dma = read_color_buffer_dma_ ? 1 : 0;
 }
 
-bool Renderer::read_last_posted(std::vector<uint8_t>& out)
+bool Renderer::set_display(uint32_t width, uint32_t height, uint32_t dpi)
+{
+    // no readback of the old size meanwhile (read_mu_ before mu_, as there)
+    std::lock_guard read_lock(read_mu_);
+    std::lock_guard lock(mu_);
+    if (!renderer_) return false;
+    const int w = static_cast<int>(width);
+    const int h = static_cast<int>(height);
+    const int d = static_cast<int>(dpi);
+    // config 0 is the one rcGetFBParam reads; the active config sets the
+    // framebuffer's size and display 0's pose
+    renderer_->setDisplayConfigs(0, w, h, d, d);
+    renderer_->setDisplayActiveConfig(0);
+    renderer_->setMultiDisplay(0, 0, 0, width, height, dpi, true);
+    width_.store(width);
+    height_.store(height);
+    gfx_log(VAN_GFX_LOG_INFO, "display %ux%u dpi %u", width, height, dpi);
+    return true;
+}
+
+bool Renderer::read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint32_t* height)
 {
     std::lock_guard read_lock(read_mu_);
     gfxstream::RendererPtr renderer;
@@ -355,21 +377,28 @@ bool Renderer::read_last_posted(std::vector<uint8_t>& out)
     const uint32_t handle = ops->get_last_posted_color_buffer();
     if (!handle) return false;
     // Display-sized: HWC posts (and composes into) display-sized buffers.
-    const uint32_t w = config_.display_width;
-    const uint32_t h = config_.display_height;
+    const uint32_t w = width_.load();
+    const uint32_t h = height_.load();
     out.assign(size_t{w} * h * 4, 0);
     ops->read_color_buffer(handle, 0, 0, static_cast<int>(w), static_cast<int>(h), kGlRgba,
                            kGlUnsignedByte, out.data());
+    *width = w;
+    *height = h;
     return true;
 }
 
 int Renderer::read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
 {
-    if (width) *width = config_.display_width;
-    if (height) *height = config_.display_height;
-    if (!rgba || size < size_t{config_.display_width} * config_.display_height * 4) return -1;
+    uint32_t w = width_.load(), h = height_.load();
+    if (width) *width = w;
+    if (height) *height = h;
+    if (!rgba || size < size_t{w} * h * 4) return -1;
     std::vector<uint8_t> frame;
-    if (!read_last_posted(frame)) return -1;
+    if (!read_last_posted(frame, &w, &h)) return -1;
+    // the display changed since the size above
+    if (width) *width = w;
+    if (height) *height = h;
+    if (frame.size() > size) return -1;
     std::memcpy(rgba, frame.data(), frame.size());
     return 0;
 }
@@ -389,9 +418,9 @@ void Renderer::frame_loop()
         }
 #endif
         // Color buffers keep Android's layout: row 0 is the top of the screen.
-        if (config_.present && read_last_posted(frame)) {
-            const VanGfxFrame f{0, config_.display_width, config_.display_height,
-                                config_.display_width * 4, frame.data(), *number};
+        uint32_t w = 0, h = 0;
+        if (config_.present && read_last_posted(frame, &w, &h)) {
+            const VanGfxFrame f{0, w, h, w * 4, frame.data(), *number};
             config_.present(config_.present_opaque, &f);
         }
         pacer_.presented(*number);

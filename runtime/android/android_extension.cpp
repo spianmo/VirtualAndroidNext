@@ -201,6 +201,7 @@ struct Gfx {
     VanGfxReadScreenFn read_screen = nullptr;
     VanGfxTeardownFn teardown = nullptr;
     VanGfxWritePngFn write_png = nullptr;
+    VanGfxSetDisplayFn set_display = nullptr;  // null: a renderer that keeps its display
     bool up = false;
     bool down = false;  // torn down: the process cannot have another
 };
@@ -229,8 +230,8 @@ struct Process {
     std::shared_mutex rt_mu;
     Runtime* rt = nullptr;
     Gfx gfx;
-    std::string gfx_path;            // the renderer's library
-    uint32_t width = 0, height = 0;  // its display
+    std::string gfx_path;                     // the renderer's library
+    uint32_t width = 0, height = 0, dpi = 0;  // its display
     std::string renderer_name;
     bool renderer_vulkan = false;  // renderer_has_vulkan() of its overrides
     // gfxstream's goldfish_sync handler, registered on each run's device
@@ -285,6 +286,7 @@ struct State {
     int gfx_log = VAN_GFX_LOG_WARNING;
     uint32_t width = 720;  // display 0
     uint32_t height = 1280;
+    uint32_t dpi = 320;
     std::string screenshot;
     unsigned screenshot_period_s = 30;
     VanServicesHost services_host{};  // the services copy it
@@ -934,6 +936,31 @@ void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
            it->second.c_str());
 }
 
+// Whether this process's renderer can serve a run of the renderer library
+// gfx with that display (renderer_serves())
+bool serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
+{
+    const Process& p = proc();
+    if (gfx.empty()) return true;
+    if (p.gfx.down) {
+        if (why) *why = "this process's renderer was torn down; it starts again with the process";
+        return false;
+    }
+    if (!p.gfx.up) return true;
+    if (p.gfx_path != gfx) {
+        if (why) *why = "this process's renderer is another library (" + p.gfx_path + ")";
+        return false;
+    }
+    if ((p.width != width || p.height != height || p.dpi != dpi) && !p.gfx.set_display) {
+        if (why)
+            *why = "this process's renderer keeps its display of " + std::to_string(p.width) + "x" +
+                   std::to_string(p.height) + " at " + std::to_string(p.dpi) +
+                   " dpi; another display starts with the process";
+        return false;
+    }
+    return true;
+}
+
 // On a host thread (start_host_thread()): the library's static
 // constructors and every renderer thread inherit its mask.
 bool start_renderer(State& s, std::string* error)
@@ -964,13 +991,14 @@ bool start_renderer(State& s, std::string* error)
         !resolve(x.handle, "van_gfx_write_png", x.write_png, error)) {
         return false;
     }
+    x.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(x.handle, "van_gfx_set_display"));
     const auto& cfg = rt.config();
     VanGfxConfig c{};
     c.struct_size = sizeof(c);
     c.abi_version = VAN_GFX_ABI_VERSION;
     c.display_width = s.width;
     c.display_height = s.height;
-    c.display_dpi = cfg.display.density ? cfg.display.density : 320;
+    c.display_dpi = s.dpi;
     c.refresh_hz = cfg.display.vsync ? cfg.display.vsync : 60;
     c.guest_api_level = static_cast<uint32_t>(cfg.api_level);
     c.feature_overrides = s.gfx_features.empty() ? nullptr : s.gfx_features.c_str();
@@ -1021,6 +1049,7 @@ bool start_renderer(State& s, std::string* error)
     p.gfx_path = s.gfx_path;
     p.width = s.width;
     p.height = s.height;
+    p.dpi = s.dpi;
     p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
     x.up = true;
     return true;
@@ -1089,6 +1118,7 @@ bool android_init(Runtime& rt, std::string* error)
         g->width = cfg.display.width;
         g->height = cfg.display.height;
     }
+    if (cfg.display.density) g->dpi = cfg.display.density;
     svc::Config sc;
     if (const auto* v = option(rt, "sensors_min_period")) {
         unsigned ms = 0;
@@ -1206,24 +1236,37 @@ bool android_start(Runtime& rt, std::string* error)
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
         return true;
     }
-    if (p.gfx.down) {
-        if (error) *error = "android: this process's renderer was torn down";
+    if (std::string why; !serves(g->gfx_path, g->width, g->height, g->dpi, &why)) {
+        if (error) *error = "android: " + why;
         return false;
     }
     if (p.gfx.up) {
-        // an earlier run's renderer serves this run's board
-        if (p.width != g->width || p.height != g->height || p.gfx_path != g->gfx_path) {
-            if (error)
-                *error = "android: the renderer of this process is " + p.gfx_path + " with a " +
-                         std::to_string(p.width) + "x" + std::to_string(p.height) + " display";
-            return false;
+        // an earlier run's renderer serves this run's board, with this
+        // run's display (none of the last run's guest connections is open:
+        // its board is gone)
+        if (p.width != g->width || p.height != g->height || p.dpi != g->dpi) {
+            int rc = -1;
+            van::runtime::start_host_thread([&] { rc = p.gfx.set_display(g->width, g->height, g->dpi); }).join();
+            if (rc != 0) {
+                if (error)
+                    *error = "android: the renderer did not take the display " + std::to_string(g->width) + "x" +
+                             std::to_string(g->height) + " (van_gfx_set_display)";
+                return false;
+            }
+            rt.log("android: renderer %s of an earlier run, display %ux%u at %u dpi (was %ux%u at %u dpi)",
+                   p.renderer_name.c_str(), g->width, g->height, g->dpi, p.width, p.height, p.dpi);
+            p.width = g->width;
+            p.height = g->height;
+            p.dpi = g->dpi;
+        } else {
+            rt.log("android: renderer %s of an earlier run, display %ux%u", p.renderer_name.c_str(), p.width,
+                   p.height);
         }
         {
             std::shared_lock lock(p.rt_mu);
             if (const VanGfxTriggerWaitFn fn = p.trigger_wait.load(); fn && rt.board().sync())
                 register_trigger_wait(*rt.board().sync(), fn);
         }
-        rt.log("android: renderer %s of an earlier run, display %ux%u", p.renderer_name.c_str(), p.width, p.height);
     } else {
         bool ok = false;
         std::string why;
@@ -1388,5 +1431,10 @@ int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
 }
 
 std::string renderer_name() { return proc().renderer_name; }
+
+bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
+{
+    return serves(gfx, width, height, dpi, why);
+}
 
 }  // namespace van::runtime::android

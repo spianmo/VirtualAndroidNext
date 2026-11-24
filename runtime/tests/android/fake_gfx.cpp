@@ -88,4 +88,14 @@ __attribute__((visibility("default"))) int van_gfx_write_png(const char*, const 
     return -1;
 }
 
+__attribute__((visibility("default"))) int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi)
+{
+    if (g_state.refuse_set_display || !g_state.inits || g_state.teardowns) return -1;
+    g_state.set_displays++;
+    g_state.display_width = width;
+    g_state.display_height = height;
+    g_state.display_dpi = dpi;
+    return 0;
+}
+
 }  // extern "C"
