@@ -3756,6 +3756,17 @@
         }
       }
     },
+    "Touch Android's fingerprint sensor" : {
+      "comment" : "Face ID's prompt",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触碰 Android 的指纹传感器"
+          }
+        }
+      }
+    },
     "Touch and hold for Recents" : {
       "comment" : "The Home key's hint (accessibility)",
       "extractionState" : "manual",

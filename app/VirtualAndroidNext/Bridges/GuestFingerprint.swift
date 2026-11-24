@@ -27,7 +27,8 @@ enum GuestFingerprint {
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                               localizedReason: "Touch Android's fingerprint sensor") { passed, error in
+                               localizedReason: String(localized: "Touch Android's fingerprint sensor",
+                                                       comment: "Face ID's prompt")) { passed, error in
             let cancelled = (error as? LAError).map { [.userCancel, .systemCancel, .appCancel].contains($0.code) }
                 ?? false
             DispatchQueue.main.async {

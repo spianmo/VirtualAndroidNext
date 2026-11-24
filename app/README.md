@@ -1031,9 +1031,10 @@ catalog key), `verbatim:` variants take data:
 The app is localized in English (the development language, the catalog's
 source) and Simplified Chinese (`zh-Hans`) and follows the system's
 language and region (`CFBundleLocalizations`; no in-app choice). Strings
-are in the String Catalogs `Support/Localizable.xcstrings` (the app's
-text) and `Support/InfoPlist.xcstrings` (the bundle's display name), whose
-keys are the English text as the compiler extracts it
+are in the String Catalogs `Support/InfoPlist.xcstrings` (the bundle's
+names and the permission prompts' usage strings, by their Info.plist
+keys) and `Support/Localizable.xcstrings` (the app's text), whose keys
+are the English text as the compiler extracts it
 (`SWIFT_EMIT_LOC_STRINGS`): SwiftUI's `Text`, `Button`, `Label`, ... and
 the app's components with a literal, `String(localized:)` and
 `LocalizedStringResource` in the model; counts have English plural
