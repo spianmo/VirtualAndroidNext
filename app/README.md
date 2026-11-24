@@ -779,8 +779,9 @@ the installed image's directory name; an unknown value is dropped alone):
   edge and covers the rightmost keys of the LatinIME rows it sits beside
   (such as p, l and Backspace; with the iOS keyboard up too, the display
   is narrower and the panel's room shorter): it collapses at a touch on
-  the display and after its idle time, which uncovers them. The panel's keyboard button still opens the iOS keyboard
-  over it: both stay, and either types into the field (LatinIME's keys
+  the display and after its idle time, which uncovers them. The panel's
+  keyboard button still opens the iOS keyboard over it: both stay, and
+  either types into the field (LatinIME's keys
   are then smaller, in the display shrunk above the iOS keyboard: about
   24 points wide on a 402-point-wide iPhone); the iOS keyboard's
   composition (Pinyin, kana) is shown at the display's top, below the
