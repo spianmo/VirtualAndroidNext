@@ -138,20 +138,50 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(MotionBridge.gravity(.unknown), [0, g, 0])
     }
 
-    /// Core Motion's identity attitude (x magnetic north, z up; the phone
-    /// flat, its top to the west): Android's azimuth 270, pitch 0, roll 0
+    /// Core Motion's attitude (device to its reference frame: x magnetic
+    /// north, y west, z up) of a phone whose top points to `heading`
+    /// (degrees clockwise from north), raised by `pitch` degrees, its right
+    /// edge level; and the gravity it reads (in g, the device's axes)
+    private static func attitude(heading: Double, pitch: Double) -> (q: SIMD4<Double>, gravity: SIMD3<Double>) {
+        let h = heading * .pi / 180, p = pitch * .pi / 180
+        // the device's axes in east, north, up
+        let x = SIMD3(cos(h), -sin(h), 0)
+        let y = SIMD3(sin(h) * cos(p), cos(h) * cos(p), sin(p))
+        let z = simd_cross(x, y)
+        let nwu = { (v: SIMD3<Double>) in SIMD3(v.y, -v.x, v.z) }
+        let q = simd_quatd(simd_double3x3(columns: (nwu(x), nwu(y), nwu(z))))
+        return (SIMD4(q.imag.x, q.imag.y, q.imag.z, q.real), -SIMD3(x.z, y.z, z.z))
+    }
+
+    /// Android's orientation (azimuth, pitch, roll) of the phone flat with
+    /// its top to the west (Core Motion's identity: 270, 0, 0), to the
+    /// north (0) and turned clockwise to the east (90); of one tilted 60
+    /// degrees with its top to the west (270, -60, 0), also when its
+    /// attitude comes the other way round (conjugated), which only its
+    /// gravity tells apart
     func testOrientationDegrees() {
-        let q = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0, 1), gravity: SIMD3(0, 0, -1))
-        let o = MotionBridge.orientationDegrees(q)
-        XCTAssertEqual(o[0], 270, accuracy: 0.01)
-        XCTAssertEqual(o[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o[2], 0, accuracy: 0.01)
-        // the same attitude given the other way round: the gravity decides
-        let flipped = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0.7071068, 0.7071068),
-                                                   gravity: SIMD3(0, 0, -1))
-        let o2 = MotionBridge.orientationDegrees(flipped)
-        XCTAssertEqual(o2[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o2[2], 0, accuracy: 0.01)
+        func degrees(_ a: SIMD4<Double>, _ g: SIMD3<Double>) -> [Float] {
+            MotionBridge.orientationDegrees(MotionBridge.androidRotation(attitude: a, gravity: g))
+        }
+        func check(_ o: [Float], _ want: [Float], _ what: String) {
+            XCTAssertEqual(o[0], want[0], accuracy: 0.05, "\(what): azimuth \(o)")
+            XCTAssertEqual(o[1], want[1], accuracy: 0.05, "\(what): pitch \(o)")
+            XCTAssertEqual(o[2], want[2], accuracy: 0.05, "\(what): roll \(o)")
+        }
+        check(degrees(SIMD4(0, 0, 0, 1), SIMD3(0, 0, -1)), [270, 0, 0], "identity")
+        for (heading, azimuth) in [(0.0, Float(0)), (90, 90), (180, 180), (270, 270)] {
+            let a = Self.attitude(heading: heading, pitch: 0)
+            let o = degrees(a.q, a.gravity)
+            XCTAssertEqual(min(abs(o[0] - azimuth), 360 - abs(o[0] - azimuth)), 0, accuracy: 0.05,
+                           "flat, top to \(heading): azimuth \(o)")
+        }
+        let tilted = Self.attitude(heading: 270, pitch: 60)
+        check(degrees(tilted.q, tilted.gravity), [270, -60, 0], "tilted")
+        let conjugated = SIMD4(-tilted.q.x, -tilted.q.y, -tilted.q.z, tilted.q.w)
+        // the conjugate's up (its matrix's third row) is against the gravity here
+        let m = simd_matrix3x3(simd_quatd(ix: conjugated.x, iy: conjugated.y, iz: conjugated.z, r: conjugated.w))
+        XCTAssertLessThan(simd_dot(SIMD3(m.columns.0.z, m.columns.1.z, m.columns.2.z), -tilted.gravity), 0)
+        check(degrees(conjugated, tilted.gravity), [270, -60, 0], "tilted, conjugated")
     }
 
     // ---- the camera ----
