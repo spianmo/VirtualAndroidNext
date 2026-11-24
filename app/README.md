@@ -444,7 +444,8 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
   guest on the Simulator below, with the guest's adb forward on the
   device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
-  reaches on the same device, and `LibraryUITests` on the synthetic
+  reaches on the same device, `HomeUITests` (the Device tab with the
+  image, in English and Chinese), and `LibraryUITests` on the synthetic
   repository of `images/fixtures`, copied first into
   `tmp/uitest-repository` of the app's data container (the app cannot
   read the runner's bundle on an iPhone; `-VANRepositoryURL
@@ -1016,7 +1017,7 @@ catalog key), `verbatim:` variants take data:
 | `CardSection` | `(_ title:, footnote:) { rows }` | a header, a card, a footnote |
 | `CardDivider` | `(inset: Bool = true)` | between a card's rows, from the text on |
 | `Footnote` | `(_ text: LocalizedStringKey, color:)`, `(verbatim:color:)`, `(_ text: Text, color:)` | secondary small text |
-| `IconTile` | `(systemImage:style:)`, style `.accent`, `.destructive`, `.neutral`, `.warning` | an SF Symbol on a tinted rounded square |
+| `IconTile` | `(systemImage:style:)`, style `.accent`, `.destructive`, `.neutral`, `.warning` | an SF Symbol on a tinted rounded square (growing with the text up to half again its size) |
 | `UsageBar` | `(fraction:tint:)` | a thin bar of how full something is |
 | `ValueRow` | `(systemImage:title:value:progress:tile:valueIdentifier:) { accessory }` | tile, title, value, optional bar, a trailing accessory (under the text at accessibility sizes) |
 | `ToggleRow` | `(systemImage:title:isOn:footnote:tile:identifier:) { status }`, or `footnoteText: Text?` | tile, title, switch; a footnote under the title and an optional status line under it |
@@ -1193,8 +1194,9 @@ Works: live catalog from Google or the Tencent mirror with cache and offline
 fallback; grouping, filters, default selection; detail view; licence sheet
 with warnings; download with progress, pause and resume; SHA-1 verification
 and install; installed list with delete; storage usage; boot plan from
-`prepare` (boot.json format 2); settings for repository, RAM, userdata size
-and the launch options; on an iPhone 17 Pro Max (iOS 27.2) the stock API
+`prepare` (boot.json format 2); settings for repository, userdata size
+and the launch options, each device's vCPUs, RAM, host peripherals and
+backup on the Device tab; on an iPhone 17 Pro Max (iOS 27.2) the stock API
 37.0 r6 image boots in the app with SELinux enforcing on 4 vCPUs to the
 launcher, drawn on the phone's screen, and a tap on the launcher's Phone
 icon opens the dialer (`device-ui-test.sh`; times in
@@ -1204,9 +1206,12 @@ enforcing on 4 vCPUs to the launcher (a fresh instance in 37-40 s from
 Start, its second boot in 19-21 s, on a shared Mac at a load average of
 14-30), and
 the unit and UI tests pass there (`test.sh --simulator-only`, The guest
-on the Simulator): the library's, and the guest's with the dialer from a
-tap, text typed on the iOS keyboard (keys and pastes), a Pinyin
-composition shown and committed.
+on the Simulator): the library's, the Device tab's in English and
+Chinese (`HomeUITests`), and the guest's with the dialer from a tap, text
+typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
+and committed. The Device tab's cards and sheets and the Chinese text
+have run in the Simulator only, not on an iPhone (the memory slider's
+marks need an iPhone's memory limit).
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not

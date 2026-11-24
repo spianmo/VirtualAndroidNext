@@ -117,7 +117,8 @@ binaries' notices, and every embedded framework loaded on the device) and
 image boots in the app to Running, the launcher in a device screenshot, a
 UIKit tap on the launcher's Phone icon and a screenshot after it, text
 typed on the iOS keyboard, the app 60 s in the background and back, and
-the guest screen's checks of the Simulator's run; and
+the guest screen's checks of the Simulator's run; `HomeUITests`, the
+Device tab with the image in English and Chinese; and
 `LibraryUITests` on the synthetic repository, which the script copies into
 the app's container; `app/README.md`, The guest on the iPhone).
 
