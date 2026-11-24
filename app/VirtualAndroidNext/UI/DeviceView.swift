@@ -161,7 +161,8 @@ struct DeviceView: View {
                  + "microphone and the location the switches allow, and Motion & Fitness for the barometer; "
                  + "without them the guest shows its own test camera, records silence, gets no fix or no "
                  + "pressure. The motion sensors and the battery always reach the guest; the network waits for "
-                 + "the guest's Wi-Fi.")
+                 + "the guest's Wi-Fi, which shows limited connectivity where Google's servers are unreachable "
+                 + "though the internet works.")
         }
     }
 

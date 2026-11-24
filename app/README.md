@@ -626,7 +626,14 @@ to the run in progress.
   runtime/README.md, Sound).
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
-  1; runtime/README.md, The Wi-Fi); off, its radio finds no network.
+  1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
+  guest's first connection to a device on the local network brings iOS's
+  local network prompt (`NSLocalNetworkUsageDescription`); without it the
+  guest reaches the internet but no local device. Where Google's
+  `www.google.com` is unreachable, Android's HTTPS probe fails and the
+  Wi-Fi shows as connected without full internet (partial connectivity)
+  though the internet works; no guest setting turns the probe off (the
+  earlier VirtualAndroid turned it off).
 - Fingerprint: the guest screen's fingerprint button touches the guest's
   sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
   ID or Touch ID passed (or at once where neither is set up), finger 2
@@ -866,7 +873,7 @@ not run on an iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost, a
 capture made again after a runtime error), Core Motion's axes, rates and
 cost, Core Location, the permission prompts (the barometer's Motion &
-Fitness among them), the fingerprint button with
+Fitness and the local network's among them), the fingerprint button with
 Face ID, the microphone and speaker (latency, interruptions, routes, an
 engine's configuration change, a recording while the speaker starts and
 stops), the Wi-Fi over the phone's own networks, the haptics on a device
