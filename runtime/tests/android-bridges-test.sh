@@ -88,6 +88,16 @@
 #            the guest's clock (the host's call pushes a marker to the light
 #            sensor, which guest-probe light reads), and the keyboard's evdev
 #            shows each rumble's play
+#   fingerprint
+#            the guest's fingerprint HAL (fingerprint-service.ranchu) on the
+#            runtime's touches (van_vm_fingerprint_touch, the synthetic
+#            host's VAN_BRIDGES_FINGER_FILE): a PIN set (locksettings), a
+#            finger enrolled through Settings' enrolment (finger 1 touched
+#            whenever it asks for a touch; dumpsys fingerprint then has 1
+#            print) within 240 s; on the lock screen finger 2 is rejected
+#            (the HAL's onAuthenticationFailed, the keyguard stays) and
+#            finger 1 unlocks (onAuthenticationSucceeded, no keyguard
+#            within 10 s); then the PIN is cleared
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -134,7 +144,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate modem uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi vibrate fingerprint modem uwb health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -159,7 +169,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|vibrate|fingerprint|modem|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -212,10 +222,11 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
-stop_file=$scratch/stop-request
-rm -f "$stop_file"
+stop_file=$scratch/stop-request finger_file=$scratch/finger
+rm -f "$stop_file" "$finger_file"
 start=$(date +%s)
-VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_FINGER_FILE=$finger_file \
+	__EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -606,6 +617,89 @@ wait_uptime() {
 		before "$t" || fail "the guest's uptime did not reach $1 s"
 		sleep 5
 	done
+}
+
+# The synthetic host touches the fingerprint sensor with finger <id> for
+# half a second (its touch done)
+finger() {
+	local n t
+	n=$(grep -a -c "^van-run-bridges: fingerprint: finger $1 up" "$logs/kernel.log" || true)
+	echo "$1" >"$finger_file.tmp"
+	mv "$finger_file.tmp" "$finger_file"
+	t=$(( $(date +%s) + 10 ))
+	until [ "$(grep -a -c "^van-run-bridges: fingerprint: finger $1 up" "$logs/kernel.log" || true)" -gt "${n:-0}" ]; do
+		alive
+		before "$t" || fail "the host did not touch the fingerprint sensor with finger $1"
+		sleep 0.2
+	done
+}
+
+keyguard() { adb 'dumpsys window' | grep -o 'isKeyguardShowing=[a-z]*' | head -n 1 | cut -d= -f2; }
+# The HAL's successes in the guest's log buffer (logged at debug level,
+# which the run's logcat leaves out)
+hal_successes() {
+	adb "logcat -d | grep -c 'fingerprint-service.ranchu: .*onAuthenticationSucceeded'; true" | tr -d '\r\n'
+}
+
+stage_fingerprint() {
+	local t from touches=0 prints n0
+	[ "$(adb 'locksettings set-pin 1111' | tr -d '\r')" = "Pin set to '1111'" ] || fail "no PIN set for the enrolment"
+	adb 'am start -a android.settings.FINGERPRINT_ENROLL' >/dev/null
+	sleep 5
+	# Settings' enrolment: its PIN check, its introduction (MORE until I
+	# AGREE), then a touch whenever it asks for one, until DONE
+	t=$(( $(date +%s) + 240 ))
+	while :; do
+		alive
+		before "$t" || { cat "$out/ui.xml" >&2; fail "the enrolment did not end within 240 s ($touches touches)"; }
+		ui
+		if grep -q 'password_entry' "$out/ui.xml"; then
+			adb 'input text 1111; input keyevent 66' >/dev/null
+		elif grep -q -E 'text="(Touch the sensor|Lift, then touch again)"' "$out/ui.xml"; then
+			finger 1
+			touches=$((touches + 1))
+		elif tap DONE || tap Done; then
+			break
+		else
+			tap 'I AGREE' || tap 'I agree' || tap MORE || tap More || true
+		fi
+		sleep 3
+	done
+	prints=$(adb 'dumpsys fingerprint' | grep -o '"count":[0-9]*' | head -n 1)
+	say "fingerprint: enrolled with $touches touches ($prints)"
+	[ "$prints" = '"count":1' ] || fail "dumpsys fingerprint has no print after the enrolment"
+	# the lock screen: finger 2 rejected, finger 1 unlocks
+	adb 'input keyevent 26' >/dev/null
+	sleep 3
+	adb 'input keyevent 26' >/dev/null
+	t=$(( $(date +%s) + 20 ))
+	until [ "$(keyguard)" = true ]; do
+		alive
+		before "$t" || fail "no keyguard after the display went off and on"
+		sleep 1
+	done
+	sleep 2
+	from=$(wc -c <"$logs/logcat.log")
+	finger 2
+	sleep 3
+	[ "$(keyguard)" = true ] || fail "finger 2, never enrolled, unlocked the device"
+	tail -c +$((from + 1)) "$logs/logcat.log" | grep -a -q 'fingerprint-service.ranchu: .*onAuthenticationFailed' ||
+		fail "the HAL did not reject finger 2"
+	n0=$(hal_successes)
+	finger 1
+	t=$(( $(date +%s) + 10 ))
+	until [ "$(keyguard)" = false ]; do
+		alive
+		before "$t" || fail "finger 1 did not unlock the device within 10 s"
+		sleep 1
+	done
+	[ "$(hal_successes)" -gt "${n0:-0}" ] || fail "the HAL did not authenticate finger 1"
+	say "fingerprint: finger 2 rejected on the lock screen, finger 1 unlocked it"
+	adb 'locksettings clear --old 1111' >/dev/null
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	# Settings' enrolment took the front from Camera2: a later stage starts it again
+	camera_on=0
+	say "fingerprint: PASS"
 }
 
 stage_modem() {

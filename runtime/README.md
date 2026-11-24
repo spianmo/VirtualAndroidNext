@@ -915,7 +915,10 @@ stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
 `wifi.backend = slirp`, which the boot test passes as libvan_vm does),
-and a `vibrate` that logs each call with the host's realtime; its
+and a `vibrate` that logs each call with the host's realtime, and a
+fingerprint touch of half a second (`fingerprint_touch()`) each time the
+file `VAN_BRIDGES_FINGER_FILE` names appears, with the finger it names;
+its
 callbacks keep vm.h's rules (no I/O: its feeder thread writes their
 lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
@@ -990,6 +993,14 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
   (`getevent -t`) shows each rumble's play;
+- fingerprint: the guest's fingerprint HAL (`fingerprint-service.ranchu`)
+  on the runtime's touches: with a PIN set (`locksettings set-pin`),
+  Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`: its PIN
+  check, its introduction, then finger 1 touched whenever it asks) ends
+  within 240 s with one print in `dumpsys fingerprint`; on the lock screen
+  finger 2 is rejected (the HAL's `onAuthenticationFailed`, the keyguard
+  stays) and finger 1 unlocks within 10 s (`onAuthenticationSucceeded`);
+  the PIN is cleared after it;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
