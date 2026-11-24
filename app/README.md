@@ -491,8 +491,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   power are what `UIDevice` says (the Simulator's: unknown, 100 % on AC);
   the runtime set the guest's `vibrate_input_devices` to 1, and a guest
   vibration (`cmd vibrator_manager synced oneshot`), forwarded to the
-  input devices, shows on the guest screen as "1 vibration";
-  the licences screen (`android.settings.LICENSE`) opens in the HTML
+  input devices, shows on the guest screen as "1 vibration"; 4 s recorded
+  as root on the guest's sound card (`tinycap`, card 0 device 0, the
+  board's virtio-snd that its audio HAL uses) are the app's microphone,
+  the Simulator's 300 Hz tone (RMS of at least 1000, at least half the
+  power at 300 Hz), and 2 s of a constant level played there
+  (`tinyplay`) reach the app's speaker (the guest screen's "s of sound"
+  up by at least 1.5 s); the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
   screenshot). Both tests allow a permission prompt if one shows
   (`GuestStart`). `test.sh` then reads the result bundle
@@ -593,18 +598,27 @@ to the run in progress.
 - Battery (`BatteryBridge`): `UIDevice`'s level and state (charging,
   full) at the start and at each change (`van_vm_battery_set()`, which
   later runs keep); unknown (the Simulator) shows as 100 % on AC.
-- Audio (`AudioBridge`): the guest's streams (`audio_stream`) start an
-  `AVAudioEngine`: the speaker pulls the guest's S16 frames on the render
-  thread (`van_vm_audio_read()`, real-time safe, silence for what is
-  missing), the microphone's tap converts to the stream's rate and
-  channels and pushes them (`van_vm_audio_write()`); the session is
-  `.playAndRecord` (speaker default, Bluetooth) while the microphone
-  records, else `.playback` mixing with others, with a 5 ms buffer;
-  interruptions, route and configuration changes start the engines again.
-  In the Simulator the microphone is a 300 Hz tone unless
-  `-VANSimulatorMic YES` (Debug builds) asks for the Mac's. The streams
-  are the board's sound card's (virtio-snd, from API 33: the guest's
-  audio HAL plays and records through it; runtime/README.md, Sound).
+- Audio (`AudioBridge`): each of the guest's streams (`audio_stream`)
+  starts its own `AVAudioEngine`: the speaker pulls the guest's S16
+  frames on the render thread (`van_vm_audio_read()`, real-time safe,
+  silence for what is missing), the microphone's tap converts to the
+  stream's rate and channels and pushes them (`van_vm_audio_write()`); a
+  stream's start or stop changes only its own engine (the guest's sounds
+  start and stop the speaker often; a recording runs on), and both stop
+  only when the session's category changes or it ends. The session is
+  `.playAndRecord` (speaker default, Bluetooth; haptics and system sounds
+  allowed while recording, so the guest's vibrations are felt) while the
+  microphone records, else `.playback` mixing with others, with a 5 ms
+  buffer; after an interruption or a route change the engines that
+  stopped start again, an engine's configuration change makes that engine
+  again, a media services reset both. In the Simulator the microphone is
+  a 300 Hz tone unless `-VANSimulatorMic YES` (Debug builds) asks for the
+  Mac's. The guest screen's status shows the seconds of the guest's sound
+  the speaker played since the start (its frames that were not silent);
+  `session.log` has each engine's starts, the frames pulled and taken at
+  the end. The streams are the board's sound card's (virtio-snd, from API
+  33: the guest's audio HAL plays and records through it;
+  runtime/README.md, Sound).
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
   1; runtime/README.md, The Wi-Fi); off, its radio finds no network.
@@ -838,12 +852,18 @@ stops it when the app ends; iOS suspends it: H1). The host bridges pass
 `GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
 location, the accelerometer of the turned Simulator with the guest screen
 portrait, the battery, the time zone, a guest vibration at the app's
-haptics, the WebView licences without an ANR); not run on an iPhone yet:
-the real cameras (orientation, the front camera's mirroring, cost), Core
-Motion's axes and rates, Core Location, the permission prompts, the
-fingerprint button with Face ID, the microphone and speaker (latency,
-interruptions, routes), the Wi-Fi over the phone's own networks, the
-haptics on a device that has them.
+haptics, the app's microphone and speaker on the guest's sound card, the
+WebView licences without an ANR; not the fingerprint button, the network
+switch or the Wi-Fi: the build server's bridges boot test enrols a finger
+and unlocks with it through the runtime's touch and checks the Wi-Fi);
+not run on an iPhone yet:
+the real cameras (orientation, the front camera's mirroring, cost), Core Motion's axes, rates and
+cost, Core Location, the permission prompts (the barometer's Motion &
+Fitness among them), the fingerprint button with
+Face ID, the microphone and speaker (latency, interruptions, routes, an
+engine's configuration change, a recording while the speaker starts and
+stops), the Wi-Fi over the phone's own networks, the haptics on a device
+that has them (while the microphone records too).
 The download path is not
 tested on the device with the full image (the pushed image is). Downloads
 run in a foreground URLSession: leaving the app for long can interrupt a

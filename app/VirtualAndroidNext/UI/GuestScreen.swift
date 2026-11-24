@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The running guest, full screen: its display (frames and touches,
-// GuestDisplayUIView) between a status bar (the state, the boot time and
-// the guest's vibrations the haptics played, Stop, a menu with the log bundle, the readback screenshot and the
-// host's clipboard pasted) and the Android navigation keys (Back, Home,
+// GuestDisplayUIView) between a status bar (the state, the boot time, the
+// guest's vibrations the haptics played and the seconds of its sound the
+// speaker played, Stop, a menu with the log bundle, the readback
+// screenshot and the host's clipboard pasted) and the Android navigation keys (Back, Home,
 // Recents: the virtio keyboard's keys) with the fingerprint sensor (a
 // touch, checked with Face ID or Touch ID where the device has it set up)
 // and the keyboard's toggle (text to the guest, GuestTextInput; the input
@@ -118,6 +119,7 @@ struct GuestScreen: View {
         if session.vibrations > 0 {
             parts.append(session.vibrations == 1 ? "1 vibration" : "\(session.vibrations) vibrations")
         }
+        if session.soundSeconds >= 0.1 { parts.append(String(format: "%.1f s of sound", session.soundSeconds)) }
         return parts.isEmpty ? "Android in this app" : parts.joined(separator: " · ")
     }
 

@@ -161,6 +161,12 @@ final class GuestSession: ObservableObject {
     @Published private(set) var peripheralPlan: GuestPeripheralPlan?
     /// The guest's vibrations the haptics played since the last start
     @Published private(set) var vibrations = 0
+    /// Seconds of the guest's sound the speaker played since the last
+    /// start (its frames that were not silent; updated each second while
+    /// the guest runs)
+    @Published private(set) var soundSeconds: Double = 0
+    private var soundBase: Double = 0
+    private var soundWatch: Task<Void, Never>?
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
 
@@ -241,6 +247,8 @@ final class GuestSession: ObservableObject {
         configuration = config
         bootSeconds = nil
         vibrations = 0
+        soundBase = bridges.audio.soundSeconds
+        soundSeconds = 0
         phase = .starting
         detail = "Preparing the instance"
         preparing = true
@@ -476,9 +484,21 @@ final class GuestSession: ObservableObject {
             }
             startReadback()
         }
+        if phase == .running, soundWatch == nil {
+            soundWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self else { return }
+                    let s = self.bridges.audio.soundSeconds - self.soundBase
+                    if abs(s - self.soundSeconds) >= 0.05 { self.soundSeconds = s }
+                }
+            }
+        }
         if phase != .running {
             readback?.cancel()
             readback = nil
+            soundWatch?.cancel()
+            soundWatch = nil
         }
     }
 

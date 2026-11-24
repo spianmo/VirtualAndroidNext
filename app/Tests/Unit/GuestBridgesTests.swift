@@ -321,6 +321,56 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual((0..<8).map { both[$0] }, [0.5, -0.5, 0, 0, 0, 0, 0, 0])
     }
 
+    /// The engines a stream's change touches: its own direction's only;
+    /// both when the session's category changes (the microphone starts or
+    /// stops recording) or nothing is wanted
+    func testEngineChange() {
+        typealias C = AudioBridge.EngineChange
+        let s48 = AudioBridge.Stream(rate: 48000, channels: 2), s44 = AudioBridge.Stream(rate: 44100, channels: 2)
+        let m48 = AudioBridge.Stream(rate: 48000, channels: 1)
+        func change(_ running: (AudioBridge.Stream?, AudioBridge.Stream?), _ records: Bool,
+                    _ want: (AudioBridge.Stream?, AudioBridge.Stream?), _ wantRecords: Bool) -> C {
+            AudioBridge.engineChange(running: running, records: records, want: want, wantRecords: wantRecords)
+        }
+        // the guest's sounds start and stop the speaker while the microphone records: it runs on
+        XCTAssertEqual(change((nil, m48), true, (s48, m48), true), C(startSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (nil, m48), true), C(stopSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (s44, m48), true), C(stopSpeaker: true, startSpeaker: true))
+        // the microphone stops or starts recording while the speaker plays: the category changes
+        XCTAssertEqual(change((s48, m48), true, (s48, nil), false), C(stopSpeaker: true, stopMic: true, startSpeaker: true))
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), true), C(stopSpeaker: true, startSpeaker: true, startMic: true))
+        // a synthetic microphone records nothing: neither direction touches the other
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), false), C(startMic: true))
+        XCTAssertEqual(change((s48, m48), false, (nil, m48), false), C(stopSpeaker: true))
+        // the same streams: nothing; nothing wanted: everything stops
+        XCTAssertEqual(change((s48, m48), true, (s48, m48), true), C())
+        XCTAssertEqual(change((s48, m48), true, (nil, nil), false), C(stopSpeaker: true, stopMic: true))
+        XCTAssertEqual(change((nil, nil), false, (nil, nil), false), C())
+    }
+
+    /// The guest's sounds start and stop the speaker three times while the
+    /// microphone takes: the speaker's engine starts each time, the
+    /// microphone's (where it is the synthetic tone) once
+    func testSpeakerChangesKeepTheMicrophone() {
+        let box = GuestSinkBox()
+        box.sink = RecordingSink()
+        let audio = AudioBridge(output: box)
+        audio.setTakes(speaker: true, microphone: true)
+        audio.stream(.microphone, on: true, rate: 48000, channels: 1)
+        for _ in 0..<3 {
+            audio.stream(.speaker, on: true, rate: 48000, channels: 2)
+            audio.settle()
+            audio.stream(.speaker, on: false, rate: 0, channels: 0)
+            audio.settle()
+        }
+        let c = audio.counts
+        XCTAssertEqual(c.speakerStarts, 3)
+        if audio.microphoneSynthetic {
+            XCTAssertEqual(c.microphoneStarts, 1, "the microphone ran on")
+        }
+        audio.stopAllNow()
+    }
+
     /// The Simulator's microphone: a tone, every channel the same, its
     /// phase carried from one block to the next
     func testTone() {
