@@ -333,6 +333,15 @@ def main() -> int:
                ["modem", write(d, "ports-empty.txt", LOG_PORTS + LOG_NO_MODEM + (
                    "11-24 02:06:54.100   438   438 E radio-service.ranchu: 'vendor.qemu.vport.modem' is empty\n")),
                 no_crash, ports_props, ports_props], "ANR com.android.phone x1")
+        expect("modem: another HAL's crash loop", 0,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-bt.txt", PROPS_PORTS.replace(
+                   "[sys.init.updatable_crashing]: []", "[sys.init.updatable_crashing]: [1]\n"
+                   "[sys.init.updatable_crashing_process_name]: [vendor.bluetooth-default]"))])
+        expect("modem: its crash loop", 1,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-radio.txt", PROPS_PORTS.replace(
+                   "[sys.init.updatable_crashing]: []", "[sys.init.updatable_crashing]: [1]\n"
+                   "[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]"))],
+               "sys.init.updatable_crashing 1 (vendor.radio-ranchu)")
         expect("modem: a tombstone", 1,
                ["modem", ports_log,
                 write(d, "crash-radio.txt", "11-24 02:09:20.234  2  2 F DEBUG   : Cmdline: "

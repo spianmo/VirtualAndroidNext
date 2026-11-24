@@ -770,9 +770,11 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
-  started once and has the same pid, no tombstone of it,
-  `gsm.sim.state` is ABSENT, `sys.init.updatable_crashing` is not set,
-  and `com.android.phone` neither ANRs nor waits for the radio services;
+  started once and has the same pid (the properties read as root: the
+  vendor services' `init.svc.*` are not the shell's), no tombstone of
+  it, `gsm.sim.state` is ABSENT, `sys.init.updatable_crashing` is not
+  set for it, and `com.android.phone` neither ANRs nor waits for the
+  radio services;
 - uwb: from 240 s of guest uptime on, the UWB stack initialized on the
   extension's controller (`UwbServiceCore: Initialization success`,
   `vendor.uwb_hal` running), no bug report, no SIGSYS of

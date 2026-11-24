@@ -47,8 +47,9 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         running with the same pid in both captures, started at most once and
         never ended in the log, no tombstone of it, no "is empty" or "Can't
         init the host channel"; gsm.sim.state ABSENT;
-        sys.init.updatable_crashing not set; com.android.phone neither ANRs
-        nor waits for the radio services
+        sys.init.updatable_crashing not set for it; com.android.phone
+        neither ANRs nor waits for the radio services (the getprop captures
+        as root: the vendor services' init.svc.* are not the shell's)
     bridges-check.py uwb <logcat> <crash log> <getprop>
         the UWB stack on the runtime's controller: UwbServiceCore's
         "Initialization success", vendor.uwb_hal running; no UWB enable
@@ -484,9 +485,10 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     sim = p1.get("gsm.sim.state", "")
     if sim != "ABSENT":
         problems.append(f"gsm.sim.state is {sim!r}, not ABSENT")
-    if p1.get("sys.init.updatable_crashing", ""):
-        problems.append(f"sys.init.updatable_crashing {p1['sys.init.updatable_crashing']} "
-                        f"({p1.get('sys.init.updatable_crashing_process_name', '')})")
+    # (another HAL's crash loop, Bluetooth's without a controller, sets it too)
+    crashing = p1.get("sys.init.updatable_crashing_process_name", "")
+    if p1.get("sys.init.updatable_crashing", "") and crashing == RADIO:
+        problems.append(f"sys.init.updatable_crashing {p1['sys.init.updatable_crashing']} ({crashing})")
     anrs = len(re.findall(r"ActivityManager: ANR in com\.android\.phone\b", log))
     if anrs:
         problems.append(f"ANR com.android.phone x{anrs}")

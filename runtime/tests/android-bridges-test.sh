@@ -39,7 +39,7 @@
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
 #            pid, no tombstone of it, gsm.sim.state ABSENT,
-#            sys.init.updatable_crashing not set, no ANR of
+#            sys.init.updatable_crashing not set for it, no ANR of
 #            com.android.phone and no wait of it for the radio services
 #   uwb      from 240 s of guest uptime on: the UWB stack initialized on
 #            the runtime's controller (UwbServiceCore "Initialization
@@ -451,13 +451,13 @@ wait_uptime() {
 
 stage_modem() {
 	local t=$(( $(date +%s) + 60 ))
-	adb 'getprop' >"$out/modem-props-0.txt"
+	adb 'su 0 getprop' >"$out/modem-props-0.txt"
 	wait_uptime 240
 	while before "$t"; do
 		alive
 		sleep 5
 	done
-	adb 'getprop' >"$out/modem-props-1.txt"
+	adb 'su 0 getprop' >"$out/modem-props-1.txt"
 	adb 'logcat -b crash -d' >"$out/modem-crash.txt"
 	alive
 	python3 -I -B "$check" modem "$logs/logcat.log" "$out/modem-crash.txt" "$out/modem-props-0.txt" \
@@ -467,7 +467,7 @@ stage_modem() {
 
 stage_uwb() {
 	wait_uptime 240
-	adb 'getprop' >"$out/uwb-props.txt"
+	adb 'su 0 getprop' >"$out/uwb-props.txt"
 	adb 'logcat -b crash -d' >"$out/uwb-crash.txt"
 	alive
 	python3 -I -B "$check" uwb "$logs/logcat.log" "$out/uwb-crash.txt" "$out/uwb-props.txt" || fail "uwb"
