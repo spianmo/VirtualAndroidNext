@@ -368,8 +368,9 @@ final class MotionBridge: @unchecked Sendable {
     }
 
     // The Simulator: gravity from the device's physical orientation, pushed
-    // when it changes and once a second (the guest reports the latest value
-    // at its own period)
+    // when it changes and once a second, the orientation read again then
+    // (a turn whose notification did not come is not missed for long; the
+    // guest reports the latest value at its own period)
     private func reconfigureSynthetic(_ s: [GuestSensor: UInt32]) {
         if s[.acceleration] != nil {
             guard synthTimer == nil else { return }
@@ -378,7 +379,15 @@ final class MotionBridge: @unchecked Sendable {
             }
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
             timer.schedule(deadline: .now() + .milliseconds(100), repeating: .seconds(1))
-            timer.setEventHandler { [weak self] in self?.emitSynthetic() }
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if !self.orientationChanged() { self.emitSynthetic() }
+                    }
+                }
+            }
             timer.resume()
             synthTimer = timer
         } else if let timer = synthTimer {
@@ -398,7 +407,7 @@ final class MotionBridge: @unchecked Sendable {
             device.beginGeneratingDeviceOrientationNotifications()
             orientationObserver = NotificationCenter.default.addObserver(
                 forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.orientationChanged() }
+                    MainActor.assumeIsolated { _ = self?.orientationChanged() }
                 }
             orientationChanged()
         } else if let o = orientationObserver {
@@ -408,8 +417,11 @@ final class MotionBridge: @unchecked Sendable {
         }
     }
 
+    /// The device's orientation read again: true when it changed (and was
+    /// pushed)
     @MainActor
-    private func orientationChanged() {
+    @discardableResult
+    private func orientationChanged() -> Bool {
         let o: DeviceOrientation
         switch UIDevice.current.orientation {
         case .portrait: o = .portrait
@@ -425,6 +437,7 @@ final class MotionBridge: @unchecked Sendable {
         if o != .unknown { orientation = o }
         lock.unlock()
         if changed { emitSynthetic() }
+        return changed
     }
 
     private func emitSynthetic() {
