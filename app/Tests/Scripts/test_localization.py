@@ -8,10 +8,11 @@ with other format specifiers, an English plural variation with other
 specifiers, a literal joined with +, one in a ternary, one in no localizing
 call, one passed as verbatim: without the mark, a key the compiler
 extracted that the catalog lacks, and a catalog entry no source has
-(stale). A literal on a line marked i18n-verbatim, one to an app function
-that takes a LocalizedStringKey, and a missing key of the guest screen's
-files (left to its branch) or of a test target's source pass. Bad arguments
-exit 2.
+(stale), also one of the guest screen's files. A literal on a line marked
+i18n-verbatim, one to an app function that takes a LocalizedStringKey, a
+literal of the bridges' or the guest screen's files (left to them: the
+session log's lines) and a missing key of a test target's source pass. Bad
+arguments exit 2.
 
 usage: test_localization.py --source <checkout>
 """
@@ -97,7 +98,7 @@ def main():
     rc, out = run("--source", source)
     check("the checkout's catalogs and sources pass", rc == 0, out)
 
-    def app(name, strings=None, swift=SWIFT, extra_swift=None, objects=None):
+    def app(name, strings=None, swift=SWIFT, extra_swift=None, objects=None, files=None):
         """A made-up checkout; returns its arguments for the script"""
         root = os.path.join(work, name)
         support = os.path.join(root, "app", "VirtualAndroidNext", "Support")
@@ -111,6 +112,11 @@ def main():
                       ensure_ascii=False)
         with open(os.path.join(ui, "Probe.swift"), "w", encoding="utf-8") as f:
             f.write(swift + (extra_swift or ""))
+        for rel, text in (files or {}).items():
+            path = os.path.join(root, "app", "VirtualAndroidNext", rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
         args = ["--source", root]
         if objects is not None:
             obj = os.path.join(root, "obj")
@@ -159,10 +165,16 @@ def main():
     check("a stale catalog entry fails", *problems(
         "stale", "'Back up device data' is stale",
         objects=[("UI/Probe.swift", [k for k in all_keys if k != "Back up device data"])]))
-    ok, out = problems("guest", None, objects=[("UI/Probe.swift", all_keys),
-                                               ("UI/GuestScreen.swift", ["Export log bundle"]),
-                                               ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
-    check("a missing key of the guest screen's files or of a test's source passes", ok, out)
+    check("a missing key of the guest screen's files fails", *problems(
+        "guest-key", "'Export log bundle' (from UI/GuestScreen.swift) is not in the catalog",
+        objects=[("UI/Probe.swift", all_keys), ("UI/GuestScreen.swift", ["Export log bundle"])]))
+    ok, out = problems("test-key", None, objects=[("UI/Probe.swift", all_keys),
+                                                  ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
+    check("a missing key of a test's source passes", ok, out)
+    log_line = 'func l(_ on: Bool) -> String { on ? "The speaker is on" : "The speaker is off" }\n'
+    ok, out = problems("left", None, files={"Bridges/Probe.swift": log_line, "UI/GuestScreen.swift": log_line})
+    check("a literal of the bridges' or the guest screen's files passes", ok, out)
+    check("the same literal elsewhere fails", *problems("not-left", "is not localized", extra_swift=log_line))
 
     rc, out = run("--source", os.path.join(work, "none"))
     check("a checkout without the app exits 2", rc == 2, out)

@@ -467,6 +467,27 @@
         }
       }
     },
+    "A button of the guest screen's panel touches Android's sensor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机屏幕面板上的按钮触碰 Android 的传感器"
+          }
+        }
+      }
+    },
+    "A button of the guest screen's panel touches Android's sensor after %@" : {
+      "comment" : "Device features; Face ID or Touch ID",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机屏幕面板上的按钮在 %@ 验证后触碰 Android 的传感器"
+          }
+        }
+      }
+    },
     "A new display applies at the guest's next start (Restart)." : {
       "comment" : "The Android section's footer",
       "extractionState" : "manual",
@@ -552,6 +573,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有标签"
+          }
+        }
+      }
+    },
+    "Always on" : {
+      "comment" : "Device features: a feature without a switch",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终开启"
           }
         }
       }
@@ -644,6 +676,93 @@
         }
       }
     },
+    "Android's GPS follows this %@'s location. Off: Android gets no fix." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 GPS 跟随此 %@ 的位置。关闭后，Android 得不到定位。"
+          }
+        }
+      }
+    },
+    "Android's Wi-Fi reaches the internet through this %@'s connection. Where Google cannot be reached, Android marks the Wi-Fi as limited; it works all the same. Off: Android has no network." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。在无法访问 Google 的地方，Android 会把 Wi-Fi 标为受限，但照常可用。关闭后，Android 没有网络。"
+          }
+        }
+      }
+    },
+    "Android's accelerometer, gyroscope, magnetometer and barometer follow this %@'s." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的加速度计、陀螺仪、磁力计和气压计跟随此 %@ 的传感器。"
+          }
+        }
+      }
+    },
+    "Android's apps record from this %@'s microphone. Off: they record silence." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 App 通过此 %@ 的麦克风录音。关闭后，录到的只有静音。"
+          }
+        }
+      }
+    },
+    "Android's camera apps see this %@'s back and front cameras. Off: Android shows its own test picture." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的相机 App 使用此 %@ 的后置和前置摄像头。关闭后，Android 显示它自带的测试画面。"
+          }
+        }
+      }
+    },
+    "Android's copies reach iOS; the guest screen's settings paste iOS's text into Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中复制的内容会进入 iOS；虚拟机屏幕的设置可把 iOS 的文本粘贴到 Android"
+          }
+        }
+      }
+    },
+    "Android's sound plays on this %@, as its other apps' does." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。"
+          }
+        }
+      }
+    },
+    "Android's vibrations play as this %@'s haptics." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的振动由此 %@ 的触感引擎播放。"
+          }
+        }
+      }
+    },
     "Archive" : {
       "localizations" : {
         "zh-Hans" : {
@@ -720,12 +839,32 @@
         }
       }
     },
+    "Battery" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电池"
+          }
+        }
+      }
+    },
     "Binder" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Binder"
+          }
+        }
+      }
+    },
+    "Bluetooth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蓝牙"
           }
         }
       }
@@ -894,6 +1033,16 @@
         }
       }
     },
+    "Camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机"
+          }
+        }
+      }
+    },
     "Cancel" : {
       "comment" : "Power menu: keep the guest running",
       "localizations" : {
@@ -1006,6 +1155,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目录缓存"
+          }
+        }
+      }
+    },
+    "Cellular" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蜂窝网络"
           }
         }
       }
@@ -1282,6 +1441,17 @@
         }
       }
     },
+    "Device features" : {
+      "comment" : "Device tab: the card of the host's peripherals",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备功能"
+          }
+        }
+      }
+    },
     "Diagnostics" : {
       "comment" : "A section of the guest settings",
       "extractionState" : "manual",
@@ -1388,6 +1558,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "进行中的下载"
+          }
+        }
+      }
+    },
+    "Each switch applies at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每个开关在下次启动时生效。"
           }
         }
       }
@@ -1501,6 +1681,16 @@
         }
       }
     },
+    "Fingerprint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指纹"
+          }
+        }
+      }
+    },
     "Fit this screen" : {
       "comment" : "Resolution sheet: the display that fills the guest screen",
       "localizations" : {
@@ -1508,6 +1698,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
+    "Follows this %@'s charge and charging" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随此 %@ 的电量和充电状态"
+          }
+        }
+      }
+    },
+    "Follows this %@'s, set at each start" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随此 %@，每次启动时设定"
           }
         }
       }
@@ -1695,6 +1907,26 @@
         }
       }
     },
+    "In use by Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在使用"
+          }
+        }
+      }
+    },
+    "In use until Android stops" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中，直到 Android 停止"
+          }
+        }
+      }
+    },
     "Index" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1838,6 +2070,16 @@
         }
       }
     },
+    "Location" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置"
+          }
+        }
+      }
+    },
     "Made at the first start" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1859,6 +2101,16 @@
         }
       }
     },
+    "Microphone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风"
+          }
+        }
+      }
+    },
     "More than the runtime can give now: Android would start with %@." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1869,12 +2121,32 @@
         }
       }
     },
+    "Motion sensors" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运动传感器"
+          }
+        }
+      }
+    },
     "New device data" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "新设备数据"
+          }
+        }
+      }
+    },
+    "No SIM: the modem answers, without a carrier" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
           }
         }
       }
@@ -1934,6 +2206,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无：使用镜像自身的属性。"
+          }
+        }
+      }
+    },
+    "Not in this run: from the next start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次运行未使用：从下次启动起生效"
           }
         }
       }
@@ -1999,6 +2281,16 @@
         }
       }
     },
+    "Off in iOS Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在 iOS“设置”中关闭"
+          }
+        }
+      }
+    },
     "Off: the profile's mode, enforcing by default" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2040,12 +2332,32 @@
         }
       }
     },
+    "On, without a radio: Android's Bluetooth reaches no device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，但没有射频：Android 的蓝牙连不到任何设备"
+          }
+        }
+      }
+    },
     "Open Images" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开“镜像”"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开“设置”"
           }
         }
       }
@@ -2803,6 +3115,16 @@
         }
       }
     },
+    "Speaker" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扬声器"
+          }
+        }
+      }
+    },
     "Start" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3404,6 +3726,16 @@
         }
       }
     },
+    "Time zone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "时区"
+          }
+        }
+      }
+    },
     "Timeout multiplier" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3438,6 +3770,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按住可打开最近任务"
+          }
+        }
+      }
+    },
+    "Touch the fingerprint sensor" : {
+      "comment" : "Guest screen's panel: the fingerprint button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触碰指纹传感器"
           }
         }
       }
@@ -3585,6 +3928,16 @@
         }
       }
     },
+    "Vibration" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "振动"
+          }
+        }
+      }
+    },
     "Virtual device" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3701,6 +4054,16 @@
         }
       }
     },
+    "Wi-Fi network" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi-Fi 网络"
+          }
+        }
+      }
+    },
     "Without the boot animation Android spends no time drawing it. Applies at the next start." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3810,6 +4173,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "客户机 %1$lld，宿主 %2$lld"
+          }
+        }
+      }
+    },
+    "iOS asks at the next start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时 iOS 会询问"
           }
         }
       }

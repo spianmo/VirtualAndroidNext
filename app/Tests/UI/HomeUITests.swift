@@ -8,7 +8,8 @@
 // scripts/test.sh put into the app's store (VAN_UI_GUEST_IMAGE, the
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
-// does not, the Resolution sheet chooses another display, the Backup
+// does not, the Resolution sheet chooses another display, the Device
+// features card has its switches and its rows without one, the Backup
 // switch turns, Erase asks first and Cancel keeps the data. The device's
 // vCPUs, display and backup switch are put back as they were, also when a
 // step fails (a teardown block; GuestUITests boots the same device). Every
@@ -35,16 +36,18 @@ final class HomeUITests: XCTestCase {
             switch self {
             case .english:
                 Labels(deviceTab: "Device", start: "Start", virtualMachine: "Virtual machine", save: "Save",
-                       cancel: "Cancel", eraseTitle: "Erase this device?", openImages: "Open Images")
+                       cancel: "Cancel", eraseTitle: "Erase this device?", openImages: "Open Images",
+                       deviceFeatures: "Device features")
             case .chinese:
                 Labels(deviceTab: "设备", start: "启动", virtualMachine: "虚拟机", save: "保存",
-                       cancel: "取消", eraseTitle: "要抹掉此设备吗？", openImages: "打开“镜像”")
+                       cancel: "取消", eraseTitle: "要抹掉此设备吗？", openImages: "打开“镜像”",
+                       deviceFeatures: "设备功能")
             }
         }
     }
 
     struct Labels: Sendable {
-        var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages: String
+        var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages, deviceFeatures: String
     }
 
     /// What testDeviceTab changes and puts back
@@ -352,6 +355,24 @@ final class HomeUITests: XCTestCase {
         XCTAssertNotEqual(resolution.label, size, "the display chosen")
         let skin = otherID.dropFirst("resolution.".count).split(separator: "x")
         XCTAssertTrue(skin.allSatisfy { resolution.label.contains($0) }, "\(resolution.label): \(otherID)")
+
+        // Device features: the host peripherals' switches, the features
+        // without one
+        let camera = app.switches["device.peripheral.camera"]
+        scrollTo(app, camera)
+        XCTAssertTrue(app.staticTexts[labels.deviceFeatures].exists, "the Device features header")
+        for id in ["device.peripheral.microphone", "device.peripheral.location", "device.peripheral.network"] {
+            XCTAssertTrue(app.switches[id].exists, id)
+        }
+        XCTAssertTrue(element(app, "device.peripheral.speaker").exists, "the speaker, always on")
+        shot("device features", language)
+        let bluetooth = element(app, "device.feature.bluetooth")
+        scrollTo(app, bluetooth)
+        for id in ["device.feature.battery", "device.feature.fingerprint", "device.feature.clipboard",
+                   "device.feature.timezone", "device.feature.cellular"] {
+            XCTAssertTrue(element(app, id).exists, id)
+        }
+        shot("device features without switches", language)
 
         // Backup: the switch turns (back at the end)
         let backup = app.switches["device.backup"]

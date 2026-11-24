@@ -9,11 +9,11 @@ catalogs  every key of the String Catalogs (Support/Localizable.xcstrings,
           and English plural variations, where a key has them, are
           translated and keep its specifiers.
 swift     no Swift file of the app outside the guest screen's (localized
-          by its own contract), the guest session's (the session log and
-          the runtime's texts, shared with the macOS viewer) and the host
-          bridges' (their session-log lines, shared with the viewer) has a
-          natural-language string literal where SwiftUI or Foundation would
-          not localize it: a literal counts when it is the unlabeled argument
+          by its own contract: README.md, Guest screen), the guest
+          session's (the session log and the runtime's texts, shared with
+          the macOS viewer) and the host bridges' (their session-log lines,
+          shared with the viewer) has a natural-language string literal
+          where SwiftUI or Foundation would not localize it: a literal counts when it is the unlabeled argument
           (or one of a few title labels) of a localizing call (Text,
           Button, Label, String(localized:), LocalizedStringResource, the
           app's components, ...); a literal joined with `+`, in a ternary
@@ -23,7 +23,7 @@ swift     no Swift file of the app outside the guest screen's (localized
 keys      with --stringsdata (a build's object directory): every key of the
           Localizable table the compiler extracted from the app's Swift
           files (the .stringsdata of sources below app/VirtualAndroidNext,
-          the guest screen's files left out like above) is in
+          the guest screen's and the bridges' among them) is in
           Localizable.xcstrings, and every entry of the catalog is a key
           some source of the app has (none stale). This is the check of the
           types the literal check cannot see.
@@ -43,16 +43,15 @@ from pathlib import Path
 LANGUAGE = "zh-Hans"
 SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@dDuUxXoOfeEgGcCsSpaA%])")
 
-# the guest screen (its own contract) and the guest session (logs, the
-# viewer): neither check
-EXCLUDED = (
+# Files the literal check leaves out (the keys they localize are checked):
+# the guest screen (its own contract), the guest session and the host
+# bridges (the session log's lines and the runtime's texts, shared with the
+# macOS viewer)
+LITERALS_EXCLUDED = (
     "UI/GuestScreen.swift", "UI/GuestControlPanel.swift", "UI/GuestSettingsSheet.swift",
-    "UI/GuestDisplayUIView.swift", "UI/GuestTextInput.swift", "Guest/", "GuestVM/",
+    "UI/GuestDisplayUIView.swift", "UI/GuestTextInput.swift", "Guest/", "GuestVM/", "Bridges/",
     "App/EmbeddedRuntimeCheck.swift",
 )
-# the host bridges (shared with the viewer): their literals are the session
-# log's lines; the keys they localize are checked
-LITERALS_EXCLUDED = ("Bridges/",)
 # SwiftUI's and Foundation's calls whose unlabeled literal (or one of a few
 # title labels) is a localized key; the app's own come from its
 # declarations (parameters of type LocalizedStringKey, LocalizedStringResource
@@ -323,7 +322,7 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
     own = declared(list(texts.values()))
     for f in files:
         rel = f.relative_to(root).as_posix()
-        if excluded(rel) or excluded(rel, LITERALS_EXCLUDED):
+        if excluded(rel):
             continue
         text = texts[f]
         lines = text.split("\n")
@@ -368,8 +367,8 @@ def extracted(objroot: Path, app: Path) -> dict[str, set[str]]:
     return keys
 
 
-def excluded(rel: str, paths: tuple[str, ...] = EXCLUDED) -> bool:
-    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in paths)
+def excluded(rel: str) -> bool:
+    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in LITERALS_EXCLUDED)
 
 
 def check_keys(catalog: Path, keys: dict[str, set[str]]) -> list[str]:
@@ -379,9 +378,8 @@ def check_keys(catalog: Path, keys: dict[str, set[str]]) -> list[str]:
         return [f"{catalog}: cannot read: {e}"]
     problems = []
     for key, files in sorted(keys.items()):
-        own = sorted(f for f in files if not excluded(f))
-        if key and own and key not in strings:
-            problems.append(f"{catalog.name}: {key!r} (from {', '.join(own)}) is not in the catalog")
+        if key and key not in strings:
+            problems.append(f"{catalog.name}: {key!r} (from {', '.join(sorted(files))}) is not in the catalog")
     for key in sorted(strings):
         if key not in keys:
             problems.append(f"{catalog.name}: {key!r} is stale: no source of the app has it")

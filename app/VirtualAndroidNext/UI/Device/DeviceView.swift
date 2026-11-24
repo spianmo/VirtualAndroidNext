@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Device tab, the app's home: the virtual device of the installed
-// image it boots, as cards (VirtualMachineCard; the host bridges' Device
-// features card goes after it; BackupCard; EraseCard), the About sheet
+// image it boots, as cards (VirtualMachineCard; DeviceFeaturesCard, what
+// of this iPhone Android uses; BackupCard; EraseCard), the About sheet
 // behind the info button, and the floating Start button (StartBar). A
 // build without the guest's frameworks says so and cannot start; without
 // an installed image the page points to the Images tab.
@@ -45,7 +45,7 @@ struct DeviceView: View {
                     }
                     if let image = model.vmImage {
                         VirtualMachineCard(image: image, open: { sheet = $0 })
-                        // The host bridges' Device features card goes here.
+                        DeviceFeaturesCard(image: image)
                         BackupCard(image: image)
                         EraseCard(image: image)
                     } else {

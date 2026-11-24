@@ -303,9 +303,18 @@ struct ToggleRow<Status: View>: View {
     init(systemImage: String, title: LocalizedStringKey, isOn: Binding<Bool>, footnoteText: Text?,
          tile: IconTile.Style = .accent, identifier: String? = nil,
          @ViewBuilder status: () -> Status = { EmptyView() }) {
+        self.init(systemImage: systemImage, title: Text(title), isOn: isOn, footnoteText: footnoteText, tile: tile,
+                  identifier: identifier, status: status)
+    }
+
+    /// The title and the footnote as Texts (a table of rows: the Device
+    /// features card)
+    init(systemImage: String, title: Text, isOn: Binding<Bool>, footnoteText: Text?,
+         tile: IconTile.Style = .accent, identifier: String? = nil,
+         @ViewBuilder status: () -> Status = { EmptyView() }) {
         self.systemImage = systemImage
         self.tile = tile
-        self.title = Text(title)
+        self.title = title
         self.footnote = footnoteText
         self._isOn = isOn
         self.identifier = identifier

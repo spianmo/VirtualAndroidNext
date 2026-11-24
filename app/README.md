@@ -666,10 +666,11 @@ to the run in progress.
   always, the network as switched. While the guest runs nothing asks. A
   build without the guest asks nothing. `session.log` names the plan and
   why something is off.
-- Switches (Device tab, Host peripherals; per instance, in
-  `settings.json`, each on by default): Camera, Microphone, Location,
-  Network; a change takes effect at the next start. The Device tab shows
-  the running guest's plan.
+- Switches (the Device tab's Device features card, Device screen; per
+  instance, the device's settings in `settings.json`, each on by
+  default): Camera, Microphone, Location, Network; a change takes effect
+  at the next start. The card shows for each whether the running guest
+  has it (the start's plan) and whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
   front camera (270), each at 1280 x 720, 640 x 480 and 320 x 240; the
   guest's start runs an `AVCaptureSession` (420f, the preset of the size),
@@ -903,7 +904,27 @@ is cards (`UI/Device/`, one file each):
   unsupported image's reason, a launch option prepare refuses, a failed
   start (the session's message under the app's line), and that changes
   apply at the next start while Android runs.
-- The host bridges' Device features card goes between it and Backup.
+- Device features (`DeviceFeaturesCard`, Host bridges): what of this
+  iPhone the device's Android uses. Switch rows, each with a footnote of
+  what it gives Android and what off means, a change taken at the next
+  start: Camera (back and front), Microphone, Location, Wi-Fi network
+  (with the note that where Google cannot be reached Android marks the
+  Wi-Fi as limited and it works all the same); each with a state line:
+  off in iOS's Settings with an Open Settings link when iOS refused the
+  permission (not in the Simulator, whose camera and microphone are
+  synthetic), in use while Android runs and has it (the start's plan),
+  not in this run when switched on after the start, or that iOS asks at
+  the next start. Speaker, Motion sensors (accelerometer, gyroscope,
+  magnetometer, barometer) and Vibration have no switch yet and say
+  Always on (`DeviceFeature.switched` is the table of these rows: a
+  switch the device's settings gain is named there by its key path).
+  Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
+  button of the guest screen's panel, after Face ID or Touch ID where the
+  iPhone has them), Clipboard (Android's copies reach iOS; the guest
+  screen's settings paste iOS's text), Time zone (the iPhone's, set at
+  each start), Cellular (no SIM: the modem answers, no carrier) and
+  Bluetooth (on, without a radio; no switch: without its controller
+  Android's Bluetooth HAL aborts again and again).
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew
@@ -957,6 +978,10 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
 `device.changeResolution`, `device.storage`, `device.details`,
+`device.peripheral.<camera, microphone, location, network>` (the
+switches; `.state` their state lines), `device.peripheral.<speaker,
+motion, vibration>`, `device.feature.<battery, fingerprint, clipboard,
+timezone, cellular, bluetooth>`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,
 `device.engineUnavailable`; the sheets' `system.*`, `resolution.<skin>`,
@@ -1014,8 +1039,8 @@ the app's components with a literal, `String(localized:)` and
 `LocalizedStringResource` in the model; counts have English plural
 variations. Not translated: data (image tags, paths, sizes, the images
 library's and the runtime's messages, the licences), marked
-`// i18n-verbatim` where a literal is data; the guest screen's files and
-`GuestSession`, left to their own owners. Sizes are formatted for the
+`// i18n-verbatim` where a literal is data, and the session log's lines
+(`GuestSession`, the host bridges). Sizes are formatted for the
 locale (`ByteFormat`: decimal units for files, binary units for RAM and
 disks).
 
@@ -1023,9 +1048,11 @@ disks).
 <objroot>]` checks that every catalog entry has a translated `zh-Hans`
 value with the key's format specifiers (and English plural variations
 theirs), that no natural-language literal of the app's Swift files misses
-the localizing calls, and, with a build's object directory, that every
-key the compiler extracted from the app's sources (the guest screen's
-files left out) is in the catalog and no entry is stale. `test.sh` runs it
+the localizing calls (the guest screen's, the guest session's and the
+host bridges' files left out: their literals are mostly the session
+log's), and, with a build's object directory, that every key the
+compiler extracted from the app's sources is in the catalog and no entry
+is stale. `test.sh` runs it
 on the Simulator build; `app-localization` is its tooling test.
 
 ### Guest screen
