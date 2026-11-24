@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-#define VAN_IMG_API_VERSION 3
+#define VAN_IMG_API_VERSION 4
 
 enum {
     VAN_IMG_OK = 0,
@@ -59,6 +59,11 @@ typedef struct van_img_profiles van_img_profiles;
 /* Loads every *.profile file of `dir` (the app bundles images/profiles). */
 van_img_profiles *van_img_profiles_load(const char *dir, van_img_error *err);
 void van_img_profiles_free(van_img_profiles *profiles);
+/* The [defaults] entry `key` ("ram_mib", "userdata_mib", "lcd_density", ...)
+ * of the profile with id `profile_id` as an integer, in *out. False when the
+ * profile or the key is missing or the value is not an integer. */
+bool van_img_profile_default(const van_img_profiles *profiles, const char *profile_id, const char *key,
+                             int64_t *out);
 
 /* ---- Catalog ------------------------------------------------------------- */
 

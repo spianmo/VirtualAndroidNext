@@ -220,6 +220,23 @@ van_img_profiles *van_img_profiles_load(const char *dir, van_img_error *err)
 
 void van_img_profiles_free(van_img_profiles *profiles) { delete profiles; }
 
+bool van_img_profile_default(const van_img_profiles *profiles, const char *profile_id, const char *key,
+                             int64_t *out)
+{
+    if (!profiles || !profile_id || !key || !out)
+        return false;
+    const Profile *p = profiles->set.by_id(profile_id);
+    std::string k = std::string("defaults.") + key;
+    if (!p || !p->has(k))
+        return false;
+    try {
+        *out = p->get_int(k, 0);
+    } catch (const std::exception &) {
+        return false;
+    }
+    return true;
+}
+
 van_img_catalog *van_img_catalog_new(void) { return new (std::nothrow) van_img_catalog(); }
 
 void van_img_catalog_free(van_img_catalog *cat) { delete cat; }
