@@ -34,9 +34,12 @@ struct Embedder {
     // The host's peripherals (van/vm.h; checked as van_vm_set_host() checks
     // them: vm_host.h, copy_host()), copied at each run's init; null: none.
     // Their callbacks follow vm.h's rules: on the pipe services' thread with
-    // the pipe lock held (the pushes below are allowed from them), each one
-    // still on called off when the run stops, before its stop returns
-    // (unless the pipe lock stays held 2 s: stop_host_peripherals()).
+    // the pipe lock held (the pushes below are allowed from them), vibrate
+    // on the device models' event loop, each one still on called off when
+    // the run stops, before its stop returns (unless the pipe lock stays
+    // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
+    // the guest's vibrate_input_devices once per instance
+    // (runtime/README.md, Host bridges).
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process
     // guest, which runs the kernel again in it); false: it is torn down at

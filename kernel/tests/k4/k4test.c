@@ -725,9 +725,121 @@ static void expect_events(int fd, const struct want_event *want, int n, const ch
 	}
 }
 
+/* An input event the guest writes to a device */
+static void write_event(int fd, unsigned short type, unsigned short code, int value)
+{
+	struct input_event ev;
+
+	memset(&ev, 0, sizeof(ev));
+	ev.type = type;
+	ev.code = code;
+	ev.value = value;
+	if (write(fd, &ev, sizeof(ev)) != (ssize_t)sizeof(ev))
+		fail("write of event %u/%u/%d: errno %d", type, code, value, errno);
+}
+
+/*
+ * The rumbles the host's model reported since the last call are want
+ * ("none" for none): the status queue's notifications may reach the
+ * model after the write returned (the freestanding kernel's host runs
+ * them on a thread of its own), so they are gathered for up to 5 s, and
+ * 200 ms more for any that should not be there
+ */
+static void expect_rumbles(const char *want)
+{
+	char reply[256], got[512] = "";
+	uint64_t deadline = now_ms() + 5000, settle = 0;
+
+	for (;;) {
+		ctl("input rumbles", reply, sizeof(reply));
+		if (strcmp(reply, "none")) {
+			if (got[0] && strlen(got) + 1 < sizeof(got))
+				strcat(got, ";");
+			strncat(got, reply, sizeof(got) - strlen(got) - 1);
+		}
+		if (!strcmp(got[0] ? got : "none", want)) {
+			if (!settle)
+				settle = now_ms() + 200;
+			if (now_ms() >= settle)
+				return;
+		} else if (settle || now_ms() >= deadline) {
+			fail("the keyboard's rumbles at the host: '%s', not '%s'", got[0] ? got : "none", want);
+		}
+		usleep(10000);
+	}
+}
+
+/*
+ * The keyboard's force feedback (our kernel's virtio_input, as Android's
+ * EventHub drives an input-device vibrator): FF_RUMBLE and 16 effects; a
+ * rumble effect uploaded and played reaches the host's model with its
+ * magnitudes and its length times the play's count, a stop as a stop, an
+ * erase of a playing effect stops it, the file's close stops what it
+ * played, and an effect other than rumble is refused
+ */
+static void check_rumble(const char *kbd_path)
+{
+	unsigned long ff[(FF_CNT + 8 * sizeof(long) - 1) / (8 * sizeof(long))];
+	struct ff_effect e, periodic;
+	char want[160];
+	int fd, n = 0;
+
+	fd = open(kbd_path, O_RDWR);
+	if (fd < 0)
+		fail("open %s read-write: errno %d", kbd_path, errno);
+	memset(ff, 0, sizeof(ff));
+	if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(ff)), ff) < 0 ||
+	    !(ff[FF_RUMBLE / (8 * sizeof(long))] & (1ul << (FF_RUMBLE % (8 * sizeof(long))))))
+		fail("qwerty2 has no FF_RUMBLE");
+	if (ioctl(fd, EVIOCGEFFECTS, &n) < 0 || n != 16)
+		fail("qwerty2 plays %d effects, not 16", n);
+	expect_rumbles("none");
+	memset(&e, 0, sizeof(e));
+	e.type = FF_RUMBLE;
+	e.id = -1;
+	e.u.rumble.strong_magnitude = 0x8000;
+	e.u.rumble.weak_magnitude = 0x4000;
+	e.replay.length = 250;
+	if (ioctl(fd, EVIOCSFF, &e) < 0 || e.id < 0)
+		fail("EVIOCSFF of a rumble: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	write_event(fd, EV_FF, e.id, 0);
+	write_event(fd, EV_FF, e.id, 2);
+	snprintf(want, sizeof(want), "play %d 250 32768 16384;stop %d;play %d 500 32768 16384", e.id, e.id, e.id);
+	expect_rumbles(want);
+	/* the effect updated in place (EventHub's next element), then erased while it plays */
+	e.u.rumble.strong_magnitude = 0;
+	e.u.rumble.weak_magnitude = 0xffff;
+	e.replay.length = 0;
+	if (ioctl(fd, EVIOCSFF, &e) < 0)
+		fail("EVIOCSFF of the effect again: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	if (ioctl(fd, EVIOCRMFF, e.id) < 0)
+		fail("EVIOCRMFF: errno %d", errno);
+	snprintf(want, sizeof(want), "play %d -1 0 65535;stop %d", e.id, e.id);
+	expect_rumbles(want);
+	/* only rumble effects */
+	memset(&periodic, 0, sizeof(periodic));
+	periodic.type = FF_PERIODIC;
+	periodic.id = -1;
+	periodic.u.periodic.waveform = FF_SINE;
+	periodic.replay.length = 100;
+	if (ioctl(fd, EVIOCSFF, &periodic) == 0 || errno != EINVAL)
+		fail("EVIOCSFF of a periodic effect: not refused with EINVAL (errno %d)", errno);
+	/* the file's close stops what it plays */
+	e.id = -1;
+	e.replay.length = 1000;
+	if (ioctl(fd, EVIOCSFF, &e) < 0 || e.id < 0)
+		fail("EVIOCSFF of a second rumble: errno %d", errno);
+	write_event(fd, EV_FF, e.id, 1);
+	close(fd);
+	snprintf(want, sizeof(want), "play %d 1000 0 65535;stop %d", e.id, e.id);
+	expect_rumbles(want);
+}
+
 static int check_input(void)
 {
-	char path[64], reply[64];
+	char path[64], kpath[64], reply[64];
 	int kbd, ts;
 	static const struct want_event key[] = {
 		{ EV_KEY, KEY_A, 1 }, { EV_SYN, SYN_REPORT, 0 },
@@ -739,7 +851,7 @@ static int check_input(void)
 		{ EV_KEY, BTN_TOUCH, 0 }, { EV_SYN, SYN_REPORT, 0 },
 	};
 
-	kbd = open_input("qwerty2", path, sizeof(path));
+	kbd = open_input("qwerty2", kpath, sizeof(kpath));
 	if (kbd < 0)
 		fail("no input device qwerty2");
 	ts = open_input("virtio_input_multi_touch_1", path, sizeof(path));
@@ -755,6 +867,7 @@ static int check_input(void)
 	expect_events(ts, touch, 6, "virtio_input_multi_touch_1");
 	close(kbd);
 	close(ts);
+	check_rumble(kpath);
 	return ok();
 }
 

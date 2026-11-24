@@ -2,18 +2,24 @@
 //
 // runtime-vm-host: the in-process guest's host peripherals (src/vm_host.h)
 // without a guest. van_vm_host copied by its size (a larger struct's
-// extra bytes not read; with version 1 the only version, no accepted size
-// leaves a field to read as 0), refused for a version outside 1 to this
+// extra bytes not read; a version 1 caller's struct, which ends before
+// vibrate, gives vibrate as 0), refused for a version outside 1 to this
 // runtime's, a size below its version's, a sensor the guest's HAL lacks
 // and each bad value; the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
 // first frame, nothing after a stop, new frames counted once), also from
-// threads that push and read at once.
+// threads that push and read at once; the guest's rumbles as the host's
+// vibrate() calls (Android's 0..255 amplitude back exactly, until
+// stopped, a stop only of the effect that plays and before its end, the
+// run's end).
 #include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -78,7 +84,8 @@ TEST(host_copied_by_size)
 
     // smaller than version 1's; a version this runtime does not take
     van_vm_host small = h;
-    small.size = sizeof(h) - 8;
+    small.version = 1;
+    small.size = kHostSizeV1 - 8;
     CHECK(refused(small, "smaller than version 1"));
     van_vm_host other = h;
     other.version = VAN_VM_HOST_VERSION + 1;
@@ -92,6 +99,63 @@ TEST(host_copied_by_size)
         at.size = kHostSizes[v];
         CHECK(copy_host(at, &out, &why));
     }
+    // version 1's struct ends before vibrate: the bytes after it are not
+    // read, vibrate is 0; version 2 needs its whole struct
+    static_assert(kHostSizeV1 == offsetof(van_vm_host, audio_stream) + sizeof(void*));
+    van_vm_host v1 = h;
+    v1.version = 1;
+    v1.size = kHostSizeV1;
+    v1.vibrate = [](void*, uint32_t, uint32_t) {};
+    REQUIRE(copy_host(v1, &out, &why));
+    CHECK(out.vibrate == nullptr);
+    CHECK_EQ(out.camera_count, 1u);
+    van_vm_host v2 = v1;
+    v2.version = 2;
+    CHECK(refused(v2, "smaller than version 2"));
+    v2.size = kHostSizeV2;
+    REQUIRE(copy_host(v2, &out, &why));
+    CHECK(out.vibrate == v1.vibrate);
+}
+
+TEST(vibrator_calls)
+{
+    using van::devices::virtio::InputRumble;
+    Vibrator v;
+    auto call = [](uint32_t d, uint32_t a) { return std::optional<Vibrator::Call>(Vibrator::Call{d, a}); };
+    auto same = [](const std::optional<Vibrator::Call>& a, const std::optional<Vibrator::Call>& b) {
+        return a.has_value() == b.has_value() && (!a || (a->duration_ms == b->duration_ms && a->amplitude == b->amplitude));
+    };
+    // Android's amplitude a as EventHub sends it (a << 8) and as a full
+    // scale a * 0xffff / 0xff, on either channel: back exactly, the larger
+    // channel's
+    for (uint32_t a = 1; a <= 255; a++) {
+        for (const auto m : {static_cast<uint16_t>(a << 8), static_cast<uint16_t>(a * 0xffff / 0xff)}) {
+            Vibrator w;
+            CHECK(same(w.rumble(InputRumble{true, 0, 300, m, 0}, 0), call(300, a)));
+            CHECK(same(w.rumble(InputRumble{true, 0, 300, 0, m}, 0), call(300, a)));
+        }
+    }
+    CHECK(same(v.rumble(InputRumble{true, 0, 300, 0x0101, 0xffff}, 1000), call(300, 255)));
+    // a stop of another effect: nothing; of this one before its end: the stop
+    CHECK(same(v.rumble(InputRumble{false, 1, 0, 0, 0}, 1100), std::nullopt));
+    CHECK(same(v.rumble(InputRumble{false, 0, 0, 0, 0}, 1100), call(0, 0)));
+    CHECK(same(v.rumble(InputRumble{false, 0, 0, 0, 0}, 1110), std::nullopt));  // stopped already
+    // a stop after its end (Android's own stop at the duration): nothing
+    CHECK(same(v.rumble(InputRumble{true, 2, 50, 0x8000, 0}, 2000), call(50, 128)));
+    CHECK(same(v.rumble(InputRumble{true, 2, 50, 0x80ff, 0}, 2060), call(50, 128)));
+    CHECK(same(v.rumble(InputRumble{false, 2, 0, 0, 0}, 2150), std::nullopt));
+    // the smallest magnitude still vibrates; a silent play stops what plays
+    CHECK(same(v.rumble(InputRumble{true, 2, 100, 1, 0}, 3000), call(100, 1)));
+    CHECK(same(v.rumble(InputRumble{true, 2, 100, 0, 0}, 3010), call(0, 0)));
+    CHECK(same(v.rumble(InputRumble{true, 2, 100, 0, 0}, 3020), std::nullopt));
+    // until stopped; a new play replaces it; the run's end stops it once
+    CHECK(same(v.rumble(InputRumble{true, 4, -1, 0xffff, 0}, 4000), call(UINT32_MAX, 255)));
+    CHECK(same(v.off(1u << 30), call(0, 0)));
+    CHECK(same(v.off(1u << 30), std::nullopt));
+    CHECK(same(v.rumble(InputRumble{true, 4, 200, 0xffff, 0}, 5000), call(200, 255)));
+    CHECK(same(v.off(5199), call(0, 0)));
+    CHECK(same(v.rumble(InputRumble{true, 4, 200, 0xffff, 0}, 6000), call(200, 255)));
+    CHECK(same(v.off(6200), std::nullopt));  // at its end
 }
 
 TEST(bad_hosts_refused)

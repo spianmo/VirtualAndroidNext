@@ -13,6 +13,10 @@
 //   k4ctl  one command line in, one reply line out:
 //          input key <code>          press and release a key on the keyboard
 //          input touch <x> <y>       touch down and up on touchscreen 1
+//          input rumbles             the keyboard's rumbles since the last
+//                                    such command ("none", or "play <effect>
+//                                    <ms> <strong> <weak>" and "stop
+//                                    <effect>" joined by ";")
 //          aspace <gpa> <len> <seed> check the guest's pattern in device
 //                                    memory, then write the host's
 //          aspace-watch <gpa> <token> on a thread: wait (10 s) for the
@@ -51,6 +55,7 @@
 #include <thread>
 
 #include "van/devices/android_pipe.h"
+#include "van/devices/virtio/input.h"
 #include "van/runtime/runtime.h"
 
 namespace {
@@ -98,6 +103,13 @@ void watch_word(uint64_t* word, uint64_t token)
     std::lock_guard lock(g_watch->mu);
     g_watch->state = result;
 }
+
+// The keyboard's rumbles (its force feedback), for "input rumbles"
+struct Rumbles {
+    std::mutex mu;
+    std::string seen;
+};
+Rumbles* g_rumbles = nullptr;
 
 // The extension's stand-in for renderer memory: gpa -> its host buffer.
 std::map<uint64_t, std::pair<uint8_t*, uint64_t>>* g_renderer = nullptr;
@@ -167,6 +179,12 @@ std::string run_command(const std::string& line)
             kbd->key(code, false);
         });
         return "ok";
+    }
+    if (line == "input rumbles") {
+        std::lock_guard lock(g_rumbles->mu);
+        std::string out = g_rumbles->seen.empty() ? "none" : g_rumbles->seen;
+        g_rumbles->seen.clear();
+        return out;
     }
     if (std::sscanf(line.c_str(), "input touch %llu %llu", &a, &b) == 2) {
         auto* ts = board.touchscreen(1);
@@ -389,6 +407,19 @@ bool test_init(Runtime& rt, std::string* error)
     g_sync = new SyncStats;
     g_watch = new Watch;
     g_renderer = new std::map<uint64_t, std::pair<uint8_t*, uint64_t>>;
+    g_rumbles = new Rumbles;
+    if (auto* kbd = rt.board().keyboard()) {
+        kbd->set_rumble_handler([](const van::devices::virtio::InputRumble& r) {
+            char item[96];
+            if (r.play)
+                std::snprintf(item, sizeof(item), "play %u %d %u %u", r.effect, r.duration_ms, r.strong, r.weak);
+            else
+                std::snprintf(item, sizeof(item), "stop %u", r.effect);
+            std::lock_guard lock(g_rumbles->mu);
+            if (!g_rumbles->seen.empty()) g_rumbles->seen += ";";
+            g_rumbles->seen += item;
+        });
+    }
     android_pipe_add_type("echo", nullptr, &kPipeFuncs);
     android_pipe_add_type("k4ctl", &g_ctl_tag, &kPipeFuncs);
     if (auto* sync = rt.board().sync()) {

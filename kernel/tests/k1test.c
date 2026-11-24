@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,8 +24,12 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <asm/sigcontext.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -1024,6 +1029,144 @@ static void test_ptrace(void)
 	      (unsigned long long)x.regs[0], (unsigned long long)x.regs[7]);
 }
 
+/* --- seccomp: the SIGSYS of SECCOMP_RET_TRAP, as a sandbox's handler checks it */
+
+/*
+ * k1_svc(nr, arg): the syscall nr with x0 = arg from a known address;
+ * k1_svc_after is the instruction after its SVC, the pc a native arm64
+ * kernel reports for it (seccomp_data.instruction_pointer, si_call_addr).
+ */
+long k1_svc(long nr, long arg);
+extern const char k1_svc_after[];
+asm(".text\n"
+    ".p2align 2\n"
+    ".globl k1_svc\n"
+    ".type k1_svc, %function\n"
+    "k1_svc:\n"
+    "	mov x8, x0\n"
+    "	mov x0, x1\n"
+    "	svc #0\n"
+    ".globl k1_svc_after\n"
+    "k1_svc_after:\n"
+    "	ret\n"
+    ".size k1_svc, . - k1_svc\n");
+
+#define K1_SYS_SECCOMP 1		/* si_code of a seccomp SIGSYS */
+#define K1_TRAP_DATA 0x42		/* SECCOMP_RET_DATA of the trap: si_errno */
+#define K1_TRAP_ARG 0x1b9L		/* x0 of the trapped syscall */
+#define K1_TRAP_RESULT 0x5eccL		/* the handler's result (x0) */
+
+static volatile int sigsys_count, sigsys_code, sigsys_errno, sigsys_nr;
+static volatile unsigned int sigsys_arch;
+static volatile uintptr_t sigsys_call_addr, sigsys_pc;
+static volatile uint64_t sigsys_x0, sigsys_x8;
+
+static void sigsys_handler(int sig, siginfo_t *si, void *ucv)
+{
+	ucontext_t *uc = ucv;
+
+	(void)sig;
+	sigsys_count++;
+	sigsys_code = si->si_code;
+	sigsys_errno = si->si_errno;
+	sigsys_nr = si->si_syscall;
+	sigsys_arch = si->si_arch;
+	sigsys_call_addr = (uintptr_t)si->si_call_addr;
+	sigsys_pc = uc->uc_mcontext.pc;
+	sigsys_x0 = uc->uc_mcontext.regs[0];
+	sigsys_x8 = uc->uc_mcontext.regs[8];
+	/* the emulated syscall's result, as a sandbox's handler sets it */
+	uc->uc_mcontext.regs[0] = K1_TRAP_RESULT;
+}
+
+/*
+ * In a child of its own (the filter stays with it): getppid traps, and
+ * getpgid fails with errno 1 when the filter's instruction_pointer is
+ * k1_svc_after, 2 otherwise. 0 when every value is what a native arm64
+ * kernel gives (Chromium's Trap::SigSys checks si_code, si_call_addr
+ * against the frame's pc, si_syscall against its x8 and si_arch); else 1
+ * with the reason written to fd.
+ */
+static int seccomp_trap_child(int fd)
+{
+	const uintptr_t ip = (uintptr_t)k1_svc_after;
+	struct sock_filter f[] = {
+		/* 0 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		/* 1 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getppid, 0, 1),
+		/* 2 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | K1_TRAP_DATA),
+		/* 3 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_getpgid, 0, 6),
+		/* 4 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+				 offsetof(struct seccomp_data, instruction_pointer)),
+		/* 5 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)ip, 0, 3),
+		/* 6 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+				 offsetof(struct seccomp_data, instruction_pointer) + 4),
+		/* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)(ip >> 32), 0, 1),
+		/* 8 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 1),
+		/* 9 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 2),
+		/* 10 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog prog = { .len = sizeof(f) / sizeof(f[0]), .filter = f };
+	char why[256];
+	long r, r_ip;
+	int n;
+
+	install(SIGSYS, sigsys_handler, 0);
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) ||
+	    prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) {
+		n = snprintf(why, sizeof(why), "installing the filter: errno %d", errno);
+		if (write(fd, why, (size_t)n) < 0)
+			return 2;
+		return 1;
+	}
+	r = k1_svc(SYS_getppid, K1_TRAP_ARG);
+	r_ip = k1_svc(SYS_getpgid, 0);
+	if (sigsys_count == 1 && sigsys_code == K1_SYS_SECCOMP &&
+	    sigsys_errno == K1_TRAP_DATA && sigsys_nr == SYS_getppid &&
+	    sigsys_arch == AUDIT_ARCH_AARCH64 && sigsys_call_addr == ip &&
+	    sigsys_pc == ip && sigsys_x8 == SYS_getppid &&
+	    sigsys_x0 == (uint64_t)K1_TRAP_ARG && r == K1_TRAP_RESULT && r_ip == -1)
+		return 0;
+	n = snprintf(why, sizeof(why),
+		     "SIGSYS x%d code %d errno %#x nr %d arch %#x si_call_addr %#lx "
+		     "pc %#lx (want %#lx) x8 %llu x0 %#llx; result %#lx; "
+		     "instruction_pointer %s",
+		     sigsys_count, sigsys_code, sigsys_errno, sigsys_nr, sigsys_arch,
+		     (unsigned long)sigsys_call_addr, (unsigned long)sigsys_pc,
+		     (unsigned long)ip, (unsigned long long)sigsys_x8,
+		     (unsigned long long)sigsys_x0, (unsigned long)r,
+		     r_ip == -1 ? "right" : r_ip == -2 ? "WRONG" : "not checked");
+	if (write(fd, why, (size_t)n) < 0)
+		return 2;
+	return 1;
+}
+
+static void test_seccomp_trap(void)
+{
+	char why[256] = "";
+	size_t got = 0;
+	ssize_t n;
+	int fds[2], st = -1;
+	pid_t pid;
+
+	if (pipe(fds)) {
+		CHECK("seccomp-trap", 0, "pipe: errno %d", errno);
+		return;
+	}
+	pid = fork();
+	if (pid == 0) {
+		close(fds[0]);
+		_exit(seccomp_trap_child(fds[1]));
+	}
+	close(fds[1]);
+	while (got < sizeof(why) - 1 &&
+	       (n = read(fds[0], why + got, sizeof(why) - 1 - got)) > 0)
+		got += (size_t)n;
+	close(fds[0]);
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		st = -1;
+	CHECK("seccomp-trap", st == 0, "child status %#x: %s", st, why);
+}
+
 static void test_auxv(unsigned long want_hwcap, int have_want)
 {
 	unsigned long hwcap = getauxval(AT_HWCAP);
@@ -1064,6 +1207,7 @@ int main(int argc, char **argv)
 	test_threads();
 	test_memory();
 	test_ptrace();
+	test_seccomp_trap();
 
 	if (!failures)
 		printf("K1TEST all ok\n");

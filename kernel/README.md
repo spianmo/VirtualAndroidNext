@@ -702,7 +702,13 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   threads with TLS, fork copy-on-write, mmap/mprotect, vfork+exec; ptrace
   regsets, and every register (x18 included) written at a breakpoint and
   read back across a traced syscall's entry and exit stops; the auxiliary
-  vector. It is the same in every mode.
+  vector; a seccomp filter's `SECCOMP_RET_TRAP` as a sandbox's SIGSYS
+  handler (Chromium's) checks it: `si_code` `SYS_SECCOMP`, `si_errno`
+  the filter's data, `si_call_addr` and the frame's `pc` the instruction
+  after the SVC, `si_syscall` the frame's `x8`, `si_arch`
+  `AUDIT_ARCH_AARCH64`, `x0` the argument and the handler's `x0` the
+  syscall's result, and the filter's `instruction_pointer` that address
+  too. It is the same in every mode.
 - `k2test`, also native-correct (only the `--expect-*` values are
   guest-specific), checks: instruction fetches from anonymous read-write
   and read-only pages, the stack, after `mprotect` drops `PROT_EXEC`
@@ -801,7 +807,14 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   guest stores and answers its complement, which the guest sees while it
   only loads; `vsock` (the pipe services
   on CID 2 port 5000; port 5001 refused); `input` (a key on `qwerty2` and
-  a touch on `virtio_input_multi_touch_1`, injected by the host); `battery`
+  a touch on `virtio_input_multi_touch_1`, injected by the host; then
+  `qwerty2`'s force feedback as Android's EventHub drives it: FF_RUMBLE
+  and 16 effects, a rumble uploaded and played with a count of 1 and 2,
+  stopped, updated in place to a length of 0 (until stopped), erased while
+  it plays, and a last one stopped by the file's close reach the test
+  extension's model as `play <id> 250 32768 16384`, `stop`, `play <id>
+  500 ...`, `play <id> -1 0 65535`, `stop`, `play <id> 1000 ...` and
+  `stop`; a periodic effect is refused with EINVAL); `battery`
   (the option file's capacity, then a host update); `rtc` (PL031 within
   5 s of the system clock); `ports` (the board's option file adds the
   stock board's second console with its `modem` port: the test
@@ -848,6 +861,18 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   generation the run sees, and `os_van_host_devmem_leave()`), so the
   runtime frees host memory it took back (a renderer's) only after the
   runs that could still reach it through the TLB.
+- Force feedback (`drivers/virtio/virtio_input.c`, ours): a virtio
+  input device whose EV_FF bits have FF_RUMBLE (the board's keyboard,
+  `qwerty2`: Android's input-device vibrator) gets a force-feedback device
+  of 16 effects (`input_ff_create()`, not ff-memless: the device plays
+  each effect with its own timing, so its length reaches the host when it
+  starts). Only FF_RUMBLE uploads. A play sends `{EV_FF, FF_RUMBLE,
+  strong << 16 | weak}` and `{EV_FF, <effect id>, <ms>}` on the status
+  queue, ms the effect's length times the play's count (at most
+  `S32_MAX`), or -1 for a length of 0 (until stopped); a stop (a play
+  with count 0, an erase, the file's close) `{EV_FF, <effect id>, 0}`.
+  The effect's delay is not sent. Other events for the device (LEDs,
+  sounds) go to it as before.
 - Drivers: the goldfish pipe, sync and address-space drivers of the
   Android common kernel's virtual-device modules
   (`drivers/platform/goldfish/virtual-device/`, `GOLDFISH_PIPE_DPRCTD`,
@@ -873,6 +898,13 @@ C ABI `runtime/include/van/um_host.h`) through the subarchitecture's shim
   `x0 = orig_x0`, `x8 = __NR_restart_syscall` for restart blocks.
   `syscall(-1)` returns `-ENOSYS`; a skip requested by a tracer or seccomp
   leaves `x0` as set.
+- A task's user `pc` and `sp` (`KSTK_EIP()`, `KSTK_ESP()`) are those of
+  its register set, as on native arm64: seccomp's `instruction_pointer`,
+  the `si_call_addr` of its SIGSYS and audit's `ip=` are the `pc` after
+  the SVC, `/proc/<pid>/stat` of a dying task shows them, and SELinux's
+  `execstack` check (`vma_is_stack_for_current()`) finds the user's
+  stack. The saved kernel context of a task that is not running
+  (`KSTK_REG()`, `KSTK_EBP()`) is what stack traces and `wchan` read.
 - Faults: `SEGV_IS_FIXABLE` = data or instruction abort with a translation,
   access-flag or permission fault status; `FAULT_WRITE` = WnR and not cache
   maintenance. The thread's last fault (`thread.arch.faultinfo`, FAR and

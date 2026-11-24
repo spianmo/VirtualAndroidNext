@@ -36,10 +36,10 @@ failed before this change and passes after it (22 ms).
  3 files changed, 89 insertions(+), 6 deletions(-)
 
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
-index 0c26a674eab4112ae6a8145ea5f54c0abb30e122..c101c8c4f596c0265f36a47043cff8014c324693 100644
+index 8e14f2d1cd56473896368fba8473489e199447d3..2683b7001acd91b222c198fb043b0818e346d1b5 100644
 --- a/arch/arm64/um/asm/processor.h
 +++ b/arch/arm64/um/asm/processor.h
-@@ -71,8 +71,13 @@ static inline void arch_copy_thread(struct arch_thread *from,
+@@ -77,8 +77,13 @@ static inline void arch_copy_thread(struct arch_thread *from,
  #define KSTK_EBP(tsk) KSTK_REG(tsk, HOST_FP)
  
  #ifdef CONFIG_UML_FREESTANDING

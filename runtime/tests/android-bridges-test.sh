@@ -35,6 +35,16 @@
 #            host's location on) and the gps provider's last location is
 #            the host's fix (dumpsys location)
 #   battery  dumpsys battery follows the host's steps (every 15 s) for 75 s
+#   vibrate  the runtime set the guest's Settings.System
+#            vibrate_input_devices to 1 (its one guest setting) and recorded
+#            it in the instance; three guest vibrations of 300 ms through
+#            VibratorManagerService (cmd vibrator_manager synced oneshot),
+#            which forwards them to the input devices' vibrators, each
+#            reach the host's vibrate() as 300 ms at the amplitude asked
+#            for (200) within 100 ms of the service's record of the vibration, both in
+#            the guest's clock (the host's call pushes a marker to the light
+#            sensor, which guest-probe light reads), and the keyboard's evdev
+#            shows each rumble's play
 #   health   no tombstone, ANR, crash or ANR dialog, restart loop or bug
 #            report but the known failures of PLAN items not done yet
 #            (Bluetooth: no controller, so no Bluetooth in the kernel and
@@ -43,11 +53,13 @@
 #            than half a vCPU busy over 30 s (/proc/<pid>/stat), sampled
 #            from 90 s after boot completion on (the boot's own work
 #            settled), but UWB's bug report
-#   offs     with the camera and location on, a stop request (the
-#            synthetic host's VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop,
-#            no guest shutdown) ends the run within 120 s; the runtime
-#            turned both off at the run's end and nothing the run turned
-#            on is left on (runtime.log); it ends the run, so it is last
+#   offs     with the camera and location on and a vibration of a minute
+#            playing, a stop request (the synthetic host's
+#            VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop, no guest
+#            shutdown) ends the run within 120 s; the runtime turned all
+#            three off at the run's end (the host's vibrate(0, 0)) and
+#            nothing the run turned on is left on (runtime.log); it ends
+#            the run, so it is last
 #
 #   android-bridges-test.sh (--work <kernel work dir> | --kernel <freestanding image>)
 #                           --launcher <van-run-bridges> --image <installed image dir>
@@ -69,7 +81,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="camera sensors gps battery health offs"
+vcpus=4 low_window=0 stages="camera sensors gps battery vibrate health offs"
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -94,7 +106,7 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
+	case $s in camera|sensors|gps|battery|vibrate|health|offs) ;; *) echo "android-bridges-test: no stage $s" >&2; exit 2 ;; esac
 done
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
@@ -427,6 +439,53 @@ stage_battery() {
 	say "battery: PASS"
 }
 
+stage_vibrate() {
+	local t dev i reading probing
+	# the runtime's one guest setting, after the boot completed, and its
+	# record in the instance
+	t=$(( $(date +%s) + 180 ))
+	until grep -q '^van-rt: android: guest setting vibrate_input_devices = 1' "$logs/runtime.log"; do
+		alive
+		before "$t" || fail "the runtime did not set the guest's vibrate_input_devices"
+		sleep 2
+	done
+	grep '^van-rt: android: guest setting ' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
+	[ "$(adb 'settings get system vibrate_input_devices' | tr -d '\r\n')" = 1 ] ||
+		fail "the guest's vibrate_input_devices is not 1"
+	grep -q '^vibrate_input_devices=1 userdata=' "$vm/guest-settings" 2>/dev/null ||
+		fail "the instance has no record of the guest setting"
+	# while the guest's VibratorManagerService vibrates: the keyboard's
+	# event device (its rumble plays) and the light sensor, whose value is
+	# the synthetic host's last vibrate() marker (the host's call in the
+	# guest's clock); then the service's record of the vibrations
+	guest_probe
+	adb 'getevent -pl 2>/dev/null' >"$out/getevent-p.txt"
+	dev=$(python3 -I -B "$check" evdev "$out/getevent-p.txt" qwerty2) || fail "no event device of the keyboard"
+	grep -a '^van-run-bridges: vibrate ' "$logs/kernel.log" >"$out/host-vibrate-0.txt" || true
+	(adb "timeout 20 getevent $dev" >"$out/getevent.txt") &
+	reading=$!
+	(adb '/data/local/tmp/guest-probe light 18' >"$out/light.txt") &
+	probing=$!
+	sleep 4
+	for i in 1 2 3; do
+		adb 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 300 200' >"$out/vibrate-cmd-$i.txt"
+		sleep 1
+	done
+	wait "$reading" || true
+	wait "$probing" || true
+	alive
+	adb 'dumpsys vibrator_manager' >"$out/vibrator_manager.txt"
+	adb 'date +%z' >"$out/zone.txt"
+	adb 'date +%Y' >"$out/year.txt"
+	sleep 1
+	grep -a '^van-run-bridges: vibrate ' "$logs/kernel.log" >"$out/host-vibrate.txt" || true
+	python3 -I -B "$check" vibrate "$out/vibrator_manager.txt" "$out/host-vibrate.txt" "$out/light.txt" \
+		"$out/getevent.txt" --before "$out/host-vibrate-0.txt" --zone "$(tr -d '\r\n' <"$out/zone.txt")" \
+		--year "$(tr -d '\r\n' <"$out/year.txt")" --duration 300 --count 3 --within 100 --amplitude 200 ||
+		fail "vibrate"
+	say "vibrate: PASS"
+}
+
 stage_health() {
 	local t=$((booted + 90))
 	# every process's CPU time, 30 s apart, once the boot's own work
@@ -448,22 +507,39 @@ stage_health() {
 }
 
 stage_offs() {
-	local t
+	local t vibrating
 	start_camera2
 	grep -q '^van-rt: android: host location on' "$logs/runtime.log" || fail "the host's location is not on"
+	# a vibration of a minute playing (its shell command waits for it, in
+	# the background), so the run's end stops that too
+	(timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 120 \
+		shell 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 60000 200' </dev/null >/dev/null 2>&1) &
+	vibrating=$!
+	t=$(( $(date +%s) + 60 ))
+	until grep -a -q '^van-run-bridges: vibrate 60000 ms, ' "$logs/kernel.log"; do
+		alive
+		before "$t" || fail "the host's vibrate() did not get the minute's vibration"
+		sleep 1
+	done
 	# a stop request (van_vm_stop()'s: no guest shutdown, the guest closes
-	# nothing), so the run's end turns the camera and location off
+	# nothing), so the run's end turns the camera, location and the
+	# vibration off
 	touch "$stop_file"
 	t=$(( $(date +%s) + 120 ))
 	while kill -0 "$runner" 2>/dev/null; do
 		before "$t" || fail "the run did not end within 120 s of the stop request"
 		sleep 2
 	done
+	kill "$vibrating" 2>/dev/null || true
+	wait "$vibrating" 2>/dev/null || true
 	say "the run ended: $(tail -n 1 "$scratch/run.out")"
 	grep -q '^van-rt: stopped' "$logs/runtime.log" || fail "the runtime did not stop"
-	python3 -I -B "$check" offs "$logs/runtime.log" --at-end "camera 0" --at-end location || fail "offs"
-	grep -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\)" "$logs/kernel.log" |
-		sed 's/^/android-bridges-test: host: /' | head -n 8
+	python3 -I -B "$check" offs "$logs/runtime.log" --at-end "camera 0" --at-end location --at-end vibration ||
+		fail "offs"
+	grep -a -q '^van-run-bridges: vibrate 0 ms, amplitude 0, ' "$logs/kernel.log" ||
+		fail "the host's vibrate() was not stopped at the run's end"
+	grep -a -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\|vibrate 0 ms\)" \
+		"$logs/kernel.log" | sed 's/^/android-bridges-test: host: /' | head -n 10
 	say "offs: PASS"
 }
 

@@ -3,8 +3,9 @@
 // The host peripherals of the in-process guest (van/vm.h, van_vm_host;
 // runtime/README.md, Host bridges), as pure functions and a buffer: the
 // host's struct checked and copied by its size, a battery for the board,
-// the checks of a push, and a camera's latest frame (the host writes it,
-// the guest's camera reads it). Used by libvan_vm and by the Android
+// the checks of a push, a camera's latest frame (the host writes it,
+// the guest's camera reads it) and the guest's vibrator as the host's
+// calls. Used by libvan_vm and by the Android
 // extension; no platform code, so it is tested on every host.
 #pragma once
 
@@ -12,19 +13,21 @@
 #include <cstdint>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "van/devices/goldfish/battery.h"
+#include "van/devices/virtio/input.h"
 #include "van/vm.h"
 
 namespace van::runtime::vm {
 
-// The least size a caller of each version may pass (index: the version;
-// version 1 is the only one so far, so every size it takes holds all of
-// this runtime's fields)
-inline constexpr uint64_t kHostSizeV1 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1};
+// The least size a caller of each version may pass (index: the version):
+// version 1's struct ends before vibrate, version 2's is this runtime's
+inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
+inline constexpr uint64_t kHostSizeV2 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
@@ -112,5 +115,33 @@ private:
 
 // The bytes of a width x height NV21 frame
 inline size_t nv21_size(uint32_t width, uint32_t height) { return size_t{width} * height * 3 / 2; }
+
+// The guest's vibrator (the keyboard's rumble, devices' InputRumble) as
+// the host's van_vm_host.vibrate() calls. Not thread-safe: the caller
+// serialises it.
+class Vibrator {
+public:
+    struct Call {
+        uint32_t duration_ms = 0;  // UINT32_MAX: until the next call
+        uint32_t amplitude = 0;    // 1..255; 0 with duration 0: stop
+    };
+
+    // A rumble the guest played or stopped, at now_ms (a monotonic clock):
+    // the call for the host, or none. A play: its duration (-1: until the
+    // next call) at the larger magnitude's high byte, at least 1
+    // (Android's 0..255 amplitude, which EventHub sends as a << 8, comes
+    // back exactly), replacing any; a
+    // play with both magnitudes 0 is a stop. A stop: only of the effect
+    // that plays, before its end.
+    std::optional<Call> rumble(const devices::virtio::InputRumble& r, uint64_t now_ms);
+    // The run ends: the stop for a vibration not yet at its end, or none;
+    // nothing plays after it
+    std::optional<Call> off(uint64_t now_ms);
+
+private:
+    bool on_ = false;
+    uint16_t effect_ = 0;
+    uint64_t until_ms_ = 0;  // UINT64_MAX: until stopped
+};
 
 }  // namespace van::runtime::vm

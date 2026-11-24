@@ -206,4 +206,37 @@ LatestFrame::Counts LatestFrame::counts() const
     return counts_;
 }
 
+std::optional<Vibrator::Call> Vibrator::rumble(const dev::virtio::InputRumble& r, uint64_t now_ms)
+{
+    const bool playing = on_ && now_ms < until_ms_;
+    const uint32_t magnitude = std::max(r.strong, r.weak);
+    if (!r.play || magnitude == 0) {
+        // a stop of the effect that plays (a silent play stops any),
+        // before its end
+        if (r.play || r.effect == effect_) on_ = false;
+        if (!playing || on_) return std::nullopt;
+        return Call{0, 0};
+    }
+    // the high byte: Android's 0..255 amplitude a, which EventHub sends
+    // as a << 8 (and a full-scale encoding as a << 8 | a), exactly
+    const uint32_t amplitude = std::max<uint32_t>(1, magnitude >> 8);
+    on_ = true;
+    effect_ = r.effect;
+    if (r.duration_ms < 0) {
+        until_ms_ = UINT64_MAX;
+        return Call{UINT32_MAX, amplitude};
+    }
+    const auto ms = static_cast<uint32_t>(std::max<int32_t>(1, r.duration_ms));
+    until_ms_ = now_ms + ms;
+    return Call{ms, amplitude};
+}
+
+std::optional<Vibrator::Call> Vibrator::off(uint64_t now_ms)
+{
+    const bool playing = on_ && now_ms < until_ms_;
+    on_ = false;
+    if (!playing) return std::nullopt;
+    return Call{0, 0};
+}
+
 }  // namespace van::runtime::vm

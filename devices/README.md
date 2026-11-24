@@ -233,6 +233,15 @@ memory the device does not own); the device calls it with its lock held.
   (0627:0001) with exactly the keys of `/vendor/usr/keylayout/qwerty2.kl`,
   LEDs on the status queue, no EV_REP (Android repeats keys itself);
   KEY_HOMEPAGE (172) is sent as KEY_HOME (102), the layout's only Home key.
+  It has EV_FF FF_RUMBLE, Android's input-device vibrator: our kernel's
+  `virtio_input` (kernel/README.md) sends a rumble play as `{EV_FF,
+  FF_RUMBLE, strong << 16 | weak}` and `{EV_FF, <effect id>, <ms>}` (ms > 0,
+  or -1 until stopped) and a stop as `{EV_FF, <effect id>, 0}` on the
+  status queue; `set_rumble_handler()` gets each as an `InputRumble`
+  (under the transport lock, on the thread that serves the queue's
+  notification: the transport's executor, or the vCPU without one; an effect
+  id without the magnitudes before it, or a length below -1, is a guest
+  error and dropped).
 - **goldfish_battery**: every register of the upstream driver; `update()`
   raises AC/BATTERY_STATUS_CHANGED for the fields that changed.
 - **goldfish_sync**: the ACK driver's protocol; host API as the renderer's

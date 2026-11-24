@@ -12,7 +12,12 @@ sensor at rest); the gps fix (and another); the battery steps in order
 (and an unknown crash, ANR, restart loop and dialog), its busy check (a
 HAL that keeps a vCPU busy, the known bug report); the offs of a run that
 ended, by the guest and at the run's end (and an off wanted at the run's
-end that the guest made, a camera left on, a run that did not end). The
+end that the guest made, a camera left on, a run that did not end, a
+vibration stopped at the run's end, or not); the
+keyboard's event device in getevent -pl; the vibrations of a stage (and one
+call too few, a wrong duration, an amplitude of 0, a vibration not
+forwarded to the input devices, a marker the guest never saw, a call that
+came more than 100 ms after the vibration, no rumble play). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -144,6 +149,39 @@ LOG_KNOWN = """11-24 02:06:52.594  2316  2316 F DEBUG   : Cmdline: /vendor/bin/h
 """
 WINDOWS_KNOWN = "  Window #10 Window{1234 u0 Application Error: com.android.bluetooth}:\n"
 PROPS_KNOWN = "[sys.init.updatable_crashing]: [1]\n[sys.init.updatable_crashing_process_name]: [vendor.radio-ranchu]\n"
+
+GETEVENT_P = """add device 1: /dev/input/event2
+  bus:      0006
+  name:     "virtio_input_multi_touch_1"
+add device 2: /dev/input/event1
+  bus:      0006
+  name:     "qwerty2"
+"""
+
+# dumpsys vibrator_manager's records (API 37), the zone +0800
+VMS_LINE = ("    11-24 11:33:{s}  |   effect | forwarded_to_input_devices | duration:     2ms | start:              "
+            "| end: 11:33:07.567 | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:   11 | usage: "
+            "COMMUNICATION_REQUEST | com.android.shell (uid=2000, deviceId=0) | reason: van-bridges-test | "
+            "played: Step=300ms(amplitude=0.78, startTime=-1) | original: null\n")
+# 2026-11-24 11:33:07.565 +0800
+VMS_T0 = 1795491187565
+
+
+def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
+    return "Recent vibrations:\n" + "".join(VMS_LINE.format(s=s).replace("forwarded_to_input_devices", status)
+                                            for s in seconds)
+
+
+def host_vibrate(calls) -> str:
+    return "".join(f"van-run-bridges: vibrate {d} ms, amplitude {a}, marker {m}, at {t} ms\n" for d, a, m, t in calls)
+
+
+def light(markers) -> str:
+    return "probe: light registered (Light)\n" + "".join(f"probe: light {m} at {t}\n" for m, t in markers)
+
+
+RUMBLES = "0015 0050 00ffc800\n0015 0000 00000001\n0015 0000 00000000\n" * 3
+
 
 RUNTIME_LOG = """van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
 van-rt: board: API 37, profile x
@@ -289,6 +327,53 @@ def main() -> int:
         expect("a camera left on", 1, ["offs", left], "camera 0")
         running = RUNTIME_LOG.format(middle="").split("van-rt: android: host sensors 0x81")[0]
         expect("a run that did not end", 1, ["offs", write(d, "rt-running.log", running)], "does not show")
+        vib = write(d, "rt-vib.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host location off\n"
+            "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n"
+            "van-rt: android: host vibration off at the run's end\n")))
+        expect("offs with the vibration at the run's end", 0, ["offs", vib, "--at-end", "vibration"], "still on: []")
+        expect("offs without the vibration's off", 1, ["offs", offs, "--at-end", "vibration"],
+               "vibration was not turned off")
+
+        gp = write(d, "getevent-p.txt", GETEVENT_P)
+        expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")
+        expect("evdev missing", 1, ["evdev", gp, "virtio_input_multi_touch_2"])
+
+        dump = write(d, "vms.txt", vms("07.565", "08.970", "10.329"))
+        t1, t2, t3 = VMS_T0, VMS_T0 + 1405, VMS_T0 + 2764
+        calls = [(300, 199, 1, t1 + 12), (40, 5, 2, t1 + 400), (300, 199, 3, t2 + 9), (300, 199, 4, t3 + 8)]
+        host = write(d, "host.txt", host_vibrate(calls))
+        seen = write(d, "light.txt", light([(0, t1 - 3000), (1, t1 + 30), (2, t1 + 410), (3, t2 + 25), (4, t3 + 99)]))
+        ev = write(d, "getevent.txt", RUMBLES)
+        common = ["--zone", "+0800", "--year", "2026"]
+        expect("vibrate", 0, ["vibrate", dump, host, seen, ev, *common], "at most 99 ms")
+        expect("vibrate, a call too few", 1,
+               ["vibrate", dump, write(d, "host2.txt", host_vibrate(calls[:3])), seen, ev, *common],
+               "2 host vibrations of 300 ms")
+        expect("vibrate, another duration", 1, ["vibrate", dump, host, seen, ev, *common, "--duration", "400"],
+               "0 host vibrations of 400 ms")
+        expect("vibrate at its amplitude", 0, ["vibrate", dump, host, seen, ev, *common, "--amplitude", "199"])
+        expect("vibrate at another amplitude", 1, ["vibrate", dump, host, seen, ev, *common, "--amplitude", "200"],
+               "amplitude 199 of a 300 ms vibration is not 200")
+        expect("vibrate, amplitude 0", 1,
+               ["vibrate", dump, write(d, "host0.txt", host_vibrate([(300, 0, 1, t1 + 12)] + calls[1:])), seen, ev,
+                *common], "amplitude 0")
+        expect("vibrate, not forwarded", 1,
+               ["vibrate", write(d, "vms-ignored.txt", vms("07.565", "08.970", "10.329", status="ignored_for_settings")),
+                host, seen, ev, *common], "forwarded to the input devices")
+        expect("vibrate, a marker never seen", 1,
+               ["vibrate", dump, host, write(d, "light2.txt", light([(1, t1 + 30), (3, t2 + 25)])), ev, *common],
+               "never showed marker 4")
+        expect("vibrate, late", 1,
+               ["vibrate", dump, host, write(d, "light3.txt", light([(1, t1 + 30), (3, t2 + 25), (4, t3 + 101)])),
+                ev, *common], "more than 100 ms")
+        expect("vibrate, no rumble", 1, ["vibrate", dump, host, seen, write(d, "ev0.txt", ""), *common],
+               "0 rumble plays")
+        # the calls before the stage are left out: with the first one before
+        # it, the stage has a 300 ms call too few
+        expect("vibrate, earlier calls left out", 1,
+               ["vibrate", dump, host, seen, ev, *common, "--before", write(d, "before.txt", host_vibrate(calls[:1]))],
+               "2 host vibrations of 300 ms")
 
         try:
             from PIL import Image
