@@ -567,7 +567,9 @@ to the run in progress.
   guest's start runs an `AVCaptureSession` (420f, the preset of the size),
   `VTPixelTransferSession` crops and scales to the size, the chroma is
   swapped to NV21 (full range) and pushed (`van_vm_camera_frame()`); its
-  stop ends the capture. Without camera hardware (the Simulator, macOS)
+  stop ends the capture. A capture that does not start (the camera busy)
+  or ends with a runtime error is made again 2 s later while the guest
+  keeps the camera on. Without camera hardware (the Simulator, macOS)
   one synthetic back camera: colour bars (white, yellow, cyan, green,
   magenta, red, blue, black, left to right), a black and white checker in
   the top-left quarter and a blue square moving across the middle, at 30
@@ -857,7 +859,8 @@ WebView licences without an ANR; not the fingerprint button, the network
 switch or the Wi-Fi: the build server's bridges boot test enrols a finger
 and unlocks with it through the runtime's touch and checks the Wi-Fi);
 not run on an iPhone yet:
-the real cameras (orientation, the front camera's mirroring, cost), Core Motion's axes, rates and
+the real cameras (orientation, the front camera's mirroring, cost, a
+capture made again after a runtime error), Core Motion's axes, rates and
 cost, Core Location, the permission prompts (the barometer's Motion &
 Fitness among them), the fingerprint button with
 Face ID, the microphone and speaker (latency, interruptions, routes, an
