@@ -1,0 +1,182 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""app-localization: scripts/check-localization.py on the checkout and on
+made-up catalogs, Swift sources and .stringsdata files.
+
+The checkout's catalogs and sources pass. A made-up app passes, and each of
+these fails it: a zh-Hans value missing, one not translated (state new), one
+with other format specifiers, an English plural variation with other
+specifiers, a literal joined with +, one in a ternary, one in no localizing
+call, one passed as verbatim: without the mark, a key the compiler
+extracted that the catalog lacks, and a catalog entry no source has
+(stale). A literal on a line marked i18n-verbatim, one to an app function
+that takes a LocalizedStringKey, and a missing key of the guest screen's
+files (left to its branch) or of a test target's source pass. Bad arguments
+exit 2.
+
+usage: test_localization.py --source <checkout>
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+failures = 0
+
+
+def check(what, ok, detail=""):
+    global failures
+    print(("ok: " if ok else "FAIL: ") + what + ("" if ok else "\n" + detail))
+    if not ok:
+        failures += 1
+
+
+def unit(value, state="translated"):
+    return {"stringUnit": {"state": state, "value": value}}
+
+
+def catalog(strings):
+    return {"sourceLanguage": "en", "version": "1.0", "strings": strings}
+
+
+GOOD = {
+    "Start": {"localizations": {"zh-Hans": unit("启动")}},
+    "Erase this device now": {"localizations": {"zh-Hans": unit("立即抹掉此设备")}},
+    "%@ of %@ used": {"localizations": {"zh-Hans": unit("%1$@ / %2$@ 已用")}},
+    "%lld vCPUs": {"localizations": {
+        "en": {"variations": {"plural": {"one": unit("%lld vCPU"), "other": unit("%lld vCPUs")}}},
+        "zh-Hans": unit("%lld 个 vCPU")}},
+    "Back up device data": {"localizations": {"zh-Hans": unit("备份设备数据")}},
+}
+
+SWIFT = '''import SwiftUI
+
+struct Probe: View {
+    let used = ""
+    let size = ""
+    let n = 1
+    var body: some View {
+        VStack {
+            Text("Start")
+            Text("Erase this device now")
+            Text("\\\\(used) of \\\\(size) used")
+            Text("\\\\(n) vCPUs")
+            Row(title: "Back up device data")
+            Text(verbatim: "Some data shown as it is")  // i18n-verbatim
+        }
+    }
+}
+
+struct Row: View {
+    init(title: LocalizedStringKey) {}
+    var body: some View { EmptyView() }
+}
+'''
+
+
+def stringsdata(source, keys):
+    return {"source": source, "version": 1, "tables": {"Localizable": [{"key": k, "comment": ""} for k in keys]}}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--source", required=True)
+    source = os.path.abspath(ap.parse_args().source)
+    script = os.path.join(source, "app", "scripts", "check-localization.py")
+    scratch = os.environ.get("VAN_TEST_SCRATCH") or tempfile.mkdtemp()
+    work = os.path.join(scratch, "localization")
+    shutil.rmtree(work, ignore_errors=True)
+
+    def run(*args):
+        p = subprocess.run([sys.executable, "-I", "-B", script, *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+        return p.returncode, p.stdout + p.stderr
+
+    rc, out = run("--source", source)
+    check("the checkout's catalogs and sources pass", rc == 0, out)
+
+    def app(name, strings=None, swift=SWIFT, extra_swift=None, objects=None):
+        """A made-up checkout; returns its arguments for the script"""
+        root = os.path.join(work, name)
+        support = os.path.join(root, "app", "VirtualAndroidNext", "Support")
+        ui = os.path.join(root, "app", "VirtualAndroidNext", "UI")
+        os.makedirs(support)
+        os.makedirs(ui)
+        with open(os.path.join(support, "Localizable.xcstrings"), "w", encoding="utf-8") as f:
+            json.dump(catalog(GOOD if strings is None else strings), f, ensure_ascii=False)
+        with open(os.path.join(support, "InfoPlist.xcstrings"), "w", encoding="utf-8") as f:
+            json.dump(catalog({"CFBundleDisplayName": {"localizations": {"zh-Hans": unit("虚拟安卓")}}}), f,
+                      ensure_ascii=False)
+        with open(os.path.join(ui, "Probe.swift"), "w", encoding="utf-8") as f:
+            f.write(swift + (extra_swift or ""))
+        args = ["--source", root]
+        if objects is not None:
+            obj = os.path.join(root, "obj")
+            os.makedirs(obj)
+            for i, (rel, keys) in enumerate(objects):
+                path = rel if os.path.isabs(rel) else os.path.join(root, "app", "VirtualAndroidNext", rel)
+                with open(os.path.join(obj, "f%d.stringsdata" % i), "w", encoding="utf-8") as f:
+                    json.dump(stringsdata(path, keys), f, ensure_ascii=False)
+            args += ["--stringsdata", obj]
+        return args
+
+    def problems(name, want, **kw):
+        rc, out = run(*app(name, **kw))
+        return rc == (1 if want else 0) and (not want or want in out), out
+
+    all_keys = list(GOOD)
+    ok, out = problems("good", None, objects=[("UI/Probe.swift", all_keys)])
+    check("a made-up app with its extracted keys passes", ok, out)
+
+    strings = json.loads(json.dumps(GOOD))
+    del strings["Start"]["localizations"]["zh-Hans"]
+    check("a zh-Hans value missing fails", *problems("no-zh", "'Start': no zh-Hans value", strings=strings))
+    strings = json.loads(json.dumps(GOOD))
+    strings["Start"]["localizations"]["zh-Hans"]["stringUnit"]["state"] = "new"
+    check("a zh-Hans value not translated fails", *problems("new", "zh-Hans value not translated", strings=strings))
+    strings = json.loads(json.dumps(GOOD))
+    strings["%@ of %@ used"]["localizations"]["zh-Hans"] = unit("%1$@ / %2$lld 已用")
+    check("other specifiers in zh-Hans fail", *problems("spec", "has the specifiers", strings=strings))
+    strings = json.loads(json.dumps(GOOD))
+    strings["%lld vCPUs"]["localizations"]["en"]["variations"]["plural"]["one"] = unit("one vCPU")
+    check("an English plural variation without the specifier fails",
+          *problems("plural", "en plural.one/ has the specifiers", strings=strings))
+
+    check("a literal joined with + fails", *problems(
+        "joined", "joined with +", extra_swift='let a = Text("Hello there " + "friend")\n'))
+    check("a literal in a ternary fails", *problems(
+        "ternary", "in a ternary", extra_swift='func t(_ f: Bool) -> Text { Text(f ? "Yes please" : "No thanks") }\n'))
+    check("a verbatim literal without the mark fails", *problems(
+        "verbatim", "in Text(verbatim:", extra_swift='let v = Text(verbatim: "Words shown as they are")\n'))
+    check("a literal in no localizing call fails", *problems(
+        "plain", "is not localized", extra_swift='func p() { show("Some words to show") }\nfunc show(_ s: String) {}\n'))
+
+    check("an extracted key the catalog lacks fails", *problems(
+        "missing", "'Delete everything now' (from UI/Probe.swift) is not in the catalog",
+        objects=[("UI/Probe.swift", all_keys + ["Delete everything now"])]))
+    check("a stale catalog entry fails", *problems(
+        "stale", "'Back up device data' is stale",
+        objects=[("UI/Probe.swift", [k for k in all_keys if k != "Back up device data"])]))
+    ok, out = problems("guest", None, objects=[("UI/Probe.swift", all_keys),
+                                               ("UI/GuestScreen.swift", ["Export log bundle"]),
+                                               ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
+    check("a missing key of the guest screen's files or of a test's source passes", ok, out)
+
+    rc, out = run("--source", os.path.join(work, "none"))
+    check("a checkout without the app exits 2", rc == 2, out)
+    args = app("baddir")
+    rc, out = run(*args, "--stringsdata", os.path.join(work, "baddir", "no-such-dir"))
+    check("--stringsdata that is not a directory exits 2", rc == 2, out)
+    args = app("empty-obj", objects=[])
+    rc, out = run(*args)
+    check("--stringsdata without the app's .stringsdata exits 2", rc == 2, out)
+
+    shutil.rmtree(work, ignore_errors=True)
+    print("%d failures" % failures)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

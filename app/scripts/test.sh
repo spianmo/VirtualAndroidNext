@@ -7,7 +7,10 @@
 #   2. xcodegen generate           VirtualAndroidNext.xcodeproj
 #   3. model tests on macOS        scheme VirtualAndroidNextMacTests
 #   4. app builds                  iOS Simulator (app, unit and UI test
-#                                  bundles) and iOS device (unsigned)
+#                                  bundles) and iOS device (unsigned); the
+#                                  keys the compiler extracted from the
+#                                  Simulator build are in the String Catalog
+#                                  (scripts/check-localization.py)
 #   5. Simulator tests             scheme VirtualAndroidNext: unit tests and
 #                                  UI tests on an iPhone Simulator
 #
@@ -99,6 +102,8 @@ if [ "$with_builds" = 1 ]; then
     run build-simulator 1800 xcodebuild -project "$project" -sdk iphonesimulator -configuration Debug \
         -target VirtualAndroidNext -target VirtualAndroidNextTests -target VirtualAndroidNextUITests \
         SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" build
+    run localization 300 python3 -I -B "$app/scripts/check-localization.py" --source "$root" \
+        --stringsdata "$derived/obj/VirtualAndroidNext.build"
     run build-device 1800 xcodebuild -project "$project" -sdk iphoneos -configuration Release \
         -target VirtualAndroidNext SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" \
         CODE_SIGNING_ALLOWED=NO build

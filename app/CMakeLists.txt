@@ -22,6 +22,12 @@ van_add_python_test(NAME app-ui-results SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/test_ui_results.py"
     ARGS --source "${PROJECT_SOURCE_DIR}")
 
+# The app's String Catalogs and Swift literals (scripts/check-localization.py)
+van_add_python_test(NAME app-localization SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/test_localization.py"
+    ARGS --source "${PROJECT_SOURCE_DIR}"
+    TIMEOUT 300)
+
 if(NOT CMAKE_HOST_APPLE)
     return()
 endif()

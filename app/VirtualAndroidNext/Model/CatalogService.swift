@@ -20,10 +20,16 @@ enum CatalogFetchError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .notFound(let u): return "\(u) does not exist"
-        case .http(let u, let code): return "\(u) answered HTTP \(code)"
-        case .noSiteList(let base): return "no site list (addons_list-N.xml) could be read from \(base)"
-        case .noIndex(let base): return "no system-image index could be read from \(base)"
+        case .notFound(let u):
+            return String(localized: "\(u) does not exist", comment: "Catalog error; a URL")
+        case .http(let u, let code):
+            return String(localized: "\(u) answered HTTP \(code)", comment: "Catalog error; a URL and the HTTP status")
+        case .noSiteList(let base):
+            return String(localized: "no site list (addons_list-N.xml) could be read from \(base)",
+                          comment: "Catalog error; the repository URL")
+        case .noIndex(let base):
+            return String(localized: "no system-image index could be read from \(base)",
+                          comment: "Catalog error; the repository URL")
         }
     }
 }
@@ -103,12 +109,13 @@ actor CatalogService {
         var warnings: [String] = []
         for site in siteURLs {
             guard site.hasPrefix(google) else {
-                warnings.append("site outside the repository skipped: \(site)")
+                warnings.append(String(localized: "site outside the repository skipped: \(site)",
+                                       comment: "Catalog problem; a URL"))
                 continue
             }
             let rel = String(site.dropFirst(google.count))
             guard !rel.isEmpty, !rel.contains(".."), !rel.hasPrefix("/") else {
-                warnings.append("site skipped: \(site)")
+                warnings.append(String(localized: "site skipped: \(site)", comment: "Catalog problem; a URL"))
                 continue
             }
             rels.append(rel)
@@ -145,7 +152,7 @@ actor CatalogService {
             case .failure(let error):
                 warnings.append("\(rel): \(error.localizedDescription)")
             case nil:
-                warnings.append("\(rel): bad URL")
+                warnings.append(String(localized: "\(rel): bad URL", comment: "Catalog problem; an index path"))
             }
         }
         guard !added.isEmpty else { throw CatalogFetchError.noIndex(baseString) }
@@ -178,7 +185,8 @@ actor CatalogService {
                 try catalog.addIndex(url: google + rel, data: data)
                 count += 1
             } catch {
-                warnings.append("cached \(rel): \(error.localizedDescription)")
+                warnings.append(String(localized: "cached \(rel): \(error.localizedDescription)",
+                                       comment: "Catalog problem; an index path and the reason"))
             }
         }
         guard count > 0 else { return nil }
