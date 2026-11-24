@@ -86,7 +86,17 @@ public:
         uint64_t dns_answered = 0;    // DNS queries answered here
         uint64_t dns_forwarded = 0;   // A queries given to libslirp because too many lookups ran
         uint64_t refused = 0;         // guest SYNs to a refused port of the host
+        uint64_t bytes_to_network = 0;  // the Ethernet bytes of to_network
+        uint64_t bytes_to_guest = 0;    // ... of to_guest
+        uint64_t polls = 0;             // the slirp thread's polls
+        uint64_t poll_timeouts = 0;     // ... that ended at their timeout
+        uint64_t late_frames = 0;       // guest frames that waited more than kLateUs for the slirp thread
+        uint64_t max_frame_wait_us = 0; // the longest wait of a guest frame
+        uint64_t late_deliveries = 0;   // receive() calls (the device) that took more than kLateUs
+        uint64_t max_delivery_us = 0;   // the longest receive() call
+        uint64_t host_summaries = 0;    // host connections logged at their close (Apple)
     };
+    static constexpr uint64_t kLateUs = 10000;
 
     explicit SlirpNetBackend(SlirpOptions options);
     ~SlirpNetBackend() override;

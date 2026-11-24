@@ -343,8 +343,19 @@ device with a network has a backend (a libslirp instance) of its own.
 - libslirp's messages reach the runtime log as `<device>: slirp: Slirp
   <level>: ...` (debug and info only with `log.level = debug`); the
   backend logs `<device>: slirp 10.0.2.0/24, host ..., DNS ..., DHCP from
-  ... (libslirp <version>)` at start and its frame counts at stop
-  (`<device>`: `net` or `wifi`).
+  ... (libslirp <version>)` at start and at stop its counts per hop: the
+  frames and bytes each way, the slirp thread's polls (and how many ended
+  at their timeout), the guest frames that waited more than 10 ms for the
+  slirp thread and the device's `receive()` calls that took more than
+  10 ms (each with the longest), on Apple systems the slirp thread's QoS
+  class (`<device>`: `net` or `wifi`). On Apple systems each of the
+  guest's TCP connections whose host socket received at least 1 MiB is
+  logged at its close from that socket's `TCP_CONNECTION_INFO`
+  (`<device>: slirp: a host connection received N MiB in S s (R KB/s);
+  RTT ...; receive window ... on average, under two segments in A of B
+  samples; ... out of order, ... sent again`, sampled once a second): a
+  remote, or its path, that sends slowly shows a wide receive window, a
+  guest or backend that reads slowly a narrow one.
 
 ## The Wi-Fi (`devices wifi`, `wifi.backend`)
 
@@ -1542,7 +1553,12 @@ and ACK; ARP and ICMP echo of 10.0.2.2 and 10.0.2.3; DNS A of `localhost`
 from the host's resolver (10.0.2.2) and AAAA with EDNS (empty), with
 correct checksums; a UDP datagram to a socket on the host's loopback
 through 10.0.2.2 and its answer; a TCP connection to a listener there, a
-request one way and 20000 bytes and the close the other; ten bursts of
+request one way and 20000 bytes and the close the other; a download of
+16 MiB from a listener there, directly and through the Wi-Fi's access
+point, intact and at more than 2 MB/s (optimized builds: hundreds and
+tens of MB/s; a frame that waits for the slirp thread's poll timeout
+makes it 0.1 MB/s), at most 1% of the guest's frames waiting over 10 ms
+for the slirp thread, on Apple systems the host connection's summary; ten bursts of
 200 datagrams sent back to back, none waiting more than 250 ms after the
 one before it at the host's socket, none lost (a lost wake would hold
 the rest of a burst for the poll's timeout); a refused host port, whose listener sees no connection

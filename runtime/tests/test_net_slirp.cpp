@@ -176,6 +176,10 @@ public:
             backend_.send(r);
             return true;
         }
+        {
+            std::lock_guard tap_lock(tap_mutex_);
+            if (tap_ && tap_(f)) return true;
+        }
         std::lock_guard lock(mutex_);
         frames_.push_back(std::move(f));
         cv_.notify_all();
@@ -209,6 +213,14 @@ public:
     }
 
     void send_raw(const Frame& f) { backend_.send(f); }
+
+    // Frames the tap takes (true) skip the queue; it runs on the thread
+    // that delivers them. Null: none.
+    void set_tap(std::function<bool(const Frame&)> tap)
+    {
+        std::lock_guard lock(tap_mutex_);
+        tap_ = std::move(tap);
+    }
 
     // An IPv4 frame from the guest to `dst`, protocol `proto`, with the
     // L4 bytes (their checksum filled in for UDP and TCP)
@@ -293,7 +305,9 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<Frame> frames_;
-    uint16_t ident_ = 1;
+    std::mutex tap_mutex_;
+    std::function<bool(const Frame&)> tap_;  // under tap_mutex_
+    std::atomic<uint16_t> ident_{1};
 };
 
 std::unique_ptr<SlirpNetBackend> make_backend(uint32_t dhcp_start = 0x0a00020f, std::vector<uint16_t> refused = {})
@@ -909,6 +923,230 @@ TEST(wifi_station_through_the_access_point)
     CHECK(b->stats().to_guest >= 4);
     b->stop();
     ::close(ls);
+}
+
+// A bulk download through 10.0.2.2 from a listener on the host's loopback
+// that writes `bytes` as fast as the connection takes them: the stand-in
+// guest takes the connection's segments on the thread that delivers them,
+// as the guest's TCP does (in order, each acknowledged at once with a
+// window of 64 KiB, whatever arrives out of order acknowledged again with
+// the next byte it wants); the payload's rate from the request to the FIN
+struct BulkResult {
+    uint64_t bytes = 0;
+    double seconds = 0;
+    bool fin = false;
+    bool intact = false;
+    double mb_per_s() const { return seconds > 0 ? static_cast<double>(bytes) / seconds / 1e6 : 0; }
+};
+
+BulkResult bulk_download(Guest& g, uint16_t sport, size_t bytes, std::chrono::seconds limit)
+{
+    BulkResult res;
+    uint16_t port = 0;
+    const int ls = bound_socket(SOCK_STREAM, port);
+    if (ls < 0) return res;
+    // the listener sends this pattern over and over
+    std::vector<uint8_t> chunk(64 * 1024);
+    for (size_t i = 0; i < chunk.size(); i++) chunk[i] = static_cast<uint8_t>(i * 7);
+    // the listener's connection, shut down once the wait is over (a
+    // stalled backend leaves its send() blocked)
+    std::mutex conn_mutex;
+    int conn = -1;  // under conn_mutex
+    std::thread server([&] {
+        if (!readable(ls, 10000)) return;
+        const int c = ::accept(ls, nullptr, nullptr);
+        if (c < 0) return;
+        int flags = 0;
+#ifdef SO_NOSIGPIPE
+        const int one = 1;
+        ::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+        flags = MSG_NOSIGNAL;
+#endif
+        {
+            std::lock_guard lock(conn_mutex);
+            conn = c;
+        }
+        char req[64];
+        if (readable(c, 10000) && ::recv(c, req, sizeof(req), 0) > 0) {
+            size_t off = 0;
+            while (off < bytes) {
+                const size_t want = std::min(chunk.size() - off % chunk.size(), bytes - off);
+                const ssize_t n = ::send(c, chunk.data() + off % chunk.size(), want, flags);
+                if (n <= 0) break;
+                off += static_cast<size_t>(n);
+            }
+        }
+        std::lock_guard lock(conn_mutex);
+        ::close(c);
+        conn = -1;
+    });
+
+    std::mutex m;
+    std::condition_variable cv;
+    uint32_t seq = 5000, ack = 0;
+    bool synced = false, fin = false, intact = true;
+    uint64_t got = 0;
+    Clock::time_point t_fin;
+    g.set_tap([&](const Frame& f) {
+        const Packet p = parse(f);
+        if (p.proto != IPPROTO_TCP || p.dport != sport) return false;
+        std::lock_guard lock(m);
+        if (!synced) {
+            if ((p.flags & 0x12) != 0x12) return true;
+            synced = true;
+            ack = p.seq + 1;
+            cv.notify_all();
+            return true;
+        }
+        if (fin) return true;
+        if (p.seq == ack && !p.payload.empty()) {
+            // the pattern at this offset, in at most two pieces
+            for (size_t done = 0; done < p.payload.size() && intact;) {
+                const size_t at = (got + done) % chunk.size();
+                const size_t n = std::min(chunk.size() - at, p.payload.size() - done);
+                intact = std::memcmp(p.payload.data() + done, chunk.data() + at, n) == 0;
+                done += n;
+            }
+            got += p.payload.size();
+            ack += static_cast<uint32_t>(p.payload.size());
+        }
+        if ((p.flags & 0x01) && p.seq + p.payload.size() == ack) {  // the FIN, in order
+            ack++;
+            fin = true;
+            t_fin = Clock::now();
+            cv.notify_all();
+        }
+        g.send_tcp(kHost, sport, port, seq, ack, 0x10);  // ACK the next byte wanted
+        return true;
+    });
+    g.send_tcp(kHost, sport, port, seq, 0, 0x02);  // SYN
+    {
+        std::unique_lock lock(m);
+        cv.wait_for(lock, kWait, [&] { return synced; });
+    }
+    if (synced) {
+        seq++;
+        uint32_t a;
+        {
+            std::lock_guard lock(m);
+            a = ack;
+        }
+        const std::string request = "GET\r\n";
+        const auto t0 = Clock::now();
+        g.send_tcp(kHost, sport, port, seq, a, 0x18, Frame(request.begin(), request.end()));  // PSH|ACK
+        seq += static_cast<uint32_t>(request.size());
+        std::unique_lock lock(m);
+        cv.wait_for(lock, limit, [&] { return fin; });
+        res.bytes = got;
+        res.fin = fin;
+        res.intact = intact && got == bytes;
+        res.seconds = std::chrono::duration<double>((fin ? t_fin : Clock::now()) - t0).count();
+        a = ack;
+        lock.unlock();
+        g.send_tcp(kHost, sport, port, seq, a, 0x11);  // FIN|ACK
+    }
+    g.set_tap(nullptr);
+    {
+        std::lock_guard lock(conn_mutex);
+        if (conn >= 0) ::shutdown(conn, SHUT_RDWR);
+    }
+    server.join();
+    ::close(ls);
+    return res;
+}
+
+// AddressSanitizer: libslirp's if_encap() has a 64 KiB frame buffer on the
+// stack, which its fake stacks (use after return) make cost milliseconds
+// per frame to the guest, on the slirp thread
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kAddressSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr bool kAddressSanitizer = true;
+#else
+constexpr bool kAddressSanitizer = false;
+#endif
+#else
+constexpr bool kAddressSanitizer = false;
+#endif
+
+// The backend's per-hop counters after a bulk download: the bytes reached
+// the guest, at most 1% of the guest's frames waited over 10 ms for the
+// slirp thread (a wake that waits for the poll makes them all late; not
+// under AddressSanitizer), and (Apple) the host connection was summarized
+// at its close
+void check_hops(const SlirpNetBackend::Stats& st, size_t bytes)
+{
+    CHECK(st.bytes_to_guest >= bytes);
+    CHECK(st.bytes_to_network > 0);
+    CHECK(st.polls > 0);
+    if (!kAddressSanitizer) CHECK(st.late_frames * 100 <= st.to_network);
+#if defined(__APPLE__)
+    CHECK(st.host_summaries >= 1);
+#endif
+}
+
+// The guest's downloads are not held back by the backend: 16 MiB from the
+// host's loopback through 10.0.2.2 at more than 2 MB/s, intact, directly
+// (virtio-net) and through the access point (the Wi-Fi). Optimized builds
+// measure hundreds of MB/s directly and tens through the stand-in radio
+// (its reaper sleeps 1 ms between rounds), ThreadSanitizer 8 or more; a
+// frame that waits for the slirp thread's next poll timeout, or a host
+// socket read only at libslirp's timers, makes it 0.1 MB/s or less. Under
+// AddressSanitizer 1 MiB, intact, without the rate
+TEST(bulk_tcp_from_the_host)
+{
+    constexpr size_t kBytes = kAddressSanitizer ? 1 << 20 : 16 << 20;
+    constexpr double kMinMBps = kAddressSanitizer ? 0 : 2;
+    {
+        auto b = make_backend();
+        std::string err;
+        REQUIRE(b->start(&err));
+        Guest g(*b);
+        run_dhcp(g, 0x0a00020f);
+        const BulkResult r = bulk_download(g, 40600, kBytes, std::chrono::seconds(15));
+        std::fprintf(stderr, "  virtio-net: %llu bytes in %.3f s, %.1f MB/s%s%s\n",
+                     static_cast<unsigned long long>(r.bytes), r.seconds, r.mb_per_s(), r.fin ? "" : ", no FIN",
+                     r.intact ? "" : ", NOT intact");
+        CHECK(r.fin);
+        CHECK(r.intact);
+        CHECK(r.mb_per_s() > kMinMBps);
+        b->stop();
+        check_hops(b->stats(), kBytes);
+    }
+    {
+        auto b = make_backend(0x0a000210);
+        std::string err;
+        REQUIRE(b->start(&err));
+        van_test::FakeGuest mem(64 << 20);
+        van::devices::IrqController irqs;
+        virtio::VirtioWifi dev(b.get(), nullptr);
+        auto t = std::make_unique<virtio::VirtioMmioTransport>(mem.memory, van::devices::IrqLine(&irqs, 70), &dev);
+        van_test::wifi::GuestRadio radio(*t, mem);
+        REQUIRE(radio.probe());
+        REQUIRE(radio.associate(kGuestMac));
+        {
+            RadioLink link(radio, kGuestMac);
+            Guest g(link);
+            link.start();
+            run_dhcp(g, 0x0a000210);
+            const BulkResult r = bulk_download(g, 40601, kBytes, std::chrono::seconds(15));
+            link.stop();
+            const virtio::VirtioWifi::Stats s = dev.stats();
+            std::fprintf(stderr,
+                         "  wifi: %llu bytes in %.3f s, %.1f MB/s%s%s; radio: %llu messages to it, %llu dropped\n",
+                         static_cast<unsigned long long>(r.bytes), r.seconds, r.mb_per_s(), r.fin ? "" : ", no FIN",
+                         r.intact ? "" : ", NOT intact", static_cast<unsigned long long>(s.rx_messages),
+                         static_cast<unsigned long long>(s.rx_dropped));
+            CHECK(r.fin);
+            CHECK(r.intact);
+            CHECK(r.mb_per_s() > kMinMBps);
+        }
+        t.reset();
+        b->stop();
+        check_hops(b->stats(), kBytes);
+    }
 }
 
 TEST(frames_after_stop_are_dropped)

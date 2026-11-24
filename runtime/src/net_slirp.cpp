@@ -5,8 +5,12 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -22,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "libslirp.h"
@@ -284,6 +289,13 @@ bool start_detached(std::function<void()> fn)
 
 namespace {
 
+void raise_max(std::atomic<uint64_t>& m, uint64_t v)
+{
+    uint64_t cur = m.load(std::memory_order_relaxed);
+    while (v > cur && !m.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    }
+}
+
 struct Shared {
     std::mutex mutex;
     std::condition_variable idle;
@@ -292,8 +304,11 @@ struct Shared {
     unsigned delivering = 0;                  // receive() calls in progress
     unsigned lookups = 0;                     // DNS lookups running
     std::atomic<uint64_t> to_guest{0};
+    std::atomic<uint64_t> bytes_to_guest{0};
     std::atomic<uint64_t> guest_dropped{0};
     std::atomic<uint64_t> dns_answered{0};
+    std::atomic<uint64_t> late_deliveries{0};
+    std::atomic<uint64_t> max_delivery_us{0};
 
     void deliver(std::span<const uint8_t> frame)
     {
@@ -309,8 +324,13 @@ struct Shared {
         }
         // Outside the lock: receive() takes the transport lock, under which
         // send() runs (send() takes none of ours but the queue's)
+        const int64_t t0 = now_ns();
         const bool ok = r->receive(frame);
+        const uint64_t us = static_cast<uint64_t>(std::max<int64_t>(now_ns() - t0, 0)) / 1000;
+        if (us > SlirpNetBackend::kLateUs) late_deliveries.fetch_add(1, std::memory_order_relaxed);
+        raise_max(max_delivery_us, us);
         (ok ? to_guest : guest_dropped).fetch_add(1, std::memory_order_relaxed);
+        if (ok) bytes_to_guest.fetch_add(frame.size(), std::memory_order_relaxed);
         std::lock_guard lock(mutex);
         if (--delivering == 0) idle.notify_all();
     }
@@ -323,6 +343,12 @@ struct SlirpNetBackend::Impl {
         SlirpTimerId id;
         void* cb_opaque;
         int64_t expire_ms = -1;  // -1: not armed
+    };
+
+    // A guest frame and when send() queued it
+    struct Queued {
+        std::vector<uint8_t> frame;
+        int64_t at_ns = 0;
     };
 
     explicit Impl(SlirpOptions o) : options(std::move(o)), shared(std::make_shared<Shared>()) {}
@@ -353,7 +379,7 @@ struct SlirpNetBackend::Impl {
     // byte of a send() that set wake_pending after the clear, leave the
     // flag set with an empty pipe, and every later send() would skip its
     // wake until the poll's timeout.
-    void take_frames(std::vector<std::vector<uint8_t>>& batch)
+    void take_frames(std::vector<Queued>& batch)
     {
         char buf[64];
         while (::read(wake_fd[0], buf, sizeof(buf)) > 0) {
@@ -390,8 +416,12 @@ struct SlirpNetBackend::Impl {
     }
 
     // A frame from the guest (the slirp thread, under the slirp lock)
-    void handle(std::span<const uint8_t> frame)
+    void handle(const Queued& q)
     {
+        const uint64_t waited = static_cast<uint64_t>(std::max<int64_t>(now_ns() - q.at_ns, 0)) / 1000;
+        if (waited > SlirpNetBackend::kLateUs) late_frames.fetch_add(1, std::memory_order_relaxed);
+        raise_max(max_frame_wait_us, waited);
+        const std::span<const uint8_t> frame(q.frame);
         if (const int port = refused_syn(frame); port >= 0) {
             if (refused_count.fetch_add(1, std::memory_order_relaxed) == 0) {
                 log(false, tag() + ": refused the guest's connection to the host's port " + std::to_string(port) +
@@ -410,6 +440,7 @@ struct SlirpNetBackend::Impl {
         }
         slirp_input(slirp, frame.data(), static_cast<int>(frame.size()));
         to_network.fetch_add(1, std::memory_order_relaxed);
+        bytes_to_network.fetch_add(frame.size(), std::memory_order_relaxed);
     }
 
     void run();
@@ -453,18 +484,105 @@ struct SlirpNetBackend::Impl {
     // the writing thread's, which blocks it)
     static void cb_register_socket(slirp_os_socket socket, void* opaque)
     {
-        (void)opaque;
 #ifdef SO_NOSIGPIPE
         const int one = 1;
         ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-#else
-        (void)socket;
 #endif
+        static_cast<Impl*>(opaque)->host_connection_opened(socket);
     }
     static void cb_unregister_socket(slirp_os_socket socket, void* opaque)
     {
-        (void)socket;
-        (void)opaque;
+        static_cast<Impl*>(opaque)->host_connection_closed(socket);
+    }
+
+    // The host side of a guest's TCP connection (the slirp thread): what
+    // its socket saw, sampled each second and at its close
+    struct HostConnection {
+        int64_t opened_ns = 0;
+        int64_t received_ns = 0;  // the last sample that saw bytes arrive
+        uint64_t rx = 0;          // the bytes received at that sample
+        uint64_t samples = 0, rcv_wnd_sum = 0, rcv_wnd_small = 0;
+        uint32_t srtt_max_ms = 0;
+    };
+    static constexpr uint64_t kSummaryBytes = 1 << 20;  // connections that received this much are logged
+    static constexpr int64_t kSampleNs = 1'000'000'000;
+
+    void host_connection_opened(int fd)
+    {
+#if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+        int type = 0;
+        socklen_t len = sizeof(type);
+        if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_STREAM)
+            host_connections[fd] = HostConnection{now_ns()};
+#else
+        (void)fd;
+#endif
+    }
+
+#if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+    static bool host_info(int fd, tcp_connection_info& info)
+    {
+        socklen_t len = sizeof(info);
+        return ::getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &len) == 0;
+    }
+    static void sample(HostConnection& c, const tcp_connection_info& info, int64_t now)
+    {
+        if (info.tcpi_rxbytes > c.rx) {
+            c.rx = info.tcpi_rxbytes;
+            c.received_ns = now;
+        }
+        c.samples++;
+        c.rcv_wnd_sum += info.tcpi_rcv_wnd;
+        // less than two segments' room: the guest's side (slirp's buffer
+        // or the guest's reading) held the remote back
+        if (info.tcpi_rcv_wnd < 2 * std::max<uint32_t>(info.tcpi_maxseg, 536)) c.rcv_wnd_small++;
+        c.srtt_max_ms = std::max(c.srtt_max_ms, info.tcpi_srtt);
+    }
+#endif
+
+    // Once a second (the slirp thread)
+    void sample_host_connections()
+    {
+#if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+        const int64_t now = now_ns();
+        if (now - last_sample_ns < kSampleNs) return;
+        last_sample_ns = now;
+        for (auto& [fd, c] : host_connections) {
+            tcp_connection_info info{};
+            if (host_info(fd, info) && info.tcpi_rxbytes > 0) sample(c, info, now);
+        }
+#endif
+    }
+
+    void host_connection_closed(int fd)
+    {
+#if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+        const auto it = host_connections.find(fd);
+        if (it == host_connections.end()) return;
+        HostConnection c = it->second;
+        host_connections.erase(it);
+        tcp_connection_info info{};
+        if (!host_info(fd, info) || info.tcpi_rxbytes < kSummaryBytes) return;
+        sample(c, info, now_ns());
+        // the time it received data: from its start to the last sample
+        // that saw bytes arrive (within a second)
+        const double secs = static_cast<double>(c.received_ns - c.opened_ns) / 1e9;
+        char line[320];
+        std::snprintf(line, sizeof(line),
+                      ": a host connection received %.1f MiB in %.1f s (%.0f KB/s); RTT %u ms (at most %u ms); "
+                      "receive window %.0f KiB on average, under two segments in %llu of %llu samples; %.1f MiB "
+                      "out of order, %.1f MiB sent again",
+                      static_cast<double>(info.tcpi_rxbytes) / (1 << 20), secs,
+                      secs > 0 ? static_cast<double>(info.tcpi_rxbytes) / secs / 1000 : 0.0, info.tcpi_srtt,
+                      c.srtt_max_ms, static_cast<double>(c.rcv_wnd_sum) / static_cast<double>(c.samples) / 1024,
+                      static_cast<unsigned long long>(c.rcv_wnd_small), static_cast<unsigned long long>(c.samples),
+                      static_cast<double>(info.tcpi_rxoutoforderbytes) / (1 << 20),
+                      static_cast<double>(info.tcpi_txretransmitbytes) / (1 << 20));
+        log(false, tag() + line);
+        host_summaries.fetch_add(1, std::memory_order_relaxed);
+#else
+        (void)fd;
+#endif
     }
     static int cb_add_poll(slirp_os_socket fd, int events, void* opaque)
     {
@@ -501,8 +619,13 @@ struct SlirpNetBackend::Impl {
     bool stopped = false;
     std::thread thread;
     std::mutex queue_mutex;
-    std::vector<std::vector<uint8_t>> queue;  // under queue_mutex
+    std::vector<Queued> queue;  // under queue_mutex
     std::atomic<uint64_t> to_network{0};
+    std::atomic<uint64_t> bytes_to_network{0};
+    std::atomic<uint64_t> polls{0};
+    std::atomic<uint64_t> poll_timeouts{0};
+    std::atomic<uint64_t> late_frames{0};
+    std::atomic<uint64_t> max_frame_wait_us{0};
     std::atomic<uint64_t> queue_dropped{0};
     std::atomic<uint64_t> dns_forwarded{0};
     std::atomic<uint64_t> refused_count{0};
@@ -510,6 +633,10 @@ struct SlirpNetBackend::Impl {
     std::vector<std::unique_ptr<Timer>> timers;
     std::vector<pollfd> pollfds;
     std::vector<uint16_t> refused_ports;  // set at start()
+    std::unordered_map<int, HostConnection> host_connections;
+    int64_t last_sample_ns = 0;
+    std::atomic<uint64_t> host_summaries{0};
+    std::atomic<unsigned> thread_qos{0};  // Apple: the slirp thread's QoS class
 
     // The TCP port of a connection the guest opens (a SYN without ACK, IPv4,
     // not a fragment) to a refused port of the host's address; -1 otherwise
@@ -566,7 +693,11 @@ in_addr in4(uint32_t host_order)
 void SlirpNetBackend::Impl::run()
 {
     CurrentBackend current(this);
-    std::vector<std::vector<uint8_t>> batch;
+#ifdef __APPLE__
+    // inherited from the vCPU that started the runtime (the stop line's)
+    thread_qos.store(static_cast<unsigned>(qos_class_self()), std::memory_order_relaxed);
+#endif
+    std::vector<Queued> batch;
     bool poll_failed = false;
     for (;;) {
         uint32_t timeout = kMaxPollMs;
@@ -587,9 +718,12 @@ void SlirpNetBackend::Impl::run()
         }
         const int n = ::poll(pollfds.data(), static_cast<nfds_t>(pollfds.size()), static_cast<int>(timeout));
         const int poll_errno = errno;
+        polls.fetch_add(1, std::memory_order_relaxed);
+        if (n == 0) poll_timeouts.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard lock(slirp_lock());
             slirp_pollfds_poll(slirp, n < 0 ? 1 : 0, &Impl::cb_get_revents, this);
+            sample_host_connections();
             const int64_t now_ms = now_ns() / 1000000;
             for (size_t i = 0; i < timers.size(); i++) {
                 Timer* t = timers[i].get();
@@ -648,7 +782,7 @@ void SlirpNetBackend::send(std::span<const uint8_t> frame)
             d.queue_dropped.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        d.queue.emplace_back(frame.begin(), frame.end());
+        d.queue.push_back(Impl::Queued{std::vector<uint8_t>(frame.begin(), frame.end()), now_ns()});
     }
     if (!d.wake_pending.exchange(true)) d.wake();
 }
@@ -741,9 +875,37 @@ void SlirpNetBackend::stop()
     lock.unlock();
     if (d.started) {
         const Stats st = stats();
+        char hops[320];
+        int n = std::snprintf(hops, sizeof(hops),
+                              "; %.1f MiB to the network, %.1f MiB to the guest; %llu polls (%llu timed out); guest "
+                              "frames waiting over 10 ms %llu (at most %.1f ms), deliveries over 10 ms %llu (at most "
+                              "%.1f ms)",
+                              static_cast<double>(st.bytes_to_network) / (1 << 20),
+                              static_cast<double>(st.bytes_to_guest) / (1 << 20),
+                              static_cast<unsigned long long>(st.polls),
+                              static_cast<unsigned long long>(st.poll_timeouts),
+                              static_cast<unsigned long long>(st.late_frames),
+                              static_cast<double>(st.max_frame_wait_us) / 1000,
+                              static_cast<unsigned long long>(st.late_deliveries),
+                              static_cast<double>(st.max_delivery_us) / 1000);
+#ifdef __APPLE__
+        const char* qos = "unspecified";
+        switch (static_cast<qos_class_t>(d.thread_qos.load(std::memory_order_relaxed))) {
+        case QOS_CLASS_USER_INTERACTIVE: qos = "user-interactive"; break;
+        case QOS_CLASS_USER_INITIATED: qos = "user-initiated"; break;
+        case QOS_CLASS_DEFAULT: qos = "default"; break;
+        case QOS_CLASS_UTILITY: qos = "utility"; break;
+        case QOS_CLASS_BACKGROUND: qos = "background"; break;
+        default: break;
+        }
+        if (n > 0 && static_cast<size_t>(n) < sizeof(hops))
+            std::snprintf(hops + n, sizeof(hops) - static_cast<size_t>(n), "; thread QoS %s", qos);
+#else
+        (void)n;
+#endif
         d.log(false, d.tag() + " stopped: " + std::to_string(st.to_network) + " frames to the network, " +
                          std::to_string(st.to_guest) + " to the guest, " + std::to_string(st.queue_dropped + st.guest_dropped) +
-                         " dropped, " + std::to_string(st.dns_answered) + " DNS answers");
+                         " dropped, " + std::to_string(st.dns_answered) + " DNS answers" + hops);
     }
 }
 
@@ -758,6 +920,15 @@ SlirpNetBackend::Stats SlirpNetBackend::stats() const
     s.dns_answered = d.shared->dns_answered.load(std::memory_order_relaxed);
     s.dns_forwarded = d.dns_forwarded.load(std::memory_order_relaxed);
     s.refused = d.refused_count.load(std::memory_order_relaxed);
+    s.bytes_to_network = d.bytes_to_network.load(std::memory_order_relaxed);
+    s.bytes_to_guest = d.shared->bytes_to_guest.load(std::memory_order_relaxed);
+    s.polls = d.polls.load(std::memory_order_relaxed);
+    s.poll_timeouts = d.poll_timeouts.load(std::memory_order_relaxed);
+    s.late_frames = d.late_frames.load(std::memory_order_relaxed);
+    s.max_frame_wait_us = d.max_frame_wait_us.load(std::memory_order_relaxed);
+    s.late_deliveries = d.shared->late_deliveries.load(std::memory_order_relaxed);
+    s.max_delivery_us = d.shared->max_delivery_us.load(std::memory_order_relaxed);
+    s.host_summaries = d.host_summaries.load(std::memory_order_relaxed);
     return s;
 }
 
