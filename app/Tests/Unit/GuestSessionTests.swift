@@ -8,8 +8,10 @@
 // than its bound; text committed while a paste runs joins the text queued
 // before it, never across a key or a tap. Session: a stop while the
 // instance is prepared ends the start before the boot; a frame's surface
-// is in use from the frame callback until it was shown, and no longer; in
-// the background frames wait, the last one shown on return.
+// is in use from the frame callback until it was shown, and the last
+// frame's until a newer one came; a display attached later (the guest
+// screen opened again) is shown the last frame at once; in the background
+// frames wait, the last one shown on return.
 import Foundation
 import IOSurface
 import XCTest
@@ -158,8 +160,8 @@ private func makeSurface() throws -> IOSurfaceRef {
 
 final class GuestSessionTests: XCTestCase {
     /// A frame's surface is in use from the renderer's callback until the
-    /// display was shown it; one replaced before the main thread took it
-    /// is let go at once
+    /// display was shown it, and as the last frame until a newer one was;
+    /// one replaced before the main thread took it is let go at once
     @MainActor
     func testAFramesSurfaceIsInUseUntilShown() throws {
         let session = GuestSession()
@@ -193,7 +195,63 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(sink.shown.first?.inUse, true, "in use while it is shown")
         XCTAssertEqual(session.frames, 2)
         XCTAssertFalse(IOSurfaceIsInUse(a))
-        XCTAssertFalse(IOSurfaceIsInUse(b), "let go once shown (the display holds its own use)")
+        XCTAssertTrue(IOSurfaceIsInUse(b), "the last frame stays in use")
+        // a newer frame: shown, and the one before it let go
+        let c = try makeSurface()
+        box.frame(SendableSurface(surface: c, width: 4, height: 4, number: 3))
+        let next = expectation(description: "the main thread ran again")
+        DispatchQueue.main.async { next.fulfill() }
+        wait(for: [next], timeout: 5)
+        XCTAssertEqual(sink.shown.count, 2)
+        XCTAssertTrue(sink.shown.last?.surface === c)
+        XCTAssertFalse(IOSurfaceIsInUse(b), "let go once a newer frame came")
+        XCTAssertTrue(IOSurfaceIsInUse(c))
+    }
+
+    /// The guest screen closed and opened again while the guest posts
+    /// nothing: the new display is shown the last frame at once (also one
+    /// that came while there was no display), in use; attached in the
+    /// background, on the return
+    @MainActor
+    func testADisplayAttachedLaterShowsTheLastFrame() throws {
+        let session = GuestSession()
+        let first = RecordingSink()
+        session.display = first
+        let a = try makeSurface(), b = try makeSurface()
+        let drained = { (label: String) in
+            let e = self.expectation(description: label)
+            DispatchQueue.main.async { e.fulfill() }
+            self.wait(for: [e], timeout: 5)
+        }
+        session.box.frame(SendableSurface(surface: a, width: 4, height: 4, number: 1))
+        drained("the first frame")
+        XCTAssertEqual(first.shown.count, 1)
+        // the screen closed; a frame comes meanwhile
+        session.display = nil
+        session.box.frame(SendableSurface(surface: b, width: 4, height: 4, number: 2))
+        drained("the frame without a display")
+        XCTAssertFalse(IOSurfaceIsInUse(a))
+        XCTAssertTrue(IOSurfaceIsInUse(b), "kept for the next display")
+        // opened again: the last frame at once
+        let second = RecordingSink()
+        session.display = second
+        XCTAssertEqual(second.shown.count, 1, "the new display shown the last frame")
+        XCTAssertTrue(second.shown.first?.surface === b)
+        XCTAssertEqual(second.shown.first?.inUse, true)
+        session.display = second
+        XCTAssertEqual(second.shown.count, 1, "the same display is not shown it again")
+        session.redisplay()
+        XCTAssertEqual(second.shown.count, 2, "on screen: shown it again")
+        XCTAssertEqual(first.shown.count, 1)
+        // attached in the background: shown it on the return
+        session.setForeground(false)
+        let third = RecordingSink()
+        session.display = third
+        XCTAssertTrue(third.shown.isEmpty, "nothing shown in the background")
+        session.setForeground(true)
+        XCTAssertEqual(third.shown.count, 1)
+        XCTAssertTrue(third.shown.first?.surface === b)
+        XCTAssertTrue(IOSurfaceIsInUse(b))
     }
 
     /// In the background no frame reaches the display: the last one that
@@ -223,7 +281,7 @@ final class GuestSessionTests: XCTestCase {
         session.setForeground(true)
         XCTAssertEqual(sink.shown.count, 1)
         XCTAssertTrue(sink.shown.first?.surface === b, "the last frame shown on return")
-        XCTAssertFalse(IOSurfaceIsInUse(b))
+        XCTAssertTrue(IOSurfaceIsInUse(b), "kept as the last frame")
         XCTAssertEqual(sink.cleared, 0)
     }
 

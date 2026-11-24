@@ -68,7 +68,6 @@ struct van_vm {
     std::atomic<bool> stop_requested{false};
     std::atomic<uint64_t> frames{0};
     uint32_t display_width = 0, display_height = 0, display_dpi = 0;
-    int kernel_log = -1;  // <logs>/kernel.log during a run
     bool has_host = false;  // van_vm_set_host()'s, for the next start
     van_vm_host host{};
 };
@@ -157,9 +156,15 @@ android::Embedder g_embedder = {
 // ---- the kernel's log: <logs>/kernel.log (write(2) only: the vCPU's
 // signal handler may log) ----
 
-void kernel_log(void* opaque, const char* text, uint64_t len)
+// The descriptor of the run's kernel.log, of the process (one guest per
+// process). It stays open for the process after a run that returned with a
+// vCPU still running, whose carrier may still log (van_kernel_host_running()):
+// it is never closed under a carrier that may write to it.
+std::atomic<int> g_kernel_log{-1};
+
+void kernel_log(void*, const char* text, uint64_t len)
 {
-    const int fd = static_cast<van_vm*>(opaque)->kernel_log;
+    const int fd = g_kernel_log.load(std::memory_order_acquire);
     while (len && fd >= 0) {
         const ssize_t n = ::write(fd, text, len);
         if (n <= 0) return;
@@ -180,7 +185,12 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         }
         if (vm->stop_requested.load()) break;
         set_state(vm, VAN_VM_BOOTING, run);
-        vm->kernel_log = ::open((plan.logs + "/kernel.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+        // (a descriptor still open is a run's whose vCPU still runs: this
+        // run is refused, and its log stays where it is)
+        if (g_kernel_log.load(std::memory_order_acquire) < 0)
+            g_kernel_log.store(
+                ::open((plan.logs + "/kernel.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644),
+                std::memory_order_release);
         van_kernel_host_options o{};
         o.size = sizeof(o);
         o.image = vm->kernel.c_str();
@@ -188,11 +198,15 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         o.host_page_size = vm->options.host_page;
         o.vcpus = vm->vcpus;
         o.log = kernel_log;
-        o.log_opaque = vm;
+        o.log_opaque = nullptr;
         char error[512] = {};
         const int64_t rc = van_kernel_host_run(&o, error, sizeof(error));
-        if (vm->kernel_log >= 0) ::close(vm->kernel_log);
-        vm->kernel_log = -1;
+        // every carrier ended: nothing logs any more; else the log stays
+        // open for the vCPU that still runs (for the process)
+        if (!van_kernel_host_running()) {
+            const int fd = g_kernel_log.exchange(-1, std::memory_order_acq_rel);
+            if (fd >= 0) ::close(fd);
+        }
         {
             std::lock_guard lock(vm->mu);
             vm->exit_status = rc;
@@ -423,6 +437,12 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     vm->state = VAN_VM_STARTING;
     lock.unlock();
     if (vm->callbacks.state) vm->callbacks.state(vm->callbacks.opaque, VAN_VM_STARTING, 0);
+    // the guest's runs are the freestanding kernel's, whose host reports a
+    // fault of any other thread (van_kernel_host_run() sets this at each
+    // run): the boot thread, which also calls the state callbacks between
+    // runs, starts with the fault signals unblocked, as a fault with them
+    // blocked would end the process unreported (Linux) or hang (Darwin)
+    van::runtime::set_host_thread_faults(true);
     vm->boot = van::runtime::start_host_thread([vm, plan] { boot_loop(vm, plan); });
     return 0;
 }

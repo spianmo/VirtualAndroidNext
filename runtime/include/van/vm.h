@@ -16,8 +16,9 @@
  *
  * Threads: the functions may be called from any thread. The callbacks run
  * on the guest's threads (the boot thread, the renderer's frame thread,
- * the pipe services' thread); they must return quickly and must not call
- * van_vm_stop() or van_vm_destroy().
+ * the pipe services' thread), with the synchronous fault signals (SIGSEGV,
+ * SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked; they must return quickly and
+ * must not call van_vm_stop() or van_vm_destroy().
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,

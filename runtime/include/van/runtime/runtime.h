@@ -216,10 +216,12 @@ private:
 // calls on the kernel's thread): every signal, as the UML kernel's host
 // signals must only reach its own thread, but the synchronous fault
 // signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) once
-// set_host_thread_faults(true): blocked, such a fault kills the process
-// without running a handler (the system resets it to the default action),
-// so nothing reports where it was. The freestanding kernel's host sets it
-// (its handler reports a fault of any thread that is not the kernel's);
+// set_host_thread_faults(true). Blocked, such a fault runs no handler and
+// nothing reports where it was: on Linux it kills the process (the system
+// resets it to the default action), on Darwin the thread takes it again
+// for ever (the process hangs). The freestanding kernel's host sets it at
+// each run (its handler reports a fault of any thread that is not the
+// kernel's), and the in-process guest before it starts its boot thread;
 // the Linux-host kernel's handler takes only its own thread's faults.
 void host_thread_signal_mask(sigset_t* set);
 void set_host_thread_faults(bool reported);

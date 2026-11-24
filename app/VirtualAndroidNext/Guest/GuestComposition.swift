@@ -40,11 +40,19 @@ struct GuestComposition: Equatable, Sendable {
         return [.text(text)]
     }
 
-    /// deleteBackward(): the Backspace key, or the composition's last
-    /// character (an input method edits its composition with setMarked)
+    /// deleteBackward(): the Backspace key, or in the composition the
+    /// selected text, else the character before the caret (none at its
+    /// start), the caret then where it was deleted (an input method edits
+    /// its composition with setMarked)
     mutating func deleteBackward() -> [GuestTextAction] {
         guard isComposing else { return [.key(GuestKeys.backspace)] }
-        set(String(marked.dropLast()))
+        let text = marked as NSString
+        var range = selection
+        if range.length == 0 {
+            guard range.location > 0 else { return [] }
+            range = text.rangeOfComposedCharacterSequence(at: range.location - 1)
+        }
+        set(text.replacingCharacters(in: range, with: ""), selection: NSRange(location: range.location, length: 0))
         return []
     }
 

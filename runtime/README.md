@@ -118,10 +118,13 @@ models.
   signals reach only its own thread. The synchronous fault signals
   (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) are the exception once
   `set_host_thread_faults(true)`, which the freestanding kernel's host
-  sets at each run: blocked, a fault kills the process without running
-  any handler, so its report would be missing. The thread that calls
-  `van_kernel_host_run()` (the in-process guest's boot thread, `van-run`'s
-  main thread) has them unblocked for the run, whatever its own mask.
+  sets at each run and the in-process guest before it starts its boot
+  thread (which calls the state callbacks between runs too): blocked, a
+  fault runs no handler and its report would be missing (Linux kills the
+  process, on Darwin the thread takes the fault again for ever and the
+  process hangs). The thread that calls `van_kernel_host_run()` (the
+  in-process guest's boot thread, `van-run`'s main thread) has them
+  unblocked for the run, whatever its own mask.
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the
@@ -551,7 +554,13 @@ go on the kernel's command line quoted, as van-run's.
   host text the guest copied earlier is sent again once another replaced
   it, and the guest's copy reaches the host again after a host text.
 - The kernel's log goes to `<logs>/kernel.log` (`van_kernel_host_options.log`);
-  the other logs are van-run's.
+  the other logs are van-run's. After a run whose vCPU did not leave the
+  kernel on a stop (`VAN_VM_FAILED`, no run again in the process) the file
+  stays open for the process, also after `van_vm_destroy()`: the vCPU's
+  carrier may still log.
+- The boot thread runs with the synchronous fault signals unblocked from
+  its start (the state callbacks between runs included): a fault there
+  takes the host's report (after a run) or the system's default action.
 
 `van-vm-probe` (`tests/vm/`) drives the C API line by line with a
 headless present sink; `runtime-vm-darwin` (integration, macOS,
@@ -801,10 +810,12 @@ there (an IPI it answers, a kernel lock it holds across a stop point).
 20 s after the request a vCPU leaves at its stop point without waiting;
 a carrier that has not left 30 s after the request ends the run with an
 error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
-process`), and the window, the engine and the device runtime stay. The
-kernel's state is discarded.
+process`), and the window, the engine and the device runtime stay
+(`van_kernel_host_running()` stays nonzero). The kernel's state is
+discarded.
 `van_kernel_host_options.log` takes the host's and the kernel's log lines
-(else standard error). The
+(else standard error), also those of a carrier that still runs after
+such a run returned. The
 image is the kernel ELF on Linux and a kernel package on Darwin (Kernel
 packages, below). The kernel arguments are the command line (`mem=`,
 `initrd=`, `vanrt=` and the rest as for the Linux-host kernel, without its

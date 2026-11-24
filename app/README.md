@@ -161,9 +161,10 @@ open .build/app-derived/viewer/Build/Products/Release/VirtualAndroidNextViewer.a
 - The guest is the shared `GuestSession` (`VirtualAndroidNext/GuestVM/`),
   as in the iOS app; the viewer's prepare is its own (above).
 - Display: a layer whose contents are the IOSurface of the frame the guest
-  last posted, set only when a frame comes (no redraw timer; the guest's
-  vsync stays 60 Hz), aspect-fit on black; the shown surface's use count
-  is held so the renderer writes another one.
+  last posted, set only when a frame comes and when the display is
+  attached (the session's last frame; no redraw timer; the guest's vsync
+  stays 60 Hz), aspect-fit on black; the shown surface's use count is
+  held so the renderer writes another one.
 - Pointer: the mouse is one finger (a drag that leaves the display stays on
   its edge); a scroll (two fingers on a trackpad, or a wheel notch) a
   one-finger drag from the pointer; a pinch and a rotation two fingers
@@ -282,14 +283,18 @@ guest), development-signed with both kernel entitlements (Signing).
 - Display: the frame's IOSurface (the renderer's ring, gfx/README.md,
   Frames) is copied on the GPU into the next drawable of a `CAMetalLayer`
   the size of the guest's display, shown aspect-fit at the device's scale,
-  and presented, only when a frame comes; the surface is in use
-  (`IOSurfaceIncrementUseCount`) from the frame callback (`CallbackBox`)
-  until the copy completed, so the renderer writes no newer frame into
-  it; a frame replaced before the main thread took it is let go at once.
-  In the background no frame is presented (iOS refuses a background app's
-  GPU work): the last one that came meanwhile is held and shown on
-  return. The device stays awake while a guest runs (the idle timer is
-  off).
+  and presented, only when a frame comes and, with the last frame that
+  came, when the display is made or put on screen (the guest screen
+  opened again with Show Android while the guest posts nothing); the
+  surface is in use (`IOSurfaceIncrementUseCount`) from the frame callback
+  (`CallbackBox`) until the copy completed, so the renderer writes no
+  newer frame into it; a frame replaced before the main thread took it is
+  let go at once. The session keeps the last frame in use until a newer
+  one comes or the guest stops or fails (the renderer never writes the
+  last posted surface anyway). In the background no frame is presented
+  (iOS refuses a background app's GPU work): the last one that came
+  meanwhile is shown on return. The device stays awake while a guest runs
+  (the idle timer is off).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
@@ -350,7 +355,7 @@ app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
 app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
-app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port 5555]
+app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -363,8 +368,9 @@ app/scripts/device-ui-test.sh <output dir> [--configuration Release] [--adb-port
   place.
 - On the phone: open VirtualAndroid, tap the Device tab, then Start;
   Android shows its boot, then the launcher.
-- `device-ui-test.sh` builds the app (Debug, or `--configuration
-  Release`) and `GuestUITests` in a fresh derived-data directory and runs
+- `device-ui-test.sh` builds the app (Debug: Release builds ignore the
+  launch argument that sets the guest's adb port, `-VANAdbPort`) and
+  `GuestUITests` in a fresh derived-data directory and runs
   it on the iPhone (`tools/dev/ios-device xcodebuild`), the checks of The
   guest on the Simulator below, with the guest's adb forward on the
   device's 127.0.0.1 (`--adb-port`, default 15555), which the test runner
@@ -414,26 +420,52 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
   Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
   `nproc`); the launcher with the input focus (no dialog over it) and its
-  Phone icon laid out (uiautomator; a screenshot); a tap on that icon
+  Phone icon laid out (uiautomator, every read from a dump written anew; a
+  screenshot); the guest screen closed (the chevron) and opened again
+  (Show Android), its display not black 2 s later though the idle launcher
+  posts no frame (a screenshot); a tap on the Phone icon
   through the display's touches, the dialer with the focus (a
   screenshot); a tap on the dialer's search field, a focused text field;
   the keyboard button, the iOS keyboard shown; `android` typed on it, the
-  field's text (keys); `你好` typed on it, the field's text then
-  `android你好` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
+  field's text (keys); `世界` typed on it, the field's text then
+  `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
   (the current keyboard Pinyin, as `test.sh` sets it; `device-ui-test.sh
   --pinyin` on an iPhone whose keyboard is) the keys n, i, h, a, o tapped
   on the keyboard, their composition (`ni hao`) shown over the display and
-  nothing more in the field, then the candidate 你好 tapped, the
-  composition gone and the field `android你好你好` (screenshots; when the
+  nothing more in the field (three reads a second apart), then the
+  candidate 你好 tapped, the composition gone and the field
+  `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
   keys compose nothing the test fails and names what the keyboard shows),
   without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden. A hardware keyboard is
+  button again, the keyboard hidden. `test.sh` then reads the result
+  bundle (`scripts/check-ui-results.py`): the run fails unless
+  `GuestUITests` passed, not skipped, with every screenshot and no note
+  that the composition was left out (xcodebuild counts a skipped test as
+  passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
   `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac the
   boot can take minutes and a system ANR dialog can cover the launcher,
   where the test then fails.
+- One Simulator step of `test.sh` runs at a time for the user (an
+  `flock(2)` on `$TMPDIR/VirtualAndroidNext-simulator.lock`, held while
+  the script runs; another run waits up to `VAN_SIMULATOR_LOCK_WAIT`
+  seconds, default 3600, then fails), as runs from several checkouts share
+  the guest's Simulator; `test.sh` shuts that Simulator down at the end
+  when it booted it (its data, about 4 GB with the image's instance,
+  stays).
+- Under a debugger (a run from Xcode: the scheme launches the app under
+  LLDB) every fault the guest's kernel takes and handles itself (its
+  fault hook, `SIGSEGV` and `SIGBUS` in kernel code) first stops the
+  debugger as a Mach exception (`EXC_BAD_ACCESS`), whatever the signal
+  mask. The scheme's Run and Test name `Config/Guest.lldbinit` as their
+  LLDB init file (instead of `~/.lldbinit`), which passes them on
+  (`settings set platform.plugin.darwin.ignored-exceptions
+  EXC_BAD_ACCESS|EXC_BAD_INSTRUCTION`, `process handle SIGSEGV SIGBUS -n
+  false -s false -p true`); the debugger then stops on no crash of the
+  app either (the host's report of a fault outside the kernel is on the
+  console). `simctl launch` (below) attaches no debugger.
 - By hand (Debug): `xcrun simctl launch <udid> <bundle id> -VANAutoStart
   YES -VANAdbPort N [-VANResetData YES] [-VANReadbackPeriod 10]`; the logs
   are in the data container's `Documents/logs/<image>/`, the guest's adb

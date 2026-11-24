@@ -64,8 +64,10 @@
 // runtime-kernel-host-stuck ("stuck"): a run of the image's stuck mode on 2
 // vCPUs, which never reach a stop point, asked to stop once both started:
 // it fails 30 s to 34 s after the request with the vCPUs left running (the
-// bound counts from the request for every vCPU), and another run in the
-// process is refused.
+// bound counts from the request for every vCPU), van_kernel_host_running()
+// says so (0 before the run), the run's log sink still gets the lines vCPU 1
+// logs every 5 s after the run returned, and another run in the process is
+// refused.
 //
 //   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop|stuck]
 #include <dlfcn.h>
@@ -558,16 +560,38 @@ int stop_test(van_kernel_host_options o)
     return smp_test(o);
 }
 
+// The lines of the stuck mode's vCPU 1 the run's log sink got
+std::atomic<uint64_t> g_stuck_lines{0};
+
+void stuck_log(void*, const char* text, uint64_t len)
+{
+    static const char kLine[] = "van-kernel-test: vCPU 1 still spins";
+    if (len >= sizeof(kLine) - 1 && std::memcmp(text, kLine, sizeof(kLine) - 1) == 0)
+        g_stuck_lines.fetch_add(1, std::memory_order_relaxed);
+    while (len) {
+        const ssize_t n = ::write(2, text, len);
+        if (n <= 0) return;
+        text += n;
+        len -= static_cast<uint64_t>(n);
+    }
+}
+
 // A run whose two vCPUs never reach a stop point (the image's stuck mode),
 // asked to stop: van_kernel_host_run() returns -1 between 30 s and 34 s
 // after the request (vCPU 0's carrier and the others count from the
-// request), and the process runs no kernel again. The carriers still spin:
-// the process ends without its exit handlers.
+// request), van_kernel_host_running() stays 1, vCPU 1's lines still reach
+// the run's log sink, and the process runs no kernel again. The carriers
+// still spin: the process ends without its exit handlers.
 [[noreturn]] void stuck_test(van_kernel_host_options o)
 {
     o.cmdline = "mem=4M stuck";
     o.vcpus = 2;
     o.stall_ms = UINT64_MAX;  // no stall reports of the spinning vCPUs
+    o.log = stuck_log;
+    if (van_kernel_host_running() != 0) {
+        std::fprintf(stderr, "FAIL: van_kernel_host_running() before any run\n");
+        _exit(1);
+    }
     std::atomic<uint64_t> asked{0};
     std::thread stopper([&] { stop_when_started(2, &asked); });
     char error[512] = {};
@@ -584,10 +608,24 @@ int stop_test(van_kernel_host_options o)
     } else if (!asked.load() || ms < 30000 || ms > 34000) {
         std::fprintf(stderr, "FAIL: the run did not give up 30 s after the stop request\n");
         rc = 1;
+    } else if (van_kernel_host_running() != 1) {
+        std::fprintf(stderr, "FAIL: van_kernel_host_running() is not 1 with a vCPU left running\n");
+        rc = 1;
     } else {
         char again[512] = {};
         if (van_kernel_host_run(&o, again, sizeof(again)) != -1 || !std::strstr(again, "a kernel runs")) {
             std::fprintf(stderr, "FAIL: another run was not refused: %s\n", again);
+            rc = 1;
+        }
+        // vCPU 1 logs every 5 s: its next line within 12 s
+        const uint64_t lines = g_stuck_lines.load(std::memory_order_relaxed);
+        const uint64_t until = now_ns() + 12'000'000'000ull;
+        while (g_stuck_lines.load(std::memory_order_relaxed) <= lines && now_ns() < until) usleep(10000);
+        std::fprintf(stderr, "stuck: vCPU 1's lines: %llu at the run's return, %llu then\n",
+                     static_cast<unsigned long long>(lines),
+                     static_cast<unsigned long long>(g_stuck_lines.load(std::memory_order_relaxed)));
+        if (g_stuck_lines.load(std::memory_order_relaxed) <= lines) {
+            std::fprintf(stderr, "FAIL: no line of the vCPU that still runs after the run returned\n");
             rc = 1;
         }
     }

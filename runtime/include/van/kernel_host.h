@@ -45,8 +45,9 @@ struct van_kernel_host_options {
 	 * The host's and the kernel's log lines (the bridge's log, the host's
 	 * "van-kernel: " lines), whole lines with their newline, from any
 	 * thread, also from a vCPU's signal handler (the kernel's fault hook
-	 * may log): write them at once (write(2)), take no lock. NULL:
-	 * standard error.
+	 * may log), and after the run returned while a vCPU of it still runs
+	 * (van_kernel_host_running()): write them at once (write(2)), take no
+	 * lock. NULL: standard error.
 	 */
 	void (*log)(void *opaque, const char *text, uint64_t len);
 	void *log_opaque;
@@ -104,6 +105,15 @@ int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
  * and the process runs no kernel again.
  */
 int van_kernel_host_request_stop(void);
+
+/*
+ * Nonzero while a run is in progress, and for the rest of the process after
+ * a run that returned with a vCPU that never left the kernel (any thread):
+ * that vCPU's carrier may still run kernel code and call the run's log sink
+ * (options.log with log_opaque), and no kernel runs again. 0 otherwise:
+ * every carrier of the last run ended, and nothing calls its log sink.
+ */
+int van_kernel_host_running(void);
 
 /*
  * The window calls of the kernel (the bridge's mem_map, mem_unmap,

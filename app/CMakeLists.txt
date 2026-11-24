@@ -16,6 +16,12 @@ van_add_python_test(NAME app-notices SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/test_notices.py"
     ARGS --source "${PROJECT_SOURCE_DIR}")
 
+# The UI tests' result bundle beyond xcodebuild's exit status
+# (scripts/check-ui-results.py: a skipped guest test fails)
+van_add_python_test(NAME app-ui-results SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Scripts/test_ui_results.py"
+    ARGS --source "${PROJECT_SOURCE_DIR}")
+
 if(NOT CMAKE_HOST_APPLE)
     return()
 endif()
@@ -33,11 +39,13 @@ van_add_test(NAME app-build-and-model-tests SUITE integration
     REQUIRES "${VAN_XCODEBUILD}" "${VAN_XCODEGEN}"
     RESOURCE_LOCK van-app-build)
 # Unit and UI tests on an iPhone Simulator; skipped (exit 2) when the iOS
-# platform of Xcode is not installed.
+# platform of Xcode is not installed. Without the guest (its core is built
+# without --runtime) and on the first available iPhone, whatever the
+# caller's environment names.
 van_add_test(NAME app-simulator-tests SUITE integration
     COMMAND "${van_app_test}" --simulator-only
     TIMEOUT 3600
-    ENVIRONMENT "VAN_APP_BUILD_DIR=${van_app_build}"
+    ENVIRONMENT "VAN_APP_BUILD_DIR=${van_app_build}" "VAN_UI_GUEST_IMAGE=" "VAN_SIMULATOR="
     REQUIRES "${VAN_XCODEBUILD}" "${VAN_XCODEGEN}"
     RESOURCE_LOCK van-app-build
     SKIP_RETURN_CODE 2)

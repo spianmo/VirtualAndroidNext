@@ -399,6 +399,21 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-stuck SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 stuck
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        # The in-process guest (van/vm.h) on the same image
+        # (tests/vm/test_vm_host.cpp): the boot thread's fault signals, the
+        # kernel's log of a vCPU that never left
+        if(TARGET van_vm)
+            add_executable(van-runtime-test-vm-host tests/vm/test_vm_host.cpp)
+            target_link_libraries(van-runtime-test-vm-host PRIVATE van_vm)
+            van_target_defaults(van-runtime-test-vm-host)
+            add_dependencies(van-runtime-test-vm-host van_kernel_test_image_package)
+            van_add_test(NAME runtime-vm-darwin-image-mask SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-host "$<TARGET_FILE:van_kernel_test_image_package>" mask
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-stuck SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-host "$<TARGET_FILE:van_kernel_test_image_package>" stuck
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        endif()
     endif()
 endif()
 

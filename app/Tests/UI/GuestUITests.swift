@@ -7,28 +7,35 @@
 // needs a build with the guest's frameworks for its SDK and the image in
 // the app's store. As a user starts it: the Device tab, then Start; Android
 // boots in the app (SELinux enforcing, 4 vCPUs) and its launcher has the
-// focus (a screenshot is attached); a real tap on the launcher's Phone
-// icon goes through UIKit's touches to the guest and the dialer takes the
-// focus (a screenshot); a tap on the dialer's search field (where
+// focus (a screenshot is attached); the guest screen closed and opened
+// again (Show Android) shows the launcher's last frame at once, though the
+// idle launcher posts none (a screenshot); a real tap on the launcher's
+// Phone icon goes through UIKit's touches to the guest and the dialer takes
+// the focus (a screenshot); a tap on the dialer's search field (where
 // uiautomator has it) focuses a text field, the keyboard button shows the
 // iOS keyboard, and text typed on it reaches the field: "android" as keys,
-// then CJK text through the guest's clipboard and paste (a screenshot);
-// with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1: scripts/test.sh sets
-// it once it set the Simulator's keyboard to Pinyin; device-ui-test.sh
-// --pinyin) a composition typed on the Pinyin keyboard's keys is shown over
-// the display, nothing reaches the guest until its candidate is chosen,
-// and then the candidate does (screenshots); without it the test says it
-// did not check that. The
-// guest's state is read through its adb forward on
-// 127.0.0.1:VAN_UI_ADB_PORT (default 15555; GuestAdb). Each wait is
-// bounded.
+// then CJK text (世界) through the guest's clipboard and paste (a
+// screenshot); with VAN_UI_PINYIN=1 (TEST_RUNNER_VAN_UI_PINYIN=1:
+// scripts/test.sh sets it once it set the Simulator's keyboard to Pinyin;
+// device-ui-test.sh --pinyin) a composition typed on the Pinyin keyboard's
+// keys is shown over the display, nothing reaches the guest until its
+// candidate is chosen (every read for 3 s), and then the candidate (你好,
+// not the text the guest's clipboard still holds) does (screenshots);
+// without it the test says it did not check that. The guest's state is
+// read through its adb forward on 127.0.0.1:VAN_UI_ADB_PORT (default
+// 15555; GuestAdb), its window hierarchy from a uiautomator dump written
+// anew for every read. Each wait is bounded.
+import CoreGraphics
+import UIKit
 import XCTest
 
 final class GuestUITests: XCTestCase {
     /// The display's guest pixels (the default display, 720 x 1280)
     private static let guestSize = CGSize(width: 720, height: 1280)
     private static let latin = "android"
-    private static let cjk = "你好"
+    /// Pasted; the composition then commits 你好, which differs from it
+    private static let cjk = "世界"
+    private static let candidate = "你好"
 
     private var port: UInt16 = 15555
     private var pinyin = false
@@ -77,8 +84,24 @@ final class GuestUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 10)
         attach(XCUIScreen.main.screenshot(), "launcher")
 
+        // the guest screen closed and opened again while the launcher posts
+        // nothing: the last frame on the display at once
         let display = app.descendants(matching: .any)["guest.display"]
         XCTAssertTrue(display.exists, "the display")
+        let before = Self.lit(display)
+        XCTAssertGreaterThan(before, 0.2, "the launcher on the display (lit share \(before))")
+        app.buttons["guest.close"].tap()
+        let show = app.buttons["device.show"]
+        XCTAssertTrue(show.waitForExistence(timeout: 20), "Show Android")
+        show.tap()
+        XCTAssertTrue(display.waitForExistence(timeout: 20), "the display again")
+        Thread.sleep(forTimeInterval: 2)
+        let after = Self.lit(display)
+        attach(XCUIScreen.main.screenshot(), "opened again")
+        XCTAssertGreaterThan(after, 0.2, "the last frame on the display opened again (lit share \(after), "
+                             + "\(before) before it closed)")
+        XCTAssertEqual(state.label, "Running")
+
         tap(display, at: icon)
         let dialer = focused(contains: "com.android.dialer/", timeout: 120)
         XCTAssertTrue(dialer.ok, "the dialer has the focus after the tap on Phone at \(icon): \(dialer.last); "
@@ -144,15 +167,27 @@ final class GuestUITests: XCTestCase {
         // (the input method separates the syllables with a space of its own)
         XCTAssertEqual(String(overlay.label.filter(\.isLetter)), "nihao")
         attach(XCUIScreen.main.screenshot(), "composing")
-        XCTAssertEqual(Self.focusedText(try sh(Self.dump)), typed, "nothing committed while composing")
-        let candidate = app.cells["你好"].firstMatch
-        XCTAssertTrue(candidate.waitForExistence(timeout: 10), "the candidate 你好")
+        // nothing committed while composing: three reads of the field, a
+        // second apart, each from a dump written anew (a failed dump, an
+        // empty output, is read again), all of them the text typed before
+        var reads: [String?] = []
+        let readsEnd = Date().addingTimeInterval(30)
+        while reads.count < 3, Date() < readsEnd {
+            let out = try sh(Self.dump)
+            if !out.isEmpty { reads.append(Self.focusedText(out)) }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertEqual(reads.count, 3, "three dumps of the guest's window hierarchy in 30 s")
+        XCTAssertEqual(reads, [String?](repeating: typed, count: reads.count), "nothing committed while composing")
+        let candidate = app.cells[Self.candidate].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 10), "the candidate \(Self.candidate)")
         candidate.tap()
         XCTAssertTrue(overlay.waitForNonExistence(timeout: 10), "the composition committed")
         let committed = GuestAdb.poll(port: port, Self.dump, timeout: 120, interval: 3) {
-            Self.focusedText($0) == typed + "你好"
+            Self.focusedText($0) == typed + Self.candidate
         }
-        XCTAssertTrue(committed.ok, "the field holds \(typed)你好: \(Self.focusedText(committed.last) ?? committed.last)")
+        XCTAssertTrue(committed.ok, "the field holds \(typed + Self.candidate): "
+                      + "\(Self.focusedText(committed.last) ?? committed.last)")
         attach(XCUIScreen.main.screenshot(), "composition committed")
     }
 
@@ -186,9 +221,11 @@ final class GuestUITests: XCTestCase {
         return out?.replacingOccurrences(of: "\n", with: " ") ?? "(none read)"
     }
 
-    /// The window hierarchy (uiautomator)
-    private static let dump =
-        "uiautomator dump /data/local/tmp/van-ui.xml >/dev/null 2>&1; cat /data/local/tmp/van-ui.xml"
+    /// The window hierarchy (uiautomator), from a dump written anew: empty
+    /// when the dump wrote nothing (uiautomator reports success all the
+    /// same, and an earlier dump's file would be read)
+    private static let dump = "f=/data/local/tmp/van-ui.xml; rm -f $f; uiautomator dump $f >/dev/null 2>&1; "
+        + "[ -s $f ] && cat $f"
 
     /// The nodes of a uiautomator dump, each node's attributes
     static func nodes(_ xml: String) -> [[String: String]] {
@@ -241,6 +278,27 @@ final class GuestUITests: XCTestCase {
     }
 
     // ---- the app ----
+
+    /// The share of an element's pixels on screen that are not black
+    @MainActor
+    private static func lit(_ element: XCUIElement) -> Double {
+        guard let image = element.screenshot().image.cgImage else { return 0 }
+        let w = 36, h = 64
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return 0 }
+        var n = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) where max(pixels[i], pixels[i + 1], pixels[i + 2]) > 40 {
+            n += 1
+        }
+        return Double(n) / Double(w * h)
+    }
 
     /// A tap at a guest pixel of the display (aspect-fit in the element)
     @MainActor

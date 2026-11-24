@@ -2348,6 +2348,8 @@ extern "C" int van_kernel_host_request_stop(void)
     return 0;
 }
 
+extern "C" int van_kernel_host_running(void) { return g_host.running.load(std::memory_order_acquire) ? 1 : 0; }
+
 extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
 {
     if (!out || out->size < sizeof(*out)) return -1;

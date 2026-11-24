@@ -2,16 +2,18 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # The guest's UI test on the connected iPhone (Tests/UI/GuestUITests.swift;
-# README.md, The guest on the iPhone): builds the app (Debug unless
-# --configuration says Release, signed with
-# the team of Config/Signing.local.xcconfig, the guest's frameworks of
-# scripts/build-core.sh --runtime) and its UI-test runner in a fresh
-# derived-data directory, runs GuestUITests on the device with
-# TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the screenshots
-# it attached; --pinyin (the iPhone's current keyboard is Pinyin) also
-# checks a composition typed on it:
+# README.md, The guest on the iPhone): builds the app (Debug: the test
+# sets the guest's adb port with a launch argument, which Release builds
+# ignore; signed with the team of Config/Signing.local.xcconfig, the
+# guest's frameworks of scripts/build-core.sh --runtime) and its UI-test
+# runner in a fresh derived-data directory, runs GuestUITests on the device
+# with TEST_RUNNER_VAN_UI_GUEST=1 in its environment and exports the
+# screenshots it attached; --pinyin (the iPhone's current keyboard is
+# Pinyin) also checks a composition typed on it. A run whose result bundle
+# does not show GuestUITests passed (not skipped) with its screenshots
+# fails (scripts/check-ui-results.py):
 #
-#   app/scripts/device-ui-test.sh <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin]
+#   app/scripts/device-ui-test.sh <output dir> [--adb-port N] [--pinyin]
 #
 #   <output dir>/result.xcresult   the result bundle
 #   <output dir>/attachments/      the device screenshots (launcher, after the tap)
@@ -25,16 +27,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 app="$root/app"
 timeout="$root/tools/dev/timeout"
-usage="usage: $0 <output dir> [--configuration Debug|Release] [--adb-port N] [--pinyin] (the port: Debug only)"
+usage="usage: $0 <output dir> [--adb-port N] [--pinyin]"
 [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
 out=$1
 shift
-port= configuration=Debug pinyin=0
+port= pinyin=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --adb-port) port=$2; shift 2 ;;
         --pinyin) pinyin=1; shift ;;
-        --configuration) configuration=$2; shift 2 ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
 done
@@ -53,7 +54,7 @@ rm -rf "$out/result.xcresult" "$out/attachments"
     { cat "$out/xcodegen.log" >&2; exit 1; }
 dd="$derived/device-ui-test"
 rm -rf "$dd"
-set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -configuration "$configuration" \
+set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -configuration Debug \
     -derivedDataPath "$dd" -allowProvisioningUpdates -resultBundlePath "$out/result.xcresult" \
     -only-testing:VirtualAndroidNextUITests/GuestUITests VAN_CORE_DIR="$core"
 # TEST_RUNNER_<name> in xcodebuild's environment is <name> in the runner's
@@ -67,6 +68,18 @@ if [ -d "$out/result.xcresult" ]; then
     mkdir -p "$out/attachments"
     "$timeout" 300 xcrun xcresulttool export attachments --path "$out/result.xcresult" \
         --output-path "$out/attachments" </dev/null >/dev/null 2>&1 || echo "device-ui-test: no attachments exported" >&2
+fi
+# xcodebuild counts a skipped test as passed
+if [ "$rc" = 0 ]; then
+    guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
+    set -- --passed "$guest_test"
+    for a in launcher "opened again" "after the tap on Phone" "typed into the dialer's search"; do
+        set -- "$@" --attached "$guest_test=$a"
+    done
+    [ "$pinyin" = 0 ] || set -- "$@" --attached "$guest_test=composing" \
+        --attached "$guest_test=composition committed" --not-noted "$guest_test=no composition checked"
+    "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$out/result.xcresult" "$@" \
+        </dev/null || rc=1
 fi
 echo "device-ui-test: exit $rc ($out)"
 exit "$rc"
