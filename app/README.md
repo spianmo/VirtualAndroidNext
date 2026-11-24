@@ -7,9 +7,10 @@ repository, any API level, with Android 17 (API 37.0, `default`) selected by
 default; accept the licence; download, verify and install; prepare the boot
 inputs of a virtual device) and, in a device build with the guest's
 frameworks (The guest's frameworks), the virtual device itself: Start on
-the Device tab boots the installed image in the app's own process
-(`runtime/include/van/vm.h`) and shows it full screen with touch (The
-guest on the iPhone).
+the Device tab, the app's home (Device screen), boots the installed image
+in the app's own process (`runtime/include/van/vm.h`) and shows it full
+screen with touch (The guest on the iPhone). The app is in English and
+Simplified Chinese and follows the system's language (Localization).
 
 ## What this component owns
 
@@ -20,20 +21,21 @@ guest on the iPhone).
 | `Config/Signing.xcconfig` | bundle id and team defaults; includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
-| `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images, Installed, Device, Settings |
+| `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
+| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward) |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
-| `Tests/Scripts/` | `test_notices.py` (`app-notices`) |
+| `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
+| `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
 | `scripts/test.sh` | the build and test entry point |
 | `scripts/make-test-image.py` | synthetic image archive for the model tests (from `images/tests/pylib/synthimage.py`) |
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
@@ -63,15 +65,17 @@ app/scripts/test.sh --simulator-only  # steps 1, 2 and 5
    Run it again after the images library changes.
 2. `xcodegen generate --spec app/project.yml`.
 3. Model tests on macOS (scheme `VirtualAndroidNextMacTests`).
-4. App, unit-test and UI-test bundles for the iOS Simulator; the app for the
-   iOS device SDK, unsigned.
+4. App, unit-test and UI-test bundles for the iOS Simulator, then
+   `check-localization.py` on that build's extracted keys (Localization);
+   the app for the iOS device SDK, unsigned.
 5. Scheme `VirtualAndroidNext` on an iPhone Simulator (`VAN_SIMULATOR` = a
    UDID or name, else the first available iPhone; built for testing, then
-   tested): model tests and UI tests. `LibraryUITests` expect the Device
+   tested): model tests and UI tests. `HomeUITests` expect the Device
    tab of a build with the guest when the core has the Simulator's guest
-   frameworks, else one without; `GuestUITests` run with
-   `VAN_UI_GUEST_IMAGE` (The guest on the Simulator), else they are
-   skipped. The result bundle and its screenshots go to
+   frameworks, else one without; `GuestUITests` and `HomeUITests`'s test
+   of the Device tab with an image run with `VAN_UI_GUEST_IMAGE` (The
+   guest on the Simulator), else they are skipped, and the run then fails
+   unless both of `HomeUITests`'s tests passed. The result bundle and its screenshots go to
    `<derived>/logs/simulator-tests.xcresult` and `simulator-attachments/`.
    The Simulator needs the iOS platform of Xcode (Settings > Components, or
    `xcodebuild -downloadPlatform iOS`).
@@ -96,7 +100,15 @@ the same build directory; `app-key-table` (tooling) compares the key
 lists; `app-notices` (tooling) runs `notices.py` on a made-up prefix,
 kernel image and bundles: `stage` writes every notice and refuses a prefix
 that lacks one, `check` fails a bundle without them (or without the
-kernel's or one of ANGLE's). The model tests include `GuestInputTests` (the key maps against the
+kernel's or one of ANGLE's); `app-localization` (tooling) runs
+`check-localization.py` on the checkout and on made-up catalogs, sources
+and extracted keys (Localization). The model tests include
+`DeviceSettingsTests` (the System sheet's vCPU choices, guest RAM under
+the runtime's rule on `fit_guest_ram()`'s own cases and the slider's
+marks, per-device settings and their lenient decoding, an old
+settings.json, the backup exclusion, a device's storage usage, binary
+sizes), `InstallPipelineTests`' device tests (a device's RAM in boot.json,
+its vCPUs over `-VANVcpus`, its backup flag on the instance, Erase),  `GuestInputTests` (the key maps against the
 stock keys, the display geometry, the scroll, pinch and rotation fingers,
 the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
@@ -512,18 +524,31 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
 ### Data
 
 ```text
-Application Support/VirtualAndroidNext/   (excluded from backup)
-  settings.json            repository, RAM, userdata size, launch options, selection, filters
-  images/                  the image store of images/README.md
+Application Support/VirtualAndroidNext/
+  settings.json            repository, userdata size, launch options, selection, filters,
+                           each device's own settings (`devices`: vCPUs, RAM, backup)
+  images/                  the image store of images/README.md (excluded from backup)
     licenses.json          accepted licences (id, SHA-1 of the text)
     <store-id>-r<rev>/     installed images
     downloads/             <store-id>-r<rev>.zip / .resume / .job.json while a job exists;
                            nothing else (other files are deleted at launch)
   instances/<store-id>-r<rev>/   boot inputs of the image's virtual device (prepare),
-                           its working set
+                           its working set, its data; excluded from backup unless
+                           the device's Backup switch is on
 Caches/VirtualAndroidNext/catalog/   index files of the last successful fetch + catalog.json
-Documents/logs/<store-id>-r<rev>/    the guest's logs (The guest on the iPhone)
+Documents/logs/<store-id>-r<rev>/    the guest's logs (The guest on the iPhone); excluded
+                           from backup
 ```
+
+The backup flags (`isExcludedFromBackup`, `Model/Backup.swift`) are set
+at every launch (the root included, images/ and logs/ excluded, each
+instance by its device's switch), at a change of the switch and after a
+prepare made an instance directory. A device's settings
+(`DeviceSettings`, keyed by the instance directory's name) decode
+leniently: a missing or mistyped value is its default; a device without
+an entry gets the defaults and the shared `ramMiB` of a settings.json from
+before devices had their own; deleting an image drops its device's
+settings.
 
 ### Catalog
 
@@ -583,17 +608,19 @@ Documents/logs/<store-id>-r<rev>/    the guest's logs (The guest on the iPhone)
 
 ### Launch options
 
-Settings passes these to every `van_img_prepare` (images/README.md, "Launch
-options"); they are kept in `settings.json`, not in the instance, so each
-prepare delivers exactly the current ones:
+These go to every `van_img_prepare` (images/README.md, "Launch options");
+they are kept in `settings.json`, not in the instance, so each prepare
+delivers exactly the current ones:
 
-| Setting | Default | prepare |
-|---|---|---|
-| RAM, userdata size | profile default | `ram_mib`, `userdata_mib` (0) |
-| Display | 720 × 1280 at 320 dpi (interpreter runs); also 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
-| Boot animation | on | off: `no_boot_animation` |
-| SELinux permissive (bring-up) | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
-| Timeout multiplier (bring-up) | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
+| Setting | Where | Default | prepare / start |
+|---|---|---|---|
+| vCPUs | the device's (System sheet) | the runtime's: 4 from 4 cores, else 1 (`-VANVcpus` when the device has none) | `van_vm_options.vcpus` at the start |
+| RAM | the device's (System sheet) | profile default | `ram_mib` (0) |
+| userdata size | Settings (New device data) | profile default | `userdata_mib` (0), when the device's data is made |
+| Display | Resolution sheet, for every device | 720 × 1280 at 320 dpi (interpreter runs); also 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
+| Boot animation | Settings | on | off: `no_boot_animation` |
+| SELinux permissive (bring-up) | Settings | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
+| Timeout multiplier (bring-up) | Settings | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 
 A stored launch option of the wrong type, or a display or timeout
 multiplier outside the choices, falls back to its default; the other
@@ -602,20 +629,145 @@ settings are kept. Debug props (`debug_prop_*`) are passed by
 
 ### Device screen
 
-Android: Start, Stop and the guest's state (The guest on the iPhone); a
-build without the guest's frameworks says so and Start is disabled. `van_img_prepare` writes the instance's boot inputs with the
-launch options above; the screen reads boot.json (format 2 only; another format is
-reported, not read) and shows the profile and tier, the SELinux mode as
-delivered (permissive marked as bring-up, or as ignored with a note on a
-Play Store image), the display (size, density, vsync) and boot animation,
-the board devices (switches, touchscreens, console ports), the kernel
-command line, the five disks with their virtio-mmio slots, the initrd
-parts, the transports (graphics pipe device and services, the other
-services with their fallback, adb, vsock CIDs, binder), the debug ramdisk
-(timeout multiplier, `adb_debug.prop` lines) and the boot properties. With the timeout multiplier on, an image below API 32 gets a
-warning that names the setting, and a failed prepare adds it to the
-library's message. One prepare runs per instance at a time; asking again
-while it runs shows that run's progress.
+The Device tab is the app's home: the app opens on it once an image is
+installed (on the Images tab before). Its large title is the app's name,
+an info button opens the About sheet (version, the device's image and
+profile, the licences and the embedded software's notices), and the page
+is cards (`UI/Device/`, one file each):
+
+- Virtual machine (`VirtualMachineCard`): the installed image it boots
+  (Change picks another when several are installed; not while Android
+  runs), Android's state, CPU and memory with Edit (the System sheet),
+  Resolution with Change (the Resolution sheet), Storage (the userdata
+  disk's written part of its size, as a bar; before the first start the
+  size it will have), and Boot plan (below). Notes under it: an
+  unsupported image's reason, a launch option prepare refuses, a failed
+  start (the session's message under the app's line), and that changes
+  apply at the next start while Android runs.
+- The host bridges' Device features card goes between it and Backup.
+- Backup (`BackupCard`): the device's data in this iPhone's iCloud and
+  computer backups (off by default; Data).
+- Erase (`EraseCard`): after a confirmation, the device's data made anew
+  (prepare with `reset_data`: userdata, cache, metadata; the serial number
+  and the image stay); not while Android runs, while it is prepared, or
+  before its data exists.
+- Without an installed image a card points to the Images tab (the
+  Installed tab shows the same card); a build without the guest's
+  frameworks says it cannot run Android.
+
+The floating bar at the bottom (`StartBar`) holds Start (prepare with the
+current settings, the data kept, then the boot; The guest on the iPhone),
+disabled while nothing can boot (with its reason above it unless a card
+gives it); while Android runs Show Android and Stop; after a failure Start
+and Show Android (the reason and the log bundle).
+
+The System sheet (`SystemSheet`) sets the device's vCPUs (1 to the host's
+cores, at most 8, with the runtime's default marked) and guest RAM (2 to
+8 GiB in 512 MiB steps, the image's default among them), each a tick
+slider; Use the default goes back to the default; Save stores them, Cancel
+does not. Under the memory limit of an iPhone the RAM sizes are marked by
+what the runtime would start them with from the memory iOS leaves the
+app now (`os_proc_available_memory()`, the runtime's input and rule:
+`fit_guest_ram()`, The guest on the iPhone): red when it would lower the
+size or refuse to start, orange when it fits with less than 512 MiB
+beside it (`Model/DeviceResources.swift`); not while Android runs, which
+holds that memory, nor in the Simulator, which has no limit. The
+Resolution sheet chooses the display of every device (Launch options).
+
+The Boot plan row opens `van_img_prepare`'s result for the instance:
+Prepare writes the boot inputs with the launch options above; the screen
+reads boot.json (format 2 only; another format is reported, not read) and
+shows the profile and tier, the SELinux mode as delivered (permissive
+marked as bring-up, or as ignored with a note on a Play Store image), the
+display (size, density, vsync) and boot animation, the board devices
+(switches, touchscreens, console ports), the kernel command line, the
+five disks with their virtio-mmio slots, the initrd parts, the transports
+(graphics pipe device and services, the other services with their
+fallback, adb, vsock CIDs, binder), the debug ramdisk (timeout
+multiplier, `adb_debug.prop` lines) and the boot properties. With the
+timeout multiplier on, an image below API 32 gets a warning that names
+the setting, and a failed prepare adds it to the library's message. One
+prepare runs per instance at a time; asking again while it runs shows
+that run's progress.
+
+Not on the Device tab: snapshots, and a storage size that grows (the
+images library makes a device's userdata once; Settings sets the size of
+new device data).
+
+Identifiers the UI tests use: `device.start`, `device.show`,
+`device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
+`device.systemSummary`, `device.editSystem`, `device.resolution`,
+`device.changeResolution`, `device.storage`, `device.details`,
+`device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
+`device.noImage`, `device.openImages`, `device.startReason`,
+`device.engineUnavailable`; the sheets' `system.*`, `resolution.<skin>`,
+`resolution.save`/`.cancel`, `about.*`; `installed.empty`,
+`installed.openImages`.
+
+### Look and UI components
+
+`UI/Theme.swift` holds the look: the accent in two shades, defined once
+in `Support/Assets.xcassets` (`AccentColor`, #5146D9 light and #6A5AE0
+dark, a fill behind white text: the Start button, icon tiles, the
+slider's thumb; `AccentText`, #5146D9 light and #B4ADFF dark, text,
+symbols and every control's tint, which the root view sets, so switches,
+links and toolbar buttons take it); the grouped backgrounds; the cards'
+corners (those of the system's inset grouped lists: 26 pt on iOS 26, 10 pt
+before); row, tile and target sizes. Liquid Glass (`glassProminent`,
+`glass`, `safeAreaBar`) on iOS 26, materials and bordered styles before.
+
+`UI/Components.swift` has the views the screens are built from; text
+parameters are `LocalizedStringKey`s (a literal at the call site is a
+catalog key), `verbatim:` variants take data:
+
+| View | Signature | What |
+|---|---|---|
+| `SectionHeader` | `(_ title: LocalizedStringKey)`, `(verbatim:)` | the title above a card |
+| `Card` | `{ rows }` | a rounded container of rows |
+| `CardSection` | `(_ title:, footnote:) { rows }` | a header, a card, a footnote |
+| `CardDivider` | `(inset: Bool = true)` | between a card's rows, from the text on |
+| `Footnote` | `(_ text: LocalizedStringKey, color:)`, `(verbatim:color:)`, `(_ text: Text, color:)` | secondary small text |
+| `IconTile` | `(systemImage:style:)`, style `.accent`, `.destructive`, `.neutral`, `.warning` | an SF Symbol on a tinted rounded square |
+| `UsageBar` | `(fraction:tint:)` | a thin bar of how full something is |
+| `ValueRow` | `(systemImage:title:value:progress:tile:valueIdentifier:) { accessory }` | tile, title, value, optional bar, a trailing accessory (under the text at accessibility sizes) |
+| `ToggleRow` | `(systemImage:title:isOn:footnote:tile:identifier:) { status }`, or `footnoteText: Text?` | tile, title, switch; a footnote under the title and an optional status line under it |
+| `StatusLine` | `(_ text:, systemImage:tint:linkTitle:action:)` | an icon and a text in the status colour, an optional link button (such as Open Settings) |
+| `DisclosureRowLabel` | `(systemImage:title:value:tile:)` | a row that leads somewhere (a chevron) |
+| `EmptyStateCard` | `(systemImage:title:message:actionTitle:actionIdentifier:action:)` | a screen with nothing to show yet |
+| `CapsuleButton` | `(_ title:, role:action:)` | a row's action: tinted capsule, at least 88 pt wide (scaled), so a card's actions line up |
+| `TintedCapsuleStyle` | `(tint:)` | its style, also for a `Menu`'s label |
+| `PrimaryCapsuleButton` | `(_ title:, systemImage:action:)` | the screen's main action, full width |
+| `RoundIconButton` | `(systemImage:label:role:action:)` | a round symbol button |
+| `.floatingBar { }` | view modifier | the bar of the main actions at the bottom, the content scrolling under it |
+| `TickSlider` | `(index:ticks: [Tick(label:level:)], minimumIndex:accessibilityLabel:valueText:)`, level `.normal`, `.warning`, `.danger` | a stepped slider: ticks (labelled ones major), orange and red ranges, hatched ticks below the minimum, a VoiceOver adjustable; every other label left out at accessibility sizes |
+| `Badge`, `SupportBadge` | `(_ text:, color:)`, `(tier:)` | small capsule labels |
+
+### Localization
+
+The app is localized in English (the development language, the catalog's
+source) and Simplified Chinese (`zh-Hans`) and follows the system's
+language and region (`CFBundleLocalizations`; no in-app choice). Strings
+are in the String Catalogs `Support/Localizable.xcstrings` (the app's
+text) and `Support/InfoPlist.xcstrings` (the bundle's display name), whose
+keys are the English text as the compiler extracts it
+(`SWIFT_EMIT_LOC_STRINGS`): SwiftUI's `Text`, `Button`, `Label`, ... and
+the app's components with a literal, `String(localized:)` and
+`LocalizedStringResource` in the model; counts have English plural
+variations. Not translated: data (image tags, paths, sizes, the images
+library's and the runtime's messages, the licences), marked
+`// i18n-verbatim` where a literal is data; the guest screen's files and
+`GuestSession`, left to their own owners. Sizes are formatted for the
+locale (`ByteFormat`: decimal units for files, binary units for RAM and
+disks).
+
+`scripts/check-localization.py --source <checkout> [--stringsdata
+<objroot>]` checks that every catalog entry has a translated `zh-Hans`
+value with the key's format specifiers (and English plural variations
+theirs), that no natural-language literal of the app's Swift files misses
+the localizing calls, and, with a build's object directory, that every
+key the compiler extracted from the app's sources (the guest screen's
+files left out) is in the catalog and no entry is stale. `test.sh` runs it
+on the Simulator build; `app-localization` is its tooling test.
 
 ### Launch arguments (Debug builds only)
 
@@ -629,6 +781,7 @@ while it runs shows that run's progress.
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
+| `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
