@@ -3,9 +3,11 @@
 // The guest's start as a user makes it (the Device tab, then Start), with
 // the system's permission prompts the start may show before the boot
 // (README.md, Host bridges: the camera, the microphone, the location the
-// instance's switches allow) answered with Allow. scripts/test.sh grants
-// them in the Simulator beforehand (simctl privacy), so none shows there;
-// on an iPhone the first start asks. Shared by the guest's UI tests.
+// instance's switches allow, and Motion & Fitness for a device's
+// barometer) answered with Allow or OK. scripts/test.sh grants them in the
+// Simulator beforehand (simctl privacy; it has no barometer), so none
+// shows there; on an iPhone the first start asks. Shared by the guest's UI
+// tests.
 import Foundation
 import XCTest
 
