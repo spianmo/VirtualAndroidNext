@@ -278,7 +278,7 @@ extension AppModel {
     func restartGuest(_ session: GuestSession) {
         guard let name = session.configuration?.image,
               let image = installed.first(where: { $0.dir.lastPathComponent == name }) else {
-            session.fail("The image of the last start is not installed any more")
+            session.fail(String(localized: "The image of the last start is no longer installed."))
             return
         }
         startGuest(image, session: session)

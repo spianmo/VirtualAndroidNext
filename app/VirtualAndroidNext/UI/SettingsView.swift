@@ -76,9 +76,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Launch options")
                 } footer: {
-                    Text("The display size the guest is given at its next start; Fit this screen fills the guest "
-                         + "screen, 720 × 1280 keeps frames small. Without the boot animation the guest spends no "
-                         + "time drawing it.")
+                    Text("The display size the guest is given at its next start; Fit this screen fills the guest screen, 720 × 1280 keeps frames small. Without the boot animation the guest spends no time drawing it.")
                 }
 
                 Section {

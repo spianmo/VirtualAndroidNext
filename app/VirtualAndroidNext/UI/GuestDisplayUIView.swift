@@ -41,7 +41,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
         // one element whose touches go to the guest as they are
         isAccessibilityElement = true
         accessibilityIdentifier = "guest.display"
-        accessibilityLabel = "Android display"
+        accessibilityLabel = String(localized: "Android display")
         accessibilityTraits = [.allowsDirectInteraction]
         metalLayer.device = device
         metalLayer.pixelFormat = .bgra8Unorm

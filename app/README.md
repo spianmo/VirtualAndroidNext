@@ -25,7 +25,7 @@ guest on the iPhone).
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements |
+| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalog (`Localizable.xcstrings`: English and Simplified Chinese) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward) |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
@@ -433,7 +433,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   <bundle id> data`; an APFS clone takes no space) unless it is there, and
   runs the unit and UI tests. `GuestUITests` does what a user does,
   finds the app's elements by their identifiers (never by a title: the
-  app is localized), and reads the guest's state through its adb forward
+  app is localized; `TEST_RUNNER_VAN_UI_LANGUAGE=zh-Hans` in the
+  environment of `test.sh` runs the app in Simplified Chinese), and reads the guest's state through its adb forward
   (`GuestAdb.swift`, on the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device
   tab, Start, the guest running (the panel's keys enabled, up to 900 s);
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
@@ -756,6 +757,15 @@ tabs), as on a phone whose whole screen is Android's:
   Show on screen (`guest.settings.overlay`, kept in `settings.json`)
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
+
+- Localization: every string the guest screen, its panel, its sheet and
+  the display choices show or speak is a key of the String Catalog
+  (`Support/Localizable.xcstrings`, English and Simplified Chinese;
+  XcodeGen adds it to the app's resources and its languages to the
+  project's regions); accessibility labels are localized, accessibility
+  identifiers are not, and the UI tests find elements by identifier only.
+  The guest's state details (`GuestSession.detail`) and the runtime's
+  errors stay English, as the macOS viewer shows them.
 
 ### Launch arguments (Debug builds only)
 

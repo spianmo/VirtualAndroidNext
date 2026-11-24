@@ -6,7 +6,9 @@
 // scripts/test.sh --simulator-only with a guest image,
 // scripts/device-ui-test.sh), which needs a build with the guest's
 // frameworks for its SDK and the image in the app's store. Elements are
-// found by their identifiers, never by a title (the app is localized).
+// found by their identifiers, never by a title (the app is localized;
+// VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
+// in another language, such as zh-Hans).
 //
 // As a user starts it: the Device tab, then Start; Android boots in the
 // app (SELinux enforcing, 4 vCPUs) and its launcher has the focus (a
@@ -69,6 +71,9 @@ final class GuestUITests: XCTestCase {
 
     private var port: UInt16 = 15555
     private var pinyin = false
+    /// The app's language for this run (VAN_UI_LANGUAGE, e.g. zh-Hans; the
+    /// system's when unset)
+    private var language: String?
     /// The guest display's pixels, as the guest reports them once it booted
     /// (Settings' Display), in which uiautomator's bounds and the touches are
     private var guestSize = CGSize.zero
@@ -81,6 +86,7 @@ final class GuestUITests: XCTestCase {
         }
         if let p = env["VAN_UI_ADB_PORT"].flatMap(UInt16.init) { port = p }
         pinyin = env["VAN_UI_PINYIN"] == "1"
+        language = env["VAN_UI_LANGUAGE"].flatMap { $0.isEmpty ? nil : $0 }
         // the device upright again whatever the test left (the next tests' layout)
         addTeardownBlock {
             await MainActor.run { XCUIDevice.shared.orientation = .portrait }
@@ -93,6 +99,7 @@ final class GuestUITests: XCTestCase {
         // (Debug builds only; Release ignores them)
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
                                "-VANPanelIdleSeconds", String(Int(Self.panelIdle))]
+        if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
         // the Device tab: the third
