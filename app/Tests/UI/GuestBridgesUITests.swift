@@ -80,8 +80,8 @@ final class GuestBridgesUITests: XCTestCase {
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        // the launcher in front (a crash or ANR dialog of the known
-        // failures, as Bluetooth's without a controller, closed)
+        // the launcher in front (a crash or ANR dialog of a known
+        // failure closed)
         let launcher = settle(timeout: 240)
         XCTAssertTrue(launcher.ok, "the launcher has the focus: \(launcher.last)")
 
