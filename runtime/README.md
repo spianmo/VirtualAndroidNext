@@ -859,8 +859,8 @@ battery).
     (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
     userdata disk, so a data reset sets it again); a run whose record is
     this userdata's sets nothing. The guest settings the runtime changes
-    are this one, approved by the user, and the emulation overlays a boot
-    names (the display cutout, below); no image or init script is changed
+    are this one and the emulation overlays a boot names (guest changes,
+    below); no image or init script is changed
     (a `qemu.settings.*` boot property does not reach Settings.System on
     this image). The runtime log has `android: guest setting
     vibrate_input_devices = 1 (once for this instance's data)`.
@@ -908,6 +908,46 @@ battery).
     SystemUI started`, `enabled while SystemUI ran`, `turned off`, `off
     already`, `not in this image` or `refused by the overlay service` with
     the try's number.
+    After the boot (`cutout::Verify`; the window manager's display
+    listener may drop the late cutout's change, which leaves it without
+    one and SystemUI's status bar at its default height, under the
+    housing): a run whose boot names overlays and keeps them (no reboot
+    asked for; also a boot whose record has them, and the boot after the
+    extension's reboot), once the guest reports its boot completed
+    (QemuMiscPipe's `bootcomplete`, once per kernel boot), on the
+    overlays' thread checks through the guest's adbd (uid shell) the
+    built-in display's cutout (`dumpsys display`, its
+    `DisplayDeviceInfo`), and of display 0 the window manager's
+    (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
+    (`type=statusBars`) and the rotation (`mRotation`). A miss is a
+    display with a cutout and a window manager with none, or at rotation
+    0 a status bar shorter than the cutout's top; it is checked again 2 s
+    later, then repaired once with `cmd activity update-appinfo 0
+    android` (the framework's overlays applied again, as an overlay
+    change applies them: the window manager's display and every
+    process's configuration, which no activity relaunches for; it
+    persists nothing) and checked every second, 15 times at most. A
+    display with no cutout is checked 5 times 2 s apart, an output that
+    does not say 3 times; then the check ends. One repair per run at
+    most, never a reboot; cancelled by the run's stop. The runtime log
+    has one line at the end, `android: guest cutout: the window manager
+    and the status bar have it`, `the display has none`, `the window
+    manager missed it, repaired`, `the window manager missed it, not
+    repaired` or `not read`, with the last check's values, the checks
+    and the seconds since the boot completed; and before a repair
+    `android: guest cutout: the window manager missed it (<values>): the
+    framework's overlays applied again (<command>)`.
+  - guest changes: what the runtime changes in the guest, all of it
+    (no other setting, property, package, file or overlay of the guest
+    is changed without the user's approval), the two changes that persist
+    approved by the user:
+
+    | Change | When | Undone |
+    |---|---|---|
+    | Settings.System `vibrate_input_devices` = 1 (persists in the data) | the host vibrates: once per instance's data, after its boot completed | not by the runtime (a data reset makes new data) |
+    | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) |
+    | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, when the window manager or the status bar missed the cutout; once per run | nothing to undo |
+
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the

@@ -971,8 +971,10 @@ tabs), as on a phone whose whole screen is Android's:
   guest keeps them enabled in its data; the runtime makes the boot lay
   out with them, which on data already booted without them takes one
   more boot of the guest early in the start (the first start after an
-  update from the earlier fit, or after another display), and turns them
-  off early in a later boot whose display needs none (runtime/README.md,
+  update from the earlier fit, or after another display), turns them
+  off early in a later boot whose display needs none, and after each boot
+  that keeps them checks that the window manager and the status bar have
+  the cutout, repairing a miss once without a reboot (runtime/README.md,
   Host bridges). The navigation bar (three buttons, 120 pixels) is
   drawn above the hidden home indicator's line, its keys on the screen;
   a tap on them is a tap, also over the home indicator (Touch).
