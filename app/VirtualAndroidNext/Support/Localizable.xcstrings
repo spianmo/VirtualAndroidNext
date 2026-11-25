@@ -1,6 +1,17 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %@ is installed." : {
+      "comment" : "APK install: a package and its version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@ 已安装。"
+          }
+        }
+      }
+    },
     "%@ (tier %lld)" : {
       "comment" : "Boot plan: profile and its tier",
       "localizations" : {
@@ -41,6 +52,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
+          }
+        }
+      }
+    },
+    "%@ is installed." : {
+      "comment" : "APK install: a package",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 已安装。"
           }
         }
       }
@@ -539,6 +561,17 @@
         }
       }
     },
+    "A newer version of this app is installed in Android." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中已安装此应用的更新版本。"
+          }
+        }
+      }
+    },
     "ABI" : {
       "localizations" : {
         "zh-Hans" : {
@@ -643,6 +676,28 @@
         }
       }
     },
+    "An app of the same name with another signature is installed in Android: uninstall it first." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中已安装同名但签名不同的应用：请先卸载它。"
+          }
+        }
+      }
+    },
+    "An item named “%@” already exists." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存在名为“%@”的项目。"
+          }
+        }
+      }
+    },
     "Android" : {
       "comment" : "The guest settings sheet's first section",
       "localizations" : {
@@ -711,6 +766,17 @@
         }
       }
     },
+    "Android has not enough free space for this app." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的可用空间不足，无法安装此应用。"
+          }
+        }
+      }
+    },
     "Android images" : {
       "localizations" : {
         "zh-Hans" : {
@@ -721,12 +787,34 @@
         }
       }
     },
+    "Android is not running." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未在运行。"
+          }
+        }
+      }
+    },
     "Android is running and holds its memory, so the sizes are not marked now." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 正在运行并占用着内存，因此现在不标注各个大小。"
+          }
+        }
+      }
+    },
+    "Android refused to install the app." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 拒绝安装此应用。"
           }
         }
       }
@@ -1115,6 +1203,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消"
+          }
+        }
+      }
+    },
+    "Cancelled." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消。"
           }
         }
       }
@@ -2212,6 +2311,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
+          }
+        }
+      }
+    },
+    "No access to this folder." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无权访问此文件夹。"
           }
         }
       }
@@ -3445,6 +3555,83 @@
         }
       }
     },
+    "That name cannot be used." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不能使用这个名称。"
+          }
+        }
+      }
+    },
+    "The app" : {
+      "comment" : "APK install: an app whose package is not known",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用"
+          }
+        }
+      }
+    },
+    "The app has no code for this Android's processor (arm64)." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用没有适用于此 Android 处理器（arm64）的代码。"
+          }
+        }
+      }
+    },
+    "The app is not signed, or its signature is broken." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用未签名，或签名已损坏。"
+          }
+        }
+      }
+    },
+    "The app is split into several APKs; this one alone cannot be installed." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用拆分成了多个 APK，无法只安装这一个。"
+          }
+        }
+      }
+    },
+    "The app needs a newer version of Android." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用需要更新版本的 Android。"
+          }
+        }
+      }
+    },
+    "The app was made for a version of Android too old for this one." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用面向的 Android 版本过旧，无法在此版本上安装。"
+          }
+        }
+      }
+    },
     "The app's profiles are missing." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3547,6 +3734,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下载已中断。"
+          }
+        }
+      }
+    },
+    "The file cannot be read." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件。"
+          }
+        }
+      }
+    },
+    "The file is not a valid Android app (APK)." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件不是有效的 Android 应用（APK）。"
+          }
+        }
+      }
+    },
+    "The folder is too large to share (at most %lld files and %@). Share its files instead." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹太大，无法共享（最多 %1$lld 个文件、%2$@）。请改为共享其中的文件。"
           }
         }
       }
@@ -3798,6 +4018,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这是 Android 的预览版本，可能会变更或撤回，其许可协议也可能与正式版不同。"
+          }
+        }
+      }
+    },
+    "This name has characters the app cannot pass on." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此名称含有本应用无法传递的字符。"
           }
         }
       }
@@ -4502,6 +4733,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "vsock 端口 %lld"
+          }
+        }
+      }
+    },
+    "“%@” was not imported: %@" : {
+      "comment" : "File browser: a name and the reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%1$@”未能导入：%2$@"
           }
         }
       }

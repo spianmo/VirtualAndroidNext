@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The file browser's state (README.md, Guest screen: the file browser):
+// the folder shown, its entries in the chosen order, the storage's free
+// space, the selection, and the operations on them through a
+// GuestFileService, each on its own task (the main actor only waits):
+// listing, a new folder, rename, delete, the import of host files (the
+// names taken beside the folder's renamed "name (1).ext"), the export of
+// entries to host files for the share sheet (a folder as a zip archive),
+// and an APK's install (GuestApkInstaller). Every operation ends with its
+// owner (the model's release cancels them). Foundation only, for the
+// model tests and the macOS viewer.
+import Foundation
+
+/// Tasks that end with their owner (deinit, any thread)
+final class GuestTaskBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+
+    @discardableResult
+    func add(_ task: Task<Void, Never>) -> UUID {
+        let id = UUID()
+        lock.lock()
+        tasks[id] = task
+        lock.unlock()
+        return id
+    }
+
+    func remove(_ id: UUID) {
+        lock.lock()
+        tasks[id] = nil
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let all = tasks.values
+        tasks.removeAll()
+        lock.unlock()
+        for t in all { t.cancel() }
+    }
+}
+
+@MainActor
+final class GuestFolderModel: ObservableObject {
+    enum State: Equatable {
+        case loading, loaded, failed(GuestFileError)
+    }
+
+    let service: any GuestFileService
+    @Published private(set) var folder: String
+    /// The folder's entries as listed
+    @Published private(set) var listed: [GuestFileEntry] = [] {
+        didSet { arrange() }
+    }
+    /// The entries shown: hidden ones only when asked for, in the order
+    /// (sorted once per change: a big folder's views read it often)
+    @Published private(set) var entries: [GuestFileEntry] = []
+    @Published private(set) var state: State = .loading
+    /// The storage's free bytes, once known
+    @Published private(set) var available: UInt64?
+    @Published var sort: GuestFileSort {
+        didSet {
+            guard sort != oldValue else { return }
+            sort.save(defaults)
+            arrange()
+        }
+    }
+    @Published var showHidden: Bool {
+        didSet {
+            defaults.set(showHidden, forKey: "GuestFilesShowHidden")
+            arrange()
+        }
+    }
+    @Published var selecting = false {
+        didSet { if !selecting { selection.removeAll() } }
+    }
+    @Published var selection: Set<String> = []
+    /// An import or an export in progress
+    @Published private(set) var transfer: GuestTransfer?
+    /// What to tell the user (an operation's failure)
+    @Published var notice: String?
+
+    private let defaults: UserDefaults
+    private let bag = GuestTaskBag()
+    private var loadID = 0
+    private var transferTask: Task<Void, Never>?
+
+    init(service: any GuestFileService, folder: String = GuestPath.storageRoot, defaults: UserDefaults = .standard) {
+        self.service = service
+        self.folder = folder
+        self.defaults = defaults
+        sort = GuestFileSort.load(defaults)
+        showHidden = defaults.bool(forKey: "GuestFilesShowHidden")
+    }
+
+    deinit {
+        bag.cancelAll()
+    }
+
+    private func arrange() {
+        entries = sort.sorted(showHidden ? listed : listed.filter { !$0.isHidden })
+    }
+
+    var crumbs: [GuestPath.Crumb] { GuestPath.crumbs(folder) }
+    var atRoot: Bool { GuestPath.isRoot(folder) }
+
+    // ---- navigation ----
+
+    func open(_ path: String) {
+        guard path != folder else { return }
+        folder = path
+        selecting = false
+        listed = []
+        state = .loading
+        load()
+    }
+
+    /// One folder up; false at the storage's root
+    @discardableResult
+    func up() -> Bool {
+        guard !atRoot, GuestPath.inStorage(folder) else { return false }
+        open(GuestPath.parent(folder))
+        return true
+    }
+
+    /// Lists the folder again (and the free space) in a task of its own
+    func load() {
+        loadID += 1
+        let id = loadID
+        let folder = folder
+        run {
+            await self.fetch(folder, id: id)
+        }
+    }
+
+    /// The same, awaited (pull to refresh)
+    func reload() async {
+        loadID += 1
+        await fetch(folder, id: loadID)
+    }
+
+    private func fetch(_ folder: String, id: Int) async {
+        do {
+            let entries = try await service.list(folder)
+            guard id == loadID else { return }
+            listed = entries
+            state = .loaded
+            selection = selection.intersection(entries.map(\.id))
+        } catch {
+            guard id == loadID else { return }
+            let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
+            if e.kind == .cancelled { return }
+            listed = []
+            state = .failed(e)
+        }
+        if let space = try? await service.space(GuestPath.storageRoot), id == loadID {
+            available = space.available
+        }
+    }
+
+    // ---- the operations ----
+
+    /// A new folder in this one; false (with the notice) when it failed
+    func makeFolder(named name: String) async -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard GuestPath.validName(name) else {
+            notice = String(localized: "That name cannot be used.")
+            return false
+        }
+        if listed.contains(where: { $0.name.lowercased() == name.lowercased() }) {
+            notice = String(localized: "An item named “\(name)” already exists.")
+            return false
+        }
+        let ok = await perform { try await self.service.makeFolder(GuestPath.join(self.folder, name)) }
+        await reload()
+        return ok
+    }
+
+    func rename(_ entry: GuestFileEntry, to newName: String) async -> Bool {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != entry.name else { return true }
+        guard entry.exactName else {
+            notice = String(localized: "This name has characters the app cannot pass on.")
+            return false
+        }
+        guard GuestPath.validName(name) else {
+            notice = String(localized: "That name cannot be used.")
+            return false
+        }
+        // another item of that name (a change of case alone is allowed)
+        if listed.contains(where: { $0.id != entry.id && $0.name.lowercased() == name.lowercased() }) {
+            notice = String(localized: "An item named “\(name)” already exists.")
+            return false
+        }
+        let ok = await perform { try await self.service.rename(entry.path, to: GuestPath.join(entry.folder, name)) }
+        await reload()
+        return ok
+    }
+
+    /// Removes the entries (folders with everything in them)
+    func delete(_ entries: [GuestFileEntry]) async {
+        for e in entries where e.exactName {
+            if !(await perform({ try await self.service.remove(e.path) })) { break }
+        }
+        selection.subtract(entries.map(\.id))
+        if selection.isEmpty { selecting = false }
+        await reload()
+    }
+
+    /// An operation's failure becomes the notice
+    private func perform(_ body: @escaping () async throws -> Void) async -> Bool {
+        do {
+            try await body()
+            return true
+        } catch {
+            let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
+            if e.kind != .cancelled { notice = e.localizedDescription }
+            return false
+        }
+    }
+
+    // ---- import, export ----
+
+    /// Copies the host's files into this folder, each under a name the
+    /// folder does not have yet; `scoped`: security-scoped URLs (a
+    /// document picker's), accessed while each is copied
+    func importFiles(_ urls: [URL], scoped: Bool) {
+        guard transfer == nil, !urls.isEmpty else { return }
+        let folder = folder
+        transfer = GuestTransfer(kind: .importing, name: urls[0].lastPathComponent, index: 1, count: urls.count)
+        startTransfer {
+            var taken = Set(self.listed.map(\.name))
+            if let fresh = try? await self.service.list(folder) { taken = Set(fresh.map(\.name)) }
+            for (i, url) in urls.enumerated() {
+                if Task.isCancelled { break }
+                let name = GuestFileNames.unique(url.lastPathComponent, taken: taken)
+                taken.insert(name)
+                self.transfer = GuestTransfer(kind: .importing, name: name, index: i + 1, count: urls.count)
+                let access = scoped && url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    try await GuestHostFiles.materialize(url)
+                    try await self.service.push(url, to: GuestPath.join(folder, name), progress: self.progress())
+                } catch {
+                    let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
+                    if e.kind != .cancelled {
+                        self.notice = String(localized: "“\(name)” was not imported: \(e.localizedDescription)")
+                    }
+                    break
+                }
+            }
+            self.transfer = nil
+            await self.reload()
+        }
+    }
+
+    /// The entries as host files (a folder as a zip archive of it) for the
+    /// share sheet; nil when it failed (the notice says why) or was cancelled
+    func export(_ entries: [GuestFileEntry]) async -> [URL]? {
+        guard transfer == nil, !entries.isEmpty else { return nil }
+        let dir = GuestHostFiles.exportDirectory()
+        let result: [URL]? = await withCheckedContinuation { (c: CheckedContinuation<[URL]?, Never>) in
+            startTransfer {
+                do {
+                    var urls: [URL] = []
+                    for (i, e) in entries.enumerated() {
+                        guard e.exactName else { throw GuestFileError(.other, String(localized: "This name has characters the app cannot pass on.")) }
+                        self.transfer = GuestTransfer(kind: .exporting, name: e.name, index: i + 1, count: entries.count)
+                        if e.kind == .folder {
+                            urls.append(try await self.exportFolder(e, into: dir))
+                        } else {
+                            let out = dir.appendingPathComponent(e.name)
+                            try await self.service.pull(e.path, to: out, progress: self.progress())
+                            urls.append(out)
+                        }
+                    }
+                    self.transfer = nil
+                    c.resume(returning: urls)
+                } catch {
+                    self.transfer = nil
+                    let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
+                    if e.kind != .cancelled { self.notice = e.localizedDescription }
+                    c.resume(returning: nil)
+                }
+            }
+        }
+        return result
+    }
+
+    /// A folder's files pulled below `dir`, then zipped
+    private func exportFolder(_ entry: GuestFileEntry, into dir: URL) async throws -> URL {
+        let root = dir.appendingPathComponent("tree", isDirectory: true).appendingPathComponent(entry.name, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var pending: [(guest: String, host: URL)] = [(entry.path, root)]
+        var files: [(guest: String, host: URL, size: UInt64)] = []
+        var bytes: UInt64 = 0
+        while let (guest, host) = pending.popLast() {
+            for e in try await service.list(guest) where e.exactName {
+                let h = host.appendingPathComponent(e.name)
+                switch e.kind {
+                case .folder where !e.isLink:
+                    try FileManager.default.createDirectory(at: h, withIntermediateDirectories: true)
+                    pending.append((e.path, h))
+                case .file:
+                    files.append((e.path, h, e.size))
+                    bytes += e.size
+                default:
+                    break
+                }
+                if files.count > GuestHostFiles.archiveMaxFiles || bytes > GuestHostFiles.archiveMaxBytes {
+                    throw GuestFileError(.other, String(localized: "The folder is too large to share (at most \(GuestHostFiles.archiveMaxFiles) files and \(GuestHostFiles.archiveMaxText)). Share its files instead."))
+                }
+            }
+        }
+        var done: UInt64 = 0
+        for f in files {
+            if Task.isCancelled { throw GuestFileError(.cancelled) }
+            let base = done
+            try await service.pull(f.guest, to: f.host, progress: progress(offset: base, total: bytes))
+            done += f.size
+        }
+        let zip = dir.appendingPathComponent(entry.name + ".zip")
+        try await GuestHostFiles.zip(root, to: zip)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("tree"))
+        return zip
+    }
+
+    /// Ends the import or export in progress
+    func cancelTransfer() {
+        transferTask?.cancel()
+    }
+
+    private func startTransfer(_ body: @escaping @MainActor () async -> Void) {
+        let task = Task { @MainActor in await body() }
+        transferTask = task
+        bag.add(task)
+    }
+
+    /// A task of the model's, cancelled with it
+    private func run(_ body: @escaping @MainActor () async -> Void) {
+        bag.add(Task { @MainActor in await body() })
+    }
+
+    /// The transfer's progress callback (offset: bytes of the files before
+    /// this one, of total) for its file now (a late report of the one
+    /// before is dropped)
+    private func progress(offset: UInt64 = 0, total: UInt64 = 0) -> GuestFileProgress {
+        let index = transfer?.index
+        let relay = GuestProgressRelay { [weak self] phase, done, t in
+            guard let self, var tr = self.transfer, tr.index == index else { return }
+            tr.phase = phase
+            tr.done = offset + done
+            tr.total = total > 0 ? total : t
+            self.transfer = tr
+        }
+        return relay.callback
+    }
+}
+
+/// The installs of APKs (the sheet's Apps and the browser's .apk files)
+@MainActor
+final class GuestApkInstaller: ObservableObject {
+    enum State: Equatable {
+        case idle
+        case working(GuestTransfer)
+        case done(GuestInstallResult)
+        case failed(String)
+    }
+
+    let service: any GuestFileService
+    @Published private(set) var state: State = .idle
+    private let bag = GuestTaskBag()
+    private var task: Task<Void, Never>?
+    /// An iPhone's or iPad's (ApkArchive.installVerified)
+    private let device: Bool
+
+    init(service: any GuestFileService, device: Bool = GuestApkInstaller.onDevice) {
+        self.service = service
+        self.device = device
+    }
+
+    deinit {
+        bag.cancelAll()
+    }
+
+    nonisolated static var onDevice: Bool {
+#if os(iOS) && !targetEnvironment(simulator)
+        true
+#else
+        false
+#endif
+    }
+
+    var working: Bool {
+        if case .working = state { return true }
+        return false
+    }
+
+    /// The host's APK (a document picker's: security-scoped when `scoped`)
+    func install(host url: URL, scoped: Bool) {
+        start(name: url.lastPathComponent) {
+            let access = scoped && url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            try await GuestHostFiles.materialize(url)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64($0) } ?? 0
+            let verify = ApkArchive.installVerified(dexBytes: ApkArchive.dexBytes(url), apkBytes: size,
+                                                    device: self.device)
+            return try await self.service.install(host: url, guest: nil, verify: verify, progress: self.progress())
+        }
+    }
+
+    /// An APK in the guest's storage
+    func install(guest entry: GuestFileEntry) {
+        start(name: entry.name) {
+            let verify = ApkArchive.installVerified(dexBytes: nil, apkBytes: entry.size, device: self.device)
+            return try await self.service.install(host: nil, guest: entry.path, verify: verify, progress: self.progress())
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+    }
+
+    /// Back to idle (the result read)
+    func clear() {
+        if !working { state = .idle }
+    }
+
+    private func start(name: String, _ body: @escaping @MainActor () async throws -> GuestInstallResult) {
+        guard !working else { return }
+        state = .working(GuestTransfer(kind: .installing, name: name))
+        let t = Task { @MainActor in
+            do {
+                let r = try await body()
+                self.state = .done(r)
+            } catch {
+                let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
+                self.state = e.kind == .cancelled ? .idle : .failed(e.localizedDescription)
+            }
+        }
+        task = t
+        bag.add(t)
+    }
+
+    private func progress() -> GuestFileProgress {
+        let relay = GuestProgressRelay { [weak self] phase, done, total in
+            guard let self, case .working(var tr) = self.state else { return }
+            tr.phase = phase
+            tr.done = done
+            tr.total = total
+            self.state = .working(tr)
+        }
+        return relay.callback
+    }
+}
+
+/// Host files of the browser: a picked file made local, the export's
+/// folder, zip archives
+enum GuestHostFiles {
+    static let archiveMaxFiles = 5000
+    static let archiveMaxBytes: UInt64 = 2 << 30
+    static var archiveMaxText: String {
+        ByteCountFormatter.string(fromByteCount: Int64(archiveMaxBytes), countStyle: .file)
+    }
+
+    /// A picked file's bytes on this device (a cloud file downloaded): a
+    /// coordinated read of it, off the main actor
+    static func materialize(_ url: URL) async throws {
+        let box = URLBox(url)
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var coordError: NSError?
+                var readError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: box.url, options: .withoutChanges, error: &coordError) { u in
+                    if !FileManager.default.isReadableFile(atPath: u.path) {
+                        readError = GuestFileError(.other, String(localized: "The file cannot be read."))
+                    }
+                }
+                if let e = coordError ?? readError { c.resume(throwing: e) } else { c.resume() }
+            }
+        }
+    }
+
+    /// A fresh folder for an export (the earlier exports' removed)
+    static func exportDirectory() -> URL {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("GuestFiles", isDirectory: true)
+        try? FileManager.default.removeItem(at: base)
+        let dir = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// A zip archive of a folder (the coordinated read "for uploading")
+    static func zip(_ folder: URL, to out: URL) async throws {
+        let box = URLBox(folder), outBox = URLBox(out)
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var coordError: NSError?
+                var copyError: Error?
+                NSFileCoordinator().coordinate(readingItemAt: box.url, options: .forUploading, error: &coordError) { zip in
+                    do {
+                        try? FileManager.default.removeItem(at: outBox.url)
+                        try FileManager.default.copyItem(at: zip, to: outBox.url)
+                    } catch {
+                        copyError = error
+                    }
+                }
+                if let e = coordError ?? copyError { c.resume(throwing: e) } else { c.resume() }
+            }
+        }
+    }
+}
+
+private struct URLBox: @unchecked Sendable {
+    let url: URL
+    init(_ url: URL) { self.url = url }
+}
