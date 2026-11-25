@@ -300,12 +300,26 @@ struct AppSettings: Codable, Equatable, Sendable {
                 devices[name] = d
             }
         }
+        // The keyboards of a settings.json from builds whose keyboard was
+        // not yet a device setting (`keyboards`, by instance): each becomes
+        // the device's, unless its entry has a keyboard of its own; an
+        // unknown value is dropped alone.
+        let keyboards = (try? decoder.container(keyedBy: LegacyKeys.self))
+            .flatMap { try? $0.decodeIfPresent([String: Lenient<GuestKeyboardChoice>].self, forKey: .keyboards) }
+            .map { $0.compactMapValues(\.value) } ?? [:]
+        for (name, keyboard) in keyboards where devices[name]?.keyboard == nil {
+            var d = devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+            d.keyboard = keyboard
+            devices[name] = d
+        }
     }
 
     /// Keys settings.json had before; read, never written
     private enum LegacyKeys: String, CodingKey {
         /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
         case peripherals
+        /// [instance: GuestKeyboardChoice], now DeviceSettings.keyboard
+        case keyboards
     }
 
     /// A dictionary entry that may be broken (nil), leaving the others

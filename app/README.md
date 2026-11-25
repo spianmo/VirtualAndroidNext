@@ -802,7 +802,9 @@ to the run in progress.
 Each instance's guest text fields get the iOS keyboard or the image's own
 Android keyboard (`GuestKeyboardChoice`; the device's `keyboard` in
 `settings.json`'s `devices`, written once chosen; an unknown value is
-dropped alone, the device's other settings kept):
+dropped alone, the device's other settings kept; the top-level `keyboards`
+of earlier builds, by instance, is read into the devices that name none
+and not written again):
 
 - iOS keyboard (the choice shown while none was made): the panel's
   keyboard button opens it (`GuestTextInput`: ASCII as the virtio

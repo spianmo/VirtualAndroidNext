@@ -18,7 +18,8 @@
 // queue, only while the runs are open and in the foreground, a vibration
 // still playing stopped once at the runs' end and in the background; the
 // per-instance switches and keyboard in settings.json (none stored by
-// default, an unknown one dropped alone); a bounded await.
+// default, an unknown one dropped alone, the top-level `keyboards` of
+// earlier builds read into the devices); a bounded await.
 import AVFoundation
 import CoreLocation
 import Foundation
@@ -653,8 +654,10 @@ final class GuestBridgesTests: XCTestCase {
     /// The keyboard of an instance, its device's setting: none until chosen
     /// (the iOS keyboard, the guest's setting left as it is) and then
     /// written, a stored one kept beside the device's other settings, an
-    /// unknown one dropped alone (that entry's other settings kept), and
-    /// kept where the old peripheral switches join the device
+    /// unknown one dropped alone (that entry's other settings kept), kept
+    /// where the old peripheral switches join the device, and the top-level
+    /// `keyboards` of earlier builds (by instance) read into the devices
+    /// that name none, never written again
     func testKeyboardInSettings() throws {
         var s = AppSettings()
         XCTAssertNil(s.keyboard(for: "x-r1"))
@@ -688,6 +691,23 @@ final class GuestBridgesTests: XCTestCase {
         off.camera = false
         XCTAssertEqual(joined.device("x-r1"), DeviceSettings(peripherals: off, keyboard: .android))
         XCTAssertNil(AppSettings().devices.values.first { $0.keyboard != nil }, "nothing stored by default")
+        let earlier = try JSONDecoder().decode(AppSettings.self, from: Data(#"""
+            {"ramMiB": 3072, "vmImage": "a-r1", "peripherals": {"a-r1": {"camera": false}},
+             "devices": {"c-r3": {"vcpus": 2, "keyboard": "android"}, "e-r5": {"vcpus": 4}},
+             "keyboards": {"a-r1": "android", "b-r2": "ios", "c-r3": "ios", "d-r4": "swype", "e-r5": "ios",
+                           "f-r6": 7}}
+            """#.utf8))
+        XCTAssertEqual(earlier.device("a-r1"), DeviceSettings(ramMiB: 3072, peripherals: off, keyboard: .android),
+                       "joined with the old switches")
+        XCTAssertEqual(earlier.device("b-r2"), DeviceSettings(ramMiB: 3072, keyboard: .ios), "the iOS keyboard kept")
+        XCTAssertEqual(earlier.device("c-r3"), DeviceSettings(vcpus: 2, keyboard: .android), "the device's own wins")
+        XCTAssertEqual(earlier.device("e-r5"), DeviceSettings(vcpus: 4, keyboard: .ios))
+        XCTAssertNil(earlier.devices["d-r4"], "an unknown keyboard dropped alone")
+        XCTAssertNil(earlier.devices["f-r6"])
+        let resaved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])
+        XCTAssertNil(resaved["keyboards"], "the old key is not written")
+        let resavedDevices = try XCTUnwrap(resaved["devices"] as? [String: [String: Any]])
+        XCTAssertEqual(resavedDevices["b-r2"]?["keyboard"] as? String, "ios")
     }
 
     /// -VANForgetKeyboards (Debug builds): every device's keyboard dropped
