@@ -10,7 +10,10 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once.
+// a live driver it fails at once. guest_shell_stream(): a command that
+// writes on (a logcat) gives each piece as it comes, ticks while it waits,
+// is not ended by its open timeout once open, and ends at a cancel; one that
+// never opens fails at its open timeout.
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -73,6 +76,10 @@ struct FakeAdbd {
     enum class Mode { Answer, RefuseConnect, Silent, RefuseStream, Auth };
     Mode mode = Mode::Answer;
     std::string output = "1\n";
+    // the writes instead of output's two (the shell's way); keep_open: no
+    // CLSE after the last (a command that runs on)
+    std::vector<std::string> writes;
+    bool keep_open = false;
     std::string command;  // the OPEN's
     uint32_t host_port = 0;
     bool host_closed_stream = false;  // the host's CLSE of the shell stream
@@ -116,15 +123,21 @@ struct FakeAdbd {
                     continue;
                 }
                 send(g, {adb::kOkay, 7, m.arg0, {}});
-                // the output in two writes, the shell's way
-                send(g, {adb::kWrte, 7, m.arg0, output.substr(0, 1)});
+                if (writes.empty()) {
+                    // the output in two writes, the shell's way
+                    writes.push_back(output.substr(0, 1));
+                    if (output.size() > 1) writes.push_back(output.substr(1));
+                }
+                send(g, {adb::kWrte, 7, m.arg0, writes[0]});
+                written_ = 1;
             } else if (m.command == adb::kOkay && m.arg1 == 7) {
-                if (written_ == 0 && output.size() > 1) {
-                    written_ = 1;
-                    send(g, {adb::kWrte, 7, m.arg0, output.substr(1)});
-                } else if (!closed_) {
+                if (written_ < writes.size()) {
+                    send(g, {adb::kWrte, 7, m.arg0, writes[written_++]});
+                } else if (!closed_ && !keep_open) {
                     closed_ = true;
                     send(g, {adb::kClse, 7, m.arg0, {}});
+                } else {
+                    all_taken = true;
                 }
             } else if (m.command == adb::kClse && m.arg1 == 7) {
                 host_closed_stream = true;
@@ -133,8 +146,10 @@ struct FakeAdbd {
         return host_shutdown;
     }
 
+    bool all_taken = false;  // the host took the last write (keep_open)
+
 private:
-    int written_ = 0;
+    size_t written_ = 0;
     bool closed_ = false;
 };
 
@@ -286,5 +301,94 @@ TEST(shell_over_the_guest_vsock)
         run_shell(rig, adbd, std::chrono::milliseconds(30000), cancel, res, std::chrono::milliseconds(300));
         CHECK(!res.ok && res.why == "cancelled");
         CHECK(res.seconds < 1.5);
+    }
+}
+
+namespace {
+
+// guest_shell_stream() on a thread while the test plays the guest: what it
+// gave, its ticks, its result; the test cancels it `cancel_after` after
+// the guest's last write was taken (or after it started, for a guest that
+// never opens), and waits for it within limit
+struct Stream {
+    std::atomic<bool> done{false};
+    std::atomic<bool> cancel{false};
+    std::atomic<int> ticks{0};
+    bool ok = false;
+    std::string output, why;
+    double seconds_after_cancel = -1;  // from the cancel to its return
+};
+
+void run_stream(Rig& rig, FakeAdbd& adbd, ShellStream opts, Stream& res, std::chrono::milliseconds cancel_after,
+                std::chrono::milliseconds limit)
+{
+    const auto t0 = Clock::now();
+    opts.on_output = [&res](std::string_view piece) { res.output += piece; };
+    opts.on_tick = [&res] { res.ticks++; };
+    std::thread t([&] {
+        res.ok = guest_shell_stream(rig.vsock, vs::kAdbGuestPort, "logcat -s a", opts, res.cancel, &res.why);
+        res.done.store(true);
+    });
+    Clock::time_point taken{}, cancelled{};
+    while (!res.done.load() && Clock::now() < t0 + limit) {
+        adbd.step(rig.g);
+        if (adbd.all_taken && taken == Clock::time_point{}) taken = Clock::now();
+        const auto from = adbd.writes.empty() || adbd.mode == FakeAdbd::Mode::Silent ? t0 : taken;
+        if (from != Clock::time_point{} && !res.cancel.load() && Clock::now() - from >= cancel_after) {
+            res.cancel.store(true);
+            cancelled = Clock::now();
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    t.join();
+    if (cancelled != Clock::time_point{})
+        res.seconds_after_cancel = std::chrono::duration<double>(Clock::now() - cancelled).count();
+    adbd.step(rig.g);
+}
+
+}  // namespace
+
+TEST(stream_over_the_guest_vsock)
+{
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    {
+        // a command that writes on: each piece as it comes, ticks while it
+        // waits past its open timeout, its end at the cancel
+        FakeAdbd adbd;
+        adbd.writes = {"D/a: one\n", "D/a: tw", "o\r\n"};
+        adbd.keep_open = true;
+        ShellStream opts;
+        opts.open_timeout = std::chrono::milliseconds(300);
+        Stream res;
+        run_stream(rig, adbd, opts, res, std::chrono::milliseconds(800), std::chrono::seconds(10));
+        CHECK(!res.ok && res.why == "cancelled");
+        CHECK(res.output == "D/a: one\nD/a: two\r\n");
+        CHECK(res.ticks.load() >= 8);  // 800 ms of 50 ms slices, at least
+        CHECK(res.seconds_after_cancel >= 0 && res.seconds_after_cancel < 1);
+        CHECK(adbd.command == std::string("shell:logcat -s a\0", 18));
+        CHECK(adbd.host_shutdown);
+    }
+    {
+        // one that ends by itself: true, all of it
+        FakeAdbd adbd;
+        adbd.writes = {"x", "y", "z\n"};
+        Stream res;
+        run_stream(rig, adbd, ShellStream{}, res, std::chrono::seconds(30), std::chrono::seconds(10));
+        CHECK(res.ok && res.output == "xyz\n" && adbd.host_closed_stream);
+    }
+    {
+        // a guest that never opens it: the open timeout
+        FakeAdbd adbd;
+        adbd.mode = FakeAdbd::Mode::Silent;
+        ShellStream opts;
+        opts.open_timeout = std::chrono::milliseconds(400);
+        Stream res;
+        const auto t0 = Clock::now();
+        run_stream(rig, adbd, opts, res, std::chrono::seconds(30), std::chrono::seconds(10));
+        const double s = std::chrono::duration<double>(Clock::now() - t0).count();
+        CHECK(!res.ok && res.why.find("no answer within 400 ms") != std::string::npos);
+        CHECK(s >= 0.35 && s < 2);
+        CHECK(res.ticks.load() >= 4);
     }
 }

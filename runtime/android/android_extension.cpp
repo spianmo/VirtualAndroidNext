@@ -55,6 +55,13 @@
 // says that was done for its userdata: the only guest setting the runtime
 // changes, approved by the user.
 //
+// Fingerprint requests: with the host's fingerprint_request(), once the
+// guest's boot completed, one long-lived logcat of the fingerprint HAL's
+// and the power service's lines through the guest's adbd (guest_adb.h,
+// fingerprint_requests.h) on a thread of its own, again after a stream
+// that ended (5 s, doubling up to 60 s); each change of the guest's request
+// goes to the host, and a request still open is ended at the run's end.
+//
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
 // has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
@@ -84,6 +91,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "fingerprint_requests.h"
 #include "guest_adb.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
@@ -270,6 +278,13 @@ struct Process {
     void* vib_opaque = nullptr;
     vmh::Vibrator vibrator;
     uint64_t vib_calls = 0;  // this run's
+    // the guest's fingerprint requests to the host's fingerprint_request():
+    // from init (with one) to the balanced off; under fp_mu
+    std::timed_mutex fp_mu;
+    bool fp_forwarding = false;
+    void (*fp_fn)(void*, int32_t) = nullptr;
+    void* fp_opaque = nullptr;
+    int32_t fp_reported = VAN_VM_FINGERPRINT_NONE;
 };
 
 Process& proc()
@@ -303,6 +318,10 @@ struct State {
     std::string settings_line;    // what the record holds once it is done
     std::thread settings_thread;
     std::atomic<bool> settings_cancel{false};
+    // the guest's fingerprint requests, read once the boot completed while
+    // the host takes them
+    std::thread requests_thread;
+    std::atomic<bool> requests_cancel{false};
 };
 
 State* g = nullptr;
@@ -453,6 +472,92 @@ void start_guest_settings(Runtime& rt)
     });
 }
 
+// ---- the guest's fingerprint requests (fingerprint_requests.h) ----
+
+constexpr auto kRequestsOpen = std::chrono::seconds(60);
+constexpr auto kRequestsRetry = std::chrono::seconds(5);
+constexpr auto kRequestsRetryMax = std::chrono::seconds(60);
+
+const char* request_name(int32_t kind)
+{
+    switch (kind) {
+    case VAN_VM_FINGERPRINT_AUTHENTICATE: return "authenticate";
+    case VAN_VM_FINGERPRINT_ENROLL: return "enroll";
+    default: return "none";
+    }
+}
+
+// A change of the guest's request, to the host while the run forwards them
+void report_request(Runtime* rt, int32_t kind)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.fp_mu);
+    if (!p.fp_forwarding || kind == p.fp_reported) return;
+    p.fp_reported = kind;
+    rt->log("android: fingerprint request %s", request_name(kind));
+    p.fp_fn(p.fp_opaque, kind);
+}
+
+// On its own thread, from the boot's completion to the run's stop: the
+// guest's log stream, made again when it ends
+void fingerprint_requests_job(Runtime* rt, State* s)
+{
+    namespace a = van::runtime::android;
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: fingerprint requests: no vsock, not read");
+        return;
+    }
+    a::FingerprintRequestStream stream;
+    auto retry = kRequestsRetry;
+    for (unsigned connection = 1; !s->requests_cancel.load(); connection++) {
+        stream.connected(now_ms());
+        bool told = false;
+        auto deliver = [&] {
+            if (const std::optional<int32_t> kind = stream.report(now_ms())) report_request(rt, *kind);
+            if (!told && !stream.in_history()) {
+                told = true;
+                rt->log("android: fingerprint requests: the guest's log read (connection %u: request %s, %s)",
+                        connection, request_name(stream.requests().request()),
+                        stream.requests().awake() ? "awake" : "asleep");
+            }
+        };
+        a::ShellStream opts;
+        opts.open_timeout = kRequestsOpen;
+        opts.on_output = [&](std::string_view piece) {
+            stream.feed(piece, now_ms());
+            deliver();
+        };
+        opts.on_tick = deliver;
+        std::string why;
+        const uint64_t t0 = now_ms();
+        const bool ended = a::guest_shell_stream(*vsock, rt->config().adb_port, a::kRequestsCommand, opts,
+                                                 s->requests_cancel, &why);
+        if (s->requests_cancel.load()) break;
+        // a stream that ran a while starts the backoff again
+        if (now_ms() - t0 >= 60000) retry = kRequestsRetry;
+        rt->log("android: fingerprint requests: the guest's log stream %u ended (%s); again in %lld s", connection,
+                ended ? "the command ended" : why.c_str(), static_cast<long long>(retry.count()));
+        std::unique_lock lock(s->mu);
+        if (s->cv.wait_for(lock, retry, [s] { return s->requests_cancel.load(); })) break;
+        retry = std::min(retry * 2, kRequestsRetryMax);
+    }
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// requests' thread, started from the device models' event loop
+void start_fingerprint_requests(Runtime& rt)
+{
+    if (!g || !proc().fp_fn) return;
+    Runtime* r = &rt;
+    State* s = g;
+    rt.loop().post([r, s] {
+        std::lock_guard lock(s->mu);
+        if (s->stopping || s->requests_thread.joinable()) return;
+        s->requests_thread = van::runtime::start_host_thread([r, s] { fingerprint_requests_job(r, s); });
+    });
+}
+
 const std::string* option(const Runtime& rt, const char* key)
 {
     const auto& opts = rt.config().extension_options;
@@ -491,6 +596,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         rt->guest_boot_completed();
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
         start_guest_settings(*rt);
+        start_fingerprint_requests(*rt);
         break;
     }
 }
@@ -696,9 +802,10 @@ bool take_host(Runtime& rt, std::string* error)
         return false;
     }
     b.have = true;
-    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s",
+    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s, "
+           "fingerprint requests %s",
            static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
-           b.host.network, b.host.vibrate ? "yes" : "no");
+           b.host.network, b.host.vibrate ? "yes" : "no", b.host.fingerprint_request ? "yes" : "no");
     return true;
 }
 
@@ -756,6 +863,22 @@ bool balanced_off(Runtime& rt)
         p.vib_mu.unlock();
     } else {
         rt.log("android: the host's vibrate() did not return for %lld s: its vibration is not stopped",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the guest's fingerprint requests: nothing more forwarded; one still
+    // open ended
+    if (p.fp_mu.try_lock_for(kOffWait)) {
+        if (p.fp_forwarding) {
+            p.fp_forwarding = false;
+            if (p.fp_reported != VAN_VM_FINGERPRINT_NONE) {
+                p.fp_reported = VAN_VM_FINGERPRINT_NONE;
+                rt.log("android: fingerprint request none at the run's end");
+                p.fp_fn(p.fp_opaque, VAN_VM_FINGERPRINT_NONE);
+            }
+        }
+        p.fp_mu.unlock();
+    } else {
+        rt.log("android: the host's fingerprint_request() did not return for %lld s: its request is not ended",
                static_cast<long long>(kOffWait.count()));
     }
     // a guest call that comes after this forwards nothing; one in progress
@@ -1202,6 +1325,15 @@ bool android_init(Runtime& rt, std::string* error)
         }
     }
     plan_guest_settings(rt);
+    {
+        // the guest's fingerprint requests to the host, from the boot's
+        // completion on
+        std::lock_guard lock(p.fp_mu);
+        p.fp_fn = p.bridges.have ? p.bridges.host.fingerprint_request : nullptr;
+        p.fp_opaque = p.bridges.host.opaque;
+        p.fp_forwarding = p.fp_fn != nullptr;
+        p.fp_reported = VAN_VM_FINGERPRINT_NONE;
+    }
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -1313,6 +1445,7 @@ void android_stop(Runtime& rt)
         std::lock_guard lock(g->mu);
         g->stopping = true;
         g->settings_cancel.store(true);
+        g->requests_cancel.store(true);
     }
     g->cv.notify_all();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
@@ -1320,6 +1453,7 @@ void android_stop(Runtime& rt)
     // the cancel (guest_adb.h), and the board, whose vsock it uses, is
     // still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
+    if (g->requests_thread.joinable()) g->requests_thread.join();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);

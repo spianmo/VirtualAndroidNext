@@ -3,6 +3,7 @@
 // The guest's adbd over the board's vsock (guest_adb.h).
 #include "guest_adb.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -166,11 +167,13 @@ constexpr auto kSlice = std::chrono::milliseconds(50);
 
 }  // namespace
 
-bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& command, std::chrono::milliseconds timeout,
-                 const std::atomic<bool>& cancel, std::string* output, std::string* why)
+bool guest_shell_stream(dv::VirtioVsock& vsock, uint32_t port, const std::string& command, const ShellStream& opts,
+                        const std::atomic<bool>& cancel, std::string* why)
 {
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + timeout;
+    const auto t0 = Clock::now();
+    const auto open_deadline = t0 + opts.open_timeout;
+    const auto run_deadline = opts.run_timeout.count() > 0 ? t0 + opts.run_timeout : Clock::time_point::max();
     auto fail = [why](const std::string& w) {
         if (why) *why = w;
         return false;
@@ -178,11 +181,23 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
     auto client = std::make_shared<Client>();
     std::shared_ptr<dv::VsockStream> stream = vsock.connect(port, client);
     if (!stream) return fail("the guest's vsock driver is not live");
+    adb::ShellSession session(command);
+    // the deadline now: the open's until the stream opened, then the run's
+    auto deadline = [&] { return session.opened() ? run_deadline : std::min(open_deadline, run_deadline); };
+    auto timeout_ms = [&] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(deadline() - t0).count();
+    };
     // waits for pred under the client's lock, in slices that see cancel
+    // and call on_tick (without the lock)
     auto wait = [&](std::unique_lock<std::mutex>& lock, auto pred) {
         while (!pred()) {
-            if (cancel.load() || Clock::now() >= deadline) return false;
+            if (cancel.load() || Clock::now() >= deadline()) return false;
             client->cv.wait_for(lock, kSlice);
+            if (opts.on_tick) {
+                lock.unlock();
+                opts.on_tick();
+                lock.lock();
+            }
         }
         return true;
     };
@@ -200,7 +215,6 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
         }
         return true;
     };
-    bool ok = false;
     std::string reason;
     {
         std::unique_lock lock(client->mu);
@@ -208,7 +222,6 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
             reason = cancel.load() ? "cancelled" : "the guest did not accept vsock port " + std::to_string(port);
         }
     }
-    adb::ShellSession session(command);
     adb::Reader reader;
     if (reason.empty()) {
         for (const auto& m : session.start()) {
@@ -220,7 +233,7 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
         {
             std::unique_lock lock(client->mu);
             if (!wait(lock, [&] { return !client->in.empty() || client->closed; })) {
-                reason = cancel.load() ? "cancelled" : "no answer within " + std::to_string(timeout.count()) + " ms";
+                reason = cancel.load() ? "cancelled" : "no answer within " + std::to_string(timeout_ms()) + " ms";
                 break;
             }
             got.swap(client->in);
@@ -235,16 +248,29 @@ bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& comma
             for (const auto& reply : session.on_message(m)) {
                 if (!send(adb::encode(reply))) reason = "the connection closed";
             }
+            if (opts.on_output && !session.output().empty()) opts.on_output(session.take_output());
             if (session.failed()) reason = session.error();
             if (session.done()) break;
         }
         if (reader.bad()) reason = "a malformed adb message";
     }
-    ok = reason.empty() && session.done();
+    const bool ok = reason.empty() && session.done();
     stream->close();
-    if (output) *output = session.output();
     if (!ok) return fail(reason.empty() ? "the shell did not finish" : reason);
     return true;
+}
+
+bool guest_shell(dv::VirtioVsock& vsock, uint32_t port, const std::string& command, std::chrono::milliseconds timeout,
+                 const std::atomic<bool>& cancel, std::string* output, std::string* why)
+{
+    std::string out;
+    ShellStream opts;
+    opts.open_timeout = timeout;
+    opts.run_timeout = timeout;
+    opts.on_output = [&out](std::string_view piece) { out += piece; };
+    const bool ok = guest_shell_stream(vsock, port, command, opts, cancel, why);
+    if (output) *output = std::move(out);
+    return ok;
 }
 
 }  // namespace van::runtime::android

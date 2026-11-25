@@ -775,7 +775,8 @@ paste key, from another thread too).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
+(`VAN_VM_HOST_VERSION` 3: version 1's fields, then `vibrate` (2), then
+`fingerprint_request` (3)), says what
 the host offers, and pushes feed the run in progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
@@ -793,8 +794,9 @@ battery).
   reason); `van_vm_start()` takes it for all of that start's runs. The
   caller's `size` is its `sizeof`: the runtime reads the fields up to it
   and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
-  which is then NULL), not the bytes past its own struct, and a later
-  version only appends fields.
+  which is then NULL, a version 2 caller's before `fingerprint_request`),
+  not the bytes past its own struct, and a later version only appends
+  fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
   (`services/`, `VanServicesHost`):
@@ -833,6 +835,40 @@ battery).
     external power; charging implies external power);
   - the fingerprint: `van_vm_fingerprint_touch()` to the guest's
     fingerprint HAL;
+  - the guest's fingerprint requests: with `fingerprint_request`, the
+    host hears when the guest waits for a finger (`android/
+    fingerprint_requests.h`). The stock HAL (API 37's
+    `android.hardware.biometrics.fingerprint-service.ranchu`, AIDL
+    `IFingerprint/default`) sends nothing on its qemud
+    `fingerprintlisten` channel when a session starts or ends an
+    authenticate or an enroll (one `listen` per session, then only the
+    host's touches), but logs each step at debug level under its tag;
+    and the lock screen authenticates while the display sleeps as well (a
+    rear sensor wakes it), so a request counts only while the guest is
+    awake. From the guest's boot completion on, a thread of the
+    extension's runs one long-lived `logcat -b main,system -v tag -s
+    fingerprint-service.ranchu:V PowerManagerService:I` through the
+    guest's adbd (`android/guest_adb.h`, `guest_shell_stream()`), again
+    after a stream that ended (5 s, doubling up to 60 s), cancelled by
+    the run's stop; no polling and no guest setting. A session's request
+    is `authenticate` from `AUTHENTICATING operationId=`, `enroll` from
+    `ENROLLING_START hat.userId=`, and none again at a success, the
+    enrolment's last step (`left=0`), a lockout, `onError(...)` (but a
+    refused call: `incorrect state`, `` `hat` is invalid ``),
+    `DETECTING_INTERACTION`, a new or terminated session; a wrong finger
+    (`onAuthenticationFailed`) keeps it. The guest is awake from its boot
+    and from `Waking up from` to `Going to sleep due to` or `Sleeping
+    (uid`. The host's request is the last changed session's while awake,
+    else none; each connection's history (what the logs still hold) is
+    applied without a call (until 500 ms quiet, 5 s at most), then each
+    change is one call `fingerprint_request(kind)` (enum
+    `van_vm_fingerprint_request`: 0 none, 1 authenticate, 2 enroll), on
+    that thread, a few ms to a second after the HAL's change. Settings'
+    enrolment is two enroll sessions (its find-sensor step cancels after
+    the first touch; the enrolling step starts 0.2 s later), the stock
+    HAL's enrolment two touches. The runtime log has `android: fingerprint
+    request <none|authenticate|enroll>` and `android: fingerprint requests:
+    the guest's log read (connection <n>: ...)`;
   - audio: `host.audio`'s directions to the process's rings
     (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
     start's option file (The Wi-Fi: the access point on the slirp
@@ -865,7 +901,9 @@ battery).
     vibrate_input_devices = 1 (once for this instance's data)`.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
-  event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
+  event loop, or (`fingerprint_request`) on the extension's thread that
+  reads the guest's requests; they must return at once and may call the
+  pushes. The pushes take any thread and never wait for the
   guest; without a run they are dropped (-1), but the battery, which
   later runs take too.
 - Balanced off: when a run stops (a stop, a failure, a guest reboot
@@ -879,7 +917,8 @@ battery).
   dropped), K read (F new)`), `location_enable` with 0, `sensor_enable`
   with 0 for each host sensor on, `audio_stream` with 0 for each stream,
   `vibrate(0, 0)` for a vibration not at its end (and the run's count of
-  `vibrate` calls logged); from then on the pushes are dropped and the guest's own late stops are
+  `vibrate` calls logged), `fingerprint_request(0)` for a request still
+  open (`android: fingerprint request none at the run's end`); from then on the pushes are dropped and the guest's own late stops are
   not passed on. The offs take the pipe lock within 2 s
   (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
   vCPU stuck in a callback) leaves them uncalled, logged (`android: the
@@ -1034,9 +1073,16 @@ network, a cut body, a failed external fetch, an unresolved name or
 another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
-`Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
+`Vibrator`'s calls (and a version 2 struct without
+`fingerprint_request`); `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), and a streamed command's pieces as
+they come, its ticks, its end at a cancel and at an open timeout;
+`runtime-fingerprint-requests` (unit) the requests from the HAL's and the
+power service's lines of a boot of the API 37 image (Settings' two enroll
+sessions, the lock screen's authenticate while asleep and awake, a wrong
+finger, a lockout, refused calls, sessions, other tags) and the stream's
+history and reports; `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
