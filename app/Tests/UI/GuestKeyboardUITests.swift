@@ -18,12 +18,14 @@
 // display. The panel's keyboard button, whose label names the iOS
 // keyboard, opens it over LatinIME: a typed a follows the g, LatinIME's input view stays shown,
 // and a tap on its g in the display, smaller now, types a second g (a
-// screenshot); with VAN_UI_PINYIN=1 Pinyin's n, i compose, and the
-// composition's bubble is at the display's top, below the statistics and
-// clear of them, of LatinIME's keys and of the panel (a screenshot), its
-// candidate 你 committing it. Then the settings sheet's Show on screen
-// goes off again and its Keyboard, which shows the Android keyboard (a
-// screenshot), switches to the iOS keyboard during the run
+// screenshot); with VAN_UI_PINYIN=1 and the panel opened again by its
+// handles (the tap on the display collapsed it), Pinyin's n, i compose,
+// and the composition's bubble is at the display's top, below the
+// statistics and clear of them and of LatinIME's keys, the open panel
+// below its room (a screenshot), its candidate 你 committing it. Then the
+// settings sheet's Show on screen goes off again and its Keyboard, which
+// shows the Android keyboard (a screenshot), switches to the iOS keyboard
+// during the run
 // (van_vm_set_keyboard()): the setting is 0 again within 60 s,
 // LatinIME's view hides on the field that has the focus within 20 s, and
 // the next focus of a fresh dialer's search field shows no input view of
@@ -311,9 +313,11 @@ final class GuestKeyboardUITests: XCTestCase {
     }
 
     /// The iOS keyboard's composition with the Android keyboard up
-    /// (VAN_UI_PINYIN=1): Pinyin's n, i compose; the bubble is at the
-    /// display's top, below the statistics and clear of them, of LatinIME's
-    /// keyboard view and of the panel; nothing reached the field; the
+    /// (VAN_UI_PINYIN=1): the panel opened by its handles (a tap on the
+    /// display collapsed it; the handles are no display), Pinyin's n, i
+    /// compose; the bubble is at the display's top, below the statistics
+    /// and clear of them and of LatinIME's keyboard view; the open panel is
+    /// below the composition's room; nothing reached the field; the
     /// candidate 你 commits it
     @MainActor
     private func composeClearOfLatin(_ app: XCUIApplication, _ display: XCUIElement, _ view: CGRect,
@@ -324,6 +328,8 @@ final class GuestKeyboardUITests: XCTestCase {
             XCTContext.runActivity(named: note) { _ in }
             return
         }
+        let panel = openPanel(app)
+        XCTAssertTrue(panel.exists, "the panel open before the composition")
         let keyboard = app.keyboards.firstMatch
         for k in ["n", "i"] {
             XCTAssertTrue(keyboard.keys[k].waitForExistence(timeout: 10), "the key \(k)")
@@ -336,10 +342,13 @@ final class GuestKeyboardUITests: XCTestCase {
         let shown = display.frame
         XCTAssertFalse(bubble.frame.intersects(latin), "the composition \(bubble.frame) clear of LatinIME's keys \(latin)")
         XCTAssertLessThan(bubble.frame.midY, shown.midY, "the composition at the display's top: \(bubble.frame) in \(shown)")
-        let panel = element(app, "guest.panel")
-        if panel.exists {
-            XCTAssertFalse(panel.frame.intersects(bubble.frame), "the panel \(panel.frame) clear of the composition")
-        }
+        // the composition's room kept free: the open panel below it
+        XCTAssertTrue(panel.waitForExistence(timeout: 5), "the panel still open with the composition")
+        Self.settle(panel)
+        print("GuestKeyboardUITests: the composition \(bubble.frame), the open panel \(panel.frame)")
+        XCTAssertFalse(panel.frame.intersects(bubble.frame), "the panel \(panel.frame) clear of the composition \(bubble.frame)")
+        XCTAssertGreaterThanOrEqual(panel.frame.minY, bubble.frame.maxY,
+                                    "the panel \(panel.frame) below the composition's room \(bubble.frame)")
         let stats = element(app, "guest.stats")
         XCTAssertTrue(stats.exists, "the statistics over the display")
         XCTAssertFalse(stats.frame.intersects(bubble.frame), "the composition \(bubble.frame) clear of the statistics \(stats.frame)")
@@ -409,16 +418,24 @@ final class GuestKeyboardUITests: XCTestCase {
         app.descendants(matching: .any)[id]
     }
 
-    /// A tap on a key of the panel, opened first (a tap on its handles when
-    /// it is collapsed); `check` looks at the key before the tap
+    /// The panel, opened by a tap on its handles when it is collapsed
     @MainActor
-    private func tapPanel(_ app: XCUIApplication, _ id: String, check: ((XCUIElement) -> Void)? = nil) {
+    @discardableResult
+    private func openPanel(_ app: XCUIApplication) -> XCUIElement {
         let panel = element(app, "guest.panel")
         if !panel.exists {
             let handle = element(app, "guest.panel.handle")
             if handle.waitForExistence(timeout: 5) { handle.tap() }
             _ = panel.waitForExistence(timeout: 5)
         }
+        return panel
+    }
+
+    /// A tap on a key of the panel, opened first (openPanel); `check` looks
+    /// at the key before the tap
+    @MainActor
+    private func tapPanel(_ app: XCUIApplication, _ id: String, check: ((XCUIElement) -> Void)? = nil) {
+        openPanel(app)
         let key = element(app, id)
         XCTAssertTrue(key.waitForExistence(timeout: 5), "the panel's \(id)")
         check?(key)

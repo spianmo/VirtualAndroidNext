@@ -643,9 +643,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   display; the panel's keyboard button (its label names the iOS
   keyboard) opens the iOS keyboard over LatinIME, whose a follows the g while LatinIME's input view stays shown
   (asserted), and a tap on LatinIME's g in the display shrunk above it
-  types a second g; Pinyin's n, i then compose at the display's top,
-  below the statistics and clear of them, of LatinIME's keys and of the
-  panel, with nothing sent, and the candidate 你 commits; Show on screen
+  types a second g; with the panel opened again by its handles (the tap
+  on the display collapsed it), Pinyin's n, i then compose at the
+  display's top, below the statistics and clear of them and of LatinIME's
+  keys, the open panel below the composition's room, with nothing sent,
+  and the candidate 你 commits; Show on screen
   goes off again and the settings sheet's Keyboard switched to the iOS
   keyboard during the run sets the setting to 0 within 60 s and hides
   LatinIME's view on the focused field within 20 s; on a fresh dialer's
