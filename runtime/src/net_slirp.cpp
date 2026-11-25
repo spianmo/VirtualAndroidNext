@@ -495,16 +495,21 @@ struct SlirpNetBackend::Impl {
         static_cast<Impl*>(opaque)->host_connection_closed(socket);
     }
 
-    // The host side of a guest's TCP connection (the slirp thread): what
-    // its socket saw, sampled each second and at its close
+    // The host side of a guest's TCP connection (the slirp thread): when
+    // its bytes arrived (the polls that saw its received count grow), its
+    // receive window and RTT sampled each second, and at its close a
+    // summary when it lasted kSummaryNs or received kSummaryBytes
     struct HostConnection {
         int64_t opened_ns = 0;
-        int64_t received_ns = 0;  // the last sample that saw bytes arrive
-        uint64_t rx = 0;          // the bytes received at that sample
+        uint64_t rx = 0;            // the bytes received, as last seen
+        uint64_t rx_first = 0;      // ... at the first arrival seen
+        int64_t first_rx_ns = 0;    // the first poll that saw bytes arrive (0: none yet)
+        int64_t last_rx_ns = 0;     // the last one
         uint64_t samples = 0, rcv_wnd_sum = 0, rcv_wnd_small = 0;
         uint32_t srtt_max_ms = 0;
     };
-    static constexpr uint64_t kSummaryBytes = 1 << 20;  // connections that received this much are logged
+    static constexpr uint64_t kSummaryBytes = 256 << 10;
+    static constexpr int64_t kSummaryNs = 5'000'000'000;
     static constexpr int64_t kSampleNs = 1'000'000'000;
 
     void host_connection_opened(int fd)
@@ -525,12 +530,20 @@ struct SlirpNetBackend::Impl {
         socklen_t len = sizeof(info);
         return ::getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &len) == 0;
     }
-    static void sample(HostConnection& c, const tcp_connection_info& info, int64_t now)
+    // The socket's received count seen at `now`: bytes that arrived since
+    // it was last seen arrived then
+    static void arrived(HostConnection& c, uint64_t rx, int64_t now)
     {
-        if (info.tcpi_rxbytes > c.rx) {
-            c.rx = info.tcpi_rxbytes;
-            c.received_ns = now;
+        if (rx <= c.rx) return;
+        if (c.first_rx_ns == 0) {
+            c.first_rx_ns = now;
+            c.rx_first = rx;
         }
+        c.last_rx_ns = now;
+        c.rx = rx;
+    }
+    static void sample(HostConnection& c, const tcp_connection_info& info)
+    {
         c.samples++;
         c.rcv_wnd_sum += info.tcpi_rcv_wnd;
         // less than two segments' room: the guest's side (slirp's buffer
@@ -540,18 +553,40 @@ struct SlirpNetBackend::Impl {
     }
 #endif
 
-    // Once a second (the slirp thread)
-    void sample_host_connections()
+    // After each poll (the slirp thread, before libslirp reads): the host
+    // connections the poll found readable have their arrivals timed; once
+    // a second every one has its window and RTT sampled, and its arrivals
+    // timed too (a socket libslirp does not poll for reading while the
+    // guest's side is full still receives)
+    void watch_host_connections()
     {
 #if defined(__APPLE__) && defined(TCP_CONNECTION_INFO)
+        if (host_connections.empty()) return;
         const int64_t now = now_ns();
+        for (const pollfd& p : pollfds) {
+            if (!(p.revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            const auto it = host_connections.find(p.fd);
+            tcp_connection_info info{};
+            if (it != host_connections.end() && host_info(p.fd, info)) arrived(it->second, info.tcpi_rxbytes, now);
+        }
         if (now - last_sample_ns < kSampleNs) return;
         last_sample_ns = now;
         for (auto& [fd, c] : host_connections) {
             tcp_connection_info info{};
-            if (host_info(fd, info) && info.tcpi_rxbytes > 0) sample(c, info, now);
+            if (!host_info(fd, info) || info.tcpi_rxbytes == 0) continue;
+            arrived(c, info.tcpi_rxbytes, now);
+            sample(c, info);
         }
 #endif
+    }
+
+    // A byte count for the summary: KiB under 1 MiB, else MiB
+    static std::string amount(uint64_t bytes)
+    {
+        char b[32];
+        if (bytes < (1 << 20)) std::snprintf(b, sizeof(b), "%.0f KiB", static_cast<double>(bytes) / 1024);
+        else std::snprintf(b, sizeof(b), "%.1f MiB", static_cast<double>(bytes) / (1 << 20));
+        return b;
     }
 
     void host_connection_closed(int fd)
@@ -562,23 +597,34 @@ struct SlirpNetBackend::Impl {
         HostConnection c = it->second;
         host_connections.erase(it);
         tcp_connection_info info{};
-        if (!host_info(fd, info) || info.tcpi_rxbytes < kSummaryBytes) return;
-        sample(c, info, now_ns());
-        // the time it received data: from its start to the last sample
-        // that saw bytes arrive (within a second)
-        const double secs = static_cast<double>(c.received_ns - c.opened_ns) / 1e9;
+        if (!host_info(fd, info)) return;
+        const int64_t now = now_ns();
+        // (bytes no poll saw arrive came with the reads just before the close)
+        arrived(c, info.tcpi_rxbytes, now);
+        if (info.tcpi_rxbytes < kSummaryBytes && now - c.opened_ns < kSummaryNs) return;
+        sample(c, info);
+        // the rate over the time its bytes arrived: from the first poll that
+        // saw some to the last, of the bytes after the first
+        std::string arrival = "no bytes arrived";
+        if (c.last_rx_ns - c.first_rx_ns >= 1'000'000) {
+            const double secs = static_cast<double>(c.last_rx_ns - c.first_rx_ns) / 1e9;
+            char b[96];
+            std::snprintf(b, sizeof(b), "its bytes arriving over %.3f s (%.0f KB/s)", secs,
+                          static_cast<double>(c.rx - c.rx_first) / secs / 1000);
+            arrival = b;
+        } else if (c.first_rx_ns) {
+            arrival = "its bytes arriving within 1 ms";
+        }
         char line[320];
         std::snprintf(line, sizeof(line),
-                      ": a host connection received %.1f MiB in %.1f s (%.0f KB/s); RTT %u ms (at most %u ms); "
-                      "receive window %.0f KiB on average, under two segments in %llu of %llu samples; %.1f MiB "
-                      "out of order, %.1f MiB sent again",
-                      static_cast<double>(info.tcpi_rxbytes) / (1 << 20), secs,
-                      secs > 0 ? static_cast<double>(info.tcpi_rxbytes) / secs / 1000 : 0.0, info.tcpi_srtt,
-                      c.srtt_max_ms, static_cast<double>(c.rcv_wnd_sum) / static_cast<double>(c.samples) / 1024,
+                      " %.1f s; RTT %u ms (at most %u ms); receive window %.0f KiB on average, under two "
+                      "segments in %llu of %llu samples; %s out of order, %s sent again",
+                      static_cast<double>(now - c.opened_ns) / 1e9, info.tcpi_srtt, c.srtt_max_ms,
+                      static_cast<double>(c.rcv_wnd_sum) / static_cast<double>(c.samples) / 1024,
                       static_cast<unsigned long long>(c.rcv_wnd_small), static_cast<unsigned long long>(c.samples),
-                      static_cast<double>(info.tcpi_rxoutoforderbytes) / (1 << 20),
-                      static_cast<double>(info.tcpi_txretransmitbytes) / (1 << 20));
-        log(false, tag() + line);
+                      amount(info.tcpi_rxoutoforderbytes).c_str(), amount(info.tcpi_txretransmitbytes).c_str());
+        log(false, tag() + ": a host connection received " + amount(info.tcpi_rxbytes) + ", " + arrival + "; open" +
+                       line);
         host_summaries.fetch_add(1, std::memory_order_relaxed);
 #else
         (void)fd;
@@ -722,8 +768,8 @@ void SlirpNetBackend::Impl::run()
         if (n == 0) poll_timeouts.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard lock(slirp_lock());
+            watch_host_connections();
             slirp_pollfds_poll(slirp, n < 0 ? 1 : 0, &Impl::cb_get_revents, this);
-            sample_host_connections();
             const int64_t now_ms = now_ns() / 1000000;
             for (size_t i = 0; i < timers.size(); i++) {
                 Timer* t = timers[i].get();
