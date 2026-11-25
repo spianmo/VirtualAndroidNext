@@ -1315,6 +1315,14 @@ checks. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
 
+ADB over the network (the settings sheet's Developer section and the
+approval prompt) passes `GuestAdbNetworkUITests` in the iOS Simulator
+(iOS 26.1, iPhone 17 Pro) with a test computer on the Mac: allowed always,
+`getprop` through the guest's adbd, remembered and revoked; in Chinese,
+denied. Google's adb against the runtime's listener passes on macOS
+(`runtime-adb-network-adb`); a computer on another machine of the network
+and the iPhone (its local network permission, its Wi-Fi) have not run it.
+
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not
 reached the guest in a test (only the decision which keys go is
