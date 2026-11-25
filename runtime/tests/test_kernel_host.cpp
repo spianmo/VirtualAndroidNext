@@ -436,8 +436,11 @@ int smp_test(van_kernel_host_options& o)
 // host keeps each vCPU's stacks for later runs; a carrier's signal stack
 // made anew in each run is 4 x 320 KiB a run), and on Darwin the
 // allocator's bytes in use by less than kAllocatedGrowth; the Darwin
-// host's window is among the mapped memory (its tag)
+// host's window is among the mapped memory (its tag); neither bound
+// under ThreadSanitizer
+#ifndef VAN_TEST_TSAN
 constexpr uint64_t kAllocatedGrowth = 1ull << 20;
+#endif
 int smp_runs_test(van_kernel_host_options& o)
 {
     uint64_t first = 0, first_in_use = 0;
