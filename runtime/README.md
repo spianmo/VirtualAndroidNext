@@ -976,10 +976,9 @@ battery).
     (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
     userdata disk, so a data reset sets it again); a run whose record is
     this userdata's sets nothing. It is one of the guest changes the
-    runtime makes (guest changes, below); no image or init script is
-    changed (a `qemu.settings.*` boot property does not reach
-    Settings.System on this image). The runtime log has `android: guest
-    setting vibrate_input_devices = 1 (once for this instance's data)`.
+    runtime makes (Guest settings, below). The runtime log has `android:
+    guest setting vibrate_input_devices = 1 (once for this instance's
+    data)`.
   - the display cutout (`android/guest_cutout.h`): an embedder that
     draws the display under a sensor housing names overlays of the image
     in the boot's default overlays, boot.json's
@@ -1074,16 +1073,9 @@ battery).
   - the keyboard: `keyboard` is the guest's keyboard at the start
     (Guest settings, below), `van_vm_set_keyboard()` (`VAN_VM_ABI_VERSION`
     6) changes it at any time.
-  - guest changes: what the runtime changes in the guest, all of it
-    (no other setting, property, package, file or overlay of the guest
-    is changed without the user's approval), the two changes that persist
-    approved by the user:
-
-    | Change | When | Undone |
-    |---|---|---|
-    | Settings.System `vibrate_input_devices` = 1 (persists in the data) | the host vibrates: once per instance's data, after its boot completed | not by the runtime (a data reset makes new data) |
-    | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) |
-    | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo |
+  - guest changes: every change the runtime makes in the guest, when it
+    is made, how it is undone and its approval, is in Guest settings
+    (below), their one list.
 
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
@@ -1314,15 +1306,18 @@ ThreadSanitizer on the build server.
 
 ## Guest settings
 
-The runtime changes the guest's settings listed here, each approved by
-the user for the feature that needs it; this is their one list. No image or
-init script is changed (a `qemu.settings.*` boot property does not reach
-the guest's settings on API 37), and no other setting is written.
+What the runtime changes in the guest, all of it: this is the one list.
+No other setting, property, package, file or overlay of the guest is
+changed, and no image or init script (a `qemu.settings.*` boot property
+does not reach the guest's settings on API 37); each change that persists
+is approved by the user for the feature that needs it.
 
-| Setting | Written | Approved |
-|---|---|---|
-| Settings.System `vibrate_input_devices` | 1, with `van_vm_host.vibrate` (when and how: Host bridges, vibration) | by the user, for the guest's vibrations at the host |
-| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard (in the app by default: every device whose keyboard the user did not choose, and the Android keyboard chosen); the runtime's own 1 back to 0 with the host's chosen; never with `VAN_VM_KEYBOARD_DEFAULT`, an embedder's that does not choose (below) | by the user, only for the keyboard option (the app's Android keyboard), and as the app's default |
+| Change | When | Undone | Approved |
+|---|---|---|---|
+| Settings.System `vibrate_input_devices` = 1 (persists in the data) | the host vibrates (`van_vm_host.vibrate`): once per instance's data, after its boot completed (Host bridges, vibration) | not by the runtime (a data reset makes new data) | by the user, for the guest's vibrations at the host |
+| the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it (Host bridges, the display cutout) | turned off early in a later boot that names none (the record dropped) | by the user, for the display drawn under the sensor housing |
+| `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo | none (it persists nothing) |
+| Settings.Secure `show_ime_with_hard_keyboard` = 1 (persists in the data) | the guest's keyboard (`VAN_VM_KEYBOARD_GUEST`; in the app by default, every device whose keyboard the user did not choose, and with the Android keyboard chosen): one decision command after the boot completed and at once on a change during the run, written unless it is 1 already (whoever wrote it); never read or written with `VAN_VM_KEYBOARD_DEFAULT`, an embedder's that does not choose (below) | by the host's keyboard (`VAN_VM_KEYBOARD_HOST`, the app's iOS keyboard chosen): 0 where the 1 was written by `com.android.shell` (the runtime's own, or a user's `adb shell settings put`); another writer's 1 and any 0 kept; nothing recorded on the host (below) | by the user, only for the keyboard option (the app's Android keyboard), and as the app's default |
 
 No input method selection is changed: the runtime never writes
 `default_input_method`, `enabled_input_methods` or the input method
@@ -1331,11 +1326,14 @@ subtypes and never runs the guest's `ime` command (enable, disable, set;
 method the user installs and picks in Android stays theirs, and
 `show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
 
-Each is written by the Android extension after the guest's boot
-completed, on a thread of its own, through the guest's shell: its adbd
+The Android extension makes each through the guest's shell: its adbd
 over the board's vsock (`android/guest_adb.h`, a minimal adb client; a
-command waits for the guest in 50 ms slices that see the run's stop),
-each write read back, up to 3 tries of 60 s, 5 s apart, each logged.
+command waits for the guest in 50 ms slices that see the run's stop), on
+a thread of its own. `vibrate_input_devices` and
+`show_ime_with_hard_keyboard` are written after the guest's boot
+completed, each write read back, up to 3 tries of 60 s, 5 s apart, each
+logged; the overlays and the action as the display cutout says (Host
+bridges).
 
 ### `show_ime_with_hard_keyboard` (the guest's keyboard)
 
