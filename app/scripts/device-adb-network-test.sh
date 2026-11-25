@@ -19,7 +19,11 @@
 # image must be in the app's store, the switch's state is put back.
 #
 #   app/scripts/device-adb-network-test.sh build <output dir>    the app and its UI tests (no device)
-#   app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>]
+#   app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <host:port>]
+#
+# --via: adb connects there instead of the listener's address, a relay on
+# this Mac to it (macOS's local network privacy can keep a downloaded adb
+# off the LAN: its connect then fails with "No route to host").
 #
 #   <output dir>/result.xcresult, attachments/   the result bundle and its screenshots
 #   <output dir>/xcodebuild.log                  (device identifiers replaced)
@@ -34,14 +38,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 app="$root/app"
 timeout="$root/tools/dev/timeout"
-usage="usage: $0 build|run <output dir> [--adb <adb>]"
+usage="usage: $0 build|run <output dir> [--adb <adb>] [--via <host:port>]"
 [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
 phase=$1 out=$2
 shift 2
-adb=
+adb= via=
 while [ $# -gt 0 ]; do
     case "$1" in
         --adb) adb=$2; shift 2 ;;
+        --via) via=$2; shift 2 ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
 done
@@ -171,7 +176,8 @@ run_steps() {
     local target answer sdk t
     say "switch: $(wait_step switch 1500)"
     target=$(wait_step address) || return 1
-    say "the listener: $target"
+    say "the listener: $target${via:+ (through $via)}"
+    [ -z "$via" ] || target=$via
     # 2. a new key: the prompt shows its fingerprint; denied: unauthorized
     say "a: $(adbk a connect "$target")"
     answer=$(wait_step prompt) || return 1

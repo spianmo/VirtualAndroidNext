@@ -442,7 +442,7 @@ app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
 app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
 app/scripts/device-adb-network-test.sh build <output dir>
-app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>]
+app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <host:port>]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -489,6 +489,10 @@ app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>]
   question, `getprop ro.build.version.sdk` through each allowed key, and
   the key gone after Revoke and Disconnect (`<output dir>/steps.log`, the
   screenshots in `attachments/`); the switch's state is put back.
+  `--via` connects adb to a relay on the Mac instead of the listener's
+  address: macOS's local network privacy can keep a downloaded adb off
+  the LAN (its connect fails with "No route to host"), while Apple's own
+  tools (`/usr/bin/nc`) reach it.
 
 ## The guest on the Simulator
 
@@ -1372,7 +1376,15 @@ listener served the phone's Wi-Fi on port 5555 to a Mac's adb on the same
 network: the prompt, Always allow, later connections in without a
 question, `adb shell getprop ro.build.version.sdk` answering 37, the
 listener stopping in the background and listening again on the return;
-Deny and Revoke there by hand. A computer on another machine of the
+Deny and Revoke there by hand. On that iPhone the listener also refused a
+second new key from the same address while a question was open, ended
+an unanswered question after 120 s and then refused the address for
+60 s, and asked again after that (a Mac's adb through a loopback relay).
+`device-adb-network-test.sh run` has not passed on the iPhone: its
+XCUITest runner fails with "Timed out while enabling automation mode"
+there, so the approval prompt's taps on the device (over a share sheet,
+Deny, Always allow, Revoke, Disconnect, the banner) are checked in the
+model tests and by hand only. A computer on another machine of the
 network than the Mac has not run it.
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
