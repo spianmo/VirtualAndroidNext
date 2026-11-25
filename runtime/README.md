@@ -27,7 +27,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -453,9 +453,20 @@ process's (one per process, gfx/README.md). Without an embedder, or with
 one that does not keep it (`Embedder::keep_renderer`, `van-run-bridges`'),
 it is torn down at stop, as the process ends after the kernel. With the
 in-process guest's (`android/android_host.h`) it stays and serves the
-next run's board, which must have the same display; its callbacks
-(goldfish_sync, DMA, renderer memory, the log) reach the run in progress
-and nothing between runs. The embedder gets the frames (`present_surface`
+next run's board; a run whose display (size or density) differs gives
+the renderer its display at its start, before its guest runs
+(`van_gfx_set_display()`, gfx/README.md: the last run's guest connections
+are gone with its board), and the runtime log has `android: renderer <name>
+of an earlier run, display WxH at D dpi (was W0xH0 at D0 dpi)`. A display
+the renderer takes in no case (0, or over `VAN_GFX_MAX_DISPLAY` either
+way), a renderer torn down, another renderer library, or another display
+for a renderer without `van_gfx_set_display()` or with guest connections
+of an earlier run still open, cannot serve a run: its start fails, and
+`renderer_serves()` gives the same answer before a boot (the in-process
+guest asks it in `van_vm_start()`). A renderer is not
+made again in a process (gfx/README.md): the display follows the run
+instead. Its callbacks (goldfish_sync, DMA, renderer memory, the log)
+reach the run in progress and nothing between runs. The embedder gets the frames (`present_surface`
 on Apple hosts, else `present`), the guest's clipboard and its boot
 completion, passes the host's clipboard to every run
 (`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
@@ -637,6 +648,27 @@ go on the kernel's command line quoted, as van-run's.
   power cut for its file systems). The guest's RAM then leaves the
   process's footprint, and the engine goes with the run; the renderer
   stays. `van_vm_start()` then boots again in the same process.
+- Displays: each start's display is its instance's (boot.json's skin
+  and density, as prepare made them); the process's renderer takes it at
+  the run's start (Android extension, above), so a start after a stop, in
+  the same process, may have another display than the run before.
+- Failures are the run's, not the process's: a start the process's
+  renderer cannot serve (`android::renderer_serves()`: a display it takes
+  in no case, torn down, another library, a display it cannot change to)
+  fails in `van_vm_start()`,
+  before the boot, with `the display WxH cannot start: <reason>`; a run
+  that ends in the kernel's panic (The freestanding kernel, below: an
+  extension's init or start that fails is one, as the kernel panics on it)
+  reports `FAILED` with `the kernel panicked: <message>` in
+  `van_vm_info.error`. Either way the process lives on and a later
+  `van_vm_start()` boots again. What still ends the process: the kernel
+  host's cases (The freestanding kernel, below), the bounded waits of a
+  run's teardown that would otherwise go on into freed memory (a device
+  model's host call, transport task, timer callback or Bluetooth write
+  still running 10 s into the board's destruction, an event loop's
+  thread not stopped within 10 s, the network backend's receive still
+  running 10 s into its detach: devices/README.md, Threading rules) and
+  the engine out of memory (`van engine: out of memory`).
 - Callbacks: the state (`STOPPED`, `STARTING`, `BOOTING`, `RUNNING` when
   QemuMiscPipe reports the boot completed, `REBOOTING`, `STOPPING`,
   `FAILED`), frames (on Apple hosts the IOSurface of the renderer's ring:
@@ -711,7 +743,8 @@ boot; a stop within its bound that gives the guest's RAM back (the
 probe's footprint falls by at least 512 MiB) and a start in the same
 process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
-windows, its reading of the search field and its retry rule on stand-ins.
+windows, its reading of the search field, its retry rule and its end of a
+wait at once when the probe ended (a process that aborts) on stand-ins.
 With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
 bridges, below; with `--keyboard guest` its `keyboard` is the guest's),
 and the test also checks that the ranchu camera provider
@@ -727,7 +760,22 @@ wrote `show_ime_with_hard_keyboard` 1 (its log line; the shell its writer),
 `van_vm_set_keyboard()` refuses 3 and sets the shell's 1 back to 0 within
 60 s with the host's, the in-process reboot's run keeps the host's (the 0
 read and left), and the start after the stop takes `van_vm_host.keyboard`
-again (1). `runtime-vm-input` (unit) checks the touch units against Android's mapping
+again (1).
+`runtime-vm-darwin-display` (integration, macOS, `vm-test.py
+--display-change`) starts the instance prepared at 720x1280 (320 dpi),
+stops it, prepares it at 1080x1920 (420 dpi, its data kept) and starts it
+in the same process, then at 720x1280 again: each run boots with the
+first run's renderer at its display (`van_vm_info`'s display, the frames
+and the surface of that size equal to the readback, `wm size` and `wm
+density` in the guest, the runtime log's line of the renderer of an
+earlier run), and the probe lives through all three.
+`runtime-android-renderer` (unit) checks the extension's side with the
+stand-in renderer: the display given to the kept renderer once per change,
+`renderer_serves()`, a refused display failing the run's start, a display
+the renderer takes in no case and another display while guest
+connections of an earlier run are open failing it before the renderer is
+asked, a torn-down renderer.
+`runtime-vm-input` (unit) checks the touch units against Android's mapping
 back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
@@ -1099,7 +1147,13 @@ completed: it gets changes from the end of an init that succeeded to the
 run's stop, which cancels a command in progress and joins it; changes
 coalesce (the last one wins, one during a retry's wait takes over at
 once; a command that runs ends in the guest first); a decision given up
-is tried again at the next change or run.
+is tried again at the next change or run. Every end of a run whose
+device runtime stops stops its worker the same way: a stop, a reboot,
+and the kernel's panic (the run then ends as a stop does: The
+freestanding kernel); the next run's worker applies the process's
+keyboard, the latest change, once its boot completed. A run that could
+not stop keeps its worker, as it keeps its device runtime; the worker
+ends its decision within its tries.
 The keyboard is the process's: `van_vm_start()` gives it
 `van_vm_host.keyboard` (`VAN_VM_KEYBOARD_DEFAULT` without a host), and
 `van_vm_set_keyboard()` changes it for the run in progress and the later
@@ -1164,6 +1218,24 @@ error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
 process`), and the window, the engine and the device runtime stay
 (`van_kernel_host_running()` stays nonzero). The kernel's state is
 discarded.
+The kernel's fatal end (the bridge's `fatal()`, which a panic reaches:
+UML's panic notifier calls `os_dump_core()`) ends the run, not the
+process, when it comes on a vCPU outside an engine run: the host logs
+`van-kernel: the kernel's fatal end on vCPU N: <message>; the run ends`,
+asks for a stop, which the other vCPUs take at their stop points (the
+panic stopped them already: the secondaries return to their carriers,
+vCPU 0 idles), and that vCPU stays parked until every vCPU in the kernel
+is parked or gone, then leaves; the run ends as a stop's does, within its
+bounds, and `van_kernel_host_run()` returns -1 with `the kernel panicked:
+<message>` (the message of the kernel's `Kernel panic - not syncing:`
+line; without one, the reason `fatal()` was given), and the process may
+run a kernel again. The launchers exit 1 with it. What still ends the
+process: a fatal end inside an engine run (the kernel's page provider
+runs in the middle of the engine's run), a vCPU that waited 120 s for
+another one's run to end (a TLB shootdown, `van-kernel: fatal: vCPU N
+waited ...`), and a fault outside the kernel's text (host code: the
+runtime, the device models, the renderer, the engine), which the host
+reports (`van-kernel: fatal SIGSEGV ...`) before the default action.
 `van_kernel_host_options.log` takes the host's and the kernel's log lines
 (else standard error), also those of a carrier that still runs after
 such a run returned. The

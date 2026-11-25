@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+//
+// One catalog image: select it, download it (after its licence), and what
+// the index says of it (package, support, archive, licence).
 import SwiftUI
 
 struct ImageDetailView: View {
@@ -11,29 +14,35 @@ struct ImageDetailView: View {
         if let image = model.snapshot?.image(id: imageID) {
             content(image)
         } else {
-            ContentUnavailableView("Image not in the catalog", systemImage: "questionmark.square.dashed",
-                                   description: Text(imageID))
+            ContentUnavailableView {
+                Label("Image not in the catalog", systemImage: "questionmark.square.dashed")
+            } description: {
+                Text(verbatim: imageID)
+            }
         }
     }
 
     private func content(_ image: CatalogImage) -> some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(image.versionLabel).font(.title3.weight(.semibold))
-                    Text(image.tagLabel).foregroundStyle(.secondary)
-                    HStack(spacing: 4) {
-                        SupportBadge(tier: image.tier)
-                        Badge(text: image.pageSizeLabel)
-                        if image.preview { Badge(text: "Preview", color: .purple) }
-                        if image.id == model.snapshot?.defaultImage?.id {
-                            Badge(text: "Default", color: .accentColor)
+                HStack(alignment: .center, spacing: Theme.tileSpacing) {
+                    IconTile(systemImage: "square.stack.3d.up.fill", style: image.supported ? .accent : .neutral)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: image.versionLabel).font(.title3.weight(.semibold))
+                        Text(verbatim: image.tagLabel).foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            SupportBadge(tier: image.tier)
+                            Badge(verbatim: image.pageSizeLabel)
+                            if image.preview { Badge("Preview", color: .purple) }
+                            if image.id == model.snapshot?.defaultImage?.id {
+                                Badge("Default", color: Theme.accentText)
+                            }
                         }
                     }
                 }
                 if image.id == model.selectedImage?.id {
                     Label("Selected", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Theme.accentText)
                         .accessibilityIdentifier("detail.selected")
                 } else {
                     Button("Select this image") { model.select(image) }
@@ -42,11 +51,16 @@ struct ImageDetailView: View {
                 DownloadControls(image: image, requestDownload: { licenseRequest = image }, idPrefix: "detail")
                 if image.supported, model.installedImage(for: image) == nil, let available = model.storage?.available,
                    available < StorageUsage.spaceNeeded(for: image) {
-                    Label("About \(ByteFormat.string(StorageUsage.spaceNeeded(for: image))) of free space is "
-                          + "needed to download and install it; \(ByteFormat.string(available)) is free.",
-                          systemImage: "externaldrive.badge.exclamationmark")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    Label {
+                        Text("""
+                            About \(ByteFormat.string(StorageUsage.spaceNeeded(for: image))) of free space is \
+                            needed to download and install it; \(ByteFormat.string(available)) is free.
+                            """, comment: "Space needed and space free")
+                    } icon: {
+                        Image(systemName: "externaldrive.badge.exclamationmark")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.warning)
                 }
             }
             Section("Package") {
@@ -64,8 +78,11 @@ struct ImageDetailView: View {
                 row("Index", image.site)
             }
             Section("Support") {
-                row("Status", image.supported ? "Tier \(image.tier) (profile \(image.profileID))" : "Unsupported")
-                if !image.supportReason.isEmpty { row("Reason", image.supportReason) }
+                row("Status", image.supported
+                    ? String(localized: "Tier \(image.tier) (profile \(image.profileID))", comment: "Support status")
+                    : String(localized: "Unsupported", comment: "Support tier"))
+                // a supported image's reason is its Status
+                if !image.supported, !image.supportReason.isEmpty { row("Reason", image.localizedSupportReason) }
                 row("Guest page size", image.pageSizeLabel)
             }
             Section("Archive") {
@@ -76,12 +93,13 @@ struct ImageDetailView: View {
             Section("Licence") {
                 row("Licence", image.licenseID, mono: true)
                 if let warning = Images.licenseWarning(image.licenseID) {
-                    Text(warning).font(.footnote).foregroundStyle(.orange)
+                    Text(verbatim: warning).font(.footnote).foregroundStyle(Theme.warning)
                 }
                 Button("Read the licence") { showLicense = true }
             }
         }
-        .navigationTitle("API \(image.apiLevel) \(image.tag)")
+        .listStyle(.insetGrouped)
+        .navigationTitle(Text(verbatim: "API \(image.apiLevel) \(image.tag)"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $licenseRequest) { image in
             LicenseSheet(image: image)
@@ -91,12 +109,15 @@ struct ImageDetailView: View {
         }
     }
 
-    private func row(_ label: String, _ value: String, mono: Bool = false) -> some View {
-        LabeledContent(label) {
-            Text(value)
+    /// A label of the catalog's fields and its value (data, not translated)
+    private func row(_ label: LocalizedStringKey, _ value: String, mono: Bool = false) -> some View {
+        LabeledContent {
+            Text(verbatim: value)
                 .font(mono ? .footnote.monospaced() : .body)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
+        } label: {
+            Text(label)
         }
     }
 
@@ -114,12 +135,18 @@ struct LicenseTextView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(model.licenseText(for: image) ?? "The index has no text for \(image.licenseID).")
-                    .font(.footnote.monospaced())
-                    .textSelection(.enabled)
-                    .padding()
+                Group {
+                    if let text = model.licenseText(for: image) {
+                        Text(verbatim: text)
+                    } else {
+                        Text("The index has no text for \(image.licenseID).", comment: "A licence id")
+                    }
+                }
+                .font(.footnote.monospaced())
+                .textSelection(.enabled)
+                .padding()
             }
-            .navigationTitle(image.licenseID)
+            .navigationTitle(Text(verbatim: image.licenseID))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -127,5 +154,6 @@ struct LicenseTextView: View {
                 }
             }
         }
+        .tint(Theme.accentText)
     }
 }

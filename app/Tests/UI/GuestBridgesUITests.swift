@@ -66,9 +66,8 @@ final class GuestBridgesUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-VANAdbPort", String(port)]
         app.launch()
-        let state = GuestStart.start(app)
-        let running = expectation(for: NSPredicate(format: "label == 'Running'"), evaluatedWith: state)
-        wait(for: [running], timeout: 900)
+        _ = GuestStart.start(app)
+        XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
         // the launcher in front (a crash or ANR dialog of the known
         // failures, as Bluetooth's without a controller, closed)
         let launcher = settle(timeout: 240)
@@ -179,7 +178,7 @@ final class GuestBridgesUITests: XCTestCase {
         XCTAssertTrue(still.ok, "the HTML viewer keeps the focus: \(still.last)")
         attach(XCUIScreen.main.screenshot(), "licences")
         XCTAssertEqual(try webViewANRs(), anrsBefore, "no ANR of the HTML viewer or WebView")
-        XCTAssertEqual(state.label, "Running")
+        XCTAssertTrue(GuestStart.runs(app), "the guest still runs")
     }
 
     // ---- the guest, through its adb forward ----

@@ -33,6 +33,11 @@ settings:
     DEAD_CODE_STRIPPING: YES
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+    # Strings: String Catalogs (Support/Localizable.xcstrings,
+    # Support/InfoPlist.xcstrings), the compiler extracting Swift's
+    # localizable literals (README.md, Localization)
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
     VAN_CORE_DIR: $(SRCROOT)/../.build/app-core
     VAN_VIEWER_DIR: $(SRCROOT)/../.build/app-viewer
   configs:
@@ -103,6 +108,9 @@ targets:
         INFOPLIST_FILE: VirtualAndroidNext/Support/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        # Support/Assets.xcassets: the accent colour every control tints with
+        # (UI/Theme.swift)
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO

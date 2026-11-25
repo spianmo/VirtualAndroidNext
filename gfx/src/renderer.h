@@ -49,6 +49,9 @@ public:
     // The last color buffer posted on display 0, read now (any thread but a
     // render thread).
     int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height);
+    // Display 0's config (size, density), its pose and the readback's size
+    // (van_gfx_set_display(): between guests); false once stopped.
+    bool set_display(uint32_t width, uint32_t height, uint32_t dpi);
 
     // Stops every channel, joins the render threads and destroys the
     // renderer on a helper thread; false if that took longer than |timeout|
@@ -58,11 +61,15 @@ public:
 private:
     Renderer() = default;
     ~Renderer() = default;  // never destroyed: pipes may call the hooks after stop()
-    // Reads the last posted color buffer (display size, RGBA8, row 0 = top).
-    bool read_last_posted(std::vector<uint8_t>& out);
+    // Reads the last posted color buffer (display size, RGBA8, row 0 = top)
+    // and the size it read.
+    bool read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint32_t* height);
     void frame_loop();
 
     VanGfxConfig config_{};
+    // Display 0's size (config_'s until set_display()): changed under
+    // read_mu_ and mu_, read under either or atomically
+    std::atomic<uint32_t> width_{0}, height_{0};
     // Guards renderer_, lib_ and on_last_ref_: the hooks hold it for their
     // (short, non-blocking) calls, stop() takes the objects out under it.
     mutable std::mutex mu_;

@@ -102,7 +102,6 @@ struct GuestControlPanel: View {
     @State private var dragCenter: CGFloat?
     @State private var menu = false
     @State private var confirmStop = false
-    @State private var recentsSent: TimeInterval?
 
     private var running: Bool { session.phase == .running }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -161,8 +160,7 @@ struct GuestControlPanel: View {
             if on { state.interact(at: now) }
         }
         .onChange(of: menu || holding || dragStart != nil) { _, held in
-            state.held = held
-            if !held { state.interact(at: now) }
+            state.hold(held, at: now)
         }
         .onChange(of: displayTouches) { _, _ in
             closeMenu()
@@ -414,16 +412,10 @@ struct GuestControlPanel: View {
     }
 
     private func home() {
-        // the release that ends a touch held for Recents is not Home
-        if let t = recentsSent, now - t < 3 {
-            recentsSent = nil
-            return
-        }
         session.press(GuestKeys.home)
     }
 
     private func recents() {
-        recentsSent = now
         session.press(GuestKeys.appSwitch)
     }
 
@@ -476,9 +468,9 @@ struct GuestControlPanel: View {
 }
 
 /// A key of the panel: a tap does its action; a touch held still for half a
-/// second its long action, when it has one; a touch that moves 10 points
-/// drags the panel instead. VoiceOver gets a button with the long action
-/// named.
+/// second its long action, when it has one, once per touch (its release
+/// then does nothing); a touch that moves 10 points drags the panel
+/// instead. VoiceOver gets a button with the long action named.
 private struct PanelKey<Content: View>: View {
     var id: String
     var label: LocalizedStringKey
@@ -491,6 +483,8 @@ private struct PanelKey<Content: View>: View {
     var drag: PanelDrag
     var content: Content
 
+    /// Where the current touch began (global): its first change begins it
+    @State private var touchStart: CGPoint?
     @State private var pressed = false
     @State private var moved = false
     @State private var longDone = false
@@ -506,7 +500,12 @@ private struct PanelKey<Content: View>: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { v in
-                        if !pressed, !moved { began() }
+                        // (a touch's first change; a touch whose end never
+                        // came is replaced by the next one)
+                        if touchStart != v.startLocation {
+                            touchStart = v.startLocation
+                            began()
+                        }
                         if !moved, hypot(v.translation.width, v.translation.height) >= 10 {
                             moved = true
                             pressed = false
@@ -521,6 +520,7 @@ private struct PanelKey<Content: View>: View {
                         } else if enabled, !longDone {
                             action()
                         }
+                        touchStart = nil
                         pressed = false
                         moved = false
                         longDone = false
@@ -539,9 +539,10 @@ private struct PanelKey<Content: View>: View {
 
     private func began() {
         pressed = true
+        moved = false
         longDone = false
-        guard enabled, let long else { return }
         longTimer?.cancel()
+        guard enabled, let long else { return }
         longTimer = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, pressed, !moved else { return }

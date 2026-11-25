@@ -177,12 +177,13 @@ extension CatalogSnapshot {
 
     static func versionTitle(_ rows: [CatalogImage]) -> String {
         if let named = rows.first(where: { !$0.android.isEmpty }) {
-            return "Android " + named.android
+            return "Android " + named.android  // i18n-verbatim: the brand and its version
         }
         if let code = rows.first(where: { !$0.codename.isEmpty }) {
-            return "Android " + code.codename.capitalized + " (preview)"
+            return String(localized: "Android \(code.codename.capitalized) (preview)",
+                          comment: "Catalog section of a preview release; its codename")
         }
-        return "Android (API \(rows[0].apiMajor))"
+        return "Android (API \(rows[0].apiMajor))"  // i18n-verbatim: the brand and its version
     }
 
     /// The API level as published by the version's base image ("37.0",
@@ -203,14 +204,20 @@ extension CatalogSnapshot {
 extension CatalogImage {
     /// "Android 17 · API 37.0"
     var versionLabel: String {
-        let name = android.isEmpty ? (codename.isEmpty ? "Android" : "Android " + codename.capitalized)
-                                   : "Android " + android
+        let name = android.isEmpty ? (codename.isEmpty ? "Android" : "Android " + codename.capitalized)  // i18n-verbatim: the brand and its version
+                                   : "Android " + android  // i18n-verbatim: the brand and its version
         return "\(name) · API \(apiLevel)"
     }
 
     var tagLabel: String { tagDisplay.isEmpty ? tag : tagDisplay }
 
-    var pageSizeLabel: String { pageSize == 16384 ? "16 KB pages" : "4 KB pages" }
+    var pageSizeLabel: String {
+        pageSize == 16384 ? String(localized: "16 KB pages", comment: "Guest page size")
+                          : String(localized: "4 KB pages", comment: "Guest page size")
+    }
 
-    var supportLabel: String { supported ? "Tier \(tier)" : "Unsupported" }
+    var supportLabel: String {
+        supported ? String(localized: "Tier \(tier)", comment: "Support tier; its number")
+                  : String(localized: "Unsupported", comment: "Support tier")
+    }
 }

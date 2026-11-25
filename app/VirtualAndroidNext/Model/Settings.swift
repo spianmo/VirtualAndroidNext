@@ -6,14 +6,17 @@ import Foundation
 
 /// The on-disk layout:
 ///
-///     <root>/                       Application Support/VirtualAndroidNext (not backed up)
+///     <root>/                       Application Support/VirtualAndroidNext
 ///       settings.json               AppSettings
-///       images/                     the image store (images/README.md, "Image store")
+///       images/                     the image store (images/README.md, "Image store"),
+///                                   never backed up
 ///         downloads/                archives being downloaded (*.zip, *.resume)
-///       instances/<installed>/      boot inputs of one virtual device (prepare)
+///       instances/<installed>/      boot inputs of one virtual device (prepare), backed
+///                                   up when its device includes it (BackupExclusion)
 ///     <cache>/                      Caches/VirtualAndroidNext/catalog: index files
 ///     <logs>/<installed>/           Documents/logs: the guest's logs (console.log,
-///                                   logcat.log, runtime.log, kernel.log, session.log)
+///                                   logcat.log, runtime.log, kernel.log, session.log),
+///                                   never backed up
 struct AppPaths: Equatable, Sendable {
     var root: URL
     var cache: URL
@@ -40,15 +43,17 @@ struct AppPaths: Equatable, Sendable {
                  logs: root.appendingPathComponent("logs", isDirectory: true))
     }
 
+    /// Creates the directories; the image store and the logs are excluded
+    /// from backups, the root is not (an instance its device includes is
+    /// backed up: BackupExclusion)
     func create() throws {
         let fm = FileManager.default
         for dir in [root, store, downloads, instances, cache, logs] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var r = root
-        try r.setResourceValues(values)
+        try BackupExclusion.set(root, excluded: false)
+        try BackupExclusion.set(store, excluded: true)
+        try BackupExclusion.set(logs, excluded: true)
     }
 
     /// The instance directory of an installed image.
@@ -73,9 +78,9 @@ enum RepositoryChoice: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .google: return "Google (dl.google.com)"
-        case .tencent: return "Tencent Cloud mirror"
-        case .custom: return "Custom mirror"
+        case .google: return String(localized: "Google (dl.google.com)", comment: "Repository choice")
+        case .tencent: return String(localized: "Tencent Cloud mirror", comment: "Repository choice")
+        case .custom: return String(localized: "Custom mirror", comment: "Repository choice")
         }
     }
 }
@@ -186,7 +191,9 @@ struct ScreenMetrics: Codable, Equatable, Sendable {
 
 struct AppSettings: Codable, Equatable, Sendable {
     var repository = RepositorySetting()
-    /// Guest RAM; 0: the profile's default.
+    /// Guest RAM of a device without settings of its own (`devices`): the
+    /// RAM setting of settings.json before devices had their own; 0: the
+    /// profile's default.
     var ramMiB: UInt32 = 0
     /// userdata size; 0: the profile's default.
     var userdataMiB: UInt64 = 0
@@ -217,15 +224,11 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The installed image the VM screen shows (directory name in the store).
     var vmImage: String?
     var filters = CatalogFilters()
-    /// The host's peripherals each instance may offer its guest (by the
-    /// installed image's directory name; missing: all on)
-    var peripherals: [String: GuestPeripheralSwitches] = [:]
-    /// The keyboard each instance's guest gets (by the installed image's
-    /// directory name; missing: never chosen, the iOS keyboard with the
-    /// guest's setting left as it is)
-    var keyboards: [String: GuestKeyboardChoice] = [:]
+    /// Each device's own settings (vCPUs, RAM, backup, host peripherals,
+    /// keyboard), by instance directory name (the installed image's
+    /// directory name)
+    var devices: [String: DeviceSettings] = [:]
 
-    static let ramChoices: [UInt32] = [0, 2048, 3072, 4096, 6144, 8192]
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
     /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
     /// is the stock emulator's.
@@ -276,22 +279,65 @@ struct AppSettings: Codable, Equatable, Sendable {
         hwTimeoutMultiplier = Self.hwTimeoutMultiplierChoices.contains(multiplier) ? multiplier : 0
         selectedPath = try c.decodeIfPresent(String.self, forKey: .selectedPath)
         vmImage = try c.decodeIfPresent(String.self, forKey: .vmImage)
+        // entry by entry: an unreadable entry (not an object) is left out
+        // alone, that device gets what device(_:) gives one without settings
+        devices = (try? c.decodeIfPresent([String: Lenient<DeviceSettings>].self, forKey: .devices))?
+            .compactMapValues(\.value) ?? [:]
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
-        peripherals = (try? c.decodeIfPresent([String: GuestPeripheralSwitches].self, forKey: .peripherals)) ?? [:]
-        // an unknown keyboard (an edited file) drops that entry alone
-        let keyboards = (try? c.decodeIfPresent([String: String].self, forKey: .keyboards)) ?? [:]
-        self.keyboards = keyboards.compactMapValues(GuestKeyboardChoice.init(rawValue:))
+        // The host peripherals' switches of a settings.json from before they
+        // joined the device's settings (`peripherals`, by instance): they
+        // become the device's, unless its entry has switches of its own; a
+        // device without an entry gets one with the shared RAM, as
+        // device(_:) gives it.
+        let legacy = (try? decoder.container(keyedBy: LegacyKeys.self))
+            .flatMap { try? $0.decodeIfPresent([String: Lenient<GuestPeripheralSwitches>].self, forKey: .peripherals) }
+            .map { $0.compactMapValues(\.value) } ?? [:]
+        if !legacy.isEmpty {
+            let named = (try? c.decodeIfPresent([String: SwitchesNamed].self, forKey: .devices)) ?? [:]
+            for (name, switches) in legacy where named[name]?.named != true {
+                var d = devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+                d.peripherals = switches
+                devices[name] = d
+            }
+        }
     }
 
-    /// The switches of an instance (by its installed image's directory name)
+    /// Keys settings.json had before; read, never written
+    private enum LegacyKeys: String, CodingKey {
+        /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
+        case peripherals
+    }
+
+    /// A dictionary entry that may be broken (nil), leaving the others
+    private struct Lenient<T: Decodable>: Decodable {
+        var value: T?
+
+        init(from decoder: Decoder) throws {
+            value = try? T(from: decoder)
+        }
+    }
+
+    /// Whether a device entry names its peripheral switches
+    private struct SwitchesNamed: Decodable {
+        var named: Bool
+
+        private enum Keys: String, CodingKey { case peripherals }
+
+        init(from decoder: Decoder) throws {
+            named = (try? decoder.container(keyedBy: Keys.self))?.contains(.peripherals) ?? false
+        }
+    }
+
+    /// The host peripherals' switches of an instance (by its installed
+    /// image's directory name)
     func peripherals(for instance: String) -> GuestPeripheralSwitches {
-        peripherals[instance] ?? GuestPeripheralSwitches()
+        device(instance).peripherals
     }
 
     /// The keyboard chosen for an instance (by its installed image's
     /// directory name); nil when none was
     func keyboard(for instance: String) -> GuestKeyboardChoice? {
-        keyboards[instance]
+        device(instance).keyboard
     }
 
     /// The display choice of `skin`, fitSkin resolved with `screen`.
@@ -316,11 +362,13 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     /// The options of the next `prepare` (images/README.md, "Launch options"),
-    /// with the device's time zone as the guest's
-    func prepareSettings(resetData: Bool = false, timeZone: TimeZone = .current) -> Images.PrepareSettings {
+    /// with the device's time zone as the guest's. The RAM is `device`'s
+    /// (else `ramMiB`).
+    func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil,
+                         timeZone: TimeZone = .current) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
         p.timezone = timeZone.identifier
-        p.ramMiB = ramMiB
+        p.ramMiB = device?.ramMiB ?? ramMiB
         p.userdataMiB = userdataMiB
         p.skin = display.skin
         p.lcdDensity = display.density
@@ -349,6 +397,56 @@ struct AppSettings: Codable, Equatable, Sendable {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(self).write(to: url, options: .atomic)
     }
+
+    /// The settings of the device of an instance directory name: its own,
+    /// else the defaults with the RAM of `ramMiB`
+    func device(_ name: String) -> DeviceSettings {
+        devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+    }
+}
+
+/// One virtual device's own settings (the Device tab: the System sheet,
+/// the Device features and Backup cards), kept per instance in
+/// `AppSettings.devices`; a value missing from settings.json, or of the
+/// wrong type, is its default. Each applies at the device's next start,
+/// but the keyboard, which applies at once.
+struct DeviceSettings: Codable, Equatable, Sendable {
+    /// vCPUs offered to the kernel; 0: the runtime's default
+    /// (DeviceResources.defaultVcpus)
+    var vcpus: UInt32 = 0
+    /// Guest RAM; 0: the profile's default
+    var ramMiB: UInt32 = 0
+    /// The instance directory is in the iCloud and computer backups of the
+    /// host device (BackupExclusion); the image store never is
+    var includeInBackup = false
+    /// The host's peripherals the device may offer its guest (all on by
+    /// default; GuestPeripheralSwitches)
+    var peripherals = GuestPeripheralSwitches()
+    /// The keyboard the device's guest gets (GuestKeyboardChoice; the
+    /// Device features card's Keyboard row and the guest screen's
+    /// settings); nil: never chosen, the iOS keyboard with the guest's
+    /// setting left as it is. Written only once chosen.
+    var keyboard: GuestKeyboardChoice?
+
+    init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,
+         peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches(), keyboard: GuestKeyboardChoice? = nil) {
+        self.vcpus = vcpus
+        self.ramMiB = ramMiB
+        self.includeInBackup = includeInBackup
+        self.peripherals = peripherals
+        self.keyboard = keyboard
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        vcpus = (try? c.decodeIfPresent(UInt32.self, forKey: .vcpus)) ?? 0
+        ramMiB = (try? c.decodeIfPresent(UInt32.self, forKey: .ramMiB)) ?? 0
+        includeInBackup = (try? c.decodeIfPresent(Bool.self, forKey: .includeInBackup)) ?? false
+        peripherals = (try? c.decodeIfPresent(GuestPeripheralSwitches.self, forKey: .peripherals))
+            ?? GuestPeripheralSwitches()
+        // an unknown keyboard (an edited file): never chosen
+        keyboard = try? c.decodeIfPresent(GuestKeyboardChoice.self, forKey: .keyboard)
+    }
 }
 
 /// What the Device screen adds to the launch options for one image: an
@@ -366,8 +464,10 @@ enum LaunchOptionNotes {
     /// image runs in another mode; nil when it runs in the delivered one.
     static func selinux(delivered: String, imageTag: String) -> String? {
         guard delivered == "permissive", userBuildTags.contains(imageTag) else { return nil }
-        return "Delivered, not honoured: a Play Store image is a user build, whose init ignores "
-            + "androidboot.selinux and enforces."
+        return String(localized: """
+            Delivered, not honoured: a Play Store image is a user build, whose init ignores \
+            androidboot.selinux and enforces.
+            """, comment: "Boot plan note")
     }
 
     /// Why prepare refuses these settings for an image of API `apiMajor`,
@@ -375,8 +475,10 @@ enum LaunchOptionNotes {
     /// stands in the way.
     static func conflict(_ settings: AppSettings, apiMajor: Int) -> String? {
         guard settings.hwTimeoutMultiplier > 0, apiMajor < debugRamdiskAPI else { return nil }
-        return "The timeout multiplier needs API \(debugRamdiskAPI) or later: turn off Timeout multiplier "
-            + "in Settings (Bring-up options) to prepare this image."
+        return String(localized: """
+            The timeout multiplier needs API \(debugRamdiskAPI) or later: turn off Timeout multiplier \
+            in Settings (Bring-up options) to prepare this image.
+            """, comment: "Launch option conflict; the API level")
     }
 
     /// The text of a failed prepare: the library's message, then the
@@ -459,12 +561,40 @@ struct LaunchOptions: Equatable, Sendable {
     }
 }
 
+/// Sizes as the user's locale writes them
 enum ByteFormat {
+    /// A file size (decimal units, as Files and Settings show them)
     static func string(_ bytes: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 
+    /// Guest RAM and disk sizes in binary units: "4 GiB", "1536 MiB"
     static func mib(_ mib: UInt64) -> String {
-        mib % 1024 == 0 ? "\(mib / 1024) GB" : "\(mib) MB"
+        mib % 1024 == 0 ? binary(Double(mib / 1024), .gibibytes) : binary(Double(mib), .mebibytes)
+    }
+
+    /// A memory size in GiB rounded down to a tenth (tenthsOfGiB), as the
+    /// System sheet's notes give it beside its slider's GiB: "4.5 GiB"
+    /// (4608 MiB), "4.4 GiB" (4600 MiB), "1.5 GiB", "6 GiB"
+    static func gibibytes(mib: UInt64) -> String {
+        binary(Double(tenthsOfGiB(mib)) / 10, .gibibytes)
+    }
+
+    /// Tenths of a GiB in `mib`, rounded down (never more than there is)
+    static func tenthsOfGiB(_ mib: UInt64) -> UInt64 {
+        mib * 10 / 1024
+    }
+
+    /// Bytes in binary units, MiB below 1 GiB, else GiB with at most one
+    /// decimal: "357 MiB", "5.8 GiB"
+    static func binaryBytes(_ bytes: UInt64) -> String {
+        let mib = Double(bytes) / 1_048_576
+        return mib < 1024 ? binary(mib.rounded(), .mebibytes) : binary(mib / 1024, .gibibytes)
+    }
+
+    private static func binary(_ value: Double, _ unit: UnitInformationStorage) -> String {
+        Measurement(value: value, unit: unit).formatted(
+            .measurement(width: .abbreviated, usage: .asProvided,
+                         numberFormatStyle: .number.grouping(.never).precision(.fractionLength(0...1))))
     }
 }

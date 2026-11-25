@@ -423,11 +423,28 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         }
     }
 #endif
+    // the run's display as the extension takes it (its defaults without one)
     van::runtime::Config cfg;
+    vm->display_width = 720;
+    vm->display_height = 1280;
+    vm->display_dpi = 320;
     if (van::runtime::load_config(plan.option_file, cfg, &why)) {
-        vm->display_width = cfg.display.width ? cfg.display.width : 720;
-        vm->display_height = cfg.display.height ? cfg.display.height : 1280;
-        vm->display_dpi = cfg.display.density ? cfg.display.density : 320;
+        if (cfg.display.width && cfg.display.height) {
+            vm->display_width = cfg.display.width;
+            vm->display_height = cfg.display.height;
+        }
+        if (cfg.display.density) vm->display_dpi = cfg.display.density;
+    }
+    // a start the process's renderer cannot serve fails here, not in the
+    // kernel's boot (the extension's start would refuse it there)
+    if (!vm->gfx.empty() &&
+        !android::renderer_serves(van::runtime::absolute_path(vm->gfx), vm->display_width, vm->display_height,
+                                  vm->display_dpi, &why)) {
+        why = "the display " + std::to_string(vm->display_width) + "x" + std::to_string(vm->display_height) +
+              " cannot start: " + why;
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
     }
     van::runtime::empty_logs(plan.logs);
     if (!ram_note.empty()) std::ofstream(plan.logs + "/runtime.log", std::ios::app) << ram_note;

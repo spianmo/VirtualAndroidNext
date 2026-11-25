@@ -38,6 +38,13 @@
 // point: a stop request can never make them leave. vCPU 1 reads the clock
 // and logs "van-kernel-test: vCPU 1 still spins" every 5 s, also after the
 // run gave up on it.
+//
+// With the word "fatal" it panics as the kernel does: the line "Kernel
+// panic - not syncing: van-kernel-test: the stand-in panics on vCPU <n>"
+// to the log, then the bridge's fatal(), which does not return. On one
+// vCPU vCPU 0 panics; with more, vCPU 0 starts vCPU 1, which panics, and
+// idles meanwhile (its idle waits are stop points), as the kernel's vCPU 0
+// does once a panic of another one stopped it.
 #include <stdint.h>
 
 #include "van/kernel_bridge.h"
@@ -467,6 +474,30 @@ static int64_t stuck(const struct van_bridge* b)
         __asm__ volatile("" ::: "memory");
 }
 
+// ---- the fatal mode ----
+
+static const char fatal_reason[] = "the kernel stopped (panic or fatal error)\n";
+
+__attribute__((noreturn)) static void panic_now(const struct van_bridge* b, uint64_t cpu)
+{
+    char line[] = "Kernel panic - not syncing: van-kernel-test: the stand-in panics on vCPU 0\n";
+    line[sizeof(line) - 3] = (char)('0' + cpu);
+    b->log(line, sizeof(line) - 1);
+    b->fatal(fatal_reason, sizeof(fatal_reason) - 1);
+    for (;;)
+        __asm__ volatile("" ::: "memory");
+}
+
+static void fatal_secondary(uint64_t cpu) { panic_now(g_b, cpu); }
+
+static int64_t fatal_mode(const struct van_bridge* b)
+{
+    g_b = b;
+    if (b->ncpus < 2) panic_now(b, 0);
+    if (b->vcpu_start(1, fatal_secondary) != 0) return -4;
+    for (;;) b->idle_wait(0, b->time_monotonic() + 1000000);
+}
+
 int64_t van_kernel_entry(const struct van_bridge* b);
 
 int64_t van_kernel_entry(const struct van_bridge* b)
@@ -478,6 +509,7 @@ int64_t van_kernel_entry(const struct van_bridge* b)
     if (has_word(b->cmdline, "fill")) return fill(b);
     if (has_word(b->cmdline, "stop")) return stop(b);
     if (has_word(b->cmdline, "stuck")) return stuck(b);
+    if (has_word(b->cmdline, "fatal")) return fatal_mode(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages

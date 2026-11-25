@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The guest's keyboard in the app (README.md, Keyboard): skipped unless
-// the test runner's environment has VAN_UI_GUEST=1, as GuestUITests. As a
-// user does it: the Device tab's Keyboard set to the Android keyboard
-// before Start (the start's van_vm_host.keyboard); once Android runs, the
+// the test runner's environment has VAN_UI_GUEST=1, as GuestUITests. The
+// app runs in Simplified Chinese (VAN_UI_LANGUAGE: another language), so
+// the run shows the keyboard's Chinese strings; the guest's UI is
+// Android's own. As a user does it: the Device features card's Keyboard
+// set to the Android keyboard (a screenshot) before Start (GuestStart:
+// the start's van_vm_host.keyboard); once Android runs, the
 // runtime set the guest's show_ime_with_hard_keyboard to 1 through the
 // guest's shell (dumpsys settings names com.android.shell); a tap on the
 // launcher's Phone icon, then on the dialer's search field: the guest's
@@ -19,8 +22,9 @@
 // composition's bubble is at the display's top, below the statistics and
 // clear of them, of LatinIME's keys and of the panel (a screenshot), its
 // candidate 你 committing it. Then the settings sheet's Show on screen
-// goes off again and its Keyboard switches to the iOS keyboard during the
-// run (van_vm_set_keyboard()): the setting is 0 again within 60 s,
+// goes off again and its Keyboard, which shows the Android keyboard (a
+// screenshot), switches to the iOS keyboard during the run
+// (van_vm_set_keyboard()): the setting is 0 again within 60 s,
 // LatinIME's view hides on the field that has the focus within 20 s, and
 // the next focus of a fresh dialer's search field shows no input view of
 // LatinIME although the field asked for it; the iOS keyboard types
@@ -52,6 +56,9 @@ final class GuestKeyboardUITests: XCTestCase {
 
     private var port: UInt16 = 15555
     private var pinyin = false
+    /// The app's language (VAN_UI_LANGUAGE; Simplified Chinese by default,
+    /// so the keyboard's Chinese strings are what the run shows)
+    private var language = "zh-Hans"
     /// The guest display's pixels (wm size), in which uiautomator's bounds are
     private var guestSize = CGSize.zero
 
@@ -63,6 +70,7 @@ final class GuestKeyboardUITests: XCTestCase {
         }
         if let p = env["VAN_UI_ADB_PORT"].flatMap(UInt16.init) { port = p }
         pinyin = env["VAN_UI_PINYIN"] == "1"
+        if let l = env["VAN_UI_LANGUAGE"], !l.isEmpty { language = l }
     }
 
     override func tearDown() {
@@ -82,17 +90,14 @@ final class GuestKeyboardUITests: XCTestCase {
     func testAndroidKeyboardAndBackToIOS() throws {
         let app = XCUIApplication()
         // (Debug builds only); the panel collapses only at a touch on the display
-        app.launchArguments = ["-VANAdbPort", String(port), "-VANPanelIdleSeconds", "0"]
+        app.launchArguments = ["-VANAdbPort", String(port), "-VANPanelIdleSeconds", "0",
+                               "-AppleLanguages", "(\(language))"]
+        if language == "zh-Hans" { app.launchArguments += ["-AppleLocale", "zh_CN"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
-        // the Device tab's Keyboard, then Start
-        Self.chooseKeyboard(app, Self.android)
-        let start = app.buttons["device.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 30), "Start")
-        let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: start)
-        wait(for: [enabled], timeout: 30)
-        start.tap()
-        XCTAssertTrue(element(app, "guest.screen").waitForExistence(timeout: 60), "the guest screen")
+        // the Device features card's Keyboard, then Start (GuestStart)
+        chooseKeyboard(app, Self.android)
+        _ = GuestStart.start(app)
         XCTAssertTrue(running(app, timeout: 900), "the guest runs")
         let set = GuestAdb.poll(port: port, Self.setting, timeout: 180, interval: 3) {
             $0.hasPrefix("1") && $0.contains("pkg:com.android.shell ")
@@ -171,6 +176,7 @@ final class GuestKeyboardUITests: XCTestCase {
         reveal(app, sheetPicker)
         XCTAssertTrue(sheetPicker.waitForExistence(timeout: 10), "the settings sheet's Keyboard")
         XCTAssertTrue(sheetPicker.buttons.element(boundBy: Self.android).isSelected, "the sheet shows the Android keyboard")
+        attach(XCUIScreen.main.screenshot(), "keyboard in the settings")
         sheetPicker.buttons.element(boundBy: Self.ios).tap()
         let done = app.buttons["guest.settings.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10), "the sheet's Done")
@@ -215,30 +221,50 @@ final class GuestKeyboardUITests: XCTestCase {
 
     // ---- steps ----
 
-    /// The Device tab's Keyboard set to the choice at `index` (iOS 0,
-    /// Android 1)
+    /// The Device features card's Keyboard set to the choice at `index`
+    /// (iOS 0, Android 1), with a screenshot of the row: the Device tab's
+    /// page scrolled until the row is clear of the floating bar (a tap
+    /// under the bar lands on Start)
     @MainActor
-    private static func chooseKeyboard(_ app: XCUIApplication, _ index: Int) {
+    private func chooseKeyboard(_ app: XCUIApplication, _ index: Int) {
         // the Device tab: the third
         let deviceTab = app.tabBars.buttons.element(boundBy: 2)
         XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
         deviceTab.tap()
+        XCTAssertTrue(app.buttons["device.start"].waitForExistence(timeout: 30), "the Device tab's Start")
         let picker = app.segmentedControls["device.keyboard"]
-        let list = app.collectionViews.firstMatch
-        var swipes = 0
-        while !(picker.exists && picker.isHittable), swipes < 8, list.exists {
-            list.swipeUp()
-            swipes += 1
+        let bar = app.buttons.matching(NSPredicate(format: "identifier IN {'device.start', 'device.show'}")).firstMatch
+        func clear() -> Bool {
+            guard picker.exists, picker.isHittable else { return false }
+            return !bar.exists || picker.frame.maxY <= bar.frame.minY - 4
         }
-        XCTAssertTrue(picker.waitForExistence(timeout: 20), "the Device tab's Keyboard")
+        for _ in 0..<20 where !clear() {
+            app.swipeUp(velocity: .slow)
+        }
+        Self.settle(picker)
+        XCTAssertTrue(clear(), "the Device features card's Keyboard above the floating bar")
+        XCTAssertTrue(picker.buttons.element(boundBy: Self.ios).label.contains("iOS"), "the first choice: the iOS keyboard")
+        XCTAssertTrue(picker.buttons.element(boundBy: Self.android).label.contains("Android"),
+                      "the second choice: the Android keyboard")
         let choice = picker.buttons.element(boundBy: index)
         XCTAssertTrue(choice.waitForExistence(timeout: 20), "the Keyboard's choice \(index)")
         choice.tap()
         let shows = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: choice)
         XCTAssertEqual(XCTWaiter.wait(for: [shows], timeout: 20), .completed, "the Keyboard shows choice \(index)")
-        while swipes > 0, list.exists {
-            list.swipeDown()
-            swipes -= 1
+        attach(XCUIScreen.main.screenshot(), "keyboard chosen")
+    }
+
+    /// Waits (up to 3 s) until `e` stops moving: a swipe's scroll goes on
+    /// after it, and a tap on a page still moving only stops it
+    @MainActor
+    private static func settle(_ e: XCUIElement) {
+        var last = e.exists ? e.frame : .null
+        let end = Date().addingTimeInterval(3)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = e.exists ? e.frame : .null
+            if now == last { return }
+            last = now
         }
     }
 

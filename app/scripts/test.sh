@@ -7,7 +7,10 @@
 #   2. xcodegen generate           VirtualAndroidNext.xcodeproj
 #   3. model tests on macOS        scheme VirtualAndroidNextMacTests
 #   4. app builds                  iOS Simulator (app, unit and UI test
-#                                  bundles) and iOS device (unsigned)
+#                                  bundles) and iOS device (unsigned); the
+#                                  keys the compiler extracted from the
+#                                  Simulator build are in the String Catalog
+#                                  (scripts/check-localization.py)
 #   5. Simulator tests             scheme VirtualAndroidNext: unit tests and
 #                                  UI tests on an iPhone Simulator
 #
@@ -33,9 +36,11 @@
 # cloned into its store, the guest's adb forward on
 # 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
 # must then show all three passed (not skipped) with their screenshots and
-# the compositions checked (scripts/check-ui-results.py), and the guest's own
-# Simulator is shut down at the end when this run booted it. Step 5 runs while this
-# user's other runs of it wait (an flock(2) on
+# the compositions checked, and HomeUITests' two tests passed (the Device
+# tab in English and Chinese, without the image and with it)
+# (scripts/check-ui-results.py), and the guest's own Simulator is shut
+# down at the end when this run booted it. Step 5 runs while this user's
+# other runs of it wait (an flock(2) on
 # $TMPDIR/VirtualAndroidNext-simulator.lock, up to VAN_SIMULATOR_LOCK_WAIT
 # seconds, default 3600). The result bundle and its attachments
 # (screenshots) go to <derived>/logs/simulator-tests.xcresult and
@@ -104,6 +109,10 @@ if [ "$with_builds" = 1 ]; then
     run build-simulator 1800 xcodebuild -project "$project" -sdk iphonesimulator -configuration Debug \
         -target VirtualAndroidNext -target VirtualAndroidNextTests -target VirtualAndroidNextUITests \
         SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" build
+    # the Simulator build's keys alone (the device build's, of an earlier
+    # run, would hide a stale entry)
+    run localization 300 python3 -I -B "$app/scripts/check-localization.py" --source "$root" \
+        --stringsdata "$derived/obj/VirtualAndroidNext.build/Debug-iphonesimulator"
     run build-device 1800 xcodebuild -project "$project" -sdk iphoneos -configuration Release \
         -target VirtualAndroidNext SYMROOT="$derived/sym" OBJROOT="$derived/obj" VAN_CORE_DIR="$core" \
         CODE_SIGNING_ALLOWED=NO build
@@ -308,7 +317,8 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
     keyboard_test='GuestKeyboardUITests/testAndroidKeyboardAndBackToIOS()'
-    set --
+    # the Device tab's tests with the image (HomeUITests) ran too
+    set -- --passed 'HomeUITests/testDeviceTab()' --passed 'HomeUITests/testWithoutAnImageStartIsDisabled()'
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
         settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents volume \
         statistics "stats overlay" landscape "back from the background"; do
@@ -317,8 +327,8 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     for a in "camera preview" "camera preview (guest)" landscape licences; do
         set -- "$@" --attached "$bridges_test=$a"
     done
-    for a in "Android keyboard" "typed on the Android keyboard" "both keyboards" \
-        "composition with the Android keyboard" "iOS keyboard again"; do
+    for a in "keyboard chosen" "Android keyboard" "typed on the Android keyboard" "both keyboards" \
+        "composition with the Android keyboard" "keyboard in the settings" "iOS keyboard again"; do
         set -- "$@" --attached "$keyboard_test=$a"
     done
     echo "== simulator-results"

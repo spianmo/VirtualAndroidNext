@@ -1,6 +1,287 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (tier %lld)" : {
+      "comment" : "Boot plan: profile and its tier",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（等级 %2$lld）"
+          }
+        }
+      }
+    },
+    "%@ answered HTTP %lld" : {
+      "comment" : "Catalog error; a URL and the HTTP status",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 返回 HTTP %2$lld"
+          }
+        }
+      }
+    },
+    "%@ does not exist" : {
+      "comment" : "Catalog error; a URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 不存在"
+          }
+        }
+      }
+    },
+    "%@ is free software under the GNU GPL, version 2 or later. Android system images are not part of it: each user downloads them from Google under the licence shown before the download." : {
+      "comment" : "About: the app's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
+          }
+        }
+      }
+    },
+    "%@ is not an installed image" : {
+      "comment" : "Error; a directory",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 不是已安装的镜像"
+          }
+        }
+      }
+    },
+    "%@ of %@" : {
+      "comment" : "Download progress: received of total",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ / %2$@"
+          }
+        }
+      }
+    },
+    "%@ of %@ used" : {
+      "comment" : "Device tab: the part of the userdata disk written, of its size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ / %2$@ 已用"
+          }
+        }
+      }
+    },
+    "%@ · %u dpi" : {
+      "comment" : "Resolution sheet: the fitted display's size and density",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$u dpi"
+          }
+        }
+      }
+    },
+    "%@ · Fit this screen" : {
+      "comment" : "Device tab: the fitted display's size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 适配此屏幕"
+          }
+        }
+      }
+    },
+    "%@ · revision %lld" : {
+      "comment" : "Device tab: the image's tag, revision",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · 修订版 %2$lld"
+          }
+        }
+      }
+    },
+    "%@ · revision %lld · %@" : {
+      "comment" : "Licence sheet: tag, revision, size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · 修订版 %2$lld · %3$@"
+          }
+        }
+      }
+    },
+    "%@, made at the first start" : {
+      "comment" : "Device tab: the size of a userdata disk not made yet",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@，首次启动时创建"
+          }
+        }
+      }
+    },
+    "%@: bad URL" : {
+      "comment" : "Catalog problem; an index path",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：URL 无效"
+          }
+        }
+      }
+    },
+    "%lld Hz" : {
+      "comment" : "Display refresh rate",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Hz"
+          }
+        }
+      }
+    },
+    "%lld adb_debug.prop lines" : {
+      "comment" : "Boot plan: a count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld adb_debug.prop line"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld adb_debug.prop lines"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 行 adb_debug.prop"
+          }
+        }
+      }
+    },
+    "%lld androidboot properties" : {
+      "comment" : "Boot plan: a count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld androidboot property"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld androidboot properties"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个 androidboot 属性"
+          }
+        }
+      }
+    },
+    "%lld bytes" : {
+      "comment" : "Boot plan: a length in bytes",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld byte"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld bytes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 字节"
+          }
+        }
+      }
+    },
+    "%lld console ports" : {
+      "comment" : "Boot plan: a count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld console port"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld console ports"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个控制台端口"
+          }
+        }
+      }
+    },
+    "%lld dpi" : {
+      "comment" : "Display density",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld dpi"
+          }
+        }
+      }
+    },
     "%lld fps" : {
       "comment" : "Frames per second",
       "extractionState" : "manual",
@@ -15,6 +296,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld fps"
+          }
+        }
+      }
+    },
+    "%lld index problems" : {
+      "comment" : "A count of problems in the indexes",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld index problem"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld index problems"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个索引问题"
+          }
+        }
+      }
+    },
+    "%lld kernel features" : {
+      "comment" : "Boot plan: a count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld kernel feature"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld kernel features"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 项内核特性"
           }
         }
       }
@@ -37,6 +376,151 @@
         }
       }
     },
+    "%lld vCPUs" : {
+      "comment" : "A vCPU count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPU"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld vCPUs"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个 vCPU"
+          }
+        }
+      }
+    },
+    "%lld via %@" : {
+      "comment" : "Boot plan: count and delivery",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 个，经由 %2$@"
+          }
+        }
+      }
+    },
+    "%llu bytes" : {
+      "comment" : "Boot plan: a length in bytes",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu byte"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%llu bytes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%llu 字节"
+          }
+        }
+      }
+    },
+    "%u dpi" : {
+      "comment" : "Display density",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%u dpi"
+          }
+        }
+      }
+    },
+    "%u dpi · %@" : {
+      "comment" : "Display density and what it is for",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$u dpi · %2$@"
+          }
+        }
+      }
+    },
+    "16 KB pages" : {
+      "comment" : "Guest page size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "16 KB 页面"
+          }
+        }
+      }
+    },
+    "16 KiB page-size image: the kernel offers 4 KiB guest pages only" : {
+      "comment" : "Unsupported image",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "16 KiB 页面大小的镜像：内核只提供 4 KiB 的客户机页面"
+          }
+        }
+      }
+    },
+    "4 KB pages" : {
+      "comment" : "Guest page size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "4 KB 页面"
+          }
+        }
+      }
+    },
+    "A button of the guest screen's panel touches Android's sensor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机屏幕面板上的按钮触碰 Android 的传感器"
+          }
+        }
+      }
+    },
+    "A button of the guest screen's panel touches Android's sensor after %@" : {
+      "comment" : "Device features; Face ID or Touch ID",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机屏幕面板上的按钮在 %@ 验证后触碰 Android 的传感器"
+          }
+        }
+      }
+    },
     "A new display applies at the guest's next start (Restart)." : {
       "comment" : "The Android section's footer",
       "extractionState" : "manual",
@@ -55,20 +539,128 @@
         }
       }
     },
-    "Android" : {
-      "comment" : "The guest settings sheet's first section",
-      "extractionState" : "manual",
+    "ABI" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android"
+            "value" : "ABI"
           }
-        },
+        }
+      }
+    },
+    "ABI %@ is not arm64-v8a" : {
+      "comment" : "Unsupported image; its ABI",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ABI %@ 不是 arm64-v8a"
+          }
+        }
+      }
+    },
+    "API %lld (Android %@) is below 28 and not supported yet" : {
+      "comment" : "Unsupported image; its API level and Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API %1$lld（Android %2$@）低于 28，暂不支持"
+          }
+        }
+      }
+    },
+    "API level" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 级别"
+          }
+        }
+      }
+    },
+    "About" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于"
+          }
+        }
+      }
+    },
+    "About %@ of free space is needed to download and install it; %@ is free." : {
+      "comment" : "Space needed and space free",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载并安装约需 %1$@ 可用空间，当前可用 %2$@。"
+          }
+        }
+      }
+    },
+    "Absent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未配备"
+          }
+        }
+      }
+    },
+    "Accept and download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接受并下载"
+          }
+        }
+      }
+    },
+    "All tags" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有标签"
+          }
+        }
+      }
+    },
+    "Always on" : {
+      "comment" : "Device features: a feature without a switch",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终开启"
+          }
+        }
+      }
+    },
+    "Android" : {
+      "comment" : "The guest settings sheet's first section",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android"
+          }
+        }
+      }
+    },
+    "Android %@ (preview)" : {
+      "comment" : "Catalog section of a preview release; its codename",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@（预览版）"
           }
         }
       }
@@ -109,20 +701,140 @@
         }
       }
     },
-    "Android keyboard" : {
-      "comment" : "The keyboard choice: Android's own keyboard, shown inside the Android screen",
-      "extractionState" : "manual",
+    "Android failed. Show Android has the details and the log bundle." : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android keyboard"
+            "value" : "Android 出错。“显示 Android”中有详细信息和日志包。"
           }
-        },
+        }
+      }
+    },
+    "Android images" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 镜像"
+          }
+        }
+      }
+    },
+    "Android is running and holds its memory, so the sizes are not marked now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在运行并占用着内存，因此现在不标注各个大小。"
+          }
+        }
+      }
+    },
+    "Android keyboard" : {
+      "comment" : "The keyboard choice: Android's own keyboard, shown inside the Android screen",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 键盘"
+          }
+        }
+      }
+    },
+    "Android's GPS follows this %@'s location. Off: Android gets no fix." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 GPS 跟随此 %@ 的位置。关闭后，Android 得不到定位。"
+          }
+        }
+      }
+    },
+    "Android's Wi-Fi reaches the internet through this %@'s connection. Where Google cannot be reached, Android marks the Wi-Fi as limited; it works all the same. Off: Android has no network." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。在无法访问 Google 的地方，Android 会把 Wi-Fi 标为受限，但照常可用。关闭后，Android 没有网络。"
+          }
+        }
+      }
+    },
+    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。"
+          }
+        }
+      }
+    },
+    "Android's apps record from this %@'s microphone. Off: they record silence." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的 App 通过此 %@ 的麦克风录音。关闭后，录到的只有静音。"
+          }
+        }
+      }
+    },
+    "Android's camera apps see this %@'s back and front cameras. Off: Android shows its own test picture." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的相机 App 使用此 %@ 的后置和前置摄像头。关闭后，Android 显示它自带的测试画面。"
+          }
+        }
+      }
+    },
+    "Android's copies reach iOS; the guest screen's settings paste iOS's text into Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中复制的内容会进入 iOS；虚拟机屏幕的设置可把 iOS 的文本粘贴到 Android"
+          }
+        }
+      }
+    },
+    "Android's sound plays on this %@, as its other apps' does." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。"
+          }
+        }
+      }
+    },
+    "Android's vibrations play as this %@'s haptics." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的振动由此 %@ 的触感引擎播放。"
+          }
+        }
+      }
+    },
+    "Archive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "归档文件"
           }
         }
       }
@@ -163,6 +875,136 @@
         }
       }
     },
+    "Back up device data" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备份设备数据"
+          }
+        }
+      }
+    },
+    "Backup" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "备份"
+          }
+        }
+      }
+    },
+    "Barometer off in iOS Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "气压计已在 iOS“设置”中关闭"
+          }
+        }
+      }
+    },
+    "Base URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "基础 URL"
+          }
+        }
+      }
+    },
+    "Battery" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "电池"
+          }
+        }
+      }
+    },
+    "Binder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Binder"
+          }
+        }
+      }
+    },
+    "Bluetooth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蓝牙"
+          }
+        }
+      }
+    },
+    "Board devices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主板设备"
+          }
+        }
+      }
+    },
+    "Boot animation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开机动画"
+          }
+        }
+      }
+    },
+    "Boot options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动选项"
+          }
+        }
+      }
+    },
+    "Boot plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动计划"
+          }
+        }
+      }
+    },
+    "Boot properties" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动属性"
+          }
+        }
+      }
+    },
+    "Bootconfig" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bootconfig"
+          }
+        }
+      }
+    },
     "Booted in" : {
       "comment" : "The time the guest took to boot",
       "extractionState" : "manual",
@@ -199,20 +1041,135 @@
         }
       }
     },
-    "Cancel" : {
-      "comment" : "Power menu: keep the guest running",
+    "Booting (run %lld)…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动（第 %lld 次）…"
+          }
+        }
+      }
+    },
+    "Booting…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动…"
+          }
+        }
+      }
+    },
+    "Bring-up only: denials are logged, not enforced" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅供调试：只记录拒绝，不强制执行"
+          }
+        }
+      }
+    },
+    "Bring-up options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调试选项"
+          }
+        }
+      }
+    },
+    "CPU" : {
+      "comment" : "This app's CPU use",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cancel"
+            "value" : "CPU"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
+            "value" : "CPU"
+          }
+        }
+      }
+    },
+    "CPU and memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CPU 和内存"
+          }
+        }
+      }
+    },
+    "Camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "comment" : "Power menu: keep the guest running",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
             "value" : "取消"
+          }
+        }
+      }
+    },
+    "Cannot change the backup setting: %@" : {
+      "comment" : "Alert; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法更改备份设置：%@"
+          }
+        }
+      }
+    },
+    "Cannot clear the cache: %@" : {
+      "comment" : "Alert; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法清除缓存：%@"
+          }
+        }
+      }
+    },
+    "Cannot create the data directory: %@" : {
+      "comment" : "Alert; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法创建数据目录：%@"
+          }
+        }
+      }
+    },
+    "Cannot delete %@: %@" : {
+      "comment" : "Alert; the image and the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除 %1$@：%2$@"
           }
         }
       }
@@ -235,20 +1192,106 @@
         }
       }
     },
-    "Chinese and other non-Latin input only through the iOS keyboard." : {
-      "comment" : "The keyboard section's footer",
-      "extractionState" : "manual",
+    "Cannot keep the download: %@" : {
+      "comment" : "Download error; the system's reason",
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Chinese and other non-Latin input only through the iOS keyboard."
+            "value" : "无法保存下载内容：%@"
           }
-        },
+        }
+      }
+    },
+    "Cannot read the image store: %@" : {
+      "comment" : "Alert; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取镜像库：%@"
+          }
+        }
+      }
+    },
+    "Cannot record the licence acceptance: %@" : {
+      "comment" : "Alert; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法记录对许可协议的接受：%@"
+          }
+        }
+      }
+    },
+    "Catalog cache" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录缓存"
+          }
+        }
+      }
+    },
+    "Cellular" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "蜂窝网络"
+          }
+        }
+      }
+    },
+    "Change" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改"
+          }
+        }
+      }
+    },
+    "Changes apply at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改将在下次启动时生效。"
+          }
+        }
+      }
+    },
+    "Channel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "渠道"
+          }
+        }
+      }
+    },
+    "Chinese and other non-Latin input only through the iOS keyboard." : {
+      "comment" : "The guest settings sheet's Keyboard section's footer",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "中文和其他非拉丁文字只能用 iOS 键盘输入。"
+          }
+        }
+      }
+    },
+    "Clear the catalog cache" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除目录缓存"
           }
         }
       }
@@ -307,6 +1350,26 @@
         }
       }
     },
+    "Close to the most the runtime gives now: a busy Android can bring the app near the memory limit of iOS, which then ends it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接近运行时目前能提供的上限：Android 繁忙时可能使 App 接近 iOS 的内存限制，届时 iOS 会结束 App。"
+          }
+        }
+      }
+    },
+    "Codename" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代号"
+          }
+        }
+      }
+    },
     "Controls" : {
       "comment" : "The guest screen's control panel (accessibility)",
       "extractionState" : "manual",
@@ -325,20 +1388,23 @@
         }
       }
     },
-    "CPU" : {
-      "comment" : "This app's CPU use",
-      "extractionState" : "manual",
+    "Cores of this %@: %lld. Default: %lld." : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "CPU"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CPU"
+            "value" : "此 %1$@ 的核心数：%2$lld。默认：%3$lld。"
+          }
+        }
+      }
+    },
+    "Custom mirror" : {
+      "comment" : "Repository choice",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义镜像站"
           }
         }
       }
@@ -361,6 +1427,118 @@
         }
       }
     },
+    "Debug ramdisk" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调试 ramdisk"
+          }
+        }
+      }
+    },
+    "Decline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝"
+          }
+        }
+      }
+    },
+    "Default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认"
+          }
+        }
+      }
+    },
+    "Delete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除"
+          }
+        }
+      }
+    },
+    "Delete %@ r%lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 %1$@ r%2$lld"
+          }
+        }
+      }
+    },
+    "Delete this image?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要删除此镜像吗？"
+          }
+        }
+      }
+    },
+    "Delivered, not honoured: a Play Store image is a user build, whose init ignores androidboot.selinux and enforces." : {
+      "comment" : "Boot plan note",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已传递但未生效：Play 商店镜像是 user 版本，其 init 会忽略 androidboot.selinux 并强制执行。"
+          }
+        }
+      }
+    },
+    "Density" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密度"
+          }
+        }
+      }
+    },
+    "Details" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "详细信息"
+          }
+        }
+      }
+    },
+    "Device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备"
+          }
+        }
+      }
+    },
+    "Device features" : {
+      "comment" : "Device tab: the card of the host's peripherals",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备功能"
+          }
+        }
+      }
+    },
     "Diagnostics" : {
       "comment" : "A section of the guest settings",
       "extractionState" : "manual",
@@ -379,16 +1557,19 @@
         }
       }
     },
-    "Display" : {
-      "comment" : "The guest's display size",
-      "extractionState" : "manual",
+    "Disks" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Display"
+            "value" : "磁盘"
           }
-        },
+        }
+      }
+    },
+    "Display" : {
+      "comment" : "The guest's display size",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -399,18 +1580,131 @@
     },
     "Done" : {
       "comment" : "Closes the guest settings sheet (accessibility)",
-      "extractionState" : "manual",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Done"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "完成"
+          }
+        }
+      }
+    },
+    "Download %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载 %@"
+          }
+        }
+      }
+    },
+    "Download an Android image on the Images tab; the device boots it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“镜像”标签页下载 Android 镜像，设备将启动它。"
+          }
+        }
+      }
+    },
+    "Download an image on the Images tab first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在“镜像”标签页下载镜像。"
+          }
+        }
+      }
+    },
+    "Downloading" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载"
+          }
+        }
+      }
+    },
+    "Downloads" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载"
+          }
+        }
+      }
+    },
+    "Downloads in progress" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中的下载"
+          }
+        }
+      }
+    },
+    "Each switch applies at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每个开关在下次启动时生效。"
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Enter an https URL with the layout of Google's repository." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入与 Google 仓库目录结构相同的 https URL。"
+          }
+        }
+      }
+    },
+    "Erase device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "抹掉设备"
+          }
+        }
+      }
+    },
+    "Erase device…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "抹掉设备…"
+          }
+        }
+      }
+    },
+    "Erase this device?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要抹掉此设备吗？"
           }
         }
       }
@@ -433,16 +1727,19 @@
         }
       }
     },
-    "Failed" : {
-      "comment" : "The guest's state",
-      "extractionState" : "manual",
+    "Extension" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Failed"
+            "value" : "扩展"
           }
-        },
+        }
+      }
+    },
+    "Failed" : {
+      "comment" : "The guest's state",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -451,20 +1748,75 @@
         }
       }
     },
-    "fit this screen" : {
-      "comment" : "A display choice's note: the display that fills the guest screen",
-      "extractionState" : "manual",
+    "Fallback" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "fit this screen"
+            "value" : "回退"
           }
-        },
+        }
+      }
+    },
+    "Filter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筛选"
+          }
+        }
+      }
+    },
+    "Fingerprint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指纹"
+          }
+        }
+      }
+    },
+    "Fit this screen" : {
+      "comment" : "Resolution sheet: the display that fills the guest screen",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
+    "Follows this %@'s charge and charging" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随此 %@ 的电量和充电状态"
+          }
+        }
+      }
+    },
+    "Follows this %@'s, set at each start" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "跟随此 %@，每次启动时设定"
+          }
+        }
+      }
+    },
+    "For bringing up the device, not for normal use. SELinux stays enforcing unless this is on (the API 28 and 29 profiles are permissive by themselves); only userdebug images honour it, not the Play Store images (user builds). The timeout multiplier sets ro.hw_timeout_multiplier through the debug ramdisk, which also marks the device unlocked (verified boot orange); it needs API 32 or later, and prepare refuses it on older images." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于设备适配调试，不适合日常使用。除非开启此项，SELinux 保持强制模式（API 28 和 29 的配置本身为宽容模式）；只有 userdebug 镜像遵循此设置，Play 商店镜像（user 版本）不遵循。超时倍数通过调试 ramdisk 设置 ro.hw_timeout_multiplier，同时会将设备标记为已解锁（验证启动状态为 orange）；它需要 API 32 或更高版本，较旧的镜像在准备时会拒绝它。"
           }
         }
       }
@@ -505,6 +1857,67 @@
         }
       }
     },
+    "Free on this device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备的可用空间"
+          }
+        }
+      }
+    },
+    "Google (dl.google.com)" : {
+      "comment" : "Repository choice",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google（dl.google.com）"
+          }
+        }
+      }
+    },
+    "Graphics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图形"
+          }
+        }
+      }
+    },
+    "Graphics services" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图形服务"
+          }
+        }
+      }
+    },
+    "Guest page size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户机页面大小"
+          }
+        }
+      }
+    },
+    "Hardware" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "硬件"
+          }
+        }
+      }
+    },
     "Hide the iOS keyboard" : {
       "comment" : "The iOS keyboard's toggle in the panel (accessibility)",
       "extractionState" : "manual",
@@ -541,52 +1954,160 @@
         }
       }
     },
-    "interpreter default" : {
-      "comment" : "A display choice's note",
-      "extractionState" : "manual",
+    "Image" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "interpreter default"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "解释器默认"
+            "value" : "镜像"
           }
         }
       }
     },
-    "iOS keyboard" : {
-      "comment" : "The keyboard choice: this device's own keyboard types into Android",
-      "extractionState" : "manual",
+    "Image not in the catalog" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iOS keyboard"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iOS 键盘"
+            "value" : "目录中没有此镜像"
+          }
+        }
+      }
+    },
+    "Images" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像"
+          }
+        }
+      }
+    },
+    "Images library API" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像库 API"
+          }
+        }
+      }
+    },
+    "In use by Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在使用"
+          }
+        }
+      }
+    },
+    "In use until Android stops" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用中，直到 Android 停止"
+          }
+        }
+      }
+    },
+    "Index" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "索引"
+          }
+        }
+      }
+    },
+    "Initrd" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Initrd"
+          }
+        }
+      }
+    },
+    "Install failed: %@" : {
+      "comment" : "Install error; the library's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装失败：%@"
+          }
+        }
+      }
+    },
+    "Installed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装"
+          }
+        }
+      }
+    },
+    "Installed images" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装的镜像"
+          }
+        }
+      }
+    },
+    "Installing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在安装"
+          }
+        }
+      }
+    },
+    "It does not contain the kernel, the A64 engine and the renderer that run Android." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它不含运行 Android 所需的内核、A64 引擎和渲染器。"
+          }
+        }
+      }
+    },
+    "Its apps and data are deleted, and Android starts as a new device. The image stays installed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中的 App 和数据将被删除，Android 会作为新设备启动。镜像仍保留安装。"
+          }
+        }
+      }
+    },
+    "Kernel command line" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内核命令行"
           }
         }
       }
     },
     "Keyboard" : {
-      "comment" : "The keyboard section of the Device tab and of the guest settings sheet",
-      "extractionState" : "manual",
+      "comment" : "The Device features card's Keyboard row and the guest settings sheet's section",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keyboard"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -595,20 +2116,155 @@
         }
       }
     },
-    "Memory" : {
-      "comment" : "This app's memory",
-      "extractionState" : "manual",
+    "Length" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Memory"
+            "value" : "长度"
           }
-        },
+        }
+      }
+    },
+    "Licence" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "许可协议"
+          }
+        }
+      }
+    },
+    "Licence: %@" : {
+      "comment" : "Licence sheet: the licence's id",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "许可协议：%@"
+          }
+        }
+      }
+    },
+    "Licences" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "许可协议"
+          }
+        }
+      }
+    },
+    "Loading the catalog from %@…" : {
+      "comment" : "The catalog's repository host",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在从 %@ 载入目录…"
+          }
+        }
+      }
+    },
+    "Location" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位置"
+          }
+        }
+      }
+    },
+    "Made at the first start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首次启动时创建"
+          }
+        }
+      }
+    },
+    "Memory" : {
+      "comment" : "This app's memory",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "内存"
+          }
+        }
+      }
+    },
+    "Microphone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风"
+          }
+        }
+      }
+    },
+    "More than the runtime can give now: Android would start with %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超出运行时目前能提供的内存：Android 将以 %@ 启动。"
+          }
+        }
+      }
+    },
+    "Motion sensors" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运动传感器"
+          }
+        }
+      }
+    },
+    "New device data" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新设备数据"
+          }
+        }
+      }
+    },
+    "No SIM: the modem answers, without a carrier" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
+          }
+        }
+      }
+    },
+    "No image installed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装镜像"
+          }
+        }
+      }
+    },
+    "No image matches the filters." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有符合筛选条件的镜像。"
           }
         }
       }
@@ -631,20 +2287,227 @@
         }
       }
     },
-    "OK" : {
-      "comment" : "Dismisses an alert",
-      "extractionState" : "manual",
+    "No profile for API %@" : {
+      "comment" : "Unsupported image; its API level",
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "OK"
+            "value" : "没有 API %@ 的配置"
           }
-        },
+        }
+      }
+    },
+    "No profile for the form factor %@: phone images only" : {
+      "comment" : "Unsupported image; its tag (a form factor)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有外形规格 %@ 的配置：仅支持手机镜像"
+          }
+        }
+      }
+    },
+    "No profiles: %@" : {
+      "comment" : "Prepare error; the reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有配置：%@"
+          }
+        }
+      }
+    },
+    "None: the image's own properties apply." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无：使用镜像自身的属性。"
+          }
+        }
+      }
+    },
+    "Not in this run: from the next start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次运行未使用：从下次启动起生效"
+          }
+        }
+      }
+    },
+    "Not prepared" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未准备"
+          }
+        }
+      }
+    },
+    "Not supported yet: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂不支持：%@"
+          }
+        }
+      }
+    },
+    "Notices" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "声明"
+          }
+        }
+      }
+    },
+    "Notices of the embedded software" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置软件的声明"
+          }
+        }
+      }
+    },
+    "OK" : {
+      "comment" : "Dismisses an alert",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "好"
+          }
+        }
+      }
+    },
+    "Off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "Off in iOS Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在 iOS“设置”中关闭"
+          }
+        }
+      }
+    },
+    "Off: the profile's mode, enforcing by default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭：使用配置的模式，默认强制"
+          }
+        }
+      }
+    },
+    "Offline: showing the catalog saved %@." : {
+      "comment" : "The date and time of the cached catalog",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线：显示 %@ 保存的目录。"
+          }
+        }
+      }
+    },
+    "On" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启"
+          }
+        }
+      }
+    },
+    "On the Device tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“设备”标签页中"
+          }
+        }
+      }
+    },
+    "On, without a radio: Android's Bluetooth reaches no device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，但没有射频：Android 的蓝牙连不到任何设备"
+          }
+        }
+      }
+    },
+    "Open Images" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开“镜像”"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开“设置”"
+          }
+        }
+      }
+    },
+    "Other services" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他服务"
+          }
+        }
+      }
+    },
+    "Overlay" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "叠加层"
+          }
+        }
+      }
+    },
+    "Package" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "软件包"
           }
         }
       }
@@ -663,6 +2526,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "粘贴剪贴板"
+          }
+        }
+      }
+    },
+    "Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路径"
+          }
+        }
+      }
+    },
+    "Pause" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停"
+          }
+        }
+      }
+    },
+    "Paused" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂停"
+          }
+        }
+      }
+    },
+    "Platform" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平台"
+          }
+        }
+      }
+    },
+    "Port %lld" : {
+      "comment" : "Boot plan: a console port's number",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口 %lld"
           }
         }
       }
@@ -703,6 +2617,157 @@
         }
       }
     },
+    "Prepare again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新准备"
+          }
+        }
+      }
+    },
+    "Prepare boot plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "准备启动计划"
+          }
+        }
+      }
+    },
+    "Prepare writes the initrd, the kernel command line and the disks (userdata, cache, metadata) with the device's settings and the boot options of Settings; Start prepares too. The device's data is kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "准备会按设备设置和“设置”中的启动选项写入 initrd、内核命令行和磁盘（userdata、cache、metadata）；启动时也会先准备。设备数据会保留。"
+          }
+        }
+      }
+    },
+    "Prepared" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已准备"
+          }
+        }
+      }
+    },
+    "Preparing the boot inputs…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备启动文件…"
+          }
+        }
+      }
+    },
+    "Preparing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备…"
+          }
+        }
+      }
+    },
+    "Present" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已配备"
+          }
+        }
+      }
+    },
+    "Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览版"
+          }
+        }
+      }
+    },
+    "Processor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "处理器"
+          }
+        }
+      }
+    },
+    "Profile" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置"
+          }
+        }
+      }
+    },
+    "Profile default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置默认值"
+          }
+        }
+      }
+    },
+    "Profiles not loaded (%@); support tiers are unknown." : {
+      "comment" : "The reason the profiles were not loaded",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未载入配置（%@）；支持等级未知。"
+          }
+        }
+      }
+    },
+    "RAM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RAM"
+          }
+        }
+      }
+    },
+    "Read the licence" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读许可协议"
+          }
+        }
+      }
+    },
+    "Reason" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原因"
+          }
+        }
+      }
+    },
     "Rebooting" : {
       "comment" : "The guest's state",
       "extractionState" : "manual",
@@ -721,6 +2786,16 @@
         }
       }
     },
+    "Rebooting…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在重新启动…"
+          }
+        }
+      }
+    },
     "Recents" : {
       "comment" : "Android's Recents (overview); the Home key's held action",
       "extractionState" : "manual",
@@ -735,6 +2810,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "最近任务"
+          }
+        }
+      }
+    },
+    "Refresh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刷新率"
+          }
+        }
+      }
+    },
+    "Refused port" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝端口"
+          }
+        }
+      }
+    },
+    "Reload the catalog" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新载入目录"
+          }
+        }
+      }
+    },
+    "Repository" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仓库"
+          }
+        }
+      }
+    },
+    "Resolution" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分辨率"
           }
         }
       }
@@ -775,20 +2900,134 @@
         }
       }
     },
-    "Running" : {
-      "comment" : "The guest's state",
-      "extractionState" : "manual",
+    "Restricted licence" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Running"
+            "value" : "受限许可"
           }
-        },
+        }
+      }
+    },
+    "Resume" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "继续"
+          }
+        }
+      }
+    },
+    "Retry" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
+        }
+      }
+    },
+    "Retry install" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试安装"
+          }
+        }
+      }
+    },
+    "Revision" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修订版"
+          }
+        }
+      }
+    },
+    "Running" : {
+      "comment" : "The guest's state",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "运行中"
+          }
+        }
+      }
+    },
+    "Running · booted in %lld s" : {
+      "comment" : "Android's state; seconds to boot",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "运行中 · 启动用时 %lld 秒"
+          }
+        }
+      }
+    },
+    "SDK extension" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SDK 扩展"
+          }
+        }
+      }
+    },
+    "SELinux (delivered)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SELinux（传递值）"
+          }
+        }
+      }
+    },
+    "SELinux permissive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SELinux 宽容模式"
+          }
+        }
+      }
+    },
+    "SHA-1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SHA-1"
+          }
+        }
+      }
+    },
+    "SHA-1 verified" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SHA-1 已校验"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
           }
         }
       }
@@ -811,20 +3050,73 @@
         }
       }
     },
-    "Settings" : {
-      "comment" : "The control panel's gear; the guest settings sheet's title",
-      "extractionState" : "manual",
+    "Select this image" : {
       "localizations" : {
-        "en" : {
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Settings"
+            "value" : "选择此镜像"
           }
-        },
+        }
+      }
+    },
+    "Selected" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选择"
+          }
+        }
+      }
+    },
+    "Selected image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选镜像"
+          }
+        }
+      }
+    },
+    "Serial" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "序列号"
+          }
+        }
+      }
+    },
+    "Set for this run by the -VANRepositoryURL launch argument." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次运行由启动参数 -VANRepositoryURL 设置。"
+          }
+        }
+      }
+    },
+    "Settings" : {
+      "comment" : "The control panel's gear; the guest settings sheet's title",
+      "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "设置"
+          }
+        }
+      }
+    },
+    "Show Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示 Android"
           }
         }
       }
@@ -843,6 +3135,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在屏幕上显示"
+          }
+        }
+      }
+    },
+    "Show previews" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示预览版"
           }
         }
       }
@@ -883,6 +3185,76 @@
         }
       }
     },
+    "Show unsupported" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示不支持的镜像"
+          }
+        }
+      }
+    },
+    "Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小"
+          }
+        }
+      }
+    },
+    "Sizes count allocated space. Swipe a row to delete its image." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小按已分配空间计算。在某一行上轻扫可删除其镜像。"
+          }
+        }
+      }
+    },
+    "Sizes count allocated space; disk images are sparse files. Without a cache the catalog needs the network at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小按已分配空间计算；磁盘映像是稀疏文件。没有缓存时，下次启动需联网载入目录。"
+          }
+        }
+      }
+    },
+    "Source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来源"
+          }
+        }
+      }
+    },
+    "Speaker" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扬声器"
+          }
+        }
+      }
+    },
+    "Start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动"
+          }
+        }
+      }
+    },
     "Starting" : {
       "comment" : "The guest's state: the instance is prepared, the kernel loaded",
       "extractionState" : "manual",
@@ -897,6 +3269,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备"
+          }
+        }
+      }
+    },
+    "Starting…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备…"
           }
         }
       }
@@ -937,34 +3319,29 @@
         }
       }
     },
-    "stock emulator" : {
-      "comment" : "A display choice's note: the stock Android emulator's size",
-      "extractionState" : "manual",
+    "Status" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "stock emulator"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原版模拟器"
+            "value" : "状态"
+          }
+        }
+      }
+    },
+    "Stock ramdisk" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原版 ramdisk"
           }
         }
       }
     },
     "Stop" : {
       "comment" : "Power menu and settings: cut the guest's power",
-      "extractionState" : "manual",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stop"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -993,14 +3370,7 @@
     },
     "Stopped" : {
       "comment" : "The guest's state",
-      "extractionState" : "manual",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stopped"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1027,20 +3397,221 @@
         }
       }
     },
-    "The display size the guest is given at its next start; Fit this screen fills the guest screen, 720 × 1280 keeps frames small. Without the boot animation the guest spends no time drawing it." : {
-      "comment" : "Settings tab: the Launch options section's footer",
-      "extractionState" : "manual",
+    "Stopping…" : {
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The display size the guest is given at its next start; Fit this screen fills the guest screen, 720 × 1280 keeps frames small. Without the boot animation the guest spends no time drawing it."
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "虚拟机下次启动时使用的显示屏尺寸；“适配此屏幕”会填满虚拟机屏幕，720 × 1280 可让画面帧较小。关闭开机动画后，虚拟机不会花时间绘制它。"
+            "value" : "正在停止…"
+          }
+        }
+      }
+    },
+    "Storage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储空间"
+          }
+        }
+      }
+    },
+    "Storage size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储空间大小"
+          }
+        }
+      }
+    },
+    "Support" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持"
+          }
+        }
+      }
+    },
+    "System" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统"
+          }
+        }
+      }
+    },
+    "Tag" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签"
+          }
+        }
+      }
+    },
+    "Tags" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签"
+          }
+        }
+      }
+    },
+    "Tencent Cloud mirror" : {
+      "comment" : "Repository choice",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "腾讯云镜像站"
+          }
+        }
+      }
+    },
+    "The app's profiles are missing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 缺少配置。"
+          }
+        }
+      }
+    },
+    "The catalog and the images come from Google's SDK repository or a mirror of it. Every archive is checked against the SHA-1 published in Google's index." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录和镜像来自 Google 的 SDK 仓库或其镜像站。每个归档文件都会按 Google 索引中公布的 SHA-1 校验。"
+          }
+        }
+      }
+    },
+    "The catalog could not be loaded" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法载入目录"
+          }
+        }
+      }
+    },
+    "The catalog is not loaded yet." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录尚未载入。"
+          }
+        }
+      }
+    },
+    "The catalog is not loaded." : {
+      "comment" : "Alert",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录未载入。"
+          }
+        }
+      }
+    },
+    "The custom mirror URL is not valid." : {
+      "comment" : "Catalog error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义镜像站 URL 无效。"
+          }
+        }
+      }
+    },
+    "The display size and density Android is given, for every device at its next start. Fit this screen fills the guest screen; 720 × 1280 keeps frames small for the interpreter." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提供给 Android 的显示尺寸和密度，所有设备在下次启动时生效。“适配此屏幕”会填满虚拟机屏幕；720 × 1280 可让解释器处理较小的画面帧。"
+          }
+        }
+      }
+    },
+    "The download has no destination." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载内容没有存放位置。"
+          }
+        }
+      }
+    },
+    "The download produced no file." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载未生成文件。"
+          }
+        }
+      }
+    },
+    "The download was interrupted." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载已中断。"
+          }
+        }
+      }
+    },
+    "The iOS keyboard of this %@ types into Android; the Android keyboard is Android's own, inside its screen. Chinese and other non-Latin input only through the iOS keyboard. A change applies at once, while Android runs too." : {
+      "comment" : "Device features: the Keyboard row; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 的 iOS 键盘向 Android 输入；Android 键盘是 Android 自带的键盘，显示在它的屏幕里。中文和其他非拉丁文字只能用 iOS 键盘输入。更改立即生效，Android 运行时也是如此。"
+          }
+        }
+      }
+    },
+    "The image files and the virtual device data made from it are removed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像文件及由它创建的虚拟设备数据都将被移除。"
+          }
+        }
+      }
+    },
+    "The image is downloaded from %@ under the terms below. %@ does not distribute it." : {
+      "comment" : "Licence sheet; the host the image comes from, the app's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像将按以下条款从 %1$@ 下载。%2$@ 不分发该镜像。"
           }
         }
       }
@@ -1063,6 +3634,80 @@
         }
       }
     },
+    "The image's default: %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像默认值：%@。"
+          }
+        }
+      }
+    },
+    "The index has no text for %@." : {
+      "comment" : "A licence id",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "索引中没有 %@ 的文本。"
+          }
+        }
+      }
+    },
+    "The index has no text for this licence, so the image cannot be downloaded." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "索引中没有此许可协议的文本，因此无法下载该镜像。"
+          }
+        }
+      }
+    },
+    "The install did not finish." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装未完成。"
+          }
+        }
+      }
+    },
+    "The profile of API %@ marks it unsupported" : {
+      "comment" : "Unsupported image; its API level",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API %@ 的配置将其标为不支持"
+          }
+        }
+      }
+    },
+    "The server answered HTTP %lld." : {
+      "comment" : "Download error; the HTTP status code",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务器返回 HTTP %lld。"
+          }
+        }
+      }
+    },
+    "The size of a device's userdata disk when its data is made: at its first start, or after Erase on the Device tab. A device's storage does not grow afterwards." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建设备数据时（首次启动或在“设备”标签页抹掉之后）userdata 磁盘的大小。此后设备的存储空间不会再增大。"
+          }
+        }
+      }
+    },
     "The text this device copied, typed into Android's focused field. What Android copies comes here by itself." : {
       "comment" : "The Clipboard section's footer",
       "extractionState" : "manual",
@@ -1077,6 +3722,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将此设备复制的文本输入到 Android 当前的输入框中。Android 复制的内容会自动传到这里。"
+          }
+        }
+      }
+    },
+    "The timeout multiplier needs API %lld or later: turn off Timeout multiplier in Settings (Bring-up options) to prepare this image." : {
+      "comment" : "Launch option conflict; the API level",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超时倍数需要 API %lld 或更高版本：请在“设置”（调试选项）中关闭“超时倍数”后再准备此镜像。"
+          }
+        }
+      }
+    },
+    "This %@ leaves the app about %@ now. The runtime keeps %@ of it for the renderer, the engine and the host, so Android starts with at most %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %1$@ 目前留给 App 约 %2$@。运行时从中预留 %3$@ 给渲染器、引擎和宿主，因此 Android 最多以 %4$@ 启动。"
+          }
+        }
+      }
+    },
+    "This %@ leaves the app about %@ now: Android needs %@ and the runtime %@ beside it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %1$@ 目前留给 App 约 %2$@：Android 需要 %3$@，运行时另需 %4$@。"
+          }
+        }
+      }
+    },
+    "This %@ leaves the app too little memory to start Android now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 目前留给 App 的内存太少，无法启动 Android。"
           }
         }
       }
@@ -1099,6 +3785,130 @@
         }
       }
     },
+    "This build cannot run Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本无法运行 Android"
+          }
+        }
+      }
+    },
+    "This build cannot run Android." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本无法运行 Android。"
+          }
+        }
+      }
+    },
+    "This build embeds no guest, so it ships no notices of other software." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本未内置客户机，因此不附带其他软件的声明。"
+          }
+        }
+      }
+    },
+    "This download cannot be resumed; start it again." : {
+      "comment" : "Download error",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此下载无法继续，请重新开始。"
+          }
+        }
+      }
+    },
+    "This image is not supported yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂不支持此镜像。"
+          }
+        }
+      }
+    },
+    "This is a preview build of Android. It may change or be withdrawn, and its licence can differ from the stable releases." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是 Android 的预览版本，可能会变更或撤回，其许可协议也可能与正式版不同。"
+          }
+        }
+      }
+    },
+    "Tier %lld" : {
+      "comment" : "Support tier; its number",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等级 %lld"
+          }
+        }
+      }
+    },
+    "Tier %lld (profile %@)" : {
+      "comment" : "Support status",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等级 %1$lld（配置 %2$@）"
+          }
+        }
+      }
+    },
+    "Time zone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "时区"
+          }
+        }
+      }
+    },
+    "Timeout multiplier" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超时倍数"
+          }
+        }
+      }
+    },
+    "Total" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "总计"
+          }
+        }
+      }
+    },
+    "Touch Android's fingerprint sensor" : {
+      "comment" : "Face ID or Touch ID's reason when the panel's fingerprint key is touched",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触碰 Android 的指纹传感器"
+          }
+        }
+      }
+    },
     "Touch and hold for Recents" : {
       "comment" : "The Home key's hint (accessibility)",
       "extractionState" : "manual",
@@ -1117,20 +3927,196 @@
         }
       }
     },
-    "vCPUs" : {
-      "comment" : "The guest's virtual CPUs",
-      "extractionState" : "manual",
+    "Touch the fingerprint sensor" : {
+      "comment" : "Guest screen's panel: the fingerprint button",
       "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "vCPUs"
-          }
-        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "vCPU 数"
+            "value" : "触碰指纹传感器"
+          }
+        }
+      }
+    },
+    "Touchscreens" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触摸屏"
+          }
+        }
+      }
+    },
+    "Transport" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输"
+          }
+        }
+      }
+    },
+    "Try again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
+        }
+      }
+    },
+    "URL" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "URL"
+          }
+        }
+      }
+    },
+    "Unsupported" : {
+      "comment" : "Support tier",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持"
+          }
+        }
+      }
+    },
+    "Unverified" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未校验"
+          }
+        }
+      }
+    },
+    "Use" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用"
+          }
+        }
+      }
+    },
+    "Use on the Device tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“设备”标签页中使用"
+          }
+        }
+      }
+    },
+    "Use the default" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用默认值"
+          }
+        }
+      }
+    },
+    "Vendor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "供应商"
+          }
+        }
+      }
+    },
+    "Verification failed: %@ The download was deleted." : {
+      "comment" : "Verification error; the library's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "校验失败：%@ 下载内容已删除。"
+          }
+        }
+      }
+    },
+    "Verifying SHA-1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在校验 SHA-1"
+          }
+        }
+      }
+    },
+    "Version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版本"
+          }
+        }
+      }
+    },
+    "Version %@" : {
+      "comment" : "About: the app's version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版本 %@"
+          }
+        }
+      }
+    },
+    "Vibration" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "振动"
+          }
+        }
+      }
+    },
+    "Virtual device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟设备"
+          }
+        }
+      }
+    },
+    "Virtual device data" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟设备数据"
+          }
+        }
+      }
+    },
+    "Virtual machine" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟机"
           }
         }
       }
@@ -1185,6 +4171,392 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调高音量"
+          }
+        }
+      }
+    },
+    "When on, backups of this %@ to iCloud or a computer also hold this device's apps and data (%@). The Android image is left out: it can be downloaded again." : {
+      "comment" : "Backup card; the host device's model, the size of the device's data",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启后，备份此 %1$@ 时（备份到 iCloud 或电脑），也会保存此设备的 App 和数据（%2$@）。Android 镜像不会备份，需要时可重新下载。"
+          }
+        }
+      }
+    },
+    "When on, backups of this %@ to iCloud or a computer also hold this device's apps and data. The Android image is left out: it can be downloaded again." : {
+      "comment" : "Backup card; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启后，备份此 %@ 时（备份到 iCloud 或电脑），也会保存此设备的 App 和数据。Android 镜像不会备份，需要时可重新下载。"
+          }
+        }
+      }
+    },
+    "Wi-Fi network" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi-Fi 网络"
+          }
+        }
+      }
+    },
+    "Without the boot animation Android spends no time drawing it. Applies at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效。"
+          }
+        }
+      }
+    },
+    "a local mirror" : {
+      "comment" : "Where an image comes from",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地镜像站"
+          }
+        }
+      }
+    },
+    "adb" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "adb"
+          }
+        }
+      }
+    },
+    "bad archive URL %@" : {
+      "comment" : "Download error; the URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "归档文件 URL 无效：%@"
+          }
+        }
+      }
+    },
+    "boot.json" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "boot.json"
+          }
+        }
+      }
+    },
+    "boot.json format %lld is not supported (expected %lld)" : {
+      "comment" : "Boot plan error; the file's format and the one read",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持 boot.json 格式 %1$lld（应为 %2$lld）"
+          }
+        }
+      }
+    },
+    "bring-up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调试"
+          }
+        }
+      }
+    },
+    "cached %@: %@" : {
+      "comment" : "Catalog problem; an index path and the reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缓存的 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "fit this screen" : {
+      "comment" : "A display choice's note: the display that fills the guest screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "fit this screen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
+    "guest %lld, host %lld" : {
+      "comment" : "Boot plan: the guest's and the host's vsock CIDs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "客户机 %1$lld，宿主 %2$lld"
+          }
+        }
+      }
+    },
+    "iOS asks at the next start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时 iOS 会询问"
+          }
+        }
+      }
+    },
+    "iOS keyboard" : {
+      "comment" : "The keyboard choice: this device's own keyboard types into Android",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 键盘"
+          }
+        }
+      }
+    },
+    "iOS sets the app no memory limit here (the Simulator): every size fits." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 在此（模拟器）未限制 App 的内存：所有大小均可使用。"
+          }
+        }
+      }
+    },
+    "ignored" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已忽略"
+          }
+        }
+      }
+    },
+    "images library error %d" : {
+      "comment" : "Error without a message; its code",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像库错误 %d"
+          }
+        }
+      }
+    },
+    "interpreter default" : {
+      "comment" : "A display choice's note",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解释器默认"
+          }
+        }
+      }
+    },
+    "no site list (addons_list-N.xml) could be read from %@" : {
+      "comment" : "Catalog error; the repository URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从 %@ 读取站点列表（addons_list-N.xml）"
+          }
+        }
+      }
+    },
+    "no system-image index could be read from %@" : {
+      "comment" : "Catalog error; the repository URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从 %@ 读取系统镜像索引"
+          }
+        }
+      }
+    },
+    "none" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无"
+          }
+        }
+      }
+    },
+    "not set" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未设置"
+          }
+        }
+      }
+    },
+    "read-only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只读"
+          }
+        }
+      }
+    },
+    "read-write" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读写"
+          }
+        }
+      }
+    },
+    "site outside the repository skipped: %@" : {
+      "comment" : "Catalog problem; a URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已跳过仓库之外的站点：%@"
+          }
+        }
+      }
+    },
+    "site skipped: %@" : {
+      "comment" : "Catalog problem; a URL",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已跳过站点：%@"
+          }
+        }
+      }
+    },
+    "stock emulator" : {
+      "comment" : "A display choice's note: the stock Android emulator's size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原版模拟器"
+          }
+        }
+      }
+    },
+    "the app bundle has no profiles directory" : {
+      "comment" : "Why the profiles are missing",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 包中没有 profiles 目录"
+          }
+        }
+      }
+    },
+    "the profile's RAM" : {
+      "comment" : "RAM unknown",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置的 RAM"
+          }
+        }
+      }
+    },
+    "the repository" : {
+      "comment" : "Loading the catalog from …",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仓库"
+          }
+        }
+      }
+    },
+    "unknown error" : {
+      "comment" : "An error without a reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知错误"
+          }
+        }
+      }
+    },
+    "vCPUs" : {
+      "comment" : "The guest's virtual CPUs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vCPUs"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vCPU 数"
+          }
+        }
+      }
+    },
+    "vsock CIDs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vsock CID"
+          }
+        }
+      }
+    },
+    "vsock port %lld" : {
+      "comment" : "Boot plan: a vsock port",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vsock 端口 %lld"
           }
         }
       }

@@ -205,6 +205,124 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertEqual(again.serial, plan.serial, "the instance keeps its serial number")
     }
 
+    /// A device's own settings (the System sheet, the Backup card): its RAM
+    /// reaches boot.json, its vCPUs the next start, its backup flag the
+    /// instance directory prepare made; its storage is measured; Erase
+    /// makes its data anew; deleting the image drops its settings
+    func testDeviceSettingsReachThePrepareAndTheStart() async throws {
+        let s = try await setup()
+        let model = s.model
+        let installed = try installDirect(s)
+        model.settings.userdataMiB = 64
+        XCTAssertEqual(model.vmImage?.id, installed.id)
+        XCTAssertEqual(model.profileDefault(installed, "ram_mib"), 4096, "the API 37.0 profile")
+        XCTAssertNotNil(model.profileDefault(installed, "userdata_mib"))
+        XCTAssertNil(model.profileDefault(installed, "no_such_key"))
+        XCTAssertEqual(model.launchOptions.vcpus, 0, "the runtime's default")
+
+        model.setDevice(DeviceSettings(vcpus: 2, ramMiB: 3072, includeInBackup: true), for: installed)
+        XCTAssertEqual(model.launchOptions.vcpus, 2)
+        await model.prepareBootPlan(for: installed)
+        let (plan, _) = try readyPlan(model)
+        XCTAssertEqual(plan.ramMiB, 3072)
+        let instance = model.paths.instance(for: installed)
+        XCTAssertEqual(Fixtures.backupExcluded(instance), false, "the device includes its data")
+        model.setDevice(DeviceSettings(vcpus: 2, ramMiB: 3072, includeInBackup: false), for: installed)
+        XCTAssertEqual(Fixtures.backupExcluded(instance), true, "applied at once")
+
+        // the host peripherals' switches are the device's too: set through
+        // the model (the Device features card), its other settings kept;
+        // the guest's start reads them with peripherals(for:)
+        var switches = GuestPeripheralSwitches()
+        switches.microphone = false
+        model.setPeripherals(switches, for: installed)
+        XCTAssertEqual(model.peripherals(for: installed), switches)
+        XCTAssertEqual(model.device(for: installed), DeviceSettings(vcpus: 2, ramMiB: 3072, peripherals: switches))
+        XCTAssertEqual(model.settings.peripherals(for: installed.dir.lastPathComponent), switches)
+        XCTAssertEqual(Fixtures.backupExcluded(instance), true, "the backup flag untouched")
+
+        try await Fixtures.wait(timeout: 30, "the instance's usage") {
+            model.storage?.perInstance[instance.lastPathComponent]?.userdataSize != nil
+        }
+        let usage = try XCTUnwrap(model.storage?.perInstance[instance.lastPathComponent])
+        XCTAssertEqual(usage.userdataSize, 64 << 20)
+        XCTAssertGreaterThan(usage.allocated, 0)
+
+        // Erase: userdata made anew (the serial number kept)
+        let userdata = instance.appendingPathComponent("userdata.img")
+        let h = try FileHandle(forWritingTo: userdata)
+        try h.seek(toOffset: 32 << 20)
+        try h.write(contentsOf: Data(repeating: 0x5A, count: 1 << 20))
+        try h.close()
+        await model.erase(installed)
+        let (erased, _) = try readyPlan(model)
+        XCTAssertEqual(erased.serial, plan.serial)
+        let after = try FileHandle(forReadingFrom: userdata)
+        try after.seek(toOffset: 32 << 20)
+        XCTAssertNotEqual(try after.read(upToCount: 16), Data(repeating: 0x5A, count: 16), "the data is gone")
+        try after.close()
+
+        model.delete(installed)
+        XCTAssertNil(model.settings.devices[installed.dir.lastPathComponent], "its settings go with it")
+        XCTAssertEqual(model.settings.peripherals(for: installed.dir.lastPathComponent), GuestPeripheralSwitches(),
+                       "its switches too")
+    }
+
+    /// The store is listed before the catalog's fetch ends: the root view
+    /// picks its opening tab (the Device tab once an image is installed)
+    /// in `opened`, which a repository that does not answer does not hold
+    func testTheOpeningWaitsForNoRepository() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        let silent = try SilentListener()
+        let model = AppModel(paths: s.model.paths, profilesDirectory: Fixtures.profilesDirectory,
+                             launchOptions: LaunchOptions(dataRoot: s.root))
+        model.settings.repository = RepositorySetting(choice: .custom, customURL: silent.url)
+        @MainActor final class Opened {
+            var listed = false
+            var image: InstalledImage.ID?
+            var state: CatalogState?
+        }
+        let opened = Opened()
+        let started = Date()
+        let start = Task {
+            await model.start(opened: {
+                opened.listed = true
+                opened.image = model.vmImage?.id
+                opened.state = model.catalogState
+            })
+        }
+        try await Fixtures.wait(timeout: 5, "the store listed") { opened.listed }
+        XCTAssertEqual(opened.image, installed.id, "the Device tab's image, before the catalog")
+        XCTAssertNotEqual(opened.state, .loaded)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        try await Fixtures.wait(timeout: 10, "the fetch") { model.catalogState == .loading }
+        // still waiting for the silent repository; a newer refresh ends it
+        model.settings.repository = RepositorySetting(choice: .custom, customURL: Fixtures.repository.absoluteString)
+        await model.refreshCatalog()
+        await start.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15, "the silent fetch was cancelled, not timed out")
+    }
+
+    /// The vCPUs of the next start: the device's own when it has them,
+    /// else the launch argument's (-VANVcpus)
+    func testDeviceVcpusOverTheLaunchArgument() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        var options = s.model.arguments
+        options.vcpus = 3
+        let model = AppModel(paths: s.model.paths, profilesDirectory: Fixtures.profilesDirectory,
+                             launchOptions: options)
+        model.refreshInstalled()
+        XCTAssertEqual(model.vmImage?.id, installed.id)
+        XCTAssertEqual(model.launchOptions.vcpus, 3, "no vCPUs of the device's own: the argument's")
+        model.setDevice(DeviceSettings(vcpus: 2), for: installed)
+        XCTAssertEqual(model.launchOptions.vcpus, 2, "the device's own over the argument")
+        XCTAssertEqual(model.arguments.vcpus, 3)
+        model.setDevice(DeviceSettings(vcpus: 0), for: installed)
+        XCTAssertEqual(model.launchOptions.vcpus, 3, "the default again: the argument's")
+    }
+
     /// debug props (not in Settings) pass through the wrapper; invalid
     /// options fail in prepare with the library's message.
     func testPrepareDebugPropsAndInvalidOptions() async throws {

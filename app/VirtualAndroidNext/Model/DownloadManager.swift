@@ -165,7 +165,9 @@ final class DownloadManager: ObservableObject {
         if let job = jobs[image.id], job.phase.isActive { return }
         guard let url = URL(string: image.url) else {
             jobs[image.id] = DownloadJob(image: image, licenseSHA1: licenseSHA1,
-                                         phase: .failed(message: "bad archive URL \(image.url)", retry: .download))
+                                         phase: .failed(message: String(localized: "bad archive URL \(image.url)",
+                                                                           comment: "Download error; the URL"),
+                                                       retry: .download))
             return
         }
         catalogs[image.id] = catalog
@@ -202,7 +204,8 @@ final class DownloadManager: ObservableObject {
                 if let data, (try? data.write(to: resumeURL, options: .atomic)) != nil {
                     self.jobs[id]?.phase = .paused(received: r, expected: e)
                 } else {
-                    self.jobs[id]?.phase = .failed(message: "This download cannot be resumed; start it again.",
+                    self.jobs[id]?.phase = .failed(message: String(localized: "This download cannot be resumed; start it again.",
+                                                                                   comment: "Download error"),
                                                    retry: .download)
                 }
             }
@@ -239,7 +242,8 @@ final class DownloadManager: ObservableObject {
 
     private func restart(_ job: DownloadJob) {
         guard let catalog = catalogs[job.id] else {
-            jobs[job.id]?.phase = .failed(message: "The catalog is not loaded yet.", retry: .download)
+            jobs[job.id]?.phase = .failed(message: String(localized: "The catalog is not loaded yet.",
+                                                          comment: "Download error"), retry: .download)
             return
         }
         jobs[job.id] = nil
@@ -291,11 +295,13 @@ final class DownloadManager: ObservableObject {
             let archive = archiveURL(for: image)
             let phase: DownloadPhase
             if let size = (try? fm.attributesOfItem(atPath: archive.path))?[.size] as? UInt64, size == image.size {
-                phase = .failed(message: "The install did not finish.", retry: .install)
+                phase = .failed(message: String(localized: "The install did not finish.", comment: "Download error"),
+                                retry: .install)
             } else if fm.fileExists(atPath: resumeDataURL(for: image).path) {
                 phase = .paused(received: 0, expected: Int64(clamping: image.size))
             } else {
-                phase = .failed(message: "The download was interrupted.", retry: .download)
+                phase = .failed(message: String(localized: "The download was interrupted.", comment: "Download error"),
+                                retry: .download)
             }
             jobs[image.id] = DownloadJob(image: image, licenseSHA1: record.licenseSHA1, phase: phase)
         }
@@ -361,7 +367,7 @@ final class DownloadManager: ObservableObject {
             }
             return
         }
-        jobs[id]?.phase = .failed(message: delegate.failure(for: task) ?? "The download produced no file.",
+        jobs[id]?.phase = .failed(message: delegate.failure(for: task) ?? String(localized: "The download produced no file.", comment: "Download error"),
                                   retry: .download)
     }
 
@@ -370,7 +376,8 @@ final class DownloadManager: ObservableObject {
     private func installArchive(_ id: CatalogImage.ID) {
         guard let job = jobs[id] else { return }
         guard let catalog = catalogs[id] else {
-            jobs[id]?.phase = .failed(message: "The catalog is not loaded yet.", retry: .install)
+            jobs[id]?.phase = .failed(message: String(localized: "The catalog is not loaded yet.",
+                                                      comment: "Download error"), retry: .install)
             return
         }
         let image = job.image
@@ -405,8 +412,11 @@ final class DownloadManager: ObservableObject {
                 }
                 result = .success(dir)
             } catch {
-                let message = verified ? "Install failed: \(error.localizedDescription)"
-                                       : "Verification failed: \(error.localizedDescription) The download was deleted."
+                let message = verified
+                    ? String(localized: "Install failed: \(error.localizedDescription)",
+                             comment: "Install error; the library's reason")
+                    : String(localized: "Verification failed: \(error.localizedDescription) The download was deleted.",
+                             comment: "Verification error; the library's reason")
                 result = .failure(InstallFailure(message: message, verified: verified))
             }
             Task { @MainActor [weak self] in self?.installFinished(id, flag, result) }
@@ -519,17 +529,19 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
         defer { lock.unlock() }
         var problem: String?
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            problem = "The server answered HTTP \(http.statusCode)."
+            problem = String(localized: "The server answered HTTP \(http.statusCode).",
+                             comment: "Download error; the HTTP status code")
         } else if let dest = destinations[id] {
             do {
                 let fm = FileManager.default
                 try? fm.removeItem(at: dest)
                 try fm.moveItem(at: location, to: dest)
             } catch {
-                problem = "Cannot keep the download: \(error.localizedDescription)"
+                problem = String(localized: "Cannot keep the download: \(error.localizedDescription)",
+                                 comment: "Download error; the system's reason")
             }
         } else {
-            problem = "The download has no destination."
+            problem = String(localized: "The download has no destination.", comment: "Download error")
         }
         if let problem {
             failures[id] = problem

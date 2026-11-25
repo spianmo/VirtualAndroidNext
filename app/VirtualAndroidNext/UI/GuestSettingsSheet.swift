@@ -71,6 +71,9 @@ struct GuestSettingsSheet: View {
         }
         .accessibilityLabel(Text("Done"))
         .accessibilityIdentifier("guest.settings.done")
+        // white on the accent's fill shade (the root's tint is its text
+        // shade, light in dark mode)
+        .tint(Theme.accent)
         if #available(iOS 26.0, *) {
             button.buttonStyle(.glassProminent)
         } else {

@@ -9,7 +9,7 @@ offers every arm64-v8a image and defaults to Android 17
 
 | Path | Contents |
 |---|---|
-| `include/van/images.h` | C API for Swift: catalog, filters, default, licences, verify + install, image store, prepare, mkext4 |
+| `include/van/images.h` | C API for Swift (version 4): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`), catalog, filters, default, licences, verify + install, image store, prepare, mkext4 |
 | `include/van/images/*.hpp` | C++ API of the same functions, plus `BootInputs` (the boot.json reader for the runtime) |
 | `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON |
 | `profiles/` | one `api<level>.profile` per API level 28..37.0, plus the `*.inc` files they include |

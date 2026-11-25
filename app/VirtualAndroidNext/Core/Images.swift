@@ -27,7 +27,7 @@ struct ImagesError: Error, LocalizedError, Equatable {
             String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
         if message.isEmpty {
-            message = "images library error \(err.code)"
+            message = String(localized: "images library error \(err.code)", comment: "Error without a message; its code")
         }
     }
 }
@@ -253,6 +253,13 @@ final class ProfileSet: @unchecked Sendable {
 
     deinit {
         van_img_profiles_free(handle)
+    }
+
+    /// The integer `[defaults]` entry `key` ("ram_mib", "userdata_mib") of
+    /// a profile; nil when the profile or the key is missing
+    func defaultValue(profile: String, key: String) -> Int64? {
+        var v: Int64 = 0
+        return van_img_profile_default(handle, profile, key, &v) ? v : nil
     }
 }
 
@@ -545,7 +552,9 @@ enum ImageStore {
                 return
             }
         }
-        throw ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT), message: "\(dir.path) is not an installed image")
+        throw ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT),
+                          message: String(localized: "\(dir.path) is not an installed image",
+                                          comment: "Error; a directory"))
     }
 
     /// Removes the staging directories of installs that did not finish; call

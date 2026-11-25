@@ -189,7 +189,8 @@ struct BootPlan: Decodable, Equatable, Sendable {
     struct FormatError: LocalizedError {
         var format: Int
         var errorDescription: String? {
-            "boot.json format \(format) is not supported (expected \(BootPlan.supportedFormat))"
+            String(localized: "boot.json format \(format) is not supported (expected \(BootPlan.supportedFormat))",
+                   comment: "Boot plan error; the file's format and the one read")
         }
     }
 

@@ -123,6 +123,18 @@ TEST(capi, catalog)
     CHECK(van_img_catalog_find(cat, "system-images;android-24;google_apis;arm64-v8a", 27, &info));
     CHECK_EQ(info.revision, 27);
     CHECK(!van_img_catalog_find(cat, "system-images;nope", 0, &info));
+    // the profiles' defaults, through includes (common.inc: userdata_mib)
+    std::int64_t v = 0;
+    CHECK(van_img_profile_default(pr, "api37.0", "ram_mib", &v));
+    CHECK_EQ(v, std::int64_t(4096));
+    CHECK(van_img_profile_default(pr, "api37.0", "userdata_mib", &v));
+    CHECK_EQ(v, std::int64_t(6144));
+    CHECK(van_img_profile_default(pr, "api28", "ram_mib", &v));
+    CHECK(v > 0);
+    CHECK(!van_img_profile_default(pr, "api37.0", "no_such_key", &v));
+    CHECK(!van_img_profile_default(pr, "no-such-profile", "ram_mib", &v));
+    CHECK(!van_img_profile_default(pr, "api37.0", "logcat", &v));   // not an integer
+    CHECK(!van_img_profile_default(nullptr, "api37.0", "ram_mib", &v));
     van_img_catalog_free(cat);
     van_img_profiles_free(pr);
 }
