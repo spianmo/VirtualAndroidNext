@@ -1359,18 +1359,16 @@ Start, its second boot in 19-21 s, on a shared Mac at a load average of
 14-30), and
 the unit and UI tests pass there (`test.sh --simulator-only`, The guest
 on the Simulator): the library's, the Device tab's in English and
-Chinese (`HomeUITests`), and the per-instance keyboard's with the app in
-Chinese (`GuestKeyboardUITests`: LatinIME typing, also with the iOS
-keyboard over it, the composition at the display's top, the switch back
-to the iOS keyboard during the run); `GuestUITests` (the dialer from a
-tap, text typed on the iOS keyboard, keys and pastes, a Pinyin
-composition shown and committed) has not passed on this tree yet: its
-last run failed where a tap on the panel came as the panel collapsed by
-its idle time, which the test now waits for, and it has not run again;
-`GuestBridgesUITests` fails at its vibration step on this tree (it waits
-for the `guest.subtitle` identifier, which the guest screen no longer
-has), so `test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE` exits 1
-before its result checks. The Device tab's cards and sheets and the Chinese text
+Chinese (`HomeUITests`), the guest's with the dialer from a tap, text
+typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
+and committed (`GuestUITests`), and the per-instance keyboard's with the
+app in Chinese (`GuestKeyboardUITests`: LatinIME typing, also with the
+iOS keyboard over it, the composition at the display's top clear of the
+open panel, the switch back to the iOS keyboard during the run); except
+`GuestBridgesUITests`, which fails at its vibration step on this tree
+(it waits for the `guest.subtitle` identifier, which the guest screen
+no longer has), so `test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`
+exits 1 before its result checks. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
 
