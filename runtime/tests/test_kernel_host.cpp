@@ -29,10 +29,10 @@
 // vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
 // vCPU 1 runs guest code on the engine) three times in the process; after
 // the first run the process's mapped memory (Linux: VmSize; Darwin: the
-// virtual size) grows by less than 1 MiB over the other two (the host
-// keeps each vCPU's stacks for later runs; not checked in a
-// ThreadSanitizer build, whose runtime maps state of its own for every new
-// thread).
+// accessible regions but the allocator's) grows by less than 1 MiB over
+// the other two (the host keeps each vCPU's stacks for later runs; not
+// checked in a ThreadSanitizer build, whose runtime maps state of its own
+// for every new thread).
 //
 // runtime-kernel-host-release ("release"): the image writes half of its
 // RAM; once the run returned, the process's resident memory (Linux: VmRSS;
@@ -105,6 +105,7 @@
 
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 #ifdef __GLIBC__
@@ -323,17 +324,46 @@ int stall_test(van_kernel_host_options& o)
 // The image's SMP_* bits (tests/kernel_host/image.c)
 constexpr int64_t kSmpAll = 0xff;
 
-// The process's mapped memory: VmSize (Linux), the task's virtual size
-// (Darwin)
-uint64_t mapped()
+// The process's mapped memory: VmSize (Linux); on Darwin the task's
+// accessible regions but the allocator's, whose size goes to *allocator
+// (malloc reserves gigabytes without access and maps regions of 4 MiB in
+// and at times beside them as threads on other cores allocate: a run
+// whose threads ran elsewhere may add some)
+uint64_t mapped(uint64_t* allocator = nullptr)
 {
 #ifdef __APPLE__
-    task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
-        return 0;
-    return info.virtual_size;
+    uint64_t total = 0, heap = 0;
+    mach_vm_address_t at = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_extended_info_data_t info{};
+        mach_msg_type_number_t count = VM_REGION_EXTENDED_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_EXTENDED_INFO,
+                           reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS)
+            break;
+        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+        switch (info.user_tag) {
+        case VM_MEMORY_MALLOC:
+        case VM_MEMORY_MALLOC_SMALL:
+        case VM_MEMORY_MALLOC_LARGE:
+        case VM_MEMORY_MALLOC_HUGE:
+        case VM_MEMORY_MALLOC_TINY:
+        case VM_MEMORY_MALLOC_LARGE_REUSABLE:
+        case VM_MEMORY_MALLOC_LARGE_REUSED:
+        case VM_MEMORY_MALLOC_NANO:
+        case VM_MEMORY_MALLOC_MEDIUM:
+            heap += size;
+            break;
+        default:
+            if (info.protection != VM_PROT_NONE) total += size;
+        }
+        at += size;
+    }
+    if (allocator) *allocator = heap;
+    return total;
 #else
+    if (allocator) *allocator = 0;
     uint64_t kib = 0;
     if (FILE* f = std::fopen("/proc/self/status", "r")) {
         char line[256];
@@ -385,8 +415,13 @@ int smp_runs_test(van_kernel_host_options& o)
     uint64_t first = 0;
     for (int run = 1; run <= 3; run++) {
         if (smp_test(o)) return 1;
-        const uint64_t now = mapped();
-        std::fprintf(stderr, "run %d: mapped memory %llu KiB\n", run, static_cast<unsigned long long>(now >> 10));
+        uint64_t heap = 0;
+        const uint64_t now = mapped(&heap);
+        std::fprintf(stderr, "run %d: mapped memory %llu KiB", run, static_cast<unsigned long long>(now >> 10));
+        if (heap)
+            std::fprintf(stderr, " (the allocator's regions %llu KiB, not counted)",
+                         static_cast<unsigned long long>(heap >> 10));
+        std::fprintf(stderr, "\n");
         if (run == 1) first = now;
 #ifndef VAN_TEST_TSAN  // ThreadSanitizer maps state of its own for every new thread
         else if (now > first + (1ull << 20)) {
