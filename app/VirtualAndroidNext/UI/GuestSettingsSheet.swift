@@ -2,7 +2,8 @@
 //
 // The guest screen's settings (README.md, Guest screen), behind the
 // panel's gear: a grouped sheet of what this app can do for the running
-// guest. Android: its state, boot time, vCPUs, frames and display;
+// guest. Android: its state, boot time, vCPUs, frames and display; Apps
+// and the file browser (UI/GuestFiles/GuestFilesSections.swift);
 // Statistics: the app's CPU share with a sparkline, its memory against its
 // limit, the guest's frame rate, sampled once a second while shown, and
 // the overlay on the display; the display of its next start; Clipboard:
@@ -30,6 +31,9 @@ struct GuestSettingsSheet: View {
         NavigationStack {
             Form {
                 guestSection
+                // Apps and the file browser (UI/GuestFiles)
+                GuestAppsSection(service: session.files)
+                GuestFilesSection { dismiss() }
                 statisticsSection
                 displaySection
                 clipboardSection

@@ -26,7 +26,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift` | the guest's files (`van/vm.h`, The guest's files): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); a file browser's and an installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`) |
+| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the browser and the document picker (`UI/GuestFiles/`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
@@ -1190,7 +1190,8 @@ tabs), as on a phone whose whole screen is Android's:
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
-  and the display's size; Statistics (below); At the next start: the
+  and the display's size; Apps and File browser (below); Statistics
+  (below); At the next start: the
   display of the next start (the launch option, saved at once; a different
   one offers Restart to apply it, in this process, without opening the app
   again); Clipboard: Paste the clipboard; Diagnostics:
@@ -1210,6 +1211,63 @@ tabs), as on a phone whose whole screen is Android's:
   Show on screen (`guest.settings.overlay`, kept in `settings.json`)
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
+- Apps and the file browser (`UI/GuestFiles/`; the operations are the
+  runtime's, `van/vm.h` The guest's files, through the guest's adbd as
+  its shell user; `GuestSession.files` follows the guest of each start,
+  and every operation fails with "Android is not running" without one):
+  - Apps: Install APK… (`guest.settings.installApk`, an accent tile, "From
+    Files") opens the document picker for Android's package type
+    (`com.android.package-archive`, else the `.apk` extension), the picked
+    file read in place (security-scoped); the APK is copied into Android
+    and installed there (`pm install -r -t`, an installed version
+    replaced), its progress (the copy's share, then "Installing in
+    Android…") with Cancel in the section (`guest.install.progress`),
+    then the outcome (`guest.install.done`: "<package> <version> is
+    installed."; `guest.install.failed`: the installer's code in plain
+    words, else its text, and the code). On an iPhone or iPad an APK
+    with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
+    installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
+    that install only: its dex2oat could outlast installd's limit on the
+    emulated CPU); a result of `run-from-apk` says the app starts slowly
+    until Android compiles it.
+  - File browser: Internal storage (`guest.settings.files`, disabled while
+    the guest does not run) pushes the browser of the shared storage
+    (`/storage/emulated/0`) in the sheet. Its header: Back
+    (`guest.files.back`: a folder up, at the storage's root back to the
+    sheet; Cancel in selection mode), the folder's name (Internal storage
+    at the root) over "N items · X free" (the storage's free space in
+    binary units; "N selected" in selection mode; `guest.files.title`),
+    the … menu (`guest.files.menu`: Select, Select All, New Folder, Sort
+    By name, date modified or size, ascending or descending, and Show
+    Hidden Files; the sort and the hidden files kept in the user
+    defaults) and Done (`guest.files.done`, closes the sheet). Its rows
+    (`guest.files.item.<name>`, an inset grouped list, folders first):
+    an accent folder tile, with the standard folders' symbols at the
+    storage's root (Alarms, Android, Audiobooks, DCIM, Documents,
+    Download, Movies, Music, Notifications, Pictures, Podcasts,
+    Recordings, Ringtones), a file's tile by its type, the name, the date
+    modified (and a file's size), a chevron for a folder; hidden names
+    (a leading dot) only with Show Hidden Files. A tap opens a folder,
+    offers an APK's install (confirmed; its result in an alert) and
+    shares any other file (pulled into a temporary folder, the share
+    sheet); a row's context menu: Open, Install, Share (a folder as a zip
+    archive of at most 5000 files and 2 GB), Rename, Delete (confirmed:
+    a folder with everything in it). Selection mode (Select, Select All)
+    shares or deletes the selected rows. The floating bar at the bottom:
+    the location (`guest.files.location`, the path from the storage on;
+    its menu opens any folder above) and Import (`guest.files.import`:
+    the document picker, several files, copied into this folder, a name
+    the folder has, compared without case, becoming "name (1).ext",
+    "name (2).ext", ...), or the transfer's progress with Cancel
+    (`guest.files.progress`: the file, "n of m", the share copied).
+    Pull to refresh lists again. A folder the shell user cannot read
+    (another app's data) shows No access, no guest "Android is not
+    running" (`guest.files.error`), an empty folder its own state
+    (`guest.files.empty`). The operations run off the main actor, one at
+    a time per guest (the runtime's queue); the browser's own tasks end
+    with it (closing the sheet cancels a transfer: a push's partial file
+    is removed, the file it would have replaced stays). A name whose
+    bytes are no UTF-8 is shown but cannot be renamed, deleted or shared.
 
 - Localization: every string the guest screen, its panel, its sheet and
   the display choices show or speak is a key of the String Catalog
@@ -1237,6 +1295,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
+| `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a

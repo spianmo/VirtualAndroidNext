@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The settings sheet's Apps and File browser sections (README.md, Guest
+// screen): Install APK… (an APK picked in Files, copied into Android and
+// installed, its progress and its outcome in the section), and Internal
+// storage, which pushes the file browser (GuestFilesView) in the sheet.
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct GuestAppsSection: View {
+    @EnvironmentObject private var session: GuestSession
+    @StateObject private var installer: GuestApkInstaller
+    @State private var picking = false
+
+    init(service: any GuestFileService) {
+        _installer = StateObject(wrappedValue: GuestApkInstaller(service: service))
+    }
+
+    private var running: Bool { session.phase == .running }
+    private var enabled: Bool { running && !installer.working }
+
+    var body: some View {
+        Section {
+            Button {
+                pick()
+            } label: {
+                HStack(spacing: Theme.tileSpacing) {
+                    IconTile(systemImage: "arrow.down.to.line", style: enabled ? .accent : .neutral)
+                    Text("Install APK…")
+                        .foregroundStyle(enabled ? Theme.accentText : Color.secondary)
+                    Spacer(minLength: 8)
+                    Text("From Files")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .disabled(!enabled)
+            .accessibilityIdentifier("guest.settings.installApk")
+            GuestInstallStatusRow(installer: installer)
+        } header: {
+            Text("Apps")
+        } footer: {
+            Text("The app is copied into Android and installed there; an installed version of it is replaced.")
+        }
+        .sheet(isPresented: $picking) {
+            GuestDocumentPicker(types: GuestDocumentPicker.apkTypes) { urls in
+                installer.install(host: urls[0], scoped: true)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func pick() {
+        installer.clear()
+        if GuestPickerHook.directory != nil {
+            if let apk = GuestPickerHook.files(apk: true).first { installer.install(host: apk, scoped: false) }
+            return
+        }
+        picking = true
+    }
+}
+
+/// An install's progress (with Cancel) or its outcome
+struct GuestInstallStatusRow: View {
+    @ObservedObject var installer: GuestApkInstaller
+
+    var body: some View {
+        switch installer.state {
+        case .idle:
+            EmptyView()
+        case .working(let t):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(verbatim: t.name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Cancel", role: .cancel) { installer.cancel() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("guest.install.cancel")
+                }
+                if let f = t.fraction {
+                    ProgressView(value: f)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text(GuestTransferText.status(t))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("guest.install.progress")
+        case .done(let r):
+            HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
+                Image(systemName: r.installed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(r.installed ? Color.green : Theme.warning)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: r.text)
+                    if !r.installed, !r.code.isEmpty {
+                        Text(verbatim: r.code).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if r.installed, r.dexopt == "run-from-apk" {
+                        Text("Android could not compile it in time: it starts slowly until Android compiles it later.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(r.installed ? "guest.install.done" : "guest.install.failed")
+        case .failed(let why):
+            HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                Text(verbatim: why)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("guest.install.failed")
+        }
+    }
+}
+
+/// A transfer's state in words
+enum GuestTransferText {
+    static func status(_ t: GuestTransfer) -> String {
+        switch (t.kind, t.phase) {
+        case (.installing, .install):
+            return String(localized: "Installing in Android…")
+        case (.installing, .copy):
+            return t.total > 0 ? String(localized: "Copying into Android: \(percent(t))")
+                : String(localized: "Copying into Android…")
+        case (.importing, _):
+            return t.count > 1 ? String(localized: "Importing \(t.index) of \(t.count): \(percent(t))")
+                : String(localized: "Importing: \(percent(t))")
+        case (.exporting, _):
+            return t.count > 1 ? String(localized: "Preparing \(t.index) of \(t.count): \(percent(t))")
+                : String(localized: "Preparing: \(percent(t))")
+        }
+    }
+
+    static func percent(_ t: GuestTransfer) -> String {
+        (t.fraction ?? 0).formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+
+struct GuestFilesSection: View {
+    @EnvironmentObject private var session: GuestSession
+    /// Closes the settings sheet (the browser's Done)
+    var done: () -> Void
+
+    private var running: Bool { session.phase == .running }
+
+    var body: some View {
+        Section {
+            NavigationLink {
+                GuestFilesView(service: session.files, done: done)
+            } label: {
+                HStack(spacing: Theme.tileSpacing) {
+                    IconTile(systemImage: "folder.fill", style: running ? .accent : .neutral)
+                    Text("Internal storage")
+                }
+            }
+            .disabled(!running)
+            .accessibilityIdentifier("guest.settings.files")
+        } header: {
+            Text("File browser")
+        } footer: {
+            if !running {
+                Text("Android's files can be seen while it runs.")
+            }
+        }
+    }
+}
