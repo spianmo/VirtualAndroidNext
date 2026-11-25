@@ -27,7 +27,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -1108,7 +1108,14 @@ held and its address refused for the block time, a public key without its
 private key never at adbd, bad signatures up to the limit, truncated,
 oversized and malformed messages, the timeouts, the connection limits, no
 run, this host's own address, one question at a time, a stop ending the
-question, the next free port. `runtime-adb-network-adb` (integration,
+question, the next free port. `runtime-vm-adb-network` (unit, macOS)
+checks the C API of `libvan_vm` without a run: bad sizes, versions,
+ports, flags and trusted keys refused, a start at a port and its info, a
+second start replacing the first (its port free), a connection refused
+while no run is in progress and, without `VAN_VM_ADB_NETWORK_THIS_HOST`,
+as this host's own address, an answer to no question refused, and
+`van_vm_adb_network_stop()` and `van_vm_destroy()` freeing the port.
+`runtime-adb-network-adb` (integration,
 macOS, with Android's platform tools' `adb`, `VAN_ADB`, found in the SDK
 by default) runs Google's adb on a private server against the listener
 and a fake adbd: allowed once, `adb shell getprop ro.build.version.sdk`

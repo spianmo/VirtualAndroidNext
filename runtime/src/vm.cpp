@@ -764,8 +764,13 @@ VAN_VM_EXPORT int van_vm_adb_network_start(van_vm* vm, const van_vm_adb_network*
         set_error(error, error_size, why);
         return -1;
     }
-    std::lock_guard lock(vm->adb_mu);
-    vm->adb_network = std::move(l);
+    // one started meanwhile by another thread is stopped outside the lock
+    // (its callbacks take it)
+    {
+        std::lock_guard lock(vm->adb_mu);
+        l.swap(vm->adb_network);
+    }
+    if (l) l->stop();
     return 0;
 }
 

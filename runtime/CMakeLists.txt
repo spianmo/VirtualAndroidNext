@@ -784,6 +784,12 @@ if(TARGET van_vm)
     add_executable(van-vm-probe tests/vm/vm_probe.cpp)
     target_link_libraries(van-vm-probe PRIVATE van_vm "-framework IOSurface" "-framework CoreFoundation")
     van_target_defaults(van-vm-probe)
+    # adb on the network through libvan_vm's C API without a run
+    # (tests/vm/test_vm_adb_network.cpp)
+    add_executable(van-runtime-test-vm-adb-network tests/vm/test_vm_adb_network.cpp)
+    target_link_libraries(van-runtime-test-vm-adb-network PRIVATE van_vm)
+    van_target_defaults(van-runtime-test-vm-adb-network)
+    van_add_test(NAME runtime-vm-adb-network SUITE unit COMMAND van-runtime-test-vm-adb-network)
 endif()
 if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_gfx AND VAN_ANDROID_IMAGE)
     van_add_python_test(NAME runtime-vm-darwin SUITE integration TIMEOUT 3600
