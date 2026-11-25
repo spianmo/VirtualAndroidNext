@@ -40,8 +40,10 @@ struct Embedder {
     // that reads the guest's requests, each one still on called off when
     // the run stops, before its stop returns (unless the pipe lock stays
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
-    // the guest's vibrate_input_devices where its data never had it
-    // (runtime/README.md, Host bridges).
+    // the guest's vibrate_input_devices where its data never had it and
+    // installs the keyboard haptics overlay; with the Wi-Fi's uplink
+    // (network), it sets captive_portal_mode 0 and joins the Wi-Fi again
+    // where that had disabled it (runtime/README.md, Guest settings).
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process
     // guest, which runs the kernel again in it); false: it is torn down at

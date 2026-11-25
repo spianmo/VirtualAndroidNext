@@ -1223,7 +1223,10 @@ board's vsock (`android/guest_adb.h`, a minimal adb client; a command
 waits for the guest in 50 ms slices that see the run's stop, and one
 longer than the adbd's maximum payload, its CNXN's, fails), in this
 order, each step with up to 3 tries of 60 s per command, 5 s apart,
-cancelled by the run's stop. Nothing is recorded on the host: the
+cancelled by the run's stop (so on the boot that writes the captive
+portal mode, the Wi-Fi's 45 s recheck below comes before the overlay).
+The guest's fingerprint requests are read on a thread of their own
+beside it (Host bridges). Nothing is recorded on the host: the
 guest's own state says what to do, so a boot of data that has them all
 does one read of each.
 

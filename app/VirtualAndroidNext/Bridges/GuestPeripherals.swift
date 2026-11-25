@@ -143,7 +143,10 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// the guest's sensors rest at the stock values; Motion & Fitness is not
     /// asked)
     var motion = true
-    /// The guest's Wi-Fi to the host's network (van_vm_host.network)
+    /// The guest's Wi-Fi to the host's network (van_vm_host.network; with
+    /// it the runtime turns the guest's captive portal detection off and
+    /// joins its Wi-Fi again where that had disabled it: runtime/README.md,
+    /// Guest settings)
     var network = true
     /// The guest's vibrations to the host's haptics (off: none plays; the
     /// runtime still has van_vm_host.vibrate and so still makes the guest's
