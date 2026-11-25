@@ -20,10 +20,16 @@
 # app's tmp/uitest-picker (TEST_RUNNER_VAN_UI_PICKER names it): a text
 # file, a 64 MiB file and, with --files-apk, that APK (the image's own
 # BasicDreams.apk: the test compares it with /system/app's), and works in a
-# folder of its own in the guest's Download, which it removes. A run whose
-# result bundle does not show GuestUITests and GuestFilesUITests passed
-# (not skipped) with their screenshots and each HomeUITests and
-# LibraryUITests test passed fails (scripts/check-ui-results.py).
+# folder of its own in the guest's Download, which it removes.
+# GuestKeyboardUITests (the Android keyboard by default, the iOS keyboard
+# and back, the app in Chinese) runs too, with --pinyin also its
+# composition at the display's top below the statistics; like
+# GuestUITests it leaves every instance's keyboard never chosen at its
+# end. A run whose result bundle does not show GuestUITests,
+# GuestFilesUITests and GuestKeyboardUITests passed (not skipped) with
+# their screenshots (with --pinyin the compositions checked) and each
+# HomeUITests and LibraryUITests test passed fails
+# (scripts/check-ui-results.py).
 # --build-only builds the app and its runner for testing (no device
 # needed), --prebuilt then runs that build (test-without-building), so a
 # shared iPhone is taken only for the run:
@@ -79,7 +85,7 @@ set -- -project "$app/VirtualAndroidNext.xcodeproj" -scheme VirtualAndroidNext -
     -derivedDataPath "$dd" -allowProvisioningUpdates -resultBundlePath "$out/result.xcresult" \
     -only-testing:VirtualAndroidNextUITests/GuestUITests -only-testing:VirtualAndroidNextUITests/LibraryUITests \
     -only-testing:VirtualAndroidNextUITests/HomeUITests -only-testing:VirtualAndroidNextUITests/GuestFilesUITests \
-    VAN_CORE_DIR="$core"
+    -only-testing:VirtualAndroidNextUITests/GuestKeyboardUITests VAN_CORE_DIR="$core"
 if [ "$phase" = build ]; then
     rc=0
     "$timeout" 3600 xcodebuild "$@" -destination 'generic/platform=iOS' build-for-testing </dev/null \
@@ -150,6 +156,14 @@ if [ "$rc" = 0 ]; then
     done
     [ "$pinyin" = 0 ] || set -- "$@" --attached "$guest_test=composing" \
         --attached "$guest_test=composition committed" --not-noted "$guest_test=no composition checked"
+    keyboard_test='GuestKeyboardUITests/testAndroidKeyboardByDefaultThenIOSAndBack()'
+    set -- "$@" --passed "$keyboard_test"
+    for a in "keyboard by default" "Android keyboard" "typed on the Android keyboard" "both keyboards" \
+        "keyboard in the settings" "iOS keyboard again" "Android keyboard again"; do
+        set -- "$@" --attached "$keyboard_test=$a"
+    done
+    [ "$pinyin" = 0 ] || set -- "$@" --attached "$keyboard_test=composition with the Android keyboard" \
+        --not-noted "$keyboard_test=no composition checked"
     "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$out/result.xcresult" "$@" \
         </dev/null || rc=1
 fi

@@ -128,7 +128,9 @@ Device tab with the image in English and Chinese;
 `LibraryUITests` on the synthetic repository, which the script copies into
 the app's container; and `GuestFilesUITests`, the Simulator's run of it
 with the picked files the script copies into the app's container (a text
-file, 64 MiB, `--files-apk`'s APK: the image's BasicDreams.apk);
+file, 64 MiB, `--files-apk`'s APK: the image's BasicDreams.apk); and
+`GuestKeyboardUITests`, the Simulator's run of it (with `--pinyin` and
+Apple's Pinyin the iPhone's current keyboard its composition checked);
 `app/README.md`, The guest on the iPhone) and
 `app/scripts/device-adb-network-test.sh build|run <dir>` (ADB over the
 network with the Mac's Google adb as the computer on the iPhone's Wi-Fi:
