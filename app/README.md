@@ -1680,7 +1680,9 @@ open panel, the switch back to the iOS keyboard during the run), as they
 were before the Android keyboard became the default: since then
 `GuestKeyboardUITests` (the default shown and applied, the iOS keyboard,
 back to Android) and `GuestUITests`' iOS keyboard chosen before Start
-are type-checked only, not run; except
+are type-checked only, not run, and so are both keyboards' compositions
+in the guest screen's safe area (the display edge to edge) and the
+footnotes naming Install APK…; except
 `GuestBridgesUITests`, which fails at its vibration step on this tree
 (it waits for the `guest.subtitle` identifier, which the guest screen
 no longer has), so `test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`
