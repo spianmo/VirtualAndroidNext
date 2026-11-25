@@ -760,11 +760,16 @@ std::string haptics_overlay_install_command()
 std::string haptics_overlay_enable_command()
 {
     // OverlayManagerService learns of an installed package after pm
-    // returned: up to 5 s for it to list the overlay
+    // returned: up to 5 s for it to list the overlay. LatinIME reads the
+    // value once per process: am stop-app ends its process, never a
+    // force-stop, whose PACKAGE_RESTARTED InputMethodManagerService takes
+    // for the loss of the selected input method (it clears the selection
+    // and chooses a default input method and subtype anew); after a stop
+    // it binds LatinIME's next process, the selection as it was
     const std::string list = std::string("cmd overlay list ") + kLatinIme;
     return std::string("i=0; while [ $i -lt 20 ] && ! ") + list + " | grep -q ' " + kHapticsOverlay +
            "$'; do sleep 0.25; i=$((i + 1)); done; cmd overlay enable --user 0 " + kHapticsOverlay +
-           " 2>&1 && am force-stop " + kLatinIme + " 2>&1; echo '~'; " + list + " 2>&1";
+           " 2>&1 && am stop-app " + kLatinIme + " 2>&1; echo '~'; " + list + " 2>&1";
 }
 
 GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing)

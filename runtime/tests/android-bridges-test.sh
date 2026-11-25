@@ -109,8 +109,13 @@
 #            warning; runtime/README.md, Host bridges: only oneshot and
 #            step waveforms reach the host); the keyboard haptics overlay:
 #            the runtime installed and enabled it on the fresh data (cmd
-#            overlay list: [x]), and 4 key presses on LatinIME's soft
-#            keyboard (shown in Settings' search field with
+#            overlay list: [x]) and ended LatinIME's process without
+#            Android's input method settings written from the overlay's
+#            install on (the secure table's history in dumpsys settings:
+#            a force-stop of LatinIME, the selected input method, makes
+#            InputMethodManagerService choose it anew), and 4 key
+#            presses on LatinIME's soft keyboard (shown in Settings'
+#            search field with
 #            show_ime_with_hard_keyboard 1, put through the shell once the
 #            runtime's keyboard made its boot decision and restored after)
 #            are each a 12 ms step forwarded to the input devices and a
@@ -145,7 +150,10 @@
 #            shell's still and the host's keyboard sets it back to 0, then
 #            adbd is the shell's again (unroot:); Android's input method
 #            selection (default_input_method, enabled_input_methods) is
-#            the same at the stage's end as after the first decision. A
+#            the same at the stage's end as after the first decision. The
+#            stage begins once the runtime's job for the keyboard haptics
+#            overlay is done (its stop of LatinIME closes a keyboard shown
+#            then for a moment). A
 #            start with the default or the host's checks it, guest, host;
 #            one with the guest's guest, host. Camera2 is started again by
 #            a later stage
@@ -724,7 +732,7 @@ stage_vibrate() {
 # runtime's install on the fresh data, then LatinIME's key presses at the
 # host as 12 ms steps
 keyboard_haptics() {
-	local t ime frame x keys=4 prev overlay=org.virtualandroidnext.latinime.haptics
+	local t ime frame x keys=4 prev apk since now zone up overlay=org.virtualandroidnext.latinime.haptics
 	t=$(( $(date +%s) + 180 ))
 	until grep -q "^van-rt: android: guest overlay $overlay installed and enabled (the guest's data had none)" \
 		"$logs/runtime.log"; do
@@ -739,6 +747,24 @@ keyboard_haptics() {
 	adb 'cmd overlay list com.android.inputmethod.latin' >"$out/overlays-latin.txt"
 	grep -q "^\[x\] $overlay\$" "$out/overlays-latin.txt" ||
 		fail "the overlay is not enabled: $(tr '\n' ' ' <"$out/overlays-latin.txt")"
+	# Android's input method settings not written from the overlay's
+	# install on (its APK's time, in the guest's seconds since the epoch:
+	# its enable and LatinIME's stop came after it), as
+	# InputMethodManagerService writes them within a second of a
+	# force-stop of the selected input method's package; the history's
+	# times have no zone (bridges-check.py ime-writes)
+	apk=$(adb "pm path $overlay" | tr -d '\r' | sed -n 's/^package://p' | head -n 1)
+	since=$(adb "stat -c %Y $apk" | tr -d '\r\n')
+	case $since in ''|*[!0-9]*) fail "no time of the overlay's APK ($apk): '$since'" ;; esac
+	sleep 2
+	adb 'dumpsys settings' >"$out/settings-overlay.txt"
+	read -r now zone up <<<"$(adb 'echo $(date +%s) $(date +%z) $(cut -d" " -f1 /proc/uptime)' | tr -d '\r')"
+	python3 -I -B "$check" ime-writes "$out/settings-overlay.txt" --since "$since" --now "$now" --uptime "$up" \
+		--zone "$zone" || fail "the overlay's install wrote Android's input method settings"
+	# LatinIME's exits, the latest first (the stop's: USER REQUESTED, STOP APP)
+	adb 'dumpsys activity exit-info com.android.inputmethod.latin' >"$out/exit-info-latin.txt"
+	grep -m 2 -o 'reason=[0-9]* ([A-Z_ ]*) subreason=[0-9]* ([A-Z_ ]*)' "$out/exit-info-latin.txt" |
+		sed 's/^/android-bridges-test: vibrate: an exit of LatinIME: /' || true
 	# the soft keyboard with the virtio keyboard attached: the guest's
 	# setting for it, restored after the stage; only once the runtime's
 	# keyboard made its boot decision on it (every keyboard logs one; a
@@ -970,11 +996,26 @@ ime_selection() {
 	adb 'settings get secure default_input_method; settings get secure enabled_input_methods' | tr -d '\r'
 }
 
+# The runtime's job for the keyboard haptics overlay done (the host
+# vibrates: it runs on every boot), its outcome logged: its stop of
+# LatinIME closes a keyboard shown then for a moment
+overlay_done() {
+	local t
+	t=$(( $(date +%s) + 240 ))
+	until grep -E -q '^van-rt: android: guest overlay org\.virtualandroidnext\.latinime\.haptics( installed and enabled | enabled \(installed|: enabled in the guest|: version [0-9]+, disabled| not installed|: not installed after)' \
+		"$logs/runtime.log"; do
+		alive
+		before "$t" || fail "keyboard: no outcome of the runtime's keyboard haptics overlay within 240 s"
+		sleep 2
+	done
+}
+
 stage_keyboard() {
 	local selection now
 	# the Settings search comes to the front: a later stage starts Camera2
 	# again
 	camera_on=0
+	overlay_done
 	case $keyboard in
 	guest)
 		# the start's: 1 once the boot completed

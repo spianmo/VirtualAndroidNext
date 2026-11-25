@@ -279,8 +279,9 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
 // and enabled. Only the job that installed it enables a disabled one: a
 // later try of it, with installing (an earlier try sent the install, whose
 // answer may have been lost), enables the overlay it finds disabled. An
-// enable is followed by a stop of LatinIME (am force-stop), which reads
-// the value once per process, and a read back.
+// enable is followed by a stop of LatinIME's process (am stop-app), which
+// reads the value once per process, and a read back; never a force-stop,
+// after which InputMethodManagerService chooses the input method anew.
 inline constexpr const char* kLatinIme = "com.android.inputmethod.latin";
 inline constexpr const char* kHapticsOverlay = "org.virtualandroidnext.latinime.haptics";
 inline constexpr unsigned kHapticsOverlayVersion = 1;

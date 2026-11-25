@@ -3,12 +3,16 @@
 """No tracked source changes Android's input method selection.
 
 The runtime and the app never write Settings.Secure default_input_method,
-enabled_input_methods or the input method subtypes, and never run the
-guest's `ime` command (enable, disable, set, reset): an input method the
-user installs and picks in Android stays theirs (runtime/README.md, Guest
-settings; app/README.md, Keyboard). Production sources (everything outside
-a tests/ or Tests/ directory) do not name those settings at all; tests may
-read them (`settings get`) to check that they did not change. C, C++,
+enabled_input_methods or the input method subtypes, never run the guest's
+`ime` command (enable, disable, set, reset) and never force-stop an input
+method's package (`am force-stop`: InputMethodManagerService takes that of
+the selected input method for its loss and chooses a default input method
+and subtype anew; `am stop-app` ends a process without it): an input
+method the user installs and picks in Android stays theirs
+(runtime/README.md, Guest settings; app/README.md, Keyboard). Production
+sources (everything outside a tests/ or Tests/ directory) do not name those
+settings at all; tests may read them (`settings get`) to check that they
+did not change, and force-stop no input method either. C, C++,
 Objective-C and Swift sources are scanned with their comments removed,
 Python and shell scripts with their # comments removed. A self-test of the
 rules on made-up lines runs first.
@@ -30,6 +34,10 @@ SETTINGS = re.compile(
 WRITE = re.compile(r"(?<![A-Za-z0-9_])(put|delete|reset|insert|update|putString|putInt)(?![A-Za-z0-9_])")
 READ = re.compile(r"(?<![A-Za-z0-9_])settings\s+get(?![A-Za-z0-9_])")
 IME = re.compile(r"(?<![A-Za-z0-9_])ime\s+(enable|disable|set|reset)(?![A-Za-z0-9_])")
+# a force-stop on a line that names an input method's package (LatinIME,
+# the images' keyboard, by its package or the runtime's constant for it)
+FORCE_STOP = re.compile(r"(?<![A-Za-z0-9_-])force-stop(?![A-Za-z0-9_-])")
+IME_PACKAGE = re.compile(r"inputmethod|latinime", re.I)
 EXEMPT_PREFIXES = ("third_party/", "kernel/patches/")
 SELF = "tools/lint/check_input_method.py"
 BLOCK = re.compile(r"/\*.*?\*/", re.S)
@@ -55,6 +63,8 @@ def problems(rel: str, text: str, suffix: str) -> list[str]:
     for n, line in enumerate(strip(text, suffix).splitlines(), 1):
         if IME.search(line):
             out.append(f"{rel}:{n}: runs the guest's ime command")
+        if FORCE_STOP.search(line) and IME_PACKAGE.search(line):
+            out.append(f"{rel}:{n}: force-stops an input method (Android then chooses the input method anew)")
         m = SETTINGS.search(line)
         if not m:
             continue
@@ -81,6 +91,12 @@ def self_test() -> list[str]:
         ("runtime/scripts/x.py", "run('settings get secure default_input_method')", ".py", 1),
         ("runtime/android/x.cpp", '"settings put secure show_ime_with_hard_keyboard 1"', ".cpp", 0),
         ("runtime/android/x.cpp", "bool time_set = true; // lifetime", ".cpp", 0),
+        ("runtime/android/x.cpp", '" 2>&1 && am force-stop " + kLatinIme + " 2>&1"', ".cpp", 1),
+        ("runtime/android/x.cpp", '" 2>&1 && am stop-app " + kLatinIme + " 2>&1"', ".cpp", 0),
+        ("runtime/android/x.cpp", "// never a force-stop of kLatinIme", ".cpp", 0),
+        ("runtime/tests/x.sh", "adb 'am force-stop com.android.inputmethod.latin'", ".sh", 1),
+        ("runtime/tests/x.sh", "adb 'am force-stop com.android.dialer'", ".sh", 0),
+        ("app/Tests/UI/X.swift", 'GuestAdb.shell(port: p, "am force-stop com.android.inputmethod.latin")', ".swift", 1),
     ]
     bad = []
     for rel, line, suffix, want in cases:

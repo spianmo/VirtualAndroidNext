@@ -1092,7 +1092,10 @@ runtime's.
   start's keyboard and each change.
 - Android's input method selection is never changed: neither the app
   nor the runtime writes `default_input_method` or
-  `enabled_input_methods` or runs `ime enable`/`ime set`
+  `enabled_input_methods`, runs `ime enable`/`ime set` or force-stops
+  LatinIME, after which Android would choose its input method anew (the
+  haptics overlay's install ends LatinIME's process with `am stop-app`:
+  a keyboard shown then closes and comes back from its next process)
   (`repository-input-method-selection` checks every source). An input
   method the user installs in Android and picks in Android's settings
   stays theirs, and `show_ime_with_hard_keyboard` = 1 lets its view show

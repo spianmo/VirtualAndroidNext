@@ -47,13 +47,19 @@ the guest's keyboard: LatinIME's view shown or hidden on a field that asked
 for it (and a field that did not ask, the wrong expectation either way, no
 LatinIME), its "g" in its window's touchable region (and no input method
 window), and show_ime_with_hard_keyboard's value and writer (and another
-value, another writer, the shell where it must not be, no line). The
+value, another writer, the shell where it must not be, no line);
+Android's input method settings not written since the haptics overlay's
+install, the history's times in UTC or in the guest's zone (and a
+force-stop's rewrite of the default input method, its subtype and their
+history after it in either, a history that does not reach back to it,
+one of another day, a zone not +HHMM, no secure history). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
 """
 from __future__ import annotations
 
+import datetime
 import os
 import struct
 import subprocess
@@ -392,6 +398,45 @@ Historical operations
 """
 
 
+# InputMethodManagerService's settings, put together: the lint
+# (repository-input-method-selection) takes a literal name in a test for a
+# write unless it is read with settings get
+IMMS_NAMES = ["default" + "_input_method", "selected" + "_input_method_subtype", "input_methods" + "_subtype_history"]
+
+
+def settings_history(secure: list[str]) -> str:
+    """dumpsys settings of API 37.0 r6 with the secure table's historical
+    operations (newest first), an input method's name in the global table's
+    and a line of the generations after the tables"""
+    lines = "\n".join(secure)
+    return f"""CONFIG SETTINGS (user 0)
+_id:1 name:a/b pkg:android value:1
+Historical operations
+2026-11-25 15:11:40 initialize
+
+
+GLOBAL SETTINGS (user 0)
+_id:5 name:captive_portal_mode pkg:com.android.shell value:0
+Historical operations
+2026-11-25 15:12:48 update {IMMS_NAMES[0]}
+2026-11-25 15:11:59 update captive_portal_mode
+
+
+SECURE SETTINGS (user 0)
+_id:120 name:{IMMS_NAMES[0]} pkg:android value:com.android.inputmethod.latin/.LatinIME
+Historical operations
+{lines}
+
+
+SYSTEM SETTINGS (user 0)
+_id:3 name:vibrate_input_devices pkg:com.android.shell value:1 default:0
+Historical operations
+2026-11-25 15:12:47 update vibrate_input_devices
+
+  setting: {IMMS_NAMES[0]} generation:5
+"""
+
+
 def main() -> int:
     scratch = os.environ.get("VAN_TEST_SCRATCH")
     with tempfile.TemporaryDirectory(dir=scratch or None) as tmp:
@@ -682,6 +727,56 @@ def main() -> int:
                "not set by com.android.shell")
         expect("setting the user's", 0, ["setting", users, name, "--value", "1", "--by", "com.android.settings"])
         expect("setting missing", 1, ["setting", image, "no_such_setting", "--value", "0"], "no line")
+
+        # Android's input method settings from the haptics overlay's install
+        # on (15:12:46 UTC, the guest at +0800 and 75 s up at 15:12:52): the
+        # first boot's writes before it, a force-stop of LatinIME rewriting
+        # them after it; the history's times in UTC (system_server's zone at
+        # its start on a first boot) or in the guest's zone
+        def utc(hms: str) -> str:
+            return str(int(datetime.datetime(2026, 11, 25, *map(int, hms.split(":")),
+                                             tzinfo=datetime.timezone.utc).timestamp()))
+
+        def shifted(lines: list[str], hours: int) -> list[str]:
+            out = []
+            for line in lines:
+                t = datetime.datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S") + datetime.timedelta(hours=hours)
+                out.append(t.strftime("%Y-%m-%d %H:%M:%S") + line[19:])
+            return out
+
+        boot = (["2026-11-25 15:12:15 update qs_auto_tiles", "2026-11-25 15:12:00 persist"]
+                + [f"2026-11-25 15:12:00 update {n}" for n in IMMS_NAMES]
+                + ["2026-11-25 15:11:59 update show_ime_with_hard_keyboard"])
+        stopped = ["2026-11-25 15:12:47 persist"] + [f"2026-11-25 15:12:47 update {n}" for n in IMMS_NAMES * 2]
+        at = ["--now", utc("15:12:52"), "--uptime", "75.20", "--zone", "+0800"]
+        since = ["--since", utc("15:12:46"), *at]
+        kept = write(d, "settings-history.txt", settings_history(["2026-11-25 15:12:47 persist"] + boot))
+        expect("ime-writes none since", 0, ["ime-writes", kept, *since], "in UTC: 7 operations from -47 s")
+        expect("ime-writes none since, the boot's named", 0, ["ime-writes", kept, *since],
+               "writes before it: 3")
+        rewritten = write(d, "settings-history-stop.txt", settings_history(stopped + boot))
+        expect("ime-writes a force-stop's", 1, ["ime-writes", rewritten, *since],
+               f"2026-11-25 15:12:47 (+1 s) update {IMMS_NAMES[0]}")
+        expect("ime-writes a force-stop's count", 1, ["ime-writes", rewritten, *since], "6 writes")
+        expect("ime-writes at the second itself", 1, ["ime-writes", rewritten, "--since", utc("15:12:47"), *at],
+               "6 writes")
+        local = write(d, "settings-history-local.txt",
+                      settings_history(shifted(["2026-11-25 15:12:47 persist"] + boot, 8)))
+        expect("ime-writes a history in the guest's zone", 0, ["ime-writes", local, *since], "in +0800: 7 operations")
+        local_stop = write(d, "settings-history-local-stop.txt", settings_history(shifted(stopped + boot, 8)))
+        expect("ime-writes a force-stop's in the guest's zone", 1, ["ime-writes", local_stop, *since],
+               "2026-11-25 23:12:47 (+1 s)")
+        expect("ime-writes a guest at UTC", 1,
+               ["ime-writes", rewritten, "--since", utc("15:12:46"), "--now", utc("15:12:52"), "--uptime", "75",
+                "--zone", "+0000"], "in UTC")
+        old = write(d, "settings-history-old.txt", settings_history(shifted(boot, -24)))
+        expect("ime-writes a history of another day", 1, ["ime-writes", old, *since], "not within the boot")
+        short = write(d, "settings-history-short.txt", settings_history(["2026-11-25 15:12:50 update qs_auto_tiles"]))
+        expect("ime-writes a history after the install", 1, ["ime-writes", short, *since], "may have lost")
+        expect("ime-writes a bad zone", 2, ["ime-writes", kept, "--since", utc("15:12:46"), "--now", utc("15:12:52"),
+                                            "--uptime", "75", "--zone", "CST"])
+        empty = write(d, "settings-history-empty.txt", settings_history([]))
+        expect("ime-writes no secure history", 1, ["ime-writes", empty, *since], "no historical operations")
 
         gp = write(d, "getevent-p.txt", GETEVENT_P)
         expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")

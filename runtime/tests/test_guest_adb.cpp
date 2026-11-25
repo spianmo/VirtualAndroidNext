@@ -42,8 +42,9 @@
 // said so; and not after a cancel or 3 failed reads. The keyboard haptics
 // overlay (ensure_haptics_overlay) against a model of the guest's packages
 // and overlays across boots: fresh data gets the APK (decoded from the
-// install command, byte for byte the embedded one), enabled and LatinIME
-// stopped; the next boot keeps it, a user's disable is kept (also of an
+// install command, byte for byte the embedded one), enabled and LatinIME's
+// process stopped (am stop-app, never a force-stop, which makes Android
+// choose the input method anew); the next boot keeps it, a user's disable is kept (also of an
 // older version), an older enabled version and reset data are installed
 // again; a later try of the job that sent the install (its answer lost,
 // or its enable failed) enables it, a later boot keeps it disabled; a
@@ -527,7 +528,8 @@ struct GuestPackages {
     bool install_lost = false;    // the install ran, its answer lost
     bool enable_takes = true;
     std::string apk;              // the last APK installed
-    int force_stops = 0;
+    int stops = 0;                // LatinIME's process ended (am stop-app)
+    int selection_resets = 0;     // a force-stop of LatinIME: Android chose the input method anew
     std::vector<std::string> commands;
 
     std::string overlays() const
@@ -586,7 +588,12 @@ struct GuestPackages {
         if (command == haptics_overlay_enable_command()) {
             if (installed && enable_takes) {
                 enabled = true;
-                force_stops++;
+                // LatinIME's process ended after the enable; a force-stop of
+                // the selected input method's package makes
+                // InputMethodManagerService clear the selection and choose
+                // a default anew
+                if (command.find(" && am stop-app " + std::string(kLatinIme) + " ") != std::string::npos) stops++;
+                if (command.find("force-stop") != std::string::npos) selection_resets++;
                 *out = "~\n" + overlays();
             } else {
                 *out = std::string("Error: Unable to enable unknown overlay ") + kHapticsOverlay + "\n~\n" + overlays();
@@ -1436,6 +1443,25 @@ TEST(haptics_overlay_apk_embedded)
     CHECK(install.find(" pm install -r -S " + std::to_string(apk.size()) + " ") != std::string::npos);
 }
 
+// The enable ends LatinIME's process with am stop-app, after the enable
+// succeeded, and never force-stops it: InputMethodManagerService takes a
+// force-stop of the selected input method's package (PACKAGE_RESTARTED)
+// for its loss, clears the selection and chooses a default input method
+// and subtype anew (runtime/README.md, Guest settings: the selection is
+// never changed)
+TEST(haptics_overlay_enable_keeps_the_input_method)
+{
+    const std::string enable = haptics_overlay_enable_command();
+    const std::string on = std::string("cmd overlay enable --user 0 ") + kHapticsOverlay + " 2>&1";
+    const std::string stop = std::string(" && am stop-app ") + kLatinIme + " 2>&1; echo '~'; ";
+    CHECK(enable.find(on + stop) != std::string::npos);
+    CHECK(enable.find("force-stop") == std::string::npos);
+    CHECK(enable.find("am kill") == std::string::npos && enable.find("am crash") == std::string::npos);
+    CHECK(enable.find("ime ") == std::string::npos && enable.find("input_method") == std::string::npos);
+    CHECK(enable.find("settings ") == std::string::npos);
+    CHECK(enable.find('\n') == std::string::npos);
+}
+
 TEST(haptics_overlay_once_per_data)
 {
     using Outcome = GuestOverlay::Outcome;
@@ -1447,12 +1473,13 @@ TEST(haptics_overlay_once_per_data)
     CHECK(r.outcome == Outcome::Installed && r.detail.empty() && r.install_sent);
     CHECK(guest.commands == Cmds({"read", "install", "enable"}));
     CHECK(guest.apk == apk);
-    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.force_stops == 1);
+    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.stops == 1);
+    CHECK(guest.selection_resets == 0);
     // the next boots of the same data: read only, kept
     for (int i = 0; i < 2; i++) {
         r = guest.boot();
         CHECK(r.outcome == Outcome::Kept && !r.install_sent);
-        CHECK(guest.commands == Cmds({"read"}) && guest.force_stops == 1);
+        CHECK(guest.commands == Cmds({"read"}) && guest.stops == 1);
     }
     // a user's disable (cmd overlay disable): kept, at every later boot,
     // nothing installed or enabled; also of an older version
@@ -1462,7 +1489,7 @@ TEST(haptics_overlay_once_per_data)
         guest.version = v;
         r = guest.boot();
         CHECK(r.outcome == Outcome::Disabled && r.detail == std::to_string(v) && !r.install_sent);
-        CHECK(guest.commands == Cmds({"read"}) && !guest.enabled && guest.apk.empty() && guest.force_stops == 1);
+        CHECK(guest.commands == Cmds({"read"}) && !guest.enabled && guest.apk.empty() && guest.stops == 1);
     }
     // ... the user's enable again: kept enabled
     guest.version = kHapticsOverlayVersion;
@@ -1474,7 +1501,8 @@ TEST(haptics_overlay_once_per_data)
     r = guest.boot();
     CHECK(r.outcome == Outcome::Installed && r.detail == std::to_string(kHapticsOverlayVersion - 1));
     CHECK(guest.commands == Cmds({"read", "install", "enable"}) && guest.apk == apk);
-    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.force_stops == 2);
+    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.stops == 2);
+    CHECK(guest.selection_resets == 0);
     // a data reset (no overlay any more): installed again
     guest.installed = guest.enabled = false;
     guest.apk.clear();
@@ -1491,7 +1519,7 @@ TEST(haptics_overlay_once_per_data)
     other.same_signer = false;
     r = other.boot();
     CHECK(r.outcome == Outcome::Skipped && r.detail.find("not signed with AOSP's test key") != std::string::npos);
-    CHECK(other.commands == Cmds({"read", "install"}) && !other.installed && !other.force_stops);
+    CHECK(other.commands == Cmds({"read", "install"}) && !other.installed && !other.stops);
     // the read does not run: nothing done, the next try does it
     GuestPackages failing;
     failing.read_fails = true;
@@ -1516,7 +1544,7 @@ TEST(haptics_overlay_once_per_data)
     stuck.enable_takes = false;
     r = stuck.boot();
     CHECK(r.outcome == Outcome::Failed && r.detail.find("enabling it gave 'Error: Unable to enable") == 0);
-    CHECK(r.install_sent && stuck.installed && !stuck.enabled && !stuck.force_stops);
+    CHECK(r.install_sent && stuck.installed && !stuck.enabled && !stuck.stops);
     stuck.enable_takes = true;
     r = stuck.boot(true);
     CHECK(r.outcome == Outcome::Enabled && stuck.commands == Cmds({"read", "enable"}) && stuck.enabled);

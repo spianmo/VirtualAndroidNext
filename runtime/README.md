@@ -1298,7 +1298,14 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   InputManager's warning that input devices do not support it (the
   documented limit); the runtime installed and enabled the keyboard
   haptics overlay on the fresh data (its log line; `cmd overlay list
-  com.android.inputmethod.latin` shows it `[x]`), and 4 taps on letter
+  com.android.inputmethod.latin` shows it `[x]`) without a write of
+  Android's input method settings from the overlay's install on (every
+  Settings.Secure name with `input_method` in it, in the secure table's
+  history of `dumpsys settings` from the time of the overlay's APK on,
+  the history's times read in UTC or the guest's zone, whichever puts
+  them in the boot: system_server's zone at its start, UTC on a first
+  boot; a force-stop of LatinIME, the selected input method, would
+  make InputMethodManagerService write the selection anew), and 4 taps on letter
   keys of LatinIME's soft keyboard (in Settings' search field,
   `show_ime_with_hard_keyboard` 1 for the stage, put through the shell
   once the runtime's keyboard logged its boot decision and restored
@@ -1308,7 +1315,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   to the input devices (`dumpsys vibrator_manager`), and a 12 ms call of
   the host's `vibrate()`;
 - keyboard (the start's keyboard from `--keyboard`, default the
-  default): on the Settings search field, focused and tapped (its
+  default), once the runtime logged the haptics overlay's outcome (its
+  stop of LatinIME closes a keyboard shown then for a moment): on the
+  Settings search field, focused and tapped (its
   activity started again while it is not resumed: a young system kills
   its process when a provider it depends on dies), never chosen the
   fresh instance's `show_ime_with_hard_keyboard` is the image's 0
@@ -1389,7 +1398,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
-host call too few or of amplitude 0; the soft keyboard's area: its
+host call too few or of amplitude 0; the input method settings': a
+force-stop's writes of the default input method, its subtype and their
+history after the overlay's install, a history that does not reach back
+to it; the soft keyboard's area: its
 window's touchable region, not its whole-screen frame, and a hidden
 keyboard's bar or no region refused; the Wi-Fi's: another SSID, no
 lease, another default network, a cut body, a failed external fetch, an
@@ -1424,7 +1436,8 @@ tries, and a join sent once; a network not among the saved ones, or a
 dump without their block, said so; nothing after a cancel or 3 failed
 reads), and the haptics overlay against a model of the guest's packages
 and overlays across boots (fresh data installed, the embedded APK byte
-for byte, and enabled with LatinIME stopped; kept at the next boots; a
+for byte, and enabled with LatinIME's process stopped by `am stop-app`
+after the enable, never a force-stop; kept at the next boots; a
 user's disable kept, also of an older version; installed again over an
 older enabled version and after a data reset; skipped without LatinIME
 or where pm refuses its signer; a failed read, install or enable leaves
@@ -1498,15 +1511,21 @@ cutout's overlays have a record on the host (`<instance>/guest-cutout`).
 | Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch); written only where the guest's data never had it | kept, also in runs without the uplink; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
 | the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
-| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew |
 | Settings.Secure `show_ime_with_hard_keyboard` 1 (Android's input method, LatinIME on the stock images, shows its view on a focused field although the board's virtio keyboard is a hardware keyboard) | the guest's keyboard (`van_vm_host.keyboard` `VAN_VM_KEYBOARD_GUEST`, `van_vm_set_keyboard()`): in the app by default (every device whose keyboard the user did not choose) and with the Android keyboard chosen; written unless the value is 1 already (whoever wrote it), one decision command at each boot and at once on a change during the run; never read or written with `VAN_VM_KEYBOARD_DEFAULT`, the runtime's default for an embedder that does not choose (the macOS viewer) | undone only by the host's keyboard (`VAN_VM_KEYBOARD_HOST`, the app's iOS keyboard chosen): 0 where the value is 1 written by `com.android.shell` (the runtime's own, or a user's `adb shell settings put`); another writer's 1 (root, an app holding WRITE_SECURE_SETTINGS, Settings where it offers the toggle) and any 0 kept; nothing recorded on the host (SettingsProvider names each value's writer) | by the user, only for the keyboard option (the app's Android keyboard); as the app's default by the user's decision of 2026-11-25 | LatinIME's view covers the display's lower part on every focused field (Back hides it until the next focus); it types Latin letters only (Chinese: the iOS keyboard from the panel, or an input method the user installs in Android and picks there); the iOS keyboard sets a user's own shell-written 1 back to 0; Android's input method selection is never changed |
 | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) | by the user, for Fit this screen's display cutout (the app names them: app/README.md, Guest screen) | at most one more guest boot (`svc power reboot`) on a boot whose overlays came too late for it; the record `<instance>/guest-cutout` on the host; only overlays a boot named are changed, never Developer options' Display cutout choices or another overlay |
 | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo | with the display cutout's overlays | the framework's overlays applied again (the window manager's and every process's configuration; no activity is relaunched) |
 
 No input method selection is changed: the runtime never writes
 `default_input_method`, `enabled_input_methods` or the input method
-subtypes and never runs the guest's `ime` command (enable, disable, set;
-`repository-input-method-selection` checks every source), so an input
+subtypes, never runs the guest's `ime` command (enable, disable, set)
+and never force-stops an input method's package (InputMethodManagerService
+takes a force-stop of the selected input method's package, its
+`PACKAGE_RESTARTED`, for the input method's loss and writes the selection
+anew: it clears it and chooses a default input method and subtype;
+`am stop-app`, the haptics overlay's stop of LatinIME, ends the process
+without it; `repository-input-method-selection` checks every source;
+the bridges test's vibrate stage reads the settings' history), so an input
 method the user installs and picks in Android stays theirs, and
 `show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
 
@@ -1602,8 +1621,13 @@ does one read of each.
   signer, so pm's refusal for different certificates, an image whose
   LatinIME has another key, skips it); then enabled (after up to 5 s for
   OverlayManagerService to list it: `cmd overlay enable --user 0
-  <overlay> && am force-stop com.android.inputmethod.latin`, as LatinIME
-  reads the value once per process) and read back as `[x]`; a later try
+  <overlay> && am stop-app com.android.inputmethod.latin`, as LatinIME
+  reads the value once per process: the stop ends its process and
+  services without `PACKAGE_RESTARTED`, and InputMethodManagerService
+  binds LatinIME's next process with the selection as it was; a
+  force-stop would make it choose the input method anew; an `am`
+  without `stop-app` leaves LatinIME's process, which keeps the old
+  value until it ends) and read back as `[x]`; a later try
   of the job whose install was sent (also where its answer was lost)
   enables the overlay it finds disabled. The runtime
   log has `android: guest overlay <overlay> installed and enabled (the

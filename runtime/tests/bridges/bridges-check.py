@@ -186,10 +186,25 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         host's vibrate() calls of that duration after --before's, at an
         amplitude of 1..255; LatinIME's prebaked clicks (its key presses
         without the overlay) are counted and named
+    bridges-check.py ime-writes <dumpsys settings> --since EPOCH --now EPOCH --uptime S --zone +HHMM
+        Android's input method settings (each Settings.Secure name with
+        "input_method" in it: the default and the enabled input methods,
+        the subtypes and their history) not written from --since on (the
+        guest's seconds since the epoch): the secure table's historical
+        operations have no insert, update, delete or reset of one at or
+        after it, and reach back before it (SettingsProvider keeps only
+        the latest operations); the earlier writes (the first boot's) are
+        named. The history's times have no zone: system_server's at its
+        start, which on a first boot is UTC while the guest's (--zone,
+        date +%z) is set later; they are taken in UTC or --zone, whichever
+        puts every one of them between the boot (--now less --uptime, the
+        guest's /proc/uptime) and --now, each within 120 s; where both do,
+        a write after --since in either fails
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import math
 import re
@@ -1554,6 +1569,74 @@ def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, dur
     return rc
 
 
+HISTORY = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+)(?: (\S+))?$")
+
+
+def secure_history(text: str) -> list[tuple[str, str, str]]:
+    """The secure table's historical operations (time, operation, name)."""
+    table, history, out = None, False, []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(GLOBAL|SECURE|SYSTEM|CONFIG|SSAID) SETTINGS", line)
+        if m:
+            table, history = m.group(1), False
+            continue
+        if line.strip() == "Historical operations":
+            history = table == "SECURE"
+            continue
+        if not history:
+            continue
+        h = HISTORY.match(line.strip())
+        if h:
+            out.append((h.group(1), h.group(2), h.group(3) or ""))
+        else:
+            history = False  # its operations end at a blank line
+    return out
+
+
+def naive_epoch(t: str) -> int:
+    """A history time ("YYYY-MM-DD HH:MM:SS") read as UTC, in seconds."""
+    return int(datetime.datetime.strptime(t, "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=datetime.timezone.utc).timestamp())
+
+
+def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) -> int:
+    zone_s = zone_offset_s(zone)
+    history = secure_history(read_text(path))
+    if not history:
+        say("FAIL: no historical operations of the secure settings")
+        return 1
+    boot = now - uptime
+    fits = []
+    for offset in sorted({0, zone_s}):
+        epochs = [naive_epoch(t) - offset for t, _, _ in history]
+        if all(boot - 120 <= e <= now + 120 for e in epochs):
+            fits.append(offset)
+    if not fits:
+        say(f"FAIL: the history's times ({history[-1][0]} .. {history[0][0]}) are not within the boot "
+            f"in UTC or in {zone}")
+        return 1
+    rc = 0
+    for offset in fits:
+        name = "UTC" if offset == 0 else zone
+        timed = [(naive_epoch(t) - offset, t, op, n) for t, op, n in history]
+        writes = [h for h in timed if "input_method" in h[3] and h[2] in ("insert", "update", "delete", "reset")]
+        before = [h for h in writes if h[0] < since]
+        after = [h for h in writes if h[0] >= since]
+        oldest = min(h[0] for h in timed)
+        say(f"the secure settings' history in {name}: {len(history)} operations from {oldest - since:+d} s of "
+            f"--since; input method writes before it: {len(before)} "
+            f"({', '.join(sorted({h[3] for h in before})) or 'none'})")
+        if after:
+            for e, t, op, n in sorted(after):
+                say(f"FAIL: {t} ({e - since:+d} s) {op} {n}")
+            say(f"FAIL: {len(after)} writes of Android's input method settings at or after --since")
+            rc = 1
+        elif oldest >= since:
+            say(f"FAIL: the history begins {oldest - since:+d} s of --since, not before it: it may have lost a write")
+            rc = 1
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="op", required=True)
@@ -1668,6 +1751,12 @@ def main() -> int:
     p.add_argument("--before", required=True)
     p.add_argument("--count", type=int, default=4)
     p.add_argument("--duration", type=int, default=12)
+    p = sub.add_parser("ime-writes")
+    p.add_argument("dumpsys")
+    p.add_argument("--since", type=int, required=True)
+    p.add_argument("--now", type=int, required=True)
+    p.add_argument("--uptime", type=float, required=True)
+    p.add_argument("--zone", required=True)
     p = sub.add_parser("bluetooth-on")
     p.add_argument("dumpsys")
     p = sub.add_parser("bluetooth-enable")
@@ -1724,6 +1813,8 @@ def main() -> int:
             return check_ime_frame(a.dumpsys)
         if a.op == "keyboard-haptics":
             return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
+        if a.op == "ime-writes":
+            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1)
         if a.op == "uwb":
