@@ -954,9 +954,13 @@ stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
 `wifi.backend = slirp`, which the boot test passes as libvan_vm does),
-and a `vibrate` that logs each call with the host's realtime, and a
-fingerprint touch of half a second (`fingerprint_touch()`) each time the
-file `VAN_BRIDGES_FINGER_FILE` names appears, with the finger it names;
+and a `vibrate` that logs each call with the host's realtime, and the
+guest's fingerprint requests answered as the app answers them after Face
+ID (`fingerprint_request`: an authenticate one touch of half a second
+(`fingerprint_touch()`) half a second after it began, with the finger
+`VAN_BRIDGES_FINGER_FILE` names then (1 without it), and no other for that
+request; an enroll touched with finger 1, half a second down and a second
+lifted, until it ends);
 its
 callbacks keep vm.h's rules (no I/O: its feeder thread writes their
 lines). The bridges boot test
@@ -1032,14 +1036,17 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
   (`getevent -t`) shows each rumble's play;
-- fingerprint: the guest's fingerprint HAL (`fingerprint-service.ranchu`)
-  on the runtime's touches: with a PIN set (`locksettings set-pin`),
-  Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`: its PIN
-  check, its introduction, then finger 1 touched whenever it asks) ends
-  within 240 s with one print in `dumpsys fingerprint`; on the lock screen
-  finger 2 is rejected (the HAL's `onAuthenticationFailed`, the keyguard
-  stays) and finger 1 unlocks within 10 s (`onAuthenticationSucceeded`);
-  the PIN is cleared after it;
+- fingerprint: the guest's fingerprint requests at the host and its
+  answers, no touch of the test's own: with a PIN set (`locksettings
+  set-pin`), Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`:
+  its PIN check, its introduction) ends within 240 s with one print in
+  `dumpsys fingerprint`, the host having heard `enroll` and its end and
+  touched by itself, no `authenticate`; the display off: no request while
+  the guest sleeps; on: `authenticate` within 15 s, answered once with
+  finger 2 (the HAL's `onAuthenticationFailed`, the keyguard stays, no
+  second touch); off (`none`) and on (`authenticate`) again, answered with
+  finger 1: unlocked within 15 s (`onAuthenticationSucceeded`) and the
+  request ended (`none`); the PIN is cleared after it;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
