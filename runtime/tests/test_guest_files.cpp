@@ -1,0 +1,1159 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// runtime-guest-files: the guest's files through its adbd
+// (android/guest_files.h). The sync protocol's records written out by
+// hand as SYNC.TXT frames them (requests, DATA chunks, DONE; stat and
+// entry records of v1 and v2, a listing's DONE, RECV's chunks and FAIL,
+// SEND's OKAY and FAIL), split at every byte; paths (/sdcard, "..", a
+// NUL), the shell's quoting, df's and pm's output. Then the operations
+// over a virtio-vsock device driven as Linux's driver drives it
+// (devices/tests/support) with a fake adbd on the guest's port 5555 that
+// serves "sync:" from an in-memory file system and "shell:" by a small
+// interpreter of the commands' forms (their single-quoted paths read back
+// as sh reads them): listings with names of spaces, quotes, newlines and
+// CJK, a link followed, a size over 4 GiB (v2) and the v1 records of a
+// banner without stat_v2/ls_v2; a folder the shell user cannot read; a
+// push of 1.5 MiB and its pull byte for byte, progress to the total, never
+// two WRTEs in flight; FAILs passed on; names the storage refuses (the
+// final rename fails, no partial file stays: the fake runs the commands'
+// branches as written), a SEND over adbd's 1024 bytes refused before it
+// goes; mkdir, rename (refused over an existing name), remove (a long one
+// kept going by its heartbeat, one that leaves something), free space, the
+// writes outside the storage refused; an install (the copy in
+// /data/local/tmp removed by the command's own rm, the package found by its
+// new path, its version), a refused one with pm's code;
+// a cancel from the progress, a stop of the run and a silent guest each
+// ending an operation within its bound; no run: refused at once.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <random>
+#include <string>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#include "check.h"
+#include "fake_guest.h"
+#include "guest_adb.h"
+#include "guest_files.h"
+#include "van/devices/irq.h"
+#include "van/devices/virtio/mmio_transport.h"
+#include "van/devices/virtio/vsock.h"
+#include "vsock_guest.h"
+
+using namespace van::runtime::android;
+namespace fs = van::runtime::android::files;
+namespace dv = van::devices::virtio;
+namespace vs = van::devices::virtio::vsock;
+using van_test::GuestVsock;
+using van_test::VsockPacket;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+std::string le32(uint32_t v)
+{
+    std::string s;
+    for (int i = 0; i < 4; i++) s.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+    return s;
+}
+
+std::string le64(uint64_t v) { return le32(static_cast<uint32_t>(v)) + le32(static_cast<uint32_t>(v >> 32)); }
+
+uint32_t rd32(const std::string& s, size_t at)
+{
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) v |= uint32_t{static_cast<uint8_t>(s[at + static_cast<size_t>(i)])} << (8 * i);
+    return v;
+}
+
+std::string tag(const char* id) { return std::string(id, 4); }
+
+// SYNC.TXT's records, the oracle
+std::string stat_v1(uint32_t mode, uint32_t size, uint32_t mtime)
+{
+    return tag("STAT") + le32(mode) + le32(size) + le32(mtime);
+}
+std::string stat_v2(const char* id, uint32_t error, uint32_t mode, uint64_t size, int64_t mtime)
+{
+    return tag(id) + le32(error) + le64(1) + le64(2) + le32(mode) + le32(1) + le32(2000) + le32(2000) + le64(size) +
+           le64(static_cast<uint64_t>(mtime)) + le64(static_cast<uint64_t>(mtime)) + le64(static_cast<uint64_t>(mtime));
+}
+std::string dent_v1(const std::string& name, uint32_t mode, uint32_t size, uint32_t mtime)
+{
+    return tag("DENT") + le32(mode) + le32(size) + le32(mtime) + le32(static_cast<uint32_t>(name.size())) + name;
+}
+std::string dent_v2(const std::string& name, uint32_t error, uint32_t mode, uint64_t size, int64_t mtime)
+{
+    return tag("DNT2") + le32(error) + le64(1) + le64(2) + le32(mode) + le32(1) + le32(2000) + le32(2000) +
+           le64(size) + le64(static_cast<uint64_t>(mtime)) + le64(static_cast<uint64_t>(mtime)) +
+           le64(static_cast<uint64_t>(mtime)) + le32(static_cast<uint32_t>(name.size())) + name;
+}
+std::string done_v1() { return tag("DONE") + std::string(16, '\0'); }
+std::string done_v2() { return tag("DONE") + std::string(72, '\0'); }
+
+// ---- a guest: its vsock and a fake adbd ----
+
+struct Rig {
+    van_test::FakeGuest guest{16 << 20};
+    van::devices::IrqController irqs;
+    dv::VirtioVsock vsock;
+    dv::VirtioMmioTransport transport{guest.memory, van::devices::IrqLine(&irqs, 96), &vsock};
+    GuestVsock g{transport, guest};
+};
+
+struct Node {
+    uint32_t mode = 0;
+    std::string data;
+    int64_t mtime = 1700000000;
+    std::string target;     // a link's
+    uint64_t size = 0;      // a stand-in size (data empty)
+    bool readable = true;   // the shell user lists it
+};
+
+// sh's reading of single-quoted words: the arguments of a command line
+std::vector<std::string> words(const std::string& line)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    bool in_word = false, quoted = false;
+    for (size_t i = 0; i < line.size(); i++) {
+        const char c = line[i];
+        if (quoted) {
+            if (c == '\'') {
+                quoted = false;
+            } else {
+                cur += c;
+            }
+            continue;
+        }
+        if (c == '\'') {
+            quoted = true;
+            in_word = true;
+        } else if (c == '\\' && i + 1 < line.size()) {
+            cur += line[++i];
+            in_word = true;
+        } else if (c == ' ' || c == ';') {
+            if (in_word) out.push_back(cur);
+            cur.clear();
+            in_word = false;
+            if (c == ';') out.push_back(";");
+        } else {
+            cur += c;
+            in_word = true;
+        }
+    }
+    if (in_word) out.push_back(cur);
+    return out;
+}
+
+class FakeAdbd {
+public:
+    bool v2 = true;
+    bool silent = false;         // answers nothing after the connection
+    bool stall_recv = false;     // a RECV gets no answer
+    uint32_t wrte_max = 100000;  // its WRTEs' payload (over a vsock packet)
+    std::chrono::milliseconds ack_delay{0};  // before it OKAYs a host WRTE
+    std::chrono::milliseconds rm_entry_time{0};  // rm -rf's time per entry
+    std::string undeletable;                     // rm -rf leaves what is below it
+    std::map<std::string, Node> files;
+    std::vector<std::string> commands;  // the shell's
+    std::string pm_install = "Success\n";
+    std::string package_after;          // the package pm install adds
+    unsigned double_wrtes = 0;          // host WRTEs before the last one's OKAY
+    unsigned connections = 0;
+
+    FakeAdbd()
+    {
+        add_dir("/storage/emulated/0");
+        add_dir("/data/local/tmp");
+        packages_["com.android.settings"] = "/system/priv-app/Settings/Settings.apk";
+    }
+
+    void add_dir(const std::string& p) { files[p] = Node{S_IFDIR | 0771, {}, 1700000000, {}, 0, true}; }
+    void add_file(const std::string& p, const std::string& data, int64_t mtime = 1700000001)
+    {
+        files[p] = Node{S_IFREG | 0660, data, mtime, {}, 0, true};
+    }
+
+    // One pass: what the host sent; the answers
+    void step(GuestVsock& g)
+    {
+        VsockPacket p;
+        while (g.take(vs::kOpRequest, p)) {
+            if (p.h.dst_port != vs::kAdbGuestPort) continue;
+            reset_connection();
+            host_port_ = p.h.src_port;
+            connections++;
+            // a new connection: its credit counts from 0
+            g.fwd_cnt = 0;
+            consumed_ = 0;
+            g.send(g.to_host(vs::kAdbGuestPort, host_port_, vs::kOpResponse));
+        }
+        if (!host_port_) return;
+        while (g.take(vs::kOpShutdown, p) || g.take(vs::kOpRst, p)) {
+            if (p.h.src_port == host_port_) closed_ = true;
+        }
+        const std::string bytes = g.take_data(host_port_, vs::kAdbGuestPort);
+        if (!bytes.empty()) {
+            consumed_ += bytes.size();
+            g.fwd_cnt += static_cast<uint32_t>(bytes.size());
+            if (consumed_ >= 32 * 1024) {
+                consumed_ = 0;
+                g.send(g.to_host(vs::kAdbGuestPort, host_port_, vs::kOpCreditUpdate));
+            }
+        }
+        reader_.feed(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        adb::Message m;
+        unsigned wrtes = 0;
+        while (reader_.next(m)) {
+            if (m.command == adb::kWrte && m.arg1 == kId) wrtes++;
+            handle(g, m);
+        }
+        if (wrtes > 1 || (wrtes && pending_acks_)) double_wrtes++;
+        // the OKAYs of the host's WRTEs after the batch (two in it are two
+        // in flight), ack_delay later
+        if (wrtes && !pending_acks_) ack_at_ = Clock::now() + ack_delay;
+        pending_acks_ += wrtes;
+        if (pending_acks_ && Clock::now() >= ack_at_) {
+            for (; pending_acks_; pending_acks_--) send(g, {adb::kOkay, kId, host_id_, {}});
+        }
+        flush(g);
+    }
+
+private:
+    static constexpr uint32_t kId = 7;
+
+    void reset_connection()
+    {
+        reader_ = adb::Reader();
+        host_port_ = 0;
+        closed_ = false;
+        open_ = false;
+        service_.clear();
+        sin_.clear();
+        out_.clear();
+        awaiting_ = false;
+        close_after_ = false;
+        sending_ = false;
+        pending_acks_ = 0;
+    }
+
+    void send(GuestVsock& g, const adb::Message& m)
+    {
+        const std::string raw = adb::encode(m);
+        for (size_t at = 0; at < raw.size(); at += vs::kMaxPacketPayload) {
+            g.send_rw(vs::kAdbGuestPort, host_port_, raw.substr(at, vs::kMaxPacketPayload));
+        }
+    }
+
+    // the stream's bytes to the host, one WRTE at a time, not before `at`
+    void queue(const std::string& bytes, Clock::time_point at = {})
+    {
+        for (size_t i = 0; i < bytes.size(); i += wrte_max) out_.emplace_back(at, bytes.substr(i, wrte_max));
+    }
+    void flush(GuestVsock& g)
+    {
+        if (!open_ || awaiting_) return;
+        if (!out_.empty()) {
+            if (Clock::now() < out_.front().first) return;
+            send(g, {adb::kWrte, kId, host_id_, out_.front().second});
+            out_.pop_front();
+            awaiting_ = true;
+        } else if (close_after_) {
+            close_after_ = false;
+            send(g, {adb::kClse, kId, host_id_, {}});
+            open_ = false;
+        }
+    }
+
+    void handle(GuestVsock& g, const adb::Message& m)
+    {
+        if (silent) return;
+        switch (m.command) {
+        case adb::kCnxn: {
+            std::string banner = "device::ro.product.name=sdk;";
+            banner += v2 ? "features=shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir" : "features=shell_v2,cmd";
+            send(g, {adb::kCnxn, adb::kVersion, 1024 * 1024, banner});
+            break;
+        }
+        case adb::kOpen:
+            host_id_ = m.arg0;
+            service_.assign(m.data.c_str());
+            open_ = true;
+            send(g, {adb::kOkay, kId, host_id_, {}});
+            if (service_.rfind("shell:", 0) == 0) {
+                timed_.clear();
+                const std::string out = shell(service_.substr(6));
+                const auto now = Clock::now();
+                for (const auto& [after, bytes] : timed_) queue(bytes, now + after);
+                queue(out, timed_.empty() ? now : now + timed_.back().first);
+                close_after_ = true;
+            }
+            break;
+        case adb::kOkay:
+            if (m.arg1 == kId) awaiting_ = false;
+            break;
+        case adb::kWrte:
+            if (m.arg1 == kId && service_ == "sync:") {
+                sin_ += m.data;
+                serve_sync();
+            }
+            break;
+        case adb::kClse:
+            if (m.arg1 == kId && open_) {
+                send(g, {adb::kClse, kId, host_id_, {}});
+                open_ = false;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    // ---- the file system ----
+
+    const Node* find(const std::string& path, bool follow) const
+    {
+        auto it = files.find(path);
+        if (it == files.end()) return nullptr;
+        if (follow && (it->second.mode & S_IFMT) == S_IFLNK) return find(it->second.target, true);
+        return &it->second;
+    }
+
+    std::vector<std::string> children(const std::string& dir) const
+    {
+        std::vector<std::string> out;
+        const std::string prefix = dir + "/";
+        for (const auto& [path, node] : files) {
+            if (path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 &&
+                path.find('/', prefix.size()) == std::string::npos)
+                out.push_back(path.substr(prefix.size()));
+        }
+        return out;
+    }
+
+    static uint64_t size_of(const Node& n) { return n.size ? n.size : n.data.size(); }
+
+    // ---- sync: ----
+
+    void serve_sync()
+    {
+        for (;;) {
+            if (sending_) {
+                if (sin_.size() < 8) return;
+                const uint32_t id = rd32(sin_, 0), len = rd32(sin_, 4);
+                if (id == fs::sync::kData) {
+                    if (sin_.size() < 8 + len) return;
+                    send_data_ += sin_.substr(8, len);
+                    sin_.erase(0, 8 + len);
+                    continue;
+                }
+                sending_ = false;
+                sin_.erase(0, 8);
+                if (id != fs::sync::kDone) {
+                    queue(tag("FAIL") + le32(9) + "bad chunk");
+                    continue;
+                }
+                const size_t comma = send_arg_.rfind(',');
+                const std::string path = send_arg_.substr(0, comma);
+                send_mode_ = static_cast<uint32_t>(std::stoul(send_arg_.substr(comma + 1)));
+                add_file(path, send_data_, len);
+                queue(tag("OKAY") + le32(0));
+                continue;
+            }
+            if (sin_.size() < 8) return;
+            const uint32_t id = rd32(sin_, 0), len = rd32(sin_, 4);
+            if (sin_.size() < 8 + len) return;
+            const std::string arg = sin_.substr(8, len);
+            sin_.erase(0, 8 + len);
+            if (id == fs::sync::kQuit) {
+                close_after_ = true;
+                return;
+            }
+            if (id == fs::sync::kStat || id == fs::sync::kSta2 || id == fs::sync::kLst2) {
+                const Node* n = find(arg, id == fs::sync::kSta2);
+                if (id == fs::sync::kStat) {
+                    queue(n ? stat_v1(n->mode, static_cast<uint32_t>(size_of(*n)), static_cast<uint32_t>(n->mtime))
+                            : stat_v1(0, 0, 0));
+                } else {
+                    const char* name = id == fs::sync::kSta2 ? "STA2" : "LST2";
+                    queue(n ? stat_v2(name, 0, n->mode, size_of(*n), n->mtime) : stat_v2(name, 2, 0, 0, 0));
+                }
+            } else if (id == fs::sync::kList || id == fs::sync::kLis2) {
+                const bool v2rec = id == fs::sync::kLis2;
+                std::string out;
+                const Node* dir = find(arg, true);
+                if (dir && dir->readable) {
+                    out += v2rec ? dent_v2(".", 0, dir->mode, 4096, dir->mtime) : dent_v1(".", dir->mode, 4096, 0);
+                    out += v2rec ? dent_v2("..", 0, dir->mode, 4096, dir->mtime) : dent_v1("..", dir->mode, 4096, 0);
+                    for (const std::string& name : children(arg)) {
+                        const Node& n = files.at(arg + "/" + name);
+                        out += v2rec ? dent_v2(name, 0, n.mode, size_of(n), n.mtime)
+                                     : dent_v1(name, n.mode, static_cast<uint32_t>(size_of(n)),
+                                               static_cast<uint32_t>(n.mtime));
+                    }
+                }
+                out += v2rec ? done_v2() : done_v1();
+                queue(out);
+            } else if (id == fs::sync::kSend) {
+                send_arg_ = arg;
+                const std::string path = arg.substr(0, arg.rfind(','));
+                if (path.rfind("/storage/emulated/0/ReadOnly/", 0) == 0) {
+                    // refused at once, as adbd refuses a file it cannot create
+                    const std::string msg = "Permission denied";
+                    queue(tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
+                    close_after_ = true;
+                    return;
+                }
+                send_data_.clear();
+                sending_ = true;
+            } else if (id == fs::sync::kRecv) {
+                if (stall_recv) return;
+                const Node* n = find(arg, true);
+                if (!n || (n->mode & S_IFMT) != S_IFREG) {
+                    const std::string msg = "No such file or directory";
+                    queue(tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
+                } else {
+                    queue(fs::sync::data(n->data) + tag("DONE") + le32(0));
+                }
+            }
+        }
+    }
+
+    // ---- shell: "{ <command>; } 2>&1; echo @rc=$?" ----
+
+    std::string shell(const std::string& line)
+    {
+        const std::string prefix = "{ ", suffix = "; } 2>&1; echo @rc=$?";
+        if (line.rfind(prefix, 0) != 0 || line.size() < prefix.size() + suffix.size() ||
+            line.compare(line.size() - suffix.size(), suffix.size(), suffix) != 0)
+            return "sh: not a wrapped command\n";
+        const std::string cmd = line.substr(prefix.size(), line.size() - prefix.size() - suffix.size());
+        commands.push_back(cmd);
+        const std::vector<std::string> w = words(cmd);
+        auto rc = [](int status, const std::string& text = {}) { return text + "@rc=" + std::to_string(status) + "\n"; };
+        if (w.size() >= 4 && w[0] == "ls" && w[1] == "-a") {
+            const Node* n = find(w[3], true);
+            return n && n->readable ? rc(0) : rc(1, "ls: " + w[3] + ": Permission denied\n");
+        }
+        if (w.size() >= 3 && w[0] == "mkdir") {
+            if (files.count(w[2])) return rc(1, "mkdir: '" + w[2] + "': File exists\n");
+            add_dir(w[2]);
+            return rc(0);
+        }
+        if (w.size() >= 3 && w[0] == "df") {
+            return rc(0, "Filesystem     1K-blocks    Used Available Use% Mounted on\n"
+                         "/dev/fuse        6082144 2097152   3985000  35% /storage/emulated\n");
+        }
+        if (!w.empty() && w[0] == "if") {
+            // if COND; then A; else B; fi (rename, push): COND's tests, then
+            // the branch's commands as they are written
+            const auto then_at = std::find(w.begin(), w.end(), "then");
+            const auto else_at = std::find(w.begin(), w.end(), "else");
+            const auto fi_at = std::find(w.begin(), w.end(), "fi");
+            if (then_at == w.end() || else_at == w.end() || fi_at == w.end()) return rc(2, "sh: bad if\n");
+            const bool cond = test(std::vector<std::string>(w.begin() + 1, then_at));
+            std::string out;
+            const int status = cond ? run_list(std::vector<std::string>(then_at + 1, else_at), &out)
+                                    : run_list(std::vector<std::string>(else_at + 1, fi_at), &out);
+            return rc(status, out);
+        }
+        if (w.size() >= 4 && w[0] == "rm" && (w[1] == "-rf" || w[1] == "-rfv")) {
+            // rm -rf[v] -- P ...: P's tree removed (not what is below an
+            // undeletable prefix), rm_entry_time per entry; -rfv's pipeline
+            // prints a "." every 64 entries as it goes; then the command's
+            // own test of what is left
+            const std::string& p = w[3];
+            const bool verbose = w[1] == "-rfv";
+            unsigned removed = 0;
+            std::string errors;
+            std::vector<std::string> tree;
+            for (const auto& [path, node] : files)
+                if (path == p || path.rfind(p + "/", 0) == 0) tree.push_back(path);
+            // the deepest first; a folder only once it is empty
+            for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+                const std::string& path = *it;
+                if (!undeletable.empty() && path.rfind(undeletable + "/", 0) == 0) {
+                    errors += "rm: " + path + ": Permission denied\n";
+                    continue;
+                }
+                const auto next = files.upper_bound(path);
+                if (next != files.end() && next->first.rfind(path + "/", 0) == 0) {
+                    errors += "rm: " + path + ": Directory not empty\n";
+                    continue;
+                }
+                files.erase(path);
+                removed++;
+                if (verbose && removed % 64 == 0) timed_.emplace_back(rm_entry_time * removed, ".\n");
+            }
+            timed_.emplace_back(rm_entry_time * removed, verbose ? errors : std::string());
+            const bool left = files.count(p) != 0;
+            const bool told = std::find(w.begin(), w.end(), "some of it could not be removed") != w.end();
+            if (!left) return rc(0);
+            return rc(1, told ? "some of it could not be removed\n" : std::string());
+        }
+        if (w.size() >= 4 && w[0] == "cp" && w[1] == "--") {
+            // cp -- SRC DST && chmod 644 DST
+            const Node* n = find(w[2], true);
+            if (!n) return rc(1, "cp: " + w[2] + ": No such file or directory\n");
+            add_file(w[3], n->data);
+            return rc(0);
+        }
+        if (w.size() >= 4 && w[0] == "rm" && w[1] == "-f") {
+            std::string out;
+            return rc(run_list(w, &out), out);
+        }
+        if (w.size() >= 4 && w[0] == "pm" && w[1] == "list" && w[2] == "packages") {
+            std::string out;
+            for (const auto& [name, path] : packages_) out += "package:" + path + "=" + name + "\n";
+            return rc(0, out);
+        }
+        if (w.size() >= 5 && w[0] == "pm" && w[1] == "install") {
+            // pm install -r -t [--dexopt-compiler-filter F] APK; rc=$?; rm -f -- APK; ...
+            size_t at = 4;
+            filter = "speed-profile";
+            if (w[at] == "--dexopt-compiler-filter" && at + 2 < w.size()) {
+                filter = w[at + 1];
+                at += 2;
+            }
+            installed_from = w[at];
+            // what follows pm (; rc=$?; rm -f -- APK; (exit $rc)): its rm
+            // as written, pm's status
+            std::vector<std::string> tail;
+            const auto semi = std::find(w.begin(), w.end(), ";");
+            if (semi != w.end()) tail.assign(semi + 1, w.end());
+            if (!files.count(installed_from)) {
+                run_tail(tail);
+                return rc(1, "Failure [INSTALL_FAILED_INVALID_URI]\n");
+            }
+            const bool ok = pm_install.find("Success") != std::string::npos;
+            if (ok && !package_after.empty())
+                packages_[package_after] =
+                    "/data/app/~~Zm9v" + std::to_string(++installs_) + "==/" + package_after + "-YmF6==/base.apk";
+            run_tail(tail);
+            return rc(ok ? 0 : 1, pm_install);
+        }
+        if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package") {
+            return rc(0, "    versionName=2.5.1\n");
+        }
+        if (w.size() >= 4 && w[0] == "pm" && w[1] == "art" && w[2] == "dump") {
+            return rc(0, "[" + w[3] + "]\n  path: /data/app/x/base.apk\n    arm64: [status=" + filter +
+                             "] [reason=install] [primary-abi]\n");
+        }
+        return rc(127, "sh: " + (w.empty() ? std::string() : w[0]) + ": not found\n");
+    }
+
+    // A name the storage's FUSE refuses (as Android's MediaProvider: " * :
+    // < > ? \\ | and control characters)
+    static bool refused_name(const std::string& path)
+    {
+        const std::string name = path.substr(path.rfind('/') + 1);
+        for (unsigned char c : name)
+            if (c < 0x20 || c == 0x7f || std::strchr("\"*:<>?\\|", c)) return true;
+        return false;
+    }
+
+    // [ -e X ], [ -L X ], [ -d X ] joined by ||
+    bool test(const std::vector<std::string>& w) const
+    {
+        bool any = false;
+        for (size_t i = 0; i + 3 < w.size(); i++) {
+            if (w[i] != "[" || w[i + 3] != "]") continue;
+            const Node* n = find(w[i + 2], false);
+            if (w[i + 1] == "-e" || w[i + 1] == "-L") any |= n != nullptr;
+            if (w[i + 1] == "-d") any |= n && (n->mode & S_IFMT) == S_IFDIR;
+        }
+        return any;
+    }
+
+    // One command of a branch: rm -f, mv [-f] (a refused name fails it),
+    // echo, true, false
+    int run_simple(const std::vector<std::string>& w, std::string* out)
+    {
+        if (w.empty()) return 0;
+        const bool quiet = std::find(w.begin(), w.end(), "2>/dev/null") != w.end();
+        if (w[0] == "true") return 0;
+        if (w[0] == "false") return 1;
+        if (w[0] == "echo") {
+            for (size_t i = 1; i < w.size(); i++) *out += (i > 1 ? " " : "") + w[i];
+            *out += "\n";
+            return 0;
+        }
+        if (w[0] == "rm" && w.size() >= 4 && w[1] == "-f" && w[2] == "--") {
+            files.erase(w[3]);
+            return 0;
+        }
+        if (w[0] == "mv") {
+            size_t at = 1;
+            while (at < w.size() && w[at] != "--") at++;
+            if (at + 2 >= w.size()) return 2;
+            const std::string from = w[at + 1], to = w[at + 2];
+            if (!files.count(from)) {
+                if (!quiet) *out += "mv: " + from + ": No such file or directory\n";
+                return 1;
+            }
+            if (refused_name(to)) {
+                if (!quiet) *out += "mv: bad '" + from + "': Operation not permitted\n";
+                return 1;
+            }
+            files.erase(to);
+            std::map<std::string, Node> moved;
+            for (auto it = files.begin(); it != files.end();) {
+                if (it->first == from || it->first.rfind(from + "/", 0) == 0) {
+                    moved[to + it->first.substr(from.size())] = it->second;
+                    it = files.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            files.insert(moved.begin(), moved.end());
+            return 0;
+        }
+        *out += "sh: " + w[0] + ": not found\n";
+        return 127;
+    }
+
+    // Commands joined by ; || && and { } groups
+    int run_list(const std::vector<std::string>& w, std::string* out)
+    {
+        int status = 0;
+        size_t i = 0;
+        std::string op = ";";
+        while (i < w.size()) {
+            // the next part: a { } group or a simple command
+            std::vector<std::string> part;
+            bool group = false;
+            if (w[i] == "{") {
+                group = true;
+                int depth = 0;
+                size_t j = i;
+                for (; j < w.size(); j++) {
+                    if (w[j] == "{") depth++;
+                    if (w[j] == "}" && --depth == 0) break;
+                }
+                part.assign(w.begin() + static_cast<long>(i) + 1, w.begin() + static_cast<long>(std::min(j, w.size())));
+                i = j + 1;
+            } else {
+                while (i < w.size() && w[i] != ";" && w[i] != "||" && w[i] != "&&") part.push_back(w[i++]);
+            }
+            const bool go = op == ";" || (op == "||" && status != 0) || (op == "&&" && status == 0);
+            if (go) status = group ? run_list(part, out) : run_simple(part, out);
+            op = i < w.size() ? w[i] : ";";
+            i++;
+        }
+        return status;
+    }
+
+    // pm install's tail: its rm as written
+    void run_tail(const std::vector<std::string>& tail)
+    {
+        std::vector<std::string> part;
+        std::string ignored;
+        for (size_t i = 0; i <= tail.size(); i++) {
+            if (i == tail.size() || tail[i] == ";") {
+                if (!part.empty() && part[0] == "rm") run_simple(part, &ignored);
+                part.clear();
+            } else {
+                part.push_back(tail[i]);
+            }
+        }
+    }
+
+public:
+    std::string installed_from;
+    std::string filter;  // the last install's compiler filter
+    uint32_t send_mode_ = 0;
+
+private:
+    std::map<std::string, std::string> packages_;
+    unsigned installs_ = 0;
+    unsigned pending_acks_ = 0;
+    Clock::time_point ack_at_;
+    adb::Reader reader_;
+    uint32_t host_port_ = 0;
+    uint32_t host_id_ = 0;
+    bool closed_ = false;
+    bool open_ = false;
+    bool awaiting_ = false;
+    bool close_after_ = false;
+    bool sending_ = false;
+    std::string service_, sin_, send_arg_, send_data_;
+    std::deque<std::pair<Clock::time_point, std::string>> out_;
+    std::vector<std::pair<std::chrono::milliseconds, std::string>> timed_;  // a slow command's output
+    size_t consumed_ = 0;
+};
+
+// fn on a thread while the test plays the guest, until it returns (or limit)
+double play(Rig& rig, FakeAdbd& adbd, const std::function<void()>& fn,
+            std::chrono::milliseconds limit = std::chrono::milliseconds(20000),
+            const std::function<void(double)>& meanwhile = {})
+{
+    std::atomic<bool> done{false};
+    const auto t0 = Clock::now();
+    double seconds = 0;
+    std::thread t([&] {
+        fn();
+        seconds = std::chrono::duration<double>(Clock::now() - t0).count();
+        done.store(true);
+    });
+    while (!done.load() && Clock::now() - t0 < limit) {
+        adbd.step(rig.g);
+        if (meanwhile) meanwhile(std::chrono::duration<double>(Clock::now() - t0).count());
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    t.join();
+    adbd.step(rig.g);
+    return seconds;
+}
+
+std::string random_bytes(size_t n, unsigned seed)
+{
+    std::mt19937 gen(seed);
+    std::string s(n, '\0');
+    for (char& c : s) c = static_cast<char>(gen() & 0xff);
+    return s;
+}
+
+std::string temp_path(const char* name)
+{
+    const char* dir = std::getenv("TMPDIR");
+    std::string base = dir && *dir ? dir : "/tmp";
+    if (base.back() != '/') base += '/';
+    return base + "van-guest-files-" + std::to_string(::getpid()) + "-" + name;
+}
+
+bool write_file(const std::string& path, const std::string& data)
+{
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    return std::fclose(f) == 0 && ok;
+}
+
+std::string read_file(const std::string& path)
+{
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return {};
+    std::string s;
+    char buf[65536];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    std::fclose(f);
+    return s;
+}
+
+const fs::Entry* named(const std::vector<fs::Entry>& v, const std::string& name)
+{
+    for (const auto& e : v)
+        if (e.name == name) return &e;
+    return nullptr;
+}
+
+const std::string kRoot = "/storage/emulated/0";
+
+}  // namespace
+
+TEST(sync_records)
+{
+    CHECK(fs::sync::request(fs::sync::kList, "/sdcard") == tag("LIST") + le32(7) + "/sdcard");
+    CHECK(fs::sync::request(fs::sync::kQuit, "") == tag("QUIT") + le32(0));
+    CHECK(fs::sync::done(1234) == tag("DONE") + le32(1234));
+    // DATA chunks of at most 64 KiB
+    const std::string big(70000, 'x');
+    CHECK(fs::sync::data(big) == tag("DATA") + le32(65536) + big.substr(0, 65536) + tag("DATA") + le32(4464) +
+                                     big.substr(65536));
+    CHECK(fs::sync::data("") == "");
+
+    // stat records, v1 and v2, at every split
+    fs::sync::Stat st;
+    size_t used = 0;
+    const std::string s1 = stat_v1(S_IFREG | 0644, 99, 1700000000);
+    for (size_t n = 0; n < s1.size(); n++) CHECK(fs::sync::stat(s1.substr(0, n), fs::sync::kStat, &st, &used) == fs::sync::Parse::Need);
+    REQUIRE(fs::sync::stat(s1 + "rest", fs::sync::kStat, &st, &used) == fs::sync::Parse::Item);
+    CHECK(used == 16u && st.mode == (S_IFREG | 0644) && st.size == 99u && st.mtime == 1700000000 && st.error == 0);
+    const std::string s2 = stat_v2("STA2", 0, S_IFDIR | 0771, 5ull << 30, 1800000000);
+    CHECK(s2.size() == fs::sync::kStatV2);
+    for (size_t n = 4; n < s2.size(); n++) CHECK(fs::sync::stat(s2.substr(0, n), fs::sync::kSta2, &st, &used) == fs::sync::Parse::Need);
+    REQUIRE(fs::sync::stat(s2, fs::sync::kSta2, &st, &used) == fs::sync::Parse::Item);
+    CHECK(used == 72u && st.mode == (S_IFDIR | 0771) && st.size == (5ull << 30) && st.mtime == 1800000000);
+    REQUIRE(fs::sync::stat(stat_v2("STA2", 13, 0, 0, 0), fs::sync::kSta2, &st, &used) == fs::sync::Parse::Item);
+    CHECK(st.error == 13u);
+    CHECK(fs::sync::stat(s2, fs::sync::kLst2, &st, &used) == fs::sync::Parse::Bad);  // another id
+
+    // entries: a name with a newline and a NUL-free unicode one
+    fs::sync::Dent d;
+    const std::string e1 = dent_v1("new\nline", S_IFREG | 0660, 5, 7);
+    for (size_t n = 0; n < e1.size(); n++) CHECK(fs::sync::dent(e1.substr(0, n), false, &d, &used) == fs::sync::Parse::Need);
+    REQUIRE(fs::sync::dent(e1 + done_v1(), false, &d, &used) == fs::sync::Parse::Item);
+    CHECK(used == e1.size() && d.name == "new\nline" && d.st.size == 5u && d.st.mtime == 7);
+    CHECK(fs::sync::dent(done_v1(), false, &d, &used) == fs::sync::Parse::Done && used == 20u);
+    const std::string e2 = dent_v2("日本語 file", 0, S_IFREG | 0660, 6ull << 30, 9);
+    CHECK(e2.size() == fs::sync::kDentV2 + std::string("日本語 file").size());
+    REQUIRE(fs::sync::dent(e2, true, &d, &used) == fs::sync::Parse::Item);
+    CHECK(d.name == "日本語 file" && d.st.size == (6ull << 30) && used == e2.size());
+    CHECK(fs::sync::dent(done_v2(), true, &d, &used) == fs::sync::Parse::Done && used == 76u);
+    CHECK(fs::sync::dent(e1, true, &d, &used) == fs::sync::Parse::Bad);  // a v1 record in a v2 listing
+    std::string longname = tag("DENT") + le32(0) + le32(0) + le32(0) + le32(5000);
+    CHECK(fs::sync::dent(longname, false, &d, &used) == fs::sync::Parse::Bad);
+
+    // RECV's records
+    std::string_view chunk;
+    std::string failmsg;
+    const std::string r = tag("DATA") + le32(3) + "abc" + tag("DONE") + le32(0);
+    for (size_t n = 0; n < 11; n++) CHECK(fs::sync::recv(r.substr(0, n), &chunk, &failmsg, &used) == fs::sync::Parse::Need);
+    REQUIRE(fs::sync::recv(r, &chunk, &failmsg, &used) == fs::sync::Parse::Item);
+    CHECK(chunk == "abc" && used == 11u);
+    CHECK(fs::sync::recv(r.substr(11), &chunk, &failmsg, &used) == fs::sync::Parse::Done && used == 8u);
+    CHECK(fs::sync::recv(tag("FAIL") + le32(4) + "nope", &chunk, &failmsg, &used) == fs::sync::Parse::Bad &&
+          failmsg == "nope");
+    CHECK(fs::sync::recv(tag("DATA") + le32(70000), &chunk, &failmsg, &used) == fs::sync::Parse::Bad);
+    // SEND's answer
+    CHECK(fs::sync::status(tag("OKAY") + le32(0), &failmsg, &used) == fs::sync::Parse::Item && used == 8u);
+    CHECK(fs::sync::status(tag("FAIL") + le32(6) + "denied", &failmsg, &used) == fs::sync::Parse::Bad &&
+          failmsg == "denied");
+    CHECK(fs::sync::status(tag("FAIL") + le32(6) + "den", &failmsg, &used) == fs::sync::Parse::Need);
+}
+
+TEST(paths_quoting_and_tools)
+{
+    std::string out, why;
+    CHECK(fs::normalize("/sdcard", &out, &why) && out == kRoot);
+    CHECK(fs::normalize("/sdcard/Download//a b/", &out, &why) && out == kRoot + "/Download/a b");
+    CHECK(fs::normalize("/", &out, &why) && out == "/");
+    CHECK(fs::normalize("/sdcardx", &out, &why) && out == "/sdcardx");
+    CHECK(!fs::normalize("sdcard", &out, &why));
+    CHECK(!fs::normalize("/sdcard/../data", &out, &why) && why.find("..") != std::string::npos);
+    CHECK(!fs::normalize("/sdcard/./x", &out, &why));
+    CHECK(!fs::normalize(std::string("/sdcard/a\0b", 11), &out, &why));
+    CHECK(!fs::normalize("/" + std::string(1100, 'a'), &out, &why));
+    CHECK(fs::in_storage(kRoot + "/a", false) && !fs::in_storage(kRoot, false) && fs::in_storage(kRoot, true));
+    CHECK(!fs::in_storage("/storage/emulated/01", false) && !fs::in_storage("/data/local/tmp", false));
+
+    CHECK(fs::quote("it's") == "'it'\\''s'");
+    CHECK(fs::quote("a b\nc$`") == "'a b\nc$`'");
+    for (const std::string s : {"it's", "a b", "new\nline", "$(rm -rf /)", "''", "日本語"}) {
+        const auto w = words(fs::quote(s));
+        CHECK(w.size() == 1u && w[0] == s);
+    }
+
+    uint64_t avail = 0, total = 0;
+    CHECK(fs::parse_df("Filesystem     1K-blocks    Used Available Use% Mounted on\n"
+                       "/dev/fuse        6082144 2097152   3985000  35% /storage/emulated\n",
+                       &avail, &total));
+    CHECK(avail == 3985000ull * 1024 && total == 6082144ull * 1024);
+    CHECK(!fs::parse_df("Filesystem 1K-blocks Used Available Use% Mounted on\n", &avail, &total));
+
+    int status = 0;
+    std::string text;
+    CHECK(fs::parse_exit("mkdir: 'x': File exists\n@rc=1\n", &status, &text) && status == 1 &&
+          text == "mkdir: 'x': File exists");
+    CHECK(fs::parse_exit("a name with @rc=5 in it\n@rc=0\n", &status, &text) && status == 0);
+    CHECK(!fs::parse_exit("no marker\n", &status, &text));
+
+    CHECK(fs::install_code("Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]") ==
+          "INSTALL_FAILED_VERSION_DOWNGRADE");
+    CHECK(fs::install_code("Failure [INSTALL_PARSE_FAILED_NO_CERTIFICATES: no certs]") ==
+          "INSTALL_PARSE_FAILED_NO_CERTIFICATES");
+    CHECK(fs::install_code("Success").empty());
+    const auto before = fs::parse_packages("package:/system/app/A/A.apk=com.a\n"
+                                           "package:/data/app/~~x==/com.b-y==/base.apk=com.b\n");
+    REQUIRE(before.size() == 2u);
+    CHECK(before[1].first == "com.b" && before[1].second == "/data/app/~~x==/com.b-y==/base.apk");
+    const auto after = fs::parse_packages("package:/system/app/A/A.apk=com.a\n"
+                                          "package:/data/app/~~z==/com.b-w==/base.apk=com.b\n"
+                                          "package:/data/app/~~q==/com.c-r==/base.apk=com.c\n");
+    const auto changed = fs::changed_packages(before, after);
+    CHECK(changed.size() == 2u && changed[0] == "com.b" && changed[1] == "com.c");
+    CHECK(fs::parse_version("    versionCode=3 minSdk=24\n    versionName=1.2.3-beta\n") == "1.2.3-beta");
+    CHECK(fs::parse_dexopt("[a.b]\n  path: /data/app/x/base.apk\n    arm64: [status=run-from-apk] [reason=install]\n") ==
+          "run-from-apk");
+    CHECK(fs::parse_dexopt("nothing").empty());
+    CHECK(fs::plain_message("Exception occurred while executing 'install':\n"
+                            "java.lang.IllegalArgumentException: Error: Failed to parse APK file: /x.apk\n"
+                            "\tat com.android.server.pm.PackageManagerShellCommand.setParamsSize(X.java:710)\n"
+                            "\tat android.os.Binder.shellCommand(Binder.java:1088)\n") ==
+          "Exception occurred while executing 'install':\n"
+          "java.lang.IllegalArgumentException: Error: Failed to parse APK file: /x.apk");
+    CHECK(fs::plain_message("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n") == "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]");
+    CHECK(fs::errno_text(13) == "no access");
+}
+
+TEST(operations_over_the_guest_vsock)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(3000);
+    bounds.install = std::chrono::milliseconds(5000);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    std::string why;
+    {
+        // no run: at once
+        std::vector<fs::Entry> v;
+        CHECK(!fs::list(kRoot, &v, &why) && why == "the guest is not running");
+    }
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+
+    // a listing of odd names, a link, a size over 4 GiB
+    const std::vector<std::string> odd = {"a b.txt", "it's.txt", "new\nline", "日本語.txt", "$(id)"};
+    for (const auto& n : odd) adbd.add_file(kRoot + "/" + n, n);
+    adbd.add_dir(kRoot + "/Download");
+    adbd.add_dir(kRoot + "/Android");
+    adbd.add_dir(kRoot + "/Android/data");
+    adbd.files[kRoot + "/Android/data"].readable = false;
+    adbd.files[kRoot + "/big.mkv"] = Node{S_IFREG | 0660, {}, 1700000002, {}, 5ull << 30, true};
+    adbd.files[kRoot + "/link"] = Node{S_IFLNK | 0777, {}, 1, kRoot + "/Download", 0, true};
+    std::vector<fs::Entry> v;
+    bool ok = false;
+    play(rig, adbd, [&] { ok = fs::list("/sdcard/", &v, &why); });
+    REQUIRE(ok);
+    CHECK(v.size() == odd.size() + 4);
+    CHECK(!named(v, ".") && !named(v, ".."));
+    for (const auto& n : odd) {
+        const fs::Entry* e = named(v, n);
+        REQUIRE(e);
+        CHECK(e->type == fs::Type::Regular && e->size == n.size() && e->mtime == 1700000001 && !e->symlink);
+    }
+    REQUIRE(named(v, "Download") && named(v, "Download")->type == fs::Type::Directory);
+    REQUIRE(named(v, "big.mkv") && named(v, "big.mkv")->size == (5ull << 30));
+    const fs::Entry* link = named(v, "link");
+    REQUIRE(link);
+    CHECK(link->symlink && link->type == fs::Type::Directory && (link->mode & S_IFMT) == S_IFLNK);
+    // an unreadable folder, a missing one, a file
+    ok = true;
+    play(rig, adbd, [&] { ok = fs::list(kRoot + "/Android/data", &v, &why); });
+    CHECK(!ok && why == "no access");
+    play(rig, adbd, [&] { ok = fs::list(kRoot + "/nothing", &v, &why); });
+    CHECK(!ok && why == "no such file or folder");
+    play(rig, adbd, [&] { ok = fs::list(kRoot + "/a b.txt", &v, &why); });
+    CHECK(!ok && why == "not a folder");
+
+    // stat
+    fs::Entry e;
+    int rc = -2;
+    play(rig, adbd, [&] { rc = fs::stat(kRoot + "/it's.txt", &e, &why); });
+    CHECK(rc == 1 && e.name == "it's.txt" && e.type == fs::Type::Regular && e.size == 8u);
+    play(rig, adbd, [&] { rc = fs::stat(kRoot + "/missing", &e, &why); });
+    CHECK(rc == 0);
+
+    // a push and its pull, byte for byte, with progress
+    const std::string data = random_bytes(1536 * 1024 + 17, 1);
+    const std::string host = temp_path("push.bin");
+    const std::string back = temp_path("pull.bin");
+    REQUIRE(write_file(host, data));
+    const std::string guest = kRoot + "/Download/it's new file 日本 $(id) (1).bin";
+    std::vector<std::pair<uint64_t, uint64_t>> seen;
+    fs::Progress progress = [&](fs::Phase phase, uint64_t done, uint64_t total) {
+        CHECK(phase == fs::Phase::Copy);
+        seen.emplace_back(done, total);
+        return true;
+    };
+    const unsigned doubles = adbd.double_wrtes;
+    play(rig, adbd, [&] { ok = fs::push(host, guest, progress, &why); });
+    if (!ok) std::fprintf(stderr, "push: %s\n", why.c_str());
+    REQUIRE(ok);
+    REQUIRE(adbd.files.count(guest));
+    CHECK(adbd.files[guest].data == data);
+    CHECK(adbd.send_mode_ == (S_IFREG | 0644));
+    REQUIRE(!seen.empty());
+    CHECK(seen.back().first == data.size() && seen.back().second == data.size());
+    for (size_t i = 1; i < seen.size(); i++) CHECK(seen[i].first >= seen[i - 1].first);
+    CHECK(adbd.double_wrtes == doubles);
+    for (const auto& [path, node] : adbd.files) CHECK(path.find(".van-partial-") == std::string::npos);
+    auto partials = [&] {
+        unsigned n = 0;
+        for (const auto& [path, node] : adbd.files) n += path.find("/.van-partial-") != std::string::npos;
+        return n;
+    };
+    // a push over a folder's name: refused, nothing left
+    play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/Download", progress, &why); });
+    CHECK(!ok && why == "a folder has that name");
+    CHECK(partials() == 0u);
+    // names the storage refuses (its final rename fails): no partial file left
+    for (const std::string name : {"a*b.bin", "a:b.bin", "new\nline.bin", "a?b.bin"}) {
+        play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/Download/" + name, progress, &why); });
+        CHECK(!ok && why == "the storage refused the name");
+        CHECK(!adbd.files.count(kRoot + "/Download/" + name));
+        CHECK(partials() == 0u);
+    }
+    // a SEND over adbd's 1024 bytes (the partial file's path, its mode):
+    // refused before anything is sent; a folder of 950 bytes is fine
+    const std::string deep = kRoot + "/" + std::string(1000 - kRoot.size(), 'd');
+    unsigned before = adbd.connections;
+    play(rig, adbd, [&] { ok = fs::push(host, deep + "/x", progress, &why); });
+    CHECK(!ok && why.find("too long for a push") != std::string::npos && adbd.connections == before);
+    const std::string shallower = kRoot + "/" + std::string(950 - kRoot.size(), 'e');
+    play(rig, adbd, [&] { ok = fs::push(host, shallower + "/x", progress, &why); });
+    CHECK(ok && adbd.files.count(shallower + "/x"));
+    // a push that replaces a file
+    adbd.add_file(kRoot + "/replace.txt", "old");
+    play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/replace.txt", progress, &why); });
+    CHECK(ok && adbd.files[kRoot + "/replace.txt"].data == data);
+    seen.clear();
+    play(rig, adbd, [&] { ok = fs::pull(guest, back, progress, &why); });
+    REQUIRE(ok);
+    CHECK(read_file(back) == data);
+    CHECK(access((back + ".partial").c_str(), F_OK) != 0);
+    REQUIRE(!seen.empty());
+    CHECK(seen.back().first == data.size() && seen.back().second == data.size());
+    // an empty file both ways
+    REQUIRE(write_file(host, ""));
+    play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/empty", progress, &why); });
+    CHECK(ok && adbd.files.count(kRoot + "/empty") && adbd.files[kRoot + "/empty"].data.empty());
+    play(rig, adbd, [&] { ok = fs::pull(kRoot + "/empty", back, progress, &why); });
+    CHECK(ok && read_file(back).empty());
+
+    // the guest's FAILs, the writes outside the storage
+    REQUIRE(write_file(host, data));
+    play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/ReadOnly/x", progress, &why); });
+    CHECK(!ok && why == "Permission denied");
+    play(rig, adbd, [&] { ok = fs::pull(kRoot + "/missing", back, progress, &why); });
+    CHECK(!ok && why == "no such file or folder");
+    const unsigned conns = adbd.connections;
+    CHECK(!fs::push(host, "/data/local/tmp/x", progress, &why) && why == "not within the shared storage");
+    CHECK(!fs::remove(kRoot, &why) && !fs::rename(kRoot, kRoot + "/x", &why) && !fs::make_dir("/data/x", &why));
+    CHECK(adbd.connections == conns);
+
+    // mkdir, rename, remove, space
+    play(rig, adbd, [&] { ok = fs::make_dir(kRoot + "/New folder", &why); });
+    CHECK(ok && adbd.files.count(kRoot + "/New folder"));
+    play(rig, adbd, [&] { ok = fs::make_dir(kRoot + "/New folder", &why); });
+    CHECK(!ok && why.find("File exists") != std::string::npos);
+    adbd.add_file(kRoot + "/New folder/inner", "x");
+    play(rig, adbd, [&] { ok = fs::rename(kRoot + "/New folder", kRoot + "/Renamed 'one'", &why); });
+    CHECK(ok && !adbd.files.count(kRoot + "/New folder") && adbd.files.count(kRoot + "/Renamed 'one'/inner"));
+    play(rig, adbd, [&] { ok = fs::rename(kRoot + "/a b.txt", kRoot + "/Renamed 'one'", &why); });
+    CHECK(!ok && why == "already exists" && adbd.files.count(kRoot + "/a b.txt"));
+    play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Renamed 'one'", &why); });
+    CHECK(ok && !adbd.files.count(kRoot + "/Renamed 'one'") && !adbd.files.count(kRoot + "/Renamed 'one'/inner"));
+    // a removal longer than the bound without progress (400 entries, 5 ms
+    // each, the bound 700 ms): its heartbeat keeps it going
+    bounds.idle = std::chrono::milliseconds(700);
+    fs::set_bounds(bounds);
+    adbd.add_dir(kRoot + "/Many");
+    for (int i = 0; i < 399; i++) adbd.add_file(kRoot + "/Many/f" + std::to_string(i), "x");
+    adbd.rm_entry_time = std::chrono::milliseconds(5);
+    double took = play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Many", &why); });
+    if (!ok) std::fprintf(stderr, "remove: %s\n", why.c_str());
+    CHECK(ok && !adbd.files.count(kRoot + "/Many") && !adbd.files.count(kRoot + "/Many/f7") && took > 1.5);
+    adbd.rm_entry_time = std::chrono::milliseconds(0);
+    bounds.idle = std::chrono::milliseconds(3000);
+    fs::set_bounds(bounds);
+    // what rm could not remove: its error and the runtime's words, no heartbeat
+    adbd.add_dir(kRoot + "/Kept");
+    for (int i = 0; i < 70; i++) adbd.add_file(kRoot + "/Kept/f" + std::to_string(i), "x");
+    adbd.add_dir(kRoot + "/Kept/locked");
+    adbd.add_file(kRoot + "/Kept/locked/x", "x");
+    adbd.undeletable = kRoot + "/Kept/locked";
+    play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Kept", &why); });
+    CHECK(!ok && why.find("Permission denied") != std::string::npos &&
+          why.find("some of it could not be removed") != std::string::npos);
+    CHECK(why.find("\n.\n") == std::string::npos && why.rfind(".\n", 0) != 0);
+    CHECK(!adbd.files.count(kRoot + "/Kept/f3") && adbd.files.count(kRoot + "/Kept/locked/x"));
+    adbd.undeletable.clear();
+    uint64_t avail = 0, total = 0;
+    play(rig, adbd, [&] { ok = fs::space(kRoot, &avail, &total, &why); });
+    CHECK(ok && avail == 3985000ull * 1024 && total == 6082144ull * 1024);
+
+    // installs: the copy removed, the package found, its version
+    adbd.package_after = "dev.example.app";
+    fs::InstallResult r;
+    std::vector<fs::Phase> phases;
+    fs::Progress phased = [&](fs::Phase phase, uint64_t, uint64_t) {
+        if (phases.empty() || phases.back() != phase) phases.push_back(phase);
+        return true;
+    };
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, phased, &r); });
+    if (!ok) std::fprintf(stderr, "install: %s\n", r.message.c_str());
+    CHECK(ok && r.package == "dev.example.app" && r.version == "2.5.1" && r.message == "Success" && r.code.empty());
+    CHECK(adbd.filter == "speed-profile" && r.dexopt == "speed-profile");
+    CHECK(adbd.installed_from.rfind("/data/local/tmp/van-install-", 0) == 0 && !adbd.files.count(adbd.installed_from));
+    CHECK(phases.size() == 2u && phases[0] == fs::Phase::Copy && phases[1] == fs::Phase::Install);
+    // from the guest's storage: copied in the guest
+    adbd.add_file(kRoot + "/Download/app.apk", "PK...");
+    play(rig, adbd, [&] { ok = fs::install("", "/sdcard/Download/app.apk", fs::kInstallVerify, phased, &r); });
+    CHECK(ok && r.package == "dev.example.app" && adbd.filter == "verify" && r.dexopt == "verify");
+    bool copied = false;
+    for (const auto& c : adbd.commands) copied |= c.rfind("cp -- '" + kRoot + "/Download/app.apk' '/data/local/tmp/", 0) == 0;
+    CHECK(copied);
+    adbd.pm_install = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2]\n";
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, phased, &r); });
+    CHECK(!ok && r.code == "INSTALL_FAILED_VERSION_DOWNGRADE" && r.message.find("Downgrade") != std::string::npos);
+    CHECK(!adbd.files.count(adbd.installed_from));
+    CHECK(!fs::install("", "", 0, phased, &r));
+
+    // a cancel from the progress, mid-push
+    const std::string huge = random_bytes(8 << 20, 2);
+    REQUIRE(write_file(host, huge));
+    int calls = 0;
+    uint64_t at_cancel = 0;
+    fs::Progress cancel = [&](fs::Phase, uint64_t done, uint64_t) {
+        at_cancel = done;
+        return ++calls < 3;
+    };
+    adbd.ack_delay = std::chrono::milliseconds(40);  // 32 WRTEs: over a second
+    double secs = play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/huge.bin", cancel, &why); });
+    adbd.ack_delay = std::chrono::milliseconds(0);
+    CHECK(!ok && why == "cancelled" && secs < 1.0);
+    CHECK(at_cancel > 0 && at_cancel < huge.size() && !adbd.files.count(kRoot + "/huge.bin"));
+    bool removed = false;  // the partial file's removal after the cancel
+    for (const auto& c : adbd.commands) removed |= c.rfind("rm -f -- '" + kRoot + "/.van-partial-", 0) == 0;
+    CHECK(removed);
+
+    // the run's stop during a pull that gets no answer
+    adbd.stall_recv = true;
+    adbd.add_file(kRoot + "/stalled", "x");
+    bool stopped = false;
+    secs = play(rig, adbd, [&] { ok = fs::pull(kRoot + "/stalled", back, progress, &why); },
+                std::chrono::milliseconds(20000), [&](double t) {
+                    if (t > 0.5 && !stopped) {
+                        stopped = true;
+                        fs::run_stopping();
+                    }
+                });
+    CHECK(!ok && why == "the guest stopped" && secs < 1.5);
+    CHECK(access((back + ".partial").c_str(), F_OK) != 0);
+    play(rig, adbd, [&] { ok = fs::list(kRoot, &v, &why); });
+    CHECK(!ok && why == "the guest is not running");
+
+    // a guest that answers nothing: the bound
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    adbd.stall_recv = false;
+    adbd.silent = true;
+    bounds.idle = std::chrono::milliseconds(700);
+    fs::set_bounds(bounds);
+    secs = play(rig, adbd, [&] { ok = fs::list(kRoot, &v, &why); });
+    CHECK(!ok && why.find("did not answer") != std::string::npos && secs >= 0.6 && secs < 2.0);
+    adbd.silent = false;
+    bounds.idle = std::chrono::milliseconds(3000);
+    fs::set_bounds(bounds);
+
+    // a guest without stat_v2 and ls_v2: the v1 records
+    adbd.v2 = false;
+    play(rig, adbd, [&] { ok = fs::list(kRoot, &v, &why); });
+    REQUIRE(ok);
+    REQUIRE(named(v, "new\nline") && named(v, "new\nline")->type == fs::Type::Regular);
+    CHECK(named(v, "Download") && named(v, "Download")->type == fs::Type::Directory);
+    CHECK(named(v, "link") && named(v, "link")->symlink);
+    play(rig, adbd, [&] { rc = fs::stat(kRoot + "/a b.txt", &e, &why); });
+    CHECK(rc == 1 && e.size == 7u);
+    play(rig, adbd, [&] { rc = fs::stat(kRoot + "/missing", &e, &why); });
+    CHECK(rc == 0);
+    REQUIRE(write_file(host, data));
+    play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/v1.bin", progress, &why) && fs::pull(kRoot + "/v1.bin", back, progress, &why); });
+    CHECK(ok && read_file(back) == data);
+
+    fs::run_stopping();
+    ::unlink(host.c_str());
+    ::unlink(back.c_str());
+}

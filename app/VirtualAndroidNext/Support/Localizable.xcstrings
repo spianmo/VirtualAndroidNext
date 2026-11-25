@@ -12,6 +12,17 @@
         }
       }
     },
+    "%@ (version %@) is installed." : {
+      "comment" : "APK install: a package and its versionName",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装 %1$@（版本 %2$@）。"
+          }
+        }
+      }
+    },
     "%@ answered HTTP %lld" : {
       "comment" : "Catalog error; a URL and the HTTP status",
       "localizations" : {
@@ -34,6 +45,17 @@
         }
       }
     },
+    "%@ free" : {
+      "comment" : "File browser: the storage's free space",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间 %@"
+          }
+        }
+      }
+    },
     "%@ is free software under the GNU GPL, version 2 or later. Android system images are not part of it: each user downloads them from Google under the licence shown before the download." : {
       "comment" : "About: the app's name",
       "localizations" : {
@@ -41,6 +63,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 是遵循 GNU GPL 第 2 版或更高版本的自由软件。Android 系统镜像不属于本软件：每位用户按下载前显示的许可协议自行从 Google 下载。"
+          }
+        }
+      }
+    },
+    "%@ is installed." : {
+      "comment" : "APK install: a package",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已安装 %@。"
           }
         }
       }
@@ -329,6 +362,35 @@
         }
       }
     },
+    "%lld items" : {
+      "comment" : "File browser: the folder's entries",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个项目"
+          }
+        }
+      }
+    },
     "%lld kernel features" : {
       "comment" : "Boot plan: a count",
       "localizations" : {
@@ -372,6 +434,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 秒"
+          }
+        }
+      }
+    },
+    "%lld selected" : {
+      "comment" : "File browser: the selection",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选择 %lld 项"
           }
         }
       }
@@ -521,6 +594,17 @@
         }
       }
     },
+    "A folder is deleted with everything in it. This cannot be undone." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹会连同其中的所有内容一起删除。此操作无法撤销。"
+          }
+        }
+      }
+    },
     "A new display applies at the guest's next start (Restart)." : {
       "comment" : "The Android section's footer",
       "extractionState" : "manual",
@@ -535,6 +619,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新的显示屏尺寸在虚拟机下次启动时生效（重新启动）。"
+          }
+        }
+      }
+    },
+    "A newer version of this app is installed in Android." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中已安装此应用的更新版本。"
           }
         }
       }
@@ -643,6 +738,39 @@
         }
       }
     },
+    "An app of the same name with another signature is installed in Android: uninstall it first." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 中已安装同名但签名不同的应用：请先卸载它。"
+          }
+        }
+      }
+    },
+    "An item named “%@” already exists." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存在名为“%@”的项目。"
+          }
+        }
+      }
+    },
+    "An item of that name is already there." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存在同名项目。"
+          }
+        }
+      }
+    },
     "Android" : {
       "comment" : "The guest settings sheet's first section",
       "localizations" : {
@@ -665,6 +793,17 @@
         }
       }
     },
+    "Android app" : {
+      "comment" : "File browser: a row's kind (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 应用"
+          }
+        }
+      }
+    },
     "Android boots in this app; the first boot of a device takes longest." : {
       "comment" : "Under the progress while the guest boots",
       "extractionState" : "manual",
@@ -679,6 +818,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 正在此应用中启动；设备首次启动所需时间最长。"
+          }
+        }
+      }
+    },
+    "Android could not compile it in time: it starts slowly until Android compiles it later." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未能及时编译此应用：在 Android 稍后完成编译之前，它启动得会慢一些。"
+          }
+        }
+      }
+    },
+    "Android could not do it." : {
+      "comment" : "File browser: a failure the app has no words for (the guest's own words follow)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 无法完成此操作。"
+          }
+        }
+      }
+    },
+    "Android did not answer. Try again." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 没有响应。请再试一次。"
+          }
+        }
+      }
+    },
+    "Android did not install the app." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未安装此应用。"
           }
         }
       }
@@ -701,12 +884,45 @@
         }
       }
     },
+    "Android does not allow this here." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 不允许在这里执行此操作。"
+          }
+        }
+      }
+    },
+    "Android does not let this app read this folder (another app's data)." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 不允许本应用读取此文件夹（其他应用的数据）。"
+          }
+        }
+      }
+    },
     "Android failed. Show Android has the details and the log bundle." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 出错。“显示 Android”中有详细信息和日志包。"
+          }
+        }
+      }
+    },
+    "Android has not enough free space for this app." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的可用空间不足，无法安装此应用。"
           }
         }
       }
@@ -721,12 +937,56 @@
         }
       }
     },
+    "Android is busy with another copy. Try again once it ends." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在进行另一项复制。请在其完成后再试。"
+          }
+        }
+      }
+    },
+    "Android is not running" : {
+      "comment" : "File browser: the error state's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未在运行"
+          }
+        }
+      }
+    },
+    "Android is not running." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未在运行。"
+          }
+        }
+      }
+    },
     "Android is running and holds its memory, so the sizes are not marked now." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 正在运行并占用着内存，因此现在不标注各个大小。"
+          }
+        }
+      }
+    },
+    "Android refused to install the app." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 拒绝安装此应用。"
           }
         }
       }
@@ -796,6 +1056,17 @@
         }
       }
     },
+    "Android's files can be seen while it runs." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 运行时可查看它的文件。"
+          }
+        }
+      }
+    },
     "Android's sound plays on this %@, as its other apps' does." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -803,6 +1074,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。"
+          }
+        }
+      }
+    },
+    "Android's storage does not take these characters in a name: \" * : < > ? \\ | or a line break." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的存储空间不接受名称中含有以下字符：\" * : < > ? \\ | 或换行。"
           }
         }
       }
@@ -818,12 +1100,45 @@
         }
       }
     },
+    "Apps" : {
+      "comment" : "Guest settings: a section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用"
+          }
+        }
+      }
+    },
+    "Apps can be installed while Android runs." : {
+      "comment" : "Guest settings: the Apps section's footer while Android is not running",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 运行时可安装应用。"
+          }
+        }
+      }
+    },
     "Archive" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "归档文件"
+          }
+        }
+      }
+    },
+    "Ascending" : {
+      "comment" : "File browser: the sort's order",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "升序"
           }
         }
       }
@@ -1119,6 +1434,17 @@
         }
       }
     },
+    "Cancelled." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消。"
+          }
+        }
+      }
+    },
     "Cannot change the backup setting: %@" : {
       "comment" : "Alert; the system's reason",
       "localizations" : {
@@ -1366,12 +1692,45 @@
         }
       }
     },
+    "Copying into Android: %@" : {
+      "comment" : "APK install: a percentage",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在复制到 Android：%@"
+          }
+        }
+      }
+    },
+    "Copying into Android…" : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在复制到 Android…"
+          }
+        }
+      }
+    },
     "Cores of this %@: %lld. Default: %lld." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %1$@ 的核心数：%2$lld。默认：%3$lld。"
+          }
+        }
+      }
+    },
+    "Create" : {
+      "comment" : "File browser: creates the new folder",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "创建"
           }
         }
       }
@@ -1401,6 +1760,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "将切断虚拟机的电源，就像拔掉手机电池一样。"
+          }
+        }
+      }
+    },
+    "Date Modified" : {
+      "comment" : "File browser: a sort field",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改日期"
           }
         }
       }
@@ -1455,12 +1825,52 @@
         }
       }
     },
+    "Delete %lld items?" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Delete %lld item?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Delete %lld items?"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 %lld 个项目？"
+          }
+        }
+      }
+    },
     "Delete this image?" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "要删除此镜像吗？"
+          }
+        }
+      }
+    },
+    "Delete “%@”?" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除“%@”？"
           }
         }
       }
@@ -1482,6 +1892,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "密度"
+          }
+        }
+      }
+    },
+    "Descending" : {
+      "comment" : "File browser: the sort's order",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "降序"
           }
         }
       }
@@ -1736,6 +2157,28 @@
         }
       }
     },
+    "File" : {
+      "comment" : "File browser: a row's kind (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件"
+          }
+        }
+      }
+    },
+    "File browser" : {
+      "comment" : "Guest settings: a section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件浏览器"
+          }
+        }
+      }
+    },
     "Filter" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1763,6 +2206,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "适配此屏幕"
+          }
+        }
+      }
+    },
+    "Folder" : {
+      "comment" : "File browser: a row's kind (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹"
           }
         }
       }
@@ -1841,6 +2295,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此设备的可用空间"
+          }
+        }
+      }
+    },
+    "From Files" : {
+      "comment" : "Guest settings: where the APK is picked (the Files app)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“文件”中选取"
           }
         }
       }
@@ -1972,6 +2437,50 @@
         }
       }
     },
+    "Import" : {
+      "comment" : "File browser: copies this device's files into the folder",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入"
+          }
+        }
+      }
+    },
+    "Import files from this device with Import." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用“导入”把这台设备上的文件放到这里。"
+          }
+        }
+      }
+    },
+    "Importing %lld of %lld: %@" : {
+      "comment" : "File browser: a count and a percentage",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在导入第 %1$lld 个（共 %2$lld 个）：%3$@"
+          }
+        }
+      }
+    },
+    "Importing: %@" : {
+      "comment" : "File browser: a percentage",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在导入：%@"
+          }
+        }
+      }
+    },
     "In use by Android" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2012,6 +2521,28 @@
         }
       }
     },
+    "Install" : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装"
+          }
+        }
+      }
+    },
+    "Install APK…" : {
+      "comment" : "Guest settings: picks an APK and installs it",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装 APK…"
+          }
+        }
+      }
+    },
     "Install failed: %@" : {
       "comment" : "Install error; the library's reason",
       "localizations" : {
@@ -2019,6 +2550,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安装失败：%@"
+          }
+        }
+      }
+    },
+    "Install “%@”?" : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装“%@”？"
           }
         }
       }
@@ -2053,6 +2595,28 @@
         }
       }
     },
+    "Installing in Android…" : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在 Android 中安装…"
+          }
+        }
+      }
+    },
+    "Internal storage" : {
+      "comment" : "File browser: Android's shared storage (/sdcard)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内部存储空间"
+          }
+        }
+      }
+    },
     "It does not contain the kernel, the A64 engine and the renderer that run Android." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2079,6 +2643,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内核命令行"
+          }
+        }
+      }
+    },
+    "Leaving ends the copy or install in progress. An install Android has already begun may still finish there." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开会结束正在进行的复制或安装。Android 已经开始的安装仍可能在其中完成。"
           }
         }
       }
@@ -2176,6 +2751,17 @@
         }
       }
     },
+    "More" : {
+      "comment" : "File browser: the … menu (accessibility)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更多"
+          }
+        }
+      }
+    },
     "More than the runtime can give now: Android would start with %@." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2196,6 +2782,28 @@
         }
       }
     },
+    "Name" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称"
+          }
+        }
+      }
+    },
+    "New Folder" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建文件夹"
+          }
+        }
+      }
+    },
     "New device data" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2212,6 +2820,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
+          }
+        }
+      }
+    },
+    "No access" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无权访问"
+          }
+        }
+      }
+    },
+    "No access to this folder." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无权访问此文件夹。"
           }
         }
       }
@@ -2307,6 +2937,17 @@
         }
       }
     },
+    "Not installed" : {
+      "comment" : "APK install: the alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装"
+          }
+        }
+      }
+    },
     "Not prepared" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2388,6 +3029,17 @@
         }
       }
     },
+    "Offers to install the app." : {
+      "comment" : "File browser: a row's hint (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可选择安装此应用。"
+          }
+        }
+      }
+    },
     "Offline: showing the catalog saved %@." : {
       "comment" : "The date and time of the cached catalog",
       "localizations" : {
@@ -2429,6 +3081,17 @@
         }
       }
     },
+    "Open" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
+          }
+        }
+      }
+    },
     "Open Images" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2445,6 +3108,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开“设置”"
+          }
+        }
+      }
+    },
+    "Opens the folder." : {
+      "comment" : "File browser: a row's hint (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开此文件夹。"
+          }
+        }
+      }
+    },
+    "Order" : {
+      "comment" : "File browser: ascending or descending",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顺序"
+          }
+        }
+      }
+    },
+    "Other item" : {
+      "comment" : "File browser: a row's kind (VoiceOver): a device, a link without a target",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他项目"
           }
         }
       }
@@ -2624,12 +3320,34 @@
         }
       }
     },
+    "Preparing %lld of %lld: %@" : {
+      "comment" : "File browser: an export, a count and a percentage",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备第 %1$lld 个（共 %2$lld 个）：%3$@"
+          }
+        }
+      }
+    },
     "Preparing the boot inputs…" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备启动文件…"
+          }
+        }
+      }
+    },
+    "Preparing: %@" : {
+      "comment" : "File browser: an export, a percentage",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备：%@"
           }
         }
       }
@@ -2807,6 +3525,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新载入目录"
+          }
+        }
+      }
+    },
+    "Rename" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重命名"
           }
         }
       }
@@ -3017,6 +3746,28 @@
         }
       }
     },
+    "Select" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择"
+          }
+        }
+      }
+    },
+    "Select All" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
+        }
+      }
+    },
     "Select this image" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3078,12 +3829,56 @@
         }
       }
     },
+    "Share" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享"
+          }
+        }
+      }
+    },
+    "Share as Archive" : {
+      "comment" : "File browser: a folder as a zip archive",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "压缩后共享"
+          }
+        }
+      }
+    },
+    "Shares the file." : {
+      "comment" : "File browser: a row's hint (VoiceOver)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享此文件。"
+          }
+        }
+      }
+    },
     "Show Android" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示 Android"
+          }
+        }
+      }
+    },
+    "Show Hidden Files" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示隐藏文件"
           }
         }
       }
@@ -3192,6 +3987,28 @@
         }
       }
     },
+    "Some of it could not be deleted." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其中部分内容无法删除。"
+          }
+        }
+      }
+    },
+    "Sort By" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排序方式"
+          }
+        }
+      }
+    },
     "Source" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3218,6 +4035,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "启动"
+          }
+        }
+      }
+    },
+    "Start Android to see its files." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动 Android 后即可查看它的文件。"
           }
         }
       }
@@ -3335,6 +4163,17 @@
         }
       }
     },
+    "Stop the copy?" : {
+      "comment" : "File browser: leaving while a copy or an install runs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要停止复制吗？"
+          }
+        }
+      }
+    },
     "Stopped" : {
       "comment" : "The guest's state",
       "localizations" : {
@@ -3445,6 +4284,105 @@
         }
       }
     },
+    "That name cannot be used." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不能使用这个名称。"
+          }
+        }
+      }
+    },
+    "The app has no code for this Android's processor (arm64)." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用没有适用于此 Android 处理器（arm64）的代码。"
+          }
+        }
+      }
+    },
+    "The app is copied into Android and installed there; an installed version of it is replaced." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用会被复制到 Android 并在其中安装；已安装的版本会被替换。"
+          }
+        }
+      }
+    },
+    "The app is installed in Android; an installed version of it is replaced." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用将安装到 Android 中；已安装的版本会被替换。"
+          }
+        }
+      }
+    },
+    "The app is installed." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用已安装。"
+          }
+        }
+      }
+    },
+    "The app is not signed, or its signature is broken." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用未签名，或签名已损坏。"
+          }
+        }
+      }
+    },
+    "The app is split into several APKs; this one alone cannot be installed." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用拆分成了多个 APK，无法只安装这一个。"
+          }
+        }
+      }
+    },
+    "The app needs a newer version of Android." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用需要更新版本的 Android。"
+          }
+        }
+      }
+    },
+    "The app was made for a version of Android too old for this one." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此应用面向的 Android 版本过旧，无法在此版本上安装。"
+          }
+        }
+      }
+    },
     "The app's profiles are missing." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3551,6 +4489,83 @@
         }
       }
     },
+    "The file cannot be read." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件。"
+          }
+        }
+      }
+    },
+    "The file could not be saved on this device." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将文件保存到这台设备上。"
+          }
+        }
+      }
+    },
+    "The file is not a valid Android app (APK)." : {
+      "comment" : "APK install",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件不是有效的 Android 应用（APK）。"
+          }
+        }
+      }
+    },
+    "The file on this device cannot be read." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取这台设备上的文件。"
+          }
+        }
+      }
+    },
+    "The files can be seen once the install ends." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装结束后即可查看文件。"
+          }
+        }
+      }
+    },
+    "The folder is too large to share (at most %lld files and %@). Share its files instead." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹太大，无法共享（最多 %1$lld 个文件、%2$@）。请改为共享其中的文件。"
+          }
+        }
+      }
+    },
+    "The folder was not created" : {
+      "comment" : "File browser: an alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能创建文件夹"
+          }
+        }
+      }
+    },
     "The image files and the virtual device data made from it are removed." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3628,6 +4643,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安装未完成。"
+          }
+        }
+      }
+    },
+    "The item is no longer there." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该项目已不存在。"
+          }
+        }
+      }
+    },
+    "The name or its folder's path is too long for Android." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对 Android 而言，名称或其所在文件夹的路径太长。"
           }
         }
       }
@@ -3771,6 +4808,17 @@
         }
       }
     },
+    "This device has not enough free space for a copy of it." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台设备的可用空间不足，无法存放它的副本。"
+          }
+        }
+      }
+    },
     "This download cannot be resumed; start it again." : {
       "comment" : "Download error",
       "localizations" : {
@@ -3778,6 +4826,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此下载无法继续，请重新开始。"
+          }
+        }
+      }
+    },
+    "This folder cannot be shown" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法显示此文件夹"
+          }
+        }
+      }
+    },
+    "This folder is empty" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件夹为空"
           }
         }
       }
@@ -3792,12 +4862,45 @@
         }
       }
     },
+    "This is a file, not a folder." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是文件，不是文件夹。"
+          }
+        }
+      }
+    },
+    "This is a folder, not a file." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是文件夹，不是文件。"
+          }
+        }
+      }
+    },
     "This is a preview build of Android. It may change or be withdrawn, and its licence can differ from the stable releases." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "这是 Android 的预览版本，可能会变更或撤回，其许可协议也可能与正式版不同。"
+          }
+        }
+      }
+    },
+    "This name has characters the app cannot pass on." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此名称含有本应用无法传递的字符。"
           }
         }
       }
@@ -3910,6 +5013,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "传输"
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
           }
         }
       }
@@ -4502,6 +5616,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "vsock 端口 %lld"
+          }
+        }
+      }
+    },
+    "“%@” cannot be shared" : {
+      "comment" : "File browser: an alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法共享“%@”"
+          }
+        }
+      }
+    },
+    "“%@” was not deleted" : {
+      "comment" : "File browser: an alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能删除“%@”"
+          }
+        }
+      }
+    },
+    "“%@” was not imported" : {
+      "comment" : "File browser: an alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能导入“%@”"
+          }
+        }
+      }
+    },
+    "“%@” was not renamed" : {
+      "comment" : "File browser: an alert's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能重命名“%@”"
           }
         }
       }

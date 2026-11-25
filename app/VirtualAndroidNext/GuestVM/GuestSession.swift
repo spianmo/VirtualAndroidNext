@@ -8,8 +8,8 @@
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
 // fingerprint sensor, the guest's vibrations to the haptics while its runs
-// last), the restart (stop, then the caller's start once stopped), the
-// renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
+// last), its files (GuestStorage.swift), the restart (stop, then the
+// caller's start once stopped), the renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -167,6 +167,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var vibrations = 0
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
+    /// The guest's files (GuestStorage.swift): the guest's while it is made
+    let files = GuestFilesProxy()
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -345,6 +347,7 @@ final class GuestSession: ObservableObject {
                 return
             }
             vmConfiguration = config
+            if let vm { files.target = VMFileService(vm.pointer) }
         }
         guard let vm else { return }
         // the host's peripherals of this start's runs, and their pushes;
@@ -392,6 +395,8 @@ final class GuestSession: ObservableObject {
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
+        (files.target as? VMFileService)?.invalidate()
+        files.target = GuestFilesUnavailable()
         van_vm_destroy(handle.pointer)
         vm = nil
     }

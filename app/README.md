@@ -26,6 +26,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
+| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers and share sheets (`GuestSheetPresenter`), the browser and the document picker (`UI/GuestFiles/`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
@@ -35,11 +36,11 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
-| `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
+| `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests` (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -434,7 +435,8 @@ app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
 app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
-app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
+app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <BasicDreams.apk>]
+    [--build-only | --prebuilt]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -458,8 +460,14 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   repository of `images/fixtures`, copied first into
   `tmp/uitest-repository` of the app's data container (the app cannot
   read the runner's bundle on an iPhone; `-VANRepositoryURL
-  uitest-repository`); the screenshots are exported to
-  `<output dir>/attachments/`. Installing the test build keeps the app's
+  uitest-repository`), and `GuestFilesUITests` with the files it takes as
+  picked copied into `tmp/uitest-picker` (a text file, a 64 MiB file and
+  `--files-apk`'s APK, the image's own BasicDreams.apk, which the test
+  compares with the guest's `/system/app` copy); the screenshots are exported to
+  `<output dir>/attachments/`. `--build-only` builds the app and its
+  runner for testing without the device, `--prebuilt` then runs that
+  build (`test-without-building`), so a shared iPhone is taken only for
+  the run. Installing the test build keeps the app's
   data. The iPhone's current keyboard must be one of Apple's: XCUITest
   types nothing on a keyboard extension, so with one the test fails
   where `android` is typed (the field keeps its hint).
@@ -628,11 +636,37 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   input devices, shows on the guest screen as "1 vibration";
   the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
-  screenshot). Both tests allow a permission prompt if one shows
-  (`GuestStart`). `test.sh` then reads the result bundle
-  (`scripts/check-ui-results.py`): the run fails unless both passed, not
-  skipped, with every screenshot and no note that the composition was
-  left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
+  screenshot). `GuestFilesUITests` boots it too and drives the settings
+  sheet's Apps and File browser (Guest screen): the first Install APK…
+  and the first Import show the system's document picker
+  (`-VANPickerSystemFirst`), which must still be there 3 s later, while
+  the sheet's statistics reload its rows, and is cancelled (a screenshot
+  each); the later picks take the files of a folder as picked
+  (`-VANPickerDirectory`: in the Simulator a folder of the test runner's,
+  which the Simulator's apps can read, with a text file, a 512 MiB file
+  and the image's BasicDreams.apk read from the guest's `/system`; on an
+  iPhone the app's `tmp/uitest-picker` that `scripts/device-ui-test.sh`
+  fills, with a 64 MiB file): the sheet's two sections, the browser's
+  root with Download and DCIM and its … menu, an import of the three
+  into the test's own folder in Download (`van-uitest-<id>`, made and
+  removed through adb; the progress caught when it shows) that adb sees
+  with their sizes and the APK byte for byte, a delete in selection
+  mode, the APK installed from the browser and from the sheet's Install
+  APK…, each as an update of BasicDreams in `/data/app` (`pm path`), the
+  image's version put back after each (`pm uninstall-system-updates`),
+  and last (a third-party keyboard on an iPhone may fail it) a rename
+  (the text file's extension deleted: the Simulator's keyboard composes
+  Pinyin) and a delete through the context menu;
+  screenshots of each step (`VAN_UI_LANGUAGE=zh-Hans` for the Chinese
+  ones); a second launch in dark mode (`-VANAppearance dark`) at an
+  accessibility text size (Accessibility L) takes screenshots of the
+  sheet's Apps and File browser, the browser's root and the test's folder
+  with a file. The three tests
+  allow a permission prompt if one shows (`GuestStart`). `test.sh` then
+  reads the result bundle (`scripts/check-ui-results.py`): the run fails
+  unless the three passed, not skipped, with every screenshot and no
+  note that the composition was left out (xcodebuild counts a skipped
+  test as passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
@@ -1189,7 +1223,8 @@ tabs), as on a phone whose whole screen is Android's:
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
-  and the display's size; Statistics (below); At the next start: the
+  and the display's size; Apps and File browser (below); Statistics
+  (below); At the next start: the
   display of the next start (the launch option, saved at once; a different
   one offers Restart to apply it, in this process, without opening the app
   again); Clipboard: Paste the clipboard; Diagnostics:
@@ -1209,6 +1244,87 @@ tabs), as on a phone whose whole screen is Android's:
   Show on screen (`guest.settings.overlay`, kept in `settings.json`)
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
+- Apps and the file browser (`UI/GuestFiles/`; the operations are the
+  runtime's, `van/vm.h` The guest's files, through the guest's adbd as
+  its shell user; `GuestSession.files` follows the guest of each start,
+  and every operation fails with "Android is not running" without one):
+  - The sheet's root presents the document picker and the share sheet
+    for both sections (`GuestSheetPresenter`; the picker's view is
+    `guest.documentPicker`): a presentation hung on a row of the Form ends
+    when the statistics reload the rows once a second. While a copy or an
+    install runs the sheet does not close by a swipe, and its Done and
+    the browser's Back and Done ask first ("Stop the copy?",
+    `guest.files.leave.confirm`), as leaving ends it.
+  - Apps: Install APK… (`guest.settings.installApk`, an accent tile, "From
+    Files", under the title at accessibility sizes; off with a footer
+    that says why while Android does not run) opens the document picker
+    for Android's package type (`com.android.package-archive`, else the
+    `.apk` extension), the picked file read in place (security-scoped,
+    its zip directory read off the main actor); the APK is copied into
+    Android and installed there (`pm install -r -t`, an installed version
+    replaced), its progress (the copy's share, then "Installing in
+    Android…") with Cancel in the section (`guest.install.progress`),
+    then the outcome (`guest.install.done`: "<package> (version <v>) is
+    installed."; `guest.install.failed`: the installer's code in plain
+    words, else general words, with pm's code or text below). On an iPhone or iPad an APK
+    with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
+    installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
+    that install only: its dex2oat could outlast installd's limit on the
+    emulated CPU); a result of `run-from-apk` says the app starts slowly
+    until Android compiles it.
+  - File browser: Internal storage (`guest.settings.files`, disabled while
+    the guest does not run or the Apps section's install runs) pushes the browser of the shared storage
+    (`/storage/emulated/0`) in the sheet. Its header: Back
+    (`guest.files.back`: a folder up, at the storage's root back to the
+    sheet; Cancel in selection mode), the folder's name (Internal storage
+    at the root) over "N items · X free" (the storage's free space in
+    binary units; "N selected" in selection mode; `guest.files.title`),
+    the … menu (`guest.files.menu`: Select, Select All, New Folder, Sort
+    By name, date modified or size, ascending or descending, and Show
+    Hidden Files; the sort and the hidden files kept in the user
+    defaults) and Done (`guest.files.done`, closes the sheet). Its rows
+    (`guest.files.item.<name>`, an inset grouped list, folders first):
+    an accent folder tile, with the standard folders' symbols at the
+    storage's root (Alarms, Android, Audiobooks, DCIM, Documents,
+    Download, Movies, Music, Notifications, Pictures, Podcasts,
+    Recordings, Ringtones), a file's tile by its type, the name, a file's
+    size (binary units, as the free space) and the date modified (on
+    lines of their own at accessibility sizes, the size first), a chevron
+    for a folder; VoiceOver reads its kind and what a tap does; hidden
+    names (a leading dot) only with Show Hidden Files. A tap opens a folder,
+    offers an APK's install (confirmed; its result in an alert) and
+    shares any other file (pulled into a temporary folder, the share
+    sheet; the copies removed when it closes, and a copy needs room on
+    this device first); a row's context menu: Open, Install, Share (a
+    folder as a zip archive of at most 5000 files and 2 GiB), Rename,
+    Delete (confirmed: a folder with everything in it). A new folder's or
+    a rename's name may not have `" * : < > ? \ |` or control
+    characters, which the storage refuses. Selection mode (Select, Select All)
+    shares or deletes the selected rows. The floating bar at the bottom:
+    the location (`guest.files.location`, the path from the storage on;
+    its menu opens any folder above) and Import (`guest.files.import`:
+    the document picker, several files, copied into this folder, each
+    listed once it is in; the storage's refused characters in a name
+    become "_", and a name the folder has, compared without case,
+    "name (1).ext", "name (2).ext", ...), or the transfer's progress with
+    Cancel (`guest.files.progress`: the file, "n of m", the share copied);
+    while it runs, the rows, the … menu and refresh wait. Pull to refresh
+    lists again, also in an empty or failed folder. A folder the shell user cannot read
+    (another app's data) shows No access, no guest "Android is not
+    running" (`guest.files.error`), an empty folder its own state
+    (`guest.files.empty`). A failure's alert says what failed ("“x” was
+    not deleted") and why in the user's words (Android is busy, the
+    storage refuses the name, the item is gone, Android does not allow
+    it, part of a folder stayed, Android did not answer, ...), the
+    runtime's or the guest tool's own words on a line below. The
+    operations run off the main actor, one at a time per guest (the
+    runtime's gate); the browser's and the Apps
+    section's tasks end with them: leaving the browser or closing
+    the sheet cancels a listing, an import or export and an install in
+    progress (a push's partial file is removed, the file it would have
+    replaced stays; an install that Android's installer already runs may
+    still finish there). A name whose bytes are no UTF-8 is shown but
+    cannot be renamed, deleted or shared.
 
 - Localization: every string the guest screen, its panel, its sheet and
   the display choices show or speak is a key of the String Catalog
@@ -1218,8 +1334,9 @@ tabs), as on a phone whose whole screen is Android's:
   descriptions (`Support/InfoPlist.xcstrings`) and the fingerprint
   check's reason; accessibility labels are localized, accessibility
   identifiers are not, and the UI tests find elements by identifier only.
-  The guest's state details (`GuestSession.detail`) and the runtime's
-  errors stay English, as the macOS viewer shows them.
+  The guest's state details (`GuestSession.detail`) stay English, as the
+  macOS viewer shows them; the runtime's errors on the guest's files are
+  shown in the user's words, their English text only as a detail line.
 
 ### Launch arguments (Debug builds only)
 
@@ -1236,6 +1353,8 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
+| `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
+| `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a

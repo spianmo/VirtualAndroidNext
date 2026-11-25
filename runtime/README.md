@@ -19,15 +19,15 @@ the fault hook).
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
 | `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
-| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges) |
+| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges; its files, The guest's files) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`), the guest's files through it (`guest_files.*`: The guest's files) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -771,10 +771,114 @@ back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
 
+## The guest's files (`van_vm_files_*`, `van_vm_install_apk`)
+
+`android/guest_files.*` reaches the run's files through the guest's adbd
+over the board's vsock (its port of the adb forward, 5555; the image sets
+`ro.adb.secure=0`, so no authentication), as adb's host side does, and
+`src/vm_files.cpp` is `van/vm.h`'s C API on it (from `VAN_VM_ABI_VERSION` 4).
+
+- What it reaches: adbd runs every operation as the shell user (uid 2000,
+  SELinux domain `shell`, the groups `sdcard_rw`, `ext_data_rw` and
+  `ext_obb_rw` among others): the shared storage
+  (`/storage/emulated/0`, which `/sdcard` names too, through the guest's
+  FUSE daemon, so the media provider sees the changes), what the shell
+  user may read elsewhere (`/system`, `/product`: an APK of the image's),
+  and `/data/local/tmp`. A folder it cannot read (`/data`, another app's
+  data) fails with `no access`. The writes (push, mkdir, rename, remove)
+  stay within the storage, which itself is never renamed or removed.
+- Paths: absolute, in UTF-8 (the guest's bytes), without `.` or `..` or a
+  NUL, at most 1024 bytes; a push's folder somewhat less (adbd takes at
+  most 1024 bytes for SEND's argument, the hidden file's path, a comma and
+  its mode: a longer one fails with `the folder's path is too long for a
+  push` before anything is sent). Names with spaces, quotes, `$`, CJK
+  pass unchanged (the sync protocol takes them as bytes; the shell's
+  commands single-quote each path); names the storage's FUSE daemon
+  refuses (`" * : < > ? \ |` and control characters, newlines among
+  them) fail a push with `the storage refused the name`, and mkdir and
+  rename with the guest tool's words.
+- Transport: adb's (`guest_adb.h`'s messages: CNXN, OPEN, WRTE answered
+  by OKAY with one WRTE in flight per stream, CLSE). Listings, stats and
+  transfers are the file sync service (`sync:`; AOSP
+  `packages/modules/adb` `SYNC.TXT`): LIST or LIS2 (DENT, DNT2 and DONE),
+  STAT or STA2 (the v2 records, with 64-bit sizes and an errno, where the
+  guest's banner lists `stat_v2` and `ls_v2`; links followed with STA2),
+  SEND (DATA chunks of at most 64 KiB, DONE with the host file's time,
+  OKAY or FAIL) and RECV (DATA chunks, DONE or FAIL), QUIT. The rest are
+  commands of the shell service, each ending in its exit status
+  (`{ <command>; } 2>&1; echo @rc=$?`): `mkdir`, `mv` (refused when
+  anything has the new name), `rm -rfv` (a line of `.` for every 64
+  entries it removed, so a long removal stays within the bound without
+  progress; its errors pass, and anything left fails it with `some of it
+  could not be removed`), `df -k` (the free space: the shell user's
+  available blocks), `pm`.
+- A push writes a hidden `.van-partial-<pid>-<n>` beside its target and
+  renames it over the target at its end (a folder of that name refuses
+  it; a file it replaces stays whole until then); a failed or cancelled
+  push removes it, also when the storage refuses the target's name at
+  that rename (one left by the run's stop stays). A pull writes
+  `<host>.partial` and renames it.
+- An install (`van_vm_install_apk()`): the host's APK pushed to
+  `/data/local/tmp/van-install-<pid>-<n>.apk`, or a guest file copied
+  there in the guest (the installer cannot read the FUSE storage's
+  files; that `cp` has `pm install`'s bound, as it says nothing until it
+  ends); `pm install -r -t <copy>` (a newer or the same version replaces
+  an installed one; test packages allowed), the copy removed in the same
+  shell command and again after a failure. The result: pm's text without
+  a Java stack's frames (`Success`, `Failure [INSTALL_FAILED_...: ...]`,
+  or a parser's exception), its `INSTALL_FAILED_...` /
+  `INSTALL_PARSE_FAILED_...` code, the package (the one of `pm list
+  packages -f` that is new or has a new code path), its `versionName`
+  (`dumpsys package`) and its dexopt status (`pm art dump`'s primary
+  ABI's `[status=...]`).
+- Big APKs: installd ends dex2oat after 570 s whatever
+  `ro.hw_timeout_multiplier` says, and on the iPhone's emulated CPU a
+  large app's `speed-profile` compile (an APK with a baseline profile)
+  runs past it, which leaves the package `run-from-apk` (every start
+  then verifies its classes at run time). `VAN_VM_INSTALL_VERIFY` makes
+  this one install's dexopt `verify` (`pm install
+  --dexopt-compiler-filter verify`): no compiled code, but verified dex
+  that starts without that cost. It is a per-install option of the
+  package manager; the guest's `dalvik.vm.*` and `pm.dexopt.*` defaults
+  stay as the image has them, and the guest's own background dexopt
+  later compiles the package as it compiles any other. On the Mac the
+  image's 215 MiB WebView APK installs with it in 6.8 s (`verify`), its
+  push takes 0.8 s and its pull 1.7 s (`runtime-vm-darwin-files`); not
+  measured on an iPhone.
+- Bounds: one operation at a time per process (the next waits up to
+  30 s for its turn, then fails with `another file operation of the guest
+  is still running`: the app runs one at a time); every wait 30 s without progress (the guest's bytes,
+  credit or answer), `pm install` up to 30 minutes; the caller's progress
+  (at least every 250 ms, and at an operation's start and end) cancels it;
+  the extension's stop (`android_stop()`, before the board goes) refuses
+  new operations, cancels the one in progress and waits up to 10 s for
+  its end (they see it within 50 ms; one still running then aborts the
+  process, as it would use the freed vsock). Before the guest's init
+  started adbd an operation fails with `the guest's adbd is not listening
+  yet`; without a run, `the guest is not running`.
+- Log lines (`runtime.log`): `android: files: pushed N MiB in S s`,
+  `pulled`, `install of a N MiB APK (verify filter): copied in S s, pm
+  install S s: Success`.
+
+`runtime-guest-files` (unit) checks the records against SYNC.TXT's
+layouts written out by hand at every split, paths, quoting and the tools'
+output, and every operation over a guest's vsock driver (devices/tests/
+support) with a fake adbd that serves `sync:` from an in-memory file
+system and `shell:` by running the commands' branches and cleanups as
+written (an `if`'s tests, `mv` that refuses the storage's refused names,
+`rm`, pm's tail; v2 and v1 banners, odd names, a link, a size over 4 GiB,
+an unreadable folder, a FAIL, a refused name without a partial file left,
+a SEND over 1024 bytes, a removal longer than the bound kept going by its
+heartbeat, never two WRTEs in flight, a cancel, the run's stop, a silent
+guest, no run).
+`runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
+checks them on the booted image against the guest's own tools (module
+docstring).
+
 ## Host bridges (`van_vm_host`)
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
-`VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
+`VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
 (`VAN_VM_HOST_VERSION` 2: version 1's fields, then `vibrate`), says what
 the host offers, and pushes feed the run in progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
