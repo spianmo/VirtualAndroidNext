@@ -407,4 +407,33 @@ final class DeviceSettingsTests: XCTestCase {
         let decimal = ByteFormat.binaryBytes(UInt64(5.8 * 1_073_741_824))
         XCTAssertTrue(decimal.hasPrefix("5") && decimal.hasSuffix("8 GiB") && decimal.count == 7, decimal)
     }
+
+    // MARK: keys of another build
+
+    /// settings.json keys this build does not know, at the top and in a
+    /// device's entry, survive a read and a write unchanged (a build of
+    /// another branch, or an older one, never erases a newer setting)
+    func testUnknownKeysSurviveARoundTrip() throws {
+        let json = """
+        {"skin":"720x1280","futureTop":{"a":[1,2.5,"x",true,null]},
+         "devices":{"img":{"vcpus":2,"keyboard":"guest","adbNetwork":{"enabled":true,"computers":[]},
+                           "futureDevice":{"n":18446744073709551615}}}}
+        """
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(settings.devices["img"]?.vcpus, 2)
+        XCTAssertNotNil(settings.unknown.values["futureTop"])
+        XCTAssertNotNil(settings.devices["img"]?.unknown.values["keyboard"])
+        let written = try JSONEncoder().encode(settings)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: written) as? [String: Any])
+        let futureTop = try XCTUnwrap(object["futureTop"] as? [String: Any])
+        XCTAssertEqual((futureTop["a"] as? [Any])?.count, 5)
+        let device = try XCTUnwrap((object["devices"] as? [String: Any])?["img"] as? [String: Any])
+        XCTAssertEqual(device["keyboard"] as? String, "guest")
+        XCTAssertEqual(((device["futureDevice"] as? [String: Any])?["n"] as? NSNumber)?.uint64Value, UInt64.max)
+        XCTAssertEqual(device["vcpus"] as? Int, 2)
+        let again = try JSONDecoder().decode(AppSettings.self, from: written)
+        XCTAssertEqual(again, settings, "a second round trip changes nothing")
+        XCTAssertNil(object["peripherals"], "a migrated legacy key is not written back")
+    }
+
 }

@@ -314,6 +314,20 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// Each device's own settings (vCPUs, RAM, backup, host peripherals),
     /// by instance directory name (the installed image's directory name)
     var devices: [String: DeviceSettings] = [:]
+    /// The keys of settings.json this build does not know, written back as
+    /// they were read (SettingsPassthrough.swift)
+    var unknown = UnknownKeys()
+
+    /// The keys settings.json has, each a field above (`unknown` holds the
+    /// others); encode(to:) writes every one
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case repository, ramMiB, userdataMiB, skin, displayChosen, screen, panelPosition, statsOverlay
+        case bootAnimation, selinuxPermissive, hwTimeoutMultiplier, selectedPath, vmImage, filters, devices
+    }
+
+    /// The keys these settings read: their own and the legacy ones they
+    /// migrate (which are not written back)
+    static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue) + LegacyKeys.allCases.map(\.rawValue))
 
     static let userdataChoices: [UInt64] = [0, 2048, 4096, 6144, 8192, 16384]
     /// 720x1280 keeps frames small for the interpreter; 1080x2340 at 440 dpi
@@ -386,10 +400,31 @@ struct AppSettings: Codable, Equatable, Sendable {
                 devices[name] = d
             }
         }
+        unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(repository, forKey: .repository)
+        try c.encode(ramMiB, forKey: .ramMiB)
+        try c.encode(userdataMiB, forKey: .userdataMiB)
+        try c.encode(skin, forKey: .skin)
+        try c.encode(displayChosen, forKey: .displayChosen)
+        try c.encodeIfPresent(screen, forKey: .screen)
+        try c.encode(panelPosition, forKey: .panelPosition)
+        try c.encode(statsOverlay, forKey: .statsOverlay)
+        try c.encode(bootAnimation, forKey: .bootAnimation)
+        try c.encode(selinuxPermissive, forKey: .selinuxPermissive)
+        try c.encode(hwTimeoutMultiplier, forKey: .hwTimeoutMultiplier)
+        try c.encodeIfPresent(selectedPath, forKey: .selectedPath)
+        try c.encodeIfPresent(vmImage, forKey: .vmImage)
+        try c.encode(filters, forKey: .filters)
+        try c.encode(devices, forKey: .devices)
+        try unknown.encode(to: encoder)
     }
 
     /// Keys settings.json had before; read, never written
-    private enum LegacyKeys: String, CodingKey {
+    private enum LegacyKeys: String, CodingKey, CaseIterable {
         /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
         case peripherals
     }
@@ -505,6 +540,17 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// ADB over the network (off by default) and the computers allowed
     /// always (AdbNetworkSettings; the guest screen's settings sheet)
     var adbNetwork = AdbNetworkSettings()
+    /// The keys of the device's entry this build does not know, written
+    /// back as they were read (SettingsPassthrough.swift)
+    var unknown = UnknownKeys()
+
+    /// The entry's keys, each a field above (`unknown` holds the others);
+    /// encode(to:) writes every one
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork
+    }
+
+    static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
 
     init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,
          peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches()) {
@@ -522,6 +568,17 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         peripherals = (try? c.decodeIfPresent(GuestPeripheralSwitches.self, forKey: .peripherals))
             ?? GuestPeripheralSwitches()
         adbNetwork = (try? c.decodeIfPresent(AdbNetworkSettings.self, forKey: .adbNetwork)) ?? AdbNetworkSettings()
+        unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(vcpus, forKey: .vcpus)
+        try c.encode(ramMiB, forKey: .ramMiB)
+        try c.encode(includeInBackup, forKey: .includeInBackup)
+        try c.encode(peripherals, forKey: .peripherals)
+        try c.encode(adbNetwork, forKey: .adbNetwork)
+        try unknown.encode(to: encoder)
     }
 }
 
