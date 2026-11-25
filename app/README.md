@@ -35,11 +35,12 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, Face ID and local network usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start both make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
+| `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -440,6 +441,8 @@ app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
 app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
+app/scripts/device-adb-network-test.sh build <output dir>
+app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -472,6 +475,20 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
   reaches it.
+- `device-adb-network-test.sh` checks ADB over the network with the Mac
+  as the computer on the iPhone's Wi-Fi: `build` builds the app and its UI
+  tests (no device), `run` runs `GuestAdbNetworkDeviceUITests` on the
+  iPhone (the Developer section, the approval prompt over the log
+  bundle's share sheet, Deny, Always allow, Revoke, then in Chinese over
+  the guest screen, Allow once, the banner and Disconnect; each step a
+  line `ADBNET <step>` in the runner's output) and answers each step with
+  Google's adb on private server ports: two new keys in temporary homes
+  and the Mac's own `~/.android/adbkey`, which the device must already
+  trust. It checks that each prompt showed its key's fingerprint, the
+  first key `unauthorized` after Deny, the trusted key in without a
+  question, `getprop ro.build.version.sdk` through each allowed key, and
+  the key gone after Revoke and Disconnect (`<output dir>/steps.log`, the
+  screenshots in `attachments/`); the switch's state is put back.
 
 ## The guest on the Simulator
 

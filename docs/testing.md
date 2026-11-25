@@ -120,7 +120,13 @@ typed on the iOS keyboard, the app 60 s in the background and back, and
 the guest screen's checks of the Simulator's run; `HomeUITests`, the
 Device tab with the image in English and Chinese; and
 `LibraryUITests` on the synthetic repository, which the script copies into
-the app's container; `app/README.md`, The guest on the iPhone).
+the app's container; `app/README.md`, The guest on the iPhone) and
+`app/scripts/device-adb-network-test.sh build|run <dir>` (ADB over the
+network with the Mac's Google adb as the computer on the iPhone's Wi-Fi:
+a new key's prompt over a share sheet with its fingerprint, Deny shown as
+unauthorized, the Mac's trusted key in without a question, a second key
+allowed always, `getprop` through it, revoked and asked again, then in
+Chinese over the guest screen allowed once and disconnected in the app).
 
 The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
 `--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use
