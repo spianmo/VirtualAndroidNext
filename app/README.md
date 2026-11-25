@@ -639,11 +639,14 @@ to the run in progress.
   1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
   guest's first connection to a device on the local network brings iOS's
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
-  guest reaches the internet but no local device. Where Google's
-  `www.google.com` is unreachable, Android's HTTPS probe fails and the
-  Wi-Fi shows as connected without full internet (partial connectivity)
-  though the internet works; no guest setting turns the probe off (the
-  earlier VirtualAndroid turned it off).
+  guest reaches the internet but no local device. With the network the
+  runtime turns Android's network validation off (the guest's
+  `captive_portal_mode` 0, approved by the user; runtime/README.md, Guest
+  settings), so the Wi-Fi validates and Android keeps joining it also
+  where Google is unreachable (there its HTTPS probe fails, and Android
+  disables a network that never validated for good; a saved network left
+  disabled that way is joined again, once per boot). The guest detects
+  no captive portal; iOS handles a portal of the iPhone's own network.
 - Fingerprint: the guest screen's fingerprint button touches the guest's
   sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
   ID or Touch ID passed (or at once where neither is set up), finger 2
@@ -654,8 +657,8 @@ to the run in progress.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
   `vibrate_input_devices` to 1 where the guest's data never had it (a
-  user's 0 is kept; the only guest setting it changes, approved by the
-  user; runtime/README.md, Host bridges). What reaches the iPhone:
+  user's 0 is kept; approved by the user; runtime/README.md, Guest
+  settings). What reaches the iPhone:
   Android's oneshot and step waveform vibrations (an app's
   `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
   `createWaveform` of steps, notifications' and alarms' patterns, the

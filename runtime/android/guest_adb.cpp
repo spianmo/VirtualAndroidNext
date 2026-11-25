@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 #include "van/devices/virtio/vsock.h"
 
@@ -256,36 +257,149 @@ std::string one_line(std::string s)
     return s;
 }
 
+// One value: not empty, one line, short
+bool one_value(const std::string& s)
+{
+    return !s.empty() && s.find_first_of("\r\n") == std::string::npos && s.size() <= 64;
+}
+
 }  // namespace
 
-GuestSetting ensure_vibrate_input_devices(const GuestShell& shell)
+std::vector<GuestSettingSpec> guest_settings_for(bool host_network, bool host_vibrates)
+{
+    std::vector<GuestSettingSpec> out;
+    if (host_network) out.push_back(kCaptivePortalMode);
+    if (host_vibrates) out.push_back(kVibrateInputDevices);
+    return out;
+}
+
+std::string setting_get_command(const GuestSettingSpec& spec)
+{
+    return std::string("settings get ") + spec.ns + " " + spec.key;
+}
+
+std::string setting_put_command(const GuestSettingSpec& spec)
+{
+    return std::string("settings put ") + spec.ns + " " + spec.key + " " + spec.value + " && " +
+           setting_get_command(spec);
+}
+
+bool setting_differs(const GuestSettingSpec& spec, const std::string& current)
+{
+    if (spec.write == GuestSettingSpec::Write::Unset) return current == "null";
+    return current != spec.value;
+}
+
+GuestSetting ensure_guest_setting(const GuestShell& shell, const GuestSettingSpec& spec)
 {
     GuestSetting r;
     std::string out, why;
-    if (!shell(kVibrateGet, &out, &why)) {
+    if (!shell(setting_get_command(spec), &out, &why)) {
         r.detail = "reading it: " + why;
         return r;
     }
     out = one_line(out);
-    if (out.empty() || out.find_first_of("\r\n") != std::string::npos || out.size() > 64) {
+    if (!one_value(out)) {
         r.detail = "reading it gave '" + out.substr(0, 64) + "'";
         return r;
     }
-    if (out != "null") {
+    if (!setting_differs(spec, out)) {
         r.outcome = GuestSetting::Outcome::Kept;
         r.detail = out;
         return r;
     }
-    if (!shell(kVibrateSet, &out, &why)) {
+    const std::string before = out;
+    if (!shell(setting_put_command(spec), &out, &why)) {
         r.detail = "setting it: " + why;
         return r;
     }
     out = one_line(out);
-    if (out != "1") {
+    if (out != spec.value) {
         r.detail = "setting it gave '" + out.substr(0, 64) + "'";
         return r;
     }
     r.outcome = GuestSetting::Outcome::Set;
+    r.detail = before;
+    return r;
+}
+
+std::string wifi_disabled_for_no_internet(const std::string& dumpsys, const std::string& ssid)
+{
+    static constexpr std::string_view kBegin = "WifiConfigManager - Configured networks Begin";
+    static constexpr std::string_view kEnd = "WifiConfigManager - Configured networks End";
+    static constexpr std::string_view kReason = "mNetworkSelectionDisableReason ";
+    static constexpr std::string_view kNoInternet = "NETWORK_SELECTION_DISABLED_NO_INTERNET_";
+    const std::string header = " SSID: \"" + ssid + "\" ";
+    bool in_block = false, in_network = false;
+    size_t at = 0;
+    while (at < dumpsys.size()) {
+        size_t eol = dumpsys.find('\n', at);
+        if (eol == std::string::npos) eol = dumpsys.size();
+        std::string_view line(dumpsys.data() + at, eol - at);
+        at = eol + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (!in_block) {
+            in_block = line.starts_with(kBegin);
+            continue;
+        }
+        if (line.starts_with(kEnd)) break;
+        // a network's first line (WifiConfiguration's toString()): "ID: <n>
+        // SSID: "<ssid>" ...", after "* " for the current network and
+        // "- DSBLE " for a disabled one
+        std::string_view first = line;
+        if (first.starts_with("* ")) {
+            first.remove_prefix(2);
+        } else if (first.starts_with("- DSBLE ")) {
+            first.remove_prefix(8);
+        }
+        if (first.starts_with("ID: ") && first.find(" SSID: ") != std::string_view::npos) {
+            in_network = first.find(header) != std::string_view::npos;
+            continue;
+        }
+        if (!in_network) continue;
+        const size_t r = line.find(kReason);
+        if (r == std::string_view::npos) continue;
+        std::string_view reason = line.substr(r + kReason.size());
+        while (!reason.empty() && reason.back() == ' ') reason.remove_suffix(1);
+        if (reason.starts_with(kNoInternet) && reason.find(' ') == std::string_view::npos) return std::string(reason);
+    }
+    return {};
+}
+
+WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait)
+{
+    WifiRejoin r;
+    std::string out, why, reason;
+    for (int pass = 0; pass < (recheck ? 2 : 1); pass++) {
+        if (pass && !wait()) {
+            r.detail = "cancelled";
+            return r;
+        }
+        if (!shell(kWifiSavedNetworks, &out, &why)) {
+            r.detail = "reading the saved networks: " + why;
+            return r;
+        }
+        reason = wifi_disabled_for_no_internet(out);
+        if (!reason.empty()) break;
+    }
+    if (reason.empty()) {
+        r.outcome = WifiRejoin::Outcome::Enabled;
+        return r;
+    }
+    if (!shell(kWifiConnect, &out, &why)) {
+        r.detail = "joining it (" + reason + "): " + why;
+        return r;
+    }
+    // its listener's "Connection initiated" when it answers within the
+    // command's wait, else nothing
+    out = one_line(out);
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (!out.empty() && out != "Connection initiated") {
+        r.detail = "joining it (" + reason + ") gave '" + out.substr(0, 120) + "'";
+        return r;
+    }
+    r.outcome = WifiRejoin::Outcome::Rejoined;
+    r.detail = reason;
     return r;
 }
 

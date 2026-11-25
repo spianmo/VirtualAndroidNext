@@ -312,7 +312,9 @@ typedef struct van_vm_host {
 	 * build without libslirp refuses it); 0 the guest's Wi-Fi finds no
 	 * network (its radio is there, the access point is off). Images
 	 * without the Wi-Fi device (API 30 and older) have no network
-	 * either way. */
+	 * either way. With 1 the runtime sets the guest's Settings.Global
+	 * captive_portal_mode to 0, Android's network validation off
+	 * (runtime/README.md, Guest settings). */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 
@@ -324,8 +326,7 @@ typedef struct van_vm_host {
 	 * device models' event loop thread. NULL: the guest's vibrations go
 	 * nowhere. With it, the runtime sets the guest's Settings.System
 	 * vibrate_input_devices to 1 where the guest's data never had it
-	 * (runtime/README.md, Host bridges: the only guest setting it
-	 * changes; a user's 0 is kept). */
+	 * (runtime/README.md, Guest settings; a user's 0 is kept). */
 	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
 } van_vm_host;
 

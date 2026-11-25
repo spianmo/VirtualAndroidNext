@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest settings it keeps (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -372,12 +372,16 @@ point`, `... left the access point`):
   from the radio (A acknowledged), M messages to it (D dropped), B
   beacons, U frames to the uplink, F from it (X dropped)`).
 
-Whether Android validates the network is its own probes' result
+Android validates a network with its own probes
 (`http://connectivitycheck.gstatic.com/generate_204` and
 `https://www.google.com/generate_204`): where the host cannot reach
-Google, the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
-the HTTP probe answers) and apps still use it; the runtime changes no
-guest setting for it. The in-process guest sets `wifi.backend = slirp`
+Google the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
+the HTTP probe answers), and a network that never validated is disabled
+for good (`NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT`), so Android
+no longer joins it from the next boot on. With the uplink the Android
+extension therefore turns validation off (`captive_portal_mode` 0) and
+joins a network left disabled that way again (Guest settings). The
+in-process guest sets `wifi.backend = slirp`
 for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
 own `net.backend`, none by default (this image's eth0 is the radio's
 data link).
@@ -481,7 +485,8 @@ the port a sink), a line at each open and close of the port by the guest,
 and at the run's end the controller's counts (commands, unknown ones and
 the last, resets, inquiries started and ended, pages, events and dropped
 ones, dropped data packets). The guest's stack turns Bluetooth on at boot
-by itself (its persisted state); the runtime changes no guest setting.
+by itself (its persisted state); the runtime changes no guest setting
+for it.
 
 ## Running Android
 
@@ -789,8 +794,9 @@ battery).
   - audio: `host.audio`'s directions to the process's rings
     (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
     start's option file (The Wi-Fi: the access point on the slirp
-    network), 0 leaves the access point off; `van_vm_set_host()` refuses
-    1 in a build without libslirp;
+    network; the guest's `captive_portal_mode` 0, Guest settings), 0
+    leaves the access point off; `van_vm_set_host()` refuses 1 in a build
+    without libslirp;
   - vibration: the guest's oneshot and step waveform vibrations reach
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to
     input-device vibrators when its Settings.System
@@ -810,20 +816,7 @@ battery).
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
     extension sets the guest's `vibrate_input_devices` to 1 where the
-    guest's data never had it: after the guest's boot completed, on a
-    thread of its own, through the guest's adbd over the board's vsock
-    (`android/guest_adb.h`, a minimal adb client;
-    `ensure_vibrate_input_devices`), `settings get system
-    vibrate_input_devices` first; only its `null` (never set: fresh data,
-    or data reset) is followed by `settings put system
-    vibrate_input_devices 1` and a read back, and any value (1 set before,
-    a user's 0) is kept, so nothing is recorded on the host (up to 3 tries
-    of 60 s per command, 5 s apart, cancelled by the run's stop). It is the
-    only guest setting the runtime changes, approved by the user; no image
-    or init script is changed (a `qemu.settings.*` boot property does not
-    reach Settings.System on this image). The runtime log has
-    `android: guest setting vibrate_input_devices = 1 (the guest's data
-    had none)` or `... the guest's data has <value>, kept`.
+    guest's data never had it (Guest settings).
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -946,11 +939,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   host's resolver's loopback answer); 100 KiB from an HTTP server on the
   host's 127.0.0.1 reach the guest's `toybox nc` whole through 10.0.2.2;
   when the host reaches `http://example.com/`, so does the guest, by
-  name; the Wi-Fi is the default network in `dumpsys connectivity`. The
-  stage reports, without checking, whether Android validated the network
-  (it waits 120 s for it when the host reaches
-  `connectivitycheck.gstatic.com`), the host's answers from Google's probe
-  addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
+  name; the Wi-Fi is the default network in `dumpsys connectivity`;
+  wifi-validated: the guest's `captive_portal_mode` is 0 (Guest settings)
+  and the network `VALIDATED` within 60 s of boot completion (at least 30
+  s after the stage's start) whether or not the host reaches Google; the
+  stage reports the host's answers from Google's probe addresses, the
+  runtime's setting and Wi-Fi lines and NetworkMonitor's probe results
+  (`dumpsys network_stack`);
 - webview-net: WebView Shell (`org.chromium.webview_shell`, a WebView)
   loads a page from an HTTP server on the host's 127.0.0.1 through the
   guest's Wi-Fi (`http://10.0.2.2:<port>/`, no internet needed): the
@@ -1010,15 +1005,23 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the Wi-Fi's: another SSID, no lease, another default
 network, a cut body, a failed external fetch, an unresolved name or
-another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
+another address, a network not or only partially validated, a captive
+portal mode other than 0; a `VALIDATED` of a request is not the
+network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too), and the guest setting against a
-model of the guest's settings across boots (fresh data set, the next
-boot and a user's 0 kept, reset data set again, a failure sets nothing)
-and once over the vsock; `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), the guest settings' table (which a
+run keeps, in which order, their commands, which values differ), each
+setting against a model of the guest's settings across boots
+(`vibrate_input_devices`: fresh data set, the next boot and a user's 0
+kept, reset data set again; `captive_portal_mode`: set wherever not 0,
+then kept; a failure sets nothing) and both over the vsock, and the
+Wi-Fi's saved network (disabled for no internet in `dumpsys wifi`'s
+configured networks, not for another reason, another network or outside
+that block; joined again once, also after the recheck, not after a
+cancel or a failed read); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
@@ -1027,6 +1030,56 @@ host of two cameras through the guest's pipes, and its Bluetooth
 controller on the port (not where the option file gives the port a sink
 or the board has none) with its counts at the run's end; these three also
 under ThreadSanitizer on the build server.
+
+## Guest settings
+
+The guest changes the runtime makes, each approved by the user; this is
+their one list. No image, partition or init script is changed (a
+`qemu.settings.*` boot property does not reach the guest's settings on
+API 37), and nothing else is written.
+
+| Change | When | Approved | What it costs |
+|---|---|---|---|
+| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`); written wherever it is not 0 | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
+| the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0) | with the captive portal mode (the same decision) | the saved network then names the shell as its last modifier |
+| Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
+
+The Android extension makes them after the guest's boot completed, on a
+thread of its own, through the guest's adbd over the board's vsock
+(`android/guest_adb.h`, a minimal adb client; a command waits for the
+guest in 50 ms slices that see the run's stop), in this order:
+
+- each setting (`guest_settings_for()`, `ensure_guest_setting()`):
+  `settings get <namespace> <name>` first, whose one line is the guest's
+  value (`null` for a name never set: fresh data, or a data reset); where
+  that differs (`captive_portal_mode`: any value but 0;
+  `vibrate_input_devices`: only `null`), `settings put <namespace> <name>
+  <value> && settings get <namespace> <name>`, whose read-back must be the
+  value; up to 3 tries of 60 s per command, 5 s apart. Nothing is
+  recorded on the host: the guest's own settings say what to write, so a
+  boot of data that has them writes nothing. The runtime log has
+  `android: guest setting <name> = <value> (the guest's data had
+  none|<value>)`, `... the guest's data has <value>, kept` or the failure.
+  `captive_portal_mode` comes first: NetworkMonitor reads the mode when
+  Android joins a network, so a network joined before the write
+  validates with the old mode.
+- with `captive_portal_mode` 0 (written or kept), the saved network
+  (`rejoin_wifi_if_disabled()`): Android's configured networks (`dumpsys
+  wifi`, WifiConfigManager's block) read; where "AndroidWifi" has
+  `mNetworkSelectionDisableReason
+  NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT` (or `_TEMPORARY`),
+  `cmd wifi connect-network AndroidWifi open`, what a tap on the network
+  in the guest's Settings does (the network enabled again and joined as
+  the user's choice; now validated, Android joins it by itself again,
+  once its store has the enable: a run stopped within seconds, with no
+  guest shutdown, loses it, and the next boot joins it again). On the
+  boot that wrote the mode, a network found enabled is read once more 45
+  s later: one joined just before the write is disabled only once its
+  validation, with the old mode, fails (about 20 s after the join); the
+  join enables it, but Android does not join a network it is on anew, so
+  it validates at its next join (the next boot). The runtime log has
+  `android: guest Wi-Fi: AndroidWifi was disabled (<reason>): joined
+  again (...)`, `... AndroidWifi not disabled` or the failure.
 
 ## The freestanding kernel (`van-kernel`)
 

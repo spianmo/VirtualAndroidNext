@@ -10,11 +10,18 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once. The one guest setting
-// (ensure_vibrate_input_devices) against a model of the guest's settings
-// across boots of one instance: fresh data is set to 1, the next boot
-// keeps it, a user's 0 is kept, reset data is set again, a failure sets
-// nothing and the next boot tries again; and once over the vsock.
+// a live driver it fails at once. The guest settings: the table a run
+// keeps (the captive portal mode where the host gives a network, first;
+// vibrate_input_devices where it vibrates), their commands and which
+// values differ; each (ensure_guest_setting) against a model of the
+// guest's settings across boots of one instance: vibrate_input_devices
+// set to 1 on fresh data, kept at 1 and at a user's 0, set again after a
+// data reset; captive_portal_mode set to 0 wherever it is not 0 and kept
+// at 0; a failure sets nothing and the next boot tries again; and both
+// over the vsock. The Wi-Fi's saved network: disabled for no internet in
+// dumpsys wifi's configured networks (and not for another reason, another
+// network, or outside that block), joined again once, also when the
+// recheck finds it disabled, and not after a cancel or a failed read.
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -154,7 +161,7 @@ struct Result {
 // driver probed) until it returns (bounded by limit)
 void run_shell(Rig& rig, FakeAdbd& adbd, std::chrono::milliseconds timeout, std::atomic<bool>& cancel, Result& res,
                std::chrono::milliseconds cancel_after = std::chrono::milliseconds::max(), bool guest = true,
-               const std::string& command = kVibrateGet)
+               const std::string& command = "settings get system vibrate_input_devices")
 {
     const auto t0 = Clock::now();
     std::thread t([&] {
@@ -173,20 +180,27 @@ void run_shell(Rig& rig, FakeAdbd& adbd, std::chrono::milliseconds timeout, std:
     if (guest) adbd.step(rig.g);
 }
 
-// The guest's Settings.System vibrate_input_devices as its settings tool
-// answers the two commands: "null" until set; a put sets 1. get_fails: the
-// shell does not run; put_says: the put's output instead of the value
+// One guest setting as the guest's settings tool answers its two
+// commands (written out here, the oracle of setting_get_command() and
+// setting_put_command()): "null" until set; a put sets its value.
+// get_fails: the shell does not run; put_says: the put's output instead
+// of the value
 struct GuestSettings {
+    std::string ns, key;
     std::string value = "null";
     bool get_fails = false;
     std::optional<std::string> get_says;  // the get's output instead
     std::string put_says;  // non-empty: the put fails with this output
     std::vector<std::string> commands;
 
+    GuestSettings(std::string n, std::string k) : ns(std::move(n)), key(std::move(k)) {}
+    std::string get() const { return "settings get " + ns + " " + key; }
+    std::string put(const std::string& v) const { return "settings put " + ns + " " + key + " " + v + " && " + get(); }
+
     bool shell(const std::string& command, std::string* out, std::string* why)
     {
         commands.push_back(command);
-        if (command == kVibrateGet) {
+        if (command == get()) {
             if (get_fails) {
                 *why = "no answer within 60000 ms";
                 return false;
@@ -194,23 +208,89 @@ struct GuestSettings {
             *out = get_says ? *get_says : value + "\n";
             return true;
         }
-        if (command == kVibrateSet) {
+        for (const char* v : {"0", "1"}) {
+            if (command != put(v)) continue;
             if (!put_says.empty()) {
                 *out = put_says;
                 return true;
             }
-            value = "1";
+            value = v;
             *out = value + "\n";
             return true;
         }
         *why = "an unexpected command";
         return false;
     }
-    GuestSetting boot()
+    GuestSetting boot(const GuestSettingSpec& spec)
     {
         commands.clear();
-        return ensure_vibrate_input_devices(
-            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); });
+        return ensure_guest_setting(
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, spec);
+    }
+};
+
+struct VibrateSetting : GuestSettings {
+    VibrateSetting() : GuestSettings("system", "vibrate_input_devices") {}
+    GuestSetting boot() { return GuestSettings::boot(kVibrateInputDevices); }
+};
+
+struct CaptivePortalSetting : GuestSettings {
+    CaptivePortalSetting() : GuestSettings("global", "captive_portal_mode") {}
+    GuestSetting boot() { return GuestSettings::boot(kCaptivePortalMode); }
+};
+
+// dumpsys wifi's configured networks (API 37.0 r6's lines, shortened):
+// AndroidWifi with this status (and reason line, when not empty)
+std::string saved_networks(const std::string& status, const std::string& reason, const std::string& mark = "- DSBLE ")
+{
+    std::string s = "WifiConfigManager - Configured networks Begin ----\n";
+    s += mark + "ID: 0 SSID: \"AndroidWifi\" PROVIDER-NAME: null BSSID: null FQDN: null PRIO: 0 HIDDEN: false\n";
+    s += " NetworkSelectionStatus " + status + "\n";
+    if (!reason.empty()) s += " mNetworkSelectionDisableReason " + reason + "\n" + reason + " counter:1\n";
+    s += " hasEverConnected: true\n hasNeverDetectedCaptivePortal: true\n hasEverValidatedInternetAccess: false\n";
+    s += " KeyMgmt: NONE Protocols: WPA RSN\n mCreatorUserId=0\n\n";
+    s += "WifiConfigManager - Configured networks End ----\n";
+    return s;
+}
+
+const std::string kDisabledPermanently =
+    saved_networks("NETWORK_SELECTION_PERMANENTLY_DISABLED", "NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT");
+const std::string kEnabled = saved_networks("NETWORK_SELECTION_ENABLED", "", "* ");
+
+// The guest's Wi-Fi as the two commands see it: the saved networks
+// (dumpsys), a connect enables the network
+struct GuestWifi {
+    std::string dumpsys = kDisabledPermanently;
+    bool read_fails = false;
+    std::string connect_says;
+    int connects = 0;
+    std::vector<std::string> commands;
+
+    bool shell(const std::string& command, std::string* out, std::string* why)
+    {
+        commands.push_back(command);
+        if (command == kWifiSavedNetworks) {
+            if (read_fails) {
+                *why = "no answer within 60000 ms";
+                return false;
+            }
+            *out = dumpsys;
+            return true;
+        }
+        if (command == "cmd wifi connect-network AndroidWifi open") {
+            connects++;
+            dumpsys = kEnabled;
+            *out = connect_says;
+            return true;
+        }
+        *why = "an unexpected command";
+        return false;
+    }
+    WifiRejoin boot(bool recheck, const std::function<bool()>& wait = [] { return true; })
+    {
+        commands.clear();
+        return rejoin_wifi_if_disabled(
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, recheck, wait);
     }
 };
 
@@ -335,19 +415,55 @@ TEST(shell_over_the_guest_vsock)
     }
 }
 
+TEST(settings_table)
+{
+    using W = GuestSettingSpec::Write;
+    auto keys = [](const std::vector<GuestSettingSpec>& t) {
+        std::vector<std::string> out;
+        for (const auto& s : t) out.push_back(std::string(s.ns) + " " + s.key + " " + s.value);
+        return out;
+    };
+    // the captive portal mode with the host's network, first; the
+    // vibration's with the host's vibrate
+    CHECK(keys(guest_settings_for(true, true)) ==
+          std::vector<std::string>({"global captive_portal_mode 0", "system vibrate_input_devices 1"}));
+    CHECK(keys(guest_settings_for(true, false)) == std::vector<std::string>({"global captive_portal_mode 0"}));
+    CHECK(keys(guest_settings_for(false, true)) == std::vector<std::string>({"system vibrate_input_devices 1"}));
+    CHECK(guest_settings_for(false, false).empty());
+    CHECK(kCaptivePortalMode.write == W::Differs && kVibrateInputDevices.write == W::Unset);
+    // the commands
+    CHECK(setting_get_command(kCaptivePortalMode) == "settings get global captive_portal_mode");
+    CHECK(setting_put_command(kCaptivePortalMode) ==
+          "settings put global captive_portal_mode 0 && settings get global captive_portal_mode");
+    CHECK(setting_get_command(kVibrateInputDevices) == "settings get system vibrate_input_devices");
+    CHECK(setting_put_command(kVibrateInputDevices) ==
+          "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices");
+}
+
+TEST(setting_differs_by_its_rule)
+{
+    // Differs: anything but the value (never set, Android's prompt 1, its
+    // avoid 2)
+    for (const char* v : {"null", "1", "2", "00"}) CHECK(setting_differs(kCaptivePortalMode, v));
+    CHECK(!setting_differs(kCaptivePortalMode, "0"));
+    // Unset: only a name never set; a value the guest has (a user's 0) is kept
+    CHECK(setting_differs(kVibrateInputDevices, "null"));
+    for (const char* v : {"1", "0", "2"}) CHECK(!setting_differs(kVibrateInputDevices, v));
+}
+
 TEST(vibrate_setting_once_per_data)
 {
     using Outcome = GuestSetting::Outcome;
-    GuestSettings guest;
+    VibrateSetting guest;
     // fresh data: read, set, read back
     GuestSetting r = guest.boot();
-    CHECK(r.outcome == Outcome::Set);
+    CHECK(r.outcome == Outcome::Set && r.detail == "null");
     CHECK(guest.value == "1");
-    CHECK(guest.commands == std::vector<std::string>({kVibrateGet, kVibrateSet}));
+    CHECK(guest.commands == std::vector<std::string>({guest.get(), guest.put("1")}));
     // the next boot of the same data: read only, kept
     r = guest.boot();
     CHECK(r.outcome == Outcome::Kept && r.detail == "1");
-    CHECK(guest.commands == std::vector<std::string>({kVibrateGet}));
+    CHECK(guest.commands == std::vector<std::string>({guest.get()}));
     // the user turned it off: kept at 0, boot after boot
     guest.value = "0";
     for (int i = 0; i < 2; i++) {
@@ -360,7 +476,7 @@ TEST(vibrate_setting_once_per_data)
     r = guest.boot();
     CHECK(r.outcome == Outcome::Set && guest.value == "1");
     // the get does not run: nothing set, the next boot tries again
-    GuestSettings failing;
+    VibrateSetting failing;
     failing.get_fails = true;
     r = failing.boot();
     CHECK(r.outcome == Outcome::Failed && r.detail.find("reading it: no answer") == 0);
@@ -369,48 +485,172 @@ TEST(vibrate_setting_once_per_data)
     r = failing.boot();
     CHECK(r.outcome == Outcome::Set && failing.value == "1");
     // the put fails (settings' error on the shell's output): failed
-    GuestSettings refused;
+    VibrateSetting refused;
     refused.put_says = "Error: permission denied\n";
     r = refused.boot();
     CHECK(r.outcome == Outcome::Failed && r.detail.find("setting it gave 'Error") == 0);
     CHECK(refused.value == "null");
     // output that is not one value: nothing set
     for (const char* says : {"", "\n", "1\n0\n", "cmd: Can't find service: settings\nnull\n"}) {
-        GuestSettings odd;
+        VibrateSetting odd;
         odd.get_says = says;
         r = odd.boot();
         CHECK(r.outcome == Outcome::Failed && odd.commands.size() == 1u && odd.value == "null");
     }
 }
 
-TEST(vibrate_setting_over_the_guest_vsock)
+TEST(captive_portal_mode_where_it_differs)
+{
+    using Outcome = GuestSetting::Outcome;
+    CaptivePortalSetting guest;
+    // fresh data (Android's default, the prompt mode, unset): set to 0
+    GuestSetting r = guest.boot();
+    CHECK(r.outcome == Outcome::Set && r.detail == "null" && guest.value == "0");
+    CHECK(guest.commands == std::vector<std::string>({guest.get(), guest.put("0")}));
+    // the next boot: read only, nothing written
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Kept && r.detail == "0");
+    CHECK(guest.commands == std::vector<std::string>({guest.get()}));
+    // set to another mode since: 0 again
+    guest.value = "1";
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Set && r.detail == "1" && guest.value == "0");
+    // a read-back that is not 0: failed; one that is not one value: no write
+    CaptivePortalSetting refused;
+    refused.put_says = "Security exception: no WRITE_SECURE_SETTINGS\n";
+    r = refused.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("setting it gave 'Security") == 0);
+    CaptivePortalSetting odd;
+    odd.get_says = "0\n1\n";
+    r = odd.boot();
+    CHECK(r.outcome == Outcome::Failed && odd.commands.size() == 1u);
+}
+
+TEST(settings_over_the_guest_vsock)
 {
     Rig rig;
     REQUIRE(rig.g.probe());
     std::atomic<bool> cancel{false};
-    std::string value = "null";
-    std::vector<std::string> opened;
-    // each command on its own connection, as guest_shell() makes them,
-    // answered by the guest's settings
-    auto shell = [&](const std::string& command, std::string* out, std::string* why) {
-        Result res;
-        FakeAdbd adbd;
-        if (command == kVibrateSet) value = "1";
-        adbd.output = value + "\n";
-        run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
-                  command);
-        opened.push_back(adbd.command);
-        *out = res.output;
-        *why = res.why;
-        return res.ok;
-    };
-    GuestSetting r = ensure_vibrate_input_devices(shell);
-    CHECK(r.outcome == GuestSetting::Outcome::Set);
-    REQUIRE(opened.size() == 2u);
-    CHECK(opened[0] == std::string("shell:") + kVibrateGet + std::string(1, '\0'));
-    CHECK(opened[1] == std::string("shell:") + kVibrateSet + std::string(1, '\0'));
-    opened.clear();
-    r = ensure_vibrate_input_devices(shell);
-    CHECK(r.outcome == GuestSetting::Outcome::Kept && r.detail == "1" && opened.size() == 1u);
-    if (r.outcome == GuestSetting::Outcome::Failed) std::fprintf(stderr, "vibrate setting: %s\n", r.detail.c_str());
+    for (const GuestSettingSpec& spec : guest_settings_for(true, true)) {
+        std::string value = "null";
+        std::vector<std::string> opened;
+        // each command on its own connection, as guest_shell() makes them,
+        // answered by the guest's settings
+        auto shell = [&](const std::string& command, std::string* out, std::string* why) {
+            Result res;
+            FakeAdbd adbd;
+            if (command == setting_put_command(spec)) value = spec.value;
+            adbd.output = value + "\n";
+            run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(),
+                      true, command);
+            opened.push_back(adbd.command);
+            *out = res.output;
+            *why = res.why;
+            return res.ok;
+        };
+        GuestSetting r = ensure_guest_setting(shell, spec);
+        CHECK(r.outcome == GuestSetting::Outcome::Set);
+        REQUIRE(opened.size() == 2u);
+        CHECK(opened[0] == "shell:" + setting_get_command(spec) + std::string(1, '\0'));
+        CHECK(opened[1] == "shell:" + setting_put_command(spec) + std::string(1, '\0'));
+        opened.clear();
+        r = ensure_guest_setting(shell, spec);
+        CHECK(r.outcome == GuestSetting::Outcome::Kept && r.detail == spec.value && opened.size() == 1u);
+        if (r.outcome == GuestSetting::Outcome::Failed) std::fprintf(stderr, "%s: %s\n", spec.key, r.detail.c_str());
+    }
+}
+
+TEST(wifi_disabled_for_no_internet_in_the_saved_networks)
+{
+    CHECK(wifi_disabled_for_no_internet(kDisabledPermanently) == "NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT");
+    CHECK(wifi_disabled_for_no_internet(saved_networks("NETWORK_SELECTION_TEMPORARY_DISABLED",
+                                                       "NETWORK_SELECTION_DISABLED_NO_INTERNET_TEMPORARY")) ==
+          "NETWORK_SELECTION_DISABLED_NO_INTERNET_TEMPORARY");
+    // in the whole dump, with CRLF line ends, among other sections
+    std::string crlf;
+    for (char c : "Dump of WifiConfigManager\n" + kDisabledPermanently + "WifiConfigManager - ConfigurationMap Begin\n") {
+        if (c == '\n') crlf += '\r';
+        crlf += c;
+    }
+    CHECK(wifi_disabled_for_no_internet(crlf) == "NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT");
+    // enabled (the current network), disabled for another reason
+    CHECK(wifi_disabled_for_no_internet(kEnabled).empty());
+    CHECK(wifi_disabled_for_no_internet(saved_networks("NETWORK_SELECTION_PERMANENTLY_DISABLED",
+                                                       "NETWORK_SELECTION_DISABLED_BY_WIFI_MANAGER"))
+              .empty());
+    // another network disabled; AndroidWifi after it enabled; a name that
+    // only starts like it
+    std::string two = kDisabledPermanently;
+    two.replace(two.find("\"AndroidWifi\""), 13, "\"Cafe\"");
+    CHECK(wifi_disabled_for_no_internet(two).empty());
+    std::string both = two;
+    both.insert(both.find("WifiConfigManager - Configured networks End"),
+                "ID: 1 SSID: \"AndroidWifi\" PROVIDER-NAME: null\n NetworkSelectionStatus NETWORK_SELECTION_ENABLED\n");
+    CHECK(wifi_disabled_for_no_internet(both).empty());
+    std::string longer = kDisabledPermanently;
+    longer.replace(longer.find("\"AndroidWifi\""), 13, "\"AndroidWifi2\"");
+    CHECK(wifi_disabled_for_no_internet(longer).empty());
+    CHECK(wifi_disabled_for_no_internet(longer, "AndroidWifi2") == "NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT");
+    // the same lines outside the configured networks' block (the
+    // configuration map's copy), or no block at all
+    std::string outside = "WifiConfigManager - Configured networks Begin ----\n"
+                          "WifiConfigManager - Configured networks End ----\nmPerId={0=" +
+                          kDisabledPermanently.substr(kDisabledPermanently.find("- DSBLE"));
+    CHECK(wifi_disabled_for_no_internet(outside).empty());
+    CHECK(wifi_disabled_for_no_internet("").empty());
+    CHECK(wifi_disabled_for_no_internet("Wi-Fi is disabled\n").empty());
+}
+
+TEST(wifi_joined_again_once)
+{
+    using Outcome = WifiRejoin::Outcome;
+    const std::string connect = "cmd wifi connect-network AndroidWifi open";
+    // disabled for no internet: read, joined again (what a tap in Settings does)
+    GuestWifi wifi;
+    WifiRejoin r = wifi.boot(false);
+    CHECK(r.outcome == Outcome::Rejoined && r.detail == "NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT");
+    CHECK(wifi.commands == std::vector<std::string>({kWifiSavedNetworks, connect}));
+    // the next boot: enabled, read only
+    r = wifi.boot(false);
+    CHECK(r.outcome == Outcome::Enabled && wifi.commands.size() == 1u && wifi.connects == 1);
+    // the boot that wrote the mode: enabled at first, disabled by the
+    // recheck (its validation saw the old mode): joined once
+    GuestWifi late;
+    late.dumpsys = kEnabled;
+    int waits = 0;
+    r = late.boot(true, [&] {
+        waits++;
+        late.dumpsys = kDisabledPermanently;
+        return true;
+    });
+    CHECK(r.outcome == Outcome::Rejoined && waits == 1 && late.connects == 1);
+    CHECK(late.commands == std::vector<std::string>({kWifiSavedNetworks, kWifiSavedNetworks, connect}));
+    // ... enabled both times: no join; disabled at once: no recheck
+    late.dumpsys = kEnabled;
+    waits = 0;
+    r = late.boot(true, [&] { return ++waits > 0; });
+    CHECK(r.outcome == Outcome::Enabled && waits == 1 && late.commands.size() == 2u && late.connects == 1);
+    GuestWifi first;
+    waits = 0;
+    r = first.boot(true, [&] { return ++waits > 0; });
+    CHECK(r.outcome == Outcome::Rejoined && waits == 0 && first.commands.size() == 2u);
+    // the run stops during the wait: nothing more
+    GuestWifi stopped;
+    stopped.dumpsys = kEnabled;
+    r = stopped.boot(true, [] { return false; });
+    CHECK(r.outcome == Outcome::Failed && r.detail == "cancelled" && stopped.commands.size() == 1u);
+    // the read fails: no join
+    GuestWifi unread;
+    unread.read_fails = true;
+    r = unread.boot(false);
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("reading the saved networks: no answer") == 0);
+    CHECK(unread.connects == 0);
+    // the join's output: its listener's success, or a failure
+    GuestWifi initiated;
+    initiated.connect_says = "Connection initiated \n";
+    CHECK(initiated.boot(false).outcome == Outcome::Rejoined);
+    GuestWifi refused;
+    refused.connect_says = "Connection failed\n";
+    r = refused.boot(false);
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("gave 'Connection failed'") != std::string::npos);
 }

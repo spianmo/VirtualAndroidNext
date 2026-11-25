@@ -49,11 +49,15 @@
 //
 // Vibration: with the host's vibrate(), the keyboard's rumbles (Android's
 // input-device vibrator) go to it from the device models' event loop
-// (vm_host.h, Vibrator), and once the guest's boot completed the guest's
-// Settings.System vibrate_input_devices is set to 1 through its adbd
-// where the guest's data never had it (guest_adb.h,
-// ensure_vibrate_input_devices): the only guest setting the runtime
-// changes, approved by the user.
+// (vm_host.h, Vibrator).
+//
+// Guest settings (runtime/README.md, Guest settings; each approved by the
+// user): once the guest's boot completed, through its adbd (guest_adb.h),
+// Settings.Global captive_portal_mode 0 where the Wi-Fi's access point has
+// an uplink, then Settings.System vibrate_input_devices 1 where the host
+// vibrates (guest_settings_for(), ensure_guest_setting()); with the
+// uplink, the Wi-Fi's saved network joined again where its validation
+// disabled it (rejoin_wifi_if_disabled()).
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -290,9 +294,10 @@ struct State {
     std::condition_variable cv;
     bool stopping = false;
     std::thread screenshot_thread;
-    // the guest setting vibration needs, once the boot completed: wanted
-    // when the host vibrates (set at init)
-    bool settings_wanted = false;
+    // the guest settings this run keeps and whether it sees to the
+    // Wi-Fi's saved network, once the boot completed (set at init)
+    std::vector<van::runtime::android::GuestSettingSpec> settings;
+    bool wifi_rejoin = false;
     std::thread settings_thread;
     std::atomic<bool> settings_cancel{false};
 };
@@ -322,61 +327,91 @@ void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uin
     p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
 }
 
-// ---- the guest setting (Settings.System vibrate_input_devices) ----
+// ---- the guest settings and the Wi-Fi's saved network (guest_adb.h) ----
 
 constexpr int kSettingTries = 3;
 constexpr auto kSettingTimeout = std::chrono::seconds(60);
 constexpr auto kSettingRetry = std::chrono::seconds(5);
+// The Wi-Fi's saved network read again this long after the boot that
+// wrote the captive portal mode (a network joined just before the write
+// is disabled once its validation, about 20 s, fails)
+constexpr auto kWifiRecheck = std::chrono::seconds(45);
 
-// At init: whether this run sees to the guest's vibrate_input_devices
-// (the host vibrates)
-void plan_guest_settings(Runtime&)
+// At init: the settings this run keeps (the captive portal mode where the
+// Wi-Fi's access point has an uplink, the host's network; the vibration's
+// where the host vibrates) and whether it sees to the saved network
+void plan_guest_settings(Runtime& rt)
 {
-    g->settings_wanted = proc().vib_fn != nullptr;
+    const auto* wifi = rt.wifi();
+    const bool network = wifi && wifi->config().access_point;
+    g->settings = van::runtime::android::guest_settings_for(network, proc().vib_fn != nullptr);
+    g->wifi_rejoin = network;
 }
 
-// On its own thread, after the boot completed: the setting through the
-// guest's adbd where its data never had it (guest_adb.h); bounded,
-// cancelled by the run's stop
+// On its own thread, after the boot completed: each setting through the
+// guest's adbd (guest_adb.h), then the Wi-Fi's saved network joined again
+// where its validation disabled it; bounded, cancelled by the run's stop
 void guest_settings_job(Runtime* rt, State* s)
 {
-    using Outcome = van::runtime::android::GuestSetting::Outcome;
+    namespace ga = van::runtime::android;
+    using Outcome = ga::GuestSetting::Outcome;
     auto* vsock = rt->board().vsock();
     if (!vsock) {
-        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
+        rt->log("android: guest settings: no vsock, none kept");
         return;
     }
     const uint32_t port = rt->config().adb_port;
     auto shell = [vsock, port, s](const std::string& command, std::string* out, std::string* why) {
-        return van::runtime::android::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out,
-                                                  why);
+        return ga::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out, why);
     };
-    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
-        if (i) {
-            std::unique_lock lock(s->mu);
-            s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
-            if (s->settings_cancel.load()) break;
+    // waits d unless the run stops (false then)
+    auto pause = [s](auto d) {
+        std::unique_lock lock(s->mu);
+        s->cv.wait_for(lock, d, [s] { return s->settings_cancel.load(); });
+        return !s->settings_cancel.load();
+    };
+    // the captive portal mode: 0 now (written or kept), written this boot
+    bool mode_zero = false, mode_written = false;
+    for (const ga::GuestSettingSpec& spec : s->settings) {
+        std::optional<Outcome> got;
+        for (int i = 0; i < kSettingTries && !got && !s->settings_cancel.load(); i++) {
+            if (i && !pause(kSettingRetry)) break;
+            const auto r = ga::ensure_guest_setting(shell, spec);
+            if (r.outcome == Outcome::Set) {
+                rt->log("android: guest setting %s = %s (the guest's data had %s)", spec.key, spec.value,
+                        r.detail == "null" ? "none" : r.detail.c_str());
+                got = r.outcome;
+            } else if (r.outcome == Outcome::Kept) {
+                rt->log("android: guest setting %s: the guest's data has %s, kept", spec.key, r.detail.c_str());
+                got = r.outcome;
+            } else {
+                rt->log("android: guest setting %s: try %d: %s", spec.key, i + 1, r.detail.c_str());
+            }
         }
-        const auto r = van::runtime::android::ensure_vibrate_input_devices(shell);
-        if (r.outcome == Outcome::Set) {
-            rt->log("android: guest setting vibrate_input_devices = 1 (the guest's data had none)");
-            return;
+        if (s->settings_cancel.load()) return;
+        if (!got) rt->log("android: guest setting %s: not set after %d tries", spec.key, kSettingTries);
+        if (got && std::strcmp(spec.key, ga::kCaptivePortalMode.key) == 0) {
+            mode_zero = true;  // Differs: kept only at the value
+            mode_written = *got == Outcome::Set;
         }
-        if (r.outcome == Outcome::Kept) {
-            rt->log("android: guest setting vibrate_input_devices: the guest's data has %s, kept", r.detail.c_str());
-            return;
-        }
-        rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, r.detail.c_str());
     }
-    if (!s->settings_cancel.load())
-        rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);
+    if (!s->wifi_rejoin || !mode_zero) return;
+    const auto w = ga::rejoin_wifi_if_disabled(shell, mode_written, [&] { return pause(kWifiRecheck); });
+    if (w.outcome == ga::WifiRejoin::Outcome::Rejoined) {
+        rt->log("android: guest Wi-Fi: %s was disabled (%s): joined again (%s)", ga::kWifiSsid, w.detail.c_str(),
+                ga::kWifiConnect);
+    } else if (w.outcome == ga::WifiRejoin::Outcome::Enabled) {
+        rt->log("android: guest Wi-Fi: %s not disabled", ga::kWifiSsid);
+    } else if (!s->settings_cancel.load()) {
+        rt->log("android: guest Wi-Fi: %s", w.detail.c_str());
+    }
 }
 
 // The guest's boot completed (on a vCPU with the pipe lock held): the
-// setting's thread, started from the device models' event loop
+// settings' thread, started from the device models' event loop
 void start_guest_settings(Runtime& rt)
 {
-    if (!g || !g->settings_wanted) return;
+    if (!g || g->settings.empty()) return;
     Runtime* r = &rt;
     State* s = g;
     rt.loop().post([r, s] {
@@ -1187,7 +1222,7 @@ void android_stop(Runtime& rt)
     }
     g->cv.notify_all();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
-    // the guest setting's thread waits for the guest in slices that see
+    // the guest settings' thread waits for the guest in slices that see
     // the cancel (guest_adb.h), and the board, whose vsock it uses, is
     // still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
