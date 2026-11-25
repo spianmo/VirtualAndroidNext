@@ -1255,7 +1255,7 @@ under ThreadSanitizer on the build server.
 
 The in-process guest's adb for computers on the host's network (`adb
 connect <address>:<port>`): a listener of the process's guest
-(`src/adb_network.*`, `van/vm.h`, `VAN_VM_ABI_VERSION` 4,
+(`src/adb_network.*`, `van/vm.h`, `VAN_VM_ABI_VERSION` 5,
 `van_vm_adb_network` version 1; Apple hosts, in `libvan_vm`), in front of
 each run's loopback adb forward. The image's adbd asks for no
 authentication (`ro.adb.secure=0`), so the listener does adb's

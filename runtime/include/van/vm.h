@@ -71,10 +71,10 @@
 extern "C" {
 #endif
 
-/* 3: the host peripherals (van_vm_host and its pushes); 4: the guest's
- * files (van_vm_files_*, van_vm_install_apk) and adb on the network
- * (van_vm_adb_network_*) */
-#define VAN_VM_ABI_VERSION 4u
+/* 3: the host peripherals (van_vm_host and its pushes)
+ * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
+ * 5: adb on the network (van_vm_adb_network_*) */
+#define VAN_VM_ABI_VERSION 5u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
