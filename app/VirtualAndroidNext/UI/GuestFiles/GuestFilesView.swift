@@ -282,7 +282,7 @@ struct GuestFilesView: View {
     }
 
     private func importFiles() {
-        if GuestPickerHook.directory != nil {
+        if GuestPickerHook.takesFolder(apk: false) {
             model.importFiles(GuestPickerHook.files(apk: false), scoped: false)
             return
         }

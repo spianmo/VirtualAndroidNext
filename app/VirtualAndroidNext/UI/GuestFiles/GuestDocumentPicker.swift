@@ -2,9 +2,11 @@
 //
 // The system's document picker for the guest's imports and APK installs
 // (README.md, Guest screen: Apps and the file browser): the picked files
-// opened in place (security-scoped URLs, no copy), and the UI tests' stand-in
-// for it (Debug builds: -VANPickerDirectory, the files of a folder taken as
-// picked, README.md, Launch arguments).
+// opened in place (security-scoped URLs, no copy; its view identified as
+// guest.documentPicker for the UI tests), and the UI tests' stand-in for it
+// (Debug builds: -VANPickerDirectory, the files of a folder taken as
+// picked; -VANPickerSystemFirst, the first pick of each kind asks all the
+// same; README.md, Launch arguments).
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -28,6 +30,7 @@ struct GuestDocumentPicker: UIViewControllerRepresentable {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.allowsMultipleSelection = multiple
         picker.delegate = context.coordinator
+        picker.view.accessibilityIdentifier = "guest.documentPicker"
         return picker
     }
 
@@ -60,6 +63,26 @@ enum GuestPickerHook {
 #else
         return nil
 #endif
+    }
+
+#if DEBUG
+    /// The kinds (an APK's install, an import) whose first pick asked
+    @MainActor private static var asked: Set<Bool> = []
+#endif
+
+    /// Whether this pick takes the folder's files: with -VANPickerDirectory,
+    /// except the first of its kind under -VANPickerSystemFirst (the UI
+    /// tests' check that the system's picker stays)
+    @MainActor
+    static func takesFolder(apk: Bool) -> Bool {
+        guard directory != nil else { return false }
+#if DEBUG
+        if UserDefaults.standard.bool(forKey: "VANPickerSystemFirst"), !asked.contains(apk) {
+            asked.insert(apk)
+            return false
+        }
+#endif
+        return true
     }
 
     /// The folder's files now, by name (only .apk files for an install)

@@ -68,7 +68,7 @@ struct GuestAppsSection: View {
 
     private func pick() {
         installer.clear()
-        if GuestPickerHook.directory != nil {
+        if GuestPickerHook.takesFolder(apk: true) {
             if let apk = GuestPickerHook.files(apk: true).first { installer.install(host: apk, scoped: false) }
             return
         }

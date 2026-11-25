@@ -327,7 +327,8 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
         set -- "$@" --attached "$bridges_test=$a"
     done
     files_test='GuestFilesUITests/testBrowseImportRenameDeleteAndInstall()'
-    for a in "settings sheet" "browser root" "more menu" folder "install result" "install result (sheet)"; do
+    for a in "settings sheet" "document picker (Install APK…)" "browser root" "more menu" "document picker (Import)" \
+        folder "install result" "install result (sheet)"; do
         set -- "$@" --attached "$files_test=$a"
     done
     echo "== simulator-results"

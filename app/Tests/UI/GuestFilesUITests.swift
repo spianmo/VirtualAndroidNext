@@ -1,29 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The settings sheet's Apps and File browser in the app (README.md, Guest
-// screen: Apps and the file browser): skipped unless the test runner's
-// environment has VAN_UI_GUEST=1, as GuestUITests (VAN_UI_LANGUAGE runs the
-// app in another language, such as zh-Hans). The system's document picker
-// is not driven: the app takes the files of a folder of this runner's as
-// picked (-VANPickerDirectory, Debug builds; the Simulator, whose apps read
-// the Mac's files), a text file, a 512 MiB file and the image's own
-// BasicDreams.apk (read from the guest's /system through adb).
+// screen: Apps and the file browser), in the Simulator and on an iPhone:
+// skipped unless the test runner's environment has VAN_UI_GUEST=1, as
+// GuestUITests (VAN_UI_LANGUAGE runs the app in another language, such as
+// zh-Hans). The system's document picker is driven only to see that it
+// stays: the first Install APK… and the first Import show it
+// (-VANPickerSystemFirst), the test waits 3 s, in which the sheet's
+// statistics reload its rows three times (a picker hung on a row of the
+// Form ended with that reload), sees it still there and cancels it; every
+// later pick takes the files of a folder as picked (-VANPickerDirectory,
+// Debug builds): in the Simulator a folder of this runner's, made here (a
+// text file, a 512 MiB file and the image's own BasicDreams.apk, read from
+// the guest's /system through adb); on an iPhone, whose app cannot read
+// the runner's files, the folder below the app's temporary directory that
+// scripts/device-ui-test.sh filled (VAN_UI_PICKER: the text file, a 64 MiB
+// file and, with --files-apk, the APK).
 //
 // The guest booted as a user starts it (GuestStart), the sheet (the panel's
 // gear) shows Apps (Install APK…) and File browser (Internal storage:
 // screenshots); Internal storage pushes the browser with the storage's
 // folders (Download among them), its … menu has Select All and Sort By
-// (screenshots); in Download, emptied through adb first, Import copies the
-// three files in (the progress in the floating bar: a screenshot when the
-// big file's copy is caught), they are listed (a screenshot) and adb sees
-// them with their sizes; the text file renamed through its context menu
-// (four characters deleted: the Simulator's keyboard composes Pinyin) and
-// deleted there (confirmed), the big file deleted in selection mode, each
-// as adb sees it; a tap on the APK offers its install, which replaces the
-// image's BasicDreams (pm path in /data/app; the result's alert: a
-// screenshot); back on the sheet, Install APK… installs the picked APK
-// again (the result row: a screenshot). The guest's state is read through
-// its adb forward (GuestAdb). Each wait is bounded.
+// (screenshots); the test's own folder in Download (van-uitest-<id>, made
+// through adb; the guest's other files are not touched), empty, then
+// Import copies the files in (the progress in the floating bar: a
+// screenshot when the big file's copy is caught), they are listed (a
+// screenshot) and adb sees them with their sizes; the text file renamed
+// through its context menu (four characters deleted: the Simulator's
+// keyboard composes Pinyin; a third-party keyboard on an iPhone may fail
+// it) and deleted there (confirmed), the big file deleted in selection
+// mode, each as adb sees it; a tap on the APK offers its install, which
+// replaces the image's BasicDreams (pm path in /data/app; the result's
+// alert: a screenshot); back on the sheet, Install APK… installs the
+// picked APK again (the result row: a screenshot). Then the test's folder
+// is removed and BasicDreams is the image's again. The guest's state is
+// read through its adb forward (GuestAdb). Each wait is bounded.
 import Foundation
 import XCTest
 
@@ -32,13 +43,19 @@ final class GuestFilesUITests: XCTestCase {
     private static let systemApk = "/system/app/BasicDreams/BasicDreams.apk"
     private static let text = "van-files-uitest.txt"
     private static let big = "van-files-big.bin"
-    private static let bigSize: UInt64 = 512 << 20
     private static let apk = "BasicDreams.apk"
-    private static let download = "/sdcard/Download"
 
     private var port: UInt16 = 15555
     private var language: String?
+    /// The runner's folder of picked files (the Simulator), removed after
     private var picker: URL?
+    /// The folder below the app's temporary directory that the device
+    /// script filled (an iPhone)
+    private var staged: String?
+    /// The test's own folder in the guest's Download
+    private let folderName = "van-uitest-" + String(UUID().uuidString.prefix(8)).lowercased()
+    private var folder: String { "/sdcard/Download/" + folderName }
+    private var bigSize: UInt64 { staged == nil ? 512 << 20 : 64 << 20 }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -48,55 +65,76 @@ final class GuestFilesUITests: XCTestCase {
         }
         if let p = env["VAN_UI_ADB_PORT"].flatMap(UInt16.init) { port = p }
         language = env["VAN_UI_LANGUAGE"].flatMap { $0.isEmpty ? nil : $0 }
+        staged = env["VAN_UI_PICKER"].flatMap { $0.isEmpty ? nil : $0 }
     }
 
     override func tearDown() {
         if let picker { try? FileManager.default.removeItem(at: picker) }
+        // the test's folder and BasicDreams as the image has it (a guest
+        // that still answers)
+        _ = try? sh("rm -rf \(folder); pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
         super.tearDown()
     }
 
     @MainActor
     func testBrowseImportRenameDeleteAndInstall() throws {
         XCUIDevice.shared.orientation = .portrait
-        // the picked files: the text and the big file now, the APK once the
-        // guest runs
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("van-files-\(UUID().uuidString)",
-                                                                                isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        picker = dir
-        try Data("VirtualAndroidNext files test\n".utf8).write(to: dir.appendingPathComponent(Self.text))
-        let bigURL = dir.appendingPathComponent(Self.big)
-        XCTAssertTrue(FileManager.default.createFile(atPath: bigURL.path, contents: nil))
-        let handle = try FileHandle(forWritingTo: bigURL)
-        try handle.truncate(atOffset: Self.bigSize)
-        try handle.close()
+        // the picked files: in the Simulator the text and the big file now,
+        // the APK once the guest runs; on an iPhone the device script's
+        let pickerArgument: String
+        var dir: URL?
+        if let staged {
+            pickerArgument = staged
+        } else {
+            let made = FileManager.default.temporaryDirectory.appendingPathComponent("van-files-\(UUID().uuidString)",
+                                                                                     isDirectory: true)
+            try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+            picker = made
+            dir = made
+            pickerArgument = made.path
+            try Data("VirtualAndroidNext files test\n".utf8).write(to: made.appendingPathComponent(Self.text))
+            let bigURL = made.appendingPathComponent(Self.big)
+            XCTAssertTrue(FileManager.default.createFile(atPath: bigURL.path, contents: nil))
+            let handle = try FileHandle(forWritingTo: bigURL)
+            try handle.truncate(atOffset: bigSize)
+            try handle.close()
+        }
 
         let app = XCUIApplication()
-        app.launchArguments = ["-VANAdbPort", String(port), "-VANPickerDirectory", dir.path, "-VANPanelIdleSeconds", "0"]
+        app.launchArguments = ["-VANAdbPort", String(port), "-VANPickerDirectory", pickerArgument,
+                               "-VANPickerSystemFirst", "YES", "-VANPanelIdleSeconds", "0"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d \(Self.download)", timeout: 600,
-                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains(Self.download) }
+        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
+                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
         XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
 
-        // the image's own app as the APK, Download emptied of this test's
-        // files, BasicDreams as the image has it
+        // the image's own app as the APK (in the Simulator), the test's
+        // folder (earlier runs' removed), BasicDreams as the image has it
         let bytes = try GuestAdb.shellData(port: port, "cat \(Self.systemApk)", timeout: 120)
         XCTAssertEqual(String(bytes.count), try sh("stat -c %s \(Self.systemApk)"), "the APK read whole")
-        try Data(bytes).write(to: dir.appendingPathComponent(Self.apk))
-        _ = try sh("rm -rf \(Self.download)/BasicDreams* \(Self.download)/van-files-*; "
+        if let dir { try Data(bytes).write(to: dir.appendingPathComponent(Self.apk)) }
+        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder); "
                    + "pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
         XCTAssertEqual(try sh("pm path \(Self.package)"), "package:\(Self.systemApk)")
+        XCTAssertEqual(try sh("ls -a \(folder) | grep -vc '^\\.\\.\\?$'; true"), "0", "the test's folder, empty")
 
         // the sheet: Apps and File browser
         openSettings(app)
         let files = element(app, "guest.settings.files")
         XCTAssertTrue(files.waitForExistence(timeout: 10), "File browser's Internal storage")
-        XCTAssertTrue(element(app, "guest.settings.installApk").exists, "Apps' Install APK…")
+        let installApk = element(app, "guest.settings.installApk")
+        XCTAssertTrue(installApk.exists, "Apps' Install APK…")
         XCTAssertTrue(files.isEnabled, "the browser while the guest runs")
         attach(XCUIScreen.main.screenshot(), "settings sheet")
+
+        // Install APK…'s system picker stays while the statistics reload
+        // the sheet's rows (once a second), then is cancelled
+        installApk.tap()
+        pickerStays(app, "Install APK…")
+        XCTAssertTrue(files.waitForExistence(timeout: 10), "the sheet after the picker")
 
         // the browser at the storage's root
         files.tap()
@@ -124,10 +162,19 @@ final class GuestFilesUITests: XCTestCase {
         }
         XCTAssertTrue(downloadRow.isHittable, "the menu closed")
 
-        // Download: empty, then the three files imported
+        // the test's folder in Download: empty; Import's system picker
+        // stays; then the files imported
         downloadRow.tap()
-        XCTAssertTrue(element(app, "guest.files.empty").waitForExistence(timeout: 60), "Download is empty")
-        element(app, "guest.files.import").tap()
+        let ours = element(app, "guest.files.item." + folderName)
+        XCTAssertTrue(reveal(app, ours, timeout: 60), "the test's folder in Download")
+        ours.tap()
+        XCTAssertTrue(element(app, "guest.files.empty").waitForExistence(timeout: 60), "the test's folder is empty")
+        let importButton = element(app, "guest.files.import")
+        XCTAssertTrue(importButton.waitForExistence(timeout: 10), "Import")
+        importButton.tap()
+        pickerStays(app, "Import")
+        XCTAssertTrue(importButton.waitForExistence(timeout: 10), "the browser after the picker")
+        importButton.tap()
         if element(app, "guest.files.progress").waitForExistence(timeout: 30) {
             attach(XCUIScreen.main.screenshot(), "import progress")
         } else {
@@ -138,13 +185,14 @@ final class GuestFilesUITests: XCTestCase {
         let bigRow = element(app, "guest.files.item." + Self.big)
         let apkRow = element(app, "guest.files.item." + Self.apk)
         XCTAssertTrue(bigRow.exists && apkRow.exists, "the big file and the APK listed")
-        XCTAssertFalse(element(app, "guest.files.progress").exists, "the import ended")
+        let ended = gone(element(app, "guest.files.progress"), timeout: 60)
+        XCTAssertTrue(ended, "the import ended")
         attach(XCUIScreen.main.screenshot(), "folder")
-        let sizes = try sh("stat -c '%s %n' \(Self.download)/*")
-        XCTAssertTrue(sizes.contains("\(Self.bigSize) \(Self.download)/\(Self.big)"), sizes)
-        XCTAssertTrue(sizes.contains("\(bytes.count) \(Self.download)/\(Self.apk)"), sizes)
-        XCTAssertEqual(try sh("cat \(Self.download)/\(Self.text)"), "VirtualAndroidNext files test")
-        XCTAssertEqual(try sh("cmp \(Self.download)/\(Self.apk) \(Self.systemApk) && echo same"), "same")
+        let sizes = try sh("stat -c '%s %n' \(folder)/*")
+        XCTAssertTrue(sizes.contains("\(bigSize) \(folder)/\(Self.big)"), sizes)
+        XCTAssertTrue(sizes.contains("\(bytes.count) \(folder)/\(Self.apk)"), sizes)
+        XCTAssertEqual(try sh("cat \(folder)/\(Self.text)"), "VirtualAndroidNext files test")
+        XCTAssertEqual(try sh("cmp \(folder)/\(Self.apk) \(Self.systemApk) && echo same"), "same")
 
         // rename (its context menu): the extension deleted
         textRow.press(forDuration: 1.2)
@@ -162,7 +210,7 @@ final class GuestFilesUITests: XCTestCase {
         let renamedRow = element(app, "guest.files.item." + stem)
         XCTAssertTrue(renamedRow.waitForExistence(timeout: 60), "renamed to \(stem)")
         XCTAssertFalse(textRow.exists)
-        XCTAssertEqual(try sh("ls \(Self.download) | grep van-files-uitest"), stem)
+        XCTAssertEqual(try sh("ls \(folder) | grep van-files-uitest"), stem)
 
         // delete (its context menu), confirmed
         renamedRow.press(forDuration: 1.2)
@@ -173,7 +221,7 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(confirm.exists, "the delete's confirmation")
         confirm.tap()
         XCTAssertTrue(gone(renamedRow, timeout: 60), "the renamed file deleted")
-        XCTAssertEqual(try sh("ls \(Self.download) | grep -c van-files-uitest; true"), "0")
+        XCTAssertEqual(try sh("ls \(folder) | grep -c van-files-uitest; true"), "0")
 
         // selection mode: the big file deleted
         element(app, "guest.files.menu").tap()
@@ -188,7 +236,7 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(confirmSelected.exists, "the delete's confirmation")
         confirmSelected.tap()
         XCTAssertTrue(gone(bigRow, timeout: 60), "the big file deleted")
-        XCTAssertEqual(try sh("ls \(Self.download)"), Self.apk)
+        XCTAssertEqual(try sh("ls \(folder)"), Self.apk)
 
         // a tap on the APK offers its install
         apkRow.tap()
@@ -214,9 +262,10 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertEqual(try sh("pm path \(Self.package)"), "package:\(Self.systemApk)")
         let back = element(app, "guest.files.back")
         back.tap()
+        XCTAssertTrue(ours.waitForExistence(timeout: 30), "Download again")
+        back.tap()
         XCTAssertTrue(downloadRow.waitForExistence(timeout: 30), "the storage's root again")
         back.tap()
-        let installApk = element(app, "guest.settings.installApk")
         XCTAssertTrue(installApk.waitForExistence(timeout: 10), "the sheet again")
         installApk.tap()
         let done = element(app, "guest.install.done")
@@ -228,11 +277,55 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(try sh("pm path \(Self.package)").hasPrefix("package:/data/app/"), "installed again")
 
         // the guest as it was
-        _ = try sh("rm -f \(Self.download)/\(Self.apk); pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
+        _ = try sh("rm -rf \(folder); pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
+        XCTAssertEqual(try sh("ls -d \(folder) 2>/dev/null; true"), "", "the test's folder removed")
         element(app, "guest.settings.done").tap()
     }
 
     // ---- helpers ----
+
+    /// The system's document picker, shown for `what`: still there 3 s
+    /// later (the statistics reloaded the sheet's rows three times; a
+    /// picker hung on a row of the Form ended with that), then cancelled
+    @MainActor
+    private func pickerStays(_ app: XCUIApplication, _ what: String) {
+        let picker = element(app, "guest.documentPicker")
+        XCTAssertTrue(picker.waitForExistence(timeout: 20), "\(what): the system's document picker")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(picker.exists, "\(what): the document picker still shown 3 s later")
+        attach(XCUIScreen.main.screenshot(), "document picker (\(what))")
+        // its Cancel (the picker's own, in the device's language), else the
+        // sheet swiped down
+        for title in ["Cancel", "取消"] where picker.exists {
+            let cancel = app.buttons[title]
+            if cancel.exists, cancel.isHittable { cancel.tap() }
+            _ = gone(picker, timeout: 5)
+        }
+        if picker.exists {
+            let frame = picker.frame
+            let top = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.minY + 20))
+            top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: frame.height * 0.8)))
+        }
+        XCTAssertTrue(gone(picker, timeout: 15), "\(what): the document picker cancelled")
+    }
+
+    /// The element scrolled into view (the folder's list swiped up, then
+    /// down, a few times at most)
+    @MainActor
+    private func reveal(_ app: XCUIApplication, _ e: XCUIElement, timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        var swipes = 0
+        while Date() < end {
+            if e.exists, e.isHittable { return true }
+            let list = element(app, "guest.files.list")
+            if list.exists, swipes < 12 {
+                if swipes < 8 { list.swipeUp() } else { list.swipeDown() }
+                swipes += 1
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return e.exists && e.isHittable
+    }
 
     /// The settings sheet (the panel's gear; the panel opened from its
     /// handles when it is collapsed)
