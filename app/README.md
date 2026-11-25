@@ -1315,12 +1315,12 @@ haptics, the app's microphone and speaker on the guest's sound card, the
 WebView licences without an ANR; not the fingerprint button, the network
 switch or the Wi-Fi: the build server's bridges boot test enrols a finger
 and unlocks with it through the runtime's touch and checks the Wi-Fi),
-which passed there with the earlier guest screen; its vibration and
-speaker checks now read the guest settings' Statistics
-(`guest.settings.vibrations`, `guest.settings.sound`), and it has not
-run on this tree yet, nor with the Speaker, Motion and Vibration
-switches (their offs are checked by `GuestBridgesTests` alone); not run
-on an iPhone yet:
+which passed there with the earlier guest screen; with the control
+panel and the Speaker, Motion and Vibration switches on it passed every
+step through the speaker (the vibration and speaker checks read the
+guest settings' Statistics, `guest.settings.vibrations` and
+`guest.settings.sound`), its WebView step not yet (the switches' offs
+are checked by `GuestBridgesTests` alone); not run on an iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost, a
 capture made again after a runtime error), Core Motion's axes, rates and
 cost, Core Location, the permission prompts (the barometer's Motion &
