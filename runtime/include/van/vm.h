@@ -323,9 +323,10 @@ typedef struct van_vm_host {
 	 * vibrate(0, 0): the guest stopped it before its end. Called on the
 	 * device models' event loop thread. NULL: the guest's vibrations go
 	 * nowhere. With it, the runtime sets the guest's Settings.System
-	 * vibrate_input_devices to 1 where the guest's data never had it
-	 * (runtime/README.md, Host bridges: the only guest setting it
-	 * changes; a user's 0 is kept). */
+	 * vibrate_input_devices to 1 where the guest's data never had it (a
+	 * user's 0 is kept) and installs the keyboard haptics overlay, whose
+	 * key presses are 12 ms vibrations (runtime/README.md, Guest
+	 * settings). */
 	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
 } van_vm_host;
 

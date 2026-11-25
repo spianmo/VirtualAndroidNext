@@ -6,11 +6,13 @@
 // asks for no authentication. The protocol (AOSP packages/modules/adb,
 // protocol.txt): 24-byte little-endian headers {command, arg0, arg1,
 // data length, data checksum, command ^ 0xffffffff} and their payloads;
-// CNXN both ways, then OPEN "shell:<command>", the device's OKAY, WRTE of
-// the output (each answered with OKAY) and CLSE.
+// CNXN both ways, then OPEN "shell:<command>" (at most the device's
+// maximum payload, its CNXN's arg1), the device's OKAY, WRTE of the output
+// (each answered with OKAY) and CLSE.
 //
-// The one guest setting the runtime changes (runtime/README.md, Host
-// bridges): ensure_vibrate_input_devices().
+// The guest changes the runtime makes (runtime/README.md, Host bridges):
+// the guest setting ensure_vibrate_input_devices() and the keyboard
+// haptics overlay ensure_haptics_overlay().
 #pragma once
 
 #include <atomic>
@@ -19,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace van::devices::virtio {
@@ -68,7 +71,8 @@ private:
 // One shell command's session: start() gives the CNXN, each device
 // message gives the replies to send; done() once the command's stream
 // closed (output() is what it wrote), failed() for a device that wants
-// authentication, refuses the stream or closes it before it opened
+// authentication, refuses the stream or closes it before it opened, or
+// takes a smaller payload than the OPEN of the command
 class ShellSession {
 public:
     explicit ShellSession(std::string command) : command_(std::move(command)) {}
@@ -84,6 +88,7 @@ private:
     std::string command_;
     bool connected_ = false;
     uint32_t remote_ = 0;
+    uint32_t max_payload_ = 0;  // the device's (its CNXN's arg1)
     bool done_ = false;
     std::string error_;
     std::string output_;
@@ -119,5 +124,45 @@ struct GuestSetting {
 using GuestShell = std::function<bool(const std::string& command, std::string* output, std::string* why)>;
 
 GuestSetting ensure_vibrate_input_devices(const GuestShell& shell);
+
+// The keyboard haptics overlay: a resource overlay (RRO) of LatinIME
+// (overlays/latinime-haptics/, its APK made by overlays/build-overlay.py)
+// that sets LatinIME's default keypress vibration
+// (array/keypress_vibration_durations) to a 12 ms oneshot, which
+// input-device vibrators play, where its prebaked click is refused.
+// Installed into the guest's /data as the shell user, no root: an overlay
+// of LatinIME must share its signer, AOSP's test key "shared" on the
+// test-keys images, so an image whose LatinIME has another is skipped. The
+// guest's own state is the record: with LatinIME installed, the overlay at
+// kHapticsOverlayVersion or later and enabled ("[x]" in cmd overlay list)
+// is kept; one not enabled is enabled; one absent or older is installed
+// (pm install -r from the base64 APK on its standard input) and enabled.
+// An enable is followed by a stop of LatinIME (am force-stop), which reads
+// the value once per process, and a read back.
+inline constexpr const char* kLatinIme = "com.android.inputmethod.latin";
+inline constexpr const char* kHapticsOverlay = "org.virtualandroidnext.latinime.haptics";
+inline constexpr unsigned kHapticsOverlayVersion = 1;
+
+// The overlay's APK (overlays/latinime_haptics_apk.inc): its base64 and
+// its size in bytes
+std::string_view haptics_overlay_apk_base64();
+size_t haptics_overlay_apk_size();
+
+// The commands: the state (LatinIME's path, the overlay's version and
+// LatinIME's overlays, in sections that a line "~" ends), the install
+// (its output: "Success" or pm's failure) and the enable (its output, then
+// a line "~" and LatinIME's overlays)
+std::string haptics_overlay_read_command();
+std::string haptics_overlay_install_command();
+std::string haptics_overlay_enable_command();
+
+struct GuestOverlay {
+    enum class Outcome { Installed, Enabled, Kept, Skipped, Failed };
+    Outcome outcome = Outcome::Failed;
+    // Installed: the version replaced ("" for none); Skipped, Failed: why
+    std::string detail;
+};
+
+GuestOverlay ensure_haptics_overlay(const GuestShell& shell);
 
 }  // namespace van::runtime::android

@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The keyboard haptics overlay's APK (runtime/README.md, Host bridges).
+
+    build-overlay.py [--sdk DIR] [--keys DIR] [--out FILE]
+
+Builds latinime-haptics/ with the Android SDK's build-tools (aapt2, zipalign,
+apksigner; the newest that has all three) against platforms/android-36 or
+later, signs it with APK Signature Scheme v2 alone with AOSP's public test key
+"shared" (platform/build, target/product/security: LatinIME's signer on the
+test-keys images, which an overlay of it must share), checks it with
+apksigner, and writes latinime_haptics_apk.inc (its size and base64), which
+android/guest_adb.cpp includes. The key's two files come from AOSP (or
+--keys DIR with shared.pk8 and shared.x509.pem), each checked against its
+pinned SHA-256 (curl, the environment's proxy). Generated output: change this script or the sources, never
+the .inc. Every tool runs under a timeout; nothing reads stdin.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SOURCES = HERE / "latinime-haptics"
+OUT = HERE / "latinime_haptics_apk.inc"
+MIN_SDK = 30
+TARGET_SDK = 36
+KEY_URL = "https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/{}?format=TEXT"
+# AOSP's test key "shared": the files' SHA-256, and its certificate's
+KEY_FILES = {
+    "shared.pk8": "561dae618ceeb3b97fe92d71c7af8c30b05bfcda661dbb29dcb3883a772c4685",
+    "shared.x509.pem": "d72c27d4375f37c2bc0631a873eb115e030781753846aa2073e0c20e49c45832",
+}
+CERT_SHA256 = "28bbfe4a7b97e74681dc55c2fbb6ccb8d6c74963733f6af6ae74d8c3a6e879fd"
+TIMEOUT = 120
+LINE = 76
+TOKEN = re.compile(r"(?<![A-Za-z0-9_])[xw]18(?![A-Za-z0-9_])")
+
+
+class Failure(Exception):
+    pass
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> str:
+    try:
+        r = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        raise Failure(f"{Path(cmd[0]).name} did not finish within {TIMEOUT} s") from e
+    if r.returncode != 0:
+        raise Failure(f"{Path(cmd[0]).name} failed ({r.returncode}): {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def version_key(name: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", name))
+
+
+def find_sdk(given: str | None) -> Path:
+    for c in (given, os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT"),
+              str(Path.home() / "Library/Android/sdk"), str(Path.home() / "Android/Sdk")):
+        if c and (Path(c) / "build-tools").is_dir():
+            return Path(c)
+    raise Failure("no Android SDK (--sdk, ANDROID_HOME or ANDROID_SDK_ROOT)")
+
+
+def find_tools(sdk: Path) -> Path:
+    for d in sorted((sdk / "build-tools").iterdir(), key=lambda p: version_key(p.name), reverse=True):
+        if all((d / t).is_file() for t in ("aapt2", "zipalign", "apksigner")):
+            return d
+    raise Failure(f"no build-tools with aapt2, zipalign and apksigner in {sdk}")
+
+
+def find_platform(sdk: Path) -> Path:
+    best = None
+    for d in (sdk / "platforms").glob("android-*"):
+        m = re.fullmatch(r"android-(\d+)", d.name)
+        if m and int(m.group(1)) >= TARGET_SDK and (d / "android.jar").is_file():
+            if best is None or int(m.group(1)) > best[0]:
+                best = (int(m.group(1)), d / "android.jar")
+    if not best:
+        raise Failure(f"no platforms/android-{TARGET_SDK} or later in {sdk}")
+    return best[1]
+
+
+def get_keys(keys: str | None, into: Path) -> None:
+    for name, want in KEY_FILES.items():
+        if keys:
+            data = (Path(keys) / name).read_bytes()
+        else:
+            # curl: it takes the environment's proxy as the developer's tools do
+            data = base64.b64decode(run(["curl", "-sS", "--fail", "--max-time", "60", KEY_URL.format(name)]))
+        got = hashlib.sha256(data).hexdigest()
+        if got != want:
+            raise Failure(f"{name}: SHA-256 {got}, not AOSP's {want}")
+        (into / name).write_bytes(data)
+
+
+def sources_digest(root: Path = SOURCES) -> str:
+    """SHA-256 over the sources' relative paths and contents, in path order
+    (test_haptics_overlay.py checks the .inc against it)."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in root.rglob("*") if p.is_file()):
+        rel = f.relative_to(root).as_posix().encode()
+        data = f.read_bytes()
+        h.update(len(rel).to_bytes(4, "little") + rel + len(data).to_bytes(4, "little") + data)
+    return h.hexdigest()
+
+
+def write_inc(apk: bytes, out: Path) -> None:
+    text = base64.b64encode(apk).decode("ascii")
+    lines = [text[i:i + LINE] for i in range(0, len(text), LINE)]
+    body = "\n".join(f'    "{x}"' for x in lines)
+    inc = f"""// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Generated by runtime/android/overlays/build-overlay.py from
+// latinime-haptics/: do not edit. The keyboard haptics overlay's APK
+// (guest_adb.h), signed (APK Signature Scheme v2) with AOSP's public test
+// key "shared", certificate SHA-256 {CERT_SHA256[:32]}
+// {CERT_SHA256[32:]}; APK SHA-256 {hashlib.sha256(apk).hexdigest()[:32]}
+// {hashlib.sha256(apk).hexdigest()[32:]}; sources SHA-256
+// {sources_digest()}.
+inline constexpr size_t kHapticsOverlayApkSize = {len(apk)};
+inline constexpr char kHapticsOverlayApkBase64[] =
+{body};
+"""
+    # the x18 lint scans string literals
+    if TOKEN.search(inc):
+        raise Failure("the base64 names x18 or w18 (tools/lint/check_x18.py): change the sources")
+    out.write_text(inc, encoding="ascii")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--sdk")
+    ap.add_argument("--keys")
+    ap.add_argument("--out", type=Path, default=OUT)
+    a = ap.parse_args()
+    try:
+        sdk = find_sdk(a.sdk)
+        tools = find_tools(sdk)
+        jar = find_platform(sdk)
+        with tempfile.TemporaryDirectory(prefix="van-overlay-") as t:
+            w = Path(t)
+            get_keys(a.keys, w)
+            run([str(tools / "aapt2"), "compile", "--dir", str(SOURCES / "res"), "-o", str(w / "res.zip")])
+            run([str(tools / "aapt2"), "link", "-o", str(w / "unsigned.apk"), "--manifest",
+                 str(SOURCES / "AndroidManifest.xml"), "-I", str(jar), "--min-sdk-version", str(MIN_SDK),
+                 "--target-sdk-version", str(TARGET_SDK), str(w / "res.zip")])
+            run([str(tools / "zipalign"), "-f", "4", str(w / "unsigned.apk"), str(w / "aligned.apk")])
+            run([str(tools / "apksigner"), "sign", "--v1-signing-enabled", "false", "--v2-signing-enabled", "true",
+                 "--v3-signing-enabled", "false", "--v4-signing-enabled", "false", "--key", str(w / "shared.pk8"),
+                 "--cert", str(w / "shared.x509.pem"), "--out", str(w / "overlay.apk"), str(w / "aligned.apk")])
+            verified = run([str(tools / "apksigner"), "verify", "--min-sdk-version", str(MIN_SDK), "--verbose",
+                            "--print-certs", str(w / "overlay.apk")])
+            if f"SHA-256 digest: {CERT_SHA256}" not in verified or \
+                    "Verified using v2 scheme (APK Signature Scheme v2): true" not in verified:
+                raise Failure(f"apksigner verify:\n{verified}")
+            apk = (w / "overlay.apk").read_bytes()
+        write_inc(apk, a.out)
+    except (Failure, OSError, ValueError) as e:
+        print(f"build-overlay: {e}", file=sys.stderr)
+        return 1
+    print(f"build-overlay: {a.out.name}: {len(apk)} bytes (build-tools {tools.name}, {jar.parent.name})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

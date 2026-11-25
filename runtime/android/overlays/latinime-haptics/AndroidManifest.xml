@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The keyboard haptics overlay (runtime/README.md, Host bridges): a
+     resource overlay of LatinIME that the runtime installs into the guest's
+     /data. build-overlay.py makes its APK; versionCode is
+     kHapticsOverlayVersion (guest_adb.h). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.virtualandroidnext.latinime.haptics"
+    android:versionCode="1"
+    android:versionName="1">
+    <overlay android:targetPackage="com.android.inputmethod.latin" />
+    <application android:hasCode="false" />
+</manifest>

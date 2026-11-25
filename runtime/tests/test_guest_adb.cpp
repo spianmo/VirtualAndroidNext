@@ -14,7 +14,17 @@
 // (ensure_vibrate_input_devices) against a model of the guest's settings
 // across boots of one instance: fresh data is set to 1, the next boot
 // keeps it, a user's 0 is kept, reset data is set again, a failure sets
-// nothing and the next boot tries again; and once over the vsock.
+// nothing and the next boot tries again; and once over the vsock. A
+// command longer than the guest's adbd's maximum payload is refused. The
+// keyboard haptics overlay (ensure_haptics_overlay) against a model of the
+// guest's packages and overlays across boots: fresh data gets the APK
+// (decoded from the install command, byte for byte the embedded one),
+// enabled and LatinIME stopped; the next boot keeps it, one not enabled is
+// enabled, an older version and reset data are installed again; a guest
+// without LatinIME or whose LatinIME has another signer is skipped; a
+// failed read, install or enable leaves it for the next try; and once over
+// the vsock, the install's long OPEN whole.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -77,6 +87,7 @@ struct Rig {
 struct FakeAdbd {
     enum class Mode { Answer, RefuseConnect, Silent, RefuseStream, Auth };
     Mode mode = Mode::Answer;
+    uint32_t max_payload = 4096;  // its CNXN's
     std::string output = "1\n";
     std::string command;  // the OPEN's
     uint32_t host_port = 0;
@@ -112,7 +123,7 @@ struct FakeAdbd {
                 if (mode == Mode::Auth) {
                     send(g, {adb::kAuth, 1, 0, std::string(20, 'x')});
                 } else {
-                    send(g, {adb::kCnxn, adb::kVersion, 4096, std::string("device::ro.product.name=sdk;\0", 30)});
+                    send(g, {adb::kCnxn, adb::kVersion, max_payload, std::string("device::ro.product.name=sdk;\0", 30)});
                 }
             } else if (m.command == adb::kOpen) {
                 command = m.data;
@@ -214,6 +225,125 @@ struct GuestSettings {
     }
 };
 
+// RFC 4648 base64 decoded; false for a character outside its alphabet
+bool unbase64(std::string_view in, std::string& out)
+{
+    out.clear();
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char c : in) {
+        int v;
+        if (c >= 'A' && c <= 'Z') {
+            v = c - 'A';
+        } else if (c >= 'a' && c <= 'z') {
+            v = c - 'a' + 26;
+        } else if (c >= '0' && c <= '9') {
+            v = c - '0' + 52;
+        } else if (c == '+' || c == '/') {
+            v = c == '+' ? 62 : 63;
+        } else if (c == '=') {
+            break;
+        } else {
+            return false;
+        }
+        acc = (acc << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((acc >> bits) & 0xff));
+        }
+    }
+    return true;
+}
+
+// The guest's packages and overlays as pm, cmd overlay and am answer the
+// overlay's three commands (LatinIME's path, the overlay's version and
+// LatinIME's overlays; pm install -r -S of the base64 APK; the enable)
+struct GuestPackages {
+    bool latin = true;
+    bool same_signer = true;      // LatinIME signed with AOSP's test key
+    bool installed = false;       // the overlay
+    unsigned version = 0;         // its versionCode
+    bool enabled = false;
+    bool read_fails = false;
+    std::string install_says;     // non-empty: pm install's failure
+    bool enable_takes = true;
+    std::string apk;              // the last APK installed
+    int force_stops = 0;
+    std::vector<std::string> commands;
+
+    std::string overlays() const
+    {
+        if (!installed) return "";
+        return std::string(kLatinIme) + "\n" + (enabled ? "[x] " : "[ ] ") + kHapticsOverlay + "\n";
+    }
+    bool shell(const std::string& command, std::string* out, std::string* why)
+    {
+        commands.push_back(command == haptics_overlay_read_command()      ? "read"
+                           : command == haptics_overlay_install_command() ? "install"
+                           : command == haptics_overlay_enable_command()  ? "enable"
+                                                                          : command);
+        if (command == haptics_overlay_read_command()) {
+            if (read_fails) {
+                *why = "no answer within 60000 ms";
+                return false;
+            }
+            *out = (latin ? "package:/product/app/LatinIME/LatinIME.apk\n" : "") + std::string("~\n") +
+                   (installed ? std::string("package:") + kHapticsOverlay + " versionCode:" + std::to_string(version) + "\n"
+                            : "") +
+                   "~\n" + overlays();
+            return true;
+        }
+        if (command == haptics_overlay_install_command()) {
+            // echo '<base64>' | base64 -d | pm install -r -S <size>
+            const size_t a = command.find('\''), b = command.find('\'', a + 1);
+            std::string bytes;
+            if (a == std::string::npos || b == std::string::npos ||
+                !unbase64(std::string_view(command).substr(a + 1, b - a - 1), bytes) ||
+                command.find(" pm install -r -S " + std::to_string(bytes.size()) + " ") == std::string::npos) {
+                *out = "Error: bad install command\n";
+                return true;
+            }
+            if (!same_signer) {
+                *out = std::string("Failure [INSTALL_FAILED_INTERNAL_ERROR: Scanning Failed.: Overlay ") +
+                       kHapticsOverlay + " and target " + kLatinIme +
+                       " signed with different certificates, and the overlay lacks <overlay android:targetName>]\n";
+                return true;
+            }
+            if (!install_says.empty()) {
+                *out = install_says;
+                return true;
+            }
+            apk = bytes;
+            installed = true;
+            version = kHapticsOverlayVersion;
+            enabled = false;  // a /data overlay starts disabled
+            *out = "Success\n";
+            return true;
+        }
+        if (command == haptics_overlay_enable_command()) {
+            if (installed && enable_takes) {
+                enabled = true;
+                force_stops++;
+                *out = "~\n" + overlays();
+            } else {
+                *out = std::string("Error: Unable to enable unknown overlay ") + kHapticsOverlay + "\n~\n" + overlays();
+            }
+            return true;
+        }
+        *why = "an unexpected command";
+        return false;
+    }
+    GuestOverlay boot()
+    {
+        commands.clear();
+        return ensure_haptics_overlay(
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); });
+    }
+};
+
+using Cmds = std::vector<std::string>;
+
 }  // namespace
 
 TEST(messages_framed_as_adb_frames_them)
@@ -282,6 +412,18 @@ TEST(shell_session_replies)
     b.on_message({adb::kCnxn, adb::kVersion, 4096, "device::"});
     b.on_message({adb::kClse, 0, 1, {}});
     CHECK(b.failed() && !b.done());
+    // a command whose OPEN is over the device's maximum payload: refused,
+    // nothing opened; up to it, opened
+    const std::string long_command(5000, 'z');
+    adb::ShellSession c(long_command);
+    c.start();
+    CHECK(c.on_message({adb::kCnxn, adb::kVersion, 4096, "device::"}).empty());
+    CHECK(c.failed() && c.error().find("longer than the guest's adbd takes (4096)") != std::string::npos);
+    adb::ShellSession d(long_command);
+    d.start();
+    r = d.on_message({adb::kCnxn, adb::kVersion, 1 << 20, "device::"});
+    REQUIRE(r.size() == 1u);
+    CHECK(r[0].command == adb::kOpen && r[0].data.size() == long_command.size() + 7 && !d.failed());
 }
 
 TEST(shell_over_the_guest_vsock)
@@ -413,4 +555,167 @@ TEST(vibrate_setting_over_the_guest_vsock)
     r = ensure_vibrate_input_devices(shell);
     CHECK(r.outcome == GuestSetting::Outcome::Kept && r.detail == "1" && opened.size() == 1u);
     if (r.outcome == GuestSetting::Outcome::Failed) std::fprintf(stderr, "vibrate setting: %s\n", r.detail.c_str());
+}
+
+TEST(haptics_overlay_apk_embedded)
+{
+    std::string apk;
+    REQUIRE(unbase64(haptics_overlay_apk_base64(), apk));
+    CHECK(apk.size() == haptics_overlay_apk_size());
+    CHECK(apk.compare(0, 4, std::string("PK\x03\x04", 4)) == 0);
+    // its entries (names in the zip's headers) and LatinIME's array item in
+    // the resource table, stored uncompressed (overlays/latinime-haptics/)
+    CHECK(apk.find("AndroidManifest.xml") != std::string::npos);
+    CHECK(apk.find("resources.arsc") != std::string::npos);
+    CHECK(apk.find("HARDWARE=.*,12") != std::string::npos);
+    // the install command carries it whole on one line
+    const std::string install = haptics_overlay_install_command();
+    CHECK(install.find(std::string(haptics_overlay_apk_base64())) != std::string::npos);
+    CHECK(install.find('\n') == std::string::npos);
+    CHECK(install.find(" pm install -r -S " + std::to_string(apk.size()) + " ") != std::string::npos);
+}
+
+TEST(haptics_overlay_once_per_data)
+{
+    using Outcome = GuestOverlay::Outcome;
+    GuestPackages guest;
+    std::string apk;
+    REQUIRE(unbase64(haptics_overlay_apk_base64(), apk));
+    // fresh data: read, install, enable (and LatinIME stopped)
+    GuestOverlay r = guest.boot();
+    CHECK(r.outcome == Outcome::Installed && r.detail.empty());
+    CHECK(guest.commands == Cmds({"read", "install", "enable"}));
+    CHECK(guest.apk == apk);
+    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.force_stops == 1);
+    // the next boots of the same data: read only, kept
+    for (int i = 0; i < 2; i++) {
+        r = guest.boot();
+        CHECK(r.outcome == Outcome::Kept);
+        CHECK(guest.commands == Cmds({"read"}) && guest.force_stops == 1);
+    }
+    // installed but not enabled (an install whose enable never came):
+    // enabled, not installed again
+    guest.enabled = false;
+    guest.apk.clear();
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Enabled);
+    CHECK(guest.commands == Cmds({"read", "enable"}) && guest.enabled && guest.apk.empty() && guest.force_stops == 2);
+    // an older version, enabled: installed again (replaced), enabled
+    guest.version = kHapticsOverlayVersion - 1;
+    guest.apk.clear();
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Installed && r.detail == std::to_string(kHapticsOverlayVersion - 1));
+    CHECK(guest.commands == Cmds({"read", "install", "enable"}) && guest.apk == apk);
+    CHECK(guest.version == kHapticsOverlayVersion && guest.enabled && guest.force_stops == 3);
+    // a data reset (no overlay any more): installed again
+    guest.installed = guest.enabled = false;
+    guest.apk.clear();
+    r = guest.boot();
+    CHECK(r.outcome == Outcome::Installed && guest.apk == apk && guest.enabled);
+    // no LatinIME: skipped, nothing installed
+    GuestPackages none;
+    none.latin = false;
+    r = none.boot();
+    CHECK(r.outcome == Outcome::Skipped && r.detail.find("has no com.android.inputmethod.latin") != std::string::npos);
+    CHECK(none.commands == Cmds({"read"}) && !none.installed);
+    // LatinIME signed with another key: pm refuses the overlay, skipped
+    GuestPackages other;
+    other.same_signer = false;
+    r = other.boot();
+    CHECK(r.outcome == Outcome::Skipped && r.detail.find("not signed with AOSP's test key") != std::string::npos);
+    CHECK(other.commands == Cmds({"read", "install"}) && !other.installed && !other.force_stops);
+    // the read does not run: nothing done, the next try does it
+    GuestPackages failing;
+    failing.read_fails = true;
+    r = failing.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("reading the guest's state: no answer") == 0);
+    CHECK(failing.commands.size() == 1u && !failing.installed);
+    failing.read_fails = false;
+    r = failing.boot();
+    CHECK(r.outcome == Outcome::Installed && failing.enabled);
+    // pm install fails otherwise: failed, then installed at the next try
+    GuestPackages full;
+    full.install_says = "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n";
+    r = full.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("installing it gave 'Failure [INSTALL_FAILED_INSUFFICIENT") == 0);
+    CHECK(full.commands == Cmds({"read", "install"}) && !full.installed);
+    full.install_says.clear();
+    r = full.boot();
+    CHECK(r.outcome == Outcome::Installed && full.enabled);
+    // the enable does not take: failed; the next try enables what is there
+    GuestPackages stuck;
+    stuck.enable_takes = false;
+    r = stuck.boot();
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("enabling it gave 'Error: Unable to enable") == 0);
+    CHECK(stuck.installed && !stuck.enabled && !stuck.force_stops);
+    stuck.enable_takes = true;
+    r = stuck.boot();
+    CHECK(r.outcome == Outcome::Enabled && stuck.commands == Cmds({"read", "enable"}) && stuck.enabled);
+    // a state that is not three sections, a pm that does not answer: nothing
+    for (const char* says : {"", "package:/product/app/LatinIME/LatinIME.apk\n",
+                             "cmd: Can't find service: package\n~\n~\n"}) {
+        std::vector<std::string> sent;
+        r = ensure_haptics_overlay([&](const std::string& c, std::string* o, std::string*) {
+            sent.push_back(c);
+            *o = says;
+            return true;
+        });
+        CHECK(r.outcome == Outcome::Failed && sent.size() == 1u);
+    }
+    // a version that is not a number: nothing
+    {
+        std::vector<std::string> sent;
+        r = ensure_haptics_overlay([&](const std::string& c, std::string* o, std::string*) {
+            sent.push_back(c);
+            *o = std::string("package:/x.apk\n~\npackage:") + kHapticsOverlay + " versionCode:1x\n~\n";
+            return true;
+        });
+        CHECK(r.outcome == Outcome::Failed && sent.size() == 1u && r.detail.find("version '1x'") != std::string::npos);
+    }
+}
+
+TEST(haptics_overlay_over_the_guest_vsock)
+{
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    std::atomic<bool> cancel{false};
+    GuestPackages guest;
+    std::vector<std::string> opened;
+    // each command on its own connection, answered by the model; adbd's
+    // maximum payload (1 MiB) takes the install's OPEN
+    auto shell = [&](const std::string& command, std::string* out, std::string* why) {
+        std::string said, w;
+        if (!guest.shell(command, &said, &w)) {
+            *why = w;
+            return false;
+        }
+        Result res;
+        FakeAdbd adbd;
+        adbd.max_payload = 1u << 20;
+        adbd.output = said;
+        run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
+                  command);
+        opened.push_back(adbd.command);
+        *out = res.output;
+        *why = res.why;
+        return res.ok;
+    };
+    GuestOverlay r = ensure_haptics_overlay(shell);
+    if (r.outcome != GuestOverlay::Outcome::Installed) std::fprintf(stderr, "overlay: %s\n", r.detail.c_str());
+    CHECK(r.outcome == GuestOverlay::Outcome::Installed);
+    REQUIRE(opened.size() == 3u);
+    CHECK(opened[1] == "shell:" + haptics_overlay_install_command() + std::string(1, '\0'));
+    CHECK(opened[1].size() > haptics_overlay_apk_size());
+    opened.clear();
+    r = ensure_haptics_overlay(shell);
+    CHECK(r.outcome == GuestOverlay::Outcome::Kept && opened.size() == 1u);
+    // an adbd of adb's first maximum payload (4096) takes no install
+    {
+        Result res;
+        FakeAdbd adbd;
+        run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
+                  haptics_overlay_install_command());
+        CHECK(!res.ok && res.why.find("longer than the guest's adbd takes") != std::string::npos);
+        CHECK(adbd.command.empty());
+    }
 }

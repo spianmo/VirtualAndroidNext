@@ -3,6 +3,7 @@
 // The guest's adbd over the board's vsock (guest_adb.h).
 #include "guest_adb.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -89,8 +90,15 @@ std::vector<Message> ShellSession::on_message(const Message& m)
     case kCnxn:
         if (!connected_) {
             connected_ = true;
+            // a device's maximum payload; adb's first version's for none
+            max_payload_ = m.arg1 ? m.arg1 : 4096;
             std::string open = "shell:" + command_;
             open.push_back('\0');
+            if (open.size() > max_payload_) {
+                error_ = "the command (" + std::to_string(open.size()) + " bytes) is longer than the guest's adbd takes (" +
+                         std::to_string(max_payload_) + ")";
+                break;
+            }
             out.push_back(Message{kOpen, kLocalId, 0, std::move(open)});
         }
         break;
@@ -286,6 +294,176 @@ GuestSetting ensure_vibrate_input_devices(const GuestShell& shell)
         return r;
     }
     r.outcome = GuestSetting::Outcome::Set;
+    return r;
+}
+
+// ---- the keyboard haptics overlay ----
+
+namespace {
+
+#include "overlays/latinime_haptics_apk.inc"
+
+// The output's lines without their line endings
+std::vector<std::string> lines_of(const std::string& s)
+{
+    std::vector<std::string> out;
+    size_t at = 0;
+    while (at < s.size()) {
+        size_t end = s.find('\n', at);
+        if (end == std::string::npos) end = s.size();
+        std::string line = s.substr(at, end - at);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        out.push_back(std::move(line));
+        at = end + 1;
+    }
+    return out;
+}
+
+// The output's sections, each ended by a line "~" (the last by the end)
+std::vector<std::vector<std::string>> sections_of(const std::string& s)
+{
+    std::vector<std::vector<std::string>> out(1);
+    for (auto& line : lines_of(s)) {
+        if (line == "~") {
+            out.emplace_back();
+        } else {
+            out.back().push_back(std::move(line));
+        }
+    }
+    return out;
+}
+
+// cmd overlay list's mark of the overlay: "[x]" enabled, "[ ]" disabled,
+// "---" not applicable; "" when LatinIME has no such overlay
+std::string overlay_mark(const std::vector<std::string>& lines)
+{
+    const std::string name = std::string(" ") + kHapticsOverlay;
+    for (const auto& line : lines) {
+        if (line.size() == 3 + name.size() && line.compare(3, std::string::npos, name) == 0) return line.substr(0, 3);
+    }
+    return {};
+}
+
+// The first line of a command's output, for a log line
+std::string first_line(const std::string& s)
+{
+    const auto lines = lines_of(s);
+    for (const auto& line : lines) {
+        if (!line.empty()) return line.substr(0, 160);
+    }
+    return {};
+}
+
+}  // namespace
+
+std::string_view haptics_overlay_apk_base64()
+{
+    return {kHapticsOverlayApkBase64, sizeof(kHapticsOverlayApkBase64) - 1};
+}
+
+size_t haptics_overlay_apk_size()
+{
+    return kHapticsOverlayApkSize;
+}
+
+std::string haptics_overlay_read_command()
+{
+    return std::string("pm path ") + kLatinIme + " 2>&1; echo '~'; pm list packages --show-versioncode " +
+           kHapticsOverlay + " 2>&1; echo '~'; cmd overlay list " + kLatinIme + " 2>&1";
+}
+
+std::string haptics_overlay_install_command()
+{
+    return "echo '" + std::string(haptics_overlay_apk_base64()) + "' | base64 -d | pm install -r -S " +
+           std::to_string(haptics_overlay_apk_size()) + " 2>&1";
+}
+
+std::string haptics_overlay_enable_command()
+{
+    // OverlayManagerService learns of an installed package after pm
+    // returned: up to 5 s for it to list the overlay
+    const std::string list = std::string("cmd overlay list ") + kLatinIme;
+    return std::string("i=0; while [ $i -lt 20 ] && ! ") + list + " | grep -q ' " + kHapticsOverlay +
+           "$'; do sleep 0.25; i=$((i + 1)); done; cmd overlay enable --user 0 " + kHapticsOverlay +
+           " 2>&1 && am force-stop " + kLatinIme + " 2>&1; echo '~'; " + list + " 2>&1";
+}
+
+GuestOverlay ensure_haptics_overlay(const GuestShell& shell)
+{
+    using Outcome = GuestOverlay::Outcome;
+    GuestOverlay r;
+    std::string out, why;
+    if (!shell(haptics_overlay_read_command(), &out, &why)) {
+        r.detail = "reading the guest's state: " + why;
+        return r;
+    }
+    const auto state = sections_of(out);
+    if (state.size() != 3) {
+        r.detail = "reading the guest's state gave '" + first_line(out) + "'";
+        return r;
+    }
+    // pm path: LatinIME's "package:<apk>" lines, nothing for a package the
+    // guest does not have; anything else (pm not answering) is a failure
+    const bool latin = std::any_of(state[0].begin(), state[0].end(),
+                                   [](const std::string& line) { return line.rfind("package:", 0) == 0; });
+    if (!latin) {
+        const bool none = std::all_of(state[0].begin(), state[0].end(), [](const std::string& l) { return l.empty(); });
+        if (!none) {
+            r.detail = "reading the guest's state gave '" + first_line(out) + "'";
+            return r;
+        }
+        r.outcome = Outcome::Skipped;
+        r.detail = std::string("the guest has no ") + kLatinIme;
+        return r;
+    }
+    // "package:<name> versionCode:<n>"
+    std::string installed;
+    const std::string prefix = std::string("package:") + kHapticsOverlay + " versionCode:";
+    for (const auto& line : state[1]) {
+        if (line.rfind(prefix, 0) == 0) installed = line.substr(prefix.size());
+    }
+    unsigned long version = 0;
+    if (!installed.empty()) {
+        if (installed.size() > 9 || installed.find_first_not_of("0123456789") != std::string::npos) {
+            r.detail = "the guest's overlay has version '" + installed.substr(0, 16) + "'";
+            return r;
+        }
+        for (char c : installed) version = version * 10 + static_cast<unsigned long>(c - '0');
+    }
+    const bool current = !installed.empty() && version >= kHapticsOverlayVersion;
+    if (current && overlay_mark(state[2]) == "[x]") {
+        r.outcome = Outcome::Kept;
+        return r;
+    }
+    if (!current) {
+        if (!shell(haptics_overlay_install_command(), &out, &why)) {
+            r.detail = "installing it: " + why;
+            return r;
+        }
+        const auto said = lines_of(out);
+        if (std::find(said.begin(), said.end(), "Success") == said.end()) {
+            // the signers differ: pm refuses the overlay of an image whose
+            // LatinIME is not signed with AOSP's test key
+            if (out.find("signed with different certificates") != std::string::npos) {
+                r.outcome = Outcome::Skipped;
+                r.detail = std::string(kLatinIme) + " is not signed with AOSP's test key: " + first_line(out);
+            } else {
+                r.detail = "installing it gave '" + first_line(out) + "'";
+            }
+            return r;
+        }
+    }
+    if (!shell(haptics_overlay_enable_command(), &out, &why)) {
+        r.detail = "enabling it: " + why;
+        return r;
+    }
+    const auto enabled = sections_of(out);
+    if (enabled.size() != 2 || overlay_mark(enabled[1]) != "[x]") {
+        r.detail = "enabling it gave '" + first_line(out) + "'";
+        return r;
+    }
+    r.outcome = current ? Outcome::Enabled : Outcome::Installed;
+    r.detail = installed;
     return r;
 }
 
