@@ -261,6 +261,15 @@ mkdir -p "$scratch"
 scratch=$(cd "$scratch" && pwd -P)
 launcher=$(cd "$(dirname "$launcher")" && pwd)/$(basename "$launcher")
 has() { case " $stages " in *" $1 "*) return 0 ;; esac; return 1; }
+# Stage $1 runs before stage $2
+earlier() {
+	local s
+	for s in $stages; do
+		[ "$s" != "$2" ] || return 1
+		[ "$s" != "$1" ] || return 0
+	done
+	return 1
+}
 
 # The kernel: the freestanding image, from the series
 if [ -n "$work" ]; then
@@ -986,10 +995,11 @@ stage_keyboard() {
 		selection=$(ime_selection)
 		# the image's 0; an earlier vibrate stage of this run put its own 1
 		# and the 0 back through the shell
-		case " $stages " in
-		*" vibrate "*" keyboard "*) kbd_setting --value 0 --by com.android.shell ;;
-		*) kbd_setting --value 0 --by android ;;
-		esac
+		if earlier vibrate keyboard; then
+			kbd_setting --value 0 --by com.android.shell
+		else
+			kbd_setting --value 0 --by android
+		fi
 		focus_search hidden
 		kbd_switch guest " = 1 (the guest's keyboard; it was 0)"
 		ime_live shown
