@@ -1043,7 +1043,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   set-pin`), Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`:
   its PIN check, its introduction) ends within 240 s with one print in
   `dumpsys fingerprint`, the host having heard `enroll` and its end and
-  touched by itself, no `authenticate`; the display off: no request while
+  touched by itself, no `authenticate` (a screen that is not Settings'
+  twice in a row, such as the keyguard that a PIN set while the first
+  boot's keyguard settles keeps over it, and its sleep after 10 s: the
+  guest woken, the keyguard dismissed with the PIN, the enrolment started
+  again when it is no longer in front, 3 times at most; each screen kept
+  as `out/fingerprint-enrol-<n>.xml`, a failed dump as uiautomator's
+  message); the display off: no request while
   the guest sleeps; on: `authenticate` within 15 s, answered once with
   finger 2 (the HAL's `onAuthenticationFailed`, the keyguard stays, no
   second touch); off (`none`) and on (`authenticate`) again, answered with
@@ -1069,13 +1075,19 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   (`/proc/<pid>/stat`, from 90 s after boot completion on; a busy loop
   such as the Bluetooth HAL's with the kernel's Bluetooth but no
   controller, 0.57 to 0.98 of a vCPU);
-- offs: with the camera and location on and a vibration of a minute
-  playing, a stop request (the synthetic host's `VAN_BRIDGES_STOP_FILE`:
-  `van_kernel_host_request_stop()`, as `van_vm_stop()` asks; the guest
-  gets no shutdown and closes nothing) ends the run, whose end turned all
-  three off (`vibrate(0, 0)`), and nothing the run turned on is
-  left on (a guest reboot would not test it: the guest's pipes close when
-  its kernel restarts, so the guest stops everything first).
+- offs: with the camera and location on, a vibration of a minute
+  playing and a fingerprint request open (an `authenticate` from one line
+  of the HAL's format in the guest's log, `log -t
+  fingerprint-service.ranchu`, as a real request would take the front from
+  Camera2; finger file 0: no touch), a stop request (the synthetic host's
+  `VAN_BRIDGES_STOP_FILE`: `van_kernel_host_request_stop()`, as
+  `van_vm_stop()` asks; the guest gets no shutdown and closes nothing)
+  ends the run, whose end turned all three off (`vibrate(0, 0)`) and
+  ended the request (`android: fingerprint request none at the run's
+  end`, one `none` at the host after the stop), and nothing the run
+  turned on is left on (a guest reboot would not test it: the guest's
+  pipes close when its kernel restarts, so the guest stops everything
+  first).
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the Wi-Fi's: another SSID, no lease, another default

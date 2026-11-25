@@ -95,7 +95,10 @@
 #            answers after Face ID (no touch of the test's): a PIN set
 #            (locksettings), Settings' enrolment ends within 240 s with one
 #            print in dumpsys fingerprint, the host having heard "enroll" and
-#            its end ("none") and touched by itself; on the lock screen no
+#            its end ("none") and touched by itself (a keyguard over it, or
+#            the display asleep, is woken and dismissed with the PIN, the
+#            enrolment started again when it went; each of its screens is
+#            kept: out/fingerprint-enrol-<n>.xml); on the lock screen no
 #            request while the display sleeps, an "authenticate" once it is
 #            on, answered once (VAN_BRIDGES_FINGER_FILE 2, a stranger's:
 #            onAuthenticationFailed, the keyguard stays, no second touch);
@@ -118,11 +121,15 @@
 #            are listed, and no process that keeps more than half a vCPU
 #            busy over 30 s (/proc/<pid>/stat), sampled from 90 s after
 #            boot completion on (the boot's own work settled)
-#   offs     with the camera and location on and a vibration of a minute
-#            playing, a stop request (the synthetic host's
+#   offs     with the camera and location on, a vibration of a minute
+#            playing and a fingerprint request open (an authenticate the
+#            runtime read from one HAL line in the guest's log, as a real
+#            one would take the front from Camera2; finger file 0: no
+#            touch), a stop request (the synthetic host's
 #            VAN_BRIDGES_STOP_FILE: van_vm_stop()'s stop, no guest
 #            shutdown) ends the run within 120 s; the runtime turned all
 #            three off at the run's end (the host's vibrate(0, 0)) and
+#            ended the request (one "none" at the host after the stop) and
 #            nothing the run turned on is left on (runtime.log; also its
 #            sound card's counts); after the bluetooth stage, the
 #            controller's counts at the run's end show an inquiry it ended;
@@ -316,7 +323,11 @@ done
 
 # ---- the guest's screen ----
 
-ui() { adb 'uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; cat /data/local/tmp/ui.xml' >"$out/ui.xml"; }
+# The screen's views in $out/ui.xml; a dump that failed leaves uiautomator's
+# message there, not an earlier screen
+ui() {
+	adb 'rm -f /data/local/tmp/ui.xml; m=$(uiautomator dump /data/local/tmp/ui.xml 2>&1); cat /data/local/tmp/ui.xml 2>/dev/null || echo "uiautomator: $m"' >"$out/ui.xml"
+}
 # Taps the node with this resource id or text (above the navigation bar)
 tap() {
 	local xy
@@ -663,11 +674,38 @@ lock_screen() {
 	done
 }
 
+# Settings' enrolment in front again (with the PIN set): the guest woken,
+# a keyguard over it dismissed with the PIN on its bouncer, the enrolment
+# started again when it is no longer the top activity (3 times at most)
+enrol_restarts=0
+enrolment_front() {
+	local t
+	adb 'input keyevent KEYCODE_WAKEUP' >/dev/null
+	if [ "$(keyguard)" = true ]; then
+		adb 'wm dismiss-keyguard' >/dev/null
+		sleep 2
+		[ "$(keyguard)" = false ] || adb 'input text 1111; input keyevent 66' >/dev/null
+		t=$(( $(date +%s) + 10 ))
+		until [ "$(keyguard)" = false ]; do
+			alive
+			before "$t" || { say "fingerprint: the keyguard over the enrolment did not go"; return 0; }
+			sleep 1
+		done
+		say "fingerprint: the keyguard over the enrolment dismissed with the PIN"
+	fi
+	adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.settings/' && return 0
+	enrol_restarts=$((enrol_restarts + 1))
+	[ "$enrol_restarts" -le 3 ] || fail "Settings' enrolment did not stay in front (started 4 times)"
+	say "fingerprint: Settings' enrolment is not in front: started again"
+	adb 'am start -a android.settings.FINGERPRINT_ENROLL' >/dev/null
+	sleep 5
+}
+
 # The host hears the guest's requests and answers them as the app does
 # after Face ID (the synthetic host: tests/bridges/test_host.cpp): no
 # touch of the test's own
 stage_fingerprint() {
-	local t from k0 touches prints n0 heard lc
+	local t from k0 touches prints n0 heard lc n away
 	t=$(( $(date +%s) + 60 ))
 	until grep -q "^van-rt: android: fingerprint requests: the guest's log read " "$logs/runtime.log"; do
 		alive
@@ -681,18 +719,34 @@ stage_fingerprint() {
 	sleep 5
 	# Settings' enrolment: its PIN check, its introduction (MORE until I
 	# AGREE), then it asks for touches, which the host gives by itself,
-	# until DONE
+	# until DONE. Another screen twice in a row (the keyguard: a PIN set
+	# while the first boot's keyguard still settles keeps it over Settings,
+	# and it sleeps after 10 s) brings it to the front again.
 	t=$(( $(date +%s) + 240 ))
+	n=0 away=0
 	while :; do
 		alive
-		before "$t" || { cat "$out/ui.xml" >&2; fail "the enrolment did not end within 240 s (heard: $(requests_since "$k0"))"; }
+		before "$t" ||
+			fail "the enrolment did not end within 240 s (heard: $(requests_since "$k0"); its screens: $out/fingerprint-enrol-1.xml to -$n.xml)"
+		n=$((n + 1))
 		ui
-		if grep -q 'password_entry' "$out/ui.xml"; then
-			adb 'input text 1111; input keyevent 66' >/dev/null
-		elif tap DONE || tap Done; then
-			break
-		elif ! grep -q -E 'text="(Touch the sensor|Lift, then touch again)"' "$out/ui.xml"; then
-			tap 'I AGREE' || tap 'I agree' || tap MORE || tap More || true
+		cp "$out/ui.xml" "$out/fingerprint-enrol-$n.xml"
+		if ! grep -q 'package="com.android.settings"' "$out/ui.xml"; then
+			away=$((away + 1))
+			if [ "$away" -ge 2 ]; then
+				away=0
+				enrolment_front
+				continue
+			fi
+		else
+			away=0
+			if grep -q 'password_entry' "$out/ui.xml"; then
+				adb 'input text 1111; input keyevent 66' >/dev/null
+			elif tap DONE || tap Done; then
+				break
+			elif ! grep -q -E 'text="(Touch the sensor|Lift, then touch again)"' "$out/ui.xml"; then
+				tap 'I AGREE' || tap 'I agree' || tap MORE || tap More || true
+			fi
 		fi
 		sleep 3
 	done
@@ -929,7 +983,7 @@ stage_health() {
 }
 
 stage_offs() {
-	local t vibrating
+	local t vibrating k0 k1
 	start_camera2
 	grep -q '^van-rt: android: host location on' "$logs/runtime.log" || fail "the host's location is not on"
 	# a vibration of a minute playing (its shell command waits for it, in
@@ -943,9 +997,23 @@ stage_offs() {
 		before "$t" || fail "the host's vibrate() did not get the minute's vibration"
 		sleep 1
 	done
+	# a fingerprint request open: the runtime reads the HAL's log lines, so
+	# one such line opens it (a real authenticate or enroll would take the
+	# front from Camera2), and the host does not answer it (finger 0)
+	t=$(( $(date +%s) + 60 ))
+	until grep -q "^van-rt: android: fingerprint requests: the guest's log read " "$logs/runtime.log"; do
+		alive
+		before "$t" || fail "the runtime does not read the guest's fingerprint requests"
+		sleep 1
+	done
+	echo 0 >"$finger_file"
+	k0=$(wc -c <"$logs/kernel.log")
+	adb "log -p d -t fingerprint-service.ranchu '0xb4000030van0001:authenticate:229: AUTHENTICATING operationId=0'" >/dev/null
+	await_request "$k0" authenticate 15
 	# a stop request (van_vm_stop()'s: no guest shutdown, the guest closes
 	# nothing), so the run's end turns the camera, location and the
-	# vibration off
+	# vibration off and ends the request
+	k1=$(wc -c <"$logs/kernel.log")
 	touch "$stop_file"
 	t=$(( $(date +%s) + 120 ))
 	while kill -0 "$runner" 2>/dev/null; do
@@ -960,6 +1028,12 @@ stage_offs() {
 		fail "offs"
 	grep -a -q '^van-run-bridges: vibrate 0 ms, amplitude 0, ' "$logs/kernel.log" ||
 		fail "the host's vibrate() was not stopped at the run's end"
+	grep -q "^van-rt: android: fingerprint request none at the run's end" "$logs/runtime.log" ||
+		fail "the runtime did not end the open fingerprint request at the run's end"
+	[ "$(requests_since "$k1")" = none ] ||
+		fail "the host heard '$(requests_since "$k1")' after the stop, not one none"
+	[ "$(touches_since "$k0")" -eq 0 ] || fail "the host touched for finger file 0"
+	say "offs: the open fingerprint request: heard $(requests_since "$k0"), ended at the run's end"
 	if has bluetooth; then
 		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
 	fi
