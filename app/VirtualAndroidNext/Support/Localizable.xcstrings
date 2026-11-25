@@ -836,13 +836,13 @@
         }
       }
     },
-    "Android's vibrations play as this %@'s haptics. Off: they do not play." : {
+    "Android's vibrations play as this %@'s haptics, its keyboard's key presses as taps. Off: they do not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的振动由此 %@ 的触感引擎播放。关闭后，振动不会播放。"
+            "value" : "Android 的振动由此 %@ 的触感引擎播放，其键盘的按键为轻触。关闭后，振动不会播放。"
           }
         }
       }

@@ -76,8 +76,10 @@ struct DeviceFeature: Identifiable {
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
-                          footnote: Text("Android's vibrations play as this \(host)'s haptics. Off: they do not play.",
-                                         comment: "Device features; the host device's model"),
+                          footnote: Text("""
+                              Android's vibrations play as this \(host)'s haptics, its keyboard's key presses as \
+                              taps. Off: they do not play.
+                              """, comment: "Device features; the host device's model"),
                           inUse: { $0.vibration }),
             DeviceFeature(id: .autoFingerprint, systemImage: touchID ? "touchid" : "faceid",
                           title: touchID ? Text("Touch ID automatically") : Text("Face ID automatically"),

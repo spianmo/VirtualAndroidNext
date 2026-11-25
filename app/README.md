@@ -135,10 +135,15 @@ the decision before a boot (what is asked, the plan, the fingerprint's
 finger; Speaker, Motion and Vibration off), the
 `van_vm_host` of a plan and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
-battery's, location's and haptics' conversions, the guest's vibrations
+battery's, location's and haptics' conversions (a vibration under 30
+ms a transient, a longer one continuous, the intensity the amplitude's),
+the transients' rate limit on a test clock (one within 15 ms of the last
+played one's start dropped, a burst played once per 15 ms, continuous
+ones not limited), the guest's vibrations
 through `vibrate` to the haptics on the main queue only while the runs
 last, with the vibration in the plan and in the foreground, a vibration still playing stopped once at the
-runs' end and in the background, the switches in
+runs' end and in the background, the session log's lines with each
+vibration's kind, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
 `GuestFingerprintTests` (Face ID automatically's state machine: one
 prompt per request, only with the guest screen up and the app active, a
@@ -832,13 +837,13 @@ to the run in progress.
   resource overlay of the guest's keyboard (LatinIME) in its data, where
   the guest has none (the guest changes it makes, approved by the user:
   runtime/README.md, Guest settings). What reaches the iPhone: Android's
-  oneshot and step waveform vibrations (an app's `Vibrator.vibrate` of a
-  duration, `VibrationEffect.createOneShot` and `createWaveform` of
-  steps, notifications' and alarms' patterns, the charging ramp) and,
-  through the overlay, the key presses of the guest's soft keyboard (12
-  ms at full amplitude; also once when the keyboard's process first shows
-  it). What does not: the rest of touch haptic feedback
-  (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
+  real vibrations (its oneshot and step waveform vibrations: an app's
+  `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
+  `createWaveform` of steps, notifications' and alarms' patterns, the
+  charging ramp) and, through the overlay, the key presses of the
+  guest's soft keyboard (12 ms at full amplitude, each a tap; also once
+  when the keyboard's process first shows it). What does not: touch
+  feedback (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
   and double click of taps, navigation buttons and a long press), haptic
   primitives (`VibrationEffect.Composition`) and anything while the user
   has `vibrate_input_devices` at 0. Android's InputManager plays only
@@ -854,15 +859,25 @@ to the run in progress.
   foreground, and is dropped otherwise; the guest's stop (0 ms or
   amplitude 0) stops the one playing, and the runs' end and the
   background stop a vibration that may still play. `HapticsBridge`
-  plays a Core Haptics continuous event (amplitude 1-255 as its
-  intensity, at most 30 s, also for a vibration until stopped;
-  `UIImpactFeedbackGenerator` without Core Haptics; nothing where the
-  device has no haptics, as the Simulator and a Mac, where it only
-  counts). The guest settings' Statistics show how many played since
-  the start; `session.log` has a line of each of a start's first 10
-  vibrations and then of every 100th (`vibration N: 300 ms at amplitude
-  200, played`, or dropped with why: no run, switched off, in the
-  background) and the counts at the end.
+  plays a vibration shorter than 30 ms (a key press) as a transient, a
+  Core Haptics transient event (a tap: amplitude 1-255 as its
+  intensity, sharpness fixed at 0.7, a crisp tap as a key's), and a
+  longer one as a continuous event (amplitude as its intensity,
+  sharpness 0.5, at most 30 s, also for a vibration until stopped);
+  without Core Haptics `UIImpactFeedbackGenerator` at the amplitude's
+  intensity (rigid for a transient, heavy for a continuous one); nothing
+  where the device has no haptics, as the Simulator and a Mac, where it
+  only counts. A transient that reaches the bridge within 15 ms of the
+  start of the last transient it played is dropped (a dropped one moves
+  nothing; continuous vibrations are not limited), so fast typing, or
+  key presses that come in a burst after a stall, queue no backlog of
+  taps. The guest settings' Statistics show how many played since the
+  start; `session.log` has a line of each of a start's first 10
+  vibrations and then of every 100th with its kind (`vibration N: 300 ms
+  at amplitude 200, continuous, played`, `vibration N: 12 ms at
+  amplitude 255, transient, played`, or dropped with why: no run,
+  switched off, in the background, within 15 ms of the last) and the
+  counts at the end (the bridge's transient, continuous and skipped).
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when a run ends (the guest stops, fails or
@@ -1046,9 +1061,9 @@ is cards (`UI/Device/`, one file each):
   network (with the note that the guest's captive portal detection is
   off, so the Wi-Fi validates and stays connected also where Google
   cannot be reached: runtime/README.md, Guest settings), Vibration
-  (Host bridges, Switches) and Face ID automatically (below); each with
-  a state line:
-  off in iOS's Settings with an Open Settings link when iOS refused the
+  (with the note that the guest's keyboard's key presses play as taps:
+  Host bridges, Haptics and Switches) and Face ID automatically (below);
+  each with a state line: off in iOS's Settings with an Open Settings link when iOS refused the
   permission (not in the Simulator, whose camera and microphone are
   synthetic), in use while Android runs and has it (the start's plan),
   not in this run when switched on after the start, or that iOS asks at

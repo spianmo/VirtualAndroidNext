@@ -16,7 +16,10 @@
 // Speaker, Motion and Vibration switches off); the van_vm_host a plan
 // makes (module VanVMTypes: van/vm.h's types) and its callbacks reaching
 // the bridges, everything off after stopAll(), the switches' offs in it;
-// the battery's and the location's conversions; the haptics' pulse and
+// the battery's and the location's conversions; the haptics' pulse (a
+// vibration under 30 ms a transient, else continuous), the transients'
+// rate limit (one within 15 ms of the last played one dropped, by a test
+// clock) and
 // the guest's vibrations through van_vm_host.vibrate to them on the main
 // queue, only while the runs are open, with the vibration in the plan and
 // in the foreground, a vibration still playing stopped once at the runs'
@@ -81,6 +84,24 @@ private final class PlayLog {
 
 private final class LineLog {
     var lines: [String] = []
+}
+
+/// The haptics' clock in a test (ns): moved by hand
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t: UInt64 = 100_000_000_000
+
+    var now: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return t
+    }
+
+    func advance(ms: UInt64) {
+        lock.lock()
+        t += ms * 1_000_000
+        lock.unlock()
+    }
 }
 
 private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
@@ -693,7 +714,7 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(haptics.counts.played, 0)
         XCTAssertEqual(haptics.counts.dropped, 1)
         XCTAssertEqual(haptics.bridge.counts.vibrations, 0)
-        XCTAssertEqual(lines.lines, ["vibration 1: 300 ms at amplitude 200, dropped (switched off)"])
+        XCTAssertEqual(lines.lines, ["vibration 1: 300 ms at amplitude 200, continuous, dropped (switched off)"])
         haptics.end()
         XCTAssertEqual(haptics.bridge.counts.stops, 0, "nothing played, nothing stopped")
         haptics.begin(playing: true)
@@ -742,16 +763,91 @@ final class GuestBridgesTests: XCTestCase {
     func testHapticsPulse() {
         XCTAssertNil(HapticsBridge.pulse(durationMs: 0, amplitude: 255), "0 ms stops")
         XCTAssertNil(HapticsBridge.pulse(durationMs: 300, amplitude: 0), "amplitude 0 stops")
-        XCTAssertEqual(HapticsBridge.pulse(durationMs: 300, amplitude: 255), HapticsBridge.Pulse(duration: 0.3, intensity: 1))
+        XCTAssertNil(HapticsBridge.pulse(durationMs: 12, amplitude: 0), "amplitude 0 stops a short one too")
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 300, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .continuous, duration: 0.3, intensity: 1))
         XCTAssertEqual(HapticsBridge.pulse(durationMs: 60000, amplitude: 51),
-                       HapticsBridge.Pulse(duration: 30, intensity: 0.2))
+                       HapticsBridge.Pulse(kind: .continuous, duration: 30, intensity: 0.2))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: UInt32.max, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .continuous, duration: 30, intensity: 1), "until stopped: 30 s")
         XCTAssertEqual(HapticsBridge.pulse(durationMs: 10, amplitude: 4000)?.intensity, 1)
+        // shorter than 30 ms: a transient (LatinIME's key press is 12 ms
+        // at full amplitude), its intensity the amplitude's as well
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 12, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .transient, duration: 0.012, intensity: 1))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 1, amplitude: 51),
+                       HapticsBridge.Pulse(kind: .transient, duration: 0.001, intensity: 0.2))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 29, amplitude: 128)?.kind, .transient)
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 30, amplitude: 128)?.kind, .continuous, "30 ms: continuous")
+        XCTAssertEqual(HapticsBridge.transientBelowMs, 30)
+        XCTAssertTrue((0...1).contains(HapticsBridge.transientSharpness))
+        XCTAssertTrue((0...1).contains(HapticsBridge.continuousSharpness))
         // on this host (no haptics hardware): counted, nothing fails
         let h = HapticsBridge()
-        h.vibrate(durationMs: 100, amplitude: 128)
+        XCTAssertEqual(h.vibrate(durationMs: 100, amplitude: 128), .played(.continuous))
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
         h.stop()
-        XCTAssertEqual(h.counts.vibrations, 1)
-        XCTAssertEqual(h.counts.stops, 1)
+        XCTAssertEqual(h.vibrate(durationMs: 0, amplitude: 0), .stopped)
+        let c = h.counts
+        XCTAssertEqual(c.vibrations, 2)
+        XCTAssertEqual(c.transients, 1)
+        XCTAssertEqual(c.stops, 2)
+        XCTAssertEqual(c.skipped, 0)
+        XCTAssertTrue(h.status.hasSuffix("vibrations=2 transient=1 continuous=1 skipped=0"), h.status)
+    }
+
+    /// The transients' rate limit: one that arrives within 15 ms of the
+    /// last played transient's start is dropped, a dropped one moves
+    /// nothing, a continuous vibration always plays and moves nothing
+    func testHapticsTransientGate() {
+        XCTAssertEqual(HapticsBridge.transientSpacingNs, 15_000_000)
+        let ms: UInt64 = 1_000_000
+        let t0: UInt64 = 10_000 * ms
+        var gate = HapticsBridge.TransientGate()
+        XCTAssertNil(gate.lastStart)
+        XCTAssertTrue(gate.admit(.transient, at: t0), "the first")
+        XCTAssertFalse(gate.admit(.transient, at: t0), "at the same time")
+        XCTAssertFalse(gate.admit(.transient, at: t0 + 10 * ms), "10 ms on")
+        XCTAssertTrue(gate.admit(.continuous, at: t0 + 11 * ms), "a continuous one within it plays")
+        XCTAssertEqual(gate.lastStart, t0, "and moves nothing")
+        XCTAssertFalse(gate.admit(.transient, at: t0 + 15 * ms - 1), "just under 15 ms on")
+        XCTAssertEqual(gate.lastStart, t0, "a dropped one moves nothing")
+        XCTAssertTrue(gate.admit(.transient, at: t0 + 15 * ms), "15 ms on")
+        XCTAssertEqual(gate.lastStart, t0 + 15 * ms)
+        XCTAssertTrue(gate.admit(.transient, at: t0 + 115 * ms), "a key press 100 ms later")
+        // a burst every 5 ms for 100 ms: one in each 15 ms (at 0, 15, ...)
+        var burst = HapticsBridge.TransientGate()
+        let played = (0..<20).filter { burst.admit(.transient, at: t0 + UInt64($0) * 5 * ms) }
+        XCTAssertEqual(played, [0, 3, 6, 9, 12, 15, 18])
+        // a clock that went back (never: monotonic) does not lock it
+        var back = HapticsBridge.TransientGate()
+        XCTAssertTrue(back.admit(.transient, at: t0))
+        XCTAssertTrue(back.admit(.transient, at: t0 - ms))
+    }
+
+    /// The bridge's own rate limit by the arrival of its calls (a test
+    /// clock): a fast typist's key presses do not queue; what it skips is
+    /// counted, and a continuous vibration plays within the 15 ms
+    func testHapticsTransientsRateLimited() {
+        let clock = TestClock()
+        let h = HapticsBridge(now: { clock.now })
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .skipped)
+        XCTAssertEqual(h.vibrate(durationMs: 300, amplitude: 200), .played(.continuous))
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 0, amplitude: 0), .stopped)
+        XCTAssertEqual(h.vibrate(durationMs: 20, amplitude: 100), .skipped, "10 ms after the transient")
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient), "15 ms after it")
+        for _ in 0..<100 { XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .skipped) }
+        clock.advance(ms: 100)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
+        let c = h.counts
+        XCTAssertEqual(c.vibrations, 4)
+        XCTAssertEqual(c.transients, 3)
+        XCTAssertEqual(c.skipped, 102)
+        XCTAssertEqual(c.stops, 1)
     }
 
     /// The guest's vibrations through van_vm_host.vibrate (the runtime's
@@ -830,9 +926,12 @@ final class GuestBridgesTests: XCTestCase {
     /// and amplitude (played, or dropped and why), then every 100th
     @MainActor
     func testHapticsLogTheFirstVibrations() throws {
-        let haptics = GuestBridges().haptics
+        let clock = TestClock()
+        let haptics = GuestHaptics(bridge: HapticsBridge(now: { clock.now }))
         let lines = LineLog()
+        let plays = PlayLog()
         haptics.onLog = { lines.lines.append($0) }
+        haptics.onPlay = { plays.counts.append($0) }
         haptics.handle(durationMs: 300, amplitude: 200)  // before the runs
         haptics.begin()
         haptics.handle(durationMs: 300, amplitude: 200)
@@ -840,18 +939,38 @@ final class GuestBridgesTests: XCTestCase {
         haptics.handle(durationMs: UInt32.max, amplitude: 255)
         haptics.setForeground(false)
         haptics.handle(durationMs: 40, amplitude: 10)
+        haptics.handle(durationMs: 12, amplitude: 255)
         haptics.setForeground(true)
+        // key presses: a transient, one 5 ms after it dropped, one 15 ms
+        // after the first played
+        haptics.handle(durationMs: 12, amplitude: 255)
+        clock.advance(ms: 5)
+        haptics.handle(durationMs: 12, amplitude: 255)
+        clock.advance(ms: 10)
+        haptics.handle(durationMs: 12, amplitude: 255)
         XCTAssertEqual(lines.lines, [
-            "vibration 1: 300 ms at amplitude 200, dropped (no run)",
-            "vibration 1: 300 ms at amplitude 200, played",
-            "vibration 2: until stopped at amplitude 255, played",
-            "vibration 3: 40 ms at amplitude 10, dropped (in the background)",
+            "vibration 1: 300 ms at amplitude 200, continuous, dropped (no run)",
+            "vibration 1: 300 ms at amplitude 200, continuous, played",
+            "vibration 2: until stopped at amplitude 255, continuous, played",
+            "vibration 3: 40 ms at amplitude 10, continuous, dropped (in the background)",
+            "vibration 4: 12 ms at amplitude 255, transient, dropped (in the background)",
+            "vibration 5: 12 ms at amplitude 255, transient, played",
+            "vibration 6: 12 ms at amplitude 255, transient, dropped (within 15 ms of the last)",
+            "vibration 7: 12 ms at amplitude 255, transient, played",
         ])
-        for _ in 4...250 { haptics.handle(durationMs: 20, amplitude: 100) }
-        XCTAssertEqual(lines.lines.count, 4 + (GuestHaptics.loggedFirst - 3) + 2, "the first 10, then the 100th and 200th")
-        XCTAssertEqual(lines.lines.last, "vibration 200: 20 ms at amplitude 100, played")
+        XCTAssertEqual(plays.counts, [1, 2, 3, 4], "the played ones only")
+        XCTAssertEqual(haptics.counts.played, 4)
+        XCTAssertEqual(haptics.counts.dropped, 3, "the background's and the skipped one")
+        for _ in 8...250 {
+            clock.advance(ms: 100)
+            haptics.handle(durationMs: 20, amplitude: 100)
+        }
+        XCTAssertEqual(lines.lines.count, 8 + (GuestHaptics.loggedFirst - 7) + 2, "the first 10, then the 100th and 200th")
+        XCTAssertEqual(lines.lines.last, "vibration 200: 20 ms at amplitude 100, transient, played")
+        XCTAssertTrue(haptics.status.contains("transient=245 continuous=2 skipped=1 played=247 dropped=3"),
+                      haptics.status)
         haptics.end()
-        XCTAssertNil(GuestHaptics.logLine(11, durationMs: 1, amplitude: 1, dropped: nil))
+        XCTAssertNil(GuestHaptics.logLine(11, durationMs: 1, amplitude: 1, kind: .transient, dropped: nil))
     }
 
     // ---- settings, waits ----
