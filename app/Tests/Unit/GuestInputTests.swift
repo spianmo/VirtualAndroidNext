@@ -197,6 +197,36 @@ final class GuestInputTests: XCTestCase {
         XCTAssertNil(GuestDisplayGeometry(guest: .zero, view: CGSize(width: 10, height: 10)).guestPoint(.zero))
     }
 
+    /// The guest screen's fill: Fit this screen's display (1072 x 2328 on
+    /// an iPhone 17 Pro Max, 0.48 points short of its 440 x 956 window
+    /// aspect-fit) fills the window, and the touches map to its pixels
+    /// edge to edge; a display further from the window's aspect stays
+    /// aspect-fit
+    func testDisplayGeometryFill() {
+        let window = CGSize(width: 440, height: 956)
+        let fit = CGSize(width: 1072, height: 2328)
+        XCTAssertLessThan(956 - GuestDisplayGeometry(guest: fit, view: window).displayRect.height, 1)
+        let g = GuestDisplayGeometry(guest: fit, view: window, fill: GuestDisplayGeometry.screenFill)
+        XCTAssertEqual(g.displayRect, CGRect(x: 0, y: 0, width: 440, height: 956))
+        XCTAssertEqual(g.guestPoint(.zero), .zero)
+        XCTAssertEqual(g.guestPoint(CGPoint(x: 440, y: 956)), CGPoint(x: 1072, y: 2328))
+        let mid = g.guestPoint(CGPoint(x: 220, y: 478))!
+        XCTAssertEqual(mid.x, 536, accuracy: 1e-9)
+        XCTAssertEqual(mid.y, 1164, accuracy: 1e-9)
+        // the status bar's clock, 30 points down: in the guest's rows of it
+        XCTAssertEqual(g.guestPoint(CGPoint(x: 40, y: 30))!.y, 30 * 2328 / 956, accuracy: 1e-9)
+        // 16:9 in the same window: letterboxed as before
+        let low = GuestDisplayGeometry(guest: CGSize(width: 1080, height: 1920), view: window,
+                                       fill: GuestDisplayGeometry.screenFill).displayRect
+        XCTAssertEqual(low.width, 440, accuracy: 1e-9)
+        XCTAssertEqual(low.height, 1920 * 440 / 1080, accuracy: 1e-9)
+        XCTAssertEqual(low.minY, (956 - 1920 * 440 / 1080) / 2, accuracy: 1e-9)
+        // 1080 x 2344, 1.04 points short: aspect-fit, not stretched
+        let short = GuestDisplayGeometry(guest: CGSize(width: 1080, height: 2344), view: window,
+                                         fill: GuestDisplayGeometry.screenFill).displayRect
+        XCTAssertGreaterThan(956 - short.height, 1)
+    }
+
     func testScrollIsADrag() {
         var s = ScrollDrag()
         XCTAssertNil(s.move(dx: 1, dy: 1, bounds: CGSize(width: 720, height: 1280)))

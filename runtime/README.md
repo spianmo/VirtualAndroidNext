@@ -19,15 +19,15 @@ the fault hook).
 | `include/van/um_host.h` | the C ABI the kernel calls (`VAN_UM_HOST_ABI_VERSION`) |
 | `include/van/kernel_bridge.h` | the freestanding kernel's bridge table (`VAN_BRIDGE_ABI_VERSION`), shared with the kernel |
 | `include/van/kernel_host.h` | the C ABI of the freestanding kernel's host (`van_kernel_host_run()`, `van_kernel_host_request_stop()`) |
-| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges) |
+| `include/van/vm.h` | the in-process guest's C API (`libvan_vm`, The in-process guest; its host peripherals, Host bridges; its files, The guest's files; adb on the network) |
 | `include/van/kernel_package.h` | a kernel package's section and anchor (Darwin hosts) |
 | `include/van/runtime/runtime.h` | `Runtime`, extensions, `start_host_thread()` |
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -307,7 +307,9 @@ device with a network has a backend (a libslirp instance) of its own.
   authentication, as the shell user, which a guest app must not become.
   Every other service on the host's loopback is the guest's to reach, as
   with the stock emulator; an adb forward bound to another address than
-  the loopback (`adb.forward`) is reachable by that address.
+  the loopback (`adb.forward`) is reachable by that address. adb on the
+  network (below) refuses connections from the host's own addresses, the
+  guest's way out.
 
 - Outbound TCP and UDP to any address; ICMP echo: 10.0.2.2 and 10.0.2.3
   answer themselves, other addresses through an unprivileged ICMP socket
@@ -795,10 +797,114 @@ back, the US layout's keys (each one of qwerty2.kl's), the text plan and
 the clip's turns (one change at a time, none sooner than the hold after a
 paste key, from another thread too).
 
+## The guest's files (`van_vm_files_*`, `van_vm_install_apk`)
+
+`android/guest_files.*` reaches the run's files through the guest's adbd
+over the board's vsock (its port of the adb forward, 5555; the image sets
+`ro.adb.secure=0`, so no authentication), as adb's host side does, and
+`src/vm_files.cpp` is `van/vm.h`'s C API on it (from `VAN_VM_ABI_VERSION` 4).
+
+- What it reaches: adbd runs every operation as the shell user (uid 2000,
+  SELinux domain `shell`, the groups `sdcard_rw`, `ext_data_rw` and
+  `ext_obb_rw` among others): the shared storage
+  (`/storage/emulated/0`, which `/sdcard` names too, through the guest's
+  FUSE daemon, so the media provider sees the changes), what the shell
+  user may read elsewhere (`/system`, `/product`: an APK of the image's),
+  and `/data/local/tmp`. A folder it cannot read (`/data`, another app's
+  data) fails with `no access`. The writes (push, mkdir, rename, remove)
+  stay within the storage, which itself is never renamed or removed.
+- Paths: absolute, in UTF-8 (the guest's bytes), without `.` or `..` or a
+  NUL, at most 1024 bytes; a push's folder somewhat less (adbd takes at
+  most 1024 bytes for SEND's argument, the hidden file's path, a comma and
+  its mode: a longer one fails with `the folder's path is too long for a
+  push` before anything is sent). Names with spaces, quotes, `$`, CJK
+  pass unchanged (the sync protocol takes them as bytes; the shell's
+  commands single-quote each path); names the storage's FUSE daemon
+  refuses (`" * : < > ? \ |` and control characters, newlines among
+  them) fail a push with `the storage refused the name`, and mkdir and
+  rename with the guest tool's words.
+- Transport: adb's (`guest_adb.h`'s messages: CNXN, OPEN, WRTE answered
+  by OKAY with one WRTE in flight per stream, CLSE). Listings, stats and
+  transfers are the file sync service (`sync:`; AOSP
+  `packages/modules/adb` `SYNC.TXT`): LIST or LIS2 (DENT, DNT2 and DONE),
+  STAT or STA2 (the v2 records, with 64-bit sizes and an errno, where the
+  guest's banner lists `stat_v2` and `ls_v2`; links followed with STA2),
+  SEND (DATA chunks of at most 64 KiB, DONE with the host file's time,
+  OKAY or FAIL) and RECV (DATA chunks, DONE or FAIL), QUIT. The rest are
+  commands of the shell service, each ending in its exit status
+  (`{ <command>; } 2>&1; echo @rc=$?`): `mkdir`, `mv` (refused when
+  anything has the new name), `rm -rfv` (a line of `.` for every 64
+  entries it removed, so a long removal stays within the bound without
+  progress; its errors pass, and anything left fails it with `some of it
+  could not be removed`), `df -k` (the free space: the shell user's
+  available blocks), `pm`.
+- A push writes a hidden `.van-partial-<pid>-<n>` beside its target and
+  renames it over the target at its end (a folder of that name refuses
+  it; a file it replaces stays whole until then); a failed or cancelled
+  push removes it, also when the storage refuses the target's name at
+  that rename (one left by the run's stop stays). A pull writes
+  `<host>.partial` and renames it.
+- An install (`van_vm_install_apk()`): the host's APK pushed to
+  `/data/local/tmp/van-install-<pid>-<n>.apk`, or a guest file copied
+  there in the guest (the installer cannot read the FUSE storage's
+  files; that `cp` has `pm install`'s bound, as it says nothing until it
+  ends); `pm install -r -t <copy>` (a newer or the same version replaces
+  an installed one; test packages allowed), the copy removed in the same
+  shell command and again after a failure. The result: pm's text without
+  a Java stack's frames (`Success`, `Failure [INSTALL_FAILED_...: ...]`,
+  or a parser's exception), its `INSTALL_FAILED_...` /
+  `INSTALL_PARSE_FAILED_...` code, the package (the one of `pm list
+  packages -f` that is new or has a new code path), its `versionName`
+  (`dumpsys package`) and its dexopt status (`pm art dump`'s primary
+  ABI's `[status=...]`).
+- Big APKs: installd ends dex2oat after 570 s whatever
+  `ro.hw_timeout_multiplier` says, and on the iPhone's emulated CPU a
+  large app's `speed-profile` compile (an APK with a baseline profile)
+  runs past it, which leaves the package `run-from-apk` (every start
+  then verifies its classes at run time). `VAN_VM_INSTALL_VERIFY` makes
+  this one install's dexopt `verify` (`pm install
+  --dexopt-compiler-filter verify`): no compiled code, but verified dex
+  that starts without that cost. It is a per-install option of the
+  package manager; the guest's `dalvik.vm.*` and `pm.dexopt.*` defaults
+  stay as the image has them, and the guest's own background dexopt
+  later compiles the package as it compiles any other. On the Mac the
+  image's 215 MiB WebView APK installs with it in 6.8 s (`verify`), its
+  push takes 0.8 s and its pull 1.7 s (`runtime-vm-darwin-files`); not
+  measured on an iPhone.
+- Bounds: one operation at a time per process (the next waits up to
+  30 s for its turn, then fails with `another file operation of the guest
+  is still running`: the app runs one at a time); every wait 30 s without progress (the guest's bytes,
+  credit or answer), `pm install` up to 30 minutes; the caller's progress
+  (at least every 250 ms, and at an operation's start and end) cancels it;
+  the extension's stop (`android_stop()`, before the board goes) refuses
+  new operations, cancels the one in progress and waits up to 10 s for
+  its end (they see it within 50 ms; one still running then aborts the
+  process, as it would use the freed vsock). Before the guest's init
+  started adbd an operation fails with `the guest's adbd is not listening
+  yet`; without a run, `the guest is not running`.
+- Log lines (`runtime.log`): `android: files: pushed N MiB in S s`,
+  `pulled`, `install of a N MiB APK (verify filter): copied in S s, pm
+  install S s: Success`.
+
+`runtime-guest-files` (unit) checks the records against SYNC.TXT's
+layouts written out by hand at every split, paths, quoting and the tools'
+output, and every operation over a guest's vsock driver (devices/tests/
+support) with a fake adbd that serves `sync:` from an in-memory file
+system and `shell:` by running the commands' branches and cleanups as
+written (an `if`'s tests, `mv` that refuses the storage's refused names,
+`rm`, pm's tail; v2 and v1 banners, odd names, a link, a size over 4 GiB,
+an unreadable folder, a FAIL, a refused name without a partial file left,
+a SEND over 1024 bytes, a removal longer than the bound kept going by its
+heartbeat, never two WRTEs in flight, a cancel, the run's stop, a silent
+guest, no run).
+`runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
+checks them on the booted image against the guest's own tools (module
+docstring).
+
 ## Host bridges (`van_vm_host`)
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
-`VAN_VM_ABI_VERSION` 3): one versioned struct, `van_vm_host`
+`VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
 (`VAN_VM_HOST_VERSION` 3: version 1's fields, then `vibrate` (2), then
 `fingerprint_request` (3)), says what
 the host offers, and pushes feed the run in progress. The application's
@@ -925,6 +1031,98 @@ battery).
     extension sets the guest's `vibrate_input_devices` to 1 where the
     guest's data never had it and installs the keyboard haptics overlay
     where it has none (Guest settings).
+  - the display cutout (`android/guest_cutout.h`): an embedder that
+    draws the display under a sensor housing names overlays of the image
+    in the boot's default overlays, boot.json's
+    `androidboot.vendor.overlay.theme` (`;`-separated package names; a
+    prepare `props` option; app/README.md, Guest screen: the framework's
+    emulator cutout, which Android's overlay manager enables at the boot
+    as a default overlay, and SystemUI's status bar padding, which has no
+    category and is not); the guest keeps an enabled overlay enabled in
+    its data. The window manager and SystemUI lay out with the overlays'
+    state at the boot's start, except that the data's first boot lays
+    out with the overlay manager's default overlays and SystemUI with what
+    was enabled before its process started: an overlay enabled later takes
+    effect at the next boot (disabling one early in a boot takes effect at
+    once). The extension keeps the boot's overlays in effect, by the
+    record `<instance>/guest-cutout` (the overlays in effect for the data:
+    `<overlay>;<overlay> userdata=<device>:<inode>`) and whether the
+    userdata disk was ever mounted (an ext4 superblock as prepare writes
+    it: its magic, no mount time or count): a boot whose overlays the
+    record has for this userdata changes nothing; another boot that names
+    overlays, from the run's start on a thread of its own, one try a
+    second (up to 30 minutes, cancelled by the run's stop) through the
+    guest's adbd (`guest_adb.h`), as soon as the guest's overlay service
+    answers (`cmd overlay list`): turns off the recorded overlays it does
+    not name, enables those it names that are off (`cmd overlay enable`,
+    noting whether SystemUI runs yet: `pidof`), writes the record of the
+    overlays then in effect (one the overlay service refused to enable
+    stays out of it and one it refused to turn off stays in, so the next
+    boot tries again; no record when none is in effect), and boots the
+    guest once more 3 s later (`svc power reboot`; the next
+    run's record has them) when one came too late for this boot: on the
+    data's first boot one enabled while SystemUI ran, on a later boot one
+    the overlay manager (its `Enabling default overlay '<overlay>'` in the
+    log) or the check enabled at this boot. A boot that names none turns
+    the recorded ones off in the same way and drops the record (keeps the
+    ones the service refused to turn off); a record of
+    another userdata (a data reset) goes at init. Only overlays a boot
+    named are changed, never Developer options' Display cutout choices
+    (another category); one the image lacks is logged and left alone. The
+    runtime log has `android: guest overlays <list>: ...` with the plan at
+    init, and `android: guest overlay <overlay>: on since the boot's
+    start`, `enabled at this boot by the overlay manager`, `enabled before
+    SystemUI started`, `enabled while SystemUI ran`, `turned off`, `off
+    already`, `not in this image` or `refused by the overlay service` with
+    the try's number.
+    After the boot (`cutout::Verify`; the window manager's display
+    listener may drop the late cutout's change, which leaves it without
+    one and SystemUI's status bar at its default height, under the
+    housing): a run whose boot names overlays and keeps them (no reboot
+    asked for; also a boot whose record has them, and the boot after the
+    extension's reboot), once the guest reports its boot completed
+    (QemuMiscPipe's `bootcomplete`, once per kernel boot), on the
+    overlays' thread checks through the guest's adbd (uid shell) the
+    built-in display's cutout (`dumpsys display`, its
+    `DisplayDeviceInfo`), and of display 0 the window manager's
+    (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
+    (`type=statusBars`) and the rotation (`mRotation`). A miss is a
+    display with a cutout and a window manager with none, or at rotation
+    0 a status bar laid out shorter than the cutout's top; it is checked
+    again 2 s later, then repaired once with `cmd activity update-appinfo
+    0 android` (the framework's overlays applied again, as an overlay
+    change applies them: the window manager's display and every
+    process's configuration, which no activity relaunches for; it
+    persists nothing; a command that did not run is tried once more a
+    second later) and checked every second, 15 times at most. A
+    status bar SystemUI has not laid out yet (none, or 0 high: until some
+    15 s after the boot completed) is waited for, a check every 2 s, 45
+    at most (before and after a repair); a display with no cutout is
+    checked 5 times 2 s apart, an output that does not say 3 times; then
+    the check ends. A restart of the guest's framework in the same boot
+    (its system server's crash or watchdog, `am restart`: the guest's
+    clipboard monitor connects again after the boot completed,
+    services/README.md; QemuMiscPipe sends no second `bootcomplete`) is checked in
+    the same way once its window manager enabled the screen (`dumpsys
+    window windows`: `mSystemBooted=true mDisplayEnabled=true`, polled
+    every 2 s, 10 minutes at most); a check under way when the framework
+    starts again ends at once, without a line. One repair per start of
+    the framework at most, never a reboot; cancelled by the run's stop.
+    The runtime log has one line at the end of each check, `android:
+    guest cutout: the window manager and the status bar have it`, `the
+    display has none`, `the window manager missed it, repaired`, `the
+    window manager missed it, not repaired`, `the window manager missed
+    it, the repair did not run`, `the status bar did not show` or `not
+    read`, with the last check's values, the checks and the seconds since
+    the boot completed (`the restarted framework enabled the screen`);
+    before a repair `android: guest cutout: the window manager missed it
+    (<values>): the framework's overlays applied again (<command>)`, and
+    `the repair did not run: <reason>` for a command that did not run;
+    at a restart `android: guest cutout: the guest's framework started
+    again (...): checked once its window manager enabled the screen`
+    (`the restarted framework did not enable the screen within 600 s, not
+    checked` when it does not). Its overlays and its repair are in
+    Guest settings' one list of the guest changes.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop, or (`fingerprint_request`) on the extension's thread that
@@ -1183,7 +1381,13 @@ older enabled version and after a data reset; skipped without LatinIME
 or where pm refuses its signer; a failed read, install or enable leaves
 it to the next try, whose job's install, also one whose answer was lost,
 it then enables; a later boot keeps an install whose enable never came
-disabled) and once over the vsock; `runtime-haptics-overlay` (tooling)
+disabled) and once over the vsock, the guest's default overlays' plan
+and command (`guest_cutout.h`), and the cutout's check after the boot (its command and lines as
+good and bad boots give them, what is a miss, the steps: one repair at
+most, every path bounded, a repair command that did not run never logged
+as a repair; the steps over a run, `run_verify`, with their commands and
+log lines, also over a scripted adbd; after a restart of the guest's
+framework the wait for its window manager); `runtime-haptics-overlay` (tooling)
 the embedded APK (Guest settings); `runtime-fingerprint-requests` (unit)
 the requests from the HAL's and the power service's lines of a boot of
 the API 37 image (Settings' two enroll sessions, the lock screen's
@@ -1205,9 +1409,11 @@ under ThreadSanitizer on the build server.
 The guest changes the runtime makes, each approved by the user; this is
 their one list. No image, partition or init script is changed (a
 `qemu.settings.*` boot property does not reach the guest's settings on
-API 37), and nothing else is written. None is undone by the runtime: each
-stays in the guest's data (which a data reset clears, after which the
-next boot makes it again).
+API 37), and nothing else is written. Each stays in the guest's data
+(which a data reset clears, after which the next boot makes it again);
+the runtime undoes only the display cutout's overlays, at a later boot
+that no longer names them, and only they have a record on the host
+(`<instance>/guest-cutout`).
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
@@ -1215,13 +1421,14 @@ next boot makes it again).
 | the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
 | the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+| the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) | by the user, for Fit this screen's display cutout (the app names them: app/README.md, Guest screen) | at most one more guest boot (`svc power reboot`) on a boot whose overlays came too late for it; the record `<instance>/guest-cutout` on the host; only overlays a boot named are changed, never Developer options' Display cutout choices or another overlay |
+| `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo | with the display cutout's overlays | the framework's overlays applied again (the window manager's and every process's configuration; no activity is relaunched) |
 
-**Not in this table yet** (rows that the branches adding them bring at
-their merge, each with the same columns): the keyboard option's
-`show_ime_with_hard_keyboard`, and fit-fullscreen's two display-cutout
-overlays `emu01` and `com.android.systemui.emulation.pixel_8_pro`.
+**Reserved for the keyboard branch** (merged last; its row goes into the
+table above, with the same columns): the keyboard option's
+`show_ime_with_hard_keyboard`.
 
-The Android extension makes the four after the guest's boot completed,
+The Android extension makes the first four after the guest's boot completed,
 in one job on a thread of its own, through the guest's adbd over the
 board's vsock (`android/guest_adb.h`, a minimal adb client; a command
 waits for the guest in 50 ms slices that see the run's stop, and one
@@ -1320,6 +1527,18 @@ does one read of each.
   <n>, disabled in the guest's data, kept`, `... not
   installed: <why>` (no LatinIME, another signer) or the failure.
 
+The display cutout's overlays and its repair are the cutout's thread's,
+from the run's start (Host bridges, the display cutout; `guest_cutout.h`).
+Each of the two jobs names only its own overlays (`cmd overlay enable`
+and `disable` of a package by its name, never a category, a target or
+`enable-exclusive`): the cutout's never changes the haptics overlay and
+the haptics job never changes the cutout's, and the cutout's record has
+only the cutout's overlays in effect, from the markers its command writes
+for each of them (`[x] <overlay>` or `[ ] <overlay>` in `cmd overlay
+list`, whole lines). Every user of the guest's adbd (these two jobs, the
+fingerprint requests, the guest's files) opens its own vsock connections
+and waits on no other's lock.
+
 The overlay's APK is generated output: `android/overlays/build-overlay.py`
 builds `android/overlays/latinime-haptics/` (its manifest and the one
 array) with the Android SDK's build-tools (aapt2, zipalign, apksigner)
@@ -1336,6 +1555,114 @@ that the `.inc` is the generator's output of the current sources, the
 APK's stored and aligned resource table with LatinIME's value, its v2
 signature (the contents' digest and the signer's RSA signature) with the
 one pinned certificate, and the names `guest_adb.h` uses.
+
+## adb on the network (`van_vm_adb_network_*`)
+
+The in-process guest's adb for computers on the host's network (`adb
+connect <address>:<port>`): a listener of the process's guest
+(`src/adb_network.*`, `van/vm.h`, `VAN_VM_ABI_VERSION` 5,
+`van_vm_adb_network` version 1; Apple hosts, in `libvan_vm`), in front of
+each run's loopback adb forward. The image's adbd asks for no
+authentication (`ro.adb.secure=0`), so the listener does adb's
+authentication itself (`src/adb_auth.*`, written from adb's protocol
+description and Android's documented key format) and lets a computer
+reach adbd only after it:
+
+- Handshake: the computer's CNXN is answered with AUTH TOKEN (20 random
+  bytes per token, `arc4random_buf()`); an AUTH SIGNATURE (RSA PKCS#1 v1.5
+  of the token as a SHA-1 digest, verified with Security.framework) by a
+  trusted key lets it in; any other signature gets a new token; AUTH
+  RSAPUBLICKEY (a 2048-bit key in Android's record, base64 and its
+  `user@host`) of a key that is not trusted is a question to the host
+  (`key_request`: the key, its comment as printable ASCII of at most 128
+  bytes, its MD5 fingerprint as Android's prompt shows it, its SHA-256 and
+  the computer's address). Allowed (once, or always), the computer must
+  still sign a new token with that key, and only that key's signature
+  counts (proof that it holds the private key, which adb's client does as
+  it tries its keys again); a computer that sent another's public key
+  never gets in. Denied, it gets no answer and stays (adb shows it as
+  unauthorized) for 60 s. Allowed always, the key is
+  trusted for the listener's later connections once the computer signed;
+  the host keeps it and passes it again as `trusted_keys` at the next
+  start. A real adb client reports `failed to authenticate` to `adb
+  connect` while the host decides, as with a phone, and comes online once
+  it is allowed.
+- Then its connection goes to `127.0.0.1:<adb forward>` of the run in
+  progress (connected without blocking the listener's thread, within 10
+  s), its CNXN first as the computer sent it, and both ways as they come
+  (at most 256 KiB held per direction; the forward's end or the
+  computer's closes both). `van_vm_adb_network_connections()` lists the
+  computers in (id, address, fingerprint, the name it asked with, and
+  whether a trusted key, an allow once or an allow always let it in);
+  `van_vm_adb_network_disconnect()` closes one.
+- Refused at once (counted in `refused`): connections from this host's own
+  addresses (its loopback and every interface's: the guest's own network
+  leaves through them, so a guest app could otherwise ask to become adb's
+  shell user) unless `VAN_VM_ADB_NETWORK_THIS_HOST`, an address with 5
+  failed attempts within 60 s (a timeout, a bad message, a signature
+  limit, a failed proof, a computer that left), a denial or a question
+  left without an answer, for 60 s, more than 8 connections
+  authenticating or 16 open, and every connection while no run is in
+  progress. A handshake has 10 s (the answer 120 s: then the connection
+  closes, the question ends as expired and its address is refused as
+  after a denial, so one computer cannot keep the question busy); a
+  message of the handshake at most 4 KiB of data (more, or a bad magic,
+  ends it at once); 10 tokens per connection; one question at a time:
+  another computer with an unknown key waits for its turn (one per
+  address, a second of it is refused; at most 120 s) and is asked once
+  the question before it ended; at most 64 trusted keys
+  (`VAN_VM_ADB_NETWORK_MAX_TRUSTED`; more fail with
+  `VAN_VM_ADB_NETWORK_E_KEYS`, nothing changed), compared whole in
+  constant time.
+- Its address: `address` (the app gives the Wi-Fi's IPv4) or every
+  interface; port 5555, else the next free one up to 5585, or `port`. Its
+  thread (`start_host_thread()`) runs every socket and its callbacks;
+  `van_vm_adb_network_set_trusted()` replaces the trusted keys and closes
+  the connections a removed key let in; `van_vm_adb_network_stop()` (and
+  `van_vm_destroy()`) closes every connection and ends a question in
+  progress (gone) before it returns. A failed start or trusted-key change
+  says why (`error`) and of what kind (`VAN_VM_ADB_NETWORK_E_PORTS`: no
+  free port; `_E_ADDRESS`: not this host's address; `_E_KEYS`; `_E_OTHER`).
+  The log lines (`log`) name the computer's address, the key's fingerprint
+  and each decision, not the name a computer gives itself.
+
+`runtime-adb-network` (unit, Apple hosts) checks adb's framing (split
+streams, a bad magic, data over the bound), keys (an `adbkey.pub` line of
+a Security.framework key written out from Android's record, malformed and
+non-canonical base64, other sizes, exponents and an even modulus refused,
+the comment's limits, the fingerprints of a fixed record against values
+computed outside), signatures (a changed token, signature or key fails;
+the signature as PKCS#1 v1.5 of a SHA-1 digest, checked with a bignum of
+its own), the handshake (an allowed key proven by its own signature only,
+not a trusted key's), and the listener with fake computers in front of
+a fake adbd: a trusted key in without a question and its CNXN replayed
+byte for byte, allowed once and asked again, allowed always and not asked
+again until its key is no longer trusted (then disconnected), a denial
+held and its address refused for the block time, a public key without its
+private key never at adbd, bad signatures up to the limit, truncated,
+oversized and malformed messages, the timeouts (a question without an
+answer: expired, its address refused), the connection limits, no run,
+this host's own address, one question at a time (a second computer waits
+for its turn, is asked and let in), the computers in and a disconnect of
+one, a stop ending the question, an adb forward that does not take the
+connection (the listener serves others meanwhile), the next free port and
+the start's failures by kind. `runtime-vm-adb-network` (unit, macOS)
+checks the C API of `libvan_vm` without a run: bad sizes, versions,
+ports, flags and trusted keys refused (`_E_KEYS`), a taken port
+(`_E_PORTS`) and an address not this host's (`_E_ADDRESS`), a start at a
+port and its info, a second start replacing the first (its port free), a
+connection refused while no run is in progress and, without
+`VAN_VM_ADB_NETWORK_THIS_HOST`, as this host's own address, an answer to
+no question refused, no computers in and a disconnect of none refused,
+and `van_vm_adb_network_stop()` and `van_vm_destroy()` freeing the port.
+`runtime-adb-network-adb` (integration,
+macOS, with Android's platform tools' `adb`, `VAN_ADB`, found in the SDK
+by default) runs Google's adb on a private server against the listener
+and a fake adbd: allowed once, `adb shell getprop ro.build.version.sdk`
+answers 37 (the key asked about is `adbkey.pub`'s) and the next connection
+asks again; allowed always, in again without a question; an
+`ADB_VENDOR_KEYS` key trusted, in without one; denied, `adb devices` shows
+it unauthorized and it never reaches adbd.
 
 ## The freestanding kernel (`van-kernel`)
 

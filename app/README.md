@@ -23,18 +23,20 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
 | `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
+| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers and share sheets (`GuestSheetPresenter`), the browser and the document picker (`UI/GuestFiles/`) |
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
-| `scripts/device-ui-test.sh` | `GuestUITests`, `HomeUITests` and `LibraryUITests` on the connected iPhone (The guest on the iPhone) |
+| `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests` (The guest on the iPhone) |
+| `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -119,8 +121,9 @@ the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends),
 `GuestInputTests` (the key maps against the
-stock keys, the display geometry, the scroll, pinch and rotation fingers,
-the log bundle's zip, the touch tracker's finger ids, an input method's
+stock keys, the display geometry (aspect-fit, and the guest screen's
+fill within a point with its touches), the scroll, pinch and rotation
+fingers, the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestBridgesTests` (the host bridges without a guest: the sensor ids
@@ -162,7 +165,12 @@ errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
 refused or none not), the card's state line, the `van_vm_host` of a plan
 with `fingerprint_request` only when the plan answers requests),
-`GuestInputLanesTests` (touches past a paste in progress, a tap after the
+`AdbNetworkTests` (ADB over the network without a guest: the switch off
+by default and kept per device, the computers allowed always (a broken one
+dropped alone, a settings.json from before them), set, remembered and
+revoked through the model and saved at once, the Wi-Fi's address among
+the interfaces and the command, the status line's decision, the listener
+without VanVM), `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
@@ -173,12 +181,18 @@ use until it was shown, frames held in
 the background and the last one shown on return, a guest reboot's
 report clearing the bridges on the runtime's thread before it returns,
 so the next run's first enables stay on) and `GuestScreenTests`
-(Fit this screen for five screens and their safe areas, the window's
-metrics, the iPhone's default display, an explicit one kept and the old
-default migrated; the panel's collapse by its timer, at a touch on the
-display, never under VoiceOver; its track clamped above the keyboard and
-the composition, its position kept; its icons' angle;
-`-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
+(Fit this screen for five screens filling their whole windows less
+than a point short, the next width up not fitting, and a window no width
+fits within a point getting the closest; the window's metrics and their
+old form, the safe area alone, read from `settings.json`; the display
+cutout where the display reaches under a sensor housing's top inset, none
+for an iPad's or a home button's status bar inset, and the prepare's
+`props`; the guest screen's room and its safe area; the
+iPhone's default display, an explicit one kept and the old default
+migrated; the panel's collapse by its timer, at a touch on the display,
+never under VoiceOver; its track clamped above the keyboard and the
+composition, its position kept; its icons' angle;
+`-VANPanelIdleSeconds`, `-VANSafeAreaValue`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
 `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s types through
@@ -386,8 +400,16 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
-  deferred. Touches on the guest screen's control panel and its handles
-  never reach the guest.
+  deferred. The display view takes them from a gesture recognizer of its
+  own that never recognizes (`GuestTouchRecognizer`: it cancels, delays
+  and prevents nothing), not from its own touch methods: the window's
+  home indicator gate holds back from the view the end of a touch near
+  the bottom edge's middle until it ruled out its own swipe (about 0.4 s
+  however short the tap, longer than Android's long press, whatever the
+  deferred edges and the home indicator's state), but not from a
+  recognizer, so a tap on Android's navigation bar there is a tap; a
+  touch the system takes for its own gesture lifts the finger. Touches on
+  the guest screen's control panel and its handles never reach the guest.
 - Orientation: the guest screen stays portrait, the app's other screens
   rotate (Guest screen, under Contracts); Android rotates its content
   when its auto-rotate is on (off in a new device; the guest's
@@ -452,7 +474,10 @@ app/scripts/build-core.sh --runtime --kernel <freestanding kernel ELF> \
 app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
-app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
+app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <BasicDreams.apk>]
+    [--build-only | --prebuilt]
+app/scripts/device-adb-network-test.sh build <output dir>
+app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <host:port>]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -476,8 +501,14 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   repository of `images/fixtures`, copied first into
   `tmp/uitest-repository` of the app's data container (the app cannot
   read the runner's bundle on an iPhone; `-VANRepositoryURL
-  uitest-repository`); the screenshots are exported to
-  `<output dir>/attachments/`. Installing the test build keeps the app's
+  uitest-repository`), and `GuestFilesUITests` with the files it takes as
+  picked copied into `tmp/uitest-picker` (a text file, a 64 MiB file and
+  `--files-apk`'s APK, the image's own BasicDreams.apk, which the test
+  compares with the guest's `/system/app` copy); the screenshots are exported to
+  `<output dir>/attachments/`. `--build-only` builds the app and its
+  runner for testing without the device, `--prebuilt` then runs that
+  build (`test-without-building`), so a shared iPhone is taken only for
+  the run. Installing the test build keeps the app's
   data. The iPhone's current keyboard must be one of Apple's: XCUITest
   types nothing on a keyboard extension, so with one the test fails
   where `android` is typed (the field keeps its hint).
@@ -485,6 +516,24 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555]
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
   reaches it.
+- `device-adb-network-test.sh` checks ADB over the network with the Mac
+  as the computer on the iPhone's Wi-Fi: `build` builds the app and its UI
+  tests (no device), `run` runs `GuestAdbNetworkDeviceUITests` on the
+  iPhone (the Developer section, the approval prompt over the log
+  bundle's share sheet, Deny, Always allow, Revoke, then in Chinese over
+  the guest screen, Allow once, the banner and Disconnect; each step a
+  line `ADBNET <step>` in the runner's output) and answers each step with
+  Google's adb on private server ports: two new keys in temporary homes
+  and the Mac's own `~/.android/adbkey`, which the device must already
+  trust. It checks that each prompt showed its key's fingerprint, the
+  first key `unauthorized` after Deny, the trusted key in without a
+  question, `getprop ro.build.version.sdk` through each allowed key, and
+  the key gone after Revoke and Disconnect (`<output dir>/steps.log`, the
+  screenshots in `attachments/`); the switch's state is put back.
+  `--via` connects adb to a relay on the Mac instead of the listener's
+  address: macOS's local network privacy can keep a downloaded adb off
+  the LAN (its connect fails with "No route to host"), while Apple's own
+  tools (`/usr/bin/nc`) reach it.
 
 ## The guest on the Simulator
 
@@ -534,11 +583,17 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
   with the input focus (no dialog over it) and its Phone icon laid out
   (uiautomator, every read from a dump written anew; a screenshot); the
-  display where the guest's size (`wm size`) fits aspect-fit in the
-  guest screen's room, within a point, the room edge to edge between the
-  window's top and bottom insets, and the default display filling it (a
-  screenshot); the panel's keys, 44 points high at least, at the trailing
-  edge (a screenshot), collapsed into its handles after its idle time
+  guest screen's room the whole window and the default display filling
+  it edge to edge, each edge within a point of the window's, the panel's
+  room the window's safe area (`-VANSafeAreaValue`); the guest's display cutout
+  (`dumpsys window displays`) and status bar (its `statusBars` frame) at
+  least as deep as the window's top inset, and its clock and Back and
+  Home keys (uiautomator, every window) on the screen, the clock clear
+  of the middle 40 % above the top inset (the sensor housing) and inside
+  a rounded corner of 62 points, give or take 3 for the clock view's
+  padded box (a screenshot); the panel's keys, 44
+  points high at least, at the trailing edge (a screenshot), collapsed
+  into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
   collapsed at once by a touch on the display, moved 120 points by a
   vertical drag, closed by a swipe towards the edge (and still closed a
@@ -572,7 +627,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   recent key events, the launcher with the focus; Home held with the
   finger moving 4 points (as a real finger does): one KEYCODE_APP_SWITCH,
   no KEYCODE_HOME, the launcher's overview (Recents) shown (a
-  screenshot), Home and the overview gone; volume up
+  screenshot), Home and the overview gone; Phone again and one tap
+  through the display's touches on the middle of Android's own
+  navigation bar's Home key (uiautomator's bounds, over the home
+  indicator), the launcher with the focus, then Phone and the navigation
+  bar's Back key (up to three taps) likewise (a screenshot); volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
   volume down three times and it lowered; the settings sheet's CPU share,
@@ -617,9 +676,35 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   by at least 1.5 s; the sheet closed again); the licences screen
   (`android.settings.LICENSE`) opens in the HTML viewer and keeps the
   focus for 15 s with no ANR of it or of WebView (a screenshot).
-- Both tests allow a permission prompt if one shows (`GuestStart`).
+- `GuestFilesUITests` boots it too and drives the settings
+  sheet's Apps and File browser (Guest screen): the first Install APK…
+  and the first Import show the system's document picker
+  (`-VANPickerSystemFirst`), which must still be there 3 s later, while
+  the sheet's statistics reload its rows, and is cancelled (a screenshot
+  each); the later picks take the files of a folder as picked
+  (`-VANPickerDirectory`: in the Simulator a folder of the test runner's,
+  which the Simulator's apps can read, with a text file, a 512 MiB file
+  and the image's BasicDreams.apk read from the guest's `/system`; on an
+  iPhone the app's `tmp/uitest-picker` that `scripts/device-ui-test.sh`
+  fills, with a 64 MiB file): the sheet's two sections, the browser's
+  root with Download and DCIM and its … menu, an import of the three
+  into the test's own folder in Download (`van-uitest-<id>`, made and
+  removed through adb; the progress caught when it shows) that adb sees
+  with their sizes and the APK byte for byte, a delete in selection
+  mode, the APK installed from the browser and from the sheet's Install
+  APK…, each as an update of BasicDreams in `/data/app` (`pm path`), the
+  image's version put back after each (`pm uninstall-system-updates`),
+  and last (a third-party keyboard on an iPhone may fail it) a rename
+  (the text file's extension deleted: the Simulator's keyboard composes
+  Pinyin) and a delete through the context menu;
+  screenshots of each step (`VAN_UI_LANGUAGE=zh-Hans` for the Chinese
+  ones); a second launch in dark mode (`-VANAppearance dark`) at an
+  accessibility text size (Accessibility L) takes screenshots of the
+  sheet's Apps and File browser, the browser's root and the test's folder
+  with a file.
+- The three tests allow a permission prompt if one shows (`GuestStart`).
   `test.sh` then reads the result bundle (`scripts/check-ui-results.py`):
-  the run fails unless both passed, not skipped, with every screenshot
+  the run fails unless the three passed, not skipped, with every screenshot
   and no note that the composition was left out (xcodebuild counts a
   skipped test as passed), and both of `HomeUITests`'s tests passed. A
   hardware keyboard is not driven: XCUITest's `typeKey` reaches neither
@@ -845,8 +930,9 @@ to the run in progress.
   `vibrate_input_devices` to 1 where the guest's data never had it (a
   user's 0 is kept) and installs the keyboard haptics overlay, a
   resource overlay of the guest's keyboard (LatinIME) in its data, where
-  the guest has none (the guest changes it makes, approved by the user:
-  runtime/README.md, Guest settings). What reaches the iPhone: Android's
+  the guest has none (the guest changes it makes, approved by the user,
+  with the display cutout's overlays of Guest screen: runtime/README.md,
+  Guest settings). What reaches the iPhone: Android's
   real vibrations (its oneshot and step waveform vibrations: an app's
   `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
   `createWaveform` of steps, notifications' and alarms' patterns, the
@@ -944,7 +1030,11 @@ prepare made an instance directory. A device's settings
 leniently: a missing or mistyped value is its default; a device without
 an entry gets the defaults and the shared `ramMiB` of a settings.json from
 before devices had their own; deleting an image drops its device's
-settings.
+settings. Keys this build does not know, at the top of settings.json and in
+a device's entry, are kept as they were read and written back
+(`Model/SettingsPassthrough.swift`), so a build without a setting (an
+older one, or one of another branch) never erases it; a legacy key that is
+migrated is read, never written back.
 
 ### Catalog
 
@@ -1018,19 +1108,34 @@ delivers exactly the current ones:
 | SELinux permissive (bring-up) | Settings | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | Settings | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
+| (no setting) | | the display's cutout | `props`: `vendor.overlay.theme` = `com.android.internal.display.cutout.emulation.emu01;com.android.systemui.emulation.pixel_8_pro` when the display, drawn edge to edge, reaches under the window's top inset and that inset is a sensor housing's, deeper than 24 points (`GuestCutout`), else none |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
-display that fills the guest screen: as wide as the screen's portrait
-width in pixels, at most 1080, rounded down to a multiple of 8; as high as
-the portrait safe area's aspect makes it (without the status bar: the
-sensor housing and the home indicator stay black), rounded to a multiple
-of 8; at the standard density nearest to the one that makes Android as
-many dp wide as the safe area is points wide (an iPhone 17 Pro Max: 1080 ×
-2112 at 400 dpi; an iPhone 17 Pro: 1080 × 2088 at 420). The app measures
-its window in portrait (`ScreenMetricsReader`: the root view at launch,
-the guest screen) and keeps the metrics in `settings.json`; until then the
-fitted display is 720 × 1280 at 320 dpi. A display picked on the Device tab's Resolution sheet or
-in the guest screen's settings is kept (`displayChosen`); settings that
+display that fills the whole screen, edge to edge (under the sensor
+housing and the home indicator): the widest width of at most the screen's
+portrait width in pixels and 1080, a multiple of 8, whose height (a
+multiple of 8 next to the window's aspect) draws it aspect-fit less than a
+point short of the portrait window both ways; at the standard density
+nearest to the one that makes Android as many dp wide as the window is
+points wide (an iPhone 17 Pro Max: 1072 × 2328 at 400 dpi, 1080 wide
+would fall 1.04 points short; an iPhone 17 Pro: 1080 × 2352 at 420; an
+iPhone 16e: 1080 × 2336 at 440; an iPhone SE: 736 × 1312 at 320). A
+window no width fits within a point (none of the iPhones' or iPads'
+whole screens; a window such as 523 × 1043 points) gets the width that
+falls the least short, the widest of those, aspect-fit with a bar that
+thin. The app
+measures its window in portrait (`ScreenMetricsReader`: the root view at
+launch, the guest screen): its size, its safe-area insets and the screen's
+pixels across, kept in `settings.json` (`screen`: `pixelWidth`, `width`,
+`height`, `top`, `left`, `bottom`, `right`; settings that stored the safe
+area alone, `safeWidth` and `safeHeight`, read as a window of that size
+without insets until the next measurement, at launch); until then the
+fitted display is 720 × 1280 at 320 dpi. An instance prepared with the
+earlier fitted size gets the new one at its next start. The cutout (Guest
+screen) goes with the display: a display that reaches under a sensor
+housing's top inset has it, one drawn below the inset (such as 1080 ×
+1920 on an iPhone 17 Pro Max) has none. A display picked on the Device tab's Resolution sheet or in the
+guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
 start of the guest (prepare), also a start in the same process after a
@@ -1253,17 +1358,50 @@ removed source is left out). `test.sh` runs it on the Simulator build;
 The running guest (`UI/GuestScreen.swift`, a full-screen cover over the
 tabs), as on a phone whose whole screen is Android's:
 
-- Display: the guest's display fills the screen's safe area (in
-  portrait the full width between the sensor housing and the home
-  indicator, which stay black), drawn aspect-fit and centred, never
-  stretched; the default display on an iPhone, Fit this screen (Launch
-  options), has the safe area's aspect, so it fills it but for its
-  rounding (within 4 of its pixels). There is no bar above or below it;
-  the status bar is hidden and the home indicator and the screen edges'
-  gestures deferred. The display's accessibility frame
-  (`guest.display`) is the drawn rectangle; the room it is drawn in is
-  `guest.screen`. With the iOS keyboard shown the room ends above the
-  keyboard and the display shrinks into it.
+- Display: edge to edge. The guest screen's room (`guest.screen`) is
+  the whole window, under the sensor housing and the home indicator;
+  the display is drawn in it aspect-fit and centred, and fills it
+  instead where it falls less than a point short of it both ways
+  (`GuestDisplayGeometry.screenFill`: stretched by less than a point,
+  the touches mapped to the same rectangle): the default display on an
+  iPhone, Fit this screen (Launch options), so leaves no black row. There is no bar above or below it;
+  the status bar is hidden, the home indicator hidden
+  (`persistentSystemOverlays(.hidden)`) and the screen edges' gestures
+  deferred. The display's accessibility
+  frame (`guest.display`) is the drawn rectangle. With the iOS keyboard
+  shown the room ends above the keyboard and the display shrinks into
+  it. The panel, the statistics and the composition stay in the
+  window's safe area (`GuestScreenRoom`; with `-VANSafeAreaValue`,
+  `guest.screen`'s accessibility value is `safe area <x> <y> <width>
+  <height>` in its points, which the UI tests read).
+- Display cutout, as on a phone with one: a display that reaches under
+  the window's top inset where that is a sensor housing's (a Dynamic
+  Island, a notch: deeper than 24 points, the status bar's inset of an
+  iPad or an iPhone with a home button, which get none) is booted with two
+  of the image's emulation overlays named as Android's default overlays
+  (`GuestCutout`: the boot property `vendor.overlay.theme`, Launch
+  options): the framework's emulator cutout,
+  `com.android.internal.display.cutout.emulation.emu01`, a notch 171
+  pixels deep (70 points of a fitted iPhone 17 Pro Max, whose top inset
+  is 62) with a status bar as high, so the status bar's clock and icons
+  sit beside the island and apps' content starts below it; and SystemUI's
+  `com.android.systemui.emulation.pixel_8_pro`, whose status bar content
+  starts 16 dp from the screen's edge (4 dp without it), so the clock is
+  inside the screen's rounded corner (Android is not told of the corners
+  themselves: no overlay of the image has the iPhone's). Android's overlay
+  manager enables the first at the boot, the runtime the second, and the
+  guest keeps them enabled in its data; the runtime makes the boot lay
+  out with them, which on data already booted without them takes one
+  more boot of the guest early in the start (the first start after an
+  update from the earlier fit, or after another display), turns them
+  off early in a later boot whose display needs none, and after each boot
+  that keeps them, and each restart of the guest's framework in it,
+  checks that the window manager and the status bar have the cutout,
+  repairing a miss once without a reboot (runtime/README.md, Host
+  bridges). The navigation bar (three buttons, 120 pixels) is
+  drawn above the hidden home indicator's line, its keys on the screen;
+  a tap on them is a tap, also over the home indicator (Touch).
+  An image without an overlay boots without it.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by
@@ -1331,13 +1469,75 @@ tabs), as on a phone whose whole screen is Android's:
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
   `guest.settings.done`): a grouped sheet. Android: the state, the boot
   time, the vCPUs, the frames the guest posted (`guest.settings.frames`)
-  and the display's size; Statistics (below); At the next start: the
+  and the display's size; Apps and File browser (below); Statistics
+  (below); At the next start: the
   display of the next start (the launch option, saved at once; a different
   one offers Restart to apply it, in this process, without opening the app
   again); Clipboard: Paste the clipboard; Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections join
   there (`hostSections`, none yet); then Restart, Stop (confirmed) and
-  Close.
+  Close. Developer (below) follows Statistics.
+- Developer (`UI/GuestAdbNetworkViews.swift`, `GuestVM/GuestAdbNetwork.swift`;
+  the runtime's adb on the network, `runtime/README.md`): ADB over the
+  network (`guest.settings.adbNetwork`, a `ToggleRow` with a terminal tile),
+  off by default and kept per device (`DeviceSettings.adbNetwork` in
+  `settings.json`, with the computers allowed always, at most 64: the one
+  allowed longest ago goes). While it is on, Android runs and the app is
+  in the foreground, the runtime listens on this device's Wi-Fi IPv4
+  address (`en0`'s, getifaddrs; a new address, which `NWPathMonitor`
+  reports, moves it there) on port 5555 or the next free one; iOS suspends
+  a background app, so it stops there (every computer is disconnected; one
+  allowed once asks again) and listens again on the return while the
+  switch stays on. Its status line: On the network: and the command on a
+  line of its own (`adb connect <address>:<port>`, selectable,
+  `guest.settings.adbNetwork.state`) with Copy the command
+  (`guest.settings.adbNetwork.copy`; Copied for 2 s), Not on Wi-Fi (with
+  Personal Hotspot's network up: that it is not supported), Listens once
+  Android runs, or why it cannot listen (the ports 5555-5585 in use, the
+  Wi-Fi's address gone, too many allowed computers, another failure; the
+  runtime's words go to the session log); a failure is shown until the
+  listener is no longer wanted. After a Deny, or a question left without an
+  answer, a line names the address refused for a minute
+  (`guest.settings.adbNetwork.refusal`). Connected now lists the computers
+  in (`guest.settings.adbNetwork.connection`: the name it asked with or its
+  remembered computer's, its address, allowed this time or always) with
+  Disconnect (`guest.settings.adbNetwork.disconnect`; a computer allowed
+  always gets in again at its next connection: Revoke forgets it). Allowed
+  computers lists the computers allowed always, each with its name
+  (`user@host`), its key's fingerprint on two lines, the day it was
+  allowed and Revoke (`guest.settings.adbNetwork.revoke`: the listener no
+  longer trusts it and disconnects it; trusted keys the runtime refuses
+  stop the listener). The footer says that an allowed computer can control
+  Android, that each new one asks first, that Android's USB debugging is
+  not needed (the runtime's own adb always runs) and that it listens only
+  while the app is on screen.
+- On the guest screen: while it listens, a terminal mark on the panel's
+  gear (filled in the accent while a computer is connected, then also a
+  dot beside the collapsed handles), and a banner at the top for a few
+  seconds when a computer comes in (`guest.adb.arrival`, `<name> connected
+  with ADB`, also announced to VoiceOver).
+- ADB approval prompt (`AdbPromptPresenter`, `guest.adb.prompt`): a
+  computer whose key the device does not trust brings up a card presented
+  over whatever is on screen (the tabs, the guest screen, its settings
+  sheet, a share sheet, an alert: the topmost presented view controller of
+  the key window, put back if something is presented over it while the
+  question lasts), the screen under it dimmed, with a haptic and VoiceOver
+  focus on its title: Allow ADB from this computer?, A computer at
+  `<address>`, its RSA key's fingerprint as Android shows it (MD5), the
+  name it gives itself as its claim (It calls itself `<user@host>`.), Always
+  allow from this computer (`guest.adb.prompt.always`, off for each
+  question), what an allowed computer can do, Deny (`guest.adb.prompt.deny`)
+  and Allow (`guest.adb.prompt.allow`, active a second after the question
+  showed); each answers the question the card showed, not a later one. The
+  text scrolls where it does not fit (landscape, large text), the buttons
+  stay under it. Allowed always, the computer is remembered for the device
+  once it signed with that key. Denied, or not answered within 120 s, the
+  runtime refuses its address for 60 s; another computer's question waits
+  until this one ended. The local network usage string
+  (`NSLocalNetworkUsageDescription`) names Android's apps reaching devices
+  on the local network and ADB over the network: iOS asks once, for
+  outgoing local traffic (the guest's network); listening does not need
+  it. The listener advertises no Bonjour service.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
   the app's CPU use as a share of all the device's cores (every thread's
   time, `task_info` `MACH_TASK_BASIC_INFO` for the ended threads and
@@ -1356,6 +1556,87 @@ tabs), as on a phone whose whole screen is Android's:
   Show on screen (`guest.settings.overlay`, kept in `settings.json`)
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
+- Apps and the file browser (`UI/GuestFiles/`; the operations are the
+  runtime's, `van/vm.h` The guest's files, through the guest's adbd as
+  its shell user; `GuestSession.files` follows the guest of each start,
+  and every operation fails with "Android is not running" without one):
+  - The sheet's root presents the document picker and the share sheet
+    for both sections (`GuestSheetPresenter`; the picker's view is
+    `guest.documentPicker`): a presentation hung on a row of the Form ends
+    when the statistics reload the rows once a second. While a copy or an
+    install runs the sheet does not close by a swipe, and its Done and
+    the browser's Back and Done ask first ("Stop the copy?",
+    `guest.files.leave.confirm`), as leaving ends it.
+  - Apps: Install APK… (`guest.settings.installApk`, an accent tile, "From
+    Files", under the title at accessibility sizes; off with a footer
+    that says why while Android does not run) opens the document picker
+    for Android's package type (`com.android.package-archive`, else the
+    `.apk` extension), the picked file read in place (security-scoped,
+    its zip directory read off the main actor); the APK is copied into
+    Android and installed there (`pm install -r -t`, an installed version
+    replaced), its progress (the copy's share, then "Installing in
+    Android…") with Cancel in the section (`guest.install.progress`),
+    then the outcome (`guest.install.done`: "<package> (version <v>) is
+    installed."; `guest.install.failed`: the installer's code in plain
+    words, else general words, with pm's code or text below). On an iPhone or iPad an APK
+    with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
+    installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
+    that install only: its dex2oat could outlast installd's limit on the
+    emulated CPU); a result of `run-from-apk` says the app starts slowly
+    until Android compiles it.
+  - File browser: Internal storage (`guest.settings.files`, disabled while
+    the guest does not run or the Apps section's install runs) pushes the browser of the shared storage
+    (`/storage/emulated/0`) in the sheet. Its header: Back
+    (`guest.files.back`: a folder up, at the storage's root back to the
+    sheet; Cancel in selection mode), the folder's name (Internal storage
+    at the root) over "N items · X free" (the storage's free space in
+    binary units; "N selected" in selection mode; `guest.files.title`),
+    the … menu (`guest.files.menu`: Select, Select All, New Folder, Sort
+    By name, date modified or size, ascending or descending, and Show
+    Hidden Files; the sort and the hidden files kept in the user
+    defaults) and Done (`guest.files.done`, closes the sheet). Its rows
+    (`guest.files.item.<name>`, an inset grouped list, folders first):
+    an accent folder tile, with the standard folders' symbols at the
+    storage's root (Alarms, Android, Audiobooks, DCIM, Documents,
+    Download, Movies, Music, Notifications, Pictures, Podcasts,
+    Recordings, Ringtones), a file's tile by its type, the name, a file's
+    size (binary units, as the free space) and the date modified (on
+    lines of their own at accessibility sizes, the size first), a chevron
+    for a folder; VoiceOver reads its kind and what a tap does; hidden
+    names (a leading dot) only with Show Hidden Files. A tap opens a folder,
+    offers an APK's install (confirmed; its result in an alert) and
+    shares any other file (pulled into a temporary folder, the share
+    sheet; the copies removed when it closes, and a copy needs room on
+    this device first); a row's context menu: Open, Install, Share (a
+    folder as a zip archive of at most 5000 files and 2 GiB), Rename,
+    Delete (confirmed: a folder with everything in it). A new folder's or
+    a rename's name may not have `" * : < > ? \ |` or control
+    characters, which the storage refuses. Selection mode (Select, Select All)
+    shares or deletes the selected rows. The floating bar at the bottom:
+    the location (`guest.files.location`, the path from the storage on;
+    its menu opens any folder above) and Import (`guest.files.import`:
+    the document picker, several files, copied into this folder, each
+    listed once it is in; the storage's refused characters in a name
+    become "_", and a name the folder has, compared without case,
+    "name (1).ext", "name (2).ext", ...), or the transfer's progress with
+    Cancel (`guest.files.progress`: the file, "n of m", the share copied);
+    while it runs, the rows, the … menu and refresh wait. Pull to refresh
+    lists again, also in an empty or failed folder. A folder the shell user cannot read
+    (another app's data) shows No access, no guest "Android is not
+    running" (`guest.files.error`), an empty folder its own state
+    (`guest.files.empty`). A failure's alert says what failed ("“x” was
+    not deleted") and why in the user's words (Android is busy, the
+    storage refuses the name, the item is gone, Android does not allow
+    it, part of a folder stayed, Android did not answer, ...), the
+    runtime's or the guest tool's own words on a line below. The
+    operations run off the main actor, one at a time per guest (the
+    runtime's gate); the browser's and the Apps
+    section's tasks end with them: leaving the browser or closing
+    the sheet cancels a listing, an import or export and an install in
+    progress (a push's partial file is removed, the file it would have
+    replaced stays; an install that Android's installer already runs may
+    still finish there). A name whose bytes are no UTF-8 is shown but
+    cannot be renamed, deleted or shared.
 
 - Localization (Localization, above): every string the guest screen,
   its panel, its sheet and the display choices show or speak, and the
@@ -1363,8 +1644,10 @@ tabs), as on a phone whose whole screen is Android's:
   automatically's), is a catalog key; accessibility labels are
   localized, accessibility identifiers are not, and the UI tests find
   elements by identifier only. The guest's state details
-  (`GuestSession.detail`) and the runtime's errors stay English, as the
-  macOS viewer shows them.
+  (`GuestSession.detail`) stay English, as the macOS viewer shows them;
+  the runtime's errors on the guest's files are shown in the user's
+  words, their English text only as a detail line, and its other errors
+  stay English.
 
 ### Launch arguments (Debug builds only)
 
@@ -1380,7 +1663,11 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
+| `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
+| `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
+| `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
+| `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
@@ -1420,6 +1707,27 @@ typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
 and committed. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
+
+ADB over the network (the settings sheet's Developer section and the
+approval prompt) passes `GuestAdbNetworkUITests` in the iOS Simulator
+(iOS 26.1, iPhone 17 Pro) with a test computer on the Mac: allowed always,
+`getprop` through the guest's adbd, remembered and revoked; in Chinese,
+denied. Google's adb against the runtime's listener passes on macOS
+(`runtime-adb-network-adb`). On an iPhone 17 Pro Max (iOS 27.2) the
+listener served the phone's Wi-Fi on port 5555 to a Mac's adb on the same
+network: the prompt, Always allow, later connections in without a
+question, `adb shell getprop ro.build.version.sdk` answering 37, the
+listener stopping in the background and listening again on the return;
+Deny and Revoke there by hand. On that iPhone the listener also refused a
+second new key from the same address while a question was open, ended
+an unanswered question after 120 s and then refused the address for
+60 s, and asked again after that (a Mac's adb through a loopback relay).
+`device-adb-network-test.sh run` has not passed on the iPhone: its
+XCUITest runner fails with "Timed out while enabling automation mode"
+there, so the approval prompt's taps on the device (over a share sheet,
+Deny, Always allow, Revoke, Disconnect, the banner) are checked in the
+model tests and by hand only. A computer on another machine of the
+network than the Mac has not run it.
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not

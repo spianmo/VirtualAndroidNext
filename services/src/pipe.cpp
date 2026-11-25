@@ -67,6 +67,8 @@ void Context::guest_event(VanGuestEvent event)
         if (status.boot_completed) return;  // once per boot
         status.boot_completed = true;
         break;
+    case VAN_GUEST_EVENT_CLIPBOARD_CONNECTED:
+        break;
     }
     if (host.guest_event) host.guest_event(host.opaque, event);
 }

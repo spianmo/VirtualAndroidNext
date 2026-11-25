@@ -80,13 +80,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android's apps reach devices on this network while Android runs in the app."
+            "value" : "Android's apps reach devices on your local network, and computers you allow connect with ADB over the network."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 在此 App 中运行时，Android 的 App 可以访问此网络上的设备。"
+            "value" : "Android 中的 App 可访问您本地网络上的设备，您允许的电脑可通过网络使用 ADB 连接。"
           }
         }
       }

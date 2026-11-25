@@ -15,14 +15,17 @@
 // As a user starts it: the Device tab, then Start (GuestStart, which
 // allows the permission prompts); Android boots in the app (SELinux
 // enforcing, 4 vCPUs) and its launcher has the focus (a screenshot). The
-// guest screen is full screen: the display is drawn where the guest's size
-// fits aspect-fit in the screen's safe area (within a point), which the
-// default display, Fit this screen, fills (a screenshot). The control
-// panel collapses into its handles after the launch argument's idle time
-// and at a touch on the display, opens from its handles, moves with a
-// vertical drag, closes at a swipe towards the edge and opens at one from
-// it; the guest screen closed (Close, in the power menu) and opened again
-// (Show Android) shows the
+// guest screen is full screen: the default display, Fit this screen,
+// fills the whole window edge to edge (within a point), the guest's
+// display cutout and status bar reach below the sensor housing and its
+// status bar clock and navigation keys are on the screen, the clock beside
+// the housing and inside the rounded corner (uiautomator; a screenshot);
+// the panel's room is the window's safe area (the guest screen's value
+// with -VANSafeAreaValue). The control panel collapses into its handles
+// after the launch argument's idle time and at a touch on the display,
+// opens from its handles, moves with a vertical drag, closes at a swipe
+// towards the edge and opens at one from it; the guest screen closed
+// (Close, in the power menu) and opened again (Show Android) shows the
 // launcher's last frame at once, though the idle launcher posts none, and
 // the panel where it was moved to (screenshots). A real tap on the
 // launcher's Phone icon goes through UIKit's touches to the guest and the
@@ -45,8 +48,12 @@
 // that. Back leaves the dialer for the launcher, Home held sends Recents
 // once (also with the finger moving a little) and a Home tapped right
 // after it goes too, Home held opens Recents (the launcher's overview),
-// Home closes it, and the volume keys raise and lower the guest's music
-// volume (screenshots). The settings sheet shows
+// Home closes it; one tap through UIKit's touches on the middle of
+// Android's own navigation bar's Home key (over the home indicator, where
+// the window holds back the end of a touch from the view) leaves the
+// dialer for the launcher, and so does its Back key (a screenshot); the
+// volume keys raise and lower the guest's music volume (screenshots). The
+// settings sheet shows
 // the app's CPU share, memory and the guest's frame rate, sampled while it
 // is open, and its toggle shows them over the display, clear of the panel
 // (screenshots), and hides them again. With the device turned to
@@ -104,7 +111,7 @@ final class GuestUITests: XCTestCase {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
-                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle))]
+                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANSafeAreaValue", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
@@ -205,6 +212,7 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(running(app, timeout: 30), "still running: \(state(app))")
 
         try navigationKeys(app)
+        try navigationBar(app, display: display, phone: icon)
         try volumeKeys(app)
         try statistics(app, display: display)
         try landscape(app, display: display)
@@ -214,29 +222,77 @@ final class GuestUITests: XCTestCase {
 
     // ---- full screen ----
 
-    /// The display where the guest's size fits aspect-fit in the guest
-    /// screen's room, the window's safe area (within a point); the default
-    /// display, Fit this screen, fills that room
+    /// Edge to edge: the guest screen's room is the whole window and the
+    /// default display, Fit this screen, fills it within a point; the
+    /// panel's room is the window's safe area. The guest knows of the
+    /// sensor housing (an iPhone with Face ID): its display cutout and its
+    /// status bar reach at least as far down as the window's top inset, and
+    /// the status bar's clock and the navigation bar's keys are on the
+    /// screen, the clock beside the housing and inside the screen's rounded
+    /// corner
     @MainActor
     private func fullScreen(_ app: XCUIApplication, display: XCUIElement, screen: XCUIElement) throws {
         let window = app.windows.firstMatch.frame
         let room = screen.frame
+        let safe = try XCTUnwrap(Self.safeArea(screen),
+                                 "the guest screen's safe area: \(String(describing: screen.value))")
         let shown = display.frame
-        let expected = Self.fitted(guestSize, in: room)
-        let note = "the display \(shown), expected \(expected) for \(guestSize) in the room \(room) of the window \(window)"
-        XCTAssertEqual(shown.minX, expected.minX, accuracy: 1, note)
-        XCTAssertEqual(shown.minY, expected.minY, accuracy: 1, note)
-        XCTAssertEqual(shown.width, expected.width, accuracy: 1, note)
-        XCTAssertEqual(shown.height, expected.height, accuracy: 1, note)
-        // the room: edge to edge, between the sensor housing and the home
-        // indicator (an iPhone with Face ID)
-        XCTAssertEqual(room.minX, window.minX, accuracy: 0.5, note)
-        XCTAssertEqual(room.width, window.width, accuracy: 0.5, note)
-        XCTAssertGreaterThan(room.minY, window.minY, note)
-        XCTAssertLessThan(room.maxY, window.maxY, note)
-        // Fit this screen
-        XCTAssertEqual(shown.width, room.width, accuracy: 1, "the fitted display fills the room: \(note)")
-        XCTAssertEqual(shown.height, room.height, accuracy: 2, "the fitted display fills the room: \(note)")
+        let note = "the display \(shown) for \(guestSize) in the room \(room) of the window \(window), "
+            + "safe area \(safe)"
+        let edges: [(String, KeyPath<CGRect, CGFloat>)] = [("left", \.minX), ("top", \.minY), ("right", \.maxX),
+                                                           ("bottom", \.maxY)]
+        for (edge, at) in edges {
+            XCTAssertEqual(shown[keyPath: at], window[keyPath: at], accuracy: 1,
+                           "the display's \(edge) edge on the window's: \(note)")
+            XCTAssertEqual(room[keyPath: at], window[keyPath: at], accuracy: 0.5, "the room's \(edge) edge: \(note)")
+        }
+        XCTAssertTrue(window.contains(safe), note)
+        let top = safe.minY - window.minY
+        XCTAssertGreaterThan(top, 0, "a sensor housing (an iPhone with Face ID): \(note)")
+        // display pixels per point, down
+        let scale = guestSize.height / shown.height
+        // the guest's cutout and its status bar
+        let displays = try sh("dumpsys window displays | grep -m1 -o 'mDisplayCutout=DisplayCutout{insets=Rect([^)]*)'")
+        let cutout = try XCTUnwrap(displays.firstMatch(of: /Rect\(-?\d+, (\d+) - -?\d+, -?\d+\)/).flatMap { Double($0.1) },
+                                   "the guest's display cutout: \(displays)")
+        let windows = try sh("dumpsys window | grep -m1 -o 'type=statusBars frame=\\[[0-9,]*\\]\\[[0-9,]*\\]'")
+        let bar = try XCTUnwrap(windows.firstMatch(of: /frame=\[\d+,(\d+)\]\[\d+,(\d+)\]/)
+            .flatMap { m in Double(m.2).flatMap { b in Double(m.1).map { b - $0 } } }, "the status bar: \(windows)")
+        XCTAssertGreaterThanOrEqual(cutout / scale, top - 1, "the cutout (\(cutout) px) below the housing (\(top) pt)")
+        XCTAssertGreaterThanOrEqual(bar / scale, top - 1, "the status bar (\(bar) px) below the housing (\(top) pt)")
+        // the status bar's clock and the navigation bar's Back and Home keys
+        // (SystemUI's, or the launcher's taskbar's) where uiautomator lays
+        // out every window
+        let keys = [":id/back", ":id/home"]
+        let laidOut = GuestAdb.poll(port: port, Self.windowsDump, timeout: 120, interval: 3) { xml in
+            Self.node(xml, "com.android.systemui:id/clock") != nil && keys.allSatisfy { Self.navigationKey(xml, $0) != nil }
+        }
+        XCTAssertTrue(laidOut.ok, "the status bar's clock and the navigation keys: \(laidOut.last)")
+        let housing = CGRect(x: window.minX + window.width * 0.3, y: window.minY, width: window.width * 0.4,
+                             height: top)
+        func onScreen(_ px: CGRect) -> CGRect {
+            CGRect(x: shown.minX + px.minX / scale, y: shown.minY + px.minY / scale, width: px.width / scale,
+                   height: px.height / scale)
+        }
+        let clock = onScreen(try XCTUnwrap(Self.node(laidOut.last, "com.android.systemui:id/clock"), "the clock"))
+        XCTAssertTrue(window.contains(clock), "the clock at \(clock) on the screen \(window)")
+        XCTAssertFalse(clock.intersects(housing), "the clock at \(clock) beside the housing \(housing)")
+        // clear of the screen's rounded corner: the clock view's top
+        // leading corner inside a corner of 62 points, give or take 3 (the
+        // view's box has the text's padding, and the screen's continuous
+        // corner is outside a circle of its radius towards its middle;
+        // 62.0 on an iPhone 17 Pro, 59.5 on a Pro Max; without SystemUI's
+        // padding the clock is 4 dp from the edge, over 70 points away)
+        let radius: CGFloat = 62, give: CGFloat = 3
+        let corner = CGPoint(x: window.minX + radius, y: window.minY + radius)
+        let topLeft = CGPoint(x: clock.minX - corner.x, y: clock.minY - corner.y)
+        let distance = (topLeft.x * topLeft.x + topLeft.y * topLeft.y).squareRoot()
+        XCTAssertTrue(topLeft.x >= 0 || topLeft.y >= 0 || distance <= radius + give,
+                      "the clock at \(clock) inside the screen's rounded corner (\(distance) points from its centre)")
+        for key in keys {
+            let rect = onScreen(try XCTUnwrap(Self.navigationKey(laidOut.last, key), key))
+            XCTAssertTrue(window.contains(rect), "\(key) at \(rect) on the screen \(window)")
+        }
         attach(XCUIScreen.main.screenshot(), "full screen")
     }
 
@@ -275,9 +331,9 @@ final class GuestUITests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(opened), Self.panelIdle, "before the idle time")
         // a vertical drag moves it (from its middle: a gap between the
         // pills), 120 points towards the end of the room it is further from
-        // (its place is kept from earlier runs)
+        // (its place is kept from earlier runs) in its room, the safe area
         let from = openPanel(app).frame
-        let room = element(app, "guest.screen").frame
+        let room = try XCTUnwrap(Self.safeArea(element(app, "guest.screen")), "the guest screen's safe area")
         let up = from.minY - room.minY > room.maxY - from.maxY
         let by: CGFloat = up ? -120 : 120
         let middle = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -368,6 +424,39 @@ final class GuestUITests: XCTestCase {
         XCTAssertTrue(closed.ok, "Recents closed after Home")
         let launcher = focused(contains: "com.android.launcher3/", timeout: 30)
         XCTAssertTrue(launcher.ok, "the launcher has the focus after Home: \(launcher.last)")
+    }
+
+    /// Android's own navigation bar, drawn edge to edge over the home
+    /// indicator, through UIKit's touches (not the panel's keys): one tap
+    /// on its Home key's middle (where the window holds back the end of a
+    /// touch from the view about 0.4 s, longer than Android's long press)
+    /// leaves the dialer for the launcher, a tap and not a long press; then
+    /// its Back key leaves the dialer (up to three taps: the dialer may
+    /// show its search first)
+    @MainActor
+    private func navigationBar(_ app: XCUIApplication, display: XCUIElement, phone: CGPoint) throws {
+        for (key, taps) in [(":id/home", 1), (":id/back", 3)] {
+            tap(display, at: phone)
+            let dialer = focused(contains: "com.android.dialer/", timeout: 60)
+            XCTAssertTrue(dialer.ok, "the dialer has the focus after the tap on Phone: \(dialer.last)")
+            let laidOut = GuestAdb.poll(port: port, Self.windowsDump, timeout: 60, interval: 3) {
+                Self.navigationKey($0, key) != nil
+            }
+            let rect = try XCTUnwrap(Self.navigationKey(laidOut.last, key), "the navigation bar's \(key)")
+            let middle = CGPoint(x: rect.midX, y: rect.midY)
+            // (the dialer settled)
+            Thread.sleep(forTimeInterval: 2)
+            var launcher = (ok: false, last: "")
+            for _ in 0..<taps {
+                tap(display, at: middle)
+                launcher = focused(contains: "com.android.launcher3/", timeout: 15)
+                if launcher.ok { break }
+            }
+            XCTAssertTrue(launcher.ok, "the launcher has the focus after a tap on the navigation bar's \(key) at "
+                          + "\(middle) (\(Self.onScreen(middle, guestSize, display.frame)) points): \(launcher.last); "
+                          + "the guest's last touches: \(touches())")
+        }
+        attach(XCUIScreen.main.screenshot(), "navigation bar")
     }
 
     /// The volume keys raise and lower the guest's music volume (the first
@@ -711,7 +800,7 @@ final class GuestUITests: XCTestCase {
     /// The input dispatcher's last motion events (their actions and
     /// pointers in display pixels), for a failure's message
     private func touches() -> String {
-        let out = (try? sh("dumpsys input | grep -A12 RecentQueue | grep -oE 'action=[A-Z_]+|pointers=\\[[^]]*\\]'"))
+        let out = (try? sh("dumpsys input | grep -A12 RecentQueue | grep -oE 'eventTime=[0-9]+|action=[A-Z_]+|pointers=\\[[^]]*\\]'"))
         return out?.replacingOccurrences(of: "\n", with: " ") ?? "(none read)"
     }
 
@@ -769,6 +858,35 @@ final class GuestUITests: XCTestCase {
     /// same, and an earlier dump's file would be read)
     private static let dump = "f=/data/local/tmp/van-ui.xml; rm -f $f; uiautomator dump $f >/dev/null 2>&1; "
         + "[ -s $f ] && cat $f"
+    /// Every window's hierarchy (the status bar's and the navigation bar's too)
+    private static let windowsDump = "f=/data/local/tmp/van-ui-windows.xml; rm -f $f; "
+        + "uiautomator dump --windows $f >/dev/null 2>&1; [ -s $f ] && cat $f"
+
+    /// The guest screen's safe area on the screen: its accessibility value
+    /// ("safe area x y width height", points in the guest screen;
+    /// GuestScreenRoom.safeAreaValue) moved to the element's origin
+    @MainActor
+    static func safeArea(_ screen: XCUIElement) -> CGRect? {
+        guard let text = screen.value as? String, text.hasPrefix("safe area ") else { return nil }
+        let v = text.dropFirst(10).split(separator: " ").compactMap { Double($0) }
+        guard v.count == 4 else { return nil }
+        let origin = screen.frame.origin
+        return CGRect(x: origin.x + v[0], y: origin.y + v[1], width: v[2], height: v[3])
+    }
+
+    /// The bounds of the node with a resource id
+    static func node(_ xml: String, _ id: String) -> CGRect? {
+        nodes(xml).first { $0["resource-id"] == id }.flatMap(bounds)
+    }
+
+    /// The navigation bar's key whose resource id ends in `suffix`
+    /// (SystemUI's navigation bar, or the launcher's taskbar's buttons)
+    static func navigationKey(_ xml: String, _ suffix: String) -> CGRect? {
+        nodes(xml).first {
+            ["com.android.systemui", "com.android.launcher3"].contains($0["package"] ?? "")
+                && ($0["resource-id"] ?? "").hasSuffix(suffix) && bounds($0) != nil
+        }.flatMap(bounds)
+    }
 
     /// The nodes of a uiautomator dump, each node's attributes
     static func nodes(_ xml: String) -> [[String: String]] {
@@ -798,11 +916,16 @@ final class GuestUITests: XCTestCase {
         return CGSize(width: w, height: h)
     }
 
-    /// The centre of a node's bounds ("[x1,y1][x2,y2]", display pixels)
-    static func center(_ node: [String: String]) -> CGPoint? {
+    /// A node's bounds ("[x1,y1][x2,y2]", display pixels); nil when empty
+    static func bounds(_ node: [String: String]) -> CGRect? {
         let v = (node["bounds"] ?? "").split(whereSeparator: { "[],".contains($0) }).compactMap { Double($0) }
         guard v.count == 4, v[2] > v[0], v[3] > v[1] else { return nil }
-        return CGPoint(x: (v[0] + v[2]) / 2, y: (v[1] + v[3]) / 2)
+        return CGRect(x: v[0], y: v[1], width: v[2] - v[0], height: v[3] - v[1])
+    }
+
+    /// The centre of a node's bounds (display pixels)
+    static func center(_ node: [String: String]) -> CGPoint? {
+        bounds(node).map { CGPoint(x: $0.midX, y: $0.midY) }
     }
 
     /// The launcher's Phone icon
@@ -828,14 +951,6 @@ final class GuestUITests: XCTestCase {
     }
 
     // ---- the app ----
-
-    /// A guest display of `size` aspect-fit and centred in `room`
-    static func fitted(_ size: CGSize, in room: CGRect) -> CGRect {
-        guard size.width > 0, size.height > 0 else { return .zero }
-        let scale = min(room.width / size.width, room.height / size.height)
-        let w = size.width * scale, h = size.height * scale
-        return CGRect(x: room.minX + (room.width - w) / 2, y: room.minY + (room.height - h) / 2, width: w, height: h)
-    }
 
     /// The share of an element's pixels on screen that are not black
     @MainActor
@@ -893,14 +1008,20 @@ final class GuestUITests: XCTestCase {
         return zip(a, b).map { abs($0 - $1) }.reduce(0, +) / Double(a.count)
     }
 
+    /// A guest pixel's point on the screen, the display drawn at `frame`
+    static func onScreen(_ p: CGPoint, _ size: CGSize, _ frame: CGRect) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        return CGPoint(x: frame.minX + p.x * frame.width / size.width, y: frame.minY + p.y * frame.height / size.height)
+    }
+
     /// A tap at a guest pixel of the display (the element is where it is drawn)
     @MainActor
     private func tap(_ display: XCUIElement, at p: CGPoint) {
+        // the element's frame is where the display is drawn (aspect-fit,
+        // or filling the screen within a point of its aspect)
         let frame = display.frame
-        let scale = min(frame.width / guestSize.width, frame.height / guestSize.height)
-        let shown = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
-        let x = (frame.width - shown.width) / 2 + p.x * scale
-        let y = (frame.height - shown.height) / 2 + p.y * scale
+        let x = p.x * frame.width / guestSize.width
+        let y = p.y * frame.height / guestSize.height
         display.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
     }
 

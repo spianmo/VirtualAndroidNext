@@ -198,6 +198,9 @@ enum Images {
         /// The guest's time zone (qemu.timezone), an IANA name; nil: the
         /// host's /etc/localtime when the guest boots
         var timezone: String?
+        /// androidboot.* overrides (the key with or without the prefix),
+        /// applied last; "" removes one
+        var props: [String: String] = [:]
     }
 
     /// Writes the boot inputs of one instance and returns the path of its
@@ -221,15 +224,25 @@ enum Images {
         let debugProps = settings.debugProps.sorted { $0.key < $1.key }
         let keys: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.key) }
         let values: [UnsafePointer<CChar>?] = debugProps.map { pool.make($0.value) }
+        let props = settings.props.sorted { $0.key < $1.key }
+        let propKeys: [UnsafePointer<CChar>?] = props.map { pool.make($0.key) }
+        let propValues: [UnsafePointer<CChar>?] = props.map { pool.make($0.value) }
         var out = [CChar](repeating: 0, count: 4096)
         var err = van_img_error()
         let rc = keys.withUnsafeBufferPointer { k in
             values.withUnsafeBufferPointer { v in
-                args.debug_prop_keys = k.baseAddress
-                args.debug_prop_values = v.baseAddress
-                args.debug_prop_count = debugProps.count
-                return withProgress(progress) { fn, ctx in
-                    van_img_prepare(&args, fn, ctx, &out, out.count, &err)
+                propKeys.withUnsafeBufferPointer { pk in
+                    propValues.withUnsafeBufferPointer { pv in
+                        args.debug_prop_keys = k.baseAddress
+                        args.debug_prop_values = v.baseAddress
+                        args.debug_prop_count = debugProps.count
+                        args.prop_keys = pk.baseAddress
+                        args.prop_values = pv.baseAddress
+                        args.prop_count = props.count
+                        return withProgress(progress) { fn, ctx in
+                            van_img_prepare(&args, fn, ctx, &out, out.count, &err)
+                        }
+                    }
                 }
             }
         }

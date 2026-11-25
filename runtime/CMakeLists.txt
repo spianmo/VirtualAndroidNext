@@ -12,9 +12,13 @@
 #   van_runtime_instance        an instance's boot planned (src/instance.h)
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
+#   van_runtime_adb_network     adb on the network (src/adb_network.h),
+#                               for libvan_vm (Apple hosts)
 #   van_runtime_android         the Android extension: pipe services, the
-#                               host renderer (with services/) and the
-#                               Bluetooth controller's port endpoint
+#                               host renderer (with services/), the
+#                               Bluetooth controller's port endpoint, the
+#                               guest's display cutout and the guest's
+#                               files through its adbd
 #   van_runtime_net_slirp       the slirp network (net.backend and
 #                               wifi.backend = slirp, src/net_slirp.*) on
 #                               van_slirp, libslirp of third_party/libslirp/
@@ -83,13 +87,25 @@ add_library(van_runtime_instance STATIC src/instance.cpp)
 target_link_libraries(van_runtime_instance PUBLIC van_runtime)
 van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 
+# adb on the network (README.md, adb on the network): the listener that
+# does adb's authentication itself before a computer reaches the guest's
+# adbd (src/adb_auth.*, src/adb_network.*), for libvan_vm; Apple hosts
+# (Security.framework and CommonCrypto verify and name the keys)
+if(APPLE)
+    add_library(van_runtime_adb_network STATIC src/adb_auth.cpp src/adb_network.cpp)
+    target_link_libraries(van_runtime_adb_network PUBLIC van_runtime "-framework Security"
+        "-framework CoreFoundation")
+    van_target_defaults(van_runtime_adb_network NO_EXCEPTIONS)
+endif()
+
 # The Android extension ("android"): the pipe services of services/ and the
 # host renderer of gfx/ (loaded with dlopen(); only its C header is used
 # here). Linked whole into the kernel's host bundle by
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/fingerprint_requests.cpp android/guest_adb.cpp)
+        android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
+        android/guest_files.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
     # by android/overlays/build-overlay.py (checked in)
     set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
@@ -304,10 +320,10 @@ if(TARGET van_kernel_host)
     # README.md, The in-process guest), exporting only van_vm_*; macOS
     # (libvan_vm.dylib), iOS and the iOS Simulator (VanVM.framework)
     if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
-        add_library(van_vm SHARED src/vm.cpp)
+        add_library(van_vm SHARED src/vm.cpp src/vm_files.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
-        target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance
+        target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance van_runtime_adb_network
             "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
         # the network of van_vm_host.network (the Wi-Fi's uplink); without
         # libslirp the build refuses it
@@ -534,6 +550,32 @@ target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SO
 van_target_defaults(van-runtime-test-vm-input)
 van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
 
+# adb on the network (src/adb_network.h): adb's messages and keys, the
+# handshake, and the listener with fake computers (keys of Security.framework)
+# in front of a fake adbd; with Android's platform tools' adb (VAN_ADB, found
+# in the SDK by default) also that adb against it (integration)
+if(TARGET van_runtime_adb_network)
+    find_package(Threads REQUIRED)
+    add_executable(van-runtime-test-adb-network tests/test_adb_network.cpp)
+    target_link_libraries(van-runtime-test-adb-network PRIVATE van_runtime_adb_network Threads::Threads)
+    target_include_directories(van-runtime-test-adb-network PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    van_target_defaults(van-runtime-test-adb-network)
+    van_add_test(NAME runtime-adb-network SUITE unit COMMAND van-runtime-test-adb-network)
+
+    find_program(VAN_ADB adb HINTS "$ENV{ANDROID_HOME}/platform-tools" "$ENV{ANDROID_SDK_ROOT}/platform-tools"
+        "$ENV{HOME}/Library/Android/sdk/platform-tools")
+    if(VAN_ADB)
+        add_executable(van-runtime-test-adb-network-adb tests/test_adb_network_adb.cpp)
+        target_link_libraries(van-runtime-test-adb-network-adb PRIVATE van_runtime_adb_network Threads::Threads)
+        target_include_directories(van-runtime-test-adb-network-adb PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        van_target_defaults(van-runtime-test-adb-network-adb)
+        van_add_test(NAME runtime-adb-network-adb SUITE integration TIMEOUT 300
+            COMMAND van-runtime-test-adb-network-adb "${VAN_ADB}")
+    endif()
+endif()
+
 # The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
 # its size and version, the battery, a camera's latest frame
 add_executable(van-runtime-test-vm-host tests/test_vm_host.cpp)
@@ -644,6 +686,16 @@ if(TARGET van_runtime_android)
         "${CMAKE_CURRENT_SOURCE_DIR}/android")
     van_target_defaults(van-runtime-test-fingerprint-requests)
     van_add_test(NAME runtime-fingerprint-requests SUITE unit COMMAND van-runtime-test-fingerprint-requests)
+
+    # The guest's files through its adbd (android/guest_files.h): the sync
+    # protocol's records, paths and the tools' output, and the operations
+    # over a guest's vsock driver with a fake adbd (sync: and shell:)
+    add_executable(van-runtime-test-guest-files tests/test_guest_files.cpp)
+    target_link_libraries(van-runtime-test-guest-files PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-files PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-guest-files)
+    van_add_test(NAME runtime-guest-files SUITE unit COMMAND van-runtime-test-guest-files)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:
@@ -765,6 +817,12 @@ if(TARGET van_vm)
     add_executable(van-vm-probe tests/vm/vm_probe.cpp)
     target_link_libraries(van-vm-probe PRIVATE van_vm "-framework IOSurface" "-framework CoreFoundation")
     van_target_defaults(van-vm-probe)
+    # adb on the network through libvan_vm's C API without a run
+    # (tests/vm/test_vm_adb_network.cpp)
+    add_executable(van-runtime-test-vm-adb-network tests/vm/test_vm_adb_network.cpp)
+    target_link_libraries(van-runtime-test-vm-adb-network PRIVATE van_vm)
+    van_target_defaults(van-runtime-test-vm-adb-network)
+    van_add_test(NAME runtime-vm-adb-network SUITE unit COMMAND van-runtime-test-vm-adb-network)
 endif()
 if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_gfx AND VAN_ANDROID_IMAGE)
     van_add_python_test(NAME runtime-vm-darwin SUITE integration TIMEOUT 3600
@@ -779,6 +837,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --display-change
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # the guest's files (van_vm_files_*, van_vm_install_apk) against the
+    # guest's own tools
+    van_add_python_test(NAME runtime-vm-darwin-files SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --files
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

@@ -2,14 +2,16 @@
 //
 // The guest screen's controls (README.md, Guest screen): a panel that
 // floats over the display at the screen's trailing edge. A row of two
-// square buttons (Settings: the settings sheet; Power: its status dot and
+// square buttons (Settings: the settings sheet, with ADB over the
+// network's mark while it listens (AdbPanelMark); Power: its status dot and
 // a menu with the power key, the power key held, Restart, Stop and
 // Close), two tall pills (Back
 // over Home, whose touch held is Recents; volume up over volume down: the
 // virtio keyboard's keys), and a row of accessories (the keyboard's toggle;
 // the host bridges add theirs, such as a fingerprint). It collapses into
 // slim handles at the edge after a few seconds without a touch on it and
-// when the display is touched; a tap on the handles or a swipe from the
+// when the display is touched (a dot beside them while a computer is
+// connected with ADB over the network); a tap on the handles or a swipe from the
 // edge opens it again; a vertical drag on the panel or the handles moves it
 // (kept in the settings). Every touch on the panel stays there: none
 // reaches the guest. Its icons and its menu turn upright for the way the
@@ -179,6 +181,12 @@ struct GuestControlPanel: View {
                 key("guest.settings", label: "Settings", height: GuestPanelMetrics.squareHeight,
                     action: openSettings) {
                     icon("gearshape")
+                        // ADB over the network listening, or a computer connected
+                        .overlay(alignment: .topTrailing) {
+                            AdbPanelMark(network: session.adbNetwork, angle: iconAngle)
+                                .offset(x: 11, y: -11)
+                                .accessibilityHidden(true)
+                        }
                 }
                 .panelGlass(in: RoundedRectangle(cornerRadius: GuestPanelMetrics.squareRadius, style: .continuous))
                 key("guest.power", label: "Power", value: Text(GuestScreen.phaseTitle(session.phase)),
@@ -290,6 +298,12 @@ struct GuestControlPanel: View {
             }
         }
         .padding(.trailing, GuestPanelMetrics.handleEdge)
+        // a computer connected with ADB over the network: a dot beside the first handle
+        .overlay(alignment: .topTrailing) {
+            AdbPanelMark(network: session.adbNetwork, dot: true)
+                .padding(.trailing, GuestPanelMetrics.handleEdge + GuestPanelMetrics.handleWidth + 4)
+                .accessibilityHidden(true)
+        }
         .frame(width: GuestPanelMetrics.handleHit, height: max(GuestPanelMetrics.handlesHeight, 44), alignment: .trailing)
         .contentShape(Rectangle())
         .gesture(dragGesture(minimumDistance: 0))

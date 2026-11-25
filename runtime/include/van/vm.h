@@ -14,7 +14,8 @@
  * footprint (the renderer stays), and a later van_vm_start() boots again in
  * the same process.
  *
- * Threads: the functions may be called from any thread. The callbacks run
+ * Threads: the functions may be called from any thread (the guest's files
+ * below: any but the callbacks' threads, as they wait for the guest). The callbacks run
  * on the guest's threads (the boot thread, the renderer's frame thread,
  * the pipe services' thread), with the synchronous fault signals (SIGSEGV,
  * SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked; they must return quickly and
@@ -72,8 +73,10 @@
 extern "C" {
 #endif
 
-/* 3: the host peripherals (van_vm_host and its pushes) */
-#define VAN_VM_ABI_VERSION 3u
+/* 3: the host peripherals (van_vm_host and its pushes)
+ * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
+ * 5: adb on the network (van_vm_adb_network_*) */
+#define VAN_VM_ABI_VERSION 5u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -405,6 +408,264 @@ int van_vm_battery_set(van_vm *vm, const van_vm_battery *battery);
 /* finger_id > 0 touches the fingerprint sensor, 0 lifts the finger; 0, or
  * -1 without a run */
 int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
+
+/* ---- The guest's files (runtime/README.md, The guest's files) ----
+ *
+ * The run's files through the guest's adbd over the board's vsock, as adb's
+ * host side reaches them: adbd runs each operation as the shell user
+ * (uid 2000), so it reaches what that user may read and write, the shared
+ * storage (/storage/emulated/0, also named /sdcard) above all. Paths are
+ * absolute guest paths in UTF-8 (the guest's bytes; "/sdcard" and below
+ * name the storage; no "." or ".." components, at most 1024 bytes, a
+ * push's folder somewhat less: adbd's limit holds its hidden file's path
+ * and mode); the writes (push, mkdir, rename, remove) stay within the
+ * storage, and the storage itself is never renamed or removed. Names the
+ * storage refuses (" * : < > ? \ | and control characters) fail.
+ *  - vm: the process's guest (one per process), not yet destroyed; the
+ *    calls reach its run in progress.
+ *  - A run in progress only: from the Android extension's start (its adbd
+ *    answers once the guest's init started it: before that an operation
+ *    fails with "the guest's adbd is not listening yet") to its stop, which
+ *    cancels the operation in progress and waits for its end (they see the
+ *    cancel within 50 ms; one that does not end within 10 s ends the
+ *    process); without a run: -1, "the guest is not running".
+ *  - One operation at a time per process: another one waits up to 30 s for
+ *    its turn, then fails ("another file operation of the guest is still
+ *    running").
+ *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
+ *    answer; a long removal reports its progress), 30 minutes for pm
+ *    install and for an install's copy of a guest file.
+ *  - Threads: any but the callbacks' (van_vm_callbacks, van_vm_host); the
+ *    calls wait for the guest. progress is called on the calling thread at
+ *    least every 250 ms while the operation runs and once at its end; it
+ *    must return at once (never wait for a thread that stops the guest);
+ *    nonzero cancels the operation (a push's partial file and a pull's are
+ *    removed; a file a push would replace stays as it was). A cancel
+ *    during pm's install no longer waits for it: the guest's installer may
+ *    still finish.
+ *  - Errors: -1 and the reason (English) in error, which may be NULL.
+ */
+
+enum van_vm_file_type {
+	VAN_VM_FILE_OTHER = 0,		/* a device, socket, pipe, a dangling link */
+	VAN_VM_FILE_REGULAR = 1,
+	VAN_VM_FILE_DIRECTORY = 2,
+};
+
+typedef struct van_vm_file {
+	const char *name;	/* the entry's name, NUL-terminated (valid during the callback; stat: the last component) */
+	uint32_t name_len;	/* its bytes */
+	uint32_t type;		/* enum van_vm_file_type; a link's target's */
+	uint32_t mode;		/* the entry's own st_mode (S_IFLNK for a link) */
+	uint32_t symlink;	/* 1: a symbolic link (type, size and mtime its target's where the guest can stat it) */
+	uint64_t size;		/* bytes */
+	int64_t mtime;		/* seconds since 1970 */
+} van_vm_file;
+
+/* Phases of a long operation's progress */
+enum van_vm_files_phase {
+	VAN_VM_FILES_COPY = 0,		/* bytes copied of total */
+	VAN_VM_FILES_INSTALL = 1,	/* pm install runs (no counts) */
+};
+
+/* Bytes done of total (0: unknown); nonzero cancels */
+typedef int (*van_vm_files_progress)(void *opaque, uint32_t phase, uint64_t done, uint64_t total);
+
+/* The folder's entries, without "." and "..", in the guest's order, each
+ * to entry on the calling thread; a folder the shell user cannot read
+ * fails with "no access" */
+int van_vm_files_list(van_vm *vm, const char *dir, void (*entry)(void *opaque, const van_vm_file *file),
+		      void *opaque, char *error, size_t error_size);
+/* 1 with *out (links followed), 0 when nothing is at path, -1 */
+int van_vm_files_stat(van_vm *vm, const char *path, van_vm_file *out, char *error, size_t error_size);
+/* The bytes free for the shell user and in all on path's file system (df) */
+int van_vm_files_space(van_vm *vm, const char *path, uint64_t *available, uint64_t *total, char *error,
+		       size_t error_size);
+/* A new folder; -1 when anything is at path or its parent is missing */
+int van_vm_files_mkdir(van_vm *vm, const char *path, char *error, size_t error_size);
+/* Renames or moves; -1 when anything is at to */
+int van_vm_files_rename(van_vm *vm, const char *from, const char *to, char *error, size_t error_size);
+/* Removes a file, or a folder with everything in it */
+int van_vm_files_remove(van_vm *vm, const char *path, char *error, size_t error_size);
+/* The host's file (host_path) to guest_path, created or replaced (its
+ * folders made), with the host file's modification time: written to a
+ * hidden .van-partial-* file in guest_path's folder and renamed over
+ * guest_path at its end; a failed push removes it (also when the storage
+ * refuses the name: "the storage refused the name"; one left by a run's
+ * stop stays) */
+int van_vm_files_push(van_vm *vm, const char *host_path, const char *guest_path, van_vm_files_progress progress,
+		      void *opaque, char *error, size_t error_size);
+/* The guest's file to host_path (written to host_path.partial, renamed
+ * over host_path at its end) */
+int van_vm_files_pull(van_vm *vm, const char *guest_path, const char *host_path, van_vm_files_progress progress,
+		      void *opaque, char *error, size_t error_size);
+
+/* flags of van_vm_install_apk(): this install's dexopt with the verify
+ * compiler filter (pm install --dexopt-compiler-filter verify; this
+ * package's install only, the guest's defaults unchanged): an install
+ * whose dex2oat would not finish within installd's time limit on an
+ * emulated CPU (runtime/README.md, The guest's files: big APKs) */
+#define VAN_VM_INSTALL_VERIFY 1u
+
+typedef struct van_vm_install_result {
+	uint64_t size;		/* sizeof(struct van_vm_install_result), set by the caller */
+	char package[256];	/* the installed package (empty when it could not be told) */
+	char version[128];	/* its versionName */
+	char code[128];		/* the installer's failure code (INSTALL_FAILED_...), or empty */
+	char message[1024];	/* pm install's text ("Success", "Failure [...]") or the runtime's reason */
+	/* the installed package's dexopt status (pm art dump: "verify",
+	 * "speed-profile", ...; "run-from-apk": dex2oat did not finish), or empty */
+	char dexopt[64];
+} van_vm_install_result;
+
+/* Installs an APK, replacing an installed version of it (pm install -r
+ * -t): the host's file (host_path; pushed to /data/local/tmp) or a file of
+ * the guest's (guest_path; copied there in the guest), one of them NULL;
+ * the copy is removed either way. 0 when it installed, -1 otherwise
+ * (result->message says why, result->code is pm's code) */
+int van_vm_install_apk(van_vm *vm, const char *host_path, const char *guest_path, uint32_t flags,
+		       van_vm_files_progress progress, void *opaque, van_vm_install_result *result);
+
+/* ---- adb on the network (runtime/README.md, adb on the network) ----
+ *
+ * A listener on a network address for computers on the same network
+ * (adb connect <address>:<port>). The guest's adbd asks for no
+ * authentication (the image sets ro.adb.secure=0), so the listener does
+ * adb's authentication itself before a computer reaches it: a computer
+ * whose key is trusted (trusted_keys, or allowed always since the start) is
+ * in once it signed adb's token with that key; an unknown computer's key
+ * is the host's to allow (key_request, then van_vm_adb_network_answer():
+ * once, always, or deny), and once allowed the computer must sign a token
+ * with that key as well. Only then its connection is relayed to the run's
+ * adb forward (van_vm_options.adb_port). Connections from this host's own
+ * addresses are refused (the guest's own network leaves through them)
+ * unless the flags allow them; a denied computer, one whose question had
+ * no answer within 120 s (EXPIRED), and an address with 5 failed attempts
+ * within 60 s, is refused for 60 s; one key request at a time: another
+ * unknown computer waits for its turn (one question per address, at most
+ * 120 s) and is asked once the one before ended. While no run is in
+ * progress connections are refused.
+ *
+ * The listener is the process's guest's, independent of its runs: started
+ * any time after van_vm_create(), stopped by van_vm_adb_network_stop()
+ * or van_vm_destroy(). Its callbacks run on its own thread and must return
+ * at once; they may call van_vm_adb_network_answer(), _set_trusted() and
+ * _get_info(), not _start() or _stop(). The strings they get are valid
+ * during the call. No callback runs once van_vm_adb_network_stop()
+ * returned; a key request in progress then ends (GONE) before it does. */
+
+/* 1: the first */
+#define VAN_VM_ADB_NETWORK_VERSION 1u
+
+/* The most trusted keys van_vm_adb_network.trusted_keys and
+ * van_vm_adb_network_set_trusted() take */
+#define VAN_VM_ADB_NETWORK_MAX_TRUSTED 64u
+
+/* van_vm_adb_network_start()'s and _set_trusted()'s failures */
+#define VAN_VM_ADB_NETWORK_E_OTHER (-1)	/* a bad option, no listener, a system call */
+#define VAN_VM_ADB_NETWORK_E_PORTS (-2)	/* no free port (5555..5585, or the port asked for) */
+#define VAN_VM_ADB_NETWORK_E_ADDRESS (-3)	/* the address is not one of this host's */
+#define VAN_VM_ADB_NETWORK_E_KEYS (-4)	/* a bad trusted key, or more than VAN_VM_ADB_NETWORK_MAX_TRUSTED */
+
+/* van_vm_adb_network.flags */
+/* also take computers at this host's own addresses (a test on this host) */
+#define VAN_VM_ADB_NETWORK_THIS_HOST 1u
+
+enum van_vm_adb_answer {
+	VAN_VM_ADB_DENY = 0,
+	VAN_VM_ADB_ALLOW_ONCE = 1,	/* this connection */
+	VAN_VM_ADB_ALLOW_ALWAYS = 2,	/* and its later ones, until the listener stops (the host keeps the key) */
+};
+
+enum van_vm_adb_request_end {
+	VAN_VM_ADB_REQUEST_CONNECTED = 0,	/* allowed, and the computer signed with the key: it is in */
+	VAN_VM_ADB_REQUEST_DENIED = 1,	/* its address is refused for 60 s */
+	VAN_VM_ADB_REQUEST_GONE = 2,	/* the computer left or did not sign, or the listener stopped */
+	VAN_VM_ADB_REQUEST_EXPIRED = 3,	/* no answer within 120 s: its address is refused for 60 s, as after a denial */
+};
+
+/* How a computer that is in got in (van_vm_adb_connection.entry) */
+enum van_vm_adb_entry {
+	VAN_VM_ADB_ENTRY_TRUSTED_KEY = 0,	/* a trusted key (trusted_keys, or allowed always earlier) */
+	VAN_VM_ADB_ENTRY_ALLOWED_ONCE = 1,	/* allowed for this connection */
+	VAN_VM_ADB_ENTRY_ALLOWED_ALWAYS = 2,	/* allowed always with this connection */
+};
+
+typedef struct van_vm_adb_key_request {
+	uint64_t id;			/* for van_vm_adb_network_answer() */
+	const char *key;		/* base64, as adbkey.pub's first word */
+	const char *comment;		/* the computer's "user@host" (printable ASCII, others '?'; up to 128 bytes; may be empty) */
+	const char *fingerprint_md5;	/* "AB:CD:...", the key's MD5 as Android's prompt shows it */
+	const char *fingerprint_sha256;	/* 64 lower-case hex digits */
+	const char *peer;		/* "<IPv4>:<port>" of the computer */
+} van_vm_adb_key_request;
+
+typedef struct van_vm_adb_network {
+	uint64_t size;			/* sizeof(struct van_vm_adb_network) */
+	uint32_t version;		/* VAN_VM_ADB_NETWORK_VERSION */
+	uint32_t flags;			/* VAN_VM_ADB_NETWORK_* */
+	/* the IPv4 address to listen on (the Wi-Fi's); NULL or "0.0.0.0": every interface */
+	const char *address;
+	/* 0: 5555, or the next free port up to 5585; else this port */
+	uint32_t port;
+	uint32_t reserved;
+	/* NULL-terminated keys the host trusts, as adbkey.pub's lines (a
+	 * comment after the key is ignored); NULL: none */
+	const char *const *trusted_keys;
+	void *opaque;			/* first argument of each callback */
+	/* an unknown computer asks: answer later from any thread. NULL: deny every one */
+	void (*key_request)(void *opaque, const van_vm_adb_key_request *request);
+	/* the request ended (enum van_vm_adb_request_end) */
+	void (*request_ended)(void *opaque, uint64_t id, int32_t end);
+	/* connections came or went (van_vm_adb_network_get_info()) */
+	void (*changed)(void *opaque);
+	/* a line of the listener's log (no newline); NULL: none */
+	void (*log)(void *opaque, const char *line);
+} van_vm_adb_network;
+
+typedef struct van_vm_adb_network_info {
+	uint64_t size;			/* sizeof(struct van_vm_adb_network_info), set by the caller */
+	int32_t listening;		/* 1 while started */
+	uint32_t port;
+	char address[64];		/* the address it listens on ("0.0.0.0": every interface) */
+	uint32_t connections;		/* computers in (relayed to adbd) */
+	uint32_t handshakes;		/* computers authenticating, waiting for an answer, or denied */
+	uint64_t accepted;		/* since the start */
+	uint64_t refused;
+} van_vm_adb_network_info;
+
+/* A computer that is in (van_vm_adb_network_connections()) */
+typedef struct van_vm_adb_connection {
+	uint64_t id;			/* for van_vm_adb_network_disconnect() */
+	int32_t entry;			/* enum van_vm_adb_entry */
+	uint32_t reserved;
+	char peer[32];			/* "<IPv4>:<port>" */
+	char fingerprint_md5[48];	/* "AB:CD:..." */
+	char comment[132];		/* its "user@host" when it asked (as van_vm_adb_key_request.comment); "" for a trusted key */
+} van_vm_adb_connection;
+
+/* Starts the listener (stopping one that runs): 0, or a negative
+ * VAN_VM_ADB_NETWORK_E_* with the reason */
+int van_vm_adb_network_start(van_vm *vm, const van_vm_adb_network *options, char *error, size_t error_size);
+/* Stops it: every computer's connection closes */
+void van_vm_adb_network_stop(van_vm *vm);
+/* The answer to a key request (enum van_vm_adb_answer); 0, or -1 when it
+ * is not the request in progress (it ended, or was answered) */
+int van_vm_adb_network_answer(van_vm *vm, uint64_t id, int32_t answer);
+/* Replaces the trusted keys (as van_vm_adb_network.trusted_keys): a
+ * computer let in by a key no longer among them is disconnected; 0, or a
+ * negative VAN_VM_ADB_NETWORK_E_* with the reason (nothing changed;
+ * E_OTHER without a listener) */
+int van_vm_adb_network_set_trusted(van_vm *vm, const char *const *keys, char *error, size_t error_size);
+/* 0 (listening 0 without a listener), or -1 for a bad size */
+int van_vm_adb_network_get_info(van_vm *vm, van_vm_adb_network_info *info);
+/* The computers in, in the order they came: up to `capacity` entries of
+ * entry_size (sizeof(van_vm_adb_connection)) bytes into `out`; their
+ * count (0 without a listener; it may be more than capacity), or -1 for a
+ * bad entry_size */
+int van_vm_adb_network_connections(van_vm *vm, van_vm_adb_connection *out, uint32_t capacity, size_t entry_size);
+/* Disconnects a computer that is in; 0, or -1 when none has the id */
+int van_vm_adb_network_disconnect(van_vm *vm, uint64_t id);
 
 #ifdef __cplusplus
 }
