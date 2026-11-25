@@ -613,6 +613,17 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertNil(GuestPeripheralDecision.fingerprint(biometrics: true, passed: false, cancelled: true))
     }
 
+    /// The fingerprint button's check: the owner's finger at once only
+    /// where neither Face ID nor Touch ID is set up; a lockout asks for the
+    /// passcode, a refusal in iOS Settings touches nothing
+    func testFingerprintButtonCheck() {
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.available), .biometrics)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.lockedOut), .passcode)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.denied), .refused)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.notEnrolled), .atOnce)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.none), .atOnce)
+    }
+
     // ---- van_vm_host ----
 
     /// The struct a plan makes, and its callbacks reaching the bridges;

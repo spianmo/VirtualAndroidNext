@@ -132,7 +132,10 @@ its bars decode to, its frames after the guest's start and none after
 its stop, the audio ring adapters and the tone, the Simulator's
 microphone at real time with coalesced timer fires and after a stall,
 the decision before a boot (what is asked, the plan, the fingerprint's
-finger; Speaker, Motion and Vibration off), the
+finger and its button's check by the device's biometrics: at once only
+without Face ID or Touch ID set up, the passcode after a lockout, no
+touch where iOS Settings refuse them; Speaker, Motion and Vibration
+off), the
 `van_vm_host` of a plan and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions (a vibration under 30
@@ -786,10 +789,17 @@ to the run in progress.
   portal; iOS handles a portal of the iPhone's own network.
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
-  the guest's sensor (`van_vm_fingerprint_touch()`, half a second):
-  finger 1 after Face ID or Touch ID passed (or at once where neither is
-  set up), finger 2 when they failed, none when the check was cancelled.
-  It stays when Face ID comes up by itself.
+  the guest's sensor (`van_vm_fingerprint_touch()`, half a second), as
+  the device's biometrics at the touch decide
+  (`GuestPeripheralDecision.fingerprintCheck` of `GuestBiometrics`):
+  finger 1 after Face ID or Touch ID passed (locked out, after the
+  device's passcode, which also ends the lockout), finger 2 when they
+  failed, none when the check was cancelled; at once only where neither
+  is set up or the device has none; none where iOS Settings refuse the
+  app Face ID or Touch ID, and an alert says so. The Device features
+  card's fingerprint row says which (read when the card appears, the app
+  comes back or Android starts or stops, not at each redraw). It stays
+  when Face ID comes up by itself.
 - Face ID automatically (the switch, `GuestPeripheralSwitches.autoFingerprint`,
   on by default): when the guest asks for a finger (its fingerprint HAL
   started an authenticate: the lock screen, an app's BiometricPrompt; or

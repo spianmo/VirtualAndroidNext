@@ -2,7 +2,9 @@
 //
 // The guest's fingerprint sensor touched from the guest screen's panel:
 // Face ID or Touch ID, where the device has it set up, decides whose
-// finger touches it (GuestPeripheralDecision.fingerprint). And Face ID
+// finger touches it (locked out: the device's passcode; refused the app in
+// iOS Settings: none; GuestPeripheralDecision.fingerprintCheck and
+// .fingerprint). And Face ID
 // automatically (GuestFingerprintAuto): the guest's requests
 // (van_vm_host.fingerprint_request) answered by a prompt of their own, as
 // GuestFingerprintRequests decides.
@@ -22,18 +24,29 @@ enum GuestFingerprint {
         return context.biometryType == .faceID ? "faceid" : "touchid"
     }()
 
-    /// A touch: the owner's finger once the device's biometrics passed (or
-    /// at once without them), another finger when they failed, none when
-    /// the check was cancelled
-    static func touch(_ session: GuestSession) {
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+    /// A touch, checked as GuestPeripheralDecision.fingerprintCheck decides
+    /// from the device's biometrics: the owner's finger once Face ID or
+    /// Touch ID passed (locked out, the device's passcode), another finger
+    /// when they failed, none when the check was cancelled; at once where
+    /// neither is set up or the device has none; none where iOS Settings
+    /// refuse the app Face ID or Touch ID, and then the text to show
+    @discardableResult
+    static func touch(_ session: GuestSession) -> String? {
+        let device = GuestFingerprintAuto.deviceBiometrics()
+        let policy: LAPolicy
+        switch GuestPeripheralDecision.fingerprintCheck(device.state) {
+        case .atOnce:
             press(session, GuestPeripheralDecision.fingerprint(biometrics: false, passed: false, cancelled: false))
-            return
+            return nil
+        case .refused:
+            session.log("fingerprint: the button touches nothing: the app's biometrics are off in iOS Settings")
+            return refusedText(device.type)
+        case .biometrics: policy = .deviceOwnerAuthenticationWithBiometrics
+        case .passcode: policy = .deviceOwnerAuthentication
         }
+        let context = LAContext()
         let reason = String(localized: "Touch Android's fingerprint sensor")
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { passed, error in
+        context.evaluatePolicy(policy, localizedReason: reason) { passed, error in
             let cancelled = (error as? LAError).map { [.userCancel, .systemCancel, .appCancel].contains($0.code) }
                 ?? false
             DispatchQueue.main.async {
@@ -43,6 +56,15 @@ enum GuestFingerprint {
                 }
             }
         }
+        return nil
+    }
+
+    /// The fingerprint button with the app's Face ID or Touch ID refused
+    /// in iOS Settings (the Device features card's fingerprint row too)
+    static func refusedText(_ type: LABiometryType) -> String {
+        let name = type == .touchID ? "Touch ID" : "Face ID"  // i18n-verbatim: Apple's names
+        return String(localized: "\(name) is off for this app in iOS Settings: the fingerprint button touches nothing",
+                      comment: "Face ID or Touch ID")
     }
 
     /// The finger down for half a second
@@ -84,12 +106,18 @@ final class GuestFingerprintAuto: @unchecked Sendable {
 #if os(macOS)
         (.none, .none)
 #else
+        deviceBiometrics()
+#endif
+    }
+
+    /// The device's biometrics as canEvaluatePolicy answers (also in the
+    /// macOS build): the fingerprint button's check (GuestFingerprint.touch)
+    static func deviceBiometrics() -> (state: GuestBiometrics, type: LABiometryType) {
         let context = LAContext()
         var error: NSError?
         let ok = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
         let code = error.flatMap { $0.domain == LAErrorDomain ? LAError.Code(rawValue: $0.code) : nil }
         return (state(ok, code, context.biometryType), context.biometryType)
-#endif
     }
 
     /// canEvaluatePolicy's answer as GuestBiometrics: a lockout can still

@@ -56,6 +56,17 @@
         }
       }
     },
+    "%@ is off for this app in iOS Settings: the fingerprint button touches nothing" : {
+      "comment" : "Face ID or Touch ID",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 App 的 %@ 已在 iOS“设置”中关闭：指纹按钮不触碰传感器"
+          }
+        }
+      }
+    },
     "%@ of %@" : {
       "comment" : "Download progress: received of total",
       "localizations" : {

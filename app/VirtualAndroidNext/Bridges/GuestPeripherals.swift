@@ -199,6 +199,20 @@ enum GuestBiometrics: Equatable, Sendable {
     var prompts: Bool { self == .available || self == .lockedOut }
 }
 
+/// How a touch of the guest screen's fingerprint button is checked
+/// (GuestPeripheralDecision.fingerprintCheck)
+enum GuestFingerprintCheck: Equatable, Sendable {
+    /// Face ID or Touch ID asked
+    case biometrics
+    /// Face ID or Touch ID locked out: the device's passcode asked, which
+    /// also ends the lockout
+    case passcode
+    /// The app's Face ID or Touch ID refused in iOS Settings: no touch
+    case refused
+    /// Neither set up, or none on the device: the owner's finger at once
+    case atOnce
+}
+
 struct GuestPermissionSnapshot: Equatable, Sendable {
     var camera: GuestPermission
     var microphone: GuestPermission
@@ -338,9 +352,22 @@ enum GuestPeripheralDecision {
         return p
     }
 
+    /// The check of a touch of the fingerprint button, by the device's
+    /// biometrics: only where neither Face ID nor Touch ID is set up (or the
+    /// device has none) does the owner's finger touch at once
+    static func fingerprintCheck(_ biometrics: GuestBiometrics) -> GuestFingerprintCheck {
+        switch biometrics {
+        case .available: .biometrics
+        case .lockedOut: .passcode
+        case .denied: .refused
+        case .notEnrolled, .none: .atOnce
+        }
+    }
+
     /// The finger a touch of the guest's fingerprint sensor puts down: the
-    /// owner's (1) without the device's biometrics or once they passed,
-    /// another (2) when they failed, none when their check was cancelled
+    /// owner's (1) without the device's biometrics or once they (or, after
+    /// a lockout, the passcode) passed, another (2) when they failed, none
+    /// when their check was cancelled
     static func fingerprint(biometrics: Bool, passed: Bool, cancelled: Bool) -> Int32? {
         guard biometrics, !passed else { return 1 }
         return cancelled ? nil : 2

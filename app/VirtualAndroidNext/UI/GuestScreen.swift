@@ -125,7 +125,9 @@ struct GuestScreen: View {
                         enabled: session.phase == .running) { keyboard.toggle() },
          GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
                         label: "Touch the fingerprint sensor",
-                        enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
+                        enabled: session.phase == .running) {
+                            if let refused = GuestFingerprint.touch(session) { message = refused }
+                        }]
     }
 
     @ViewBuilder

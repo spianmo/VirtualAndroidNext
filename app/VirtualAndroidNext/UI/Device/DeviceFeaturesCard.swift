@@ -115,6 +115,10 @@ struct DeviceFeaturesCard: View {
     @State private var barometer: CMAuthorizationStatus?
     /// The device's biometrics' kind (Face ID automatically's name)
     @State private var biometryType = LABiometryType.faceID
+    /// The device's biometrics as the fingerprint button checks a touch
+    /// (GuestFingerprint), read in refresh(): an LAContext's query is a
+    /// call to the system, too slow for every redraw
+    @State private var fingerprint: (state: GuestBiometrics, type: LABiometryType) = (.none, .none)
 
     private var host: String { UIDevice.current.localizedModel }
 
@@ -150,7 +154,9 @@ struct DeviceFeaturesCard: View {
         permissions = guest.bridges.permissions()
         capabilities = guest.bridges.capabilities
         barometer = CMAltimeter.isRelativeAltitudeAvailable() ? CMAltimeter.authorizationStatus() : nil
-        biometryType = GuestFingerprintAuto.biometrics().type == .touchID ? .touchID : .faceID
+        let device = GuestFingerprintAuto.biometrics()
+        biometryType = device.type == .touchID ? .touchID : .faceID
+        fingerprint = device
     }
 
     @ViewBuilder
@@ -248,11 +254,7 @@ struct DeviceFeaturesCard: View {
         [
             ("battery", "battery.75percent", Text("Battery"),
              Text("Follows this \(host)'s charge and charging", comment: "Device features; the host device's model")),
-            ("fingerprint", biometry?.systemImage ?? "touchid", Text("Fingerprint"),
-             biometry.map {
-                 Text("A button of the guest screen's panel touches Android's sensor after \($0.name)",
-                      comment: "Device features; Face ID or Touch ID")
-             } ?? Text("A button of the guest screen's panel touches Android's sensor")),
+            ("fingerprint", biometry?.systemImage ?? "touchid", Text("Fingerprint"), fingerprintText),
             ("clipboard", "doc.on.clipboard", Text("Clipboard"),
              Text("Android's copies reach iOS; the guest screen's settings paste iOS's text into Android")),
             ("timezone", "clock.fill", Text("Time zone"),
@@ -265,14 +267,26 @@ struct DeviceFeaturesCard: View {
     }
 
     /// The host's biometrics, which check a touch of the fingerprint
-    /// button (GuestFingerprint); nil: none, a touch is the owner's at once
+    /// button (GuestFingerprint; refresh() reads them); nil: none set up, a
+    /// touch is the owner's at once
     private var biometry: (name: String, systemImage: String)? {
-        let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
-        switch context.biometryType {
+        guard GuestPeripheralDecision.fingerprintCheck(fingerprint.state) != .atOnce else { return nil }
+        switch fingerprint.type {
         case .faceID: return ("Face ID", "faceid")  // i18n-verbatim: Apple's names
         case .touchID: return ("Touch ID", "touchid")  // i18n-verbatim: Apple's names
         default: return nil
         }
+    }
+
+    /// The fingerprint row: after Face ID or Touch ID (locked out, the
+    /// passcode ends the lockout), nothing where iOS Settings refuse them
+    /// the app, at once without them
+    private var fingerprintText: Text {
+        guard let biometry else { return Text("A button of the guest screen's panel touches Android's sensor") }
+        if GuestPeripheralDecision.fingerprintCheck(fingerprint.state) == .refused {
+            return Text(verbatim: GuestFingerprint.refusedText(fingerprint.type))
+        }
+        return Text("A button of the guest screen's panel touches Android's sensor after \(biometry.name)",
+                    comment: "Device features; Face ID or Touch ID")
     }
 }
