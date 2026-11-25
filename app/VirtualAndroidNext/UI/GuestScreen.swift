@@ -271,6 +271,7 @@ extension AppModel {
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
         config.peripherals = peripherals(for: image)
+        useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)

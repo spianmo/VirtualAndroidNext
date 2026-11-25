@@ -9,7 +9,8 @@
 // given to the guest as its van_vm_host, the bridges' pushes, the
 // fingerprint sensor, the guest's vibrations to the haptics while its runs
 // last), the restart (stop, then the caller's start once stopped), the
-// renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
+// renderer's readback, a session log and the log bundle; ADB over the
+// network while Android runs in the foreground (GuestAdbNetwork). The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -149,6 +150,7 @@ final class GuestSession: ObservableObject {
     @Published private(set) var phase: Phase = .stopped {
         didSet {
             holdActivity(isActive)
+            adbNetwork.setRunning(phase == .running)
             restartIfStopped()
         }
     }
@@ -167,6 +169,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var vibrations = 0
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
+    /// ADB over the network (GuestAdbNetwork)
+    let adbNetwork = GuestAdbNetwork()
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -221,6 +225,7 @@ final class GuestSession: ObservableObject {
         box.session = self
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
+        adbNetwork.onLog = { [weak self] line in self?.log(line) }
     }
 
     // ---- lifecycle ----
@@ -345,6 +350,7 @@ final class GuestSession: ObservableObject {
                 return
             }
             vmConfiguration = config
+            adbNetwork.attach(vm)
         }
         guard let vm else { return }
         // the host's peripherals of this start's runs, and their pushes;
@@ -392,6 +398,7 @@ final class GuestSession: ObservableObject {
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
+        adbNetwork.attach(nil)
         van_vm_destroy(handle.pointer)
         vm = nil
     }
@@ -631,6 +638,9 @@ final class GuestSession: ObservableObject {
         // vibration stops, and none plays there
         bridges.setForeground(on)
         bridges.haptics.setForeground(on)
+        // iOS suspends a background app: its listener stops, and listens
+        // again on the return
+        adbNetwork.setForeground(on)
         guard on else {
             framesHeld = 0
             return

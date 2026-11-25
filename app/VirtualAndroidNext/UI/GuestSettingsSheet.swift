@@ -5,7 +5,8 @@
 // guest. Android: its state, boot time, vCPUs, frames and display;
 // Statistics: the app's CPU share with a sparkline, its memory against its
 // limit, the guest's frame rate, sampled once a second while shown, and
-// the overlay on the display; the display of its next start; Clipboard:
+// the overlay on the display; Developer: ADB over the network
+// (GuestDeveloperSection); the display of its next start; Clipboard:
 // the host's text pasted into the guest;
 // Diagnostics: the log bundle and the renderer's readback as a PNG; then
 // Restart, Stop and Close. The host bridges' sections join between
@@ -31,6 +32,7 @@ struct GuestSettingsSheet: View {
             Form {
                 guestSection
                 statisticsSection
+                GuestDeveloperSection()
                 displaySection
                 clipboardSection
                 diagnosticsSection

@@ -23,6 +23,17 @@
         }
       }
     },
+    "%@ at %@ wants to control Android with adb." : {
+      "comment" : "ADB prompt; the computer's name (user@host) and its IP address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位于 %2$@ 的 %1$@ 想通过 adb 控制 Android。"
+          }
+        }
+      }
+    },
     "%@ does not exist" : {
       "comment" : "Catalog error; a URL",
       "localizations" : {
@@ -238,6 +249,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 字节"
+          }
+        }
+      }
+    },
+    "%lld computers connected" : {
+      "comment" : "Developer section; a count",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld computer connected"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld computers connected"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已连接 %lld 台电脑"
           }
         }
       }
@@ -521,6 +561,28 @@
         }
       }
     },
+    "A computer at %@ wants to control Android with adb." : {
+      "comment" : "ADB prompt; the computer's IP address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位于 %@ 的电脑想通过 adb 控制 Android。"
+          }
+        }
+      }
+    },
+    "A computer without a name" : {
+      "comment" : "Developer section: a computer that gave no name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名的电脑"
+          }
+        }
+      }
+    },
     "A new display applies at the guest's next start (Restart)." : {
       "comment" : "The Android section's footer",
       "extractionState" : "manual",
@@ -556,6 +618,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ABI %@ 不是 arm64-v8a"
+          }
+        }
+      }
+    },
+    "ADB over the network" : {
+      "comment" : "Developer section: the switch",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过网络使用 ADB"
           }
         }
       }
@@ -628,6 +701,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有标签"
+          }
+        }
+      }
+    },
+    "Allow" : {
+      "comment" : "ADB prompt: let the computer in",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许"
+          }
+        }
+      }
+    },
+    "Allow ADB from this computer?" : {
+      "comment" : "ADB prompt: the title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许这台电脑使用 ADB 吗？"
+          }
+        }
+      }
+    },
+    "Allow only computers you know: an allowed computer can install apps, read Android's files and type in it." : {
+      "comment" : "ADB prompt: the warning",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请只允许您认识的电脑：获得允许的电脑可以安装 App、读取 Android 的文件并在其中输入。"
+          }
+        }
+      }
+    },
+    "Always allow from this computer" : {
+      "comment" : "ADB prompt: remember the computer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终允许这台电脑"
+          }
+        }
+      }
+    },
+    "Always allowed" : {
+      "comment" : "Developer section; a remembered computer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终允许"
           }
         }
       }
@@ -814,6 +942,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 的振动由此 %@ 的触感引擎播放。"
+          }
+        }
+      }
+    },
+    "Anyone whose computer is allowed can control Android with adb. Each new computer asks on this %@ first; Android's own USB debugging setting is not needed. It listens only while this app is open." : {
+      "comment" : "Developer section's footer; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "获得允许的电脑可通过 adb 控制 Android。每台新电脑都要先在这台 %@ 上获得允许；无需在 Android 中开启 USB 调试。仅在此 App 打开时监听。"
           }
         }
       }
@@ -1192,6 +1331,17 @@
         }
       }
     },
+    "Cannot listen: %@" : {
+      "comment" : "Developer section: the status; the runtime's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法监听：%@"
+          }
+        }
+      }
+    },
     "Cannot read the image store: %@" : {
       "comment" : "Alert; the system's reason",
       "localizations" : {
@@ -1348,6 +1498,17 @@
         }
       }
     },
+    "Computers on the same Wi-Fi run adb connect to reach Android." : {
+      "comment" : "Developer section; the switch's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一 Wi-Fi 中的电脑可运行 adb connect 来连接 Android。"
+          }
+        }
+      }
+    },
     "Controls" : {
       "comment" : "The guest screen's control panel (accessibility)",
       "extractionState" : "manual",
@@ -1362,6 +1523,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "控制面板"
+          }
+        }
+      }
+    },
+    "Copied" : {
+      "comment" : "Developer section: the command was copied",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝"
+          }
+        }
+      }
+    },
+    "Copy the command" : {
+      "comment" : "Developer section: copies the adb connect command",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝命令"
           }
         }
       }
@@ -1486,12 +1669,34 @@
         }
       }
     },
+    "Deny" : {
+      "comment" : "ADB prompt: refuse the computer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拒绝"
+          }
+        }
+      }
+    },
     "Details" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "详细信息"
+          }
+        }
+      }
+    },
+    "Developer" : {
+      "comment" : "The guest's settings: the Developer section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开发者"
           }
         }
       }
@@ -2124,6 +2329,17 @@
         }
       }
     },
+    "Listens once Android runs" : {
+      "comment" : "Developer section: the status before Android runs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 运行后开始监听"
+          }
+        }
+      }
+    },
     "Loading the catalog from %@…" : {
       "comment" : "The catalog's repository host",
       "localizations" : {
@@ -2307,6 +2523,17 @@
         }
       }
     },
+    "Not on Wi-Fi: join a Wi-Fi network to use it" : {
+      "comment" : "Developer section: the status without a Wi-Fi address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接 Wi-Fi：请先加入 Wi-Fi 网络"
+          }
+        }
+      }
+    },
     "Not prepared" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2415,6 +2642,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在“设备”标签页中"
+          }
+        }
+      }
+    },
+    "On the network: adb connect %@:%@" : {
+      "comment" : "Developer section: the status; the Wi-Fi address and the port",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在网络上监听：adb connect %1$@:%2$@"
           }
         }
       }
@@ -2913,6 +3151,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "修订版"
+          }
+        }
+      }
+    },
+    "Revoke" : {
+      "comment" : "Developer section: no longer allow a computer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撤销"
           }
         }
       }
@@ -3493,6 +3742,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目录未载入。"
+          }
+        }
+      }
+    },
+    "The computer's RSA key fingerprint:" : {
+      "comment" : "ADB prompt: above the key's fingerprint",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台电脑的 RSA 密钥指纹："
           }
         }
       }
