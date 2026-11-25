@@ -36,7 +36,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (Simulator); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -629,11 +629,26 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   input devices, shows on the guest screen as "1 vibration";
   the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
-  screenshot). Both tests allow a permission prompt if one shows
-  (`GuestStart`). `test.sh` then reads the result bundle
-  (`scripts/check-ui-results.py`): the run fails unless both passed, not
-  skipped, with every screenshot and no note that the composition was
-  left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
+  screenshot). `GuestFilesUITests` boots it too and drives the settings
+  sheet's Apps and File browser (Guest screen) without the system's
+  document picker (`-VANPickerDirectory`: a folder of the test runner's,
+  which the Simulator's apps can read, with a text file, a 512 MiB file
+  and the image's BasicDreams.apk read from the guest's `/system`): the
+  sheet's two sections, the browser's root with Download and DCIM and its
+  … menu, an import of the three into Download (emptied through adb
+  first; the progress caught when it shows) that adb sees with their
+  sizes and the APK byte for byte, a rename (the text file's extension
+  deleted: the Simulator's keyboard composes Pinyin) and a delete through
+  the context menu, a delete in selection mode, the APK installed from
+  the browser and from the sheet's Install APK…, each as an update of
+  BasicDreams in `/data/app` (`pm path`), the image's version put back
+  after each (`pm uninstall-system-updates`); screenshots of each step
+  (`VAN_UI_LANGUAGE=zh-Hans` for the Chinese ones). The three tests
+  allow a permission prompt if one shows (`GuestStart`). `test.sh` then
+  reads the result bundle (`scripts/check-ui-results.py`): the run fails
+  unless the three passed, not skipped, with every screenshot and no
+  note that the composition was left out (xcodebuild counts a skipped
+  test as passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
@@ -1295,7 +1310,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
-| `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import |
+| `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
