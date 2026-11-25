@@ -1382,7 +1382,10 @@ or where pm refuses its signer; a failed read, install or enable leaves
 it to the next try, whose job's install, also one whose answer was lost,
 it then enables; a later boot keeps an install whose enable never came
 disabled) and once over the vsock, the guest's default overlays' plan
-and command (`guest_cutout.h`), and the cutout's check after the boot (its command and lines as
+and command (`guest_cutout.h`; the command also run by a shell against
+`cmd overlay list` with the haptics overlay beside the cutout's two, each
+in every state: only the cutout's own overlays change and count for its
+record), and the cutout's check after the boot (its command and lines as
 good and bad boots give them, what is a miss, the steps: one repair at
 most, every path bounded, a repair command that did not run never logged
 as a repair; the steps over a run, `run_verify`, with their commands and

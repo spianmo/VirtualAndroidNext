@@ -63,10 +63,26 @@
 // run (run_verify: the commands it runs, its log lines; also over a
 // scripted adbd, a connection per command), and after a restart of the
 // guest's framework the wait for its window manager (await_framework).
+// The two users of cmd overlay apart: the cutout's command run by the
+// host's /bin/sh against a cmd overlay list with the keyboard haptics
+// overlay beside the cutout's two, each enabled, disabled or absent,
+// under each plan (a check, a turn-off, both): it changes and reports
+// only the cutout's own overlays, and their record has only them; the
+// haptics overlay's job against its model with the cutout's overlays in
+// LatinIME's list in each state: the same outcome and commands as
+// without them, none naming a cutout overlay or a disable.
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -2399,4 +2415,234 @@ TEST(cutout_run_verify_over_the_guest_vsock)
     CHECK(starts(lines[0], "guest cutout: the window manager missed it (display 171, window manager none, status bar "
                            "60, rotation 0): the framework's overlays applied again"));
     CHECK(starts(lines[1], "guest cutout: the window manager missed it, repaired (display 171, window manager has it"));
+}
+
+namespace {
+
+// The host's /bin/sh -c script, its standard output (in dir); nullopt
+// when it did not start or end within 10 s (then killed)
+std::optional<std::string> host_sh(const std::string& script, const std::string& dir)
+{
+    const std::string out_path = dir + "/sh.out";
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_addopen(&fa, 2, (dir + "/sh.err").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    std::string sh = "/bin/sh", flag = "-c", body = script, path = "PATH=/usr/bin:/bin";
+    char* argv[] = {sh.data(), flag.data(), body.data(), nullptr};
+    char* envp[] = {path.data(), nullptr};
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, sh.c_str(), &fa, nullptr, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) return std::nullopt;
+    const auto deadline = Clock::now() + std::chrono::seconds(10);
+    int st = 0;
+    bool ended = false;
+    while (!ended && Clock::now() < deadline) {
+        if (waitpid(pid, &st, WNOHANG) == pid) {
+            ended = true;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+    if (!ended) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &st, 0);
+        return std::nullopt;
+    }
+    std::ifstream in(out_path);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+std::string file_text(const std::string& path)
+{
+    std::ifstream in(path);
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+const std::string kEmu01 = "com.android.internal.display.cutout.emulation.emu01";
+const std::string kPixel = "com.android.systemui.emulation.pixel_8_pro";
+const std::string kCorner = "com.android.internal.display.cutout.emulation.corner";
+
+// An overlay's line in cmd overlay list: 'x' enabled, ' ' disabled, '-'
+// not in the image (no line)
+std::string overlay_line(const std::string& indent, char state, const std::string& name)
+{
+    if (state == '-') return "";
+    return indent + "[" + std::string(1, state) + "] " + name + "\n";
+}
+
+}  // namespace
+
+TEST(cutout_command_beside_the_haptics_overlay)
+{
+    namespace co = van::runtime::android::cutout;
+    using List = std::vector<std::string>;
+    char tmpl[] = "/tmp/van-guest-adb-XXXXXX";
+    REQUIRE(mkdtemp(tmpl) != nullptr);
+    const std::string dir = tmpl;
+    const std::string calls = dir + "/calls";
+    const std::string id = "66:1234";
+    // the guest's tools as the command uses them: cmd overlay list gives
+    // the list, an enable or a disable is recorded; no default overlay in
+    // the log; SystemUI not started yet
+    const std::string fakes =
+        "cmd() { case \"$1 $2\" in \"overlay list\") printf '%s' \"$VAN_LIST\" ;; \"overlay enable\"|\"overlay disable\") "
+        "echo \"$2 $3\" >>\"$VAN_CALLS\" ;; *) return 1 ;; esac; }; logcat() { :; }; pidof() { return 1; }; ";
+    struct PlanCase {
+        const char* what;
+        co::Decision d;
+    };
+    const PlanCase plans[] = {
+        {"check", co::plan({kEmu01, kPixel}, "", id, true)},
+        {"turn-off", co::plan({}, co::record_line({kEmu01, kPixel}, id), id, false)},
+        {"both", co::plan({kEmu01}, co::record_line({kEmu01, kPixel}, id), id, false)},
+    };
+    REQUIRE(plans[0].d.plan == co::Plan::Check && plans[0].d.check == (List{kEmu01, kPixel}));
+    REQUIRE(plans[1].d.plan == co::Plan::Disable && plans[1].d.disable == (List{kEmu01, kPixel}));
+    REQUIRE(plans[2].d.plan == co::Plan::Check && plans[2].d.check == List{kEmu01} &&
+            plans[2].d.disable == List{kPixel});
+    int runs = 0;
+    for (const PlanCase& pc : plans) {
+        const std::string command = co::command(pc.d.check, pc.d.disable);
+        // by name only: never the haptics overlay, a target, a category or
+        // an exclusive enable
+        CHECK(command.find(kHapticsOverlay) == std::string::npos);
+        CHECK(command.find(kLatinIme) == std::string::npos);
+        CHECK(command.find("enable-exclusive") == std::string::npos && command.find("--category") == std::string::npos);
+        for (const char* indent : {"", "    "}) {
+            for (char e : {'x', ' ', '-'}) {
+                for (char p : {'x', ' ', '-'}) {
+                    for (char h : {'x', ' ', '-'}) {
+                        const std::string list = std::string("android\n") + overlay_line(indent, ' ', kCorner) +
+                                                 overlay_line(indent, e, kEmu01) + kLatinIme + "\n" +
+                                                 overlay_line(indent, h, kHapticsOverlay) + "com.android.systemui\n" +
+                                                 overlay_line(indent, p, kPixel);
+                        unlink(calls.c_str());
+                        const auto out = host_sh(fakes + "VAN_LIST='" + list + "'; VAN_CALLS='" + calls + "'; " + command,
+                                                 dir);
+                        runs++;
+                        REQUIRE(out.has_value());
+                        // what the overlay service is asked, and what the
+                        // markers say, of each of the cutout's overlays alone
+                        std::string want_calls;
+                        std::vector<std::pair<std::string, co::State>> want;
+                        for (const auto& o : pc.d.disable) {
+                            const char st = o == kEmu01 ? e : p;
+                            if (st == 'x') want_calls += "disable " + o + "\n";
+                            want.emplace_back(o, st == 'x'   ? co::State::Disabled
+                                                 : st == ' ' ? co::State::Off
+                                                             : co::State::Absent);
+                        }
+                        for (const auto& o : pc.d.check) {
+                            const char st = o == kEmu01 ? e : p;
+                            if (st == ' ') want_calls += "enable " + o + "\n";
+                            want.emplace_back(o, st == 'x'   ? co::State::On
+                                                 : st == ' ' ? co::State::Early
+                                                             : co::State::Absent);
+                        }
+                        const std::string got_calls = file_text(calls);
+                        CHECK(got_calls == want_calls);
+                        CHECK(got_calls.find(kHapticsOverlay) == std::string::npos);
+                        const co::Answer a = co::answer(*out);
+                        CHECK(!a.wait);
+                        CHECK(a.overlays == want);
+                        CHECK(out->find(kHapticsOverlay) == std::string::npos);
+                        // the record: the cutout's overlays in effect, never
+                        // the haptics overlay
+                        const List kept = co::in_effect(pc.d, a);
+                        CHECK(kept == pc.d.check);
+                        const std::string line = kept.empty() ? "" : co::record_line(kept, id);
+                        CHECK(line.find(kHapticsOverlay) == std::string::npos);
+                        List back;
+                        std::string user;
+                        if (!kept.empty()) CHECK(co::parse_record(line, back, user) && back == kept && user == id);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(runs == 3 * 2 * 27);
+    // no overlay service yet: the command waits, asks nothing
+    unlink(calls.c_str());
+    const auto none = host_sh(fakes + "VAN_LIST=''; VAN_CALLS='" + calls + "'; " + co::command({kEmu01}, {kPixel}), dir);
+    REQUIRE(none.has_value());
+    CHECK(co::answer(*none).wait && file_text(calls).empty());
+    unlink(calls.c_str());
+    unlink((dir + "/sh.out").c_str());
+    unlink((dir + "/sh.err").c_str());
+    rmdir(dir.c_str());
+}
+
+TEST(haptics_overlay_beside_the_cutout_overlays)
+{
+    // LatinIME's list with the cutout's overlays in it too, in each state
+    // (cmd overlay list of one target lists only its own; a list of all
+    // has them): the haptics job's outcome and commands are those of the
+    // list without them
+    using Outcome = GuestOverlay::Outcome;
+    struct Start {
+        bool installed;
+        unsigned version;
+        bool enabled;
+    };
+    const Start starts[] = {
+        {false, 0, false},
+        {true, kHapticsOverlayVersion, true},
+        {true, kHapticsOverlayVersion, false},
+        {true, kHapticsOverlayVersion - 1, true},
+    };
+    std::vector<Outcome> seen;
+    for (const Start& st : starts) {
+        for (char e : {'x', ' '}) {
+            for (char p : {'x', ' '}) {
+                const std::string others = std::string("android\n") + overlay_line("", e, kEmu01) +
+                                           "com.android.systemui\n" + overlay_line("", p, kPixel);
+                GuestPackages plain, full;
+                for (GuestPackages* g : {&plain, &full}) {
+                    g->installed = st.installed;
+                    g->version = st.version;
+                    g->enabled = st.enabled;
+                }
+                const GuestOverlay a = plain.boot();
+                // the same guest whose overlay lists also have the cutout's
+                full.commands.clear();
+                const GuestOverlay b = ensure_haptics_overlay(
+                    [&](const std::string& c, std::string* o, std::string* w) {
+                        if (!full.shell(c, o, w)) return false;
+                        if (c == haptics_overlay_read_command() || c == haptics_overlay_enable_command()) *o += others;
+                        return true;
+                    },
+                    false);
+                CHECK(a.outcome == b.outcome && a.detail == b.detail && a.install_sent == b.install_sent);
+                CHECK(plain.commands == full.commands);
+                CHECK(plain.enabled == full.enabled && plain.installed == full.installed);
+                for (const auto& c : full.commands) {
+                    CHECK(c.find(kEmu01) == std::string::npos && c.find(kPixel) == std::string::npos);
+                    CHECK(c.find("cmd overlay disable") == std::string::npos);
+                }
+                for (const std::string& c :
+                     {haptics_overlay_read_command(), haptics_overlay_install_command(), haptics_overlay_enable_command()}) {
+                    CHECK(c.find(kEmu01) == std::string::npos && c.find(kPixel) == std::string::npos);
+                    CHECK(c.find("cmd overlay disable") == std::string::npos);
+                }
+                seen.push_back(b.outcome);
+            }
+        }
+    }
+    // each start's outcome as without the cutout's overlays: fresh data
+    // installed, enabled kept, disabled kept (the user's), an older
+    // enabled one installed again
+    REQUIRE(seen.size() == 16u);
+    for (int i = 0; i < 4; i++) {
+        CHECK(seen[static_cast<size_t>(i)] == Outcome::Installed);
+        CHECK(seen[static_cast<size_t>(4 + i)] == Outcome::Kept);
+        CHECK(seen[static_cast<size_t>(8 + i)] == Outcome::Disabled);
+        CHECK(seen[static_cast<size_t>(12 + i)] == Outcome::Installed);
+    }
 }
