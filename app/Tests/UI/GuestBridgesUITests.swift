@@ -229,7 +229,8 @@ final class GuestBridgesUITests: XCTestCase {
     /// from the panel (its gear) and scrolled to it
     @MainActor
     private func settingsValue(_ app: XCUIApplication, _ id: String) -> XCUIElement {
-        let done = GuestStart.element(app, "guest.settings.done")
+        // the button (its toolbar item's container carries the identifier too)
+        let done = app.buttons["guest.settings.done"]
         if !done.exists {
             XCTAssertTrue(GuestStart.runs(app), "the panel, the guest running")
             GuestStart.element(app, "guest.settings").tap()
@@ -246,7 +247,7 @@ final class GuestBridgesUITests: XCTestCase {
     /// The guest settings sheet closed (Done), when it is up
     @MainActor
     private func closeSettings(_ app: XCUIApplication) {
-        let done = GuestStart.element(app, "guest.settings.done")
+        let done = app.buttons["guest.settings.done"]
         guard done.exists else { return }
         done.tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: done)
