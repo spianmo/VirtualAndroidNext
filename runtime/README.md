@@ -926,20 +926,35 @@ battery).
     0 android` (the framework's overlays applied again, as an overlay
     change applies them: the window manager's display and every
     process's configuration, which no activity relaunches for; it
-    persists nothing) and checked every second, 15 times at most. A
+    persists nothing; a command that did not run is tried once more a
+    second later) and checked every second, 15 times at most. A
     status bar SystemUI has not laid out yet (none, or 0 high: until some
     15 s after the boot completed) is waited for, a check every 2 s, 45
     at most (before and after a repair); a display with no cutout is
     checked 5 times 2 s apart, an output that does not say 3 times; then
-    the check ends. One repair per run at most, never a reboot; cancelled
-    by the run's stop. The runtime log has one line at the end, `android:
+    the check ends. A restart of the guest's framework in the same boot
+    (its system server's crash or watchdog, `am restart`: the guest's
+    clipboard monitor connects again after the boot completed,
+    services/README.md; QemuMiscPipe sends no second `bootcomplete`) is checked in
+    the same way once its window manager enabled the screen (`dumpsys
+    window windows`: `mSystemBooted=true mDisplayEnabled=true`, polled
+    every 2 s, 10 minutes at most); a check under way when the framework
+    starts again ends at once, without a line. One repair per start of
+    the framework at most, never a reboot; cancelled by the run's stop.
+    The runtime log has one line at the end of each check, `android:
     guest cutout: the window manager and the status bar have it`, `the
     display has none`, `the window manager missed it, repaired`, `the
-    window manager missed it, not repaired`, `the status bar did not
-    show` or `not read`, with the last check's values, the checks and the
-    seconds since the boot completed; and before a repair
-    `android: guest cutout: the window manager missed it (<values>): the
-    framework's overlays applied again (<command>)`.
+    window manager missed it, not repaired`, `the window manager missed
+    it, the repair did not run`, `the status bar did not show` or `not
+    read`, with the last check's values, the checks and the seconds since
+    the boot completed (`the restarted framework enabled the screen`);
+    before a repair `android: guest cutout: the window manager missed it
+    (<values>): the framework's overlays applied again (<command>)`, and
+    `the repair did not run: <reason>` for a command that did not run;
+    at a restart `android: guest cutout: the guest's framework started
+    again (...): checked once its window manager enabled the screen`
+    (`the restarted framework did not enable the screen within 600 s, not
+    checked` when it does not).
   - guest changes: what the runtime changes in the guest, all of it
     (no other setting, property, package, file or overlay of the guest
     is changed without the user's approval), the two changes that persist
@@ -949,7 +964,7 @@ battery).
     |---|---|---|
     | Settings.System `vibrate_input_devices` = 1 (persists in the data) | the host vibrates: once per instance's data, after its boot completed | not by the runtime (a data reset makes new data) |
     | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) |
-    | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, when the window manager or the status bar missed the cutout; once per run | nothing to undo |
+    | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo |
 
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
@@ -1116,7 +1131,10 @@ and a shell command over a guest's vsock driver with a scripted adbd
 (refused, silent and cancelled too), and the guest's default overlays'
 plan and command (`guest_cutout.h`), and the cutout's check after the boot
 (its command and lines as good and bad boots give them, what is a miss,
-the steps: one repair at most, every path bounded); `runtime-audio-ring` (unit) the
+the steps: one repair at most, every path bounded, a repair command that
+did not run never logged as a repair; the steps over a run, `run_verify`,
+with their commands and log lines, also over a scripted adbd; after a
+restart of the guest's framework the wait for its window manager); `runtime-audio-ring` (unit) the
 ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their

@@ -68,7 +68,8 @@
 // overlays and keeps them completed, the cutout the window manager and
 // SystemUI have is checked, and a miss (the window manager's display
 // listener dropped the cutout's change) is repaired once by applying the
-// framework's overlays again, which persists nothing (cutout::Verify).
+// framework's overlays again, which persists nothing (cutout::Verify); so
+// is a restart of the guest's framework in that boot, once it booted.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -326,6 +327,7 @@ struct State {
     std::string cutout_userdata;  // the userdata the record is of
     bool cutout_verify = false;   // the boot names overlays: checked after the boot
     bool booted = false;          // the guest's boot completed (under mu)
+    int restarts = 0;             // starts of the guest's framework after it (under mu)
     std::thread cutout_thread;
 };
 
@@ -607,45 +609,31 @@ bool guest_overlays(Runtime* rt, State* s, van::devices::virtio::VirtioVsock* vs
     return false;
 }
 
-// After the boot completed: the cutout the window manager and SystemUI
-// have checked, a miss repaired once (cutout::Verify: every step bounded,
-// cancelled by the run's stop); the outcome logged
-void guest_cutout_verify(Runtime* rt, State* s, van::devices::virtio::VirtioVsock* vsock)
+// The cutout's steps over the guest's adbd (cutout::Io), cancelled by
+// the run's stop; stale once the guest's framework started again after
+// `seen` restarts
+cutout::Io cutout_io(Runtime* rt, State* s, van::devices::virtio::VirtioVsock* vsock, int seen)
 {
-    const auto start = std::chrono::steady_clock::now();
-    cutout::Verify v;
-    cutout::Layout last;
-    std::string out, why;
-    for (cutout::Verify::Next next = v.first(); next.step != cutout::Verify::Step::Done;) {
-        if (next.wait.count() > 0 && !cutout_wait(s, next.wait)) return;
-        if (next.step == cutout::Verify::Step::Repair) {
-            rt->log("android: guest cutout: the window manager missed it (%s): the framework's overlays applied "
-                    "again (%s)",
-                    cutout::describe(last).c_str(), cutout::kRepairCommand);
-            if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, cutout::kRepairCommand, kCutoutTry,
-                                                    s->settings_cancel, &out, &why)) {
-                if (s->settings_cancel.load()) return;
-                rt->log("android: guest cutout: the repair did not run: %s", why.c_str());
-            }
-            next = v.repaired();
-            continue;
-        }
-        out.clear();
-        const bool ran = van::runtime::android::guest_shell(*vsock, rt->config().adb_port, cutout::check_command(),
-                                                            kCutoutTry, s->settings_cancel, &out, &why);
-        if (!ran && s->settings_cancel.load()) return;
-        if (ran) last = cutout::layout(out);
-        next = v.checked(ran ? cutout::look(last) : cutout::Look::Unread);
-    }
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-    rt->log("android: guest cutout: %s (%s; %d checks, %.1f s after the boot completed)", cutout::name(v.outcome()),
-            cutout::describe(last).c_str(), v.checks(), static_cast<double>(ms.count()) / 1000.0);
+    cutout::Io io;
+    io.shell = [rt, s, vsock](const std::string& command, std::string& out, std::string& why) {
+        return van::runtime::android::guest_shell(*vsock, rt->config().adb_port, command, kCutoutTry,
+                                                  s->settings_cancel, &out, &why);
+    };
+    io.wait = [s](std::chrono::milliseconds d) { return cutout_wait(s, d); };
+    io.log = [rt](const std::string& line) { rt->log("android: %s", line.c_str()); };
+    io.stopped = [s] { return s->settings_cancel.load(); };
+    io.stale = [s, seen] {
+        std::lock_guard lock(s->mu);
+        return s->restarts != seen;
+    };
+    return io;
 }
 
 // On its own thread from the run's start: the plan's overlays
 // (guest_overlays), then, when the boot names overlays and keeps them, the
-// check once the boot completed (guest_cutout_verify); bounded, cancelled
-// by the run's stop
+// check once the boot completed (cutout::run_verify), and again after each
+// restart of the guest's framework in this boot, once it booted
+// (cutout::await_framework); each bounded, all cancelled by the run's stop
 void guest_cutout_job(Runtime* rt, State* s)
 {
     auto* vsock = rt->board().vsock();
@@ -658,6 +646,7 @@ void guest_cutout_job(Runtime* rt, State* s)
         if (!guest_overlays(rt, s, vsock, deadline)) return;
     }
     if (!s->cutout_verify) return;
+    int seen = 0;
     {
         std::unique_lock lock(s->mu);
         s->cv.wait_until(lock, deadline, [s] { return s->settings_cancel.load() || s->booted; });
@@ -666,8 +655,37 @@ void guest_cutout_job(Runtime* rt, State* s)
             rt->log("android: guest cutout: the boot did not complete, not checked");
             return;
         }
+        seen = s->restarts;
     }
-    guest_cutout_verify(rt, s, vsock);
+    cutout::run_verify(cutout_io(rt, s, vsock, seen), "the boot completed");
+    // the guest's framework started again in this boot (a crash, its
+    // watchdog, am restart): no second boot completed comes, and the
+    // window manager's display listener may drop the cutout again
+    for (;;) {
+        {
+            std::unique_lock lock(s->mu);
+            s->cv.wait(lock, [s, seen] { return s->settings_cancel.load() || s->restarts != seen; });
+            if (s->settings_cancel.load()) return;
+            seen = s->restarts;
+        }
+        rt->log("android: guest cutout: the guest's framework started again (its clipboard monitor connected after "
+                "the boot completed): checked once its window manager enabled the screen");
+        const cutout::Io io = cutout_io(rt, s, vsock, seen);
+        switch (cutout::await_framework(io)) {
+        case cutout::Await::Booted:
+            cutout::run_verify(io, "the restarted framework enabled the screen");
+            break;
+        case cutout::Await::Restarted:
+            break;
+        case cutout::Await::Stopped:
+            return;
+        case cutout::Await::TimedOut:
+            rt->log("android: guest cutout: the restarted framework did not enable the screen within %lld s, not "
+                    "checked",
+                    static_cast<long long>(cutout::kFrameworkPolls * cutout::kFrameworkPoll.count() / 1000));
+            break;
+        }
+    }
 }
 
 // The guest's boot completed (on a vCPU with the pipe lock held): the
@@ -680,6 +698,24 @@ void guest_cutout_booted(Runtime& rt)
         {
             std::lock_guard lock(s->mu);
             s->booted = true;
+        }
+        s->cv.notify_all();
+    });
+}
+
+// The guest's clipboard monitor connected (on a vCPU or the vsock
+// executor with the pipe lock held): after the boot completed, a start of
+// the guest's framework, told to the overlays' thread from the device
+// models' event loop
+void guest_cutout_clipboard(Runtime& rt)
+{
+    if (!g || !g->cutout_verify) return;
+    State* s = g;
+    rt.loop().post([s] {
+        {
+            std::lock_guard lock(s->mu);
+            if (!s->booted) return;
+            s->restarts++;
         }
         s->cv.notify_all();
     });
@@ -736,6 +772,10 @@ void guest_event(void* opaque, VanGuestEvent event)
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
         start_guest_settings(*rt);
         guest_cutout_booted(*rt);
+        break;
+    case VAN_GUEST_EVENT_CLIPBOARD_CONNECTED:
+        rt->debug("android: guest clipboard monitor connected");
+        guest_cutout_clipboard(*rt);
         break;
     }
 }

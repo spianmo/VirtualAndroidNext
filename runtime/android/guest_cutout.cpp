@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 
 namespace van::runtime::android::cutout {
 
@@ -366,10 +367,14 @@ Verify::Next Verify::checked(Look look)
     return done(Outcome::InPlace);
 }
 
-Verify::Next Verify::repaired()
+Verify::Next Verify::repaired(bool ran)
 {
     if (outcome_ != Outcome::Pending) return {Step::Done, {}};
     if (repaired_) return done(Outcome::NotRepaired);
+    if (!ran) {
+        if (++tries_ >= kRepairTries) return done(Outcome::RepairNotRun);
+        return {Step::Repair, kRepairPoll};
+    }
     repaired_ = true;
     return {Step::Check, kRepairPoll};
 }
@@ -382,10 +387,69 @@ const char* name(Verify::Outcome o)
     case Verify::Outcome::NoCutout: return "the display has none";
     case Verify::Outcome::Repaired: return "the window manager missed it, repaired";
     case Verify::Outcome::NotRepaired: return "the window manager missed it, not repaired";
+    case Verify::Outcome::RepairNotRun: return "the window manager missed it, the repair did not run";
     case Verify::Outcome::NoStatusBar: return "the status bar did not show";
     case Verify::Outcome::Unread: return "not read";
     }
     return "?";
+}
+
+Verify::Outcome run_verify(const Io& io, const std::string& since)
+{
+    const auto start = std::chrono::steady_clock::now();
+    Verify v;
+    Layout last;
+    std::string out, why;
+    for (Verify::Next next = v.first(); next.step != Verify::Step::Done;) {
+        if (next.wait.count() > 0 && !io.wait(next.wait)) return Verify::Outcome::Pending;
+        if (io.stale()) return Verify::Outcome::Pending;
+        out.clear();
+        if (next.step == Verify::Step::Repair) {
+            if (v.repair_tries() == 0)
+                io.log("guest cutout: the window manager missed it (" + describe(last) +
+                       "): the framework's overlays applied again (" + kRepairCommand + ")");
+            const bool ran = io.shell(kRepairCommand, out, why);
+            if (!ran) {
+                if (io.stopped()) return Verify::Outcome::Pending;
+                io.log("guest cutout: the repair did not run: " + why);
+            }
+            next = v.repaired(ran);
+            continue;
+        }
+        const bool ran = io.shell(check_command(), out, why);
+        if (!ran && io.stopped()) return Verify::Outcome::Pending;
+        if (ran) last = layout(out);
+        next = v.checked(ran ? look(last) : Look::Unread);
+    }
+    const double s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    char tail[96];
+    std::snprintf(tail, sizeof(tail), "; %d checks, %.1f s after ", v.checks(), s);
+    io.log(std::string("guest cutout: ") + name(v.outcome()) + " (" + describe(last) + tail + since + ")");
+    return v.outcome();
+}
+
+std::string framework_command()
+{
+    return "dumpsys window windows 2>/dev/null | grep -m1 -o 'mSystemBooted=[a-z]* mDisplayEnabled=[a-z]*'";
+}
+
+bool framework_booted(const std::string& output)
+{
+    return output.find("mSystemBooted=true mDisplayEnabled=true") != std::string::npos;
+}
+
+Await await_framework(const Io& io)
+{
+    std::string out, why;
+    for (int i = 0; i < kFrameworkPolls; i++) {
+        if (i > 0 && !io.wait(kFrameworkPoll)) return Await::Stopped;
+        if (io.stale()) return Await::Restarted;
+        out.clear();
+        if (io.shell(framework_command(), out, why) && framework_booted(out)) return Await::Booted;
+        if (io.stopped()) return Await::Stopped;
+    }
+    return Await::TimedOut;
 }
 
 }  // namespace van::runtime::android::cutout

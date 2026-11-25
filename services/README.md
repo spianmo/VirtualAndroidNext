@@ -58,7 +58,7 @@ binary length with bit 31 set for 64 KiB and more); the le32 services use a
 | `qemud:fingerprintlisten` (framed) | `listen` | `on:<id>` / `off` with their NUL |
 | `qemud:hw-control` (framed) | `power:light:brightness:<light>:<v>`, `power:light:get-brightness:<light>` | `%03u` with its NUL |
 | `QemuMiscPipe` (le32) | `heartbeat`, `bootcomplete`, `get_random=<n>` (strings with their NUL) | `OK\0`, `KO\0` or n random bytes; `VAN_GUEST_EVENT_HEARTBEAT`, `..._BOOT_COMPLETED` |
-| `clipboard` (le32, UTF-8 without NUL) | the guest clip changed (the guest's own copies; a host text it took is not sent back on API 37), passed to the host unless the host holds it (its own text, or that copy already) | a host text the guest does not hold (its clip is its last copy or the last host text sent to it); the current host text on connect; no echoes; `Services::clipboard_delivered()`: a monitor is connected and read every host text queued for it |
+| `clipboard` (le32, UTF-8 without NUL) | the guest clip changed (the guest's own copies; a host text it took is not sent back on API 37), passed to the host unless the host holds it (its own text, or that copy already) | a host text the guest does not hold (its clip is its last copy or the last host text sent to it); the current host text on connect, and `VAN_GUEST_EVENT_CLIPBOARD_CONNECTED` (API 37: the system server's monitor, at each start of the guest's framework); no echoes; `Services::clipboard_delivered()`: a monitor is connected and read every host text queued for it |
 | `multidisplay` (le32) | `QUERY` (3); `BIND` (4) id, color buffer | `ADD` (1) id w h dpi flags for display 0 and every secondary display on `QUERY`; `ADD`/`DEL` (2) when the host changes one |
 
 Behaviour that the stock image depends on:
@@ -124,7 +124,7 @@ bridges (`app/README.md`, Host bridges) at each start.
 
 | Callback / push | The runtime | `van/vm.h` | The app today |
 |---|---|---|---|
-| `guest_event` | boot progress in its log, boot completion to the state callback | `VAN_VM_RUNNING` | the session's state |
+| `guest_event` | boot progress in its log, boot completion to the state callback; a clipboard connection after the boot completed is a restart of the guest's framework, whose display cutout is checked again (runtime/README.md, Display cutout) | `VAN_VM_RUNNING` | the session's state |
 | `boot_properties`, `van_services_boot_property_set` | not set: the profile's qemud properties after `default_boot_properties()` | — | — |
 | `sensor_available_mask`, `sensor_set_enabled`, `van_services_sensor_event` | `kDefaultSensorsMask` and the host's sensors; enables forwarded for the host's sensors only | `van_vm_host.sensors`, `sensor_enable`, `van_vm_sensor_event()` | `MotionBridge`: Core Motion's acceleration, gyroscope, magnetic field, orientation and pressure (iPhone); the gravity of the device's orientation (Simulator); none (macOS) |
 | `location_set_enabled`, `van_services_location_update` | forwarded when the host has location | `van_vm_host.location`, `location_enable`, `van_vm_location_update()` | `LocationBridge`: Core Location, with When In Use settled before the boot |

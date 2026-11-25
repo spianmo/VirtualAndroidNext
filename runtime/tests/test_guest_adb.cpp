@@ -18,12 +18,21 @@
 // change the overlay service refused tried again), when the guest boots
 // once more. After the boot: the check's command, its lines as a good and
 // a bad boot give them (also over a scripted adbd), what is a miss, and
-// the steps that follow (one repair at most, every path bounded).
+// the steps that follow (one repair at most, every path bounded, a repair
+// command that did not run never taken for a repair); those steps over a
+// run (run_verify: the commands it runs, its log lines; also over a
+// scripted adbd, a connection per command), and after a restart of the
+// guest's framework the wait for its window manager (await_framework).
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -82,6 +91,8 @@ struct FakeAdbd {
     enum class Mode { Answer, RefuseConnect, Silent, RefuseStream, Auth };
     Mode mode = Mode::Answer;
     std::string output = "1\n";
+    // when set: the output for the OPEN's command ("shell:<command>\0")
+    std::function<std::string(const std::string&)> answer;
     std::string command;  // the OPEN's
     uint32_t host_port = 0;
     bool host_closed_stream = false;  // the host's CLSE of the shell stream
@@ -107,7 +118,8 @@ struct FakeAdbd {
             g.send(g.to_host(vs::kAdbGuestPort, host_port, vs::kOpResponse));
         }
         if (!host_port) return false;
-        while (g.take(vs::kOpShutdown, p) || g.take(vs::kOpRst, p)) host_shutdown = true;
+        while (g.take(vs::kOpShutdown, p) || g.take(vs::kOpRst, p))
+            if (p.h.src_port == host_port) host_shutdown = true;  // not an earlier connection's
         const std::string bytes = g.take_data(host_port, vs::kAdbGuestPort);
         reader.feed(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
         for (const adb::Message& m : parse_all(reader)) {
@@ -120,6 +132,7 @@ struct FakeAdbd {
                 }
             } else if (m.command == adb::kOpen) {
                 command = m.data;
+                if (answer) output = answer(command);
                 if (mode == Mode::RefuseStream) {
                     send(g, {adb::kClse, 0, m.arg0, {}});
                     continue;
@@ -524,7 +537,7 @@ struct Drive {
     co::Verify v;
 };
 
-Drive drive(const std::vector<co::Look>& looks, int limit = 100)
+Drive drive(const std::vector<co::Look>& looks, int limit = 100, int failed_repairs = 0)
 {
     Drive d;
     co::Verify::Next n = d.v.first();
@@ -533,8 +546,9 @@ Drive drive(const std::vector<co::Look>& looks, int limit = 100)
         d.steps.push_back(n.step);
         d.waited += n.wait;
         if (n.step == co::Verify::Step::Repair) {
-            d.repairs++;
-            n = d.v.repaired();
+            const bool ran = failed_repairs-- <= 0;
+            if (ran) d.repairs++;
+            n = d.v.repaired(ran);
         } else {
             n = d.v.checked(looks[std::min(at++, looks.size() - 1)]);
         }
@@ -678,14 +692,24 @@ TEST(cutout_verify_steps)
     // once done, it stays done
     co::Verify v;
     CHECK(v.checked(Look::Fine).step == Step::Done);
-    CHECK(v.checked(Look::Missed).step == Step::Done && v.repaired().step == Step::Done);
+    CHECK(v.checked(Look::Missed).step == Step::Done && v.repaired(true).step == Step::Done);
     CHECK(v.outcome() == Outcome::InPlace && v.checks() == 1);
     // a second repair is never asked for
     co::Verify w;
     w.checked(Look::Missed);
     CHECK(w.checked(Look::Missed).step == Step::Repair);
-    CHECK(w.repaired().step == Step::Check);
-    CHECK(w.repaired().step == Step::Done && w.outcome() == Outcome::NotRepaired);
+    CHECK(w.repaired(true).step == Step::Check);
+    CHECK(w.repaired(true).step == Step::Done && w.outcome() == Outcome::NotRepaired);
+    // a repair command that did not run: tried again once, then the outcome
+    // says so (never "repaired")
+    d = drive({Look::Missed, Look::Missed, Look::Fine}, 100, 1);
+    CHECK(d.steps == (std::vector<Step>{Step::Check, Step::Check, Step::Repair, Step::Repair, Step::Check, Step::Done}));
+    CHECK(d.v.outcome() == Outcome::Repaired && d.repairs == 1 && d.v.repair_tries() == 1);
+    CHECK(d.waited == co::Verify::kConfirm + 2 * co::Verify::kRepairPoll);
+    d = drive({Look::Missed, Look::Missed, Look::Fine}, 100, co::Verify::kRepairTries);
+    CHECK(d.v.outcome() == Outcome::RepairNotRun && d.repairs == 0 && !d.v.repairing());
+    CHECK(d.steps == (std::vector<Step>{Step::Check, Step::Check, Step::Repair, Step::Repair, Step::Done}));
+    CHECK(std::string(co::name(Outcome::RepairNotRun)) == "the window manager missed it, the repair did not run");
     CHECK(std::string(co::name(Outcome::Repaired)) == "the window manager missed it, repaired");
     CHECK(std::string(co::name(Outcome::NotRepaired)) == "the window manager missed it, not repaired");
 }
@@ -708,7 +732,7 @@ TEST(cutout_verify_bounded)
                 std::vector<Look> looks;
                 for (int i = 0, x = c; i < len; i++, x /= 5) looks.push_back(all[x % 5]);
                 looks.push_back(tail);
-                Drive d = drive(looks, 200);
+                Drive d = drive(looks, 200, c % 3);
                 runs++;
                 CHECK(d.steps.back() == co::Verify::Step::Done);
                 CHECK(d.v.outcome() != co::Verify::Outcome::Pending);
@@ -721,11 +745,16 @@ TEST(cutout_verify_bounded)
                         checks++;
                     }
                     if (d.steps[i] == co::Verify::Step::Repair) {
-                        CHECK(i > 0 && d.steps[i - 1] == co::Verify::Step::Check);
-                        CHECK(looks[std::min(checks - 1, looks.size() - 1)] == Look::Missed);
+                        // after the second miss, or a repair command that did not run
+                        CHECK(i > 0);
+                        if (d.steps[i - 1] == co::Verify::Step::Check)
+                            CHECK(looks[std::min(checks - 1, looks.size() - 1)] == Look::Missed);
                     }
+                    if (i > 0 && d.steps[i] == co::Verify::Step::Repair && d.steps[i - 1] == co::Verify::Step::Repair)
+                        CHECK(i > 1 && d.steps[i - 2] == co::Verify::Step::Check);
                 }
                 if (d.repairs == 0) CHECK(d.v.outcome() != co::Verify::Outcome::Repaired);
+                CHECK(d.v.repair_tries() <= co::Verify::kRepairTries);
                 if (d.v.outcome() == co::Verify::Outcome::InPlace) CHECK(d.repairs == 0);
             }
         }
@@ -747,4 +776,237 @@ TEST(cutout_check_over_the_guest_vsock)
     CHECK(res.ok);
     CHECK(adbd.command == "shell:" + co::check_command() + std::string(1, '\0'));
     CHECK(co::look(co::layout(res.output)) == co::Look::Missed);
+}
+
+namespace {
+
+// A run for run_verify() and await_framework(): each command's answers in
+// turn (the last one repeated; none: the command does not run), waits that
+// return at once (counted), the log's lines
+struct FakeRun {
+    std::vector<std::pair<std::string, std::vector<std::string>>> answers;  // command prefix, outputs
+    std::vector<std::string> commands, lines;
+    std::chrono::milliseconds waited{0};
+    int stop_after_waits = -1;   // the run stops at this wait
+    int stale_after_shells = -1;  // the framework starts again after this many commands
+    bool stopping = false;
+
+    co::Io io()
+    {
+        co::Io io;
+        io.shell = [this](const std::string& c, std::string& out, std::string& why) {
+            commands.push_back(c);
+            for (auto& [prefix, outs] : answers) {
+                if (c.rfind(prefix, 0) != 0) continue;
+                if (outs.empty()) break;
+                out = outs.front();
+                if (outs.size() > 1) outs.erase(outs.begin());
+                return true;
+            }
+            why = "no answer";
+            return false;
+        };
+        io.wait = [this](std::chrono::milliseconds d) {
+            if (stop_after_waits == 0) stopping = true;
+            if (stop_after_waits >= 0) stop_after_waits--;
+            waited += d;
+            return !stopping;
+        };
+        io.log = [this](const std::string& line) { lines.push_back(line); };
+        io.stopped = [this] { return stopping; };
+        io.stale = [this] { return stale_after_shells >= 0 && static_cast<int>(commands.size()) >= stale_after_shells; };
+        return io;
+    }
+    int count(const std::string& command) const
+    {
+        return static_cast<int>(std::count(commands.begin(), commands.end(), command));
+    }
+};
+
+bool starts(const std::string& s, const std::string& prefix) { return s.rfind(prefix, 0) == 0; }
+bool ends(const std::string& s, const std::string& suffix)
+{
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+}  // namespace
+
+TEST(cutout_run_verify_lines)
+{
+    using Outcome = co::Verify::Outcome;
+    const std::string bad = check_output(kDisplay171, kWindowNone, kStatus60, kRotation0);
+    const std::string good = check_output(kDisplay171, kWindow171, kStatus171, kRotation0);
+    const std::string check = co::check_command(), repair = co::kRepairCommand;
+    {
+        // a good boot: one check, one line, nothing changed
+        FakeRun r;
+        r.answers = {{check, {good}}};
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::InPlace);
+        CHECK(r.commands == std::vector<std::string>{check});
+        REQUIRE(r.lines.size() == 1u);
+        CHECK(starts(r.lines[0], "guest cutout: the window manager and the status bar have it (display 171, window "
+                                 "manager has it, status bar 171, rotation 0; 1 checks, "));
+        CHECK(ends(r.lines[0], " s after the boot completed)"));
+    }
+    {
+        // a bad boot: exactly one repair, then one "repaired" line
+        FakeRun r;
+        r.answers = {{check, {bad, bad, good}}, {repair, {""}}};
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::Repaired);
+        CHECK(r.commands == (std::vector<std::string>{check, check, repair, check}));
+        REQUIRE(r.lines.size() == 2u);
+        CHECK(r.lines[0] == "guest cutout: the window manager missed it (display 171, window manager none, status "
+                            "bar 60, rotation 0): the framework's overlays applied again (cmd activity update-appinfo "
+                            "0 android)");
+        CHECK(starts(r.lines[1], "guest cutout: the window manager missed it, repaired (display 171, window manager "
+                                 "has it, status bar 171, rotation 0; 3 checks, "));
+        CHECK(r.waited == co::Verify::kConfirm + co::Verify::kRepairPoll);
+    }
+    {
+        // the window manager has it, SystemUI's status bar is short (an
+        // overlay change it missed): the same repair
+        FakeRun r;
+        const std::string short_bar = check_output(kDisplay171, kWindow171, kStatus60, kRotation0);
+        r.answers = {{check, {short_bar, short_bar, good}}, {repair, {""}}};
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::Repaired);
+        CHECK(r.count(repair) == 1);
+    }
+    {
+        // the repair command does not run: tried once more, and the line
+        // says so; nothing claims a repair
+        FakeRun r;
+        r.answers = {{check, {bad, bad, good}}, {repair, {}}};
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::RepairNotRun);
+        CHECK(r.count(repair) == co::Verify::kRepairTries && r.count(check) == 2);
+        REQUIRE(r.lines.size() == 4u);
+        CHECK(starts(r.lines[0], "guest cutout: the window manager missed it (display 171, window manager none"));
+        CHECK(r.lines[1] == "guest cutout: the repair did not run: no answer" && r.lines[2] == r.lines[1]);
+        CHECK(starts(r.lines[3], "guest cutout: the window manager missed it, the repair did not run (display 171, "
+                                 "window manager none"));
+        for (const auto& l : r.lines) CHECK(l.find("repaired") == std::string::npos);
+    }
+    {
+        // the run stops during a wait: no line, nothing more run
+        FakeRun r;
+        r.answers = {{check, {bad}}, {repair, {""}}};
+        r.stop_after_waits = 0;
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::Pending);
+        CHECK(r.commands == std::vector<std::string>{check} && r.lines.empty());
+    }
+    {
+        // the framework starts again during the check: it ends at once,
+        // with no line and no repair (its own check follows)
+        FakeRun r;
+        r.answers = {{check, {bad}}, {repair, {""}}};
+        r.stale_after_shells = 1;
+        CHECK(co::run_verify(r.io(), "the boot completed") == Outcome::Pending);
+        CHECK(r.count(repair) == 0 && r.lines.empty());
+    }
+    {
+        // checks that do not run: tried a few times, never repaired on them
+        FakeRun r;
+        CHECK(co::run_verify(r.io(), "the restarted framework enabled the screen") == Outcome::Unread);
+        CHECK(r.count(check) == co::Verify::kUnreadChecks && r.count(repair) == 0);
+        REQUIRE(r.lines.size() == 1u);
+        CHECK(ends(r.lines[0], " s after the restarted framework enabled the screen)"));
+    }
+}
+
+TEST(cutout_framework_restart)
+{
+    const std::string cmd = co::framework_command();
+    CHECK(cmd == "dumpsys window windows 2>/dev/null | grep -m1 -o 'mSystemBooted=[a-z]* mDisplayEnabled=[a-z]*'");
+    CHECK(co::framework_booted("mSystemBooted=true mDisplayEnabled=true\n"));
+    CHECK(co::framework_booted("mSystemBooted=true mDisplayEnabled=true\r\n"));
+    CHECK(!co::framework_booted("mSystemBooted=true mDisplayEnabled=false\n"));
+    CHECK(!co::framework_booted("mSystemBooted=false mDisplayEnabled=false\n"));
+    CHECK(!co::framework_booted(""));
+    {
+        // no window manager yet, then one that has not enabled the screen,
+        // then one that has: polled until then
+        FakeRun r;
+        r.answers = {{cmd,
+                      {"", "mSystemBooted=false mDisplayEnabled=false\n", "mSystemBooted=true mDisplayEnabled=false\n",
+                       "mSystemBooted=true mDisplayEnabled=true\n"}}};
+        CHECK(co::await_framework(r.io()) == co::Await::Booted);
+        CHECK(r.count(cmd) == 4 && r.waited == 3 * co::kFrameworkPoll);
+    }
+    {
+        // never: bounded
+        FakeRun r;
+        r.answers = {{cmd, {"mSystemBooted=false mDisplayEnabled=false\n"}}};
+        CHECK(co::await_framework(r.io()) == co::Await::TimedOut);
+        CHECK(r.count(cmd) == co::kFrameworkPolls);
+        CHECK(r.waited == (co::kFrameworkPolls - 1) * co::kFrameworkPoll);
+        FakeRun none;  // the shell never answers
+        CHECK(co::await_framework(none.io()) == co::Await::TimedOut && none.count(cmd) == co::kFrameworkPolls);
+    }
+    {
+        // another start meanwhile, the run's stop
+        FakeRun r;
+        r.answers = {{cmd, {"mSystemBooted=false mDisplayEnabled=false\n"}}};
+        r.stale_after_shells = 2;
+        CHECK(co::await_framework(r.io()) == co::Await::Restarted && r.count(cmd) == 2);
+        FakeRun s;
+        s.answers = {{cmd, {"mSystemBooted=false mDisplayEnabled=false\n"}}};
+        s.stop_after_waits = 1;
+        CHECK(co::await_framework(s.io()) == co::Await::Stopped && s.count(cmd) == 2);
+    }
+}
+
+TEST(cutout_run_verify_over_the_guest_vsock)
+{
+    // the steps over guest_shell(), each command a connection of its own to
+    // a scripted adbd: a bad boot's two checks, one repair, a good check
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    std::atomic<bool> cancel{false};
+    const std::string bad = check_output(kDisplay171, kWindowNone, kStatus60, kRotation0);
+    const std::string good = check_output(kDisplay171, kWindow171, kStatus171, kRotation0);
+    std::vector<std::string> opened;
+    int checks = 0;
+    const auto answer = [&](const std::string& open) {
+        opened.push_back(open);
+        if (open == "shell:" + co::check_command() + std::string(1, '\0')) return ++checks <= 2 ? bad : good;
+        return std::string();
+    };
+    co::Io io;
+    io.shell = [&](const std::string& c, std::string& out, std::string& why) {
+        return guest_shell(rig.vsock, vs::kAdbGuestPort, c, std::chrono::milliseconds(10000), cancel, &out, &why);
+    };
+    io.wait = [](std::chrono::milliseconds) { return true; };
+    std::vector<std::string> lines;
+    std::mutex lines_mu;
+    io.log = [&](const std::string& l) {
+        std::lock_guard lock(lines_mu);
+        lines.push_back(l);
+    };
+    io.stopped = [&] { return cancel.load(); };
+    io.stale = [] { return false; };
+    std::atomic<bool> done{false};
+    co::Verify::Outcome outcome = co::Verify::Outcome::Pending;
+    std::thread t([&] {
+        outcome = co::run_verify(io, "the boot completed");
+        done.store(true);
+    });
+    const auto limit = Clock::now() + std::chrono::seconds(30);
+    auto adbd = std::make_unique<FakeAdbd>();
+    adbd->answer = answer;
+    while (!done.load() && Clock::now() < limit) {
+        if (adbd->step(rig.g)) {
+            adbd = std::make_unique<FakeAdbd>();
+            adbd->answer = answer;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    if (!done.load()) cancel.store(true);
+    t.join();
+    CHECK(outcome == co::Verify::Outcome::Repaired);
+    const std::string repair = "shell:" + std::string(co::kRepairCommand) + std::string(1, '\0');
+    CHECK(std::count(opened.begin(), opened.end(), repair) == 1);
+    CHECK(opened.size() == 4u && checks == 3);
+    REQUIRE(lines.size() == 2u);
+    CHECK(starts(lines[0], "guest cutout: the window manager missed it (display 171, window manager none, status bar "
+                           "60, rotation 0): the framework's overlays applied again"));
+    CHECK(starts(lines[1], "guest cutout: the window manager missed it, repaired (display 171, window manager has it"));
 }

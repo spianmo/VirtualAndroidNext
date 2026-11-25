@@ -30,11 +30,16 @@
 // housing. So every boot whose overlays are in effect is checked once its
 // boot completed, and a miss is repaired once by applying the framework's
 // overlays again (kRepairCommand), which tells the window manager as well;
-// neither leaves anything in the guest. Pure logic here; the extension
-// runs it (android_extension.cpp).
+// neither leaves anything in the guest. A restart of the guest's framework
+// in the same boot (its clipboard monitor connects again; no second boot
+// completed) takes the same path: it is checked in the same way once its
+// window manager enabled the screen (await_framework). The logic and the
+// steps over a guest shell are here (run_verify, Io); the extension gives
+// them the guest's adbd and its run (android_extension.cpp).
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -163,8 +168,9 @@ std::string describe(const Layout& l);
 
 // The steps after the boot completed: a check at once; a miss checked
 // again kConfirm later (the cutout may still be on its way) and then
-// repaired once, after which it is checked every kRepairPoll until it
-// holds, kRepairChecks times at most; a status bar not laid out yet
+// repaired once (a repair command that did not run tried again kRepairPoll
+// later, kRepairTries times at most), after which it is checked every
+// kRepairPoll until it holds, kRepairChecks times at most; a status bar not laid out yet
 // checked every kBarPoll, kBarChecks times at most (before and after a
 // repair together); a display with no cutout checked kNoneChecks times
 // kNoneWait apart, an unread output kUnreadChecks times. Every path ends
@@ -176,11 +182,12 @@ public:
         Step step = Step::Check;
         std::chrono::milliseconds wait{0};  // before the step
     };
-    enum class Outcome { Pending, InPlace, NoCutout, Repaired, NotRepaired, NoStatusBar, Unread };
+    enum class Outcome { Pending, InPlace, NoCutout, Repaired, NotRepaired, RepairNotRun, NoStatusBar, Unread };
 
     static constexpr std::chrono::milliseconds kConfirm{2000};
     static constexpr std::chrono::milliseconds kRepairPoll{1000};
     static constexpr int kRepairChecks = 15;
+    static constexpr int kRepairTries = 2;
     static constexpr std::chrono::milliseconds kBarPoll{2000};
     static constexpr int kBarChecks = 45;
     static constexpr std::chrono::milliseconds kNoneWait{2000};
@@ -190,10 +197,11 @@ public:
 
     Next first() const { return {}; }
     Next checked(Look look);  // after a Check
-    Next repaired();          // after the Repair ran (whether or not its command succeeded)
+    Next repaired(bool ran);  // after a Repair step: whether its command ran
     Outcome outcome() const { return outcome_; }
     bool repairing() const { return repaired_; }
     int checks() const { return checks_; }
+    int repair_tries() const { return tries_; }  // repair commands that did not run
 
 private:
     Next done(Outcome o);
@@ -205,8 +213,45 @@ private:
     int unread_ = 0;
     int after_ = 0;
     int bar_ = 0;
+    int tries_ = 0;
 };
 
 const char* name(Verify::Outcome o);
+
+// ---- the steps over the guest's shell ----
+
+// What run_verify() and await_framework() need of a run (all set)
+struct Io {
+    // one guest shell command (uid shell): true with its output, false with
+    // the reason (also when the run stops)
+    std::function<bool(const std::string& command, std::string& out, std::string& why)> shell;
+    // a wait: false when the run stops first
+    std::function<bool(std::chrono::milliseconds)> wait;
+    std::function<void(const std::string& line)> log;
+    std::function<bool()> stopped;  // the run stops
+    std::function<bool()> stale;    // the guest's framework started again since the steps began
+};
+
+// The check (Verify's steps over io): "guest cutout: ..." lines in io.log,
+// one before a repair (and one for a repair command that did not run), one
+// with the outcome, the last check's values, the checks and the seconds
+// since `since` ("the boot completed"). Pending, with no line, when the run
+// stops or the framework starts again first.
+Verify::Outcome run_verify(const Io& io, const std::string& since);
+
+// A restart of the guest's framework: its window manager's boot flags
+// (dumpsys window windows), "mSystemBooted=true mDisplayEnabled=true" once
+// it enabled the screen, as the boot completes
+std::string framework_command();
+bool framework_booted(const std::string& output);
+
+enum class Await { Booted, Restarted, Stopped, TimedOut };
+inline constexpr std::chrono::milliseconds kFrameworkPoll{2000};
+inline constexpr int kFrameworkPolls = 300;  // 10 minutes
+
+// framework_command() at once and then every kFrameworkPoll until the
+// framework booted, kFrameworkPolls times at most; Restarted when it
+// started again meanwhile (io.stale), Stopped when the run stops
+Await await_framework(const Io& io);
 
 }  // namespace van::runtime::android::cutout

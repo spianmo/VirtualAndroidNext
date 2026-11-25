@@ -3,7 +3,8 @@
 // "clipboard" as EmulatorClipboardMonitor (API 33+) uses it: le32 length
 // and UTF-8 text both ways, the host text on connect, no echoes; each side's
 // text compared with what that side holds (a host text sent to the monitor
-// is the guest's clip: API 37 sends no echo of it).
+// is the guest's clip: API 37 sends no echo of it); each connection an
+// event to the host (the guest's framework started).
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,6 +88,24 @@ TEST(no_echoes_either_way)
     rig.services.clipboard_from_host("from guest");
     CHECK(messages(*p).empty());
     CHECK(rig.host.get(&RecordingHost::clipboard) == std::vector<std::string>{"from guest"});
+}
+
+TEST(each_connection_an_event)
+{
+    Rig rig;
+    CHECK(rig.host.get(&RecordingHost::events).empty());
+    auto p = rig.clip();
+    REQUIRE(p);
+    p->write(protocol::le32_message("copied"));
+    CHECK(rig.host.get(&RecordingHost::events) == std::vector<VanGuestEvent>{VAN_GUEST_EVENT_CLIPBOARD_CONNECTED});
+    // the framework's restart: the old monitor's pipe closes, a new one connects
+    p.reset();
+    auto q = rig.clip();
+    REQUIRE(q);
+    CHECK(rig.host.get(&RecordingHost::events) ==
+          (std::vector<VanGuestEvent>{VAN_GUEST_EVENT_CLIPBOARD_CONNECTED, VAN_GUEST_EVENT_CLIPBOARD_CONNECTED}));
+    // nothing changes the guest's status
+    CHECK(!rig.services.guest_status().boot_completed && rig.services.guest_status().boots == 0u);
 }
 
 TEST(host_text_delivered)
