@@ -9,11 +9,14 @@
 // runtime's 1 by the shell, another writer's: root's, as on the build
 // server, or an app's such as the guest's Settings, an unknown writer);
 // the worker with a scripted shell in place of the guest's adbd (which
-// keeps the value and its writer as SettingsProvider does and runs a
-// decision as one command): nothing before the boot completed; never
+// keeps the value and its writer as SettingsProvider does, prints its row
+// with or without the fields after its value, and runs a decision as one
+// command, its write only where the command's own case pattern matches
+// the row): nothing before the boot completed; never
 // chosen reads nothing; the guest's keyboard writes 1 over the image's 0
 // and leaves any 1; the host's writes 0 only over the shell's 1 and
-// leaves the user's 1 and any 0; another writer's 1 right after a
+// leaves the user's 1 and any 0, also on a row without a default (its
+// line ending at its value); another writer's 1 right after a
 // decision's command is left; changes coalesce (before the boot, and
 // while a command runs: only the last one is applied after it); an adbd
 // that is not up yet, one that does not answer, a write the guest refuses
@@ -21,6 +24,8 @@
 // (each try decided anew) and logged, then given up until the next
 // change; a change during a retry's wait takes over at once; a stop in
 // the middle of a decision ends it within 1 s and nothing runs after it.
+#include <fnmatch.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -48,14 +53,39 @@ const std::string kGuest =
     "v=$(settings get secure show_ime_with_hard_keyboard); printf '%s\\n%s\\n' \"$v\" \"$l\"; "
     "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then settings put secure show_ime_with_hard_keyboard 1 && settings get "
     "secure show_ime_with_hard_keyboard; fi";
-// The host's: its 0 only over 1 on a line of the shell's (the line read last)
+// The host's: its 0 only over 1 on a line of the shell's (the line read
+// last), the value its last field or followed by others
 const std::string kHost =
     "v=$(settings get secure show_ime_with_hard_keyboard); "
     "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '); "
-    "printf '%s\\n%s\\n' \"$v\" \"$l\"; if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:com.android.shell value:1 '*) "
+    "printf '%s\\n%s\\n' \"$v\" \"$l\"; if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:com.android.shell value:1'|"
+    "*' pkg:com.android.shell value:1 '*) "
     "settings put secure show_ime_with_hard_keyboard 0 && settings get secure show_ime_with_hard_keyboard;; esac; fi";
 constexpr const char* kSettings = "com.android.settings";
 const std::string kRefused = "Error: no permission WRITE_SECURE_SETTINGS";
+
+// The host's decision's write condition as the guest's shell applies it:
+// the command's own case patterns (`case "$l" in <p>|<p>) ...`, each a
+// glob with quoted literal parts) against the setting's line
+bool host_case_matches(const std::string& command, const std::string& line)
+{
+    const std::string in = "case \"$l\" in ";
+    const size_t at = command.find(in);
+    if (at == std::string::npos) return false;
+    const size_t end = command.find(") ", at);
+    if (end == std::string::npos) return false;
+    const std::string patterns = command.substr(at + in.size(), end - at - in.size());
+    size_t from = 0;
+    for (;;) {
+        const size_t bar = patterns.find('|', from);
+        std::string glob;
+        for (char c : patterns.substr(from, bar == std::string::npos ? std::string::npos : bar - from))
+            if (c != '\'') glob += c;
+        if (::fnmatch(glob.c_str(), line.c_str(), 0) == 0) return true;
+        if (bar == std::string::npos) return false;
+        from = bar + 1;
+    }
+}
 
 // The guest as the worker sees it: each command recorded, answered from
 // the script or, without one, as the guest's shell runs a decision (the
@@ -78,6 +108,9 @@ struct FakeGuest {
     bool released = false;
     std::string value = "0";        // the image's own (API 37.0)
     std::string package = "android";
+    // the row's fields after its value (none: a row without a default, as
+    // after `settings delete` and the shell's writes since)
+    std::string tail = " default:0 defaultSystemSet:true";
     // after the nth command's answer (another writer), with the lock held
     std::function<void(size_t n)> after;
     // writes the guest refuses (settings put's error instead of the read-back)
@@ -135,12 +168,10 @@ struct FakeGuest {
     {
         if (command != kGuest && command != kHost) return "?\n";
         std::string out = value + "\n";
-        if (value != "null") {
-            out += "_id:115 name:show_ime_with_hard_keyboard pkg:" + package + " value:" + value +
-                   " default:0 defaultSystemSet:true";
-        }
-        out += "\n";
-        const bool write = command == kGuest ? value != "1" : value == "1" && package == "com.android.shell";
+        std::string line;
+        if (value != "null") line = "_id:115 name:show_ime_with_hard_keyboard pkg:" + package + " value:" + value + tail;
+        out += line + "\n";
+        const bool write = command == kGuest ? value != "1" : value == "1" && host_case_matches(command, line);
         if (!write) return out;
         if (refuse > 0) {
             refuse--;
@@ -561,6 +592,61 @@ TEST(unknown_writer_left)
     CHECK(guest.sent() == (std::vector<std::string>{kHost}));
     CHECK(logs.has("its 1 was set by an unknown writer, not the runtime"));
     w.stop();
+}
+
+// A row without a default (dumpsys prints its fields up to its value, as
+// after `settings delete` and the shell's writes since; API 37.0 r6): the
+// host's keyboard still undoes the shell's 1 and leaves another writer's,
+// the guest's writes 1 over the 0
+TEST(a_row_without_a_default)
+{
+    FakeGuest guest;
+    Logs logs;
+    {
+        std::lock_guard lock(guest.mu);
+        guest.tail = "";
+    }
+    guest.set("1", "com.android.shell");
+    GuestKeyboard w(options(guest, logs), Keyboard::host);
+    w.ready();
+    REQUIRE(w.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost}));
+    CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 0 (the host's keyboard; the runtime's 1 undone)"));
+    w.set(Keyboard::guest);
+    REQUIRE(w.idle_within(5000ms));
+    CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
+    w.set(Keyboard::host);
+    REQUIRE(w.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kHost, kGuest, kHost}));
+    CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
+    // the field after the value that the first write after a delete leaves
+    {
+        std::lock_guard lock(guest.mu);
+        guest.tail = " notPreservedInRestore";
+    }
+    w.set(Keyboard::guest);
+    REQUIRE(w.idle_within(5000ms));
+    w.set(Keyboard::host);
+    REQUIRE(w.idle_within(5000ms));
+    CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
+    // another writer's 1 on such a row: left
+    {
+        std::lock_guard lock(guest.mu);
+        guest.tail = "";
+    }
+    guest.set("1", "root");
+    w.set(Keyboard::guest);
+    REQUIRE(w.idle_within(5000ms));
+    w.set(Keyboard::host);
+    REQUIRE(w.idle_within(5000ms));
+    CHECK_EQ(guest.now(), std::string("1 by root"));
+    const auto c = w.counts();
+    CHECK_EQ(c.failed, 0u);
+    CHECK_EQ(c.writes, 5u);
+    CHECK(!logs.has("not applied after"));
+    w.stop();
+    if (rt_test::failures()) logs.dump();
 }
 
 // A decision the guest never answers: given up after its tries, nothing

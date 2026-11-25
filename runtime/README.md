@@ -1066,11 +1066,13 @@ client's messages and a shell command over a guest's vsock driver with a
 scripted adbd (refused, silent and cancelled too); `runtime-guest-keyboard`
 (unit) the keyboard's decision on the setting's value and writer, its
 commands and the parse of their output, and the worker on a scripted
-shell (nothing before the boot, never chosen reading nothing, the user's
-own 1 left by both keyboards, another writer's 1 right after a
-decision's command left, retries and give-ups logged, a lost answer
-decided anew, coalesced changes, a change during a retry's wait, a stop
-in the middle of a decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
+shell that writes where the command's own case pattern matches the
+setting's row (nothing before the boot, never chosen reading nothing,
+the user's own 1 left by both keyboards, the shell's 1 undone on a row
+without a default, another writer's 1 right after a decision's command
+left, retries and give-ups logged, a lost answer decided anew, coalesced
+changes, a change during a retry's wait, a stop in the middle of a
+decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
 its own) extension inits that fail after and before they made the run's
 keyboard worker, with keyboard changes from two threads after each
 reaching no worker of a failed init (under AddressSanitizer on the build
@@ -1132,15 +1134,17 @@ show_ime_with_hard_keyboard`) and the setting's line of `dumpsys settings
 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '` (user 0's
 secure table), prints both, and only where the decision's condition holds
 in the guest then (the guest's keyboard: the value is not 1, read last;
-the host's: it is 1 on a line of `pkg:com.android.shell value:1`, the
-line read last) runs `settings put ... && settings get ...`, whose
-read-back must be the value written; a try whose answer was lost decides
-anew. A user's own `adb shell settings put` is the shell's too, so the
-host's keyboard sets such a 1 back to 0; a shell write of the same value
-over another writer's 1 makes it the shell's, so the runtime never
-writes 1 over a 1; and another writer's change in the fraction of a
-second between the command's last read and its put is still written over
-(Android's settings have no compare-and-set).
+the host's: it is 1 on a line of `pkg:com.android.shell value:1`, at the
+line's end, as on a row without a default (after a `settings delete`),
+or before a space, the line read last) runs `settings put ... &&
+settings get ...`, whose read-back must be the value written; a try
+whose answer was lost decides anew. A user's own `adb shell settings
+put` is the shell's too, so the host's keyboard sets such a 1 back to 0;
+a shell write of the same value over another writer's 1 makes it the
+shell's, so the runtime never writes 1 over a 1; and another writer's
+change in the fraction of a second between the command's last read and
+its put is still written over (Android's settings have no
+compare-and-set).
 
 One worker per run (`android/guest_keyboard.h`), started once the boot
 completed: it gets changes from the end of an init that succeeded to the

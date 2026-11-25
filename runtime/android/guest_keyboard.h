@@ -85,7 +85,8 @@ KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now);
 // keyboard (unset runs none): the value and its dumpsys line, one line
 // each, then, where keyboard_step()'s condition holds in the guest (the
 // guest's: a value that is not 1; the host's: 1 on a line that names the
-// shell), the write and its read-back as a third line
+// shell, "pkg:com.android.shell value:1" at the line's end or before a
+// space), the write and its read-back as a third line
 std::string decision_command(Keyboard want);
 // A decision's output: the setting before it, and the value read back
 // after its write (none when it wrote nothing)

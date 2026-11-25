@@ -110,6 +110,9 @@ std::string decision_command(Keyboard want)
     auto put = [&name](const char* value) {
         return "settings put secure " + name + " " + value + " && settings get secure " + name;
     };
+    // the shell's 1 on the line: the line's last field (a row without a
+    // default ends at its value) or one followed by others
+    const std::string shells = "*' pkg:" + std::string(kShellPackage) + " value:1";
     switch (want) {
     case Keyboard::unset:
         return {};
@@ -118,8 +121,8 @@ std::string decision_command(Keyboard want)
         return line + get + show + "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then " + put("1") + "; fi";
     case Keyboard::host:
         // the writer read last, right before the put
-        return get + line + show + "if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:" + std::string(kShellPackage) +
-               " value:1 '*) " + put("0") + ";; esac; fi";
+        return get + line + show + "if [ \"$v\" = 1 ]; then case \"$l\" in " + shells + "'|" + shells + " '*) " +
+               put("0") + ";; esac; fi";
     }
     return {};
 }
