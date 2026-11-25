@@ -287,14 +287,21 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   calls every enable still on off and ends a request still open when a
   run ends (runtime/README.md, Host bridges).
   Through the guest's adbd the Android extension makes the guest changes
-  the user approved (runtime/README.md, Guest settings, their one list),
-  each where the guest's data does not have it yet: with the host's
-  network Settings.Global `captive_portal_mode` 0 (and the Wi-Fi's saved
-  network joined again where validation had disabled it and the join
-  changes nothing else of it), with the host's vibration Settings.System
-  `vibrate_input_devices` 1 and the keyboard haptics overlay (a resource
-  overlay of LatinIME, in the guest's data); the image itself is never
-  changed.
+  the user approved (runtime/README.md, Guest settings, their one list):
+  each where the guest's data does not have it yet, and kept, with the
+  host's network Settings.Global `captive_portal_mode` 0 (and the Wi-Fi's
+  saved network joined again where validation had disabled it and the
+  join changes nothing else of it), with the host's vibration
+  Settings.System `vibrate_input_devices` 1 and the keyboard haptics
+  overlay (a resource overlay of LatinIME, in the guest's data); on a boot
+  that names them the display cutout's two emulation overlays
+  (`com.android.internal.display.cutout.emulation.emu01`,
+  `com.android.systemui.emulation.pixel_8_pro`), enabled early in it, at
+  most one more guest boot where they came too late for it, and turned off
+  early in a later boot that names none (the one record on the host,
+  `<instance>/guest-cutout`), with `cmd activity update-appinfo 0 android`
+  where the window manager or the status bar missed the cutout. The image
+  itself is never changed.
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and
