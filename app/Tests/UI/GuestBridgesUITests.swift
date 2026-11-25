@@ -145,7 +145,7 @@ final class GuestBridgesUITests: XCTestCase {
         XCTAssertTrue(battery.ok, "dumpsys battery has level \(want.level), AC powered \(want.ac) "
                       + "(UIDevice: \(level), \(batteryState.rawValue)): \(battery.last)")
 
-        // vibration: the runtime's vibration setting (one of its two guest
+        // vibration: the runtime's vibration setting (one of its guest
         // settings), then a guest vibration to the app's haptics
         let setting = GuestAdb.poll(port: port, "settings get system vibrate_input_devices", timeout: 240,
                                     interval: 5) { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "1" }
