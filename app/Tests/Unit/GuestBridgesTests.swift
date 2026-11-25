@@ -8,7 +8,9 @@
 // V swapped); the synthetic camera's frame (its bars decode to the colours
 // the UI test looks for) and its frames pushed after the guest's start and
 // none after its stop; the ring adapters (S16 interleaved to float with
-// silence for what the ring lacks; the microphone's tone); the decision
+// silence for what the ring lacks; the microphone's tone; the Simulator's
+// microphone at real time by the host's clock, also when timer fires
+// coalesce, and after a stall only its last 100 ms); the decision
 // before a boot (what to ask, the plan, the fingerprint's finger; the
 // Speaker, Motion and Vibration switches off); the van_vm_host a plan
 // makes (module VanVMTypes: van/vm.h's types) and its callbacks reaching
@@ -394,6 +396,41 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(a[0], 0)
         XCTAssertEqual(a[24], a[25], "both channels")
         XCTAssertEqual(a.map { abs(Int($0)) }.max() ?? 0, 16383, accuracy: 2)
+    }
+
+    /// The Simulator's microphone at real time by the host's clock: timer
+    /// fires that came late or coalesced under load still write every
+    /// frame due, in buffers of at most 20 ms, the tone continuous; a gap
+    /// past 100 ms writes the last 100 ms of it
+    func testSyntheticMicrophoneKeepsRealTime() {
+        let ms: UInt64 = 1_000_000
+        let start: UInt64 = 5_000 * ms
+        let mic = SyntheticMicrophone(rate: 48000, channels: 2, startNs: start)
+        var got: [Int16] = []
+        var sizes: [Int] = []
+        func tick(_ at: UInt64) -> Int {
+            mic.tick(nowNs: start + at * ms) { pcm, n in
+                got.append(contentsOf: UnsafeBufferPointer(start: pcm, count: n * 2))
+                sizes.append(n)
+                return n
+            }
+        }
+        XCTAssertEqual(tick(0), 0, "nothing due at the start")
+        XCTAssertEqual(tick(20), 960)
+        // three fires coalesced into one at 80 ms
+        XCTAssertEqual(tick(80), 2880, "every frame due since the last")
+        XCTAssertEqual(tick(80), 0)
+        XCTAssertEqual(tick(100), 960)
+        XCTAssertEqual(got.count / 2, 4800, "100 ms of frames at 100 ms")
+        XCTAssertLessThanOrEqual(sizes.max() ?? 0, 960, "buffers of at most 20 ms")
+        // the tone continuous across the buffers (300 Hz at 0.1 of full scale: a step of at most 129)
+        let left = stride(from: 0, to: got.count, by: 2).map { Int(got[$0]) }
+        XCTAssertLessThanOrEqual(zip(left, left.dropFirst()).map { abs($1 - $0) }.max() ?? 0, 130)
+        XCTAssertEqual(left.map(abs).max() ?? 0, 3276, accuracy: 2)
+        // a stall of 1 s: the last 100 ms of it, the rest dropped
+        XCTAssertEqual(tick(1100), 4800)
+        XCTAssertEqual(mic.dropped, 43200)
+        XCTAssertEqual(tick(1120), 960, "real time again after it")
     }
 
     // ---- the decision before a boot ----

@@ -16,7 +16,8 @@
 //    ring lacks is silence.
 //  * Microphone: an input tap converts to S16 interleaved at the stream's
 //    rate and channels (AVAudioConverter) and pushes it; what the ring has
-//    no room for is dropped. In the Simulator it is a 300 Hz tone unless the
+//    no room for is dropped. In the Simulator it is a 300 Hz tone at real
+//    time by the host's clock (SyntheticMicrophone) unless the
 //    launch argument -VANSimulatorMic YES asks for the Mac's microphone
 //    (without the Mac's microphone permission for the Simulator, Core
 //    Audio's input hangs and aborts the process).
@@ -65,7 +66,6 @@ final class AudioBridge: @unchecked Sendable {
     private var speakerEngine: AVAudioEngine?
     private var micEngine: AVAudioEngine?
     private var syntheticMic: DispatchSourceTimer?
-    private var syntheticPhase = 0.0
     // what runs (queue): each direction's stream, the session's state
     private var runningSpeaker: Stream?
     private var runningMic: Stream?
@@ -367,15 +367,14 @@ final class AudioBridge: @unchecked Sendable {
         let counters = self.counters
         if microphoneSynthetic {
             counters.started(speaker: false)
+            let mic = SyntheticMicrophone(rate: s.rate, channels: s.channels, startNs: DispatchTime.now().uptimeNanoseconds)
             let t = DispatchSource.makeTimerSource(queue: queue)
             t.schedule(deadline: .now(), repeating: .milliseconds(20))
-            t.setEventHandler { [weak self] in
-                guard let self else { return }
-                var buf = [Int16](repeating: 0, count: s.rate / 50 * s.channels)
-                buf.withUnsafeMutableBufferPointer { b in
-                    Self.tone(into: b.baseAddress!, frames: s.rate / 50, channels: s.channels, rate: s.rate, hz: 300,
-                              amplitude: 0.1, phase: &self.syntheticPhase)
-                    counters.taken(sink.audioWrite(b.baseAddress!, frames: s.rate / 50, channels: s.channels))
+            t.setEventHandler {
+                mic.tick(nowNs: DispatchTime.now().uptimeNanoseconds) { pcm, frames in
+                    let taken = sink.audioWrite(pcm, frames: frames, channels: s.channels)
+                    counters.taken(taken)
+                    return taken
                 }
             }
             t.resume()
@@ -452,6 +451,63 @@ final class AudioBridge: @unchecked Sendable {
 #else
         _ = wasActive
 #endif
+    }
+}
+
+/// The Simulator's microphone (AudioBridge's queue only): a 300 Hz tone at
+/// real time by the host's clock, so timer fires that coalesce under load
+/// still deliver every frame due since the stream's start; after a gap
+/// longer than the runtime's ring (about 100 ms) only the last 100 ms of it
+/// are written, the rest dropped, as a real microphone's overrun
+final class SyntheticMicrophone: @unchecked Sendable {
+    let rate: Int
+    let channels: Int
+    /// At most this many frames a tick (100 ms)
+    let maxFrames: Int
+    private let startNs: UInt64
+    private var produced: Int64 = 0
+    private(set) var dropped: Int64 = 0
+    private var phase = 0.0
+    private var buffer: [Int16]
+
+    init(rate: Int, channels: Int, startNs: UInt64) {
+        self.rate = max(1, rate)
+        self.channels = max(1, channels)
+        self.startNs = startNs
+        maxFrames = max(1, self.rate / 10)
+        buffer = [Int16](repeating: 0, count: maxFrames * self.channels)
+    }
+
+    /// Writes the frames due at nowNs (the host's monotonic clock) in
+    /// buffers of 20 ms at most, through write (the frames the ring took);
+    /// the frames written
+    @discardableResult
+    func tick(nowNs: UInt64, _ write: (UnsafePointer<Int16>, Int) -> Int) -> Int {
+        guard nowNs > startNs else { return 0 }
+        let elapsed = nowNs - startNs, r = UInt64(rate)
+        let due = Int64(elapsed / 1_000_000_000 * r + elapsed % 1_000_000_000 * r / 1_000_000_000)
+        var owed = due - produced
+        guard owed > 0 else { return 0 }
+        if owed > Int64(maxFrames) {
+            dropped += owed - Int64(maxFrames)
+            produced += owed - Int64(maxFrames)
+            owed = Int64(maxFrames)
+        }
+        let n = Int(owed)
+        produced += owed
+        let chunk = max(1, rate / 50)
+        var done = 0
+        buffer.withUnsafeMutableBufferPointer { b in
+            let pcm = b.baseAddress!
+            AudioBridge.tone(into: pcm, frames: n, channels: channels, rate: rate, hz: 300, amplitude: 0.1,
+                             phase: &phase)
+            while done < n {
+                let m = min(chunk, n - done)
+                _ = write(pcm + done * channels, m)
+                done += m
+            }
+        }
+        return n
     }
 }
 

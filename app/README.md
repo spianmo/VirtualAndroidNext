@@ -128,7 +128,8 @@ against `van/vm.h`'s, iOS's axes and units as Android's, the synthetic
 gravity of each orientation, the legacy orientation's degrees, NV12 to
 NV21, the synthetic camera's frame and the colours its bars decode to, its
 frames after the guest's start and none after its stop, the audio ring
-adapters and the tone, the decision before a boot (what is asked, the
+adapters and the tone, the Simulator's microphone at real time with
+coalesced timer fires and after a stall, the decision before a boot (what is asked, the
 plan, the fingerprint's finger; Speaker, Motion and Vibration off), the
 `van_vm_host` of a plan and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
@@ -725,8 +726,10 @@ to the run in progress.
   buffer; after an interruption or a route change the engines that
   stopped start again, an engine's configuration change makes that engine
   again, a media services reset both. In the Simulator the microphone is
-  a 300 Hz tone unless `-VANSimulatorMic YES` (Debug builds) asks for the
-  Mac's. The guest settings' Statistics show the seconds
+  a 300 Hz tone at real time by the host's clock (`SyntheticMicrophone`:
+  a timer's late or coalesced fires still write every frame due, a gap
+  past 100 ms only its last 100 ms) unless `-VANSimulatorMic YES` (Debug
+  builds) asks for the Mac's. The guest settings' Statistics show the seconds
   of the guest's sound the speaker played since the start (its frames
   that were not silent; `GuestSession.soundSeconds`, read each second);
   `session.log` has each engine's starts, the frames pulled and taken at
