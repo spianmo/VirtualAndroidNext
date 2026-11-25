@@ -331,9 +331,13 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
         folder "install result" "install result (sheet)"; do
         set -- "$@" --attached "$files_test=$a"
     done
+    files_dark='GuestFilesUITests/testSheetAndBrowserDarkAtAnAccessibilitySize()'
+    for a in "settings sheet (dark, AX)" "browser root (dark, AX)" "folder (dark, AX)"; do
+        set -- "$@" --attached "$files_dark=$a"
+    done
     echo "== simulator-results"
     "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$result" --passed "$guest_test" \
-        --passed "$bridges_test" --passed "$files_test" "$@" --not-noted "$guest_test=no composition checked" \
+        --passed "$bridges_test" --passed "$files_test" --passed "$files_dark" "$@" --not-noted "$guest_test=no composition checked" \
         </dev/null || rc=1
 fi
 if [ "$location_set" = 1 ]; then

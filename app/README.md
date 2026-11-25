@@ -436,6 +436,7 @@ app/scripts/install-device.sh --configuration Debug     # Release also boots it
 app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
 app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <BasicDreams.apk>]
+    [--build-only | --prebuilt]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -463,7 +464,10 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <Basic
   picked copied into `tmp/uitest-picker` (a text file, a 64 MiB file and
   `--files-apk`'s APK, the image's own BasicDreams.apk, which the test
   compares with the guest's `/system/app` copy); the screenshots are exported to
-  `<output dir>/attachments/`. Installing the test build keeps the app's
+  `<output dir>/attachments/`. `--build-only` builds the app and its
+  runner for testing without the device, `--prebuilt` then runs that
+  build (`test-without-building`), so a shared iPhone is taken only for
+  the run. Installing the test build keeps the app's
   data. The iPhone's current keyboard must be one of Apple's: XCUITest
   types nothing on a keyboard extension, so with one the test fails
   where `android` is typed (the field keeps its hint).
@@ -653,7 +657,10 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   an update of BasicDreams in `/data/app` (`pm path`), the image's
   version put back after each (`pm uninstall-system-updates`);
   screenshots of each step (`VAN_UI_LANGUAGE=zh-Hans` for the Chinese
-  ones). The three tests
+  ones); a second launch in dark mode (`-VANAppearance dark`) at an
+  accessibility text size (Accessibility L) takes screenshots of the
+  sheet's Apps and File browser, the browser's root and the test's folder
+  with a file. The three tests
   allow a permission prompt if one shows (`GuestStart`). `test.sh` then
   reads the result bundle (`scripts/check-ui-results.py`): the run fails
   unless the three passed, not skipped, with every screenshot and no

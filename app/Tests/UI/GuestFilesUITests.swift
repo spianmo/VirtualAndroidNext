@@ -33,8 +33,11 @@
 // replaces the image's BasicDreams (pm path in /data/app; the result's
 // alert: a screenshot); back on the sheet, Install APK… installs the
 // picked APK again (the result row: a screenshot). Then the test's folder
-// is removed and BasicDreams is the image's again. The guest's state is
-// read through its adb forward (GuestAdb). Each wait is bounded.
+// is removed and BasicDreams is the image's again. A second launch in dark
+// mode at an accessibility text size takes screenshots of the sheet's Apps
+// and File browser, the browser's root and the test's folder with a file.
+// The guest's state is read through its adb forward (GuestAdb). Each wait
+// is bounded.
 import Foundation
 import XCTest
 
@@ -280,6 +283,59 @@ final class GuestFilesUITests: XCTestCase {
         _ = try sh("rm -rf \(folder); pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
         XCTAssertEqual(try sh("ls -d \(folder) 2>/dev/null; true"), "", "the test's folder removed")
         element(app, "guest.settings.done").tap()
+    }
+
+    /// The sheet's Apps and File browser, the browser's root and a folder
+    /// with a file, in dark mode (the app's -VANAppearance) at an
+    /// accessibility text size: screenshots of the layouts that stack
+    /// there ("From Files" under Install APK…, a file's size and date on
+    /// lines of their own)
+    @MainActor
+    func testSheetAndBrowserDarkAtAnAccessibilitySize() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-VANAdbPort", String(port), "-VANPanelIdleSeconds", "0", "-VANAppearance", "dark",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
+        app.launch()
+        _ = GuestStart.start(app)
+        XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
+        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
+                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
+        XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
+        // the test's folder in Download with a file (earlier runs' removed)
+        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder) && "
+                   + "echo 'VirtualAndroidNext files test' > \(folder)/\(Self.text)")
+
+        // the sheet, scrolled to its Apps and File browser
+        openSettings(app)
+        let files = element(app, "guest.settings.files")
+        let installApk = element(app, "guest.settings.installApk")
+        let sheet = app.collectionViews.firstMatch
+        for _ in 0..<8 where !(files.waitForExistence(timeout: 2) && files.isHittable) {
+            guard sheet.exists else { break }
+            sheet.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(files.isHittable, "File browser's Internal storage on screen")
+        XCTAssertTrue(installApk.exists, "Apps' Install APK…")
+        attach(XCUIScreen.main.screenshot(), "settings sheet (dark, AX)")
+
+        // the browser's root, then the test's folder in Download
+        files.tap()
+        let downloadRow = element(app, "guest.files.item.Download")
+        XCTAssertTrue(downloadRow.waitForExistence(timeout: 60), "the storage's Download folder")
+        attach(XCUIScreen.main.screenshot(), "browser root (dark, AX)")
+        XCTAssertTrue(reveal(app, downloadRow, timeout: 60), "Download on screen")
+        downloadRow.tap()
+        let ours = element(app, "guest.files.item." + folderName)
+        XCTAssertTrue(reveal(app, ours, timeout: 60), "the test's folder in Download")
+        ours.tap()
+        let textRow = element(app, "guest.files.item." + Self.text)
+        XCTAssertTrue(textRow.waitForExistence(timeout: 60), "the test's file listed")
+        attach(XCUIScreen.main.screenshot(), "folder (dark, AX)")
+
+        _ = try sh("rm -rf \(folder)")
+        XCTAssertEqual(try sh("ls -d \(folder) 2>/dev/null; true"), "", "the test's folder removed")
     }
 
     // ---- helpers ----
