@@ -449,7 +449,8 @@ final class GuestUITests: XCTestCase {
     }
 
     /// The device turned to landscape: the display stays as it was (the
-    /// screen stays in portrait), the panel's icons turn upright
+    /// screen stays in portrait), the panel's icons turn upright; back in
+    /// portrait, the panel collapsed by its idle time
     @MainActor
     private func landscape(_ app: XCUIApplication, display: XCUIElement) throws {
         let frame = display.frame
@@ -473,6 +474,11 @@ final class GuestUITests: XCTestCase {
         XCTAssertEqual(now.height, frame.height, accuracy: 1, "the display did not turn: \(frame) then \(now)")
         XCUIDevice.shared.orientation = .portrait
         Thread.sleep(forTimeInterval: 2)
+        // the step touched the panel last when the settings sheet closed:
+        // collapsed by its idle time before the next step opens it (a tap
+        // on a key as it collapses finds no key)
+        XCTAssertTrue(element(app, "guest.panel.handle").waitForExistence(timeout: Self.panelIdle + 20),
+                      "collapsed after its idle time")
     }
 
     /// The power button as the screen shows it: cut from a screenshot of
