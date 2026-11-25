@@ -460,8 +460,15 @@ struct Listener::Loop {
         for (int round = 0; round < 2 && c.phase == Conn::Phase::Relay; round++) {
             if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", false);
             if (!flush(c.fd, c.out)) return close(c, "the computer's side broke", false);
-            if (fill(c.fd, c.to_up, cap) < 0) return close(c, "the computer closed the connection", false);
-            if (fill(c.up, c.out, cap) < 0) return close(c, "adbd closed the connection", false);
+            // an end: what the other side has not taken yet goes as far as it takes it now
+            if (fill(c.fd, c.to_up, cap) < 0) {
+                flush(c.up, c.to_up);
+                return close(c, "the computer closed the connection", false);
+            }
+            if (fill(c.up, c.out, cap) < 0) {
+                flush(c.fd, c.out);
+                return close(c, "adbd closed the connection", false);
+            }
         }
         if (c.phase == Conn::Phase::Relay) {
             if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", false);
