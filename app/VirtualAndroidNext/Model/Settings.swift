@@ -414,6 +414,9 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The host's peripherals the device may offer its guest (all on by
     /// default; GuestPeripheralSwitches)
     var peripherals = GuestPeripheralSwitches()
+    /// ADB over the network (off by default) and the computers allowed
+    /// always (AdbNetworkSettings; the guest screen's settings sheet)
+    var adbNetwork = AdbNetworkSettings()
 
     init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,
          peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches()) {
@@ -430,6 +433,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         includeInBackup = (try? c.decodeIfPresent(Bool.self, forKey: .includeInBackup)) ?? false
         peripherals = (try? c.decodeIfPresent(GuestPeripheralSwitches.self, forKey: .peripherals))
             ?? GuestPeripheralSwitches()
+        adbNetwork = (try? c.decodeIfPresent(AdbNetworkSettings.self, forKey: .adbNetwork)) ?? AdbNetworkSettings()
     }
 }
 
@@ -488,6 +492,8 @@ enum LaunchOptionNotes {
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
 ///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
 ///                              touch on it (0: never by itself; default 4)
+///   -VANAdbThisHost YES        ADB over the network also takes computers at this
+///                              host's own addresses (the Simulator's Mac)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -498,6 +504,7 @@ struct LaunchOptions: Equatable, Sendable {
     var resetData = false
     /// nil: the panel's default
     var panelIdleSeconds: Double?
+    var adbThisHost = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -523,6 +530,7 @@ struct LaunchOptions: Equatable, Sendable {
             o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
         }
         o.resetData = defaults.bool(forKey: "VANResetData")
+        o.adbThisHost = defaults.bool(forKey: "VANAdbThisHost")
         return o
 #else
         return LaunchOptions()

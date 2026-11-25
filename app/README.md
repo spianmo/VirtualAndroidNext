@@ -24,23 +24,24 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
+| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers and share sheets (`GuestSheetPresenter`), the browser and the document picker (`UI/GuestFiles/`) |
 | `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
 | `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
+| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, Face ID and local network usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestStart.swift` the start they make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests` (The guest on the iPhone) |
+| `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -141,7 +142,12 @@ through `vibrate` to the haptics on the main queue only while the runs
 last and in the foreground, a vibration still playing stopped once at the
 runs' end and in the background, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
-`GuestInputLanesTests` (touches past a paste in progress, a tap after the
+`AdbNetworkTests` (ADB over the network without a guest: the switch off
+by default and kept per device, the computers allowed always (a broken one
+dropped alone, a settings.json from before them), set, remembered and
+revoked through the model and saved at once, the Wi-Fi's address among
+the interfaces and the command, the status line's decision, the listener
+without VanVM), `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
@@ -437,6 +443,8 @@ app/scripts/push-image.sh <store>/android-37.0_default_arm64-v8a-r6
 tools/dev/ios-device launch --console <bundle id> -- -VANAutoStart YES   # Debug builds
 app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <BasicDreams.apk>]
     [--build-only | --prebuilt]
+app/scripts/device-adb-network-test.sh build <output dir>
+app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <host:port>]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -475,6 +483,24 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <Basic
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
   reaches it.
+- `device-adb-network-test.sh` checks ADB over the network with the Mac
+  as the computer on the iPhone's Wi-Fi: `build` builds the app and its UI
+  tests (no device), `run` runs `GuestAdbNetworkDeviceUITests` on the
+  iPhone (the Developer section, the approval prompt over the log
+  bundle's share sheet, Deny, Always allow, Revoke, then in Chinese over
+  the guest screen, Allow once, the banner and Disconnect; each step a
+  line `ADBNET <step>` in the runner's output) and answers each step with
+  Google's adb on private server ports: two new keys in temporary homes
+  and the Mac's own `~/.android/adbkey`, which the device must already
+  trust. It checks that each prompt showed its key's fingerprint, the
+  first key `unauthorized` after Deny, the trusted key in without a
+  question, `getprop ro.build.version.sdk` through each allowed key, and
+  the key gone after Revoke and Disconnect (`<output dir>/steps.log`, the
+  screenshots in `attachments/`); the switch's state is put back.
+  `--via` connects adb to a relay on the Mac instead of the listener's
+  address: macOS's local network privacy can keep a downloaded adb off
+  the LAN (its connect fails with "No route to host"), while Apple's own
+  tools (`/usr/bin/nc`) reach it.
 
 ## The guest on the Simulator
 
@@ -1229,7 +1255,69 @@ tabs), as on a phone whose whole screen is Android's:
   one offers Restart to apply it, in this process, without opening the app
   again); Clipboard: Paste the clipboard; Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections follow
-  (`hostSections`); then Restart, Stop (confirmed) and Close.
+  (`hostSections`); then Restart, Stop (confirmed) and Close. Developer
+  (below) follows Statistics.
+- Developer (`UI/GuestAdbNetworkViews.swift`, `GuestVM/GuestAdbNetwork.swift`;
+  the runtime's adb on the network, `runtime/README.md`): ADB over the
+  network (`guest.settings.adbNetwork`, a `ToggleRow` with a terminal tile),
+  off by default and kept per device (`DeviceSettings.adbNetwork` in
+  `settings.json`, with the computers allowed always, at most 64: the one
+  allowed longest ago goes). While it is on, Android runs and the app is
+  in the foreground, the runtime listens on this device's Wi-Fi IPv4
+  address (`en0`'s, getifaddrs; a new address, which `NWPathMonitor`
+  reports, moves it there) on port 5555 or the next free one; iOS suspends
+  a background app, so it stops there (every computer is disconnected; one
+  allowed once asks again) and listens again on the return while the
+  switch stays on. Its status line: On the network: and the command on a
+  line of its own (`adb connect <address>:<port>`, selectable,
+  `guest.settings.adbNetwork.state`) with Copy the command
+  (`guest.settings.adbNetwork.copy`; Copied for 2 s), Not on Wi-Fi (with
+  Personal Hotspot's network up: that it is not supported), Listens once
+  Android runs, or why it cannot listen (the ports 5555-5585 in use, the
+  Wi-Fi's address gone, too many allowed computers, another failure; the
+  runtime's words go to the session log); a failure is shown until the
+  listener is no longer wanted. After a Deny, or a question left without an
+  answer, a line names the address refused for a minute
+  (`guest.settings.adbNetwork.refusal`). Connected now lists the computers
+  in (`guest.settings.adbNetwork.connection`: the name it asked with or its
+  remembered computer's, its address, allowed this time or always) with
+  Disconnect (`guest.settings.adbNetwork.disconnect`; a computer allowed
+  always gets in again at its next connection: Revoke forgets it). Allowed
+  computers lists the computers allowed always, each with its name
+  (`user@host`), its key's fingerprint on two lines, the day it was
+  allowed and Revoke (`guest.settings.adbNetwork.revoke`: the listener no
+  longer trusts it and disconnects it; trusted keys the runtime refuses
+  stop the listener). The footer says that an allowed computer can control
+  Android, that each new one asks first, that Android's USB debugging is
+  not needed (the runtime's own adb always runs) and that it listens only
+  while the app is on screen.
+- On the guest screen: while it listens, a terminal mark on the panel's
+  gear (filled in the accent while a computer is connected, then also a
+  dot beside the collapsed handles), and a banner at the top for a few
+  seconds when a computer comes in (`guest.adb.arrival`, `<name> connected
+  with ADB`, also announced to VoiceOver).
+- ADB approval prompt (`AdbPromptPresenter`, `guest.adb.prompt`): a
+  computer whose key the device does not trust brings up a card presented
+  over whatever is on screen (the tabs, the guest screen, its settings
+  sheet, a share sheet, an alert: the topmost presented view controller of
+  the key window, put back if something is presented over it while the
+  question lasts), the screen under it dimmed, with a haptic and VoiceOver
+  focus on its title: Allow ADB from this computer?, A computer at
+  `<address>`, its RSA key's fingerprint as Android shows it (MD5), the
+  name it gives itself as its claim (It calls itself `<user@host>`.), Always
+  allow from this computer (`guest.adb.prompt.always`, off for each
+  question), what an allowed computer can do, Deny (`guest.adb.prompt.deny`)
+  and Allow (`guest.adb.prompt.allow`, active a second after the question
+  showed); each answers the question the card showed, not a later one. The
+  text scrolls where it does not fit (landscape, large text), the buttons
+  stay under it. Allowed always, the computer is remembered for the device
+  once it signed with that key. Denied, or not answered within 120 s, the
+  runtime refuses its address for 60 s; another computer's question waits
+  until this one ended. The local network usage string
+  (`NSLocalNetworkUsageDescription`) names Android's apps reaching devices
+  on the local network and ADB over the network: iOS asks once, for
+  outgoing local traffic (the guest's network); listening does not need
+  it. The listener advertises no Bonjour service.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
   the app's CPU use as a share of all the device's cores (every thread's
   time, `task_info` `MACH_TASK_BASIC_INFO` for the ended threads and
@@ -1355,6 +1443,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
+| `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
@@ -1395,6 +1484,27 @@ identifier, which the guest screen no longer has), so `test.sh
 checks. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
+
+ADB over the network (the settings sheet's Developer section and the
+approval prompt) passes `GuestAdbNetworkUITests` in the iOS Simulator
+(iOS 26.1, iPhone 17 Pro) with a test computer on the Mac: allowed always,
+`getprop` through the guest's adbd, remembered and revoked; in Chinese,
+denied. Google's adb against the runtime's listener passes on macOS
+(`runtime-adb-network-adb`). On an iPhone 17 Pro Max (iOS 27.2) the
+listener served the phone's Wi-Fi on port 5555 to a Mac's adb on the same
+network: the prompt, Always allow, later connections in without a
+question, `adb shell getprop ro.build.version.sdk` answering 37, the
+listener stopping in the background and listening again on the return;
+Deny and Revoke there by hand. On that iPhone the listener also refused a
+second new key from the same address while a question was open, ended
+an unanswered question after 120 s and then refused the address for
+60 s, and asked again after that (a Mac's adb through a loopback relay).
+`device-adb-network-test.sh run` has not passed on the iPhone: its
+XCUITest runner fails with "Timed out while enabling automation mode"
+there, so the approval prompt's taps on the device (over a share sheet,
+Deny, Always allow, Revoke, Disconnect, the banner) are checked in the
+model tests and by hand only. A computer on another machine of the
+network than the Mac has not run it.
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not

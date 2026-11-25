@@ -72,7 +72,8 @@ extern "C" {
 #endif
 
 /* 3: the host peripherals (van_vm_host and its pushes); 4: the guest's
- * files (van_vm_files_*, van_vm_install_apk) */
+ * files (van_vm_files_*, van_vm_install_apk) and adb on the network
+ * (van_vm_adb_network_*) */
 #define VAN_VM_ABI_VERSION 4u
 
 enum van_vm_state {
@@ -495,6 +496,147 @@ typedef struct van_vm_install_result {
  * (result->message says why, result->code is pm's code) */
 int van_vm_install_apk(van_vm *vm, const char *host_path, const char *guest_path, uint32_t flags,
 		       van_vm_files_progress progress, void *opaque, van_vm_install_result *result);
+
+/* ---- adb on the network (runtime/README.md, adb on the network) ----
+ *
+ * A listener on a network address for computers on the same network
+ * (adb connect <address>:<port>). The guest's adbd asks for no
+ * authentication (the image sets ro.adb.secure=0), so the listener does
+ * adb's authentication itself before a computer reaches it: a computer
+ * whose key is trusted (trusted_keys, or allowed always since the start) is
+ * in once it signed adb's token with that key; an unknown computer's key
+ * is the host's to allow (key_request, then van_vm_adb_network_answer():
+ * once, always, or deny), and once allowed the computer must sign a token
+ * with that key as well. Only then its connection is relayed to the run's
+ * adb forward (van_vm_options.adb_port). Connections from this host's own
+ * addresses are refused (the guest's own network leaves through them)
+ * unless the flags allow them; a denied computer, one whose question had
+ * no answer within 120 s (EXPIRED), and an address with 5 failed attempts
+ * within 60 s, is refused for 60 s; one key request at a time: another
+ * unknown computer waits for its turn (one question per address, at most
+ * 120 s) and is asked once the one before ended. While no run is in
+ * progress connections are refused.
+ *
+ * The listener is the process's guest's, independent of its runs: started
+ * any time after van_vm_create(), stopped by van_vm_adb_network_stop()
+ * or van_vm_destroy(). Its callbacks run on its own thread and must return
+ * at once; they may call van_vm_adb_network_answer(), _set_trusted() and
+ * _get_info(), not _start() or _stop(). The strings they get are valid
+ * during the call. No callback runs once van_vm_adb_network_stop()
+ * returned; a key request in progress then ends (GONE) before it does. */
+
+/* 1: the first */
+#define VAN_VM_ADB_NETWORK_VERSION 1u
+
+/* The most trusted keys van_vm_adb_network.trusted_keys and
+ * van_vm_adb_network_set_trusted() take */
+#define VAN_VM_ADB_NETWORK_MAX_TRUSTED 64u
+
+/* van_vm_adb_network_start()'s and _set_trusted()'s failures */
+#define VAN_VM_ADB_NETWORK_E_OTHER (-1)	/* a bad option, no listener, a system call */
+#define VAN_VM_ADB_NETWORK_E_PORTS (-2)	/* no free port (5555..5585, or the port asked for) */
+#define VAN_VM_ADB_NETWORK_E_ADDRESS (-3)	/* the address is not one of this host's */
+#define VAN_VM_ADB_NETWORK_E_KEYS (-4)	/* a bad trusted key, or more than VAN_VM_ADB_NETWORK_MAX_TRUSTED */
+
+/* van_vm_adb_network.flags */
+/* also take computers at this host's own addresses (a test on this host) */
+#define VAN_VM_ADB_NETWORK_THIS_HOST 1u
+
+enum van_vm_adb_answer {
+	VAN_VM_ADB_DENY = 0,
+	VAN_VM_ADB_ALLOW_ONCE = 1,	/* this connection */
+	VAN_VM_ADB_ALLOW_ALWAYS = 2,	/* and its later ones, until the listener stops (the host keeps the key) */
+};
+
+enum van_vm_adb_request_end {
+	VAN_VM_ADB_REQUEST_CONNECTED = 0,	/* allowed, and the computer signed with the key: it is in */
+	VAN_VM_ADB_REQUEST_DENIED = 1,	/* its address is refused for 60 s */
+	VAN_VM_ADB_REQUEST_GONE = 2,	/* the computer left or did not sign, or the listener stopped */
+	VAN_VM_ADB_REQUEST_EXPIRED = 3,	/* no answer within 120 s: its address is refused for 60 s, as after a denial */
+};
+
+/* How a computer that is in got in (van_vm_adb_connection.entry) */
+enum van_vm_adb_entry {
+	VAN_VM_ADB_ENTRY_TRUSTED_KEY = 0,	/* a trusted key (trusted_keys, or allowed always earlier) */
+	VAN_VM_ADB_ENTRY_ALLOWED_ONCE = 1,	/* allowed for this connection */
+	VAN_VM_ADB_ENTRY_ALLOWED_ALWAYS = 2,	/* allowed always with this connection */
+};
+
+typedef struct van_vm_adb_key_request {
+	uint64_t id;			/* for van_vm_adb_network_answer() */
+	const char *key;		/* base64, as adbkey.pub's first word */
+	const char *comment;		/* the computer's "user@host" (printable ASCII, others '?'; up to 128 bytes; may be empty) */
+	const char *fingerprint_md5;	/* "AB:CD:...", the key's MD5 as Android's prompt shows it */
+	const char *fingerprint_sha256;	/* 64 lower-case hex digits */
+	const char *peer;		/* "<IPv4>:<port>" of the computer */
+} van_vm_adb_key_request;
+
+typedef struct van_vm_adb_network {
+	uint64_t size;			/* sizeof(struct van_vm_adb_network) */
+	uint32_t version;		/* VAN_VM_ADB_NETWORK_VERSION */
+	uint32_t flags;			/* VAN_VM_ADB_NETWORK_* */
+	/* the IPv4 address to listen on (the Wi-Fi's); NULL or "0.0.0.0": every interface */
+	const char *address;
+	/* 0: 5555, or the next free port up to 5585; else this port */
+	uint32_t port;
+	uint32_t reserved;
+	/* NULL-terminated keys the host trusts, as adbkey.pub's lines (a
+	 * comment after the key is ignored); NULL: none */
+	const char *const *trusted_keys;
+	void *opaque;			/* first argument of each callback */
+	/* an unknown computer asks: answer later from any thread. NULL: deny every one */
+	void (*key_request)(void *opaque, const van_vm_adb_key_request *request);
+	/* the request ended (enum van_vm_adb_request_end) */
+	void (*request_ended)(void *opaque, uint64_t id, int32_t end);
+	/* connections came or went (van_vm_adb_network_get_info()) */
+	void (*changed)(void *opaque);
+	/* a line of the listener's log (no newline); NULL: none */
+	void (*log)(void *opaque, const char *line);
+} van_vm_adb_network;
+
+typedef struct van_vm_adb_network_info {
+	uint64_t size;			/* sizeof(struct van_vm_adb_network_info), set by the caller */
+	int32_t listening;		/* 1 while started */
+	uint32_t port;
+	char address[64];		/* the address it listens on ("0.0.0.0": every interface) */
+	uint32_t connections;		/* computers in (relayed to adbd) */
+	uint32_t handshakes;		/* computers authenticating, waiting for an answer, or denied */
+	uint64_t accepted;		/* since the start */
+	uint64_t refused;
+} van_vm_adb_network_info;
+
+/* A computer that is in (van_vm_adb_network_connections()) */
+typedef struct van_vm_adb_connection {
+	uint64_t id;			/* for van_vm_adb_network_disconnect() */
+	int32_t entry;			/* enum van_vm_adb_entry */
+	uint32_t reserved;
+	char peer[32];			/* "<IPv4>:<port>" */
+	char fingerprint_md5[48];	/* "AB:CD:..." */
+	char comment[132];		/* its "user@host" when it asked (as van_vm_adb_key_request.comment); "" for a trusted key */
+} van_vm_adb_connection;
+
+/* Starts the listener (stopping one that runs): 0, or a negative
+ * VAN_VM_ADB_NETWORK_E_* with the reason */
+int van_vm_adb_network_start(van_vm *vm, const van_vm_adb_network *options, char *error, size_t error_size);
+/* Stops it: every computer's connection closes */
+void van_vm_adb_network_stop(van_vm *vm);
+/* The answer to a key request (enum van_vm_adb_answer); 0, or -1 when it
+ * is not the request in progress (it ended, or was answered) */
+int van_vm_adb_network_answer(van_vm *vm, uint64_t id, int32_t answer);
+/* Replaces the trusted keys (as van_vm_adb_network.trusted_keys): a
+ * computer let in by a key no longer among them is disconnected; 0, or a
+ * negative VAN_VM_ADB_NETWORK_E_* with the reason (nothing changed;
+ * E_OTHER without a listener) */
+int van_vm_adb_network_set_trusted(van_vm *vm, const char *const *keys, char *error, size_t error_size);
+/* 0 (listening 0 without a listener), or -1 for a bad size */
+int van_vm_adb_network_get_info(van_vm *vm, van_vm_adb_network_info *info);
+/* The computers in, in the order they came: up to `capacity` entries of
+ * entry_size (sizeof(van_vm_adb_connection)) bytes into `out`; their
+ * count (0 without a listener; it may be more than capacity), or -1 for a
+ * bad entry_size */
+int van_vm_adb_network_connections(van_vm *vm, van_vm_adb_connection *out, uint32_t capacity, size_t entry_size);
+/* Disconnects a computer that is in; 0, or -1 when none has the id */
+int van_vm_adb_network_disconnect(van_vm *vm, uint64_t id);
 
 #ifdef __cplusplus
 }

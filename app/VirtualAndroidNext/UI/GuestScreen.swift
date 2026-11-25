@@ -6,7 +6,9 @@
 // the trailing edge (GuestControlPanel: settings, power, Back, Home and
 // Recents, volume, the keyboard's toggle), the settings sheet behind its
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
-// statistics at the display's top leading corner (GuestStatsOverlay). Text goes to the guest through the hidden
+// statistics at the display's top leading corner (GuestStatsOverlay), and
+// a banner at the top when a computer connects with ADB over the network
+// (adbArrivalBanner). Text goes to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
@@ -78,6 +80,7 @@ struct GuestScreen: View {
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
+        .adbArrivalBanner(session.adbNetwork)
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
@@ -271,6 +274,7 @@ extension AppModel {
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
         config.peripherals = peripherals(for: image)
+        useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)
