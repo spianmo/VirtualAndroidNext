@@ -1046,7 +1046,8 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   finger 2 (the HAL's `onAuthenticationFailed`, the keyguard stays, no
   second touch); off (`none`) and on (`authenticate`) again, answered with
   finger 1: unlocked within 15 s (`onAuthenticationSucceeded`) and the
-  request ended (`none`); the PIN is cleared after it;
+  request ended (`none`); the runtime's logcat runs once in the guest
+  (its CPU time printed); the PIN is cleared after it;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`

@@ -101,7 +101,8 @@
 #            onAuthenticationFailed, the keyguard stays, no second touch);
 #            the display off ("none") and on ("authenticate"), answered with
 #            finger 1: unlocked within 15 s (onAuthenticationSucceeded), the
-#            request ended ("none"); then the PIN is cleared
+#            request ended ("none"); the runtime's logcat runs once in the
+#            guest (its CPU time printed); then the PIN is cleared
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -666,7 +667,7 @@ lock_screen() {
 # after Face ID (the synthetic host: tests/bridges/test_host.cpp): no
 # touch of the test's own
 stage_fingerprint() {
-	local t from k0 touches prints n0 heard
+	local t from k0 touches prints n0 heard lc
 	t=$(( $(date +%s) + 60 ))
 	until grep -q "^van-rt: android: fingerprint requests: the guest's log read " "$logs/runtime.log"; do
 		alive
@@ -747,6 +748,12 @@ stage_fingerprint() {
 	heard=$(requests_since "$k0")
 	say "fingerprint: lock screen again: heard $heard, finger 1 unlocked it ($(touches_since "$k0") touch)"
 	[ "$(touches_since "$k0")" -eq 1 ] || fail "the host touched $(touches_since "$k0") times for one request"
+	# the runtime's one logcat in the guest, and its CPU time so far
+	lc=$(adb "ps -A -o TIME,ARGS | grep -F 'logcat -b main,system -v tag -s fingerprint-service.ranchu' | grep -v grep; true" |
+		tr -d '\r')
+	n0=$(printf '%s\n' "$lc" | grep -c logcat || true)
+	[ "$n0" -eq 1 ] || fail "the runtime's logcat of the fingerprint requests runs $n0 times in the guest"
+	say "fingerprint: the runtime's logcat in the guest: CPU time $(printf '%s' "$lc" | awk '{print $1}') at $(adb 'cut -d. -f1 /proc/uptime' | tr -d '\r\n') s of uptime"
 	adb 'locksettings clear --old 1111' >/dev/null
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
 	rm -f "$finger_file"
