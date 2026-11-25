@@ -20,26 +20,21 @@ Simplified Chinese and follows the system's language (Localization).
 | `CMakeLists.txt` | registers `scripts/test.sh` with CTest (macOS hosts only); the app is not built by CMake |
 | `Config/Signing.xcconfig` | bundle id and team defaults; includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
-| `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings, storage usage; Foundation only |
+| `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist`, privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, the String Catalogs (`Localizable.xcstrings`; `InfoPlist.xcstrings`, the Info.plist's usage descriptions: English and Simplified Chinese) |
-| `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
-| `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS: the full-screen guest screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
-| `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
+| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
-| `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone (The guest on the iPhone) |
+| `scripts/device-ui-test.sh` | `GuestUITests`, `HomeUITests` and `LibraryUITests` on the connected iPhone (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -159,10 +154,8 @@ the composition, its position kept; its icons' angle;
 `-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
-`Model`, `Guest` and `GuestVM`.
-the background and the last one shown on return); the model tests
-compile `Core`, `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s
-types through `Tests/VanVMTypes`, no guest).
+`Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s types through
+`Tests/VanVMTypes`, no guest).
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -368,11 +361,10 @@ guest), development-signed with both kernel entitlements (Signing).
   display stays on its edge. The screen edges' system gestures are
   deferred. Touches on the guest screen's control panel and its handles
   never reach the guest.
-- Orientation: the guest screen stays portrait whatever the device's
-  orientation (the app's other screens rotate): the guest's display is
-  the device's own, and Android rotates its content when its auto-rotate
-  is on (off in a new device; the guest's accelerometer follows the
-  device, Host bridges).
+- Orientation: the guest screen stays portrait, the app's other screens
+  rotate (Guest screen, under Contracts); Android rotates its content
+  when its auto-rotate is on (off in a new device; the guest's
+  accelerometer follows the device, Host bridges).
 - Input order and latency (`GuestInputLanes`): touches go to the guest on
   a lane of their own and never wait behind a paste (about 1.3 s or more
   each: the guest's clipboard, runtime/README.md, The in-process guest),
@@ -408,10 +400,9 @@ guest), development-signed with both kernel entitlements (Signing).
   touches (its `hitTest` returns nil). That a hardware keyboard's presses
   reach it has not been seen (the Simulator's XCUITest `typeKey` reaches
   neither its presses nor its text input).
-- The guest screen's settings (its gear): Export log bundle (the share
-  sheet), Save screenshot (the renderer's readback,
-  `van_vm_read_screen()`, as a PNG), Paste the clipboard (the host's text
-  through the guest's paste).
+- The guest screen's settings (its gear; Guest screen, under Contracts):
+  the log bundle through the share sheet, the renderer's readback
+  (`van_vm_read_screen()`) as a PNG, the host's text pasted.
 - Logs: `Documents/logs/<image>/` (the runtime's `console.log`,
   `logcat.log`, `runtime.log`, `kernel.log`, `vanrt.conf`; `session.log`:
   the thermal state at the start, every state with the time since the
@@ -571,84 +562,45 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   suspended in the background on an iPhone, so this is not iOS's
   suspension of the process); last, Restart in the power menu, the guest
   running again with a new boot id, and Stop, confirmed, the keys
-  disabled and adb no longer answering. `test.sh` then reads the result
-  bundle (`scripts/check-ui-results.py`): the run fails unless
-  `GuestUITests` passed, not skipped, with every screenshot and no note
-  that the composition was left out (xcodebuild counts a skipped test as
-  passed). A hardware keyboard is
-  runs the unit and UI tests. `GuestUITests` does what a user does and
-  reads the guest's state through its adb forward (`GuestAdb.swift`, on
-  the Mac's 127.0.0.1:`VAN_UI_ADB_PORT`): Device tab, Start, the state
-  Running (up to 900 s); SELinux enforcing and 4 vCPUs (`getenforce`,
-  `nproc`); the launcher with the input focus (no dialog over it) and its
-  Phone icon laid out (uiautomator, every read from a dump written anew; a
-  screenshot); the guest screen closed (the chevron) and opened again
-  (Show Android), its display not black 2 s later though the idle launcher
-  posts no frame (a screenshot); a tap on the Phone icon
-  through the display's touches (at its pixel in the guest's display
-  size, `wm size`: Settings' Display), the dialer with the focus (a
-  screenshot); a tap on the dialer's search field, a focused text field;
-  the keyboard button, the iOS keyboard shown (the display shrinks above
-  it: any keyboard, also another app's keyboard extension, which XCUITest
-  does not list); `android` typed on it, the
-  field's text (keys); `世界` typed on it, the field's text then
-  `android世界` (the guest's clipboard and paste); with `VAN_UI_PINYIN=1`
-  (the current keyboard Apple's Pinyin, as `test.sh` sets it;
-  `device-ui-test.sh --pinyin` on an iPhone whose current keyboard is: a
-  keyboard extension's keys are not XCUITest's) the keys n, i, h, a, o tapped
-  on the keyboard, their composition (`ni hao`) shown over the display and
-  nothing more in the field (three reads a second apart), then the
-  candidate 你好 tapped, the composition gone and the field
-  `android世界你好` (not the clipboard's `世界` pasted again; screenshots; when the
-  keys compose nothing the test fails and names what the keyboard shows),
-  without it a note that the composition was not checked; the keyboard
-  button again, the keyboard hidden (the display as high as before); the
-  app in the background for 60 s (the home button) and back: the guest
-  screen with Running, the guest's boot completed and its boot id as
-  before, the launcher with the focus after the guest's Home key, and the
-  display presenting frames again (its count of presented frames higher
-  than when the app was back) and lit (a screenshot). Whether iOS
-  suspended the process meanwhile is not checked: in the three iPhone
-  runs (iOS 27.2) whose app logs were read, the app XCUITest launched was
-  not suspended (142-143 frames came in the background, the guest logged
-  on, no suspension in `kernel.log`). `GuestBridgesUITests` boots it as
-  well and reads the host bridges in the guest: `persist.sys.timezone` is
-  the Simulator's time zone; `vendor.qemu.sf.fake_camera` is `none`, the
-  ranchu camera provider lists 1 camera and Google's emulated one 0, and
-  Camera2's preview (its permissions granted, its first-run prompt
-  answered with photo locations on) shows the synthetic camera's bars
-  (`screencap`: each on at least 10000 pixels within 3 per channel; the
-  capture and a screenshot attached); Camera2's location request gives
-  the gps provider the Simulator's location (`dumpsys location`, within
-  1e-5); the device turned to landscape left, the accelerometer's recent
-  events (`dumpsys sensorservice`; Camera2's orientation listener keeps
-  it on) read the gravity along +x and the guest screen stays portrait (a
+  disabled and adb no longer answering.
+- `GuestBridgesUITests` boots the guest as well and reads the host
+  bridges in the guest: `persist.sys.timezone` is the Simulator's time
+  zone; `vendor.qemu.sf.fake_camera` is `none`, the ranchu camera
+  provider lists 1 camera and Google's emulated one 0, and Camera2's
+  preview (its permissions granted, its first-run prompt answered with
+  photo locations on) shows the synthetic camera's bars (`screencap`:
+  each on at least 10000 pixels within 3 per channel; the capture and a
+  screenshot attached); Camera2's location request gives the gps
+  provider the Simulator's location (`dumpsys location`, within 1e-5);
+  the device turned to landscape left, the accelerometer's recent events
+  (`dumpsys sensorservice`; Camera2's orientation listener keeps it on)
+  read the gravity along +x and the guest screen stays portrait (a
   screenshot), upright again along +y; `dumpsys battery`'s level and AC
-  power are what `UIDevice` says (the Simulator's: unknown, 100 % on AC);
-  the runtime set the guest's `vibrate_input_devices` to 1, and a guest
-  vibration (`cmd vibrator_manager synced oneshot`), forwarded to the
-  input devices, shows in the guest settings' Statistics: Vibrations
+  power are what `UIDevice` says (the Simulator's: unknown, 100 % on
+  AC); the runtime set the guest's `vibrate_input_devices` to 1, and a
+  guest vibration (`cmd vibrator_manager synced oneshot`), forwarded to
+  the input devices, shows in the guest settings' Statistics: Vibrations
   (`guest.settings.vibrations`, the sheet opened from the panel's gear);
-  4 s recorded
-  as root on the guest's sound card (`tinycap`, card 0 device 0, the
-  board's virtio-snd that its audio HAL uses) are the app's microphone,
-  the Simulator's 300 Hz tone (RMS of at least 1000, at least half of
-  its 20 ms windows with at least half their power at 300 Hz), and 2 s of a constant level played there
-  (`tinyplay`) reach the app's speaker (Statistics: Sound played,
-  `guest.settings.sound`, up by at least 1.5 s; the sheet closed again);
-  the licences screen (`android.settings.LICENSE`) opens in the HTML
-  viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
-  screenshot). Both tests allow a permission prompt if one shows
-  (`GuestStart`). `test.sh` then reads the result bundle
-  (`scripts/check-ui-results.py`): the run fails unless both passed, not
-  skipped, with every screenshot and no note that the composition was
-  left out (xcodebuild counts a skipped test as passed). A hardware keyboard is
-  not driven: XCUITest's `typeKey` reaches neither the view's presses
-  nor its text input in the Simulator (`GuestInputTests` checks which keys
-  go to the guest). The screenshots are in
-  `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac the
-  boot can take minutes and a system ANR dialog can cover the launcher,
-  where the test then fails.
+  4 s recorded as root on the guest's sound card (`tinycap`, card 0
+  device 0, the board's virtio-snd that its audio HAL uses) are the
+  app's microphone, the Simulator's 300 Hz tone (RMS of at least 1000, at
+  least half of its 20 ms windows with at least half their power at
+  300 Hz), and 2 s of a constant level played there (`tinyplay`) reach
+  the app's speaker (Statistics: Sound played, `guest.settings.sound`, up
+  by at least 1.5 s; the sheet closed again); the licences screen
+  (`android.settings.LICENSE`) opens in the HTML viewer and keeps the
+  focus for 15 s with no ANR of it or of WebView (a screenshot).
+- Both tests allow a permission prompt if one shows (`GuestStart`).
+  `test.sh` then reads the result bundle (`scripts/check-ui-results.py`):
+  the run fails unless both passed, not skipped, with every screenshot
+  and no note that the composition was left out (xcodebuild counts a
+  skipped test as passed), and both of `HomeUITests`'s tests passed. A
+  hardware keyboard is not driven: XCUITest's `typeKey` reaches neither
+  the view's presses nor its text input in the Simulator
+  (`GuestInputTests` checks which keys go to the guest). The screenshots
+  are in `<derived>/logs/simulator-attachments/`. On a heavily loaded Mac
+  the boot can take minutes and a system ANR dialog can cover the
+  launcher, where the test then fails.
 - One Simulator step of `test.sh` runs at a time for the user (an
   `flock(2)` on `$TMPDIR/VirtualAndroidNext-simulator.lock`, held while
   the script runs; another run waits up to `VAN_SIMULATOR_LOCK_WAIT`
@@ -1143,7 +1095,9 @@ source) and Simplified Chinese (`zh-Hans`) and follows the system's
 language and region (`CFBundleLocalizations`; no in-app choice). Strings
 are in the String Catalogs `Support/InfoPlist.xcstrings` (the bundle's
 names and the permission prompts' usage strings, by their Info.plist
-keys) and `Support/Localizable.xcstrings` (the app's text), whose keys
+keys) and `Support/Localizable.xcstrings` (the app's text; XcodeGen adds
+both to the app's resources and their languages to the project's
+regions), whose keys
 are the English text as the compiler extracts it
 (`SWIFT_EMIT_LOC_STRINGS`): SwiftUI's `Text`, `Button`, `Label`, ... and
 the app's components with a literal, `String(localized:)` and
@@ -1286,16 +1240,13 @@ tabs), as on a phone whose whole screen is Android's:
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
 
-- Localization: every string the guest screen, its panel, its sheet and
-  the display choices show or speak is a key of the String Catalog
-  (`Support/Localizable.xcstrings`, English and Simplified Chinese;
-  XcodeGen adds it to the app's resources and its languages to the
-  project's regions), and so are the permission prompts' usage
-  descriptions (`Support/InfoPlist.xcstrings`) and the fingerprint
-  check's reason; accessibility labels are localized, accessibility
-  identifiers are not, and the UI tests find elements by identifier only.
-  The guest's state details (`GuestSession.detail`) and the runtime's
-  errors stay English, as the macOS viewer shows them.
+- Localization (Localization, above): every string the guest screen,
+  its panel, its sheet and the display choices show or speak, and the
+  fingerprint check's reason, is a catalog key; accessibility labels are
+  localized, accessibility identifiers are not, and the UI tests find
+  elements by identifier only. The guest's state details
+  (`GuestSession.detail`) and the runtime's errors stay English, as the
+  macOS viewer shows them.
 
 ### Launch arguments (Debug builds only)
 
@@ -1345,9 +1296,7 @@ the unit and UI tests pass there (`test.sh --simulator-only`, The guest
 on the Simulator): the library's, the Device tab's in English and
 Chinese (`HomeUITests`), and the guest's with the dialer from a tap, text
 typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
-and committed; `GuestBridgesUITests` reads the guest's vibrations and
-its sound from the guest settings sheet since the guest screen lost its
-status bar and has not run on this tree yet. The Device tab's cards and sheets and the Chinese text
+and committed. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
 
@@ -1368,8 +1317,10 @@ switch or the Wi-Fi: the build server's bridges boot test enrols a finger
 and unlocks with it through the runtime's touch and checks the Wi-Fi),
 which passed there with the earlier guest screen; its vibration and
 speaker checks now read the guest settings' Statistics
-(`guest.settings.vibrations`, `guest.settings.sound`) and have not run
-on this tree yet (above); not run on an iPhone yet:
+(`guest.settings.vibrations`, `guest.settings.sound`), and it has not
+run on this tree yet, nor with the Speaker, Motion and Vibration
+switches (their offs are checked by `GuestBridgesTests` alone); not run
+on an iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost, a
 capture made again after a runtime error), Core Motion's axes, rates and
 cost, Core Location, the permission prompts (the barometer's Motion &
