@@ -25,7 +25,7 @@
 # (build-core.sh --runtime --gfx-prefix-simulator, run before); with them
 # and VAN_UI_GUEST_IMAGE (an installed image directory, as vanimg install
 # makes it) step 5 also boots the guest (GuestUITests, GuestBridgesUITests,
-# GuestFilesUITests):
+# GuestFilesUITests, GuestKeyboardUITests):
 # the Simulator booted, its keyboards set for the composition (Pinyin first
 # and current, English, emoji; QuickPath's introduction marked as shown,
 # which would cover the keys; the Simulator booted again when they
@@ -35,9 +35,9 @@
 # 51.477928, -0.001545 (simctl location; cleared at the end), the image
 # cloned into its store, the guest's adb forward on
 # 127.0.0.1:VAN_UI_ADB_PORT (default 15571) of the Mac; the result bundle
-# must then show the three passed (not skipped) with their screenshots and the
-# composition checked, and HomeUITests' two tests passed (the Device tab in
-# English and Chinese, without the image and with it)
+# must then show each of them passed (not skipped) with their screenshots
+# and the compositions checked, and HomeUITests' two tests passed (the
+# Device tab in English and Chinese, without the image and with it)
 # (scripts/check-ui-results.py), and the guest's own Simulator is shut
 # down at the end when this run booted it. Step 5 runs while this user's
 # other runs of it wait (an flock(2) on
@@ -316,6 +316,7 @@ fi
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
+    keyboard_test='GuestKeyboardUITests/testAndroidKeyboardByDefaultThenIOSAndBack()'
     # the Device tab's tests with the image (HomeUITests) ran too
     set -- --passed 'HomeUITests/testDeviceTab()' --passed 'HomeUITests/testWithoutAnImageStartIsDisabled()'
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
@@ -336,9 +337,15 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     for a in "settings sheet (dark, AX)" "browser root (dark, AX)" "folder (dark, AX)"; do
         set -- "$@" --attached "$files_dark=$a"
     done
+    for a in "keyboard by default" "Android keyboard" "typed on the Android keyboard" "both keyboards" \
+        "composition with the Android keyboard" "keyboard in the settings" "iOS keyboard again" \
+        "Android keyboard again"; do
+        set -- "$@" --attached "$keyboard_test=$a"
+    done
     echo "== simulator-results"
     "$timeout" 600 python3 -I -B "$app/scripts/check-ui-results.py" --result "$result" --passed "$guest_test" \
-        --passed "$bridges_test" --passed "$files_test" --passed "$files_dark" "$@" --not-noted "$guest_test=no composition checked" \
+        --passed "$bridges_test" --passed "$files_test" --passed "$files_dark" --passed "$keyboard_test" "$@" \
+        --not-noted "$guest_test=no composition checked" --not-noted "$keyboard_test=no composition checked" \
         </dev/null || rc=1
 fi
 if [ "$location_set" = 1 ]; then

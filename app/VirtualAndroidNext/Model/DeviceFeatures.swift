@@ -2,9 +2,10 @@
 //
 // The Device features card's model (UI/Device/DeviceFeaturesCard.swift):
 // its rows, the switch of each row that has one (in the device's
-// GuestPeripheralSwitches, named as the row), and the decision of a row's
-// live state line. A switch the settings gain becomes its row's by one
-// entry of `switches`.
+// GuestPeripheralSwitches, named as the row), the decision of a row's
+// live state line, and the Keyboard row's choice (the device's
+// DeviceSettings.keyboard). A switch the settings gain becomes its row's
+// by one entry of `switches`.
 import Foundation
 
 enum DeviceFeatures {
@@ -38,6 +39,14 @@ enum DeviceFeatures {
         case notInThisRun
         /// On, iOS has not answered yet: it asks at the next start
         case askedAtNextStart
+    }
+
+    /// The Keyboard row's choice (device.keyboard; README.md, Keyboard):
+    /// the device's keyboard, the app's default (the Android keyboard)
+    /// while none was chosen. Unlike a switch it applies at once, to the
+    /// device's running Android too (AppModel.setKeyboard)
+    static func keyboard(_ device: DeviceSettings) -> GuestKeyboardChoice {
+        device.keyboard ?? .appDefault
     }
 
     /// A row's state: iOS's answer first (`permission` nil: none needed),

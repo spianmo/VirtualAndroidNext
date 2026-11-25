@@ -15,8 +15,8 @@
 // event loop for vibrate): every one only records what it got and hops to
 // its bridge's own queue (no Core Motion, AVFoundation, Core Location or
 // Core Haptics call inline; vibrate to the main queue). Pushes go the
-// other way through `sink`. GuestSession opens and closes the haptics with
-// its runs.
+// other way through `sink`, a keyboard change too. GuestSession opens and
+// closes the haptics with its runs.
 import Foundation
 #if canImport(VanVM)
 import VanVM
@@ -99,13 +99,18 @@ final class GuestBridges: @unchecked Sendable {
     }
 
 #if canImport(VanVM) || canImport(VanVMTypes)
-    /// The van_vm_host of a plan. `opaque` is unretained: the owner
-    /// (GuestSession) keeps the bridges alive longer than the guest.
-    func makeHost(_ plan: GuestPeripheralPlan) -> van_vm_host {
+    /// The van_vm_host of a plan, with the start's keyboard. `opaque` is
+    /// unretained: the owner (GuestSession) keeps the bridges alive longer
+    /// than the guest.
+    func makeHost(_ plan: GuestPeripheralPlan, keyboard: GuestKeyboardChoice? = nil) -> van_vm_host {
         var h = van_vm_host()
         h.size = UInt64(MemoryLayout<van_vm_host>.size)
         h.version = VAN_VM_HOST_VERSION
         h.opaque = Unmanaged.passUnretained(self).toOpaque()
+        // the start's keyboard (host version 3): VAN_VM_KEYBOARD_DEFAULT
+        // for a start without one (the app gives the instance's, its
+        // default the Android keyboard: AppModel.keyboard(for:))
+        h.keyboard = GuestKeyboardChoice.vmValue(keyboard)
 
         h.sensors = plan.sensors
         h.sensor_enable = { opaque, sensor, on, period in

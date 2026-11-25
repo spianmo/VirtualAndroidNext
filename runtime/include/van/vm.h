@@ -23,7 +23,7 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network, vibration); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration, keyboard); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
@@ -54,6 +54,14 @@
  *    for a frame. van_vm_audio_read() and van_vm_audio_write() are
  *    real-time safe (no lock, allocation or system call), one thread per
  *    direction, on rings of about 100 ms.
+ *  - The guest's keyboard (van_vm_host.keyboard at the start,
+ *    van_vm_set_keyboard() at any time): the host's (the guest's own input
+ *    method stays hidden, as Android hides it while a hardware keyboard is
+ *    there) or the guest's own, which then shows itself on a focused text
+ *    field (a change during a run reaches the field that has the focus
+ *    within seconds). The runtime applies it through a guest setting once
+ *    the guest's boot completed, on a thread of its own (runtime/README.md,
+ *    Guest settings); a call never waits for the guest.
  *  - Versions: van_vm_host.version is the caller's VAN_VM_HOST_VERSION and
  *    size its sizeof: the runtime takes every version from 1 to its own,
  *    each with at least that version's size, reads the fields a smaller
@@ -213,8 +221,9 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 2: vibrate (version 1's struct is version 2's up to it) */
-#define VAN_VM_HOST_VERSION 2u
+/* 3: keyboard (version 2's struct is version 3's up to it; version 1's
+ * ends before vibrate) */
+#define VAN_VM_HOST_VERSION 3u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -243,6 +252,36 @@ enum van_vm_sensor {
 	VAN_VM_SENSOR_HEADING = 18,			/* degrees; not in the guest */
 	VAN_VM_SENSOR_LOW_LATENCY_OFFBODY_DETECT = 19,	/* not in the guest */
 	VAN_VM_SENSOR_COUNT = 20,
+};
+
+/* The keyboard the guest's text fields get (van_vm_host.keyboard,
+ * van_vm_set_keyboard(); runtime/README.md, Guest settings). The runtime
+ * writes the guest's Settings.Secure show_ime_with_hard_keyboard through
+ * the guest's shell; the guest's own record of each value's last writer
+ * tells its 1 from another writer's (root, an app holding
+ * WRITE_SECURE_SETTINGS, or the guest's Settings on images that offer
+ * the toggle; API 37.0's offers none), which it never undoes. A user's
+ * own adb shell write is the shell's, as the runtime's. The guest's input
+ * method selection (default_input_method, enabled_input_methods, ime
+ * set) is never changed: an input method the user installs and picks
+ * stays theirs. */
+enum van_vm_keyboard {
+	/* the host's, never chosen (also an earlier version's caller): the
+	 * runtime neither reads nor writes the guest's setting. The runtime's
+	 * default: which keyboard a device gets when its user did not choose
+	 * is the embedder's decision (the app passes VAN_VM_KEYBOARD_GUEST) */
+	VAN_VM_KEYBOARD_DEFAULT = 0,
+	/* the host's (the application's input method, as van_vm_text()
+	 * types), chosen: a 1 the runtime wrote goes back to 0, so the guest's
+	 * own input method stays hidden, as Android hides it while a hardware
+	 * keyboard (the board's virtio keyboard) is there; any other value or
+	 * writer is left as it is */
+	VAN_VM_KEYBOARD_HOST = 1,
+	/* the guest's own input method (the image's: LatinIME on the stock
+	 * images) shows itself on a focused field, inside the guest's display:
+	 * the setting becomes 1 unless it is 1 already; the host's keyboard and
+	 * van_vm_text() still type */
+	VAN_VM_KEYBOARD_GUEST = 2,
 };
 
 enum van_vm_audio_dir {
@@ -327,8 +366,14 @@ typedef struct van_vm_host {
 	 * device models' event loop thread. NULL: the guest's vibrations go
 	 * nowhere. With it, the runtime sets the guest's Settings.System
 	 * vibrate_input_devices to 1 once per instance (runtime/README.md,
-	 * Host bridges: the only guest setting it changes). */
+	 * Guest settings). */
 	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
+
+	/* Version 3. The guest's keyboard at the start (enum van_vm_keyboard;
+	 * VAN_VM_KEYBOARD_DEFAULT for an earlier version) for every run of the
+	 * start, until van_vm_set_keyboard(). */
+	uint32_t keyboard;
+	uint32_t reserved3;
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
@@ -379,6 +424,15 @@ int van_vm_battery_set(van_vm *vm, const van_vm_battery *battery);
 /* finger_id > 0 touches the fingerprint sensor, 0 lifts the finger; 0, or
  * -1 without a run */
 int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
+/* The guest's keyboard (enum van_vm_keyboard) from now on: for the run in
+ * progress, at once (or once its boot completed), and for its start's
+ * later runs (a guest reboot); a later van_vm_start() takes
+ * van_vm_host.keyboard again. It returns at once (any thread, a callback
+ * too): a runtime thread reads and writes the guest setting, the last of
+ * several calls winning, and a stop cancels a write in progress (so does
+ * the end of a run that could not stop, FAILED with a vCPU left in the
+ * kernel, which takes no change after it). 0, or -1 for another value */
+int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
 
 /* ---- The guest's files (runtime/README.md, The guest's files) ----
  *

@@ -9,7 +9,8 @@
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
 // does not, the Resolution sheet chooses another display, the Device
-// features card has its switches and its rows without one, a switch keeps
+// features card has its switches, its Keyboard row (its two choices) and
+// its rows without one, a switch keeps
 // its value over a relaunch, a reset location permission gives its row
 // "iOS asks at the next start" (the location permission is left undecided:
 // test.sh grants it again before the guest's tests), the Backup switch
@@ -42,17 +43,20 @@ final class HomeUITests: XCTestCase {
             case .english:
                 Labels(deviceTab: "Device", start: "Start", virtualMachine: "Virtual machine", save: "Save",
                        cancel: "Cancel", eraseTitle: "Erase this device?", openImages: "Open Images",
-                       deviceFeatures: "Device features", asked: "iOS asks at the next start")
+                       deviceFeatures: "Device features", asked: "iOS asks at the next start",
+                       iosKeyboard: "iOS keyboard", androidKeyboard: "Android keyboard")
             case .chinese:
                 Labels(deviceTab: "设备", start: "启动", virtualMachine: "虚拟机", save: "保存",
                        cancel: "取消", eraseTitle: "要抹掉此设备吗？", openImages: "打开“镜像”",
-                       deviceFeatures: "设备功能", asked: "下次启动时 iOS 会询问")
+                       deviceFeatures: "设备功能", asked: "下次启动时 iOS 会询问",
+                       iosKeyboard: "iOS 键盘", androidKeyboard: "Android 键盘")
             }
         }
     }
 
     struct Labels: Sendable {
         var deviceTab, start, virtualMachine, save, cancel, eraseTitle, openImages, deviceFeatures, asked: String
+        var iosKeyboard, androidKeyboard: String
     }
 
     /// What testDeviceTab changes and puts back
@@ -474,6 +478,13 @@ final class HomeUITests: XCTestCase {
         Self.turn(microphone)
         XCTAssertEqual(microphone.value as? String, micWas, "back")
         XCTAssertTrue(element(app, "device.systemSummary").waitForExistence(timeout: 30))
+        // the Keyboard row under the switches: its two choices in this
+        // language (read, not tapped: the device's keyboard stays as it is)
+        let keyboard = app.segmentedControls["device.keyboard"]
+        scrollTo(app, keyboard)
+        XCTAssertEqual(keyboard.buttons.element(boundBy: 0).label, labels.iosKeyboard)
+        XCTAssertEqual(keyboard.buttons.element(boundBy: 1).label, labels.androidKeyboard)
+        shot("device keyboard", language)
         let bluetooth = element(app, "device.feature.bluetooth")
         scrollTo(app, bluetooth)
         for id in ["device.feature.battery", "device.feature.fingerprint", "device.feature.clipboard",

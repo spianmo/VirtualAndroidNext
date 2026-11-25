@@ -23,7 +23,8 @@
 //  - the battery: dumpsys battery's level and AC power are what UIDevice
 //    says here (unknown: 100 % on AC);
 //  - vibration: the runtime set the guest's vibrate_input_devices to 1
-//    (its one guest setting, through the guest's adbd after the boot), and
+//    (one of its guest settings, runtime/README.md, Guest settings;
+//    through the guest's adbd after the boot), and
 //    a guest vibration (cmd vibrator_manager synced oneshot), which
 //    dumpsys vibrator_manager shows forwarded to the input devices,
 //    reaches the app's haptics (the guest screen's "1 vibration");
@@ -144,8 +145,8 @@ final class GuestBridgesUITests: XCTestCase {
         XCTAssertTrue(battery.ok, "dumpsys battery has level \(want.level), AC powered \(want.ac) "
                       + "(UIDevice: \(level), \(batteryState.rawValue)): \(battery.last)")
 
-        // vibration: the runtime's one guest setting, then a guest
-        // vibration to the app's haptics
+        // vibration: the runtime's vibration setting (one of its guest
+        // settings), then a guest vibration to the app's haptics
         let setting = GuestAdb.poll(port: port, "settings get system vibrate_input_devices", timeout: 240,
                                     interval: 5) { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "1" }
         XCTAssertTrue(setting.ok, "the runtime set vibrate_input_devices to 1: \(setting.last)")

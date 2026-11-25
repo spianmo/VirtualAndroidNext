@@ -89,7 +89,13 @@ final class AppModel: ObservableObject {
             createError = String(localized: "Cannot create the data directory: \(error.localizedDescription)",
                                  comment: "Alert; the system's reason")
         }
-        settings = AppSettings.load(from: paths.settingsFile, defaultSkin: defaultSkin)
+        var loaded = AppSettings.load(from: paths.settingsFile, defaultSkin: defaultSkin)
+        if launchOptions.forgetKeyboards, loaded.devices.values.contains(where: { $0.keyboard != nil }) {
+            // every device's keyboard never chosen again (-VANForgetKeyboards)
+            for name in loaded.devices.keys { loaded.devices[name]?.keyboard = nil }
+            try? loaded.save(to: paths.settingsFile)
+        }
+        settings = loaded
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
         downloads = DownloadManager(paths: paths, profiles: profiles)
         alert = createError
@@ -364,6 +370,24 @@ final class AppModel: ObservableObject {
         var d = device(for: image)
         d.peripherals = switches
         setDevice(d, for: image)
+    }
+
+    /// The keyboard of an instance's guest (by its installed image's
+    /// directory name, GuestConfiguration.image): the device's setting, which
+    /// the Device features card and the guest screen's settings choose; the
+    /// app's default (GuestKeyboardChoice.appDefault, the Android keyboard)
+    /// while none was chosen, settings.json keeping none
+    func keyboard(for instance: String) -> GuestKeyboardChoice {
+        settings.keyboard(for: instance) ?? .appDefault
+    }
+
+    /// A choice of the instance's keyboard: kept in its device's settings,
+    /// and the running guest of that instance gets it at once
+    func setKeyboard(_ choice: GuestKeyboardChoice, for instance: String, session: GuestSession) {
+        var d = settings.device(instance)
+        d.keyboard = choice
+        settings.devices[instance] = d
+        if session.configuration?.image == instance { session.setKeyboard(choice) }
     }
 
     func selectVMImage(_ image: InstalledImage) {

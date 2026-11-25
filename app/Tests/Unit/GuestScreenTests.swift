@@ -5,7 +5,10 @@
 // the metrics it is made from (their old form, the safe area alone, read
 // back); the display's cutout the guest is told about; the guest screen's
 // room and its safe area; the settings that choose the display (the
-// iPhone's default, an explicit choice kept, the old default migrated).
+// iPhone's default, an explicit choice kept, the old default migrated);
+// the panel's track, the composition's place (at the display's top with
+// the Android keyboard, whose keys fill its bottom) and the room the panel
+// keeps free for it.
 import CoreGraphics
 import Foundation
 import XCTest
@@ -389,6 +392,13 @@ final class GuestScreenTests: XCTestCase {
         let composing = GuestPanelTrack(containerHeight: 440, height: 258, reserved: 64)
         XCTAssertEqual(composing.bottom, 368)
         XCTAssertEqual(composing.center(for: 1), 239)
+        // the composition shown at the top (the Android keyboard): its room
+        // kept free there
+        let top = GuestPanelTrack(containerHeight: 778, height: 258, reservedTop: 64)
+        XCTAssertEqual(top.top, 72)
+        XCTAssertEqual(top.bottom, 770)
+        XCTAssertEqual(top.center(for: 0), 201)
+        XCTAssertEqual(top.center(for: 1), 641)
         // a room lower than the panel: centred in it
         let small = GuestPanelTrack(containerHeight: 200, height: 258)
         XCTAssertEqual(small.travel, 0)
@@ -407,6 +417,37 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(try decode(#"{"panelPosition": -1}"#).panelPosition, 0)
         XCTAssertEqual(try decode(#"{"panelPosition": "top"}"#).panelPosition, 0.5)
         XCTAssertFalse(try decode("{}").statsOverlay)
+    }
+
+    /// The composition at the display's bottom, or at its top with the
+    /// Android keyboard (its keys fill the bottom: the two never overlap);
+    /// the panel keeps its room free only while it composes
+    func testCompositionPlace() {
+        let ios = GuestCompositionPlace(keyboard: .ios)
+        XCTAssertFalse(ios.atTop)
+        XCTAssertFalse(GuestCompositionPlace(keyboard: nil).atTop, "none chosen: the iOS keyboard")
+        XCTAssertEqual(ios.reserved(composing: true, displayTop: 30).top, 0)
+        XCTAssertEqual(ios.reserved(composing: true, displayTop: 30).bottom, GuestCompositionPlace.room)
+        XCTAssertEqual(ios.reserved(composing: false, displayTop: 30).bottom, 0)
+        let android = GuestCompositionPlace(keyboard: .android)
+        XCTAssertTrue(android.atTop)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: 30).top, 30 + GuestCompositionPlace.room)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: 30).bottom, 0)
+        XCTAssertEqual(android.reserved(composing: true, displayTop: -4).top, GuestCompositionPlace.room)
+        XCTAssertEqual(android.reserved(composing: false, displayTop: 30).top, 0)
+        XCTAssertEqual(android.clearTop, 0, "no statistics shown")
+        // the statistics' card at the display's top: the composition below it
+        let below = GuestCompositionPlace(keyboard: .android, statsHeight: 72)
+        XCTAssertEqual(below.clearTop, 72)
+        XCTAssertEqual(below.reserved(composing: true, displayTop: 30).top, 30 + 72 + GuestCompositionPlace.room)
+        XCTAssertEqual(below.reserved(composing: false, displayTop: 30).top, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: -3).clearTop, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: .nan).clearTop, 0)
+        // at the bottom the card is not in the way
+        let iosStats = GuestCompositionPlace(keyboard: .ios, statsHeight: 72)
+        XCTAssertEqual(iosStats.clearTop, 0)
+        XCTAssertEqual(iosStats.reserved(composing: true, displayTop: 30).top, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: nil, statsHeight: 72).clearTop, 0)
     }
 
     /// The panel's icons upright for the way the device is held

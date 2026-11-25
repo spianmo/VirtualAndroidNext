@@ -24,10 +24,12 @@
 namespace van::runtime::vm {
 
 // The least size a caller of each version may pass (index: the version):
-// version 1's struct ends before vibrate, version 2's is this runtime's
+// version 1's struct ends before vibrate, version 2's before keyboard,
+// version 3's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
-inline constexpr uint64_t kHostSizeV2 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2};
+inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, keyboard);
+inline constexpr uint64_t kHostSizeV3 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
@@ -49,8 +51,8 @@ inline constexpr uint64_t kHostSensors =
 // (kHostSensors), more than VAN_VM_MAX_CAMERAS cameras, a listed camera
 // with a facing other than 0 or 1, an orientation other than 0, 90, 180
 // or 270, no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM
-// on a side, audio bits past the microphone's or a network other than 0
-// or 1.
+// on a side, audio bits past the microphone's, a network other than 0
+// or 1 or a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST.
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why);
 
 // The host sensor that serves the guest's sensor id: the id itself when

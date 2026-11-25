@@ -1122,6 +1122,17 @@
         }
       }
     },
+    "Android keyboard" : {
+      "comment" : "The keyboard choice: Android's own keyboard, shown inside the Android screen",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 键盘"
+          }
+        }
+      }
+    },
     "Android refused to install the app." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1205,6 +1216,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 运行时可查看它的文件。"
+          }
+        }
+      }
+    },
+    "Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard from the panel, or install another input method in Android (an APK) and choose it in Android's settings." : {
+      "comment" : "The guest settings sheet's Keyboard section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 自带的键盘只能输入英文（拉丁字母）。要输入中文，请用面板中的 iOS 键盘，或在 Android 中安装其他输入法（APK）并在 Android 的设置中选择它。"
           }
         }
       }
@@ -2645,20 +2667,20 @@
         }
       }
     },
-    "Hide the keyboard" : {
-      "comment" : "The keyboard toggle (accessibility)",
+    "Hide the iOS keyboard" : {
+      "comment" : "The iOS keyboard's toggle in the panel (accessibility)",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hide the keyboard"
+            "value" : "Hide the iOS keyboard"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隐藏键盘"
+            "value" : "隐藏 iOS 键盘"
           }
         }
       }
@@ -2938,6 +2960,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内核命令行"
+          }
+        }
+      }
+    },
+    "Keyboard" : {
+      "comment" : "The Device features card's Keyboard row and the guest settings sheet's section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "键盘"
           }
         }
       }
@@ -4290,20 +4323,20 @@
         }
       }
     },
-    "Show the keyboard" : {
-      "comment" : "The keyboard toggle (accessibility)",
+    "Show the iOS keyboard" : {
+      "comment" : "The iOS keyboard's toggle in the panel (accessibility)",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show the keyboard"
+            "value" : "Show the iOS keyboard"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示键盘"
+            "value" : "显示 iOS 键盘"
           }
         }
       }
@@ -4934,6 +4967,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未能创建文件夹"
+          }
+        }
+      }
+    },
+    "The iOS keyboard of this %@ types into Android; the Android keyboard is Android's own, inside its screen. Android's own keyboard types English (Latin letters) only: for Chinese, use the iOS keyboard from the panel, or install another input method in Android (an APK) and choose it in Android's settings. A change applies at once, while Android runs too." : {
+      "comment" : "Device features: the Keyboard row; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 的 iOS 键盘向 Android 输入；Android 键盘是 Android 自带的键盘，显示在它的屏幕里。Android 自带的键盘只能输入英文（拉丁字母）：要输入中文，请用面板中的 iOS 键盘，或在 Android 中安装其他输入法（APK）并在 Android 的设置中选择它。更改立即生效，Android 运行时也是如此。"
           }
         }
       }
@@ -5768,6 +5812,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次启动时 iOS 会询问"
+          }
+        }
+      }
+    },
+    "iOS keyboard" : {
+      "comment" : "The keyboard choice: this device's own keyboard types into Android",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 键盘"
           }
         }
       }

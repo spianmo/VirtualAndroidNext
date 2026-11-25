@@ -311,8 +311,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// The installed image the VM screen shows (directory name in the store).
     var vmImage: String?
     var filters = CatalogFilters()
-    /// Each device's own settings (vCPUs, RAM, backup, host peripherals),
-    /// by instance directory name (the installed image's directory name)
+    /// Each device's own settings (vCPUs, RAM, backup, host peripherals,
+    /// keyboard), by instance directory name (the installed image's
+    /// directory name)
     var devices: [String: DeviceSettings] = [:]
     /// The keys of settings.json this build does not know, written back as
     /// they were read (SettingsPassthrough.swift)
@@ -400,6 +401,18 @@ struct AppSettings: Codable, Equatable, Sendable {
                 devices[name] = d
             }
         }
+        // The keyboards of a settings.json from builds whose keyboard was
+        // not yet a device setting (`keyboards`, by instance): each becomes
+        // the device's, unless its entry has a keyboard of its own; an
+        // unknown value is dropped alone.
+        let keyboards = (try? decoder.container(keyedBy: LegacyKeys.self))
+            .flatMap { try? $0.decodeIfPresent([String: Lenient<GuestKeyboardChoice>].self, forKey: .keyboards) }
+            .map { $0.compactMapValues(\.value) } ?? [:]
+        for (name, keyboard) in keyboards where devices[name]?.keyboard == nil {
+            var d = devices[name] ?? DeviceSettings(ramMiB: ramMiB)
+            d.keyboard = keyboard
+            devices[name] = d
+        }
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -427,6 +440,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     private enum LegacyKeys: String, CodingKey, CaseIterable {
         /// [instance: GuestPeripheralSwitches], now DeviceSettings.peripherals
         case peripherals
+        /// [instance: GuestKeyboardChoice], now DeviceSettings.keyboard
+        case keyboards
     }
 
     /// A dictionary entry that may be broken (nil), leaving the others
@@ -453,6 +468,13 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// image's directory name)
     func peripherals(for instance: String) -> GuestPeripheralSwitches {
         device(instance).peripherals
+    }
+
+    /// The keyboard chosen for an instance (by its installed image's
+    /// directory name); nil when none was (AppModel.keyboard(for:) gives
+    /// the app's default then)
+    func keyboard(for instance: String) -> GuestKeyboardChoice? {
+        device(instance).keyboard
     }
 
     /// The display choice of `skin`, fitSkin resolved with `screen`.
@@ -524,7 +546,8 @@ struct AppSettings: Codable, Equatable, Sendable {
 /// One virtual device's own settings (the Device tab: the System sheet,
 /// the Device features and Backup cards), kept per instance in
 /// `AppSettings.devices`; a value missing from settings.json, or of the
-/// wrong type, is its default. Each applies at the device's next start.
+/// wrong type, is its default. Each applies at the device's next start,
+/// but the keyboard, which applies at once.
 struct DeviceSettings: Codable, Equatable, Sendable {
     /// vCPUs offered to the kernel; 0: the runtime's default
     /// (DeviceResources.defaultVcpus)
@@ -540,6 +563,11 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// ADB over the network (off by default) and the computers allowed
     /// always (AdbNetworkSettings; the guest screen's settings sheet)
     var adbNetwork = AdbNetworkSettings()
+    /// The keyboard the device's guest gets (GuestKeyboardChoice; the
+    /// Device features card's Keyboard row and the guest screen's
+    /// settings); nil: never chosen, the app's default (the Android
+    /// keyboard: GuestKeyboardChoice.appDefault). Written only once chosen.
+    var keyboard: GuestKeyboardChoice?
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -547,17 +575,18 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The entry's keys, each a field above (`unknown` holds the others);
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork
+        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
 
     init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,
-         peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches()) {
+         peripherals: GuestPeripheralSwitches = GuestPeripheralSwitches(), keyboard: GuestKeyboardChoice? = nil) {
         self.vcpus = vcpus
         self.ramMiB = ramMiB
         self.includeInBackup = includeInBackup
         self.peripherals = peripherals
+        self.keyboard = keyboard
     }
 
     init(from decoder: Decoder) throws {
@@ -568,6 +597,9 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         peripherals = (try? c.decodeIfPresent(GuestPeripheralSwitches.self, forKey: .peripherals))
             ?? GuestPeripheralSwitches()
         adbNetwork = (try? c.decodeIfPresent(AdbNetworkSettings.self, forKey: .adbNetwork)) ?? AdbNetworkSettings()
+        // an unknown keyboard (an edited file): never chosen; the entry's
+        // other keys are kept
+        keyboard = try? c.decodeIfPresent(GuestKeyboardChoice.self, forKey: .keyboard)
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -578,6 +610,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         try c.encode(includeInBackup, forKey: .includeInBackup)
         try c.encode(peripherals, forKey: .peripherals)
         try c.encode(adbNetwork, forKey: .adbNetwork)
+        try c.encodeIfPresent(keyboard, forKey: .keyboard)
         try unknown.encode(to: encoder)
     }
 }
@@ -641,6 +674,8 @@ enum LaunchOptionNotes {
 ///                              host's own addresses (the Simulator's Mac)
 ///   -VANSafeAreaValue YES      the guest screen's accessibility value is its safe area
 ///                              (GuestScreenRoom.safeAreaValue, which the UI tests read)
+///   -VANForgetKeyboards YES    every instance's keyboard choice dropped at launch
+///                              (never chosen again; settings.json saved)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -653,6 +688,7 @@ struct LaunchOptions: Equatable, Sendable {
     var panelIdleSeconds: Double?
     var adbThisHost = false
     var safeAreaValue = false
+    var forgetKeyboards = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -680,6 +716,7 @@ struct LaunchOptions: Equatable, Sendable {
         o.resetData = defaults.bool(forKey: "VANResetData")
         o.adbThisHost = defaults.bool(forKey: "VANAdbThisHost")
         o.safeAreaValue = defaults.bool(forKey: "VANSafeAreaValue")
+        o.forgetKeyboards = defaults.bool(forKey: "VANForgetKeyboards")
         return o
 #else
         return LaunchOptions()

@@ -9,7 +9,11 @@
 // on an iPhone the first start asks. The guest screen's elements are found
 // by identifier (the app is localized); the states before the boot by the
 // guest's state details shown over the display, which stay English
-// (GuestSession.detail). Shared by the guest's UI tests.
+// (GuestSession.detail). The Device features card's Keyboard row
+// (README.md, Keyboard) is found on the Device tab's page scrolled until
+// it is clear of the floating bar, its choices by their order (iOS, then
+// Android), each tapped once the page stopped scrolling and again while a
+// tap did not select it. Shared by the guest's UI tests.
 import Foundation
 import XCTest
 
@@ -93,5 +97,72 @@ enum GuestStart {
     @MainActor
     static func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id]
+    }
+
+    // ---- the keyboard ----
+
+    /// The Keyboard pickers' choices (GuestKeyboardChoice.allCases' order)
+    static let iosKeyboard = 0
+    static let androidKeyboard = 1
+
+    /// The Device features card's Keyboard row (`device.keyboard`) on the
+    /// Device tab (the third), its page scrolled until the row is clear of
+    /// the floating bar (a tap under the bar lands on Start), its two
+    /// choices named iOS and Android
+    @MainActor
+    static func keyboardRow(_ app: XCUIApplication) -> XCUIElement {
+        let deviceTab = app.tabBars.buttons.element(boundBy: 2)
+        XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
+        deviceTab.tap()
+        XCTAssertTrue(app.buttons["device.start"].waitForExistence(timeout: 30), "the Device tab's Start")
+        let picker = app.segmentedControls["device.keyboard"]
+        let bar = app.buttons.matching(NSPredicate(format: "identifier IN {'device.start', 'device.show'}")).firstMatch
+        func clear() -> Bool {
+            guard picker.exists, picker.isHittable else { return false }
+            return !bar.exists || picker.frame.maxY <= bar.frame.minY - 4
+        }
+        for _ in 0..<20 where !clear() {
+            app.swipeUp(velocity: .slow)
+        }
+        settle(picker)
+        XCTAssertTrue(clear(), "the Device features card's Keyboard above the floating bar")
+        XCTAssertTrue(picker.buttons.element(boundBy: iosKeyboard).label.contains("iOS"), "the first choice: the iOS keyboard")
+        XCTAssertTrue(picker.buttons.element(boundBy: androidKeyboard).label.contains("Android"),
+                      "the second choice: the Android keyboard")
+        return picker
+    }
+
+    /// A segmented control's choice at `index` selected: a tap on it, again
+    /// while a tap did not select it (a tap on a page that still moves only
+    /// stops it), up to three; whether it is so
+    @MainActor
+    static func choose(_ picker: XCUIElement, _ index: Int) -> Bool {
+        let choice = picker.buttons.element(boundBy: index)
+        guard choice.waitForExistence(timeout: 20) else { return false }
+        for _ in 0..<3 {
+            if choice.isSelected { return true }
+            settle(picker)
+            choice.tap()
+            let end = Date().addingTimeInterval(5)
+            while !choice.isSelected, Date() < end {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            }
+            if choice.isSelected { return true }
+        }
+        return choice.isSelected
+    }
+
+    /// Waits (up to 3 s) until `e` stops moving: a swipe's scroll goes on
+    /// after it, and a tap on a page still moving only stops it
+    @MainActor
+    static func settle(_ e: XCUIElement) {
+        var last = e.exists ? e.frame : .null
+        let end = Date().addingTimeInterval(3)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = e.exists ? e.frame : .null
+            if now == last { return }
+            last = now
+        }
     }
 }

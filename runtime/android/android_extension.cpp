@@ -52,9 +52,9 @@
 // (vm_host.h, Vibrator), and once the guest's boot completed the guest's
 // Settings.System vibrate_input_devices is set to 1 through its adbd
 // (guest_adb.h) unless the instance's record (<instance>/guest-settings)
-// says that was done for its userdata. The guest settings the runtime
-// changes are that one, approved by the user, and the emulation overlays
-// a boot names (Display cutout).
+// says that was done for its userdata: one of the guest settings the
+// runtime changes (runtime/README.md, Guest settings), approved by the
+// user.
 //
 // Display cutout (guest_cutout.h): the overlays a boot names in its
 // default overlays (the embedder's cutout) are kept in effect. A boot whose
@@ -70,6 +70,17 @@
 // listener dropped the cutout's change) is repaired once by applying the
 // framework's overlays again, which persists nothing (cutout::Verify); so
 // is a restart of the guest's framework in that boot, once it booted.
+//
+// Keyboard: the guest's keyboard (van/vm.h, enum van_vm_keyboard), the
+// process's until the next set_keyboard() (android_host.h), is applied by
+// each run's worker (guest_keyboard.h), which writes Settings.Secure
+// show_ime_with_hard_keyboard through the guest's adbd once the guest's
+// boot completed and at once on a change during the run: one of the
+// guest settings the runtime changes, approved by the user only for the
+// Android keyboard (runtime/README.md, Guest settings). The worker gets changes
+// only from the end of an init that succeeded and stops at the run's stop
+// (android_stop(), also at a reboot and after the kernel's panic, which
+// end the run's runtime as a stop does).
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -89,6 +100,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -103,6 +115,7 @@
 #include "guest_adb.h"
 #include "guest_cutout.h"
 #include "guest_files.h"
+#include "guest_keyboard.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
@@ -289,6 +302,14 @@ struct Process {
     void* vib_opaque = nullptr;
     vmh::Vibrator vibrator;
     uint64_t vib_calls = 0;  // this run's
+    // the guest's keyboard for every run (set_keyboard()), and the worker
+    // of the run in progress that applies it: from the end of an init that
+    // succeeded to the run's stop (or stop_host_peripherals() of a run that
+    // could not stop); under kbd_mu, which set_keyboard() holds only to
+    // pass the change on (no I/O)
+    std::mutex kbd_mu;
+    uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
+    van::runtime::android::GuestKeyboard* kbd_worker = nullptr;
 };
 
 Process& proc()
@@ -314,6 +335,8 @@ struct State {
     std::condition_variable cv;
     bool stopping = false;
     std::thread screenshot_thread;
+    // the guest's keyboard's worker (guest_keyboard.h), made at init
+    std::unique_ptr<van::runtime::android::GuestKeyboard> keyboard;
     // the guest setting vibration needs, once the boot completed: wanted
     // when the host vibrates and the instance's record does not say it was
     // done for this userdata (set at init)
@@ -734,6 +757,61 @@ void start_guest_cutout(Runtime& rt)
     g->cutout_thread = van::runtime::start_host_thread([r, s] { guest_cutout_job(r, s); });
 }
 
+// ---- the guest's keyboard (guest_keyboard.h) ----
+
+// At init: the run's worker, with the process's keyboard; it gets no
+// change before publish_keyboard()
+void make_keyboard(Runtime& rt)
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    Runtime* r = &rt;
+    const uint32_t port = rt.config().adb_port;
+    ga::GuestKeyboard::Options o;
+    o.shell = [r, port](const std::string& command, std::chrono::milliseconds timeout,
+                        const std::atomic<bool>& cancel, std::string* output, std::string* why) {
+        auto* vsock = r->board().vsock();
+        if (!vsock) {
+            *why = "no vsock";
+            return false;
+        }
+        return ga::guest_shell(*vsock, port, command, timeout, cancel, output, why);
+    };
+    o.log = [r](const std::string& line) { r->log("android: %s", line.c_str()); };
+    o.start_thread = [](std::function<void()> body) { return van::runtime::start_host_thread(std::move(body)); };
+    uint32_t k;
+    {
+        std::lock_guard lock(p.kbd_mu);
+        k = p.keyboard;
+    }
+    const ga::Keyboard keyboard = ga::keyboard_from(k).value_or(ga::Keyboard::unset);
+    g->keyboard = std::make_unique<ga::GuestKeyboard>(std::move(o), keyboard);
+    rt.log("android: guest keyboard: %s", ga::keyboard_name(keyboard));
+}
+
+// At the end of an init that succeeded: changes reach the run's worker,
+// the one made at init with the keyboard of the latest change
+void publish_keyboard()
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    std::lock_guard lock(p.kbd_mu);
+    g->keyboard->set(ga::keyboard_from(p.keyboard).value_or(ga::Keyboard::unset));
+    p.kbd_worker = g->keyboard.get();
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// worker's thread, started from the device models' event loop
+void start_guest_keyboard(Runtime& rt)
+{
+    if (!g || !g->keyboard) return;
+    State* s = g;
+    rt.loop().post([s] {
+        std::lock_guard lock(s->mu);
+        if (!s->stopping) s->keyboard->ready();
+    });
+}
+
 const std::string* option(const Runtime& rt, const char* key)
 {
     const auto& opts = rt.config().extension_options;
@@ -773,6 +851,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
         start_guest_settings(*rt);
         guest_cutout_booted(*rt);
+        start_guest_keyboard(*rt);
         break;
     case VAN_GUEST_EVENT_CLIPBOARD_CONNECTED:
         rt->debug("android: guest clipboard monitor connected");
@@ -1397,6 +1476,11 @@ void screenshot_loop(State* s)
 bool android_init(Runtime& rt, std::string* error)
 {
     Process& p = proc();
+    {
+        // no change reaches the last run's worker, which goes with its state
+        std::lock_guard lock(p.kbd_mu);
+        p.kbd_worker = nullptr;
+    }
     // the last run's: stopped, its board gone
     delete g;
     g = new State;
@@ -1489,6 +1573,7 @@ bool android_init(Runtime& rt, std::string* error)
     }
     plan_guest_settings(rt);
     plan_guest_cutout(rt);
+    make_keyboard(rt);
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -1520,6 +1605,7 @@ bool android_init(Runtime& rt, std::string* error)
         setenv("ANDROID_EMU_HEADLESS", "1", 0);
         setenv("EGL_PLATFORM", "surfaceless", 0);
     }
+    publish_keyboard();
     return true;
 }
 
@@ -1614,6 +1700,14 @@ void android_stop(Runtime& rt)
     // they use, is still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
     if (g->cutout_thread.joinable()) g->cutout_thread.join();
+    {
+        // no change reaches the keyboard's worker; its command in progress
+        // is cancelled (it sees the cancel within 50 ms) while the board,
+        // whose vsock it uses, is still there
+        std::lock_guard lock(p.kbd_mu);
+        if (p.kbd_worker == g->keyboard.get()) p.kbd_worker = nullptr;
+    }
+    if (g->keyboard) g->keyboard->stop();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);
@@ -1729,6 +1823,14 @@ void battery_set(const van_vm_battery& battery)
 bool stop_host_peripherals()
 {
     Process& p = proc();
+    {
+        // no change reaches the run's keyboard worker, and its decision
+        // ends (a command in progress cancelled); a run that stopped
+        // unpublished and stopped its own
+        std::lock_guard lock(p.kbd_mu);
+        if (p.kbd_worker) p.kbd_worker->cancel();
+        p.kbd_worker = nullptr;
+    }
     Runtime* rt = nullptr;
     {
         std::shared_lock lock(p.rt_mu);
@@ -1750,6 +1852,24 @@ std::string renderer_name() { return proc().renderer_name; }
 bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
 {
     return serves(gfx, width, height, dpi, why);
+}
+
+bool set_keyboard(uint32_t keyboard)
+{
+    const std::optional<Keyboard> k = keyboard_from(keyboard);
+    if (!k) return false;
+    Process& p = proc();
+    std::lock_guard lock(p.kbd_mu);
+    p.keyboard = keyboard;
+    if (p.kbd_worker) p.kbd_worker->set(*k);
+    return true;
+}
+
+uint32_t keyboard()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.kbd_mu);
+    return p.keyboard;
 }
 
 }  // namespace van::runtime::android

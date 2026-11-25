@@ -11,12 +11,15 @@
 // silence for what the ring lacks; the microphone's tone); the decision
 // before a boot (what to ask, the plan, the fingerprint's finger); the
 // van_vm_host a plan makes (module VanVMTypes: van/vm.h's types) and its
-// callbacks reaching the bridges, everything off after stopAll(); the
-// battery's and the location's conversions; the haptics' pulse and the
+// callbacks reaching the bridges, everything off after stopAll(), the
+// start's keyboard in it (van/vm.h's values; the default while none was
+// chosen); the battery's and the location's conversions; the haptics' pulse and the
 // guest's vibrations through van_vm_host.vibrate to them on the main
 // queue, only while the runs are open and in the foreground, a vibration
 // still playing stopped once at the runs' end and in the background; the
-// per-instance switches in settings.json; a bounded await.
+// per-instance switches and keyboard in settings.json (none stored by
+// default, an unknown one dropped alone, the top-level `keyboards` of
+// earlier builds read into the devices); a bounded await.
 import AVFoundation
 import CoreLocation
 import Foundation
@@ -64,6 +67,7 @@ private final class RecordingSink: GuestPeripheralSink, @unchecked Sendable {
     }
 
     func fingerprint(_ finger: Int32) {}
+    func keyboard(_ choice: GuestKeyboardChoice) {}
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int { 0 }
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int { frames }
 }
@@ -456,6 +460,24 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertNil(bridges.camera.state.active)
     }
 
+    /// The start's keyboard: van_vm_host version 3's keyboard, van/vm.h's
+    /// values, the runtime's default (never chosen, the guest's setting
+    /// left alone) without a choice, which the app never gives (its default
+    /// is the Android keyboard: AppModel.keyboard(for:))
+    func testHostKeyboard() {
+        let bridges = GuestBridges()
+        let plan = GuestPeripheralPlan()
+        XCTAssertEqual(VAN_VM_HOST_VERSION, 3)
+        XCTAssertEqual(bridges.makeHost(plan).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: nil).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: .ios).keyboard, VAN_VM_KEYBOARD_HOST.rawValue)
+        XCTAssertEqual(bridges.makeHost(plan, keyboard: .android).keyboard, VAN_VM_KEYBOARD_GUEST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.ios.vmValue, VAN_VM_KEYBOARD_HOST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.android.vmValue, VAN_VM_KEYBOARD_GUEST.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.vmValue(nil), VAN_VM_KEYBOARD_DEFAULT.rawValue)
+        XCTAssertEqual(GuestKeyboardChoice.allCases, [.ios, .android], "the pickers' order")
+    }
+
     // ---- battery, location, haptics ----
 
     func testBatteryState() {
@@ -629,6 +651,100 @@ final class GuestBridgesTests: XCTestCase {
                                               from: Data(#"{"ramMiB": 4096, "peripherals": 3}"#.utf8))
         XCTAssertEqual(broken.ramMiB, 4096)
         XCTAssertEqual(broken.devices, [:])
+    }
+
+    /// The keyboard of an instance, its device's setting: none until chosen
+    /// (the app's default then: AppModel.keyboard(for:)) and then written, a
+    /// stored one kept beside the device's other settings, an unknown one
+    /// dropped alone (that entry's other settings kept), kept where the old
+    /// peripheral switches join the device, and the top-level `keyboards`
+    /// of earlier builds (by instance) read into the devices that name
+    /// none, never written again
+    func testKeyboardInSettings() throws {
+        var s = AppSettings()
+        XCTAssertNil(s.keyboard(for: "x-r1"))
+        s.devices["x-r1"] = DeviceSettings(vcpus: 2, keyboard: .android)
+        s.devices["z-r3"] = DeviceSettings(keyboard: .ios)
+        s.devices["w-r4"] = DeviceSettings(vcpus: 3)
+        let data = try JSONEncoder().encode(s)
+        let back = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(back, s)
+        XCTAssertEqual(back.keyboard(for: "x-r1"), .android)
+        XCTAssertEqual(back.device("x-r1").vcpus, 2)
+        XCTAssertEqual(back.keyboard(for: "z-r3"), .ios, "the iOS keyboard chosen is kept")
+        XCTAssertNil(back.keyboard(for: "w-r4"))
+        XCTAssertNil(back.keyboard(for: "y-r2"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let devices = try XCTUnwrap(json["devices"] as? [String: [String: Any]])
+        XCTAssertEqual(devices["x-r1"]?["keyboard"] as? String, "android")
+        XCTAssertNil(devices["w-r4"]?["keyboard"], "written only once chosen")
+        let edited = try JSONDecoder().decode(AppSettings.self, from: Data(#"""
+            {"ramMiB": 2048, "devices": {"x-r1": {"vcpus": 3, "keyboard": "android"},
+             "y-r2": {"keyboard": "swype", "includeInBackup": true}, "z-r3": {"keyboard": 1}}}
+            """#.utf8))
+        XCTAssertEqual(edited.ramMiB, 2048)
+        XCTAssertEqual(edited.device("x-r1"), DeviceSettings(vcpus: 3, keyboard: .android))
+        XCTAssertEqual(edited.device("y-r2"), DeviceSettings(includeInBackup: true), "an unknown keyboard alone dropped")
+        XCTAssertEqual(edited.device("z-r3"), DeviceSettings())
+        let joined = try JSONDecoder().decode(AppSettings.self, from: Data(#"""
+            {"peripherals": {"x-r1": {"camera": false}}, "devices": {"x-r1": {"keyboard": "android"}}}
+            """#.utf8))
+        var off = GuestPeripheralSwitches()
+        off.camera = false
+        XCTAssertEqual(joined.device("x-r1"), DeviceSettings(peripherals: off, keyboard: .android))
+        XCTAssertNil(AppSettings().devices.values.first { $0.keyboard != nil }, "nothing stored by default")
+        let earlier = try JSONDecoder().decode(AppSettings.self, from: Data(#"""
+            {"ramMiB": 3072, "vmImage": "a-r1", "peripherals": {"a-r1": {"camera": false}},
+             "devices": {"c-r3": {"vcpus": 2, "keyboard": "android"}, "e-r5": {"vcpus": 4}},
+             "keyboards": {"a-r1": "android", "b-r2": "ios", "c-r3": "ios", "d-r4": "swype", "e-r5": "ios",
+                           "f-r6": 7}}
+            """#.utf8))
+        XCTAssertEqual(earlier.device("a-r1"), DeviceSettings(ramMiB: 3072, peripherals: off, keyboard: .android),
+                       "joined with the old switches")
+        XCTAssertEqual(earlier.device("b-r2"), DeviceSettings(ramMiB: 3072, keyboard: .ios), "the iOS keyboard kept")
+        XCTAssertEqual(earlier.device("c-r3"), DeviceSettings(vcpus: 2, keyboard: .android), "the device's own wins")
+        XCTAssertEqual(earlier.device("e-r5"), DeviceSettings(vcpus: 4, keyboard: .ios))
+        XCTAssertNil(earlier.devices["d-r4"], "an unknown keyboard dropped alone")
+        XCTAssertNil(earlier.devices["f-r6"])
+        let resaved = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])
+        XCTAssertNil(resaved["keyboards"], "the old key is not written")
+        let resavedDevices = try XCTUnwrap(resaved["devices"] as? [String: [String: Any]])
+        XCTAssertEqual(resavedDevices["b-r2"]?["keyboard"] as? String, "ios")
+    }
+
+    /// -VANForgetKeyboards (Debug builds): every device's keyboard dropped
+    /// at launch and from settings.json, the rest of the settings (the
+    /// devices' other settings too) kept
+    @MainActor
+    func testForgetKeyboardsAtLaunch() throws {
+        let name = "GuestBridgesTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(LaunchOptions.fromArguments(defaults).forgetKeyboards)
+        defaults.set(true, forKey: "VANForgetKeyboards")
+        XCTAssertTrue(LaunchOptions.fromArguments(defaults).forgetKeyboards)
+
+        let root = try Fixtures.scratch(self, "keyboards")
+        let paths = AppPaths.rooted(at: root)
+        try paths.create()
+        var stored = AppSettings()
+        stored.ramMiB = 3072
+        stored.devices = ["x-r1": DeviceSettings(vcpus: 2, keyboard: .android), "z-r3": DeviceSettings(keyboard: .ios)]
+        try stored.save(to: paths.settingsFile)
+        let kept = AppModel(paths: paths, profilesDirectory: nil)
+        XCTAssertEqual(kept.settings.keyboard(for: "x-r1"), .android, "kept without the argument")
+        XCTAssertEqual(kept.settings.keyboard(for: "z-r3"), .ios)
+        var options = LaunchOptions(dataRoot: root)
+        options.forgetKeyboards = true
+        let forgot = AppModel(paths: paths, profilesDirectory: nil, launchOptions: options)
+        XCTAssertNil(forgot.settings.keyboard(for: "x-r1"), "never chosen")
+        XCTAssertNil(forgot.settings.keyboard(for: "z-r3"))
+        XCTAssertEqual(forgot.keyboard(for: "z-r3"), .android, "the app's default again")
+        XCTAssertEqual(forgot.settings.device("x-r1"), DeviceSettings(vcpus: 2), "the device's other settings kept")
+        XCTAssertEqual(forgot.settings.ramMiB, 3072)
+        let saved = AppSettings.load(from: paths.settingsFile)
+        XCTAssertEqual(saved, forgot.settings, "settings.json without them")
+        XCTAssertNil(saved.keyboard(for: "x-r1"))
     }
 
     /// The time zone of the prepare is the device's (qemu.timezone)

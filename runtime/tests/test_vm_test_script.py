@@ -23,6 +23,10 @@ on a stand-in probe and guest with a simulated clock:
     location, cameras) all off before its REBOOTING or STOPPED line passes
     (an off after STOPPING too), one still on there fails, and so does a
     run without that state;
+  - check_keyboard(): a stand-in runtime that writes the setting through
+    the shell and logs it passes; one that accepts
+    van_vm_set_keyboard(vm, 3), one whose 0 never comes within 60 s and
+    one whose 1 is not the shell's fail;
   - a probe that ends (a process that aborts, as the app did when a
     kernel panic reached abort()): Probe.wait_state() and Guest.wait() fail
     within seconds with its exit status, not at their timeouts, and a state
@@ -268,6 +272,69 @@ def host_offs() -> None:
     check("no state 4" in got, f"no REBOOTING fails ({got!r})")
 
 
+class KbdProbe:
+    """van-vm-probe's keyboard command on a stand-in runtime: the guest's
+    setting with its writer, and the runtime log"""
+
+    def __init__(self, logs: str, accepts_3: bool = False, writes_0: bool = True,
+                 writer: str = "com.android.shell") -> None:
+        self.logs = logs
+        self.accepts_3, self.writes_0 = accepts_3, writes_0
+        self.value, self.writer = "1", writer
+        with open(os.path.join(logs, "runtime.log"), "w") as f:
+            f.write("van-rt: android: guest keyboard the guest's\n"
+                    "van-rt: android: guest setting show_ime_with_hard_keyboard = 1 (the guest's keyboard; it was 0)\n")
+
+    def alive(self) -> None:
+        pass
+
+    def call(self, line: str, timeout: float = 60) -> str:
+        k = line.split()[1]
+        if k not in ("0", "1", "2") and not self.accepts_3:
+            raise vt.Failure(f"probe: {line!r}: err keyboard")
+        if k == "1" and self.writes_0 and self.value == "1" and self.writer == "com.android.shell":
+            self.value = "0"
+            with open(os.path.join(self.logs, "runtime.log"), "a") as f:
+                f.write("van-rt: android: guest setting show_ime_with_hard_keyboard = 0 (the host's keyboard; "
+                        "the runtime's 1 undone)\n")
+        return "ok"
+
+
+class KbdGuest(vt.Guest):
+    def sh(self, cmd: str, timeout: float = 60) -> str:
+        assert cmd == ("settings get secure show_ime_with_hard_keyboard && dumpsys settings 2>/dev/null | "
+                       "grep -m 1 ' name:show_ime_with_hard_keyboard '"), cmd
+        p = self.probe
+        return (f"{p.value}\n_id:115 name:show_ime_with_hard_keyboard pkg:{p.writer} value:{p.value} default:0 "
+                "defaultSystemSet:true\n")
+
+
+def keyboard(**kw) -> str:
+    clock = Clock()
+    vt.time.monotonic = clock.monotonic
+    vt.time.sleep = clock.sleep
+    base = tempfile.mkdtemp(dir=os.environ.get("VAN_TEST_SCRATCH") or None)
+    logs = os.path.join(base, "logs")
+    os.makedirs(logs)
+    probe = KbdProbe(logs, **kw)
+    try:
+        vt.check_keyboard(probe, KbdGuest(probe), logs)
+        return ""
+    except vt.Failure as e:
+        return str(e)
+
+
+def keyboards() -> None:
+    got = keyboard()
+    check(got == "", f"the start's 1, a refused 3, the host's 0 live pass ({got!r})")
+    got = keyboard(accepts_3=True)
+    check("did not return -1" in got, f"a keyboard 3 accepted fails ({got!r})")
+    got = keyboard(writes_0=False)
+    check("= 0 (the host's keyboard" in got and "not within 60 s" in got, f"no 0 within 60 s fails ({got!r})")
+    got = keyboard(writer="com.android.settings")
+    check("not 1 by the shell" in got, f"a 1 the shell did not write fails ({got!r})")
+
+
 def probe_ends() -> None:
     """A real Probe on stand-in processes that end: answers within seconds,
     on the real clock (before main() replaces vm-test.py's)"""
@@ -358,6 +425,7 @@ def main() -> int:
     got = footprint(lambda t: 1800)
     check("not 512" in got[0] and got[1] >= vt.SETTLE_S, f"RAM that stays fails after the settle ({got!r})")
     host_offs()
+    keyboards()
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Device tab's model: the vCPU and memory choices of the System sheet
-// and their marks under several host memory limits, the per-device
-// settings in settings.json (and a settings.json from before them), the
-// backup exclusion of the app's data, and a device's storage usage.
+// and their marks under several host memory limits, the Device features
+// card's switches, state lines and keyboard, the per-device settings in
+// settings.json (and a settings.json from before them), the backup
+// exclusion of the app's data, and a device's storage usage.
 import Foundation
 import XCTest
 
@@ -138,6 +139,55 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertNil(DeviceFeatures.switches[.speaker], "no switch yet: always on")
         XCTAssertNil(DeviceFeatures.switches[.motion])
         XCTAssertNil(DeviceFeatures.switches[.vibration])
+    }
+
+    /// The Keyboard row: the device's keyboard, the app's default (the
+    /// Android keyboard) while none was chosen, which is also the keyboard
+    /// a start gives the guest, settings.json keeping none; a choice is
+    /// kept in the device's settings beside the others (a device without
+    /// its own gets the shared RAM, as device(_:) gives it) and reaches the
+    /// running guest of that device at once, never another device's
+    func testDeviceFeatureKeyboard() async throws {
+        XCTAssertEqual(GuestKeyboardChoice.appDefault, .android)
+        XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings()), .android, "none chosen: the Android keyboard")
+        XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings(keyboard: .android)), .android)
+        XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings(keyboard: .ios)), .ios)
+
+        let root = try Fixtures.scratch(self, "keyboard")
+        let model = AppModel(paths: .rooted(at: root), profilesDirectory: nil)
+        model.settings.ramMiB = 3072
+        model.settings.devices["a-r1"] = DeviceSettings(vcpus: 2, includeInBackup: true)
+        XCTAssertEqual(model.keyboard(for: "a-r1"), .android, "never chosen: the app's default")
+        XCTAssertEqual(model.keyboard(for: "c-r1"), .android, "a device without settings too")
+        XCTAssertNil(model.settings.keyboard(for: "a-r1"), "none stored")
+        XCTAssertNil(model.settings.devices["c-r1"], "no entry made")
+        let session = GuestSession()
+        model.setKeyboard(.android, for: "a-r1", session: session)
+        XCTAssertEqual(model.settings.device("a-r1"), DeviceSettings(vcpus: 2, includeInBackup: true, keyboard: .android))
+        model.setKeyboard(.android, for: "b-r1", session: session)
+        XCTAssertEqual(model.settings.device("b-r1"), DeviceSettings(ramMiB: 3072, keyboard: .android))
+        XCTAssertNil(session.keyboard, "no guest of either device: nothing reached the session")
+        XCTAssertEqual(AppSettings.load(from: model.paths.settingsFile).keyboard(for: "a-r1"), .android, "saved")
+
+        // the session runs a-r1 (this build has no guest: its start fails,
+        // its configuration stays the one started)
+        let dir = root.appendingPathComponent("session", isDirectory: true)
+        var config = GuestConfiguration(
+            kernel: dir.appendingPathComponent("kernel"), gfx: dir.appendingPathComponent("gfx"),
+            instance: dir.appendingPathComponent("instance", isDirectory: true),
+            logs: dir.appendingPathComponent("logs", isDirectory: true), image: "a-r1")
+        config.keyboard = model.keyboard(for: "a-r1")
+        session.start(config) {}
+        XCTAssertEqual(session.keyboard, .android, "the start's")
+        model.setKeyboard(.ios, for: "b-r1", session: session)
+        XCTAssertEqual(session.keyboard, .android, "another device's choice")
+        model.setKeyboard(.ios, for: "a-r1", session: session)
+        XCTAssertEqual(session.keyboard, .ios, "its own device's: at once")
+        XCTAssertEqual(model.keyboard(for: "a-r1"), .ios, "the iOS keyboard chosen")
+        let deadline = Date().addingTimeInterval(10)
+        while session.isActive, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
     }
 
     /// The state line of a switch row: iOS's refusal first, then the
@@ -416,19 +466,19 @@ final class DeviceSettingsTests: XCTestCase {
     func testUnknownKeysSurviveARoundTrip() throws {
         let json = """
         {"skin":"720x1280","futureTop":{"a":[1,2.5,"x",true,null]},
-         "devices":{"img":{"vcpus":2,"keyboard":"guest","adbNetwork":{"enabled":true,"computers":[]},
+         "devices":{"img":{"vcpus":2,"futureChoice":"guest","adbNetwork":{"enabled":true,"computers":[]},
                            "futureDevice":{"n":18446744073709551615}}}}
         """
         let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
         XCTAssertEqual(settings.devices["img"]?.vcpus, 2)
         XCTAssertNotNil(settings.unknown.values["futureTop"])
-        XCTAssertNotNil(settings.devices["img"]?.unknown.values["keyboard"])
+        XCTAssertNotNil(settings.devices["img"]?.unknown.values["futureChoice"])
         let written = try JSONEncoder().encode(settings)
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: written) as? [String: Any])
         let futureTop = try XCTUnwrap(object["futureTop"] as? [String: Any])
         XCTAssertEqual((futureTop["a"] as? [Any])?.count, 5)
         let device = try XCTUnwrap((object["devices"] as? [String: Any])?["img"] as? [String: Any])
-        XCTAssertEqual(device["keyboard"] as? String, "guest")
+        XCTAssertEqual(device["futureChoice"] as? String, "guest")
         XCTAssertEqual(((device["futureDevice"] as? [String: Any])?["n"] as? NSNumber)?.uint64Value, UInt64.max)
         XCTAssertEqual(device["vcpus"] as? Int, 2)
         let again = try JSONDecoder().decode(AppSettings.self, from: written)

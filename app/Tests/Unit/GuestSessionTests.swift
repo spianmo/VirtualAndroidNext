@@ -15,7 +15,10 @@
 // frame's until a newer one came; a display attached later (the guest
 // screen opened again) is shown the last frame at once; in the background
 // frames wait, the last one shown on return; the session log's footprint
-// line carries the peak footprint, and the thermal state is named.
+// line carries the peak footprint, and the thermal state is named; the
+// keyboard: the start's, each change passed on to the guest once
+// (van_vm_set_keyboard() through the bridges' sink), the session log
+// naming each.
 import Foundation
 import IOSurface
 import XCTest
@@ -143,6 +146,32 @@ final class GuestInputLanesTests: XCTestCase {
         lanes.ordered { done.fulfill() }
         wait(for: [done], timeout: 10)
     }
+}
+
+/// The bridges' pushes of a guest, of which only the keyboard is recorded
+private final class KeyboardSink: GuestPeripheralSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [GuestKeyboardChoice] = []
+
+    var keyboards: [GuestKeyboardChoice] {
+        lock.lock()
+        defer { lock.unlock() }
+        return log
+    }
+
+    func keyboard(_ choice: GuestKeyboardChoice) {
+        lock.lock()
+        log.append(choice)
+        lock.unlock()
+    }
+
+    func sensor(_ sensor: GuestSensor, _ values: [Float]) {}
+    func location(_ fix: GuestLocationFix) {}
+    func cameraFrame(index: UInt32, nv21: UnsafeRawBufferPointer, width: UInt32, height: UInt32, timestampNs: Int64) {}
+    func battery(_ state: GuestBattery) {}
+    func fingerprint(_ finger: Int32) {}
+    func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int { 0 }
+    func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int { frames }
 }
 
 /// A display that records whether each surface it was shown was in use then
@@ -336,6 +365,55 @@ final class GuestSessionTests: XCTestCase {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.detail)")
+    }
+
+    /// The keyboard: the start's (none chosen by default), then each change
+    /// to the guest once (the bridges' sink, van_vm_set_keyboard()), the
+    /// same one again not; none reaches a guest before one exists (its
+    /// start takes the choice); the session log names each
+    @MainActor
+    func testKeyboardGoesToTheGuest() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("van-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var config = GuestConfiguration(
+            kernel: dir.appendingPathComponent("kernel"), gfx: dir.appendingPathComponent("gfx"),
+            instance: dir.appendingPathComponent("instance", isDirectory: true),
+            logs: dir.appendingPathComponent("logs", isDirectory: true), image: "test")
+        let session = GuestSession()
+        XCTAssertNil(session.keyboard, "none chosen by default")
+        XCTAssertNil(config.keyboard)
+        // no guest yet: kept for the start, nothing called
+        session.setKeyboard(.android)
+        XCTAssertEqual(session.keyboard, .android)
+        // a start takes its configuration's
+        config.keyboard = .android
+        session.start(config) { try await Task.sleep(nanoseconds: 1_000_000_000) }
+        XCTAssertEqual(session.keyboard, .android)
+        // (the start's fresh session log is there once its prepare runs)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        // the guest's sink (a guest made): each change once
+        let sink = KeyboardSink()
+        session.bridges.sink = sink
+        session.setKeyboard(.ios)
+        session.setKeyboard(.ios)
+        session.setKeyboard(.android)
+        XCTAssertEqual(sink.keyboards, [.ios, .android])
+        XCTAssertEqual(session.keyboard, .android)
+        let deadline = Date().addingTimeInterval(10)
+        while session.phase == .starting, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let log = try String(contentsOf: config.logs.appendingPathComponent("session.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("keyboard: the iOS keyboard") && log.contains("keyboard: the Android keyboard"), log)
+        session.bridges.sink = nil
+        // a start without a choice: none
+        config.keyboard = nil
+        session.start(config) {}
+        XCTAssertNil(session.keyboard)
+        while session.phase == .starting, Date() < deadline.addingTimeInterval(10) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
     }
 
     /// A configuration of its own below dir (its own session log)

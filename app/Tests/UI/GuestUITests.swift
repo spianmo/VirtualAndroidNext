@@ -10,7 +10,11 @@
 // VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
 // in another language, such as zh-Hans).
 //
-// As a user starts it: the Device tab, then Start (GuestStart, which
+// As a user starts it (every instance's keyboard never chosen first:
+// -VANForgetKeyboards; then the Device features card's Keyboard set to the
+// iOS keyboard, whose test this is, over the app's default, the Android
+// keyboard; at the end, passed or not, a launch with -VANForgetKeyboards
+// YES leaves it never chosen again): the Device tab, then Start (GuestStart, which
 // allows the permission prompts); Android boots in the app (SELinux
 // enforcing, 4 vCPUs) and its launcher has the focus (a screenshot). The
 // guest screen is full screen: the default display, Fit this screen,
@@ -102,17 +106,35 @@ final class GuestUITests: XCTestCase {
         addTeardownBlock {
             await MainActor.run { XCUIDevice.shared.orientation = .portrait }
         }
+        // every instance's keyboard never chosen again (the app's default,
+        // the Android keyboard), for the tests and runs after this one
+        // (Debug builds), passed or not
+        addTeardownBlock {
+            await MainActor.run {
+                let app = XCUIApplication()
+                app.launchArguments = ["-VANForgetKeyboards", "YES"]
+                app.launch()
+                _ = app.tabBars.firstMatch.waitForExistence(timeout: 60)
+                app.terminate()
+            }
+        }
     }
 
     @MainActor
     func testBootShowsTheLauncherAndATapOpensPhone() throws {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
+        // every instance's keyboard never chosen, then this one's the iOS
+        // keyboard (README.md, Keyboard): Android's own input method stays
+        // hidden, as the iOS keyboard's steps expect
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
-                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANSafeAreaValue", "YES"]
+                               "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANSafeAreaValue", "YES",
+                               "-VANForgetKeyboards", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
+        let keyboardRow = GuestStart.keyboardRow(app)
+        XCTAssertTrue(GuestStart.choose(keyboardRow, GuestStart.iosKeyboard), "the Keyboard set to the iOS keyboard")
         // the Device tab's Start, the permission prompts allowed
         let screen = GuestStart.start(app)
         XCTAssertTrue(running(app, timeout: 900), "the guest runs: \(state(app))")
@@ -490,8 +512,7 @@ final class GuestUITests: XCTestCase {
         let overlay = app.switches["guest.settings.overlay"]
         reveal(app, overlay)
         XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
-        if (overlay.value as? String) != "1" { Self.toggle(overlay) }
-        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "1" }, "Show on screen on")
+        XCTAssertTrue(Self.turn(overlay, on: true), "Show on screen on")
         attach(XCUIScreen.main.screenshot(), "statistics")
         app.buttons["guest.settings.done"].tap()
         let stats = element(app, "guest.stats")
@@ -504,8 +525,7 @@ final class GuestUITests: XCTestCase {
         tapPanel(app, "guest.settings")
         reveal(app, overlay)
         XCTAssertTrue(overlay.waitForExistence(timeout: 10))
-        Self.toggle(overlay)
-        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "0" }, "Show on screen off")
+        XCTAssertTrue(Self.turn(overlay, on: false), "Show on screen off")
         app.buttons["guest.settings.done"].tap()
         XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "no statistics over the display")
     }
@@ -521,15 +541,24 @@ final class GuestUITests: XCTestCase {
         }
     }
 
-    /// A tap on a switch's own control (its trailing end: the row's middle
-    /// may be its title)
+    /// A switch row of the settings sheet turned on or off: a tap on its
+    /// own control (its trailing end: the row's middle may be its title),
+    /// again while a tap did not turn it (a tap right after the sheet's
+    /// scroll may not), up to three; whether it is so
     @MainActor
-    private static func toggle(_ row: XCUIElement) {
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    private static func turn(_ row: XCUIElement, on: Bool) -> Bool {
+        let want = on ? "1" : "0"
+        for _ in 0..<3 {
+            if (row.value as? String) == want { return true }
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            if wait(timeout: 5, { (row.value as? String) == want }) { return true }
+        }
+        return (row.value as? String) == want
     }
 
     /// The device turned to landscape: the display stays as it was (the
-    /// screen stays in portrait), the panel's icons turn upright
+    /// screen stays in portrait), the panel's icons turn upright; back in
+    /// portrait, the panel collapsed by its idle time
     @MainActor
     private func landscape(_ app: XCUIApplication, display: XCUIElement) throws {
         let frame = display.frame
@@ -553,6 +582,11 @@ final class GuestUITests: XCTestCase {
         XCTAssertEqual(now.height, frame.height, accuracy: 1, "the display did not turn: \(frame) then \(now)")
         XCUIDevice.shared.orientation = .portrait
         Thread.sleep(forTimeInterval: 2)
+        // the step touched the panel last when the settings sheet closed:
+        // collapsed by its idle time before the next step opens it (a tap
+        // on a key as it collapses finds no key)
+        XCTAssertTrue(element(app, "guest.panel.handle").waitForExistence(timeout: Self.panelIdle + 20),
+                      "collapsed after its idle time")
     }
 
     /// The power button as the screen shows it: cut from a screenshot of

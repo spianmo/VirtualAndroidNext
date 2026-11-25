@@ -13,7 +13,9 @@
 // computer connects with ADB over the network (adbArrivalBanner). Text goes
 // to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
-// the display until it is committed. While the guest starts, boots or has
+// the display's part in the safe area until it is committed, or at its top
+// (below the statistics) with the Android keyboard, whose keys fill the
+// display's bottom (GuestCompositionPlace). While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
 // again.
@@ -31,10 +33,14 @@ struct GuestScreen: View {
     @State private var settingsShown = false
     @State private var displayTouches = 0
     @State private var iconAngle = 0.0
+    /// The statistics' card's height with its margin, as last laid out
+    @State private var statsHeight: CGFloat = 0
     @StateObject private var stats = GuestStatsMonitor()
 
-    /// The bottom of the room kept free while the input method composes
-    private static let compositionRoom: CGFloat = 64
+    /// Where the input method's composition goes
+    private var compositionPlace: GuestCompositionPlace {
+        GuestCompositionPlace(keyboard: session.keyboard, statsHeight: model.settings.statsOverlay ? statsHeight : 0)
+    }
 
     var body: some View {
         // the safe area (the outer reader, inside it; also above the
@@ -82,6 +88,10 @@ struct GuestScreen: View {
                                              fill: GuestDisplayGeometry.screenFill).displayRect
             let safe = room.safe
             let shown = room.safePart(of: drawn)
+            let place = compositionPlace
+            // the composition's room kept free in the panel's room (the safe
+            // area)
+            let reserved = place.reserved(composing: !composition.isEmpty, displayTop: shown.minY - safe.minY)
             ZStack(alignment: .topLeading) {
                 GuestDisplay(onTouch: { displayTouches += 1 })
                     .background {
@@ -93,8 +103,9 @@ struct GuestScreen: View {
                 stateOverlay
                     .frame(width: safe.width, height: safe.height)
                     .position(x: safe.midX, y: safe.midY)
-                compositionOverlay
-                    .frame(width: shown.width, height: shown.height, alignment: .bottom)
+                compositionOverlay(atTop: place.atTop)
+                    .padding(.top, place.clearTop)
+                    .frame(width: shown.width, height: shown.height, alignment: place.atTop ? .top : .bottom)
                     .offset(x: shown.minX, y: shown.minY)
                     .allowsHitTesting(false)
                 if model.settings.statsOverlay {
@@ -102,13 +113,14 @@ struct GuestScreen: View {
                     // under no control
                     GuestStatsOverlay()
                         .padding(8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { statsHeight = $0 }
                         .offset(x: shown.minX, y: shown.minY)
                         .allowsHitTesting(false)
                 }
                 // the panel in the safe area: clear of the sensor housing,
                 // the screen's corners and the home indicator
                 GuestControlPanel(position: $model.settings.panelPosition, container: safe.size,
-                                  reserved: composition.isEmpty ? 0 : Self.compositionRoom,
+                                  reserved: reserved.bottom, reservedTop: reserved.top,
                                   displayTouches: displayTouches, holding: settingsShown,
                                   idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
                                   iconAngle: iconAngle, accessories: accessories,
@@ -124,26 +136,29 @@ struct GuestScreen: View {
         }
     }
 
-    /// The panel's accessory row: the keyboard's toggle and the guest's
-    /// fingerprint sensor (GuestFingerprint)
+    /// The panel's accessory row: the iOS keyboard's toggle (whichever
+    /// keyboard the instance has: Keyboard) and the guest's fingerprint
+    /// sensor (GuestFingerprint)
     private var accessories: [GuestPanelItem] {
         [GuestPanelItem(id: "guest.keyboard", symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
-                        label: keyboard ? "Hide the keyboard" : "Show the keyboard",
+                        label: keyboard ? "Hide the iOS keyboard" : "Show the iOS keyboard",
                         enabled: session.phase == .running) { keyboard.toggle() },
          GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
                         label: "Touch the fingerprint sensor",
                         enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
     }
 
+    /// The composition, at the display's bottom or (the Android keyboard)
+    /// top
     @ViewBuilder
-    private var compositionOverlay: some View {
+    private func compositionOverlay(atTop: Bool) -> some View {
         if !composition.isEmpty {
             Text(verbatim: composition)
                 .font(.title3)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.bottom, 16)
+                .padding(atTop ? .top : .bottom, 16)
                 .accessibilityIdentifier("guest.composition")
         }
     }
@@ -303,6 +318,7 @@ extension AppModel {
         config.adbPort = launchOptions.adbPort
         config.readbackPeriod = launchOptions.readbackPeriod
         config.peripherals = peripherals(for: image)
+        config.keyboard = keyboard(for: image.dir.lastPathComponent)
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }

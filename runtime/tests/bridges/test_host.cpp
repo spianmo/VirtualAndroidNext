@@ -45,6 +45,14 @@
 //              is not the host's to the millisecond)
 //   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
 //              which the bridges boot test sets, as libvan_vm does for it)
+//   keyboard   VAN_BRIDGES_KEYBOARD (default, host or guest; unset:
+//              default) is van_vm_host.keyboard, given to the extension at
+//              the start as van_vm_start() gives it (android_host.h,
+//              set_keyboard()); with VAN_BRIDGES_KEYBOARD_FILE set, each
+//              new content of that file (default, host or guest) is a live
+//              change, as van_vm_set_keyboard() makes it, a line "keyboard
+//              <k> (live)" each; the file is watched for
+//              VAN_BRIDGES_STOP_WAIT seconds
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -68,6 +76,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -425,17 +434,60 @@ void watch_stop_file(std::string path, std::chrono::seconds wait)
     if (van_kernel_host_request_stop() != 0) say("no kernel runs to stop");
 }
 
+// A keyboard's name (default, host, guest) as van/vm.h's value; UINT32_MAX
+// for another
+uint32_t keyboard_value(const std::string& k)
+{
+    if (k == "default") return VAN_VM_KEYBOARD_DEFAULT;
+    if (k == "host") return VAN_VM_KEYBOARD_HOST;
+    if (k == "guest") return VAN_VM_KEYBOARD_GUEST;
+    return UINT32_MAX;
+}
+
+// VAN_BRIDGES_KEYBOARD: the start's keyboard (unset or another value: default)
+uint32_t start_keyboard()
+{
+    const char* k = std::getenv("VAN_BRIDGES_KEYBOARD");
+    const uint32_t v = keyboard_value(k ? k : "default");
+    return v == UINT32_MAX ? uint32_t{VAN_VM_KEYBOARD_DEFAULT} : v;
+}
+
+// VAN_BRIDGES_KEYBOARD_FILE: each new content (default, host or guest) a
+// live change of the guest's keyboard, as van_vm_set_keyboard() makes it,
+// watched for wait
+void watch_keyboard_file(std::string path, std::chrono::seconds wait)
+{
+    const auto deadline = Clock::now() + wait;
+    std::string last;
+    while (Clock::now() < deadline) {
+        std::string k;
+        std::ifstream(path) >> k;
+        if (!k.empty() && k != last && keyboard_value(k) != UINT32_MAX) {
+            last = k;
+            const bool ok = android::set_keyboard(keyboard_value(k));
+            say("keyboard %s (live)%s", k.c_str(), ok ? "" : ": refused");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    say("the keyboard file is not watched any longer");
+}
+
 void start_feeder()
 {
     static std::once_flag once;
     std::call_once(once, [] {
         std::atexit(write_lines);
         van::runtime::start_host_thread(feed).detach();
+        long long wait = 3600;
+        if (const char* w = std::getenv("VAN_BRIDGES_STOP_WAIT"); w && *w) wait = std::max(1LL, std::atoll(w));
         if (const char* f = std::getenv("VAN_BRIDGES_STOP_FILE"); f && *f) {
-            long long wait = 3600;
-            if (const char* w = std::getenv("VAN_BRIDGES_STOP_WAIT"); w && *w) wait = std::max(1LL, std::atoll(w));
             van::runtime::start_host_thread([path = std::string(f), wait] {
                 watch_stop_file(path, std::chrono::seconds(wait));
+            }).detach();
+        }
+        if (const char* f = std::getenv("VAN_BRIDGES_KEYBOARD_FILE"); f && *f) {
+            van::runtime::start_host_thread([path = std::string(f), wait] {
+                watch_keyboard_file(path, std::chrono::seconds(wait));
             }).detach();
         }
     });
@@ -551,6 +603,7 @@ van_vm_host make_host()
     // own, so the bridges boot test passes wifi.backend = slirp itself, as
     // libvan_vm does for this value)
     h.network = 1;
+    h.keyboard = start_keyboard();
     return h;
 }
 
@@ -569,7 +622,12 @@ android::Embedder make_embedder()
 const android::Embedder g_embedder = make_embedder();
 
 struct Install {
-    Install() { android::set_embedder(&g_embedder); }
+    Install()
+    {
+        android::set_embedder(&g_embedder);
+        // the start's keyboard, as van_vm_start() gives van_vm_host.keyboard
+        android::set_keyboard(g_host.keyboard);
+    }
 } g_install;
 
 }  // namespace

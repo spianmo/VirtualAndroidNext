@@ -36,7 +36,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, Face ID and local network usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start they make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (Simulator); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -410,7 +410,8 @@ guest), development-signed with both kernel entitlements (Signing).
   it; the display shrinks to the space above the keyboard. The input's
   document is only the input method's composition (`GuestComposition`):
   marked text (Chinese, Japanese and Korean keyboards) is shown at the
-  bottom of the display until it is committed; committed text goes to the
+  bottom of the display until it is committed (at its top with the
+  Android keyboard: Keyboard); committed text goes to the
   guest with `van_vm_text()` (US-layout keys, everything else through the
   guest's clipboard and paste key, as the viewer's), Return without a
   composition is the Enter key, Backspace without one the Backspace key; a
@@ -709,12 +710,46 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   ones); a second launch in dark mode (`-VANAppearance dark`) at an
   accessibility text size (Accessibility L) takes screenshots of the
   sheet's Apps and File browser, the browser's root and the test's folder
-  with a file. The three tests
-  allow a permission prompt if one shows (`GuestStart`). `test.sh` then
-  reads the result bundle (`scripts/check-ui-results.py`): the run fails
-  unless the three passed, not skipped, with every screenshot and no
-  note that the composition was left out (xcodebuild counts a skipped
-  test as passed). A hardware keyboard is
+  with a file. `GuestKeyboardUITests` (Keyboard; the app in Simplified
+  Chinese, `VAN_UI_LANGUAGE` another language, the guest's UI unchanged)
+  launches with `-VANForgetKeyboards YES`, so the instance's keyboard was
+  never chosen, and finds the Device features card's Keyboard showing the
+  app's default, the Android keyboard (its second choice), selected
+  before Start (`GuestStart`), with a screenshot of the row; once
+  Android runs, the guest's `show_ime_with_hard_keyboard` is 1 written by
+  `com.android.shell`; on the dialer's search field (the launcher's Phone
+  icon, then the field) LatinIME's keyboard view is in uiautomator's dump
+  of every window with its input view shown (`dumpsys input_method`), and
+  a tap on its g (the middle of the second of its four key rows) types g;
+  the settings sheet's Show on screen puts the statistics over the
+  display; the panel's keyboard button (its label names the iOS
+  keyboard) opens the iOS keyboard over LatinIME, whose a follows the g while LatinIME's input view stays shown
+  (asserted), and a tap on LatinIME's g in the display shrunk above it
+  types a second g; with the panel opened again by its handles (the tap
+  on the display collapsed it), Pinyin's n, i then compose at the
+  display's top, below the statistics and clear of them and of LatinIME's
+  keys, the open panel below the composition's room, with nothing sent,
+  and the candidate 你 commits; Show on screen
+  goes off again and the settings sheet's Keyboard switched to the iOS
+  keyboard during the run sets the setting to 0 within 60 s and hides
+  LatinIME's view on the focused field within 20 s; on a fresh dialer's
+  search field LatinIME's view stays hidden although the field asked for
+  the input method, and the iOS keyboard types `android` and `世界`;
+  the sheet's Keyboard back to the Android keyboard sets the setting to
+  1 by the shell again within 60 s, shows LatinIME's view on the focused
+  field within 20 s and on a fresh dialer's search field (screenshots of
+  each step). At its end, passed or not, a launch with
+  `-VANForgetKeyboards YES` leaves every instance's keyboard never
+  chosen (a failure before Show on screen went off leaves the statistics
+  on); `GuestUITests` launches with it too and then sets the Device
+  features card's Keyboard to the iOS keyboard before Start, so its iOS
+  keyboard steps run with Android's own input method hidden, and at its
+  end, passed or not, launches with it again (the default back). The
+  guest's tests allow a permission prompt if one shows (`GuestStart`).
+  `test.sh` then reads the result bundle (`scripts/check-ui-results.py`):
+  the run fails unless each passed, not skipped, with every screenshot
+  and no note that a composition was left out (xcodebuild counts a
+  skipped test as passed). A hardware keyboard is
   not driven: XCUITest's `typeKey` reaches neither the view's presses
   nor its text input in the Simulator (`GuestInputTests` checks which keys
   go to the guest). The screenshots are in
@@ -823,11 +858,10 @@ to the run in progress.
   `persist.sys.timezone`.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
-  `vibrate_input_devices` to 1 once per instance (approved by the user;
-  the guest settings it changes are that one and the display cutout's
-  overlays, Guest screen; runtime/README.md, Host bridges) and
-  Android's vibrations reach the app. The call (the device models' event
-  loop thread) hops to the main queue; there a vibration plays while the
+  `vibrate_input_devices` to 1 once per instance (one of the guest
+  settings it changes, each approved by the user: runtime/README.md,
+  Guest settings) and Android's vibrations reach the app. The call (the
+  device models' event loop thread) hops to the main queue; there a vibration plays while the
   start's runs last (`GuestSession` opens the haptics at the boot and
   closes them when the guest stops, fails or is freed) and the app is in
   the foreground, and is dropped otherwise; the guest's stop (0 ms or
@@ -842,11 +876,83 @@ to the run in progress.
   vibrations and then of every 100th (`vibration N: 300 ms at amplitude
   200, played`, or dropped with why: no run, in the background) and the
   counts at the end.
+- Keyboard: the instance's keyboard reaches the guest as
+  `van_vm_host.keyboard` at each start and through
+  `van_vm_set_keyboard()` at each change (Keyboard, below).
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when the guest stops or fails every bridge
   is off (the runtime's balanced offs, and the session's own for what they
   missed); the last state of each is in `session.log`.
+
+## Keyboard
+
+Each instance's guest text fields get the iOS keyboard or the image's own
+Android keyboard (`GuestKeyboardChoice`; the device's `keyboard` in
+`settings.json`'s `devices`, written once chosen; an unknown value is
+dropped alone, the device's other settings kept; the top-level `keyboards`
+of earlier builds, by instance, is read into the devices that name none
+and not written again). A device whose keyboard the user did not choose
+gets the Android keyboard (`GuestKeyboardChoice.appDefault`, the user's
+decision; `AppModel.keyboard(for:)`): both pickers show it selected and
+every start passes `VAN_VM_KEYBOARD_GUEST`, while `settings.json` keeps
+no keyboard for it until the user picks one. The runtime's
+`VAN_VM_KEYBOARD_DEFAULT` (never read or write the guest's setting) stays
+for embedders that do not choose, such as the macOS viewer (which keeps
+the Mac's keyboard): the default is the app's decision, not the
+runtime's.
+
+- iOS keyboard: the panel's
+  keyboard button opens it (`GuestTextInput`: ASCII as the virtio
+  keyboard's keys, the rest through the guest's clipboard and its paste
+  key, every input method iOS has: Chinese, Japanese, dictation, a
+  hardware keyboard). Android's own input method stays hidden, as it does
+  with a hardware keyboard (the board's virtio keyboard is one).
+- Android keyboard (the default): the image's input method (LatinIME on
+  the stock images: Latin layouts, no Chinese input) opens inside the guest's
+  display when a text field takes the focus, and its keys are touches
+  like any other. The expanded panel floats over the display's trailing
+  edge and covers the rightmost keys of the LatinIME rows it sits beside
+  (such as p, l and Backspace; with the iOS keyboard up too, the display
+  is narrower and the panel's room shorter): it collapses at a touch on
+  the display and after its idle time, which uncovers them. The panel's
+  keyboard button still opens the iOS keyboard over it: both stay, and
+  either types into the field (LatinIME's keys
+  are then smaller, in the display shrunk above the iOS keyboard: about
+  24 points wide on a 402-point-wide iPhone); the iOS keyboard's
+  composition (Pinyin, kana) is shown at the display's top, below the
+  statistics' card when Show on screen draws it there, clear of LatinIME's
+  keys at its bottom (`GuestCompositionPlace`), with its room kept free by
+  the panel.
+- Where: the Device tab's Device features card (its Keyboard row under
+  the switches, a segmented control: Device screen) and the guest
+  screen's settings sheet (Keyboard), both the instance's choice: a
+  change takes effect at once, and a running guest of that instance gets
+  it during the run (`GuestSession.setKeyboard()`,
+  `van_vm_set_keyboard()`): the field that has the focus shows or hides
+  LatinIME within seconds, as does every later focus. The row's footnote
+  and the sheet's footer say that Android's own keyboard types English
+  (Latin letters) only, and that Chinese goes through the iOS keyboard
+  from the panel or through another input method installed in Android
+  (an APK) and chosen in Android's settings; the strings are in the
+  String Catalog (English, Simplified Chinese).
+- The guest's setting: the runtime writes Settings.Secure
+  `show_ime_with_hard_keyboard` for it (runtime/README.md, Guest
+  settings): 1 for the Android keyboard, the default too (an instance at
+  0 that never chose gets 1 at its next start; a 1 anyone wrote is
+  kept); with the iOS keyboard chosen, only its own 1 goes back to 0, so
+  a 1 the user set inside Android stays theirs. `session.log` names the
+  start's keyboard and each change.
+- Android's input method selection is never changed: neither the app
+  nor the runtime writes `default_input_method` or
+  `enabled_input_methods` or runs `ime enable`/`ime set`
+  (`repository-input-method-selection` checks every source). An input
+  method the user installs in Android and picks in Android's settings
+  stays theirs, and `show_ime_with_hard_keyboard` = 1 lets its view show
+  as LatinIME's does. A run that ends while the runtime
+  writes it (Stop, Restart, the kernel's panic) stops that write; each
+  start, the session's held Restart's too, gives the next run the
+  instance's choice, which the runtime applies at that run's boot.
 
 ## Signing
 
@@ -873,7 +979,8 @@ to the run in progress.
 Application Support/VirtualAndroidNext/
   settings.json            repository, userdata size, launch options, selection, filters,
                            the guest screen's metrics, each device's own settings
-                           (`devices`: vCPUs, RAM, backup, host peripheral switches)
+                           (`devices`: vCPUs, RAM, backup, host peripheral switches,
+                           keyboard)
   images/                  the image store of images/README.md (excluded from backup)
     licenses.json          accepted licences (id, SHA-1 of the text)
     <store-id>-r<rev>/     installed images
@@ -1051,6 +1158,11 @@ is cards (`UI/Device/`, one file each):
   device's settings gain becomes its row's by one entry there). At
   accessibility text sizes a row's switch or Always on goes under its
   title.
+  Under the switches, Keyboard (`DeviceFeatures.keyboard`, the device's
+  `DeviceSettings.keyboard`): the iOS keyboard or the Android keyboard,
+  a segmented choice shown as the Android keyboard, the app's default,
+  while none was made, that applies at once, to the running Android too
+  (Keyboard).
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -1117,7 +1229,8 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
 `device.changeResolution`, `device.storage`, `device.details`,
 `device.peripheral.<camera, microphone, location, network>` (the
-switches; `.state` their state lines), `device.peripheral.<speaker,
+switches; `.state` their state lines), `device.keyboard` (its choices
+in GuestKeyboardChoice's order: the iOS keyboard, the Android keyboard), `device.peripheral.<speaker,
 motion, vibration>` (`device.peripheral.motion.state` the barometer's
 line), `device.feature.<battery, fingerprint, clipboard,
 timezone, cellular, bluetooth>`,
@@ -1299,9 +1412,10 @@ tabs), as on a phone whose whole screen is Android's:
   then no Home) and volume up over volume down (`guest.volume.up`,
   `guest.volume.down`: KEY_VOLUMEUP, KEY_VOLUMEDOWN, all the virtio
   keyboard's); and a row of accessories (`GuestPanelItem`; an item alone
-  spans the row, two share it): the keyboard's toggle (`guest.keyboard`)
-  and the guest's fingerprint sensor (`guest.fingerprint`, Host
-  bridges). Every key is at
+  spans the row, two share it): the iOS keyboard's toggle
+  (`guest.keyboard`, "Show the iOS keyboard", whichever keyboard the
+  instance has: Keyboard) and the guest's fingerprint sensor
+  (`guest.fingerprint`, Host bridges). Every key is at
   least 44 points both ways; the keys are disabled while the guest does
   not run, and the state over the display stays as it is while it
   starts, boots or failed (with the log bundle's export).
@@ -1317,8 +1431,8 @@ tabs), as on a phone whose whole screen is Android's:
   `GuestPanelTrack`); its position (0 at the top, 1 at the bottom) is
   kept in `settings.json` when the drag ends. With the iOS keyboard
   shown the room ends above the keyboard, so the panel moves up with it,
-  and while the input method composes, the composition's room at the
-  bottom is kept free. Touches on the panel, its gaps, its menu and the
+  and while the input method composes, the composition's room is kept
+  free (at the bottom; at the top with the Android keyboard: Keyboard). Touches on the panel, its gaps, its menu and the
   handles never reach the guest; every other touch on the display does,
   as before.
 - Settings sheet (`UI/GuestSettingsSheet.swift`, the gear; done:
@@ -1328,7 +1442,9 @@ tabs), as on a phone whose whole screen is Android's:
   (below); At the next start: the
   display of the next start (the launch option, saved at once; a different
   one offers Restart to apply it, in this process, without opening the app
-  again); Clipboard: Paste the clipboard; Diagnostics:
+  again); Keyboard: the instance's keyboard, at once
+  (`guest.settings.keyboard`; Keyboard); Clipboard: Paste the clipboard;
+  Diagnostics:
   Export log bundle, Save screenshot; the host bridges' sections follow
   (`hostSections`); then Restart, Stop (confirmed) and Close. Developer
   (below) follows Statistics.
@@ -1516,6 +1632,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
+| `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
@@ -1551,13 +1668,20 @@ Start, its second boot in 19-21 s, on a shared Mac at a load average of
 14-30), and
 the unit and UI tests pass there (`test.sh --simulator-only`, The guest
 on the Simulator): the library's, the Device tab's in English and
-Chinese (`HomeUITests`), and the guest's with the dialer from a tap, text
+Chinese (`HomeUITests`), the guest's with the dialer from a tap, text
 typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
-and committed; except `GuestBridgesUITests`, which fails at its
-vibration step on this tree (it waits for the `guest.subtitle`
-identifier, which the guest screen no longer has), so `test.sh
---simulator-only` with `VAN_UI_GUEST_IMAGE` exits 1 before its result
-checks. The Device tab's cards and sheets and the Chinese text
+and committed (`GuestUITests`), and the per-instance keyboard's with the
+app in Chinese (`GuestKeyboardUITests`: LatinIME typing, also with the
+iOS keyboard over it, the composition at the display's top clear of the
+open panel, the switch back to the iOS keyboard during the run), as they
+were before the Android keyboard became the default: since then
+`GuestKeyboardUITests` (the default shown and applied, the iOS keyboard,
+back to Android) and `GuestUITests`' iOS keyboard chosen before Start
+are type-checked only, not run; except
+`GuestBridgesUITests`, which fails at its vibration step on this tree
+(it waits for the `guest.subtitle` identifier, which the guest screen
+no longer has), so `test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`
+exits 1 before its result checks. The Device tab's cards and sheets and the Chinese text
 have run in the Simulator only, not on an iPhone (the memory slider's
 marks need an iPhone's memory limit).
 
@@ -1585,7 +1709,10 @@ network than the Mac has not run it.
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not
 reached the guest in a test (only the decision which keys go is
-checked). Not yet in the iOS app: the app's background beyond the
+checked); the Android keyboard has been tried by hand on an iPhone
+(chosen, before it became the default), not in a test there (LatinIME's
+latency on the phone, a hardware keyboard with
+`show_ime_with_hard_keyboard` 1). Not yet in the iOS app: the app's background beyond the
 display (no frame is presented there and the host bridges pause, but the
 guest is not quiesced when the app leaves the foreground, and nothing
 stops it when the app ends; iOS suspends it: H1). The host bridges pass
@@ -1594,7 +1721,7 @@ synthetic camera's preview, the Simulator's location, the accelerometer
 of the turned Simulator with the guest screen portrait, the battery, the
 time zone, a guest vibration at the app's haptics, the WebView licences
 without an ANR) passed in the Simulator before the guest screen's
-identifiers changed and fails at its start now (above); not run on an
+identifiers changed and fails at its vibration step now (above); not run on an
 iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost), Core
 Motion's axes and rates, Core Location, the permission prompts, the

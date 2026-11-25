@@ -69,6 +69,9 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     }
     if (h.audio >> 2) return fail(why, "audio bits past the microphone's");
     if (h.network > 1) return fail(why, "network is 0 or 1");
+    if (h.keyboard > VAN_VM_KEYBOARD_GUEST) {
+        return fail(why, "keyboard is VAN_VM_KEYBOARD_DEFAULT (0), _HOST (1) or _GUEST (2)");
+    }
     h.size = sizeof(h);
     *out = h;
     return true;

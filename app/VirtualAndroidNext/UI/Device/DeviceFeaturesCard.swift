@@ -9,6 +9,9 @@
 // switch say what they do; the motion sensors' row says when iOS keeps the
 // barometer from Android. DeviceFeatures.switches names the rows'
 // switches: a feature whose switch the settings gain becomes one there.
+// Under the switches the Keyboard row (DeviceFeatures.keyboard): the iOS
+// keyboard or Android's own (the default), taken at once
+// (AppModel.setKeyboard).
 import CoreMotion
 import LocalAuthentication
 import SwiftUI
@@ -102,6 +105,12 @@ struct DeviceFeaturesCard: View {
             }
             Footnote("Each switch applies at the next start.")
                 .padding(.horizontal, Theme.rowPadding + 4)
+            Card {
+                KeyboardRow(host: host, selection: Binding(
+                    get: { DeviceFeatures.keyboard(model.device(for: image)) },
+                    set: { model.setKeyboard($0, for: image.dir.lastPathComponent, session: guest) }))
+            }
+            .padding(.top, 6)
             Card {
                 ForEach(Array(statusRows.enumerated()), id: \.offset) { i, r in
                     if i > 0 { CardDivider() }
@@ -232,6 +241,34 @@ struct DeviceFeaturesCard: View {
         case .touchID: return ("Touch ID", "touchid")  // i18n-verbatim: Apple's names
         default: return nil
         }
+    }
+}
+
+/// The Keyboard row: tile, title, the choice under them (GuestKeyboardPicker,
+/// device.keyboard) and its footnote
+private struct KeyboardRow: View {
+    let host: String
+    @Binding var selection: GuestKeyboardChoice
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
+            IconTile(systemImage: "keyboard")
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Keyboard").font(.body)
+                GuestKeyboardPicker(selection: $selection)
+                    .accessibilityIdentifier("device.keyboard")
+                Footnote(Text("""
+                    The iOS keyboard of this \(host) types into Android; the Android keyboard is Android's own, \
+                    inside its screen. Android's own keyboard types English (Latin letters) only: for Chinese, \
+                    use the iOS keyboard from the panel, or install another input method in Android (an APK) and \
+                    choose it in Android's settings. A change applies at once, while Android runs too.
+                    """, comment: "Device features: the Keyboard row; the host device's model"))
+            }
+        }
+        .padding(.horizontal, Theme.rowPadding)
+        .padding(.vertical, 10)
+        .frame(minHeight: Theme.rowMinHeight)
     }
 }
 

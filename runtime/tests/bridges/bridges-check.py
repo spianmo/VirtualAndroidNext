@@ -134,6 +134,26 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         "vibration") was turned off by the runtime at the run's end
     bridges-check.py evdev <getevent -pl> <name>
         the event device of the input device with that name
+    bridges-check.py ime <dumpsys input_method> (--shown | --hidden) [--ime <package>]
+        the focused field asked for the input method (the manager's
+        mInputShown=true) and the input method's own state (its section
+        "Input method service state for <package>..."; default LatinIME's,
+        com.android.inputmethod.latin): --shown, its window visible
+        (mWindowVisible=true) with its input view shown
+        (mIsInputViewShown=true); --hidden, not both (Android hides the
+        input view while a hardware keyboard is there and
+        show_ime_with_hard_keyboard is off)
+    bridges-check.py imekey <dumpsys window windows> [--column F] [--row F]
+        "x y" in the input method's window (its touchable region): the
+        fraction --column (default 0.5) of its width and --row (default
+        0.47, LatinIME's second key row, under its suggestion strip) of its
+        height: LatinIME's "g" on its qwerty layout
+    bridges-check.py setting <dumpsys settings> <name> --value V [--by P | --not-by P]
+        Settings.Secure's line of that setting (dumpsys settings, "name:<n>
+        pkg:<p> value:<v> default:<d> ..."): its value V, and with --by,
+        written last by the package P (SettingsProvider's record of the
+        writer: the runtime's writes go through the guest's shell,
+        com.android.shell), with --not-by by another package
     bridges-check.py vibrate <dumpsys vibrator_manager> <host lines> <guest-probe light> <getevent>
                              --zone +HHMM [--before <host lines>] [--year Y] [--duration MS]
                              [--count N] [--within MS] [--amplitude A]
@@ -1214,6 +1234,101 @@ def check_evdev(path: str, name: str) -> int:
     return 1
 
 
+# ---- keyboard ----
+
+LATIN = "com.android.inputmethod.latin"
+
+
+def ime_state(text: str, package: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The manager's fields and the input method's own (its section)."""
+    manager: dict[str, str] = {}
+    own: dict[str, str] = {}
+    section = None
+    for line in text.splitlines():
+        m = re.match(r"^Input method service state for (\S+)", line)
+        if m:
+            section = m.group(1)
+            continue
+        target = own if section and section.startswith(package + ".") else (None if section else manager)
+        if target is None:
+            continue
+        for k, v in re.findall(r"\b(m[A-Za-z]+)=(\S+)", line):
+            target.setdefault(k, v)
+    return manager, own
+
+
+def check_ime(path: str, shown: bool, package: str) -> int:
+    manager, own = ime_state(read_text(path), package)
+    if not own:
+        say(f"FAIL: no input method service state of {package}")
+        return 1
+    asked = manager.get("mInputShown")
+    visible = own.get("mWindowVisible")
+    view = own.get("mIsInputViewShown")
+    say(f"{package}: mInputShown={asked} (the manager's), mWindowVisible={visible}, mIsInputViewShown={view}, "
+        f"mShowInputRequested={own.get('mShowInputRequested')}")
+    if asked != "true":
+        say("FAIL: the focused field did not ask for the input method (mInputShown is not true)")
+        return 1
+    up = visible == "true" and view == "true"
+    if shown and not up:
+        say("FAIL: the input method's view is not shown")
+        return 1
+    if not shown and up:
+        say("FAIL: the input method's view is shown")
+        return 1
+    return 0
+
+
+def check_imekey(path: str, column: float, row: float) -> int:
+    text = read_text(path)
+    m = re.search(r"Window\{[^}]*InputMethod\}:(.*?)(?:\n  Window #|\Z)", text, re.S)
+    region = m and re.search(r"touchable region=SkRegion\(\((\d+),(\d+),(\d+),(\d+)\)\)", m.group(1))
+    if not region:
+        say(f"FAIL: no input method window with a touchable region in {path}")
+        return 1
+    x0, y0, x1, y1 = (int(v) for v in region.groups())
+    if x1 <= x0 or y1 <= y0:
+        say(f"FAIL: an empty touchable region ({x0},{y0},{x1},{y1})")
+        return 1
+    print(f"{x0 + round((x1 - x0) * column)} {y0 + round((y1 - y0) * row)}")
+    return 0
+
+
+def secure_setting(text: str, name: str) -> dict[str, str] | None:
+    """The setting's line of the SECURE table (dumpsys settings)."""
+    table = None
+    for line in text.splitlines():
+        m = re.match(r"^\s*(GLOBAL|SECURE|SYSTEM|CONFIG) SETTINGS", line)
+        if m:
+            table = m.group(1)
+            continue
+        if table != "SECURE" or f"name:{name} " not in line + " ":
+            continue
+        fields = dict(re.findall(r"\b(name|pkg|value|default|defaultSystemSet):(\S*)", line))
+        if fields.get("name") == name:
+            return fields
+    return None
+
+
+def check_setting(path: str, name: str, value: str, by: str | None, not_by: str | None) -> int:
+    f = secure_setting(read_text(path), name)
+    if f is None:
+        say(f"FAIL: no line of {name} in the secure settings")
+        return 1
+    say(f"{name}: value {f.get('value')!r}, set by {f.get('pkg')!r}, default {f.get('default')!r}")
+    if f.get("value") != value:
+        say(f"FAIL: {name} is {f.get('value')!r}, not {value!r}")
+        return 1
+    if by is not None and f.get("pkg") != by:
+        say(f"FAIL: {name} was not set by {by}")
+        return 1
+    if not_by is not None and f.get("pkg") == not_by:
+        say(f"FAIL: {name} was set by {not_by}")
+        return 1
+    return 0
+
+
 HOST_VIBRATE = re.compile(r"^van-run-bridges: vibrate (\d+) ms, amplitude (\d+), marker (\d+), at (\d+) ms$")
 EV_FF = 0x15
 FF_RUMBLE = 0x50
@@ -1407,6 +1522,23 @@ def main() -> int:
     p = sub.add_parser("evdev")
     p.add_argument("getevent")
     p.add_argument("name")
+    p = sub.add_parser("ime")
+    p.add_argument("dumpsys")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--shown", action="store_true")
+    g.add_argument("--hidden", action="store_true")
+    p.add_argument("--ime", default=LATIN)
+    p = sub.add_parser("imekey")
+    p.add_argument("windows")
+    p.add_argument("--column", type=float, default=0.5)
+    p.add_argument("--row", type=float, default=0.47)
+    p = sub.add_parser("setting")
+    p.add_argument("dumpsys")
+    p.add_argument("name")
+    p.add_argument("--value", required=True)
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--by")
+    g.add_argument("--not-by")
     p = sub.add_parser("vibrate")
     p.add_argument("dumpsys")
     p.add_argument("host")
@@ -1462,6 +1594,12 @@ def main() -> int:
             return check_offs(a.runtime_log, a.at_end)
         if a.op == "evdev":
             return check_evdev(a.getevent, a.name)
+        if a.op == "ime":
+            return check_ime(a.dumpsys, a.shown, a.ime)
+        if a.op == "imekey":
+            return check_imekey(a.windows, a.column, a.row)
+        if a.op == "setting":
+            return check_setting(a.dumpsys, a.name, a.value, a.by, a.not_by)
         if a.op == "vibrate":
             return check_vibrate(a.dumpsys, a.host, a.probe, a.getevent, a.before, a.zone, a.duration, a.count,
                                  a.within, a.year, a.amplitude)

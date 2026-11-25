@@ -35,6 +35,15 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     an HTTP fetch from a server on the host's 127.0.0.1 through 10.0.2.2;
     every host callback a run turned on is off before the run's
     REBOOTING or STOPPED state;
+  - the guest's keyboard through the C API: the probe's host starts with
+    the guest's own (van_vm_host.keyboard, --keyboard guest), so the
+    runtime sets show_ime_with_hard_keyboard to 1 once the boot completed
+    (its runtime log line; the guest's dumpsys settings has the shell as
+    its writer); van_vm_set_keyboard() refuses a value past
+    VAN_VM_KEYBOARD_GUEST (-1) and, with the host's, sets the shell's 1
+    back to 0 within 60 s; the in-process reboot's run keeps the host's
+    (the 0 read and left); the start after the stop takes
+    van_vm_host.keyboard again (1 again);
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -741,6 +750,64 @@ def check_host_off(probe: Probe, state: int, after: int) -> None:
     raise Failure(f"no state {state} after the run's start")
 
 
+IME = "show_ime_with_hard_keyboard"
+
+
+def runtime_log_lines(logs: str) -> list[str]:
+    path = os.path.join(logs, "runtime.log")
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read().splitlines()
+
+
+def wait_setting_line(guest: Guest, logs: str, what: str, after: int, timeout: float) -> int:
+    """The runtime log's line "android: guest setting show_ime_with_hard_keyboard<what>"
+    after its first `after` lines, within timeout; the lines up to it"""
+    want = f"van-rt: android: guest setting {IME}{what}"
+
+    def found() -> int:
+        lines = runtime_log_lines(logs)
+        for i in range(after, len(lines)):
+            if lines[i].startswith(want):
+                return i + 1
+        return 0
+    return guest.wait(f"the runtime log's {want!r}", found, timeout, 1)
+
+
+def guest_setting(guest: Guest) -> tuple[str, str]:
+    """The setting's value and its writer (dumpsys settings' pkg:)"""
+    out = guest.sh(f"settings get secure {IME} && dumpsys settings 2>/dev/null | grep -m 1 ' name:{IME} '")
+    lines = out.splitlines() + ["", ""]
+    m = re.search(r"\bpkg:(\S+)", lines[1])
+    return lines[0].strip(), m.group(1) if m else ""
+
+
+def check_keyboard(probe: Probe, guest: Guest, logs: str) -> None:
+    """The start's guest keyboard (1 by the shell), a bad value refused,
+    the host's live (the shell's 1 back to 0)"""
+    wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
+    got = guest_setting(guest)
+    if got != ("1", "com.android.shell"):
+        raise Failure(f"the start's guest keyboard: {IME} is {got[0]!r} by {got[1]!r}, not 1 by the shell")
+    log(f"keyboard: the start's guest keyboard set {IME} to 1 (by com.android.shell)")
+    try:
+        probe.call("keyboard 3")
+        raise Failure("van_vm_set_keyboard(vm, 3) did not return -1")
+    except Failure as e:
+        if "err keyboard" not in str(e):
+            raise
+    log("keyboard: van_vm_set_keyboard(vm, 3) returned -1")
+    after = len(runtime_log_lines(logs))
+    t = time.monotonic()
+    probe.call("keyboard 1")
+    wait_setting_line(guest, logs, " = 0 (the host's keyboard; the runtime's 1 undone)", after, 60)
+    got = guest_setting(guest)
+    if got[0] != "0":
+        raise Failure(f"the host's keyboard live: {IME} is {got[0]!r}, not 0")
+    log(f"keyboard: van_vm_set_keyboard(vm, VAN_VM_KEYBOARD_HOST) set {IME} to 0 in {time.monotonic() - t:.1f} s")
+
+
 def stop_and_check_footprint(probe: Probe) -> None:
     """A stop of a booted guest: stopped, and its RAM out of the footprint
     within SETTLE_S (the system takes the freed pages back over tens of
@@ -1164,7 +1231,8 @@ def main() -> int:
         print(prep.stdout, file=sys.stderr)
         return 1
     probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
-                   "--vcpus", str(args.vcpus), "--host"], os.path.join(args.scratch, "probe.err"))
+                   "--vcpus", str(args.vcpus), "--host", "--keyboard", "guest"],
+                  os.path.join(args.scratch, "probe.err"))
 
     def run_states(state: int) -> int:
         """the state lines up to the first `state` line (the next run's
@@ -1189,6 +1257,7 @@ def main() -> int:
         log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
         guest.boot(600)
         check_vcpus("first boot")
+        check_keyboard(probe, guest, logs)
         info = probe.info()
         log(f"renderer {bytes.fromhex(info['renderer']).decode()}, display {info['display']}")
         n, number = probe.frames()
@@ -1203,7 +1272,9 @@ def main() -> int:
         check_wifi(guest, logs, args.scratch)
 
         # a guest reboot: the kernel runs again in this process; the host's
-        # callbacks the run turned on are off before REBOOTING
+        # callbacks the run turned on are off before REBOOTING; its run
+        # keeps the keyboard van_vm_set_keyboard() chose
+        log_before_reboot = len(runtime_log_lines(logs))
         t1 = time.monotonic()
         frames_before, _ = probe.frames()
         try:
@@ -1221,6 +1292,10 @@ def main() -> int:
         if probe.frames()[0] <= frames_before:
             raise Failure("no frame after the reboot")
         check_vcpus("in-process reboot")
+        wait_setting_line(guest, logs, ": untouched (the host's keyboard; it is 0)", log_before_reboot, 180)
+        if guest_setting(guest)[0] != "0":
+            raise Failure(f"in-process reboot: {IME} is {guest_setting(guest)[0]!r}, not 0")
+        log(f"in-process reboot: the host's keyboard kept, {IME} 0 read and left")
         info = probe.info()
         log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
         check_surface(probe)
@@ -1234,6 +1309,11 @@ def main() -> int:
         probe.wait_state(3, args.timeout, t2)
         guest.boot(600)
         check_vcpus("start after the stop")
+        # van_vm_start() takes van_vm_host.keyboard again (the logs are new)
+        wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
+        if guest_setting(guest) != ("1", "com.android.shell"):
+            raise Failure(f"start after the stop: {IME} is {guest_setting(guest)!r}, not 1 by the shell")
+        log(f"start after the stop: van_vm_host.keyboard again, {IME} 1")
         frames_before, _ = probe.frames()
         probe.call(f"tap {PHONE[0]} {PHONE[1]}")
         guest.wait("a frame after the tap", lambda: probe.frames()[0] > frames_before, 60, 1)
