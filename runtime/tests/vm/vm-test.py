@@ -76,8 +76,8 @@ a folder the shell user cannot read ("no access"); the writes outside
 the storage refused; a push cancelled from its progress, after which the
 next operation runs; a push onto a folder's name and to names the
 storage refuses (* : ? and a newline) refused without a partial file
-left; the removal of a folder of 2500 files (longer than the bound
-without progress for a silent rm); the removal of the folder with
+left; the removal of a folder of 6000 files (on the Mac longer than the
+30 s a silent rm could take); the removal of the folder with
 everything in it;
 an install of an APK of the image's (BasicDreams, pulled from
 /system/app) from the host (Success, the package, its update in
@@ -1027,17 +1027,22 @@ def files_check(args, data: str) -> int:
             raise Failure(f"refused pushes left {left}")
         log("a push onto a folder's name and to names the storage refuses: refused, no partial file left")
 
-        # a removal of more files than the bound without progress allows
-        # when rm is silent (2500 files: some 30 s through the FUSE daemon)
+        # a removal that takes longer than the bound without progress (30 s)
+        # would allow a silent rm (6000 files through the FUSE daemon)
         many = folder + "/many"
-        guest.sh(f"mkdir {shq(many)} && cd {shq(many)} && i=0; while [ $i -lt 2500 ]; do : > f$i; i=$((i+1)); done; "
-                 f"ls {shq(many)} | wc -l", timeout=600)
+        # in batches, each of them safe to run again (Guest.sh's retries)
+        for first in range(1, 6001, 2000):
+            guest.sh(f"mkdir -p {shq(many)} && cd {shq(many)} && seq {first} {first + 1999} | xargs touch",
+                     timeout=600)
+        made = guest.sh(f"ls {shq(many)} | wc -l").strip()
+        if made != "6000":
+            raise Failure(f"made {made} files of 6000")
         t0 = time.monotonic()
         probe.call(f"rm {hexs(many)}", timeout=900)
         took = time.monotonic() - t0
         if probe.call(f"stat {hexs(many)}").split()[2] != "0":
-            raise Failure("the folder of 2500 files is still there")
-        log(f"removed a folder of 2500 files in {took:.1f} s")
+            raise Failure("the folder of 6000 files is still there")
+        log(f"removed a folder of 6000 files in {took:.1f} s")
 
         # the removal of the folder with everything in it
         probe.call(f"rm {hexs(folder)}")
