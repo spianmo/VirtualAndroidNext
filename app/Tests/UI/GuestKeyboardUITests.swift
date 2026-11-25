@@ -34,7 +34,8 @@
 // so the shared app's later tests and runs start from the default (a
 // failure before Show on screen went off leaves it on). Each wait is
 // bounded; elements are found by identifier, the segmented controls'
-// choices by their order (iOS, then Android).
+// choices by their order (iOS, then Android), each tapped once its page
+// stopped scrolling and again while a tap did not select it.
 import CoreGraphics
 import UIKit
 import XCTest
@@ -177,7 +178,7 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(sheetPicker.waitForExistence(timeout: 10), "the settings sheet's Keyboard")
         XCTAssertTrue(sheetPicker.buttons.element(boundBy: Self.android).isSelected, "the sheet shows the Android keyboard")
         attach(XCUIScreen.main.screenshot(), "keyboard in the settings")
-        sheetPicker.buttons.element(boundBy: Self.ios).tap()
+        XCTAssertTrue(Self.choose(sheetPicker, Self.ios), "the sheet's Keyboard shows the iOS keyboard")
         let done = app.buttons["guest.settings.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10), "the sheet's Done")
         done.tap()
@@ -246,12 +247,24 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(picker.buttons.element(boundBy: Self.ios).label.contains("iOS"), "the first choice: the iOS keyboard")
         XCTAssertTrue(picker.buttons.element(boundBy: Self.android).label.contains("Android"),
                       "the second choice: the Android keyboard")
-        let choice = picker.buttons.element(boundBy: index)
-        XCTAssertTrue(choice.waitForExistence(timeout: 20), "the Keyboard's choice \(index)")
-        choice.tap()
-        let shows = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: choice)
-        XCTAssertEqual(XCTWaiter.wait(for: [shows], timeout: 20), .completed, "the Keyboard shows choice \(index)")
+        XCTAssertTrue(picker.buttons.element(boundBy: index).waitForExistence(timeout: 20), "the Keyboard's choice \(index)")
+        XCTAssertTrue(Self.choose(picker, index), "the Keyboard shows choice \(index)")
         attach(XCUIScreen.main.screenshot(), "keyboard chosen")
+    }
+
+    /// A segmented control's choice at `index` selected: a tap on it, again
+    /// while a tap did not select it (a tap on a page that still moves only
+    /// stops it), up to three; whether it is so
+    @MainActor
+    private static func choose(_ picker: XCUIElement, _ index: Int) -> Bool {
+        let choice = picker.buttons.element(boundBy: index)
+        for _ in 0..<3 {
+            if choice.isSelected { return true }
+            settle(picker)
+            choice.tap()
+            if wait(timeout: 5, { choice.isSelected }) { return true }
+        }
+        return choice.isSelected
     }
 
     /// Waits (up to 3 s) until `e` stops moving: a swipe's scroll goes on
@@ -413,7 +426,8 @@ final class GuestKeyboardUITests: XCTestCase {
     }
 
     /// A row of the settings sheet scrolled into view (a list lays out the
-    /// rows it shows): up to six swipes up on the sheet
+    /// rows it shows): up to six swipes up on the sheet, then until the row
+    /// stops moving
     @MainActor
     private func reveal(_ app: XCUIApplication, _ row: XCUIElement) {
         let sheet = app.collectionViews.firstMatch
@@ -421,6 +435,7 @@ final class GuestKeyboardUITests: XCTestCase {
             guard sheet.exists else { return }
             sheet.swipeUp(velocity: .slow)
         }
+        Self.settle(row)
     }
 
     /// A switch row of the settings sheet turned on or off (a tap on its
