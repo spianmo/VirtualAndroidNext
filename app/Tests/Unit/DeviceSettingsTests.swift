@@ -2,8 +2,10 @@
 //
 // The Device tab's model: the vCPU and memory choices of the System sheet
 // and their marks under several host memory limits, the per-device
-// settings in settings.json (and a settings.json from before them), the
-// backup exclusion of the app's data, and a device's storage usage.
+// settings in settings.json (and a settings.json from before them; the
+// keys this build does not know kept; each key written once, from its
+// field), the backup exclusion of the app's data, and a device's storage
+// usage.
 import Foundation
 import XCTest
 
@@ -464,6 +466,125 @@ final class DeviceSettingsTests: XCTestCase {
         let again = try JSONDecoder().decode(AppSettings.self, from: written)
         XCTAssertEqual(again, settings, "a second round trip changes nothing")
         XCTAssertNil(object["peripherals"], "a migrated legacy key is not written back")
+    }
+
+    func testRoundTripWritesEachKeyOnce() throws {
+        // every field away from its default, the optional ones set
+        var settings = AppSettings()
+        settings.ramMiB = 4096
+        settings.userdataMiB = 8192
+        settings.skin = AppSettings.fitSkin
+        settings.displayChosen = true
+        settings.screen = ScreenMetrics(pixelWidth: 1206, width: 402, height: 874, top: 62, bottom: 34)
+        settings.panelPosition = 0.25
+        settings.statsOverlay = true
+        settings.bootAnimation = false
+        settings.selinuxPermissive = true
+        settings.hwTimeoutMultiplier = 5
+        settings.selectedPath = "system-images;android-37.0;default;arm64-v8a"
+        settings.vmImage = "img"
+        var device = DeviceSettings(vcpus: 2, ramMiB: 3072, includeInBackup: true)
+        device.peripherals.camera = false
+        device.peripherals.microphone = false
+        device.peripherals.speaker = false
+        device.peripherals.location = false
+        device.peripherals.motion = false
+        device.peripherals.network = false
+        device.peripherals.vibration = false
+        device.peripherals.autoFingerprint = false
+        device.adbNetwork = AdbNetworkSettings(enabled: true)
+        settings.devices["img"] = device
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let written = try encoder.encode(settings)
+        // each object's keys once, as written (JSONSerialization keeps one
+        // of a repeated key)
+        for keys in objectKeys(written) {
+            XCTAssertEqual(keys.count, Set(keys).count, "a key written twice: \(keys)")
+        }
+        // each level's keys are its CodingKeys, every one written
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: written) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), Set(AppSettings.CodingKeys.allCases.map(\.rawValue)))
+        let entry = try XCTUnwrap((object["devices"] as? [String: Any])?["img"] as? [String: Any])
+        XCTAssertEqual(Set(entry.keys), DeviceSettings.knownKeys)
+        let switches = try XCTUnwrap(entry["peripherals"] as? [String: Any])
+        XCTAssertEqual(Set(switches.keys), GuestPeripheralSwitches.knownKeys)
+        XCTAssertEqual(switches.count, 8)
+        // read back: no key of their own taken for an unknown one
+        let read = try JSONDecoder().decode(AppSettings.self, from: written)
+        XCTAssertEqual(read, settings)
+        XCTAssertTrue(read.unknown.values.isEmpty)
+        let readDevice = try XCTUnwrap(read.devices["img"])
+        XCTAssertTrue(readDevice.unknown.values.isEmpty)
+        XCTAssertTrue(readDevice.peripherals.unknown.values.isEmpty)
+        // a change of each switch after the read is what is written (not
+        // the value as read), and a switch this build does not know stays
+        let withNew = Data(String(decoding: written, as: UTF8.self)
+            .replacingOccurrences(of: "\"autoFingerprint\" : false", with: "\"autoFingerprint\" : false, \"keyboardNext\" : true")
+            .utf8)
+        var changed = try JSONDecoder().decode(AppSettings.self, from: withNew)
+        XCTAssertEqual(changed.devices["img"]?.peripherals.unknown.values["keyboardNext"], .bool(true))
+        changed.devices["img"]?.peripherals.camera = true
+        changed.devices["img"]?.peripherals.speaker = true
+        changed.devices["img"]?.peripherals.motion = true
+        changed.devices["img"]?.peripherals.vibration = true
+        changed.devices["img"]?.peripherals.autoFingerprint = true
+        changed.devices["img"]?.vcpus = 4
+        changed.devices["img"]?.adbNetwork.enabled = false
+        changed.statsOverlay = false
+        let rewritten = try encoder.encode(changed)
+        for keys in objectKeys(rewritten) {
+            XCTAssertEqual(keys.count, Set(keys).count, "a key written twice: \(keys)")
+        }
+        let again = try JSONDecoder().decode(AppSettings.self, from: rewritten)
+        XCTAssertEqual(again, changed)
+        let switchesAgain = try XCTUnwrap(again.devices["img"]?.peripherals)
+        XCTAssertTrue(switchesAgain.camera && switchesAgain.speaker && switchesAgain.motion && switchesAgain.vibration
+            && switchesAgain.autoFingerprint)
+        XCTAssertFalse(switchesAgain.microphone || switchesAgain.location || switchesAgain.network)
+        XCTAssertEqual(switchesAgain.unknown.values["keyboardNext"], .bool(true))
+    }
+
+    /// The keys of each object of a JSON text, in the order written
+    private func objectKeys(_ data: Data) -> [[String]] {
+        let text = Array(String(decoding: data, as: UTF8.self).unicodeScalars)
+        var objects: [[String]] = []
+        // the open objects (their index) and arrays (nil)
+        var open: [Int?] = []
+        var key = false
+        var i = 0
+        while i < text.count {
+            switch text[i] {
+            case "{":
+                objects.append([])
+                open.append(objects.count - 1)
+                key = true
+            case "[":
+                open.append(nil)
+                key = false
+            case "}", "]":
+                open.removeLast()
+                key = false
+            case ",":
+                key = (open.last ?? nil) != nil
+            case "\"":
+                var s = String.UnicodeScalarView()
+                i += 1
+                while i < text.count, text[i] != "\"" {
+                    if text[i] == "\\" { i += 1 }
+                    if i < text.count { s.append(text[i]) }
+                    i += 1
+                }
+                if key, let at = open.last ?? nil {
+                    objects[at].append(String(s))
+                    key = false
+                }
+            default:
+                break
+            }
+            i += 1
+        }
+        return objects
     }
 
 }

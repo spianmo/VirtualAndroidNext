@@ -1030,11 +1030,13 @@ prepare made an instance directory. A device's settings
 leniently: a missing or mistyped value is its default; a device without
 an entry gets the defaults and the shared `ramMiB` of a settings.json from
 before devices had their own; deleting an image drops its device's
-settings. Keys this build does not know, at the top of settings.json and in
-a device's entry, are kept as they were read and written back
-(`Model/SettingsPassthrough.swift`), so a build without a setting (an
-older one, or one of another branch) never erases it; a legacy key that is
-migrated is read, never written back.
+settings. Keys this build does not know, at the top of settings.json, in
+a device's entry and in its `peripherals` switches, are kept as they were
+read and written back (`Model/SettingsPassthrough.swift`), so a build
+without a setting (an older one, or one of another branch) never erases
+it; each type's known keys are its explicit `CodingKeys`, each written
+once from its field; a legacy key that is migrated is read, never written
+back.
 
 ### Catalog
 

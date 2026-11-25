@@ -128,7 +128,8 @@ final class GuestSinkBox: @unchecked Sendable {
 /// kept in DeviceSettings.peripherals); each takes effect at the next start,
 /// each is on by default (also when settings.json has no value for it, as
 /// those of the app before it had the switch). The battery always reaches
-/// the guest.
+/// the guest. A switch this build does not know is kept as it was read
+/// (SettingsPassthrough.swift).
 struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// The host's cameras (off: the guest shows its own test scene)
     var camera = true
@@ -157,6 +158,17 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// finger (van_vm_host.fingerprint_request; GuestFingerprintRequests);
     /// off: only the guest screen's fingerprint button touches the sensor
     var autoFingerprint = true
+    /// The keys of the switches' object this build does not know, written
+    /// back as they were read
+    var unknown = UnknownKeys()
+
+    /// The switches' keys, each a field above (`unknown` holds the others);
+    /// encode(to:) writes every one
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
+    }
+
+    static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
 
     init() {}
 
@@ -170,6 +182,20 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
         vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
         autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
+        unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(camera, forKey: .camera)
+        try c.encode(microphone, forKey: .microphone)
+        try c.encode(speaker, forKey: .speaker)
+        try c.encode(location, forKey: .location)
+        try c.encode(motion, forKey: .motion)
+        try c.encode(network, forKey: .network)
+        try c.encode(vibration, forKey: .vibration)
+        try c.encode(autoFingerprint, forKey: .autoFingerprint)
+        try unknown.encode(to: encoder)
     }
 }
 
