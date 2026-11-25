@@ -1214,7 +1214,9 @@ The bridge's errors are Linux errno values on both.
   made and the pages keep their code-signing validation), RAM one named
   memory entry (`mach_make_memory_entry_64`, `MAP_MEM_NAMED_CREATE`) that
   every view maps (`VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`, maximum
-  read-write); an unmapped range is reserved again, never deallocated.
+  read-write); an unmapped range is reserved again, never deallocated;
+  every reservation carries the VM tag `VAN_KERNEL_HOST_DARWIN_VM_TAG`
+  (`van/kernel_host.h`, Application Specific 1 in `vmmap`).
 - Host pages: every window call (`mem_map`, `mem_unmap`, `mem_protect`,
   `mem_discard`) needs host-page aligned addresses, offsets and lengths
   inside its range and is refused with `-EINVAL` otherwise; `--host-page

@@ -214,7 +214,8 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   2^38 up, 1 GiB aligned; the guest's user address space ends at the
   window (at 2^39 at most). Never returned while the process lives;
   mappings replace parts of it with `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`
-  and a released part is reserved again, never deallocated; the text's
+  and a released part is reserved again, never deallocated (each
+  reservation with the host's VM tag, `VAN_KERNEL_HOST_DARWIN_VM_TAG`); the text's
   alias stays in a reused window (iOS refuses to replace an executable
   mapping). Layout: the image (guest-physical 0), RAM directly after it,
   the files area, the vmalloc area. No fixed link address (macOS 26
