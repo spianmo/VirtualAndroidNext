@@ -112,9 +112,12 @@
 #            the view hidden within 20 s on the focused field and on the
 #            next focus; then another writer's 1 (root's, as the user's
 #            own: the image's Settings has no toggle for it) is left by
-#            both keyboards, LatinIME shown with it. A start with the
-#            default or the host's checks it, guest, host; one with the
-#            guest's guest, host. Camera2 is started again by a later stage
+#            both keyboards, LatinIME shown with it; Android's input method
+#            selection (default_input_method, enabled_input_methods) is
+#            the same at the stage's end as after the first decision. A
+#            start with the default or the host's checks it, guest, host;
+#            one with the guest's guest, host. Camera2 is started again by
+#            a later stage
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -763,7 +766,15 @@ kbd_users_own() {
 	say "keyboard: another writer's 1 (root) left by both keyboards"
 }
 
+# Android's input method selection: the default input method and the
+# enabled ones, which the runtime never changes (runtime/README.md, Guest
+# settings)
+ime_selection() {
+	adb 'settings get secure default_input_method; settings get secure enabled_input_methods' | tr -d '\r'
+}
+
 stage_keyboard() {
+	local selection now
 	# the Settings search comes to the front: a later stage starts Camera2
 	# again
 	camera_on=0
@@ -771,6 +782,7 @@ stage_keyboard() {
 	guest)
 		# the start's: 1 once the boot completed
 		kbd_logged " = 1 (the guest's keyboard; it was 0)" 0 180
+		selection=$(ime_selection)
 		kbd_setting --value 1 --by com.android.shell
 		focus_search shown
 		type_on_latin
@@ -783,6 +795,7 @@ stage_keyboard() {
 		else
 			kbd_logged ": untouched (the host's keyboard; it is 0)" 0 180
 		fi
+		selection=$(ime_selection)
 		kbd_setting --value 0 --by android
 		focus_search hidden
 		kbd_switch guest " = 1 (the guest's keyboard; it was 0)"
@@ -797,6 +810,10 @@ stage_keyboard() {
 	kbd_setting --value 0 --by com.android.shell
 	focus_search hidden
 	kbd_users_own
+	now=$(ime_selection)
+	[ -n "$selection" ] && [ "$now" = "$selection" ] ||
+		fail "keyboard: Android's input method selection changed: '$selection', then '$now'"
+	say "keyboard: Android's input method selection kept: $(printf '%s' "$selection" | tr '\n' ' ')"
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
 	grep '^van-rt: android: guest \(keyboard\|setting show_ime\)' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
 	say "keyboard: PASS"

@@ -1026,8 +1026,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   then another writer's 1 (`su 0 settings put`: `root`, as the user's own,
   which this image's Settings offer no toggle for) is left by both
   keyboards, LatinIME shown with it, and set back to 0 by the same
-  writer; Camera2, which the stage takes out of the front, is started
-  again by a later stage;
+  writer; Android's input method selection (`default_input_method`,
+  `enabled_input_methods`) is at the stage's end what it was after the
+  first decision; Camera2, which the stage takes out of the front, is
+  started again by a later stage;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
@@ -1105,6 +1107,13 @@ the guest's settings on API 37), and no other setting is written.
 |---|---|---|
 | Settings.System `vibrate_input_devices` | 1, with `van_vm_host.vibrate` (when and how: Host bridges, vibration) | by the user, for the guest's vibrations at the host |
 | Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen (below) | by the user, only for the keyboard option (the app's Android keyboard) |
+
+No input method selection is changed: the runtime never writes
+`default_input_method`, `enabled_input_methods` or the input method
+subtypes and never runs the guest's `ime` command (enable, disable, set;
+`repository-input-method-selection` checks every source), so an input
+method the user installs and picks in Android stays theirs, and
+`show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
 
 Each is written by the Android extension after the guest's boot
 completed, on a thread of its own, through the guest's shell: its adbd

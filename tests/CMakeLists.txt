@@ -14,6 +14,9 @@ van_add_python_test(NAME repository-cmake-tests SUITE tooling
 van_add_python_test(NAME repository-no-x18 SUITE tooling
     SCRIPT "${PROJECT_SOURCE_DIR}/tools/lint/check_x18.py"
     ARGS --root "${PROJECT_SOURCE_DIR}")
+van_add_python_test(NAME repository-input-method-selection SUITE tooling
+    SCRIPT "${PROJECT_SOURCE_DIR}/tools/lint/check_input_method.py"
+    ARGS --root "${PROJECT_SOURCE_DIR}")
 
 # tools/dev/dgx --sync into a local mirror through a stub ssh (skipped, 77,
 # without git or rsync)

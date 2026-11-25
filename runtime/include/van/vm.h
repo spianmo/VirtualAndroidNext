@@ -258,7 +258,10 @@ enum van_vm_sensor {
  * tells its 1 from another writer's (root, an app holding
  * WRITE_SECURE_SETTINGS, or the guest's Settings on images that offer
  * the toggle; API 37.0's offers none), which it never undoes. A user's
- * own adb shell write is the shell's, as the runtime's. */
+ * own adb shell write is the shell's, as the runtime's. The guest's input
+ * method selection (default_input_method, enabled_input_methods, ime
+ * set) is never changed: an input method the user installs and picks
+ * stays theirs. */
 enum van_vm_keyboard {
 	/* the host's, never chosen (also an earlier version's caller): the
 	 * runtime neither reads nor writes the guest's setting */
