@@ -163,6 +163,13 @@ struct AdbKeyRequest: Identifiable, Equatable, Sendable {
     var address: String { peer.split(separator: ":").first.map(String.init) ?? peer }
 }
 
+/// Where the approval prompt is shown: over the topmost of these that is up
+enum AdbPromptLayer: Int, Comparable, Sendable {
+    case tabs = 0, guestScreen = 1, guestSettings = 2
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+}
+
 /// What the C callbacks reach (on the listener's thread, then the main queue)
 final class AdbNetworkBox: @unchecked Sendable {
     weak var owner: GuestAdbNetwork?
@@ -181,6 +188,9 @@ final class GuestAdbNetwork: ObservableObject {
     var onLog: ((String) -> Void)?
     /// Computers at this host's own addresses too (Debug: -VANAdbThisHost)
     var allowThisHost = false
+    /// The topmost view that shows the prompt (AdbPromptLayer)
+    @Published private(set) var promptLayer: AdbPromptLayer = .tabs
+    private var layers: Set<AdbPromptLayer> = [.tabs]
 
     private var vm: VMHandle?
     private var running = false
@@ -225,6 +235,17 @@ final class GuestAdbNetwork: ObservableObject {
         guard on != foreground else { return }
         foreground = on
         reconcile()
+    }
+
+    /// A view that shows the prompt came up, or went
+    func layerAppeared(_ layer: AdbPromptLayer) {
+        layers.insert(layer)
+        promptLayer = layers.max() ?? .tabs
+    }
+
+    func layerDisappeared(_ layer: AdbPromptLayer) {
+        if layer != .tabs { layers.remove(layer) }
+        promptLayer = layers.max() ?? .tabs
     }
 
     /// The user's answer to the question shown

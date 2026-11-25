@@ -4,11 +4,10 @@
 // sheet's Developer section (GuestDeveloperSection: the device's switch,
 // a status line with the address a computer connects to and a copy
 // button, the computers allowed always with Revoke) and the approval
-// prompt a new computer's key brings up (AdbApprovalHost: a window of its
-// own above every screen and sheet, so it shows wherever the user is; its
-// card names the computer, its address and its key's fingerprint, with
-// "Always allow from this computer").
-import Combine
+// prompt a new computer's key brings up (adbApprovalPrompt: over the
+// topmost of the tabs, the guest screen and its settings sheet, so it
+// shows wherever the user is; its card names the computer, its address and
+// its key's fingerprint, with "Always allow from this computer").
 import SwiftUI
 import UIKit
 
@@ -149,55 +148,29 @@ private struct DeveloperSectionContent: View {
 
 // ---- the approval prompt ----
 
-/// Puts the prompt's window on the scene of the view it is the background of
-struct AdbApprovalHost: UIViewRepresentable {
-    let network: GuestAdbNetwork
+/// The prompt over a view: on the topmost of the views that show it (the
+/// guest screen's settings sheet, else the guest screen, else the tabs),
+/// so it is above whatever the user sees, in the same window's
+/// accessibility tree
+struct AdbApprovalOverlay: ViewModifier {
+    @ObservedObject var network: GuestAdbNetwork
+    let layer: AdbPromptLayer
 
-    func makeUIView(context: Context) -> SceneProbe {
-        let v = SceneProbe()
-        v.onScene = { [weak coordinator = context.coordinator] scene in coordinator?.attach(scene) }
-        return v
-    }
-
-    func updateUIView(_ uiView: SceneProbe, context: Context) {}
-
-    func makeCoordinator() -> AdbApprovalWindow { AdbApprovalWindow(network: network) }
-
-    /// A view that tells its window's scene once it has one
-    final class SceneProbe: UIView {
-        var onScene: ((UIWindowScene) -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if let scene = window?.windowScene { onScene?(scene) }
+    func body(content: Content) -> some View {
+        content.overlay {
+            if network.promptLayer == layer {
+                AdbApprovalPrompt(network: network)
+            }
         }
     }
 }
 
-/// The prompt's window: above alerts, shown only while a question is open
-/// (it takes every touch then: the question is modal), hidden otherwise
-@MainActor
-final class AdbApprovalWindow {
-    private let network: GuestAdbNetwork
-    private var window: UIWindow?
-    private var watch: AnyCancellable?
-
-    init(network: GuestAdbNetwork) {
-        self.network = network
-    }
-
-    func attach(_ scene: UIWindowScene) {
-        guard window == nil else { return }
-        let w = UIWindow(windowScene: scene)
-        w.windowLevel = .alert + 1
-        let host = UIHostingController(rootView: AdbApprovalPrompt(network: network))
-        host.view.backgroundColor = .clear
-        host.view.accessibilityViewIsModal = true
-        w.rootViewController = host
-        w.isHidden = true
-        window = w
-        watch = network.$request.map { $0 != nil }.removeDuplicates().sink { [weak w] shown in
-            w?.isHidden = !shown
-        }
+extension View {
+    /// The approval prompt over this view while it is the topmost layer up
+    func adbApprovalPrompt(_ network: GuestAdbNetwork, layer: AdbPromptLayer) -> some View {
+        modifier(AdbApprovalOverlay(network: network, layer: layer))
+            .onAppear { network.layerAppeared(layer) }
+            .onDisappear { network.layerDisappeared(layer) }
     }
 }
 
@@ -217,6 +190,7 @@ struct AdbApprovalPrompt: View {
                 card(r)
                     .padding(24)
                     .transition(.scale(scale: 0.95).combined(with: .opacity))
+                    .accessibilityAddTraits(.isModal)
             }
         }
         .animation(.easeOut(duration: 0.2), value: network.request?.id)

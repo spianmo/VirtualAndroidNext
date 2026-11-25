@@ -78,11 +78,13 @@ struct GuestScreen: View {
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
+        .adbApprovalPrompt(session.adbNetwork, layer: .guestScreen)
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
                 .environmentObject(model)
                 .environmentObject(stats)
+                .adbApprovalPrompt(session.adbNetwork, layer: .guestSettings)
         }
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {

@@ -88,8 +88,9 @@ struct RootView: View {
         }
         // the "Fit this screen" display's size, before the first start
         .background(ScreenMetricsReader { model.measured($0) })
-        // a computer's question for ADB over the network, over everything
-        .background(AdbApprovalHost(network: guest.adbNetwork))
+        // a computer's question for ADB over the network, over the tabs
+        // (the guest screen and its sheet show it over themselves)
+        .adbApprovalPrompt(guest.adbNetwork, layer: .tabs)
         .fullScreenCover(isPresented: $showGuest) {
             GuestScreen().environmentObject(guest).environmentObject(model)
         }

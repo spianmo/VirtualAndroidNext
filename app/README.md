@@ -1220,9 +1220,10 @@ tabs), as on a phone whose whole screen is Android's:
   disconnects it). The footer says that an allowed computer can control
   Android, that each new one asks first and that Android's USB debugging
   is not needed (the runtime's own adb always runs).
-- ADB approval prompt (`AdbApprovalHost`, `guest.adb.prompt`): a computer
-  whose key the device does not trust brings up a card in a window of its
-  own above every screen, sheet and alert (wherever the user is): Allow
+- ADB approval prompt (`adbApprovalPrompt`, `guest.adb.prompt`): a
+  computer whose key the device does not trust brings up a card over the
+  topmost of the tabs, the guest screen and its settings sheet (wherever
+  the user is), the screen under it dimmed: Allow
   ADB from this computer?, its name and address, its RSA key's fingerprint
   as Android shows it (MD5), Always allow from this computer
   (`guest.adb.prompt.always`, off for each question), Deny (`guest.adb.prompt.deny`)
