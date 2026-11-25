@@ -19,6 +19,8 @@ import IOSurface
 import UniformTypeIdentifiers
 #if canImport(VanVM)
 import VanVM
+#elseif canImport(VanVMTypes)
+import VanVMTypes
 #endif
 #if os(macOS)
 import AppKit
@@ -56,9 +58,29 @@ struct VMHandle: @unchecked Sendable {
 /// before the main thread took it is let go at once.
 final class CallbackBox: @unchecked Sendable {
     weak var session: GuestSession?
+    /// The session's bridges (thread-safe: each takes its lock and hops to
+    /// its own queue)
+    let bridges: GuestBridges?
     private let lock = NSLock()
     private var pending: SendableSurface?
     private var scheduled = false
+
+    init(bridges: GuestBridges? = nil) {
+        self.bridges = bridges
+    }
+
+    /// The boot thread's state report, then the session's on the main
+    /// queue. At a guest reboot the bridges' state of the run that ended
+    /// is cleared here, before the runtime goes on to the next run
+    /// (van/vm.h: the offs come before VAN_VM_REBOOTING): cleared on the
+    /// main queue, it could come after the next run's first enables and
+    /// turn those off with the guest believing them on.
+    func state(_ state: Int32, _ detail: Int64) {
+#if canImport(VanVM) || canImport(VanVMTypes)
+        if state == Int32(VAN_VM_REBOOTING.rawValue) { bridges?.stopAll() }
+#endif
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.session?.stateChanged(state, detail) } }
+    }
 
     /// The renderer's frame thread
     func frame(_ s: SendableSurface) {
@@ -172,7 +194,7 @@ final class GuestSession: ObservableObject {
     private var soundBase: Double = 0
     private var soundWatch: Task<Void, Never>?
     /// The host's peripherals (README.md, Host bridges)
-    let bridges = GuestBridges()
+    let bridges: GuestBridges
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -181,7 +203,7 @@ final class GuestSession: ObservableObject {
             if display !== oldValue { redisplay() }
         }
     }
-    let box = CallbackBox()
+    let box: CallbackBox
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
 #if canImport(VanVM)
@@ -224,6 +246,9 @@ final class GuestSession: ObservableObject {
     }
 
     init() {
+        let bridges = GuestBridges()
+        self.bridges = bridges
+        box = CallbackBox(bridges: bridges)
         box.session = self
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
@@ -312,8 +337,7 @@ final class GuestSession: ObservableObject {
             cb.size = UInt64(MemoryLayout<van_vm_callbacks>.size)
             cb.opaque = Unmanaged.passUnretained(box).toOpaque()
             cb.state = { opaque, state, detail in
-                let box = Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue()
-                DispatchQueue.main.async { MainActor.assumeIsolated { box.session?.stateChanged(state, detail) } }
+                Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue().state(state, detail)
             }
             cb.frame = { opaque, frame in
                 guard let frame, let ptr = frame.pointee.surface else { return }
@@ -493,12 +517,11 @@ final class GuestSession: ObservableObject {
         case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
         case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
         case Int(VAN_VM_REBOOTING.rawValue):
+            // what the guest turned on is off already (CallbackBox.state();
+            // vm.h: a run's end may come without the runtime's offs); the
+            // haptics stay open for the next run
             phase = .rebooting
             detail = "Rebooting in this process"
-            // what the guest turned on is off (vm.h: a run's end may come
-            // without the runtime's offs); the haptics stay open for the
-            // next run
-            bridges.stopAll()
         case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed

@@ -145,7 +145,9 @@ the start, a restart's start run only once the guest stopped (at once
 when it is stopped or failed; a failure drops it, a Stop meanwhile
 cancels it), a frame's surface in
 use until it was shown, frames held in
-the background and the last one shown on return) and `GuestScreenTests`
+the background and the last one shown on return, a guest reboot's
+report clearing the bridges on the runtime's thread before it returns,
+so the next run's first enables stay on) and `GuestScreenTests`
 (Fit this screen for five screens and their safe areas, the window's
 metrics, the iPhone's default display, an explicit one kept and the old
 default migrated; the panel's collapse by its timer, at a touch on the
@@ -786,7 +788,9 @@ to the run in progress.
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when a run ends (the guest stops, fails or
   reboots) every bridge is off (the runtime's balanced offs, and the
-  session's own for what they missed); the haptics stay open across a
+  session's own for what they missed: at a reboot inside the state
+  callback, on the runtime's thread before the next run starts, at a stop
+  or failure on the main thread); the haptics stay open across a
   reboot; the last state of each is in `session.log`.
 
 ## Signing

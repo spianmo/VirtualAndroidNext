@@ -15,9 +15,13 @@
 // frame's until a newer one came; a display attached later (the guest
 // screen opened again) is shown the last frame at once; in the background
 // frames wait, the last one shown on return; the session log's footprint
-// line carries the peak footprint, and the thermal state is named.
+// line carries the peak footprint, and the thermal state is named; at a
+// guest reboot the bridges are cleared on the runtime's thread inside the
+// state callback, so the next run's first enables stay on whenever the
+// main queue gets to the report.
 import Foundation
 import IOSurface
+import VanVMTypes
 import XCTest
 
 /// What the lanes ran, in order, from any thread
@@ -175,6 +179,48 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(GuestSession.thermalName(.fair), "fair")
         XCTAssertEqual(GuestSession.thermalName(.serious), "serious")
         XCTAssertEqual(GuestSession.thermalName(.critical), "critical")
+    }
+
+    /// A guest reboot between two runs (van/vm.h: VAN_VM_REBOOTING on the
+    /// boot thread, then the next run at once): what the run that ended
+    /// turned on is off when the state callback returns, and the next
+    /// run's enables, which may come before the main queue gets to the
+    /// report, stay on after it
+    @MainActor
+    func testARebootClearsTheBridgesBeforeTheNextRun() throws {
+        let session = GuestSession()
+        let bridges = session.bridges, box = session.box
+        var plan = GuestPeripheralPlan()
+        plan.location = true
+        plan.speaker = true
+        bridges.begin(plan)
+        let host = bridges.makeHost(plan)
+        let locationEnable = try XCTUnwrap(host.location_enable)
+        let audioStream = try XCTUnwrap(host.audio_stream)
+        XCTAssertEqual(host.opaque, Unmanaged.passUnretained(bridges).toOpaque())
+        let report = Record()
+        let runs = expectation(description: "the runtime's threads")
+        DispatchQueue.global().async {
+            let opaque = Unmanaged.passUnretained(bridges).toOpaque()
+            // run 1's enables, its end reported, run 2's first enables
+            locationEnable(opaque, 1)
+            audioStream(opaque, 0, 1, 48000, 2)
+            box.state(Int32(VAN_VM_REBOOTING.rawValue), 1)
+            report.add("location \(bridges.location.isEnabled), speaker \(bridges.audio.streams.speaker != nil)")
+            locationEnable(opaque, 1)
+            audioStream(opaque, 0, 1, 44100, 1)
+            runs.fulfill()
+        }
+        wait(for: [runs], timeout: 10)
+        XCTAssertEqual(report.all, ["location false, speaker false"], "run 1's state cleared when the report returned")
+        // the main queue's part of the report (the session's), after run 2's enables
+        let main = expectation(description: "the main queue")
+        DispatchQueue.main.async { main.fulfill() }
+        wait(for: [main], timeout: 10)
+        XCTAssertTrue(bridges.location.isEnabled, "run 2's location stays on")
+        XCTAssertEqual(bridges.audio.streams.speaker, AudioBridge.Stream(rate: 44100, channels: 1),
+                       "run 2's speaker stays on")
+        bridges.stopAll()
     }
 
     /// A frame's surface is in use from the renderer's callback until the
