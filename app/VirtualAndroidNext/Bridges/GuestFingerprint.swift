@@ -77,11 +77,16 @@ final class GuestFingerprintAuto: @unchecked Sendable {
     }
 
     /// The device's biometrics: whether a prompt can run (set up, allowed),
-    /// and their kind (also when not set up)
+    /// and their kind (also when not set up); none in the macOS viewer,
+    /// which has no guest screen to ask over (so its runs read no requests)
     static func biometrics() -> (available: Bool, type: LABiometryType) {
+#if os(macOS)
+        (false, .none)
+#else
         let context = LAContext()
         let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         return (available, context.biometryType)
+#endif
     }
 
     /// The runtime's call (any thread, at once): to the main queue

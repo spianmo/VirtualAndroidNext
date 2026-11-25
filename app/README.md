@@ -752,7 +752,8 @@ to the run in progress.
   started an authenticate: the lock screen, an app's BiometricPrompt; or
   an enroll: Settings' enrolment), Face ID or Touch ID comes up by itself.
   A start whose switch is on, where Face ID or Touch ID is set up and
-  allowed (`GuestHostCapabilities.biometrics`), offers
+  allowed (`GuestHostCapabilities.biometrics`; never in the macOS viewer,
+  which has no guest screen to ask over), offers
   `fingerprint_request` (van_vm_host version 3; the plan's
   `fingerprintRequests`), so the runtime reads the guest's requests
   (runtime/README.md, Host bridges); off, or without them, the runtime
