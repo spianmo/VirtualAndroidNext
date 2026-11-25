@@ -438,6 +438,8 @@ using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
 constexpr milliseconds kSlice(50);
+// A push whose SEND (the partial file's path, ",", its mode) is over sync::kPathMax
+constexpr const char* kPushPathTooLong = "the folder's path is too long for a push";
 constexpr milliseconds kReportEvery(250);
 constexpr auto kStopWait = std::chrono::seconds(10);
 
@@ -847,12 +849,26 @@ bool shell(Op& op, const std::string& command, milliseconds idle, int* status, s
     return true;
 }
 
+// A command's output without the lines of a heartbeat (".": a long
+// command's sign of life, kHeartbeat)
+std::string without_heartbeat(const std::string& out)
+{
+    std::string kept;
+    for (std::string_view line : split_lines(out)) {
+        if (line == ".") continue;
+        if (!kept.empty()) kept += '\n';
+        kept += line;
+    }
+    return kept;
+}
+
 // The same, true only for status 0 (*why then the command's words)
 bool run(Op& op, const std::string& command, std::string* text, std::string* why, milliseconds idle = milliseconds(0))
 {
     int status = 0;
     std::string out;
     if (!shell(op, command, idle.count() ? idle : op.idle, &status, &out, why)) return false;
+    out = without_heartbeat(out);
     if (text) *text = out;
     if (status != 0) return fail(out.empty() ? "exit status " + std::to_string(status) : out, why);
     return true;
@@ -982,7 +998,10 @@ bool send_file(Op& op, Sync& s, int fd, uint64_t size, uint32_t mtime, const std
         if (sync::status(c.in(), &message, &used) == sync::Parse::Bad && !message.empty()) *reason = message;
         return false;
     };
-    if (!c.write(sync::request(sync::kSend, guest + "," + std::to_string(S_IFREG | 0644)), why)) return refused(why);
+    const std::string send = guest + "," + std::to_string(S_IFREG | 0644);
+    // adbd refuses a request whose argument is over kPathMax
+    if (send.size() > sync::kPathMax) return fail(kPushPathTooLong, why);
+    if (!c.write(sync::request(sync::kSend, send), why)) return refused(why);
     std::string buf(4 * sync::kDataMax, '\0');
     for (;;) {
         const ssize_t n = ::read(fd, buf.data(), buf.size());
@@ -1157,8 +1176,16 @@ bool remove(const std::string& path_in, std::string* why)
     Op op(nullptr, why);
     if (!op.held()) return false;
     const std::string q = quote(path);
-    // rm -f says nothing of what it could not remove: what is left fails it
-    return run(op, "rm -rf -- " + q + "; [ ! -e " + q + " ] && [ ! -L " + q + " ]", nullptr, why);
+    // rm -v names each entry it removed: a line of "." every 64 of them
+    // keeps a long removal within the bound without progress; its errors
+    // ("rm: ...") pass; rm -f says nothing of what it could not remove:
+    // what is left fails it
+    return run(op,
+               "rm -rfv -- " + q +
+                   " 2>&1 | { n=0; while IFS= read -r l; do case $l in 'rm: '*) echo \"$l\";; *) n=$((n+1)); "
+                   "[ $((n % 64)) -ne 0 ] || echo .;; esac; done; }; if [ -e " +
+                   q + " ] || [ -L " + q + " ]; then echo 'some of it could not be removed'; false; fi",
+               nullptr, why);
 }
 
 bool push(const std::string& host, const std::string& guest_in, const Progress& progress, std::string* why)
@@ -1182,6 +1209,10 @@ bool push(const std::string& host, const std::string& guest_in, const Progress& 
         static std::atomic<unsigned> serial{0};
         const std::string partial = guest.substr(0, guest.rfind('/')) + "/.van-partial-" + std::to_string(::getpid()) +
                                     "-" + std::to_string(serial.fetch_add(1));
+        if (partial.size() + 1 + std::to_string(S_IFREG | 0644).size() > sync::kPathMax) {
+            ::close(fd);
+            return fail(kPushPathTooLong, why);
+        }
         const auto t0 = Clock::now();
         {
             Sync s(op);
@@ -1190,9 +1221,12 @@ bool push(const std::string& host, const std::string& guest_in, const Progress& 
         const std::string p = quote(partial), q = quote(guest);
         if (ok) {
             op.cleanup = true;  // what was sent is renamed or removed, a cancel now notwithstanding
+            // a name the storage refuses (its FUSE: " * : < > ? \ | and
+            // control characters) fails the mv: the partial file goes too
             ok = run(op,
                      "if [ -d " + q + " ]; then rm -f -- " + p + "; echo 'a folder has that name'; false; else mv -f -- " +
-                         p + " " + q + "; fi",
+                         p + " " + q + " 2>/dev/null || { rm -f -- " + p +
+                         "; echo 'the storage refused the name'; false; }; fi",
                      nullptr, why);
         } else {
             op.cleanup = true;
@@ -1317,7 +1351,10 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     } else if (ok) {
         op.phase = Phase::Copy;
         op.report();
-        ok = run(op, "cp -- " + quote(guest) + " " + quote(tmp) + " && chmod 644 " + quote(tmp), nullptr, &why);
+        // a big APK's copy says nothing for long: pm install's bound (a
+        // cancel still ends it)
+        ok = run(op, "cp -- " + quote(guest) + " " + quote(tmp) + " && chmod 644 " + quote(tmp), nullptr, &why,
+                 op.install);
     }
     if (fd >= 0) ::close(fd);
     const double copied = seconds_since(t0);

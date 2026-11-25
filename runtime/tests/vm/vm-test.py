@@ -74,7 +74,11 @@ back byte for byte; a push into folders that do not exist yet (made); a
 rename and its refusal over an existing name; a stat of a missing path;
 a folder the shell user cannot read ("no access"); the writes outside
 the storage refused; a push cancelled from its progress, after which the
-next operation runs; the removal of the folder with everything in it;
+next operation runs; a push onto a folder's name and to names the
+storage refuses (* : ? and a newline) refused without a partial file
+left; the removal of a folder of 2500 files (longer than the bound
+without progress for a silent rm); the removal of the folder with
+everything in it;
 an install of an APK of the image's (BasicDreams, pulled from
 /system/app) from the host (Success, the package, its update in
 /data/app) and from the shared storage with the verify filter (dexopt
@@ -1005,6 +1009,35 @@ def files_check(args, data: str) -> int:
         if left:
             raise Failure(f"a cancelled push left {left}")
         log("a push cancelled from its progress: nothing left; the next operation runs")
+
+        # a push onto a folder's name, names the storage refuses: refused,
+        # no hidden partial file left
+        small = os.path.join(host, "small.bin")
+        with open(small, "wb") as f:
+            f.write(os.urandom(4096))
+        why = probe_error(probe, f"push {hexs(small)} {hexs(folder + '/a')}")
+        if why != "a folder has that name":
+            raise Failure(f"a push onto a folder's name: {why}")
+        for bad in ("a*b.bin", "a:b.bin", "a?b.bin", "a\nb.bin"):
+            why = probe_error(probe, f"push {hexs(small)} {hexs(folder + '/' + bad)}")
+            if why != "the storage refused the name":
+                raise Failure(f"a push to {bad!r}: {why}")
+        left = [n for n in listing(probe, folder) if n.startswith(".van-partial-")]
+        if left:
+            raise Failure(f"refused pushes left {left}")
+        log("a push onto a folder's name and to names the storage refuses: refused, no partial file left")
+
+        # a removal of more files than the bound without progress allows
+        # when rm is silent (2500 files: some 30 s through the FUSE daemon)
+        many = folder + "/many"
+        guest.sh(f"mkdir {shq(many)} && cd {shq(many)} && i=0; while [ $i -lt 2500 ]; do : > f$i; i=$((i+1)); done; "
+                 f"ls {shq(many)} | wc -l", timeout=600)
+        t0 = time.monotonic()
+        probe.call(f"rm {hexs(many)}", timeout=900)
+        took = time.monotonic() - t0
+        if probe.call(f"stat {hexs(many)}").split()[2] != "0":
+            raise Failure("the folder of 2500 files is still there")
+        log(f"removed a folder of 2500 files in {took:.1f} s")
 
         # the removal of the folder with everything in it
         probe.call(f"rm {hexs(folder)}")

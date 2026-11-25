@@ -208,12 +208,15 @@ bool make_dir(const std::string& path, std::string* why);
 // Renames or moves (within the storage); false when `to` exists
 bool rename(const std::string& from, const std::string& to, std::string* why);
 // Removes a file or a folder with everything in it (within the storage,
-// not the storage itself)
+// not the storage itself); rm -v's lines keep a long one within the bound
+// without progress
 bool remove(const std::string& path, std::string* why);
 // The host's file to the guest's path (created or replaced; its folders
 // made), with the host file's time: written to a hidden file beside it
 // (.van-partial-*) and renamed over it at the end; a failed or cancelled
-// push removes that file (not after the run's stop: it stays)
+// push removes that file, a name the storage refuses at that rename too
+// (not after the run's stop: it stays); a SEND over sync::kPathMax (the
+// hidden file's path and mode) fails before it goes
 bool push(const std::string& host, const std::string& guest, const Progress& progress, std::string* why);
 // The guest's file to the host's path (written beside it, then renamed
 // over it)

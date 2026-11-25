@@ -386,9 +386,13 @@ int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
  * (uid 2000), so it reaches what that user may read and write, the shared
  * storage (/storage/emulated/0, also named /sdcard) above all. Paths are
  * absolute guest paths in UTF-8 (the guest's bytes; "/sdcard" and below
- * name the storage; no "." or ".." components, at most 1024 bytes); the
- * writes (push, mkdir, rename, remove) stay within the storage, and the
- * storage itself is never renamed or removed.
+ * name the storage; no "." or ".." components, at most 1024 bytes, a
+ * push's folder somewhat less: adbd's limit holds its hidden file's path
+ * and mode); the writes (push, mkdir, rename, remove) stay within the
+ * storage, and the storage itself is never renamed or removed. Names the
+ * storage refuses (" * : < > ? \ | and control characters) fail.
+ *  - vm: the process's guest (one per process), not yet destroyed; the
+ *    calls reach its run in progress.
  *  - A run in progress only: from the Android extension's start (its adbd
  *    answers once the guest's init started it: before that an operation
  *    fails with "the guest's adbd is not listening yet") to its stop, which
@@ -396,9 +400,11 @@ int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
  *    cancel within 50 ms; one that does not end within 10 s ends the
  *    process); without a run: -1, "the guest is not running".
  *  - One operation at a time per process: another one waits up to 30 s for
- *    its turn, then fails.
+ *    its turn, then fails ("another file operation of the guest is still
+ *    running").
  *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
- *    answer), 30 minutes for pm install.
+ *    answer; a long removal reports its progress), 30 minutes for pm
+ *    install and for an install's copy of a guest file.
  *  - Threads: any but the callbacks' (van_vm_callbacks, van_vm_host); the
  *    calls wait for the guest. progress is called on the calling thread at
  *    least every 250 ms while the operation runs and once at its end; it
@@ -454,7 +460,9 @@ int van_vm_files_remove(van_vm *vm, const char *path, char *error, size_t error_
 /* The host's file (host_path) to guest_path, created or replaced (its
  * folders made), with the host file's modification time: written to a
  * hidden .van-partial-* file in guest_path's folder and renamed over
- * guest_path at its end (one left by a run's stop stays) */
+ * guest_path at its end; a failed push removes it (also when the storage
+ * refuses the name: "the storage refused the name"; one left by a run's
+ * stop stays) */
 int van_vm_files_push(van_vm *vm, const char *host_path, const char *guest_path, van_vm_files_progress progress,
 		      void *opaque, char *error, size_t error_size);
 /* The guest's file to host_path (written to host_path.partial, renamed

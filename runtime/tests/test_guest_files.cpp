@@ -14,10 +14,14 @@
 // CJK, a link followed, a size over 4 GiB (v2) and the v1 records of a
 // banner without stat_v2/ls_v2; a folder the shell user cannot read; a
 // push of 1.5 MiB and its pull byte for byte, progress to the total, never
-// two WRTEs in flight; FAILs passed on; mkdir, rename (refused over an
-// existing name), remove, free space, the writes outside the storage
-// refused; an install (the copy in /data/local/tmp removed, the package
-// found by its new path, its version), a refused one with pm's code;
+// two WRTEs in flight; FAILs passed on; names the storage refuses (the
+// final rename fails, no partial file stays: the fake runs the commands'
+// branches as written), a SEND over adbd's 1024 bytes refused before it
+// goes; mkdir, rename (refused over an existing name), remove (a long one
+// kept going by its heartbeat, one that leaves something), free space, the
+// writes outside the storage refused; an install (the copy in
+// /data/local/tmp removed by the command's own rm, the package found by its
+// new path, its version), a refused one with pm's code;
 // a cancel from the progress, a stop of the run and a silent guest each
 // ending an operation within its bound; no run: refused at once.
 #include <algorithm>
@@ -158,6 +162,8 @@ public:
     bool stall_recv = false;     // a RECV gets no answer
     uint32_t wrte_max = 100000;  // its WRTEs' payload (over a vsock packet)
     std::chrono::milliseconds ack_delay{0};  // before it OKAYs a host WRTE
+    std::chrono::milliseconds rm_entry_time{0};  // rm -rf's time per entry
+    std::string undeletable;                     // rm -rf leaves what is below it
     std::map<std::string, Node> files;
     std::vector<std::string> commands;  // the shell's
     std::string pm_install = "Success\n";
@@ -249,16 +255,17 @@ private:
         }
     }
 
-    // the stream's bytes to the host, one WRTE at a time
-    void queue(const std::string& bytes)
+    // the stream's bytes to the host, one WRTE at a time, not before `at`
+    void queue(const std::string& bytes, Clock::time_point at = {})
     {
-        for (size_t at = 0; at < bytes.size(); at += wrte_max) out_.push_back(bytes.substr(at, wrte_max));
+        for (size_t i = 0; i < bytes.size(); i += wrte_max) out_.emplace_back(at, bytes.substr(i, wrte_max));
     }
     void flush(GuestVsock& g)
     {
         if (!open_ || awaiting_) return;
         if (!out_.empty()) {
-            send(g, {adb::kWrte, kId, host_id_, out_.front()});
+            if (Clock::now() < out_.front().first) return;
+            send(g, {adb::kWrte, kId, host_id_, out_.front().second});
             out_.pop_front();
             awaiting_ = true;
         } else if (close_after_) {
@@ -284,7 +291,11 @@ private:
             open_ = true;
             send(g, {adb::kOkay, kId, host_id_, {}});
             if (service_.rfind("shell:", 0) == 0) {
-                queue(shell(service_.substr(6)));
+                timed_.clear();
+                const std::string out = shell(service_.substr(6));
+                const auto now = Clock::now();
+                for (const auto& [after, bytes] : timed_) queue(bytes, now + after);
+                queue(out, timed_.empty() ? now : now + timed_.back().first);
                 close_after_ = true;
             }
             break;
@@ -443,45 +454,52 @@ private:
             return rc(0, "Filesystem     1K-blocks    Used Available Use% Mounted on\n"
                          "/dev/fuse        6082144 2097152   3985000  35% /storage/emulated\n");
         }
-        auto mv = std::find(w.begin(), w.end(), "mv");
-        if (w.size() >= 4 && w[0] == "if" && w[1] == "[" && mv != w.end()) {
-            // if [ -e TO ] || [ -L TO ]; then ...; else mv -- FROM TO; fi (rename)
-            // if [ -d TO ]; then rm ...; false; else mv -f -- FROM TO; fi (push)
-            const std::string& to = w[3];
-            const Node* there = find(to, false);
-            if (w[2] == "-e" && there) return rc(1, "already exists\n");
-            if (w[2] == "-d" && there && (there->mode & S_IFMT) == S_IFDIR) {
-                files.erase(*(mv + 3));
-                return rc(1, "a folder has that name\n");
-            }
-            while (mv + 1 != w.end() && (*(mv + 1))[0] == '-') ++mv;
-            if (w.end() - mv < 3) return rc(2, "bad mv\n");
-            const std::string from = *(mv + 1);
-            if (*(mv + 2) != to) return rc(2, "bad mv\n");
-            if (!files.count(from)) return rc(1, "mv: no such file\n");
-            files.erase(to);
-            std::map<std::string, Node> moved;
-            for (auto it = files.begin(); it != files.end();) {
-                if (it->first == from || it->first.rfind(from + "/", 0) == 0) {
-                    moved[to + it->first.substr(from.size())] = it->second;
-                    it = files.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-            files.insert(moved.begin(), moved.end());
-            return rc(0);
+        if (!w.empty() && w[0] == "if") {
+            // if COND; then A; else B; fi (rename, push): COND's tests, then
+            // the branch's commands as they are written
+            const auto then_at = std::find(w.begin(), w.end(), "then");
+            const auto else_at = std::find(w.begin(), w.end(), "else");
+            const auto fi_at = std::find(w.begin(), w.end(), "fi");
+            if (then_at == w.end() || else_at == w.end() || fi_at == w.end()) return rc(2, "sh: bad if\n");
+            const bool cond = test(std::vector<std::string>(w.begin() + 1, then_at));
+            std::string out;
+            const int status = cond ? run_list(std::vector<std::string>(then_at + 1, else_at), &out)
+                                    : run_list(std::vector<std::string>(else_at + 1, fi_at), &out);
+            return rc(status, out);
         }
-        if (w.size() >= 4 && w[0] == "rm" && w[1] == "-rf") {
+        if (w.size() >= 4 && w[0] == "rm" && (w[1] == "-rf" || w[1] == "-rfv")) {
+            // rm -rf[v] -- P ...: P's tree removed (not what is below an
+            // undeletable prefix), rm_entry_time per entry; -rfv's pipeline
+            // prints a "." every 64 entries as it goes; then the command's
+            // own test of what is left
             const std::string& p = w[3];
-            for (auto it = files.begin(); it != files.end();) {
-                if (it->first == p || it->first.rfind(p + "/", 0) == 0) {
-                    it = files.erase(it);
-                } else {
-                    ++it;
+            const bool verbose = w[1] == "-rfv";
+            unsigned removed = 0;
+            std::string errors;
+            std::vector<std::string> tree;
+            for (const auto& [path, node] : files)
+                if (path == p || path.rfind(p + "/", 0) == 0) tree.push_back(path);
+            // the deepest first; a folder only once it is empty
+            for (auto it = tree.rbegin(); it != tree.rend(); ++it) {
+                const std::string& path = *it;
+                if (!undeletable.empty() && path.rfind(undeletable + "/", 0) == 0) {
+                    errors += "rm: " + path + ": Permission denied\n";
+                    continue;
                 }
+                const auto next = files.upper_bound(path);
+                if (next != files.end() && next->first.rfind(path + "/", 0) == 0) {
+                    errors += "rm: " + path + ": Directory not empty\n";
+                    continue;
+                }
+                files.erase(path);
+                removed++;
+                if (verbose && removed % 64 == 0) timed_.emplace_back(rm_entry_time * removed, ".\n");
             }
-            return rc(0);
+            timed_.emplace_back(rm_entry_time * removed, verbose ? errors : std::string());
+            const bool left = files.count(p) != 0;
+            const bool told = std::find(w.begin(), w.end(), "some of it could not be removed") != w.end();
+            if (!left) return rc(0);
+            return rc(1, told ? "some of it could not be removed\n" : std::string());
         }
         if (w.size() >= 4 && w[0] == "cp" && w[1] == "--") {
             // cp -- SRC DST && chmod 644 DST
@@ -491,8 +509,8 @@ private:
             return rc(0);
         }
         if (w.size() >= 4 && w[0] == "rm" && w[1] == "-f") {
-            files.erase(w[3]);
-            return rc(0);
+            std::string out;
+            return rc(run_list(w, &out), out);
         }
         if (w.size() >= 4 && w[0] == "pm" && w[1] == "list" && w[2] == "packages") {
             std::string out;
@@ -508,12 +526,20 @@ private:
                 at += 2;
             }
             installed_from = w[at];
-            if (!files.count(installed_from)) return rc(1, "Failure [INSTALL_FAILED_INVALID_URI]\n");
+            // what follows pm (; rc=$?; rm -f -- APK; (exit $rc)): its rm
+            // as written, pm's status
+            std::vector<std::string> tail;
+            const auto semi = std::find(w.begin(), w.end(), ";");
+            if (semi != w.end()) tail.assign(semi + 1, w.end());
+            if (!files.count(installed_from)) {
+                run_tail(tail);
+                return rc(1, "Failure [INSTALL_FAILED_INVALID_URI]\n");
+            }
             const bool ok = pm_install.find("Success") != std::string::npos;
             if (ok && !package_after.empty())
                 packages_[package_after] =
                     "/data/app/~~Zm9v" + std::to_string(++installs_) + "==/" + package_after + "-YmF6==/base.apk";
-            files.erase(installed_from);  // rm -f "$tmp" after it
+            run_tail(tail);
             return rc(ok ? 0 : 1, pm_install);
         }
         if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package") {
@@ -524,6 +550,122 @@ private:
                              "] [reason=install] [primary-abi]\n");
         }
         return rc(127, "sh: " + (w.empty() ? std::string() : w[0]) + ": not found\n");
+    }
+
+    // A name the storage's FUSE refuses (as Android's MediaProvider: " * :
+    // < > ? \\ | and control characters)
+    static bool refused_name(const std::string& path)
+    {
+        const std::string name = path.substr(path.rfind('/') + 1);
+        for (unsigned char c : name)
+            if (c < 0x20 || c == 0x7f || std::strchr("\"*:<>?\\|", c)) return true;
+        return false;
+    }
+
+    // [ -e X ], [ -L X ], [ -d X ] joined by ||
+    bool test(const std::vector<std::string>& w) const
+    {
+        bool any = false;
+        for (size_t i = 0; i + 3 < w.size(); i++) {
+            if (w[i] != "[" || w[i + 3] != "]") continue;
+            const Node* n = find(w[i + 2], false);
+            if (w[i + 1] == "-e" || w[i + 1] == "-L") any |= n != nullptr;
+            if (w[i + 1] == "-d") any |= n && (n->mode & S_IFMT) == S_IFDIR;
+        }
+        return any;
+    }
+
+    // One command of a branch: rm -f, mv [-f] (a refused name fails it),
+    // echo, true, false
+    int run_simple(const std::vector<std::string>& w, std::string* out)
+    {
+        if (w.empty()) return 0;
+        const bool quiet = std::find(w.begin(), w.end(), "2>/dev/null") != w.end();
+        if (w[0] == "true") return 0;
+        if (w[0] == "false") return 1;
+        if (w[0] == "echo") {
+            for (size_t i = 1; i < w.size(); i++) *out += (i > 1 ? " " : "") + w[i];
+            *out += "\n";
+            return 0;
+        }
+        if (w[0] == "rm" && w.size() >= 4 && w[1] == "-f" && w[2] == "--") {
+            files.erase(w[3]);
+            return 0;
+        }
+        if (w[0] == "mv") {
+            size_t at = 1;
+            while (at < w.size() && w[at] != "--") at++;
+            if (at + 2 >= w.size()) return 2;
+            const std::string from = w[at + 1], to = w[at + 2];
+            if (!files.count(from)) {
+                if (!quiet) *out += "mv: " + from + ": No such file or directory\n";
+                return 1;
+            }
+            if (refused_name(to)) {
+                if (!quiet) *out += "mv: bad '" + from + "': Operation not permitted\n";
+                return 1;
+            }
+            files.erase(to);
+            std::map<std::string, Node> moved;
+            for (auto it = files.begin(); it != files.end();) {
+                if (it->first == from || it->first.rfind(from + "/", 0) == 0) {
+                    moved[to + it->first.substr(from.size())] = it->second;
+                    it = files.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            files.insert(moved.begin(), moved.end());
+            return 0;
+        }
+        *out += "sh: " + w[0] + ": not found\n";
+        return 127;
+    }
+
+    // Commands joined by ; || && and { } groups
+    int run_list(const std::vector<std::string>& w, std::string* out)
+    {
+        int status = 0;
+        size_t i = 0;
+        std::string op = ";";
+        while (i < w.size()) {
+            // the next part: a { } group or a simple command
+            std::vector<std::string> part;
+            bool group = false;
+            if (w[i] == "{") {
+                group = true;
+                int depth = 0;
+                size_t j = i;
+                for (; j < w.size(); j++) {
+                    if (w[j] == "{") depth++;
+                    if (w[j] == "}" && --depth == 0) break;
+                }
+                part.assign(w.begin() + static_cast<long>(i) + 1, w.begin() + static_cast<long>(std::min(j, w.size())));
+                i = j + 1;
+            } else {
+                while (i < w.size() && w[i] != ";" && w[i] != "||" && w[i] != "&&") part.push_back(w[i++]);
+            }
+            const bool go = op == ";" || (op == "||" && status != 0) || (op == "&&" && status == 0);
+            if (go) status = group ? run_list(part, out) : run_simple(part, out);
+            op = i < w.size() ? w[i] : ";";
+            i++;
+        }
+        return status;
+    }
+
+    // pm install's tail: its rm as written
+    void run_tail(const std::vector<std::string>& tail)
+    {
+        std::vector<std::string> part;
+        std::string ignored;
+        for (size_t i = 0; i <= tail.size(); i++) {
+            if (i == tail.size() || tail[i] == ";") {
+                if (!part.empty() && part[0] == "rm") run_simple(part, &ignored);
+                part.clear();
+            } else {
+                part.push_back(tail[i]);
+            }
+        }
     }
 
 public:
@@ -545,7 +687,8 @@ private:
     bool close_after_ = false;
     bool sending_ = false;
     std::string service_, sin_, send_arg_, send_data_;
-    std::deque<std::string> out_;
+    std::deque<std::pair<Clock::time_point, std::string>> out_;
+    std::vector<std::pair<std::chrono::milliseconds, std::string>> timed_;  // a slow command's output
     size_t consumed_ = 0;
 };
 
@@ -808,7 +951,7 @@ TEST(operations_over_the_guest_vsock)
     const std::string host = temp_path("push.bin");
     const std::string back = temp_path("pull.bin");
     REQUIRE(write_file(host, data));
-    const std::string guest = kRoot + "/Download/it's new\nfile 日本.bin";
+    const std::string guest = kRoot + "/Download/it's new file 日本 $(id) (1).bin";
     std::vector<std::pair<uint64_t, uint64_t>> seen;
     fs::Progress progress = [&](fs::Phase phase, uint64_t done, uint64_t total) {
         CHECK(phase == fs::Phase::Copy);
@@ -827,9 +970,31 @@ TEST(operations_over_the_guest_vsock)
     for (size_t i = 1; i < seen.size(); i++) CHECK(seen[i].first >= seen[i - 1].first);
     CHECK(adbd.double_wrtes == doubles);
     for (const auto& [path, node] : adbd.files) CHECK(path.find(".van-partial-") == std::string::npos);
+    auto partials = [&] {
+        unsigned n = 0;
+        for (const auto& [path, node] : adbd.files) n += path.find("/.van-partial-") != std::string::npos;
+        return n;
+    };
     // a push over a folder's name: refused, nothing left
     play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/Download", progress, &why); });
     CHECK(!ok && why == "a folder has that name");
+    CHECK(partials() == 0u);
+    // names the storage refuses (its final rename fails): no partial file left
+    for (const std::string name : {"a*b.bin", "a:b.bin", "new\nline.bin", "a?b.bin"}) {
+        play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/Download/" + name, progress, &why); });
+        CHECK(!ok && why == "the storage refused the name");
+        CHECK(!adbd.files.count(kRoot + "/Download/" + name));
+        CHECK(partials() == 0u);
+    }
+    // a SEND over adbd's 1024 bytes (the partial file's path, its mode):
+    // refused before anything is sent; a folder of 950 bytes is fine
+    const std::string deep = kRoot + "/" + std::string(1000 - kRoot.size(), 'd');
+    unsigned before = adbd.connections;
+    play(rig, adbd, [&] { ok = fs::push(host, deep + "/x", progress, &why); });
+    CHECK(!ok && why.find("too long for a push") != std::string::npos && adbd.connections == before);
+    const std::string shallower = kRoot + "/" + std::string(950 - kRoot.size(), 'e');
+    play(rig, adbd, [&] { ok = fs::push(host, shallower + "/x", progress, &why); });
+    CHECK(ok && adbd.files.count(shallower + "/x"));
     // a push that replaces a file
     adbd.add_file(kRoot + "/replace.txt", "old");
     play(rig, adbd, [&] { ok = fs::push(host, kRoot + "/replace.txt", progress, &why); });
@@ -871,6 +1036,31 @@ TEST(operations_over_the_guest_vsock)
     CHECK(!ok && why == "already exists" && adbd.files.count(kRoot + "/a b.txt"));
     play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Renamed 'one'", &why); });
     CHECK(ok && !adbd.files.count(kRoot + "/Renamed 'one'") && !adbd.files.count(kRoot + "/Renamed 'one'/inner"));
+    // a removal longer than the bound without progress (400 entries, 5 ms
+    // each, the bound 700 ms): its heartbeat keeps it going
+    bounds.idle = std::chrono::milliseconds(700);
+    fs::set_bounds(bounds);
+    adbd.add_dir(kRoot + "/Many");
+    for (int i = 0; i < 399; i++) adbd.add_file(kRoot + "/Many/f" + std::to_string(i), "x");
+    adbd.rm_entry_time = std::chrono::milliseconds(5);
+    double took = play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Many", &why); });
+    if (!ok) std::fprintf(stderr, "remove: %s\n", why.c_str());
+    CHECK(ok && !adbd.files.count(kRoot + "/Many") && !adbd.files.count(kRoot + "/Many/f7") && took > 1.5);
+    adbd.rm_entry_time = std::chrono::milliseconds(0);
+    bounds.idle = std::chrono::milliseconds(3000);
+    fs::set_bounds(bounds);
+    // what rm could not remove: its error and the runtime's words, no heartbeat
+    adbd.add_dir(kRoot + "/Kept");
+    for (int i = 0; i < 70; i++) adbd.add_file(kRoot + "/Kept/f" + std::to_string(i), "x");
+    adbd.add_dir(kRoot + "/Kept/locked");
+    adbd.add_file(kRoot + "/Kept/locked/x", "x");
+    adbd.undeletable = kRoot + "/Kept/locked";
+    play(rig, adbd, [&] { ok = fs::remove(kRoot + "/Kept", &why); });
+    CHECK(!ok && why.find("Permission denied") != std::string::npos &&
+          why.find("some of it could not be removed") != std::string::npos);
+    CHECK(why.find("\n.\n") == std::string::npos && why.rfind(".\n", 0) != 0);
+    CHECK(!adbd.files.count(kRoot + "/Kept/f3") && adbd.files.count(kRoot + "/Kept/locked/x"));
+    adbd.undeletable.clear();
     uint64_t avail = 0, total = 0;
     play(rig, adbd, [&] { ok = fs::space(kRoot, &avail, &total, &why); });
     CHECK(ok && avail == 3985000ull * 1024 && total == 6082144ull * 1024);

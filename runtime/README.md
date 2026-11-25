@@ -788,9 +788,15 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   data) fails with `no access`. The writes (push, mkdir, rename, remove)
   stay within the storage, which itself is never renamed or removed.
 - Paths: absolute, in UTF-8 (the guest's bytes), without `.` or `..` or a
-  NUL, at most 1024 bytes; names with spaces, quotes, newlines or CJK
+  NUL, at most 1024 bytes; a push's folder somewhat less (adbd takes at
+  most 1024 bytes for SEND's argument, the hidden file's path, a comma and
+  its mode: a longer one fails with `the folder's path is too long for a
+  push` before anything is sent). Names with spaces, quotes, `$`, CJK
   pass unchanged (the sync protocol takes them as bytes; the shell's
-  commands single-quote each path).
+  commands single-quote each path); names the storage's FUSE daemon
+  refuses (`" * : < > ? \ |` and control characters, newlines among
+  them) fail a push with `the storage refused the name`, and mkdir and
+  rename with the guest tool's words.
 - Transport: adb's (`guest_adb.h`'s messages: CNXN, OPEN, WRTE answered
   by OKAY with one WRTE in flight per stream, CLSE). Listings, stats and
   transfers are the file sync service (`sync:`; AOSP
@@ -801,16 +807,22 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   OKAY or FAIL) and RECV (DATA chunks, DONE or FAIL), QUIT. The rest are
   commands of the shell service, each ending in its exit status
   (`{ <command>; } 2>&1; echo @rc=$?`): `mkdir`, `mv` (refused when
-  anything has the new name), `rm -rf` (checked: nothing may be left),
-  `df -k` (the free space: the shell user's available blocks), `pm`.
+  anything has the new name), `rm -rfv` (a line of `.` for every 64
+  entries it removed, so a long removal stays within the bound without
+  progress; its errors pass, and anything left fails it with `some of it
+  could not be removed`), `df -k` (the free space: the shell user's
+  available blocks), `pm`.
 - A push writes a hidden `.van-partial-<pid>-<n>` beside its target and
   renames it over the target at its end (a folder of that name refuses
   it; a file it replaces stays whole until then); a failed or cancelled
-  push removes it. A pull writes `<host>.partial` and renames it.
+  push removes it, also when the storage refuses the target's name at
+  that rename (one left by the run's stop stays). A pull writes
+  `<host>.partial` and renames it.
 - An install (`van_vm_install_apk()`): the host's APK pushed to
   `/data/local/tmp/van-install-<pid>-<n>.apk`, or a guest file copied
   there in the guest (the installer cannot read the FUSE storage's
-  files); `pm install -r -t <copy>` (a newer or the same version replaces
+  files; that `cp` has `pm install`'s bound, as it says nothing until it
+  ends); `pm install -r -t <copy>` (a newer or the same version replaces
   an installed one; test packages allowed), the copy removed in the same
   shell command and again after a failure. The result: pm's text without
   a Java stack's frames (`Success`, `Failure [INSTALL_FAILED_...: ...]`,
@@ -834,7 +846,8 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   push takes 0.8 s and its pull 1.7 s (`runtime-vm-darwin-files`); not
   measured on an iPhone.
 - Bounds: one operation at a time per process (the next waits up to
-  30 s for its turn); every wait 30 s without progress (the guest's bytes,
+  30 s for its turn, then fails with `another file operation of the guest
+  is still running`: the app runs one at a time); every wait 30 s without progress (the guest's bytes,
   credit or answer), `pm install` up to 30 minutes; the caller's progress
   (at least every 250 ms, and at an operation's start and end) cancels it;
   the extension's stop (`android_stop()`, before the board goes) refuses
@@ -851,9 +864,13 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
 layouts written out by hand at every split, paths, quoting and the tools'
 output, and every operation over a guest's vsock driver (devices/tests/
 support) with a fake adbd that serves `sync:` from an in-memory file
-system and `shell:` by its commands' forms (v2 and v1 banners, odd names,
-a link, a size over 4 GiB, an unreadable folder, a FAIL, never two WRTEs
-in flight, a cancel, the run's stop, a silent guest, no run).
+system and `shell:` by running the commands' branches and cleanups as
+written (an `if`'s tests, `mv` that refuses the storage's refused names,
+`rm`, pm's tail; v2 and v1 banners, odd names, a link, a size over 4 GiB,
+an unreadable folder, a FAIL, a refused name without a partial file left,
+a SEND over 1024 bytes, a removal longer than the bound kept going by its
+heartbeat, never two WRTEs in flight, a cancel, the run's stop, a silent
+guest, no run).
 `runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
 checks them on the booted image against the guest's own tools (module
 docstring).
