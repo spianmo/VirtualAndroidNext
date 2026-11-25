@@ -6,7 +6,9 @@
 // again on a guest reboot, the Android extension's renderer kept across
 // runs (android/android_host.h), input to the board's virtio touchscreen
 // and keyboard, the clipboard both ways, the host's peripherals (vm_host.h,
-// host_audio.h: what van_vm_set_host() offers each run, and the pushes).
+// host_audio.h: what van_vm_set_host() offers each run, and the pushes),
+// adb on the network (adb_network.h: the process's listener, in front of
+// each run's adb forward).
 #include "van/vm.h"
 
 #include <fcntl.h>
@@ -30,12 +32,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "adb_network.h"
 #include "android_host.h"
 #include "host_audio.h"
 #include "instance.h"
@@ -70,6 +74,11 @@ struct van_vm {
     uint32_t display_width = 0, display_height = 0, display_dpi = 0;
     bool has_host = false;  // van_vm_set_host()'s, for the next start
     van_vm_host host{};
+
+    // adb on the network: taken under adb_mu, used and stopped outside it
+    // (its callbacks may call van_vm_adb_network_answer())
+    std::mutex adb_mu;
+    std::shared_ptr<van::runtime::adbnet::Listener> adb_network;
 };
 
 namespace {
@@ -500,6 +509,7 @@ VAN_VM_EXPORT int van_vm_stop(van_vm* vm, uint32_t timeout_ms)
 VAN_VM_EXPORT void van_vm_destroy(van_vm* vm)
 {
     if (!vm) return;
+    van_vm_adb_network_stop(vm);
     const bool stopped = van_vm_stop(vm, 30000) == 0;
     {
         std::unique_lock lock(g_vm_mu);
@@ -679,4 +689,145 @@ VAN_VM_EXPORT int van_vm_battery_set(van_vm* vm, const van_vm_battery* battery)
 VAN_VM_EXPORT int van_vm_fingerprint_touch(van_vm* vm, int32_t finger_id)
 {
     return vm && android::fingerprint_touch(finger_id) ? 0 : -1;
+}
+
+// ---- adb on the network ----
+
+namespace {
+
+namespace adbnet = van::runtime::adbnet;
+
+static_assert(static_cast<int>(adbnet::RequestEnd::Connected) == VAN_VM_ADB_REQUEST_CONNECTED);
+static_assert(static_cast<int>(adbnet::RequestEnd::Denied) == VAN_VM_ADB_REQUEST_DENIED);
+static_assert(static_cast<int>(adbnet::RequestEnd::Gone) == VAN_VM_ADB_REQUEST_GONE);
+
+std::shared_ptr<adbnet::Listener> adb_listener(van_vm* vm)
+{
+    std::lock_guard lock(vm->adb_mu);
+    return vm->adb_network;
+}
+
+std::vector<std::string> key_lines(const char* const* keys)
+{
+    std::vector<std::string> out;
+    for (const char* const* k = keys; k && *k; k++) out.emplace_back(*k);
+    return out;
+}
+
+}  // namespace
+
+VAN_VM_EXPORT int van_vm_adb_network_start(van_vm* vm, const van_vm_adb_network* options, char* error,
+                                           size_t error_size)
+{
+    if (!vm) return -1;
+    if (!options || options->version < 1 || options->version > VAN_VM_ADB_NETWORK_VERSION ||
+        options->size < sizeof(*options)) {
+        set_error(error, error_size, "bad options (size or version)");
+        return -1;
+    }
+    if (options->port > 65535 || (options->flags & ~VAN_VM_ADB_NETWORK_THIS_HOST)) {
+        set_error(error, error_size, "bad options (port or flags)");
+        return -1;
+    }
+    van_vm_adb_network_stop(vm);
+    const van_vm_adb_network cb = *options;
+    adbnet::Listener::Options o;
+    o.address = options->address ? options->address : "";
+    if (options->port) o.first_port = o.last_port = static_cast<uint16_t>(options->port);
+    o.refuse_this_host = !(options->flags & VAN_VM_ADB_NETWORK_THIS_HOST);
+    o.upstream_port = [] {
+        const int port = with_runtime([](Runtime& rt) { return static_cast<int>(rt.adb_port()); });
+        return static_cast<uint16_t>(port > 0 ? port : 0);
+    };
+    o.trusted_keys = key_lines(options->trusted_keys);
+    if (cb.key_request) {
+        o.key_request = [cb](const adbnet::KeyRequest& r) {
+            const van_vm_adb_key_request q{r.id,
+                                           r.key.c_str(),
+                                           r.comment.c_str(),
+                                           r.fingerprint_md5.c_str(),
+                                           r.fingerprint_sha256.c_str(),
+                                           r.peer.c_str()};
+            cb.key_request(cb.opaque, &q);
+        };
+    }
+    if (cb.request_ended) {
+        o.request_ended = [cb](uint64_t id, adbnet::RequestEnd end) {
+            cb.request_ended(cb.opaque, id, static_cast<int32_t>(end));
+        };
+    }
+    if (cb.changed) o.changed = [cb] { cb.changed(cb.opaque); };
+    if (cb.log) o.log = [cb](const std::string& line) { cb.log(cb.opaque, line.c_str()); };
+    std::string why;
+    std::shared_ptr<adbnet::Listener> l = adbnet::Listener::start(std::move(o), &why);
+    if (!l) {
+        set_error(error, error_size, why);
+        return -1;
+    }
+    std::lock_guard lock(vm->adb_mu);
+    vm->adb_network = std::move(l);
+    return 0;
+}
+
+VAN_VM_EXPORT void van_vm_adb_network_stop(van_vm* vm)
+{
+    if (!vm) return;
+    std::shared_ptr<adbnet::Listener> l;
+    {
+        std::lock_guard lock(vm->adb_mu);
+        l.swap(vm->adb_network);
+    }
+    // its thread ends here: a callback's own reference is gone by then, so
+    // this one is the last
+    if (l) l->stop();
+}
+
+VAN_VM_EXPORT int van_vm_adb_network_answer(van_vm* vm, uint64_t id, int32_t answer)
+{
+    if (!vm) return -1;
+    adbnet::Answer a;
+    switch (answer) {
+    case VAN_VM_ADB_DENY: a = adbnet::Answer::Deny; break;
+    case VAN_VM_ADB_ALLOW_ONCE: a = adbnet::Answer::AllowOnce; break;
+    case VAN_VM_ADB_ALLOW_ALWAYS: a = adbnet::Answer::AllowAlways; break;
+    default: return -1;
+    }
+    const auto l = adb_listener(vm);
+    return l && l->answer(id, a) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_adb_network_set_trusted(van_vm* vm, const char* const* keys, char* error,
+                                                 size_t error_size)
+{
+    if (!vm) return -1;
+    const auto l = adb_listener(vm);
+    if (!l) {
+        set_error(error, error_size, "no listener");
+        return -1;
+    }
+    std::string why;
+    if (!l->set_trusted(key_lines(keys), &why)) {
+        set_error(error, error_size, why);
+        return -1;
+    }
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_adb_network_get_info(van_vm* vm, van_vm_adb_network_info* info)
+{
+    if (!vm || !info || info->size < sizeof(*info)) return -1;
+    const uint64_t size = info->size;
+    std::memset(info, 0, sizeof(*info));
+    info->size = size;
+    const auto l = adb_listener(vm);
+    if (!l) return 0;
+    const adbnet::Listener::Info i = l->info();
+    info->listening = 1;
+    info->port = i.port;
+    std::snprintf(info->address, sizeof(info->address), "%s", i.address.c_str());
+    info->connections = i.connections;
+    info->handshakes = i.handshakes;
+    info->accepted = i.accepted;
+    info->refused = i.refused;
+    return 0;
 }
