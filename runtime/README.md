@@ -1092,8 +1092,9 @@ idle slice), its end at a cancel and at an open timeout;
 `runtime-fingerprint-requests` (unit) the requests from the HAL's and the
 power service's lines of a boot of the API 37 image (Settings' two enroll
 sessions, the lock screen's authenticate while asleep and awake, a wrong
-finger, a lockout, refused calls, sessions, other tags) and the stream's
-history and reports; `runtime-audio-ring` (unit) the ring's units,
+finger, a lockout, a detectInteraction on its own, a lone `Sleeping (uid`,
+refused calls, sessions, other tags) and the stream's history and reports
+(a line cut at 4 KiB); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings

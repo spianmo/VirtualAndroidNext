@@ -6,10 +6,12 @@
 // enrolment (two enroll sessions: its find-sensor step cancels after the
 // first touch), the lock screen's authenticate that starts while the
 // display sleeps and counts once the guest woke, a wrong finger that keeps
-// it, a lockout and its detectInteraction, a success; the refusals of a
-// call that never started, an enrolment that fails, two sessions, lines of
-// other tags; and the stream: lines across pieces, each connection's
-// history applied without a report, its end by quiet or by the limit.
+// it, a lockout and its detectInteraction, a success; a detectInteraction
+// and a sleep without "Going to sleep" ("Sleeping (uid") on their own; the
+// refusals of a call that never started, an enrolment that fails, two
+// sessions, lines of other tags; and the stream: lines across pieces, each
+// connection's history applied without a report, its end by quiet or by the
+// limit, a line cut at kMaxLine.
 #include <string>
 #include <string_view>
 #include <vector>
@@ -113,6 +115,20 @@ TEST(lock_screen_counts_while_awake)
     CHECK(run(r, {kAcquired, kSucceeded, kWakeBiometric}) == (std::vector<int32_t>{kAuth, kNone, kNone}));
     CHECK(run(r, {kAuthStart, hal("E", "onSensorEventOn:427", "onLockoutPermanent: fpHash=2")}) ==
           (std::vector<int32_t>{kAuth, kNone}));
+}
+
+TEST(detect_interaction_and_a_lone_sleep_end_it)
+{
+    FingerprintRequests r;
+    // the session moved to detectInteraction (its own line, no end of the
+    // authenticate logged): nothing for the host
+    CHECK(run(r, {kAuthStart, kDetect}) == (std::vector<int32_t>{kAuth, kNone}));
+    // a sleep without doze logs only "Sleeping (uid": asleep all the same
+    CHECK(r.line(kAuthStart));
+    CHECK(r.line(kSleeping));
+    CHECK(!r.awake() && r.request() == kNone);
+    CHECK(r.line(kWakeButton));
+    CHECK(r.request() == kAuth);
 }
 
 TEST(refused_calls_change_nothing)
@@ -226,4 +242,12 @@ TEST(stream_history_ends_at_its_limit)
     s.feed(std::string(3 * FingerprintRequestStream::kMaxLine, 'x') + "\n" + kSucceeded + "\n", t);
     const auto r = s.report(t);
     CHECK(r && *r == kNone);
+    // cut at kMaxLine: what comes after is not read
+    const std::string head = "D/fingerprint-service.ranchu: 0x1:authenticate:229: ";
+    s.feed(head + std::string(FingerprintRequestStream::kMaxLine - head.size(), ' ') + "AUTHENTICATING operationId=0\n",
+           t + 1);
+    CHECK(!s.report(t + 1) && s.requests().request() == kNone);
+    s.feed(kAuthStart + "\n", t + 2);
+    const auto open = s.report(t + 2);
+    CHECK(open && *open == kAuth);
 }
