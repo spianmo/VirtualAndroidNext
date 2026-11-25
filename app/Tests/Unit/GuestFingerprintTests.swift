@@ -277,7 +277,8 @@ final class GuestFingerprintTests: XCTestCase {
         XCTAssertNil(bridges.makeHost(plan).fingerprint_request, "the runtime reads no request")
         plan.fingerprintRequests = true
         let host = bridges.makeHost(plan)
-        XCTAssertEqual(host.version, 3, "VAN_VM_HOST_VERSION 3: fingerprint_request")
+        XCTAssertEqual(host.version, VAN_VM_HOST_VERSION)
+        XCTAssertGreaterThanOrEqual(VAN_VM_HOST_VERSION, 3, "fingerprint_request is version 3's")
         XCTAssertEqual(host.size, UInt64(MemoryLayout<van_vm_host>.size))
         let request = try XCTUnwrap(host.fingerprint_request)
         // the runtime's call hops to the main queue (nothing begun: no prompt)

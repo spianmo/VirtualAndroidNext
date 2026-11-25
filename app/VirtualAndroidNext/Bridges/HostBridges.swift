@@ -8,7 +8,8 @@
 // (the run in progress); the clipboard is GuestSession's own; the guest's
 // vibrations (vibrate, host version 2) go to GuestHaptics, its
 // fingerprint requests (fingerprint_request, host version 3) to
-// GuestFingerprintAuto.
+// GuestFingerprintAuto; the start's keyboard is host version 4's
+// (keyboard).
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The

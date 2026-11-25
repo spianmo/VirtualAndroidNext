@@ -1653,8 +1653,9 @@ view hidden on a focused field (`dumpsys input_method`:
 `mIsInputViewShown=false`); with 1 it shows it, and Back hides it without
 changing the setting. The keyboard (`van/vm.h`, `enum van_vm_keyboard`):
 
-- `VAN_VM_KEYBOARD_DEFAULT` (0, an earlier host version's): never chosen;
-  the setting is neither read nor written. It is the runtime's default,
+- `VAN_VM_KEYBOARD_DEFAULT` (0, also a caller's of host version 3 or
+  earlier): never chosen; the setting is neither read nor written. It is
+  the runtime's default,
   for an embedder that does not choose (the macOS viewer, which keeps the
   Mac's keyboard); the default keyboard is the embedder's decision, and
   the app passes `VAN_VM_KEYBOARD_GUEST` for every device whose keyboard
