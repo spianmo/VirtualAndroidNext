@@ -106,10 +106,11 @@ composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestBridgesTests` (the host bridges without a guest: the sensor ids
 against `van/vm.h`'s, iOS's axes and units as Android's, the synthetic
-gravity of each orientation, the legacy orientation's degrees, NV12 to
-NV21, the synthetic camera's frame and the colours its bars decode to, its
-frames after the guest's start and none after its stop, the audio ring
-adapters and the tone, the decision before a boot (what is asked, the
+gravity of each orientation, the legacy orientation's degrees, the
+camera list's orientations (90 for the back, front and synthetic
+cameras), NV12 to NV21, the synthetic camera's frame and the colours
+its bars decode to, its frames after the guest's start and none after
+its stop, the audio ring adapters and the tone, the decision before a boot (what is asked, the
 plan, the fingerprint's finger), the `van_vm_host` of a plan and its
 callbacks reaching the bridges with everything off after a run's end, the
 battery's, location's and haptics' conversions, the guest's vibrations
@@ -567,15 +568,22 @@ to the run in progress.
   `settings.json`, each on by default): Camera, Microphone, Location,
   Network; a change takes effect at the next start. The Device tab shows
   the running guest's plan.
-- Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
-  front camera (270), each at 1280 x 720, 640 x 480 and 320 x 240; the
-  guest's start runs an `AVCaptureSession` (420f, the preset of the size),
-  `VTPixelTransferSession` crops and scales to the size, the chroma is
-  swapped to NV21 (full range) and pushed (`van_vm_camera_frame()`); its
-  stop ends the capture. A capture that does not start (the camera busy)
-  or ends with a runtime error is made again 2 s later while the guest
-  keeps the camera on. Without camera hardware (the Simulator, macOS)
-  one synthetic back camera: colour bars (white, yellow, cyan, green,
+- Camera (`CameraBridge`): an iPhone's back camera and front camera,
+  each at 1280 x 720, 640 x 480 and 320 x 240 and each with sensor
+  orientation 90: the buffers are passed unrotated and unmirrored, and
+  the iPhone's front camera delivers them turned like the back camera's
+  (at an Android phone's usual 270 the front preview showed upside down);
+  Android mirrors the front preview itself, and a photo's JPEG
+  orientation is the guest's own (its camera app's `JPEG_ORIENTATION`
+  from the sensor orientation; the runtime only lists the orientation).
+  The guest's start runs an `AVCaptureSession` (420f, the preset of
+  the size), `VTPixelTransferSession` crops and scales to the size, the
+  chroma is swapped to NV21 (full range) and pushed
+  (`van_vm_camera_frame()`); its stop ends the capture. A capture that
+  does not start (the camera busy) or ends with a runtime error is made
+  again 2 s later while the guest keeps the camera on. Without camera
+  hardware (the Simulator, macOS) one synthetic back camera (orientation
+  90): colour bars (white, yellow, cyan, green,
   magenta, red, blue, black, left to right), a black and white checker in
   the top-left quarter and a blue square moving across the middle, at 30
   frames a second (what `runtime/tests/bridges/test_host.cpp` draws).

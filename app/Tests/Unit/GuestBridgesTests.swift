@@ -4,8 +4,9 @@
 // on macOS and in the Simulator, without a guest: the sensor ids are
 // van/vm.h's; iOS's axes and units as Android's (acceleration = -iOS x g,
 // kPa x 10 = hPa, the synthetic gravity of each physical orientation, the
-// legacy orientation's degrees); NV12 to NV21 (the padding dropped, U and
-// V swapped); the synthetic camera's frame (its bars decode to the colours
+// legacy orientation's degrees); the camera list's orientations (90 for
+// each); NV12 to NV21 (the padding dropped, U and V swapped); the
+// synthetic camera's frame (its bars decode to the colours
 // the UI test looks for) and its frames pushed after the guest's start and
 // none after its stop; the ring adapters (S16 interleaved to float with
 // silence for what the ring lacks; the microphone's tone); the decision
@@ -87,7 +88,7 @@ private let synthetic = GuestCameraInfo(facing: .back, orientation: 90, sizes: C
                                         name: "synthetic")
 private let realBack = GuestCameraInfo(facing: .back, orientation: 90, sizes: CameraBridge.sizes, synthetic: false,
                                        name: "back")
-private let realFront = GuestCameraInfo(facing: .front, orientation: 270, sizes: CameraBridge.sizes, synthetic: false,
+private let realFront = GuestCameraInfo(facing: .front, orientation: 90, sizes: CameraBridge.sizes, synthetic: false,
                                         name: "front")
 
 final class GuestBridgesTests: XCTestCase {
@@ -185,6 +186,21 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     // ---- the camera ----
+
+    /// The camera list's orientations: the iPhone's back and front cameras
+    /// at 90 (both deliver their buffers turned alike; the front at 270
+    /// showed its preview upside down), the synthetic camera at 90; a host
+    /// without camera hardware (macOS, the Simulator) lists it alone
+    func testCameraListOrientations() {
+        XCTAssertEqual(CameraBridge.info(.back), realBack)
+        XCTAssertEqual(CameraBridge.info(.front), realFront)
+        XCTAssertEqual(CameraBridge.info(.synthetic), synthetic)
+        for kind in CameraBridge.Kind.allCases {
+            XCTAssertEqual(CameraBridge.info(kind).orientation, 90, "\(kind)")
+        }
+        XCTAssertEqual(CameraBridge.info(.front).facing, .front)
+        XCTAssertEqual(CameraBridge(output: GuestSinkBox()).available, [synthetic])
+    }
 
     /// The rows without their padding, U and V swapped
     func testNV12ToNV21() {

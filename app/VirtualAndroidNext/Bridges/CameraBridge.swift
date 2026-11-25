@@ -13,9 +13,14 @@
 // Frames are captured as 420f (NV12, full range) in the sensor's native
 // landscape orientation, scaled and cropped to the size the guest started
 // the camera at with VTPixelTransferSession, then the chroma plane is
-// byte-swapped to NV21 (VU). Sensor orientation is reported like a phone's:
-// back 90, front 270. Without camera hardware (the Simulator, macOS) one
-// synthetic back camera is listed instead: colour bars at 30 frames a
+// byte-swapped to NV21 (VU). The buffers are passed unrotated and
+// unmirrored, so the sensor orientation Android gets says how they lie:
+// 90 for both cameras, as the iPhone's front camera delivers its buffers
+// turned like the back camera's (an Android phone's front camera is
+// usually 270, which showed the front preview upside down); Android
+// mirrors a front camera's preview itself. Without camera hardware (the
+// Simulator, macOS) one synthetic back camera is listed instead (also
+// 90): colour bars at 30 frames a
 // second (white, yellow, cyan, green, magenta, red, blue, black, left to
 // right; 100 % bars, which show as 0 and 255 only), a black and white
 // 16-pixel checker in the top-left quarter and a blue square moving
@@ -80,19 +85,34 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video,
                                                          position: .unspecified)
         if let back = discovery.devices.first(where: { $0.position == .back }) {
-            result.append(Camera(info: GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: false,
-                                                       name: "back"), device: back))
+            result.append(Camera(info: info(.back), device: back))
         }
         if let front = discovery.devices.first(where: { $0.position == .front }) {
-            result.append(Camera(info: GuestCameraInfo(facing: .front, orientation: 270, sizes: sizes,
-                                                       synthetic: false, name: "front"), device: front))
+            result.append(Camera(info: info(.front), device: front))
         }
 #endif
         if result.isEmpty {
-            result.append(Camera(info: GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: true,
-                                                       name: "synthetic"), device: nil))
+            result.append(Camera(info: info(.synthetic), device: nil))
         }
         return result
+    }
+
+    /// The cameras the list can hold
+    enum Kind: CaseIterable {
+        case back, front, synthetic
+    }
+
+    /// What the guest lists for a camera: the iPhone's buffers of either
+    /// camera lie as a sensor at 90 does (the header)
+    static func info(_ kind: Kind) -> GuestCameraInfo {
+        switch kind {
+        case .back:
+            GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: false, name: "back")
+        case .front:
+            GuestCameraInfo(facing: .front, orientation: 90, sizes: sizes, synthetic: false, name: "front")
+        case .synthetic:
+            GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: true, name: "synthetic")
+        }
     }
 
     // ---- the guest's start and stop (the pipe services' thread: return at once) ----
