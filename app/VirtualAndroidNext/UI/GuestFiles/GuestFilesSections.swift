@@ -29,8 +29,9 @@ struct GuestAppsSection: View {
                     Text("Install APK…")
                         .foregroundStyle(enabled ? Theme.accentText : Color.secondary)
                     Spacer(minLength: 8)
+                    // grey, not the button's tint
                     Text("From Files")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(uiColor: .secondaryLabel))
                         .lineLimit(1)
                 }
                 .contentShape(Rectangle())

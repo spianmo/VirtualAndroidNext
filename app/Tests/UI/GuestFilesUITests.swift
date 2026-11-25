@@ -114,14 +114,15 @@ final class GuestFilesUITests: XCTestCase {
         element(app, "guest.files.sort").tap()
         Thread.sleep(forTimeInterval: 1)
         attach(XCUIScreen.main.screenshot(), "sort menu")
-        // closed by a tap beside it: the header's empty room after Back
+        // closed by taps beside it (the submenu first, then the menu: the
+        // open submenu hides Select All), the header's room after Back
         let backFrame = element(app, "guest.files.back").frame
-        for _ in 0..<2 where element(app, "guest.files.selectAll").exists {
+        for _ in 0..<4 where !downloadRow.isHittable {
             app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: backFrame.maxX + 24, dy: backFrame.midY)).tap()
+                .withOffset(CGVector(dx: backFrame.maxX + 12, dy: backFrame.midY)).tap()
             Thread.sleep(forTimeInterval: 1)
         }
-        XCTAssertFalse(element(app, "guest.files.selectAll").exists, "the menu closed")
+        XCTAssertTrue(downloadRow.isHittable, "the menu closed")
 
         // Download: empty, then the three files imported
         downloadRow.tap()
@@ -156,7 +157,7 @@ final class GuestFilesUITests: XCTestCase {
         // the alert's field has the focus, the caret after the name
         if !((field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false) { field.tap() }
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
-        element(app, "guest.files.rename.confirm").tap()
+        dialogButton(app, "guest.files.rename.confirm", titles: ["Rename", "重命名"]).tap()
         let stem = String(Self.text.dropLast(4))
         let renamedRow = element(app, "guest.files.item." + stem)
         XCTAssertTrue(renamedRow.waitForExistence(timeout: 60), "renamed to \(stem)")
@@ -168,8 +169,8 @@ final class GuestFilesUITests: XCTestCase {
         let delete = element(app, "guest.files.delete")
         XCTAssertTrue(delete.waitForExistence(timeout: 10), "the context menu's Delete")
         delete.tap()
-        let confirm = element(app, "guest.files.delete.confirm")
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "the delete's confirmation")
+        let confirm = dialogButton(app, "guest.files.delete.confirm", titles: ["Delete", "删除"])
+        XCTAssertTrue(confirm.exists, "the delete's confirmation")
         confirm.tap()
         XCTAssertTrue(gone(renamedRow, timeout: 60), "the renamed file deleted")
         XCTAssertEqual(try sh("ls \(Self.download) | grep -c van-files-uitest; true"), "0")
@@ -183,24 +184,30 @@ final class GuestFilesUITests: XCTestCase {
         let deleteSelected = element(app, "guest.files.deleteSelected")
         XCTAssertTrue(deleteSelected.waitForExistence(timeout: 10) && deleteSelected.isEnabled, "Delete of the selection")
         deleteSelected.tap()
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10), "the delete's confirmation")
-        confirm.tap()
+        let confirmSelected = dialogButton(app, "guest.files.delete.confirm", titles: ["Delete", "删除"])
+        XCTAssertTrue(confirmSelected.exists, "the delete's confirmation")
+        confirmSelected.tap()
         XCTAssertTrue(gone(bigRow, timeout: 60), "the big file deleted")
         XCTAssertEqual(try sh("ls \(Self.download)"), Self.apk)
 
         // a tap on the APK offers its install
         apkRow.tap()
-        let install = element(app, "guest.files.install.confirm")
-        XCTAssertTrue(install.waitForExistence(timeout: 10), "Install")
+        let install = dialogButton(app, "guest.files.install.confirm", titles: ["Install", "安装"])
+        XCTAssertTrue(install.exists, "Install")
         install.tap()
+        // the result's alert, Installed or Not installed (by its OK's
+        // identifier, else by its title)
         let ok = element(app, "guest.files.installed.ok")
         let failed = element(app, "guest.files.notInstalled.ok")
+        let installedAlert = { ok.exists || app.alerts["Installed"].exists || app.alerts["已安装"].exists }
+        let refusedAlert = { failed.exists || app.alerts["Not installed"].exists || app.alerts["未安装"].exists }
         let end = Date().addingTimeInterval(600)
-        while !ok.exists && !failed.exists && Date() < end { Thread.sleep(forTimeInterval: 1) }
+        while !installedAlert() && !refusedAlert() && Date() < end { Thread.sleep(forTimeInterval: 1) }
+        Thread.sleep(forTimeInterval: 1)
         attach(XCUIScreen.main.screenshot(), "install result")
-        XCTAssertTrue(ok.exists, "installed (\(failed.exists ? "the installer refused" : "timed out"))")
+        XCTAssertTrue(installedAlert(), "installed (\(refusedAlert() ? "the installer refused" : "timed out"))")
         XCTAssertTrue(try sh("pm path \(Self.package)").hasPrefix("package:/data/app/"), "an update of the image's app")
-        ok.tap()
+        (ok.exists ? ok : app.alerts.firstMatch.buttons.firstMatch).tap()
 
         // back on the sheet: Install APK… with the picked APK
         _ = try sh("pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
@@ -241,6 +248,28 @@ final class GuestFilesUITests: XCTestCase {
     @MainActor
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// A system dialog's button: by its identifier, else (a dialog that
+    /// does not pass identifiers on) by its English or Chinese title in an
+    /// alert or an action sheet
+    @MainActor
+    private func dialogButton(_ app: XCUIApplication, _ id: String, titles: [String]) -> XCUIElement {
+        let byID = element(app, id)
+        let end = Date().addingTimeInterval(10)
+        while Date() < end {
+            if byID.exists { return byID }
+            for title in titles {
+                if app.alerts.buttons[title].exists { return app.alerts.buttons[title] }
+                if app.sheets.buttons[title].exists { return app.sheets.buttons[title] }
+                // a button of that title without an identifier (not the
+                // bar's or a context menu's)
+                let bare = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier == ''", title))
+                if bare.count == 1 { return bare.firstMatch }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return byID
     }
 
     @MainActor
