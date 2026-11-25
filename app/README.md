@@ -1387,7 +1387,7 @@ synthetic camera's preview, the Simulator's location, the accelerometer
 of the turned Simulator with the guest screen portrait, the battery, the
 time zone, a guest vibration at the app's haptics, the WebView licences
 without an ANR) passed in the Simulator before the guest screen's
-identifiers changed and fails at its start now (above); not run on an
+identifiers changed and fails at its vibration step now (above); not run on an
 iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost), Core
 Motion's axes and rates, Core Location, the permission prompts, the
