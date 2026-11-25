@@ -4,16 +4,19 @@
 // screen): Install APK… (an APK picked in Files, copied into Android and
 // installed, its progress and its outcome in the section), and Internal
 // storage, which pushes the file browser (GuestFilesView) in the sheet.
+// The document picker shows from the sheet's root (GuestSheetPresenter):
+// one hung on a row of the Form ends when the statistics reload the rows.
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct GuestAppsSection: View {
     @EnvironmentObject private var session: GuestSession
     @StateObject private var installer: GuestApkInstaller
-    @State private var picking = false
+    @ObservedObject var presenter: GuestSheetPresenter
 
-    init(service: any GuestFileService) {
+    init(service: any GuestFileService, presenter: GuestSheetPresenter) {
         _installer = StateObject(wrappedValue: GuestApkInstaller(service: service))
+        self.presenter = presenter
     }
 
     private var running: Bool { session.phase == .running }
@@ -44,12 +47,8 @@ struct GuestAppsSection: View {
         } footer: {
             Text("The app is copied into Android and installed there; an installed version of it is replaced.")
         }
-        .sheet(isPresented: $picking) {
-            GuestDocumentPicker(types: GuestDocumentPicker.apkTypes) { urls in
-                installer.install(host: urls[0], scoped: true)
-            }
-            .ignoresSafeArea()
-        }
+        .onChange(of: installer.working, initial: true) { _, working in presenter.setBusy("apps", working) }
+        .onDisappear { presenter.setBusy("apps", false) }
     }
 
     private func pick() {
@@ -58,7 +57,10 @@ struct GuestAppsSection: View {
             if let apk = GuestPickerHook.files(apk: true).first { installer.install(host: apk, scoped: false) }
             return
         }
-        picking = true
+        let installer = installer
+        presenter.picker = GuestPickRequest(types: GuestDocumentPicker.apkTypes) { urls in
+            installer.install(host: urls[0], scoped: true)
+        }
     }
 }
 
@@ -145,28 +147,34 @@ enum GuestTransferText {
 
 struct GuestFilesSection: View {
     @EnvironmentObject private var session: GuestSession
+    @ObservedObject var presenter: GuestSheetPresenter
     /// Closes the settings sheet (the browser's Done)
     var done: () -> Void
 
     private var running: Bool { session.phase == .running }
+    /// Not while the Apps section's install runs: the guest's files take one
+    /// operation at a time
+    private var enabled: Bool { running && !presenter.busy }
 
     var body: some View {
         Section {
             NavigationLink {
-                GuestFilesView(service: session.files, done: done)
+                GuestFilesView(service: session.files, presenter: presenter, done: done)
             } label: {
                 HStack(spacing: Theme.tileSpacing) {
-                    IconTile(systemImage: "folder.fill", style: running ? .accent : .neutral)
+                    IconTile(systemImage: "folder.fill", style: enabled ? .accent : .neutral)
                     Text("Internal storage")
                 }
             }
-            .disabled(!running)
+            .disabled(!enabled)
             .accessibilityIdentifier("guest.settings.files")
         } header: {
             Text("File browser")
         } footer: {
             if !running {
                 Text("Android's files can be seen while it runs.")
+            } else if presenter.busy {
+                Text("The files can be seen once the install ends.")
             }
         }
     }

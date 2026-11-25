@@ -2526,6 +2526,17 @@
         }
       }
     },
+    "Leaving ends the copy or install in progress. An install Android has already begun may still finish there." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离开会结束正在进行的复制或安装。Android 已经开始的安装仍可能在其中完成。"
+          }
+        }
+      }
+    },
     "Length" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3976,6 +3987,17 @@
         }
       }
     },
+    "Stop the copy?" : {
+      "comment" : "File browser: leaving while a copy or an install runs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要停止复制吗？"
+          }
+        }
+      }
+    },
     "Stopped" : {
       "comment" : "The guest's state",
       "localizations" : {
@@ -4309,6 +4331,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此文件不是有效的 Android 应用（APK）。"
+          }
+        }
+      }
+    },
+    "The files can be seen once the install ends." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装结束后即可查看文件。"
           }
         }
       }

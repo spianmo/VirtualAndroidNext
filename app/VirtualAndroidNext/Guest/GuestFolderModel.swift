@@ -525,9 +525,19 @@ enum GuestHostFiles {
         }
     }
 
+    /// Where the exports are (the app's temporary directory)
+    static var exportBase: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("GuestFiles", isDirectory: true)
+    }
+
+    /// The exports' copies removed (the share sheet closed)
+    static func removeExports() {
+        try? FileManager.default.removeItem(at: exportBase)
+    }
+
     /// A fresh folder for an export (the earlier exports' removed)
     static func exportDirectory() -> URL {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("GuestFiles", isDirectory: true)
+        let base = exportBase
         try? FileManager.default.removeItem(at: base)
         let dir = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

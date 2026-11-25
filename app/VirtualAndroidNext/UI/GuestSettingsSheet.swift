@@ -24,6 +24,9 @@ struct GuestSettingsSheet: View {
     @State private var shared: ShareItem?
     @State private var message: String?
     @State private var confirmStop = false
+    /// The pickers and share sheets of Apps and the file browser, shown
+    /// from here (UI/GuestFiles/GuestSheetPresenter.swift)
+    @StateObject private var presenter = GuestSheetPresenter()
 
     private var running: Bool { session.phase == .running }
 
@@ -32,8 +35,8 @@ struct GuestSettingsSheet: View {
             Form {
                 guestSection
                 // Apps and the file browser (UI/GuestFiles)
-                GuestAppsSection(service: session.files)
-                GuestFilesSection { dismiss() }
+                GuestAppsSection(service: session.files, presenter: presenter)
+                GuestFilesSection(presenter: presenter) { presenter.leave { dismiss() } }
                 statisticsSection
                 displaySection
                 clipboardSection
@@ -50,6 +53,7 @@ struct GuestSettingsSheet: View {
             }
         }
         .presentationDragIndicator(.visible)
+        .guestSheetPresentations(presenter)
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -67,7 +71,7 @@ struct GuestSettingsSheet: View {
     @ViewBuilder
     private var doneButton: some View {
         let button = Button {
-            dismiss()
+            presenter.leave { dismiss() }
         } label: {
             Image(systemName: "checkmark")
         }

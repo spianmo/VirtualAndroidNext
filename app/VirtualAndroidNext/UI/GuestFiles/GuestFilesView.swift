@@ -13,12 +13,17 @@
 // install, and shares any other file; each row's context menu has its
 // actions. The model (GuestFolderModel) does the work off the main thread;
 // its operations end with the view (its disappearance closes the model).
+// While a copy or an install runs, the guest's files take nothing else: the
+// rows, the menus and refresh wait for it, and Back and Done ask first. The
+// document picker and the share sheet show from the sheet's root
+// (GuestSheetPresenter).
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct GuestFilesView: View {
     @StateObject private var model: GuestFolderModel
     @StateObject private var installer: GuestApkInstaller
+    @ObservedObject var presenter: GuestSheetPresenter
     @Environment(\.dismiss) private var pop
     /// Closes the settings sheet
     var done: () -> Void
@@ -30,14 +35,17 @@ struct GuestFilesView: View {
     @State private var deleting: [GuestFileEntry] = []
     @State private var confirmDelete = false
     @State private var installing: GuestFileEntry?
-    @State private var shared: SharedFiles?
-    @State private var picking = false
 
-    init(service: any GuestFileService, folder: String = GuestPath.storageRoot, done: @escaping () -> Void) {
+    init(service: any GuestFileService, presenter: GuestSheetPresenter, folder: String = GuestPath.storageRoot,
+         done: @escaping () -> Void) {
         _model = StateObject(wrappedValue: GuestFolderModel(service: service, folder: folder))
         _installer = StateObject(wrappedValue: GuestApkInstaller(service: service))
+        self.presenter = presenter
         self.done = done
     }
+
+    /// A copy (import, export) or an install runs
+    private var busy: Bool { model.transfer != nil || installer.working }
 
     var body: some View {
         content
@@ -47,10 +55,12 @@ struct GuestFilesView: View {
             .floatingBar { bar }
             .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
             .task { model.load() }
+            .onChange(of: busy, initial: true) { _, busy in presenter.setBusy("browser", busy) }
             .onDisappear {
                 // popped or the sheet closed: the transfers end (an export too)
                 model.close()
                 installer.cancel()
+                presenter.setBusy("browser", false)
             }
             .alert(Text("Rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField(text: $newName) { Text("Name") }
@@ -105,13 +115,6 @@ struct GuestFilesView: View {
             } message: {
                 Text(verbatim: installResult ?? "")
             }
-            .sheet(item: $shared) { s in ActivityView(items: s.urls) }
-            .sheet(isPresented: $picking) {
-                GuestDocumentPicker(types: [.item], multiple: true) { urls in
-                    model.importFiles(urls, scoped: true)
-                }
-                .ignoresSafeArea()
-            }
     }
 
     // ---- the content ----
@@ -141,7 +144,7 @@ struct GuestFilesView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .refreshable { await model.reload() }
+            .refreshable { if !busy { await model.reload() } }
             .accessibilityIdentifier("guest.files.list")
         }
     }
@@ -182,7 +185,8 @@ struct GuestFilesView: View {
                     label
                 }
                 .buttonStyle(.plain)
-                .contextMenu { actions(entry) }
+                .disabled(busy)
+                .contextMenu { if !busy { actions(entry) } }
             }
         }
         .tag(entry.id)
@@ -253,7 +257,13 @@ struct GuestFilesView: View {
 
     private func share(_ entries: [GuestFileEntry]) {
         Task {
-            if let urls = await model.export(entries), !urls.isEmpty { shared = SharedFiles(urls: urls) }
+            guard let urls = await model.export(entries) else { return }
+            if urls.isEmpty {
+                GuestHostFiles.removeExports()
+                return
+            }
+            // the copies go once the share sheet closed
+            presenter.shared = GuestShareRequest(urls: urls) { GuestHostFiles.removeExports() }
         }
     }
 
@@ -262,7 +272,24 @@ struct GuestFilesView: View {
             model.importFiles(GuestPickerHook.files(apk: false), scoped: false)
             return
         }
-        picking = true
+        let target = model
+        presenter.picker = GuestPickRequest(types: [.item], multiple: true) { [weak target] urls in
+            target?.importFiles(urls, scoped: true)
+        }
+    }
+
+    /// Back: out of selection mode, else a folder up (at the storage's root
+    /// back to the sheet), after the user's OK while a copy runs
+    private func back() {
+        if model.selecting {
+            model.selecting = false
+            return
+        }
+        presenter.leave {
+            model.cancelTransfer()
+            installer.cancel()
+            if !model.up() { pop() }
+        }
     }
 
     // ---- the header ----
@@ -271,11 +298,7 @@ struct GuestFilesView: View {
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button {
-                if model.selecting {
-                    model.selecting = false
-                } else if !model.up() {
-                    pop()
-                }
+                back()
             } label: {
                 Image(systemName: model.selecting ? "xmark" : "chevron.backward")
             }
@@ -365,6 +388,7 @@ struct GuestFilesView: View {
         } label: {
             Image(systemName: "ellipsis")
         }
+        .disabled(busy)
         .accessibilityLabel(Text("More"))
         .accessibilityIdentifier("guest.files.menu")
     }
@@ -518,12 +542,6 @@ struct GuestFilesView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("guest.files.progress")
     }
-}
-
-/// Files for the share sheet
-private struct SharedFiles: Identifiable {
-    let urls: [URL]
-    let id = UUID()
 }
 
 /// A row of the browser: the tile, the name, its date (and size), a
