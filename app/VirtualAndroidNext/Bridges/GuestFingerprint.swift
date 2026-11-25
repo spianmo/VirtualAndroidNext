@@ -90,7 +90,7 @@ final class GuestFingerprintAuto: @unchecked Sendable {
     var onLog: (@MainActor @Sendable (String) -> Void)?
 
     // main queue
-    private var machine = GuestFingerprintRequests()
+    private(set) var machine = GuestFingerprintRequests()
     private var context: LAContext?
     private var touches: Task<Void, Never>?
 

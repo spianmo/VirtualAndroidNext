@@ -227,6 +227,9 @@ final class GuestSession: ObservableObject {
     // paste waits for the guest)
     private let input = GuestInputLanes()
     private var displaySize = CGSize(width: 720, height: 1280)
+    // what the guest screen reported last (guestScreen(shown:phase:))
+    private var screenShown = false
+    private var screenPhase = GuestAppPhase.background
     private var startedAt: Date?
     private var framesShown = 0
     // frames reach the display only in the foreground. The last frame that
@@ -262,6 +265,7 @@ final class GuestSession: ObservableObject {
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
         bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
         adbNetwork.onLog = { [weak self] line in self?.log(line) }
+        adbNetwork.onQuestion = { [weak self] _ in self?.reportPresence() }
     }
 
     // ---- lifecycle ----
@@ -604,11 +608,20 @@ final class GuestSession: ObservableObject {
         bridges.fingerprint.end()
     }
 
-    /// The guest screen is up with nothing over it (screen), and the
-    /// application's phase: where Face ID automatically may ask
-    /// (GuestFingerprintAuto)
+    /// The guest screen is up with no sheet or alert of its own over it
+    /// (screen), and the application's phase: where Face ID automatically
+    /// may ask (GuestFingerprintAuto)
     func guestScreen(shown screen: Bool, phase: GuestAppPhase) {
-        bridges.fingerprint.presence(screen: screen, phase: phase)
+        screenShown = screen
+        screenPhase = phase
+        reportPresence()
+    }
+
+    /// The screen counts as covered while ADB over the network asks too:
+    /// UIKit presents its approval prompt over the guest screen, which does
+    /// not see it (no Face ID over a question waiting for its answer)
+    private func reportPresence() {
+        bridges.fingerprint.presence(screen: screenShown && adbNetwork.request == nil, phase: screenPhase)
     }
 
     struct Info {

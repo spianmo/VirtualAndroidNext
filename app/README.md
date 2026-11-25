@@ -170,7 +170,8 @@ by default and kept per device, the computers allowed always (a broken one
 dropped alone, a settings.json from before them), set, remembered and
 revoked through the model and saved at once, the Wi-Fi's address among
 the interfaces and the command, the status line's decision, the listener
-without VanVM), `GuestInputLanesTests` (touches past a paste in progress, a tap after the
+without VanVM, an open question counting as over the guest screen for
+Face ID automatically until it is answered or ends), `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
@@ -901,8 +902,11 @@ to the run in progress.
   reads none and only the panel's key touches the sensor. The callback hops
   to the main queue (`GuestFingerprintAuto`), whose state machine
   (`GuestFingerprintRequests`, pure) decides: a prompt only while the guest
-  screen is up with no sheet or alert over it and the app is active
-  (`GuestScreen` reports both; a request that comes otherwise is asked
+  screen is up with no sheet, alert or ADB approval prompt over it and the
+  app is active (`GuestScreen` reports its own sheets and alerts and the
+  phase, `GuestSession` adds an open question of ADB over the network,
+  whose prompt UIKit presents over the screen: no Face ID over a computer's
+  question until it is answered or ends; a request that comes otherwise is asked
   once when they are back, and a prompt they leave is withdrawn and asked
   again on the return; Face ID's own sheet, which makes the app inactive,
   does not withdraw it; a prompt iOS ended itself, `LAError.systemCancel`,
@@ -1523,7 +1527,8 @@ tabs), as on a phone whose whole screen is Android's:
   over whatever is on screen (the tabs, the guest screen, its settings
   sheet, a share sheet, an alert: the topmost presented view controller of
   the key window, put back if something is presented over it while the
-  question lasts), the screen under it dimmed, with a haptic and VoiceOver
+  question lasts; Face ID automatically counts the guest screen as covered
+  meanwhile), the screen under it dimmed, with a haptic and VoiceOver
   focus on its title: Allow ADB from this computer?, A computer at
   `<address>`, its RSA key's fingerprint as Android shows it (MD5), the
   name it gives itself as its claim (It calls itself `<user@host>`.), Always

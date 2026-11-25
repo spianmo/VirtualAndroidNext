@@ -82,7 +82,8 @@ struct GuestFingerprintRequests: Sendable {
     // its prompt was interrupted: asked again once the app or the screen
     // was away and is back
     private var awaitingReturn = false
-    private var screen = false
+    /// The guest screen is up with nothing over it
+    private(set) var screen = false
     private var phase = GuestAppPhase.background
     private var enrollGrantUntil: Double?
     private var tokens = 0

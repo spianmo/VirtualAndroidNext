@@ -16,9 +16,9 @@
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
-// again. While it is up with no sheet or alert over it and the app is
-// active, the guest's fingerprint requests may bring up Face ID
-// (GuestFingerprintAuto).
+// again. While it is up with no sheet, alert or ADB approval prompt over it
+// and the app is active, the guest's fingerprint requests may bring up
+// Face ID (GuestFingerprintAuto).
 import SwiftUI
 import UIKit
 
@@ -86,7 +86,9 @@ struct GuestScreen: View {
     }
 
     /// Where Face ID automatically may ask: this screen with no sheet or
-    /// alert over it, and the application's phase
+    /// alert of its own over it (the session adds ADB over the network's
+    /// approval prompt, which UIKit presents over it), and the
+    /// application's phase
     private func presence() {
         session.guestScreen(shown: !settingsShown && shared == nil && message == nil, phase: Self.phase(scenePhase))
     }
