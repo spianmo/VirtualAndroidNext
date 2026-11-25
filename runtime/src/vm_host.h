@@ -24,8 +24,9 @@
 namespace van::runtime::vm {
 
 // The least size a caller of each version may pass (index: the version):
-// version 1's struct ends before vibrate, version 2's before keyboard,
-// version 3's is this runtime's
+// each version's struct ends before the field the next one adds (version
+// 1's before vibrate, kHostKeyboardVersion - 1's before keyboard), the
+// last one's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, keyboard);
 inline constexpr uint64_t kHostSizeV3 = sizeof(van_vm_host);

@@ -285,7 +285,9 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   on off when a run ends (runtime/README.md, Host bridges). Every change
   the runtime makes in the guest (for them, the display cutout and the
   keyboard) is listed, with its approval, in runtime/README.md, Guest
-  settings.
+  settings; the files and packages the user writes or installs through
+  the runtime (the guest's files) and what a computer the user allowed
+  does over adb are the user's, not the runtime's.
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

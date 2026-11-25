@@ -909,7 +909,8 @@ battery).
   with the reason); `van_vm_start()` takes it for all of that start's runs.
   The caller's `size` is its `sizeof`: the runtime reads the fields up to
   it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
-  which is then NULL; a version 2 caller's before `keyboard`, which is then
+  which is then NULL; that of a caller of the version before the
+  keyboard's ends before `keyboard`, which is then
   `VAN_VM_KEYBOARD_DEFAULT`), not the bytes past its own struct, and a
   later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
@@ -1308,9 +1309,15 @@ ThreadSanitizer on the build server.
 
 What the runtime changes in the guest, all of it: this is the one list.
 No other setting, property, package, file or overlay of the guest is
-changed, and no image or init script (a `qemu.settings.*` boot property
-does not reach the guest's settings on API 37); each change that persists
-is approved by the user for the feature that needs it.
+changed without the user's approval, and no image or init script (a
+`qemu.settings.*` boot property does not reach the guest's settings on
+API 37); each change that persists is approved by the user for the
+feature that needs it. What the user does in the guest through the
+runtime is the user's, not in the list: the files and packages the
+embedder writes, moves, removes or installs on the user's request
+(`van_vm_files_*`, `van_vm_install_apk`: The guest's files), each request
+the user's own, and what a computer the user allowed does through the
+guest's adbd (adb on the network).
 
 | Change | When | Undone | Approved |
 |---|---|---|---|
