@@ -420,8 +420,9 @@ final class GuestScreenTests: XCTestCase {
     }
 
     /// The composition at the display's bottom, or at its top with the
-    /// Android keyboard (its keys fill the bottom: the two never overlap);
-    /// the panel keeps its room free only while it composes
+    /// Android keyboard (its keys fill the bottom: the two never overlap),
+    /// below the statistics and the ADB banner there; the panel keeps its
+    /// room free only while it composes
     func testCompositionPlace() {
         let ios = GuestCompositionPlace(keyboard: .ios)
         XCTAssertFalse(ios.atTop)
@@ -448,6 +449,17 @@ final class GuestScreenTests: XCTestCase {
         XCTAssertEqual(iosStats.clearTop, 0)
         XCTAssertEqual(iosStats.reserved(composing: true, displayTop: 30).top, 0)
         XCTAssertEqual(GuestCompositionPlace(keyboard: nil, statsHeight: 72).clearTop, 0)
+        // the ADB arrival banner at the safe area's top: the composition
+        // below it too, below whichever reaches lower
+        let banner = GuestCompositionPlace(keyboard: .android, bannerBottom: 44)
+        XCTAssertEqual(banner.clearTop, 44)
+        XCTAssertEqual(banner.reserved(composing: true, displayTop: 30).top, 30 + 44 + GuestCompositionPlace.room)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: 72, bannerBottom: 44).clearTop, 72)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, statsHeight: 30, bannerBottom: 44).clearTop, 44)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, bannerBottom: -10).clearTop, 0,
+                       "a banner above the display's top")
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .android, bannerBottom: .infinity).clearTop, 0)
+        XCTAssertEqual(GuestCompositionPlace(keyboard: .ios, bannerBottom: 44).clearTop, 0, "at the bottom")
     }
 
     /// The panel's icons upright for the way the device is held

@@ -164,22 +164,27 @@ struct GuestScreenRoom: Equatable, Sendable {
 /// Where the input method's composition is shown over the guest's display
 /// (README.md, Keyboard): at its bottom, above the iOS keyboard; with the
 /// Android keyboard, whose keys fill the display's bottom, at its top,
-/// below the statistics' card when it is shown there, so none of them
-/// overlap. The panel keeps the composition's room free.
+/// below the statistics' card and the ADB arrival banner while they are
+/// shown there, so none of them overlap. The panel keeps the composition's
+/// room free.
 struct GuestCompositionPlace: Equatable, Sendable {
     /// The room the composition takes, from the display's edge
     static let room: CGFloat = 64
 
     var atTop: Bool
     /// The points kept clear at the display's top above the composition
-    /// (the statistics' card with its margin); 0 at the bottom
+    /// (the statistics' card with its margin, the ADB banner); 0 at the
+    /// bottom
     var clearTop: CGFloat
 
     /// `statsHeight`: the statistics' card's height with its margin over
-    /// the display's top, 0 when it is not shown
-    init(keyboard: GuestKeyboardChoice?, statsHeight: CGFloat = 0) {
+    /// the display's top, 0 when it is not shown; `bannerBottom`: the ADB
+    /// arrival banner's bottom below the display's top, 0 when none is
+    /// shown
+    init(keyboard: GuestKeyboardChoice?, statsHeight: CGFloat = 0, bannerBottom: CGFloat = 0) {
         atTop = keyboard == .android
-        clearTop = atTop && statsHeight.isFinite ? max(statsHeight, 0) : 0
+        let room = { (v: CGFloat) in v.isFinite ? max(v, 0) : 0 }
+        clearTop = atTop ? max(room(statsHeight), room(bannerBottom)) : 0
     }
 
     /// The points the panel keeps free at the top and the bottom of its

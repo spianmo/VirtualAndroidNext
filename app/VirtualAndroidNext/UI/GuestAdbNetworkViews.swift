@@ -518,14 +518,16 @@ struct AdbPanelMark: View {
 
 extension View {
     /// A banner at the top while a computer that just came in is shown
-    /// (AdbArrival, a few seconds)
-    func adbArrivalBanner(_ network: GuestAdbNetwork) -> some View {
-        overlay(alignment: .top) { AdbArrivalBanner(network: network) }
+    /// (AdbArrival, a few seconds); `height` gets the points it takes from
+    /// the top while it is shown, 0 once it is gone
+    func adbArrivalBanner(_ network: GuestAdbNetwork, height: @escaping (CGFloat) -> Void = { _ in }) -> some View {
+        overlay(alignment: .top) { AdbArrivalBanner(network: network, height: height) }
     }
 }
 
 private struct AdbArrivalBanner: View {
     @ObservedObject var network: GuestAdbNetwork
+    let height: (CGFloat) -> Void
 
     var body: some View {
         ZStack {
@@ -542,6 +544,7 @@ private struct AdbArrivalBanner: View {
                 .background(.regularMaterial, in: Capsule())
                 .padding(.top, 8)
                 .padding(.horizontal, 24)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height($0) }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("guest.adb.arrival")
@@ -550,7 +553,10 @@ private struct AdbArrivalBanner: View {
         .animation(.easeOut(duration: 0.25), value: network.arrival?.id)
         .allowsHitTesting(false)
         .onChange(of: network.arrival?.id) { _, id in
-            guard id != nil, let a = network.arrival else { return }
+            guard id != nil, let a = network.arrival else {
+                height(0)
+                return
+            }
             UIAccessibility.post(notification: .announcement, argument: Self.text(a))
         }
     }

@@ -14,8 +14,9 @@
 // to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display's part in the safe area until it is committed, or at its top
-// (below the statistics) with the Android keyboard, whose keys fill the
-// display's bottom (GuestCompositionPlace). While the guest starts, boots or has
+// (below the statistics and the ADB banner, drawn over the statistics)
+// with the Android keyboard, whose keys fill the display's bottom
+// (GuestCompositionPlace). While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
 // again.
@@ -35,11 +36,15 @@ struct GuestScreen: View {
     @State private var iconAngle = 0.0
     /// The statistics' card's height with its margin, as last laid out
     @State private var statsHeight: CGFloat = 0
+    /// The ADB arrival banner's room at the safe area's top, 0 without it
+    @State private var bannerHeight: CGFloat = 0
     @StateObject private var stats = GuestStatsMonitor()
 
-    /// Where the input method's composition goes
-    private var compositionPlace: GuestCompositionPlace {
-        GuestCompositionPlace(keyboard: session.keyboard, statsHeight: model.settings.statsOverlay ? statsHeight : 0)
+    /// Where the input method's composition goes (`displayTop`: the
+    /// display's top in the safe area, where the banner starts)
+    private func compositionPlace(displayTop: CGFloat) -> GuestCompositionPlace {
+        GuestCompositionPlace(keyboard: session.keyboard, statsHeight: model.settings.statsOverlay ? statsHeight : 0,
+                              bannerBottom: bannerHeight > 0 ? bannerHeight - displayTop : 0)
     }
 
     var body: some View {
@@ -65,7 +70,7 @@ struct GuestScreen: View {
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
-        .adbArrivalBanner(session.adbNetwork)
+        .adbArrivalBanner(session.adbNetwork) { bannerHeight = $0 }
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
@@ -88,7 +93,7 @@ struct GuestScreen: View {
                                              fill: GuestDisplayGeometry.screenFill).displayRect
             let safe = room.safe
             let shown = room.safePart(of: drawn)
-            let place = compositionPlace
+            let place = compositionPlace(displayTop: shown.minY - safe.minY)
             // the composition's room kept free in the panel's room (the safe
             // area)
             let reserved = place.reserved(composing: !composition.isEmpty, displayTop: shown.minY - safe.minY)
@@ -103,11 +108,6 @@ struct GuestScreen: View {
                 stateOverlay
                     .frame(width: safe.width, height: safe.height)
                     .position(x: safe.midX, y: safe.midY)
-                compositionOverlay(atTop: place.atTop)
-                    .padding(.top, place.clearTop)
-                    .frame(width: shown.width, height: shown.height, alignment: place.atTop ? .top : .bottom)
-                    .offset(x: shown.minX, y: shown.minY)
-                    .allowsHitTesting(false)
                 if model.settings.statsOverlay {
                     // the display's top leading corner in the safe area,
                     // under no control
@@ -117,6 +117,13 @@ struct GuestScreen: View {
                         .offset(x: shown.minX, y: shown.minY)
                         .allowsHitTesting(false)
                 }
+                // over the statistics (drawn after them), clear of them
+                // and of the ADB banner once they are measured
+                compositionOverlay(atTop: place.atTop)
+                    .padding(.top, place.clearTop)
+                    .frame(width: shown.width, height: shown.height, alignment: place.atTop ? .top : .bottom)
+                    .offset(x: shown.minX, y: shown.minY)
+                    .allowsHitTesting(false)
                 // the panel in the safe area: clear of the sensor housing,
                 // the screen's corners and the home indicator
                 GuestControlPanel(position: $model.settings.panelPosition, container: safe.size,

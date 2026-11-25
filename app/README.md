@@ -924,9 +924,10 @@ runtime's.
   24 points wide on a 402-point-wide iPhone); the iOS keyboard's
   composition (Pinyin, kana) is shown at the top of the display's part in
   the safe area (below the sensor housing), below the
-  statistics' card when Show on screen draws it there, clear of LatinIME's
-  keys at its bottom (`GuestCompositionPlace`), with its room kept free by
-  the panel.
+  statistics' card when Show on screen draws it there (and drawn over
+  it) and below the ADB arrival banner while a computer's arrival is
+  shown, clear of LatinIME's keys at its bottom (`GuestCompositionPlace`),
+  with its room kept free by the panel.
 - Where: the Device tab's Device features card (its Keyboard row under
   the switches, a segmented control: Device screen) and the guest
   screen's settings sheet (Keyboard), both the instance's choice: a
@@ -1681,7 +1682,8 @@ were before the Android keyboard became the default: since then
 `GuestKeyboardUITests` (the default shown and applied, the iOS keyboard,
 back to Android) and `GuestUITests`' iOS keyboard chosen before Start
 are type-checked only, not run, and so are both keyboards' compositions
-in the guest screen's safe area (the display edge to edge) and the
+in the guest screen's safe area (the display edge to edge; drawn over
+the statistics, below the ADB arrival banner) and the
 footnotes naming Install APK…; except
 `GuestBridgesUITests`, which fails at its vibration step on this tree
 (it waits for the `guest.subtitle` identifier, which the guest screen
