@@ -431,7 +431,8 @@ PortalMode keep_settings(Runtime* rt, State* s, const GuestShell& shell)
 }
 
 // With the mode 0: the saved network joined again where its validation
-// disabled it
+// disabled it; each read up to kSettingTries tries, kSettingRetry apart,
+// the join sent once
 void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMode& mode)
 {
     namespace ga = van::runtime::android;
@@ -441,7 +442,9 @@ void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMod
                 ga::kCaptivePortalMode.value, ga::kWifiSsid);
         return;
     }
-    const auto w = ga::rejoin_wifi_if_disabled(shell, mode.written, [s] { return settings_pause(s, kWifiRecheck); });
+    const auto w = ga::rejoin_wifi_if_disabled(
+        shell, mode.written, [s] { return settings_pause(s, kWifiRecheck); }, kSettingTries,
+        [s] { return settings_pause(s, kSettingRetry); });
     if (w.outcome == ga::WifiRejoin::Outcome::Rejoined) {
         rt->log("android: guest Wi-Fi: %s was disabled (%s): joined again (%s)", ga::kWifiSsid, w.detail.c_str(),
                 w.command.c_str());
@@ -449,6 +452,8 @@ void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMod
         rt->log("android: guest Wi-Fi: %s is disabled (%s), left as it is", ga::kWifiSsid, w.detail.c_str());
     } else if (w.outcome == ga::WifiRejoin::Outcome::Enabled) {
         rt->log("android: guest Wi-Fi: %s not disabled", ga::kWifiSsid);
+    } else if (w.outcome == ga::WifiRejoin::Outcome::NotSaved) {
+        rt->log("android: guest Wi-Fi: %s is not among the saved networks (%s)", ga::kWifiSsid, w.detail.c_str());
     } else if (!s->settings_cancel.load()) {
         rt->log("android: guest Wi-Fi: %s", w.detail.c_str());
     }

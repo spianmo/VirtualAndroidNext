@@ -1172,8 +1172,10 @@ joined again once against a model of `connect-network` with its choices
 carried and nothing else of it changed, also after the recheck; API 37.0
 r6's own lines; left as it is with the guest's Wi-Fi off, its
 Auto-connect off, unmetered, another field the command saves at another
-value or a line the dump lacks; nothing after a cancel or a failed
-read), and the haptics overlay against a model of the guest's packages
+value or a line the dump lacks; a read that fails read again, up to 3
+tries, and a join sent once; a network not among the saved ones, or a
+dump without their block, said so; nothing after a cancel or 3 failed
+reads), and the haptics overlay against a model of the guest's packages
 and overlays across boots (fresh data installed, the embedded APK byte
 for byte, and enabled with LatinIME stopped; kept at the next boots;
 enabled where installed but not enabled; installed again over an older
@@ -1222,9 +1224,12 @@ in one job on a thread of its own, through the guest's adbd over the
 board's vsock (`android/guest_adb.h`, a minimal adb client; a command
 waits for the guest in 50 ms slices that see the run's stop, and one
 longer than the adbd's maximum payload, its CNXN's, fails), in this
-order, each step with up to 3 tries of 60 s per command, 5 s apart,
-cancelled by the run's stop (so on the boot that writes the captive
-portal mode, the Wi-Fi's 45 s recheck below comes before the overlay).
+order, each command waiting up to 60 s, each setting and the overlay
+with up to 3 tries 5 s apart, the Wi-Fi's reads too, its join sent once
+(a join whose answer was lost may have run, and a second one would save
+the network anew while the first connects), all cancelled by the run's
+stop (so on the boot that writes the captive portal mode, the Wi-Fi's
+45 s recheck below comes before the overlay).
 The guest's fingerprint requests are read on a thread of their own
 beside it (Host bridges). Nothing is recorded on the host: the
 guest's own state says what to do, so a boot of data that has them all
@@ -1275,14 +1280,18 @@ does one read of each.
   `repeaterEnabled`, no `connect choice`, `bssidAllowlist unset`,
   `mIsSendDhcpHostnameEnabled: true`, `setWifi7Enabled=true`), or the dump
   lacks one of those lines. On the
-  boot that wrote the mode, a network found enabled is read once more 45
-  s later: one joined just before the write is disabled only once its
+  boot that wrote the mode, a network found enabled (or not yet saved)
+  is read once more 45 s later: one joined just before the write is disabled only once its
   validation, with the old mode, fails (about 20 s after the join); the
   join enables it, but Android does not join a network it is on anew, so
   it validates at its next join (the next boot). The runtime log has
   `android: guest Wi-Fi: AndroidWifi was disabled (<reason>): joined
   again (<command>)`, `... AndroidWifi is disabled (<reason>; <why>),
-  left as it is`, `... AndroidWifi not disabled` or the failure.
+  left as it is`, `... AndroidWifi not disabled`, `... AndroidWifi is
+  not among the saved networks (<n> bytes of dump)` (the user forgot it,
+  or a dump whose lines are not WifiConfigManager's: `, without
+  WifiConfigManager's configured networks`) or the failure (a failed
+  join is not tried again in that boot).
 - where the host vibrates, the keyboard haptics overlay
   (`ensure_haptics_overlay()`): one read of the guest's state (`pm path
   com.android.inputmethod.latin`, `pm list packages --show-versioncode

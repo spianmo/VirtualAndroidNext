@@ -36,7 +36,10 @@
 // also when the recheck finds it disabled; left as it is where the
 // guest's Wi-Fi is not enabled, its Auto-connect is off, it is unmetered,
 // another field the join saves has another value or a line is not in the
-// dump; and not after a cancel or a failed read. The keyboard haptics
+// dump; a failed read read again (3 tries, also the recheck's), a join
+// sent once (not again after a failure or a lost answer); a network not
+// among the saved ones, or a dump without their block, not joined and
+// said so; and not after a cancel or 3 failed reads. The keyboard haptics
 // overlay (ensure_haptics_overlay) against a model of the guest's packages
 // and overlays across boots: fresh data gets the APK (decoded from the
 // install command, byte for byte the embedded one), enabled and LatinIME
@@ -350,9 +353,15 @@ const std::string kEnabled = saved_networks("NETWORK_SELECTION_ENABLED", "");
 struct GuestWifi {
     WifiConfig config;
     std::string state = "enabled";
-    bool read_fails = false;
+    bool read_fails = false;   // every read
+    int reads_failing = 0;     // the next reads that fail
+    bool forgotten = false;    // AndroidWifi not among the saved networks
+    bool no_block = false;     // a dump without WifiConfigManager's block
     std::string connect_says;
+    bool connect_fails = false;  // the join ran, its answer lost
     int connects = 0;
+    int retries = 0;
+    bool retry_goes_on = true;   // false: the run stops in the retry's pause
     std::vector<std::string> commands;
 
     bool connect(const std::string& command)
@@ -390,25 +399,41 @@ struct GuestWifi {
     {
         commands.push_back(command);
         if (command == kWifiSavedNetworks) {
-            if (read_fails) {
+            if (read_fails || reads_failing > 0) {
+                reads_failing--;
                 *why = "no answer within 60000 ms";
                 return false;
             }
             *out = saved_networks(config, state);
+            if (forgotten) {
+                const std::string ours = "SSID: \"AndroidWifi\"";
+                out->replace(out->find(ours), ours.size(), "SSID: \"Cafe\"");
+            }
+            if (no_block) *out = "Wi-Fi is " + state + "\n";
             return true;
         }
         if (connect(command)) {
+            if (connect_fails) {
+                *why = "no answer within 60000 ms";
+                return false;
+            }
             *out = connect_says;
             return true;
         }
         *why = "an unexpected command";
         return false;
     }
+    // the extension's 3 tries of each read
     WifiRejoin boot(bool recheck, const std::function<bool()>& wait = [] { return true; })
     {
         commands.clear();
+        retries = 0;
         return rejoin_wifi_if_disabled(
-            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, recheck, wait);
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, recheck, wait, 3,
+            [this] {
+                retries++;
+                return retry_goes_on;
+            });
     }
     void disable()
     {
@@ -1261,13 +1286,39 @@ TEST(wifi_joined_again_once)
     stopped.config.reason.clear();
     r = stopped.boot(true, [] { return false; });
     CHECK(r.outcome == Outcome::Failed && r.detail == "cancelled" && stopped.commands.size() == 1u);
-    // the read fails: no join
+    // the read fails each of its 3 tries: no join
     GuestWifi unread;
     unread.read_fails = true;
     r = unread.boot(false);
-    CHECK(r.outcome == Outcome::Failed && r.detail.find("reading the saved networks: no answer") == 0);
-    CHECK(unread.connects == 0);
-    // the join's output: its listener's success, or a failure
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("reading the saved networks, 3 tries: no answer") == 0);
+    CHECK(unread.connects == 0 && unread.retries == 2);
+    CHECK(unread.commands == std::vector<std::string>(3, kWifiSavedNetworks));
+    // ... fails once: read again after the retry's pause, joined
+    GuestWifi once;
+    once.reads_failing = 1;
+    r = once.boot(false);
+    CHECK(r.outcome == Outcome::Rejoined && once.connects == 1 && once.retries == 1);
+    CHECK(once.commands == std::vector<std::string>({kWifiSavedNetworks, kWifiSavedNetworks, connect}));
+    // ... the recheck's read fails once: read again, joined
+    GuestWifi recheck;
+    recheck.config.status = "NETWORK_SELECTION_ENABLED";
+    recheck.config.reason.clear();
+    r = recheck.boot(true, [&] {
+        recheck.disable();
+        recheck.reads_failing = 1;
+        return true;
+    });
+    CHECK(r.outcome == Outcome::Rejoined && recheck.connects == 1 && recheck.retries == 1);
+    CHECK(recheck.commands ==
+          std::vector<std::string>({kWifiSavedNetworks, kWifiSavedNetworks, kWifiSavedNetworks, connect}));
+    // ... the run stops in the retry's pause: nothing more
+    GuestWifi halted;
+    halted.read_fails = true;
+    halted.retry_goes_on = false;
+    r = halted.boot(false);
+    CHECK(r.outcome == Outcome::Failed && r.detail == "cancelled" && halted.commands.size() == 1u);
+    // the join's output: its listener's success, or a failure, which is
+    // not tried again
     GuestWifi initiated;
     initiated.connect_says = "Connection initiated \n";
     CHECK(initiated.boot(false).outcome == Outcome::Rejoined);
@@ -1275,6 +1326,49 @@ TEST(wifi_joined_again_once)
     refused.connect_says = "Connection failed\n";
     r = refused.boot(false);
     CHECK(r.outcome == Outcome::Failed && r.detail.find("gave 'Connection failed'") != std::string::npos);
+    CHECK(refused.commands == std::vector<std::string>({kWifiSavedNetworks, connect}) && refused.retries == 0);
+    // the join ran but its answer was lost: not sent again
+    GuestWifi lost;
+    lost.connect_fails = true;
+    r = lost.boot(false);
+    CHECK(r.outcome == Outcome::Failed && r.detail.find("joining it (NETWORK_SELECTION_DISABLED_NO_INTERNET_") == 0);
+    CHECK(lost.connects == 1 && lost.commands.size() == 2u && lost.retries == 0);
+}
+
+TEST(wifi_not_saved_said_so)
+{
+    using Outcome = WifiRejoin::Outcome;
+    // the user forgot the network: not joined, and not reported as enabled
+    GuestWifi forgotten;
+    forgotten.forgotten = true;
+    // (its dump: another network "Cafe" in AndroidWifi's place)
+    const size_t size = saved_networks(forgotten.config, forgotten.state).size() - std::strlen("AndroidWifi") +
+                        std::strlen("Cafe");
+    WifiRejoin r = forgotten.boot(false);
+    CHECK(r.outcome == Outcome::NotSaved && forgotten.connects == 0 && forgotten.commands.size() == 1u);
+    CHECK(r.detail == std::to_string(size) + " bytes of dump");
+    // a dump without WifiConfigManager's block (its format changed): said
+    // so, not joined
+    GuestWifi changed;
+    changed.no_block = true;
+    r = changed.boot(false);
+    CHECK(r.outcome == Outcome::NotSaved && changed.connects == 0);
+    CHECK(r.detail == std::to_string(std::strlen("Wi-Fi is enabled\n")) +
+                          " bytes of dump, without WifiConfigManager's configured networks");
+    // the boot that wrote the mode: read again after the recheck's wait (a
+    // network the guest's setup saves late), joined where it is there then
+    GuestWifi late;
+    late.forgotten = true;
+    int waits = 0;
+    r = late.boot(true, [&] {
+        waits++;
+        late.forgotten = false;
+        return true;
+    });
+    CHECK(r.outcome == Outcome::Rejoined && waits == 1 && late.connects == 1 && late.commands.size() == 3u);
+    late.forgotten = true;
+    r = late.boot(true, [&] { return ++waits > 0; });
+    CHECK(r.outcome == Outcome::NotSaved && late.commands.size() == 2u);
 }
 
 TEST(haptics_overlay_apk_embedded)

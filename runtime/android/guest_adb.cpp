@@ -603,7 +603,8 @@ std::string wifi_connect_command(const SavedWifiNetwork& network, std::string* w
     return c;
 }
 
-WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait)
+WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait,
+                                   int tries, const std::function<bool()>& retry)
 {
     WifiRejoin r;
     std::string out, why;
@@ -613,12 +614,29 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
             r.detail = "cancelled";
             return r;
         }
-        if (!shell(kWifiSavedNetworks, &out, &why)) {
-            r.detail = "reading the saved networks: " + why;
+        // the read, up to tries tries
+        bool read = false;
+        for (int i = 0; i < tries && !read; i++) {
+            if (i && !retry()) {
+                r.detail = "cancelled";
+                return r;
+            }
+            read = shell(kWifiSavedNetworks, &out, &why);
+        }
+        if (!read) {
+            r.detail = "reading the saved networks, " + std::to_string(tries) + (tries == 1 ? " try: " : " tries: ") +
+                       why;
             return r;
         }
         network = saved_wifi_network(out);
         if (!network.disabled_for.empty()) break;
+    }
+    if (!network.saved) {
+        r.outcome = WifiRejoin::Outcome::NotSaved;
+        r.detail = std::to_string(out.size()) + " bytes of dump";
+        if (out.find("WifiConfigManager - Configured networks Begin") == std::string::npos)
+            r.detail += ", without WifiConfigManager's configured networks";
+        return r;
     }
     const std::string& reason = network.disabled_for;
     if (reason.empty()) {
@@ -639,6 +657,7 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
         r.detail = reason + "; " + why;
         return r;
     }
+    // sent once: a join whose answer was lost may have run
     if (!shell(command, &out, &why)) {
         r.detail = "joining it (" + reason + "): " + why;
         return r;

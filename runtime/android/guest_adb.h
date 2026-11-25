@@ -232,10 +232,15 @@ std::string wifi_state(const std::string& dumpsys);
 std::string wifi_connect_command(const SavedWifiNetwork& network, std::string* why);
 
 struct WifiRejoin {
-    enum class Outcome { Enabled, Rejoined, Left, Failed };
+    // Enabled: saved and not disabled for no internet; NotSaved: the dump
+    // has no such saved network (forgotten by the user, or a dump whose
+    // lines are not WifiConfigManager's any more)
+    enum class Outcome { Enabled, NotSaved, Rejoined, Left, Failed };
     Outcome outcome = Outcome::Failed;
     // Rejoined: the reason it was disabled; Left: that reason and why it
-    // is left disabled; Failed: why
+    // is left disabled; NotSaved: the dump's size ("<n> bytes of dump",
+    // with ", without WifiConfigManager's configured networks" where it
+    // lacks their block); Failed: why
     std::string detail;
     // Rejoined: the join's command
     std::string command;
@@ -247,11 +252,16 @@ struct WifiRejoin {
 // guest's Wi-Fi is not enabled (the user turned it off) or the join would
 // change anything else of the network's. With recheck (the boot that wrote the
 // mode: a network joined just before the write is disabled only once its
-// validation, with the old mode, fails) a network found enabled is read
-// once more after wait(), which returns false when the run stops; the
-// join then enables it, but Android stays on it without joining anew, so
-// it validates at its next join.
-WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait);
+// validation, with the old mode, fails) a network found enabled or not
+// saved is read once more after wait(), which returns false when the run
+// stops; the join then enables it, but Android stays on it without
+// joining anew, so it validates at its next join. Each read has up to
+// tries tries, retry() before each after the first (false when the run
+// stops); the join is sent once, its failure not tried again: a join whose
+// answer was lost may have run, and a second one would save the network
+// anew while the first one connects.
+WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait,
+                                   int tries, const std::function<bool()>& retry);
 
 // The keyboard haptics overlay: a resource overlay (RRO) of LatinIME
 // (overlays/latinime-haptics/, its APK made by overlays/build-overlay.py)
