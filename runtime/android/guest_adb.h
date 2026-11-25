@@ -273,9 +273,13 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
 // test-keys images, so an image whose LatinIME has another is skipped. The
 // guest's own state is the record: with LatinIME installed, the overlay at
 // kHapticsOverlayVersion or later and enabled ("[x]" in cmd overlay list)
-// is kept; one not enabled is enabled; one absent or older is installed
-// (pm install -r from the base64 APK on its standard input) and enabled.
-// An enable is followed by a stop of LatinIME (am force-stop), which reads
+// is kept; one installed and disabled ("[ ]": a user's cmd overlay
+// disable) is kept so, of any version; one absent, or older and enabled,
+// is installed (pm install -r from the base64 APK on its standard input)
+// and enabled. Only the job that installed it enables a disabled one: a
+// later try of it, with installing (an earlier try sent the install, whose
+// answer may have been lost), enables the overlay it finds disabled. An
+// enable is followed by a stop of LatinIME (am force-stop), which reads
 // the value once per process, and a read back.
 inline constexpr const char* kLatinIme = "com.android.inputmethod.latin";
 inline constexpr const char* kHapticsOverlay = "org.virtualandroidnext.latinime.haptics";
@@ -295,13 +299,19 @@ std::string haptics_overlay_install_command();
 std::string haptics_overlay_enable_command();
 
 struct GuestOverlay {
-    enum class Outcome { Installed, Enabled, Kept, Skipped, Failed };
+    // Enabled: this job's install enabled at a later try; Kept: enabled
+    // in the guest's data; Disabled: installed and disabled in the
+    // guest's data, kept so
+    enum class Outcome { Installed, Enabled, Kept, Disabled, Skipped, Failed };
     Outcome outcome = Outcome::Failed;
-    // Installed: the version replaced ("" for none); Skipped, Failed: why
+    // Installed: the version replaced ("" for none); Disabled: the
+    // installed version; Skipped, Failed: why
     std::string detail;
+    // the install's command was sent (also where it failed)
+    bool install_sent = false;
 };
 
-GuestOverlay ensure_haptics_overlay(const GuestShell& shell);
+GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing);
 
 // A command whose output is taken as it comes: on_output gets each piece
 // in order, on_tick is called at least every 50 ms while it runs until it

@@ -1177,11 +1177,13 @@ tries, and a join sent once; a network not among the saved ones, or a
 dump without their block, said so; nothing after a cancel or 3 failed
 reads), and the haptics overlay against a model of the guest's packages
 and overlays across boots (fresh data installed, the embedded APK byte
-for byte, and enabled with LatinIME stopped; kept at the next boots;
-enabled where installed but not enabled; installed again over an older
-version and after a data reset; skipped without LatinIME or where pm
-refuses its signer; a failed read, install or enable leaves it to the
-next try) and once over the vsock; `runtime-haptics-overlay` (tooling)
+for byte, and enabled with LatinIME stopped; kept at the next boots; a
+user's disable kept, also of an older version; installed again over an
+older enabled version and after a data reset; skipped without LatinIME
+or where pm refuses its signer; a failed read, install or enable leaves
+it to the next try, whose job's install, also one whose answer was lost,
+it then enables; a later boot keeps an install whose enable never came
+disabled) and once over the vsock; `runtime-haptics-overlay` (tooling)
 the embedded APK (Guest settings); `runtime-fingerprint-requests` (unit)
 the requests from the HAL's and the power service's lines of a boot of
 the API 37 image (Settings' two enroll sessions, the lock screen's
@@ -1212,7 +1214,7 @@ next boot makes it again).
 | Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch); written only where the guest's data never had it | kept, also in runs without the uplink; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
 | the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
-| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not | kept installed and enabled; a user's disable or uninstall is undone by the next boot whose host vibrates (with the app, every boot) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
 
 **Not in this table yet** (rows that the branches adding them bring at
 their merge, each with the same columns): the keyboard option's
@@ -1297,17 +1299,25 @@ does one read of each.
   com.android.inputmethod.latin`, `pm list packages --show-versioncode
   <overlay>`, `cmd overlay list com.android.inputmethod.latin`); without
   LatinIME it is skipped; at `kHapticsOverlayVersion` (its versionCode)
-  or later and enabled (`[x]`) it is kept; absent or older, it is
+  or later and enabled (`[x]`) it is kept; installed and disabled (`[ ]`,
+  any version) it is kept so, as the user's disable (an install whose
+  enable did not come in its boot, the run stopped between the two or
+  each enable failing, is then taken as such: `cmd overlay enable --user
+  0 org.virtualandroidnext.latinime.haptics` or a data reset brings it
+  back); absent, or older and enabled, it is
   installed as the shell user, no root (`echo '<base64>' | base64 -d |
   pm install -r -S <size>`: an overlay of LatinIME must share its
   signer, so pm's refusal for different certificates, an image whose
   LatinIME has another key, skips it); then enabled (after up to 5 s for
   OverlayManagerService to list it: `cmd overlay enable --user 0
   <overlay> && am force-stop com.android.inputmethod.latin`, as LatinIME
-  reads the value once per process) and read back as `[x]`. The runtime
+  reads the value once per process) and read back as `[x]`; a later try
+  of the job whose install was sent (also where its answer was lost)
+  enables the overlay it finds disabled. The runtime
   log has `android: guest overlay <overlay> installed and enabled (the
   guest's data had none|version <n>)`, `... enabled (installed, not
-  enabled)`, `...: enabled in the guest's data, kept`, `... not
+  enabled)`, `...: enabled in the guest's data, kept`, `...: version
+  <n>, disabled in the guest's data, kept`, `... not
   installed: <why>` (no LatinIME, another signer) or the failure.
 
 The overlay's APK is generated output: `android/overlays/build-overlay.py`

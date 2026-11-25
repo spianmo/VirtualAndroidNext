@@ -767,7 +767,7 @@ std::string haptics_overlay_enable_command()
            " 2>&1 && am force-stop " + kLatinIme + " 2>&1; echo '~'; " + list + " 2>&1";
 }
 
-GuestOverlay ensure_haptics_overlay(const GuestShell& shell)
+GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing)
 {
     using Outcome = GuestOverlay::Outcome;
     GuestOverlay r;
@@ -810,11 +810,20 @@ GuestOverlay ensure_haptics_overlay(const GuestShell& shell)
         for (char c : installed) version = version * 10 + static_cast<unsigned long>(c - '0');
     }
     const bool current = !installed.empty() && version >= kHapticsOverlayVersion;
-    if (current && overlay_mark(state[2]) == "[x]") {
+    const std::string mark = overlay_mark(state[2]);
+    if (current && mark == "[x]") {
         r.outcome = Outcome::Kept;
         return r;
     }
+    // disabled: a user's cmd overlay disable, kept, unless this job's own
+    // install left it so
+    if (!installed.empty() && mark == "[ ]" && !installing) {
+        r.outcome = Outcome::Disabled;
+        r.detail = installed;
+        return r;
+    }
     if (!current) {
+        r.install_sent = true;
         if (!shell(haptics_overlay_install_command(), &out, &why)) {
             r.detail = "installing it: " + why;
             return r;

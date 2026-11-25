@@ -459,14 +459,17 @@ void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMod
     }
 }
 
-// The overlay up to kSettingTries tries, kSettingRetry apart
+// The overlay up to kSettingTries tries, kSettingRetry apart; once a try
+// sent the install, the later ones enable the overlay they find disabled
 void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
 {
     using Outcome = van::runtime::android::GuestOverlay::Outcome;
     const char* name = van::runtime::android::kHapticsOverlay;
+    bool installing = false;
     for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
         if (i && !settings_pause(s, kSettingRetry)) break;
-        const auto r = van::runtime::android::ensure_haptics_overlay(shell);
+        const auto r = van::runtime::android::ensure_haptics_overlay(shell, installing);
+        installing = installing || r.install_sent;
         switch (r.outcome) {
         case Outcome::Installed:
             if (r.detail.empty()) {
@@ -481,6 +484,10 @@ void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
             return;
         case Outcome::Kept:
             rt->log("android: guest overlay %s: enabled in the guest's data, kept", name);
+            return;
+        case Outcome::Disabled:
+            rt->log("android: guest overlay %s: version %s, disabled in the guest's data, kept", name,
+                    r.detail.c_str());
             return;
         case Outcome::Skipped:
             rt->log("android: guest overlay %s not installed: %s", name, r.detail.c_str());
