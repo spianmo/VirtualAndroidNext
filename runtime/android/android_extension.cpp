@@ -55,8 +55,9 @@
 // user): once the guest's boot completed, through its adbd (guest_adb.h),
 // Settings.Global captive_portal_mode 0 where the Wi-Fi's access point has
 // an uplink, then Settings.System vibrate_input_devices 1 where the host
-// vibrates (guest_settings_for(), ensure_guest_setting()); with the
-// uplink, the Wi-Fi's saved network joined again where its validation
+// vibrates, each where the guest's data never had it
+// (guest_settings_for(), ensure_guest_setting()); with the uplink and the
+// mode 0, the Wi-Fi's saved network joined again where its validation
 // disabled it (rejoin_wifi_if_disabled()).
 //
 // Console ports: at each init the extension adds the endpoints of the
@@ -370,20 +371,22 @@ void guest_settings_job(Runtime* rt, State* s)
         s->cv.wait_for(lock, d, [s] { return s->settings_cancel.load(); });
         return !s->settings_cancel.load();
     };
-    // the captive portal mode: 0 now (written or kept), written this boot
-    bool mode_zero = false, mode_written = false;
+    // the captive portal mode: the guest's now (written or kept), whether
+    // this boot wrote it
+    std::optional<std::string> mode;
+    bool mode_written = false;
     for (const ga::GuestSettingSpec& spec : s->settings) {
-        std::optional<Outcome> got;
+        std::optional<ga::GuestSetting> got;
         for (int i = 0; i < kSettingTries && !got && !s->settings_cancel.load(); i++) {
             if (i && !pause(kSettingRetry)) break;
             const auto r = ga::ensure_guest_setting(shell, spec);
             if (r.outcome == Outcome::Set) {
                 rt->log("android: guest setting %s = %s (the guest's data had %s)", spec.key, spec.value,
                         r.detail == "null" ? "none" : r.detail.c_str());
-                got = r.outcome;
+                got = r;
             } else if (r.outcome == Outcome::Kept) {
                 rt->log("android: guest setting %s: the guest's data has %s, kept", spec.key, r.detail.c_str());
-                got = r.outcome;
+                got = r;
             } else {
                 rt->log("android: guest setting %s: try %d: %s", spec.key, i + 1, r.detail.c_str());
             }
@@ -391,11 +394,16 @@ void guest_settings_job(Runtime* rt, State* s)
         if (s->settings_cancel.load()) return;
         if (!got) rt->log("android: guest setting %s: not set after %d tries", spec.key, kSettingTries);
         if (got && std::strcmp(spec.key, ga::kCaptivePortalMode.key) == 0) {
-            mode_zero = true;  // Differs: kept only at the value
-            mode_written = *got == Outcome::Set;
+            mode_written = got->outcome == Outcome::Set;
+            mode = mode_written ? std::string(spec.value) : got->detail;
         }
     }
-    if (!s->wifi_rejoin || !mode_zero) return;
+    if (!s->wifi_rejoin || !mode) return;
+    if (*mode != ga::kCaptivePortalMode.value) {
+        rt->log("android: guest Wi-Fi: captive_portal_mode is %s, not %s: %s left as it is", mode->c_str(),
+                ga::kCaptivePortalMode.value, ga::kWifiSsid);
+        return;
+    }
     const auto w = ga::rejoin_wifi_if_disabled(shell, mode_written, [&] { return pause(kWifiRecheck); });
     if (w.outcome == ga::WifiRejoin::Outcome::Rejoined) {
         rt->log("android: guest Wi-Fi: %s was disabled (%s): joined again (%s)", ga::kWifiSsid, w.detail.c_str(),

@@ -313,8 +313,9 @@ typedef struct van_vm_host {
 	 * network (its radio is there, the access point is off). Images
 	 * without the Wi-Fi device (API 30 and older) have no network
 	 * either way. With 1 the runtime sets the guest's Settings.Global
-	 * captive_portal_mode to 0, Android's network validation off
-	 * (runtime/README.md, Guest settings). */
+	 * captive_portal_mode to 0 where the guest's data never had it,
+	 * Android's network validation off (runtime/README.md, Guest
+	 * settings). */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 

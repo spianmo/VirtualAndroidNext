@@ -641,12 +641,13 @@ to the run in progress.
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
   guest reaches the internet but no local device. With the network the
   runtime turns Android's network validation off (the guest's
-  `captive_portal_mode` 0, approved by the user; runtime/README.md, Guest
-  settings), so the Wi-Fi validates and Android keeps joining it also
-  where Google is unreachable (there its HTTPS probe fails, and Android
-  disables a network that never validated for good; a saved network left
-  disabled that way is joined again, once per boot). The guest detects
-  no captive portal; iOS handles a portal of the iPhone's own network.
+  `captive_portal_mode` 0 where its data never had a mode, approved by
+  the user; runtime/README.md, Guest settings), so the Wi-Fi validates
+  and Android keeps joining it also where Google is unreachable (there
+  its HTTPS probe fails, and Android disables a network that never
+  validated for good; a saved network left disabled that way is joined
+  again, once per boot). The guest detects no captive portal; iOS
+  handles a portal of the iPhone's own network.
 - Fingerprint: the guest screen's fingerprint button touches the guest's
   sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
   ID or Touch ID passed (or at once where neither is set up), finger 2

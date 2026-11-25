@@ -16,9 +16,9 @@
 // values differ; each (ensure_guest_setting) against a model of the
 // guest's settings across boots of one instance: vibrate_input_devices
 // set to 1 on fresh data, kept at 1 and at a user's 0, set again after a
-// data reset; captive_portal_mode set to 0 wherever it is not 0 and kept
-// at 0; a failure sets nothing and the next boot tries again; and both
-// over the vsock. The Wi-Fi's saved network: disabled for no internet in
+// data reset; captive_portal_mode set to 0 on fresh data, kept at 0 and
+// at a user's 1, set again after a data reset; a failure sets nothing and
+// the next boot tries again; and both over the vsock. The Wi-Fi's saved network: disabled for no internet in
 // dumpsys wifi's configured networks (and not for another reason, another
 // network, or outside that block), joined again once, also when the
 // recheck finds it disabled, and not after a cancel or a failed read.
@@ -430,7 +430,7 @@ TEST(settings_table)
     CHECK(keys(guest_settings_for(true, false)) == std::vector<std::string>({"global captive_portal_mode 0"}));
     CHECK(keys(guest_settings_for(false, true)) == std::vector<std::string>({"system vibrate_input_devices 1"}));
     CHECK(guest_settings_for(false, false).empty());
-    CHECK(kCaptivePortalMode.write == W::Differs && kVibrateInputDevices.write == W::Unset);
+    CHECK(kCaptivePortalMode.write == W::Unset && kVibrateInputDevices.write == W::Unset);
     // the commands
     CHECK(setting_get_command(kCaptivePortalMode) == "settings get global captive_portal_mode");
     CHECK(setting_put_command(kCaptivePortalMode) ==
@@ -444,11 +444,15 @@ TEST(setting_differs_by_its_rule)
 {
     // Differs: anything but the value (never set, Android's prompt 1, its
     // avoid 2)
-    for (const char* v : {"null", "1", "2", "00"}) CHECK(setting_differs(kCaptivePortalMode, v));
-    CHECK(!setting_differs(kCaptivePortalMode, "0"));
-    // Unset: only a name never set; a value the guest has (a user's 0) is kept
-    CHECK(setting_differs(kVibrateInputDevices, "null"));
-    for (const char* v : {"1", "0", "2"}) CHECK(!setting_differs(kVibrateInputDevices, v));
+    constexpr GuestSettingSpec kDiffers{"global", "captive_portal_mode", "0", GuestSettingSpec::Write::Differs};
+    for (const char* v : {"null", "1", "2", "00"}) CHECK(setting_differs(kDiffers, v));
+    CHECK(!setting_differs(kDiffers, "0"));
+    // Unset: only a name never set; a value the guest has (a user's 0, a
+    // user's mode 1) is kept
+    for (const GuestSettingSpec& spec : {kVibrateInputDevices, kCaptivePortalMode}) {
+        CHECK(setting_differs(spec, "null"));
+        for (const char* v : {"1", "0", "2"}) CHECK(!setting_differs(spec, v));
+    }
 }
 
 TEST(vibrate_setting_once_per_data)
@@ -499,7 +503,7 @@ TEST(vibrate_setting_once_per_data)
     }
 }
 
-TEST(captive_portal_mode_where_it_differs)
+TEST(captive_portal_mode_once_per_data)
 {
     using Outcome = GuestSetting::Outcome;
     CaptivePortalSetting guest;
@@ -511,10 +515,17 @@ TEST(captive_portal_mode_where_it_differs)
     r = guest.boot();
     CHECK(r.outcome == Outcome::Kept && r.detail == "0");
     CHECK(guest.commands == std::vector<std::string>({guest.get()}));
-    // set to another mode since: 0 again
+    // set to another mode since (a user's 1): kept, boot after boot
     guest.value = "1";
+    for (int i = 0; i < 2; i++) {
+        r = guest.boot();
+        CHECK(r.outcome == Outcome::Kept && r.detail == "1" && guest.value == "1");
+        CHECK(guest.commands == std::vector<std::string>({guest.get()}));
+    }
+    // a data reset: set again
+    guest.value = "null";
     r = guest.boot();
-    CHECK(r.outcome == Outcome::Set && r.detail == "1" && guest.value == "0");
+    CHECK(r.outcome == Outcome::Set && guest.value == "0");
     // a read-back that is not 0: failed; one that is not one value: no write
     CaptivePortalSetting refused;
     refused.put_says = "Security exception: no WRITE_SECURE_SETTINGS\n";

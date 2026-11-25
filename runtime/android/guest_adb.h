@@ -118,9 +118,10 @@ struct GuestSettingSpec {
 
 // Settings.Global captive_portal_mode 0 (CAPTIVE_PORTAL_MODE_IGNORE:
 // Android's network validation off, so a network on which Google is
-// unreachable validates): where the host gives the guest a network
+// unreachable validates): where the host gives the guest a network; a
+// mode set since (a user's) is kept
 inline constexpr GuestSettingSpec kCaptivePortalMode{"global", "captive_portal_mode", "0",
-                                                     GuestSettingSpec::Write::Differs};
+                                                     GuestSettingSpec::Write::Unset};
 // Settings.System vibrate_input_devices 1 (the guest's vibrations to its
 // input devices' vibrators): where the host takes vibrations; a user's 0
 // is kept

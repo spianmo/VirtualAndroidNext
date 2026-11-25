@@ -1016,8 +1016,8 @@ and a shell command over a guest's vsock driver with a scripted adbd
 run keeps, in which order, their commands, which values differ), each
 setting against a model of the guest's settings across boots
 (`vibrate_input_devices`: fresh data set, the next boot and a user's 0
-kept, reset data set again; `captive_portal_mode`: set wherever not 0,
-then kept; a failure sets nothing) and both over the vsock, and the
+kept, reset data set again; `captive_portal_mode` the same with a user's
+1; a failure sets nothing) and both over the vsock, and the
 Wi-Fi's saved network (disabled for no internet in `dumpsys wifi`'s
 configured networks, not for another reason, another network or outside
 that block; joined again once, also after the recheck, not after a
@@ -1040,7 +1040,7 @@ API 37), and nothing else is written.
 
 | Change | When | Approved | What it costs |
 |---|---|---|---|
-| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`); written wherever it is not 0 | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
+| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`); written only where the guest's data never had it, so a mode set since (a user's) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
 | the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0) | with the captive portal mode (the same decision) | the saved network then names the shell as its last modifier |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
 
@@ -1051,19 +1051,21 @@ guest in 50 ms slices that see the run's stop), in this order:
 
 - each setting (`guest_settings_for()`, `ensure_guest_setting()`):
   `settings get <namespace> <name>` first, whose one line is the guest's
-  value (`null` for a name never set: fresh data, or a data reset); where
-  that differs (`captive_portal_mode`: any value but 0;
-  `vibrate_input_devices`: only `null`), `settings put <namespace> <name>
-  <value> && settings get <namespace> <name>`, whose read-back must be the
-  value; up to 3 tries of 60 s per command, 5 s apart. Nothing is
-  recorded on the host: the guest's own settings say what to write, so a
-  boot of data that has them writes nothing. The runtime log has
-  `android: guest setting <name> = <value> (the guest's data had
-  none|<value>)`, `... the guest's data has <value>, kept` or the failure.
+  value (`null` for a name never set: fresh data, or a data reset); only
+  where it is `null`, `settings put <namespace> <name> <value> &&
+  settings get <namespace> <name>`, whose read-back must be the value; up
+  to 3 tries of 60 s per command, 5 s apart. Nothing is recorded on the
+  host: the guest's own settings say what to write, so a boot of data
+  that has them writes nothing, and a value set since (a user's) is kept.
+  The runtime log has `android: guest setting <name> = <value> (the
+  guest's data had none)`, `... the guest's data has <value>, kept` or
+  the failure.
   `captive_portal_mode` comes first: NetworkMonitor reads the mode when
   Android joins a network, so a network joined before the write
   validates with the old mode.
-- with `captive_portal_mode` 0 (written or kept), the saved network
+- with the guest's `captive_portal_mode` 0 (written or kept; another
+  mode, set since, logs `android: guest Wi-Fi: captive_portal_mode is
+  <mode>, not 0: AndroidWifi left as it is`), the saved network
   (`rejoin_wifi_if_disabled()`): Android's configured networks (`dumpsys
   wifi`, WifiConfigManager's block) read; where "AndroidWifi" has
   `mNetworkSelectionDisableReason
