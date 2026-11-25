@@ -188,14 +188,16 @@ bool guest_shell_stream(dv::VirtioVsock& vsock, uint32_t port, const std::string
         return std::chrono::duration_cast<std::chrono::milliseconds>(deadline() - t0).count();
     };
     // waits for pred under the client's lock, in slices that see cancel
-    // and call on_tick (without the lock)
+    // and call on_tick (without the lock) while it wants
+    bool ticking = static_cast<bool>(opts.on_tick);
+    const auto idle = std::max(kSlice, opts.idle_slice);
     auto wait = [&](std::unique_lock<std::mutex>& lock, auto pred) {
         while (!pred()) {
             if (cancel.load() || Clock::now() >= deadline()) return false;
-            client->cv.wait_for(lock, kSlice);
-            if (opts.on_tick) {
+            client->cv.wait_for(lock, ticking ? kSlice : idle);
+            if (ticking) {
                 lock.unlock();
-                opts.on_tick();
+                ticking = opts.on_tick();
                 lock.lock();
             }
         }

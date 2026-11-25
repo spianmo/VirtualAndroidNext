@@ -104,19 +104,23 @@ bool guest_shell(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::
                  std::string* why);
 
 // A command whose output is taken as it comes: on_output gets each piece
-// in order, on_tick is called at least every 50 ms while it runs (both on
-// the calling thread, which they must not block). open_timeout bounds the
-// connection until the guest's adbd opened the command's stream,
-// run_timeout (0: none) the whole command; cancel is checked every 50 ms.
-// True once the command ended (its stream closed); false with the reason
-// when it did not open in time, ran past run_timeout, lost the
+// in order, on_tick is called at least every 50 ms while it runs until it
+// returns false (both on the calling thread, which they must not block).
+// open_timeout bounds the connection until the guest's adbd opened the
+// command's stream, run_timeout (0: none) the whole command; cancel and
+// the timeouts are checked every 50 ms while on_tick is called, else
+// every idle_slice (a long-lived stream's thread need not wake 20 times a
+// second). True once the command ended (its stream closed); false with the
+// reason when it did not open in time, ran past run_timeout, lost the
 // connection or was cancelled. Any thread but a vCPU's or the device
 // models' event loop.
 struct ShellStream {
     std::chrono::milliseconds open_timeout{60000};
     std::chrono::milliseconds run_timeout{0};
     std::function<void(std::string_view)> on_output;
-    std::function<void()> on_tick;
+    // true: called again
+    std::function<bool()> on_tick;
+    std::chrono::milliseconds idle_slice{50};
 };
 bool guest_shell_stream(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::string& command,
                         const ShellStream& stream, const std::atomic<bool>& cancel, std::string* why);

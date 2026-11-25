@@ -850,7 +850,9 @@ battery).
     fingerprint-service.ranchu:V PowerManagerService:I` through the
     guest's adbd (`android/guest_adb.h`, `guest_shell_stream()`), again
     after a stream that ended (5 s, doubling up to 60 s), cancelled by
-    the run's stop; no polling and no guest setting. A session's request
+    the run's stop (seen within 250 ms: once a stream's history is over
+    its thread wakes for the guest's lines and 4 times a second); no
+    polling and no guest setting. A session's request
     is `authenticate` from `AUTHENTICATING operationId=`, `enroll` from
     `ENROLLING_START hat.userId=`, and none again at a success, the
     enrolment's last step (`left=0`), a lockout, `onError(...)` (but a
@@ -1085,7 +1087,8 @@ sensor checks, the latest-frame buffer (also from two threads) and the
 `fingerprint_request`); `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
 (refused, silent and cancelled too), and a streamed command's pieces as
-they come, its ticks, its end at a cancel and at an open timeout;
+they come, its ticks until it wants no more (then its cancel within its
+idle slice), its end at a cancel and at an open timeout;
 `runtime-fingerprint-requests` (unit) the requests from the HAL's and the
 power service's lines of a boot of the API 37 image (Settings' two enroll
 sessions, the lock screen's authenticate while asleep and awake, a wrong

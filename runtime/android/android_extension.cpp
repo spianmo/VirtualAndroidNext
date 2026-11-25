@@ -61,6 +61,8 @@
 // fingerprint_requests.h) on a thread of its own, again after a stream
 // that ended (5 s, doubling up to 60 s); each change of the guest's request
 // goes to the host, and a request still open is ended at the run's end.
+// Once a stream's history is over the thread wakes for the guest's lines
+// and 4 times a second for the stop.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -475,6 +477,9 @@ void start_guest_settings(Runtime& rt)
 // ---- the guest's fingerprint requests (fingerprint_requests.h) ----
 
 constexpr auto kRequestsOpen = std::chrono::seconds(60);
+// the stream's thread once its history is over: woken by the guest's lines,
+// else 4 times a second (the stop's cancel)
+constexpr auto kRequestsIdle = std::chrono::milliseconds(250);
 constexpr auto kRequestsRetry = std::chrono::seconds(5);
 constexpr auto kRequestsRetryMax = std::chrono::seconds(60);
 
@@ -528,7 +533,13 @@ void fingerprint_requests_job(Runtime* rt, State* s)
             stream.feed(piece, now_ms());
             deliver();
         };
-        opts.on_tick = deliver;
+        // ticks until the history is over (its end is a quiet time); then
+        // only the lines change the request
+        opts.on_tick = [&] {
+            deliver();
+            return stream.in_history();
+        };
+        opts.idle_slice = kRequestsIdle;
         std::string why;
         const uint64_t t0 = now_ms();
         const bool ended = a::guest_shell_stream(*vsock, rt->config().adb_port, a::kRequestsCommand, opts,

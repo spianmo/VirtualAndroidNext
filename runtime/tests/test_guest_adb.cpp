@@ -12,8 +12,9 @@
 // (the timeout) and a cancel each end it within their bound, and without
 // a live driver it fails at once. guest_shell_stream(): a command that
 // writes on (a logcat) gives each piece as it comes, ticks while it waits,
-// is not ended by its open timeout once open, and ends at a cancel; one that
-// never opens fails at its open timeout.
+// is not ended by its open timeout once open, and ends at a cancel; once its
+// on_tick wants no more ticks none comes, the output does, and a cancel ends
+// it within its idle slice; one that never opens fails at its open timeout.
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -314,6 +315,7 @@ struct Stream {
     std::atomic<bool> done{false};
     std::atomic<bool> cancel{false};
     std::atomic<int> ticks{0};
+    int tick_limit = -1;  // the tick that wants no more; -1: none
     bool ok = false;
     std::string output, why;
     double seconds_after_cancel = -1;  // from the cancel to its return
@@ -324,7 +326,7 @@ void run_stream(Rig& rig, FakeAdbd& adbd, ShellStream opts, Stream& res, std::ch
 {
     const auto t0 = Clock::now();
     opts.on_output = [&res](std::string_view piece) { res.output += piece; };
-    opts.on_tick = [&res] { res.ticks++; };
+    opts.on_tick = [&res] { return ++res.ticks != res.tick_limit; };
     std::thread t([&] {
         res.ok = guest_shell_stream(rig.vsock, vs::kAdbGuestPort, "logcat -s a", opts, res.cancel, &res.why);
         res.done.store(true);
@@ -368,6 +370,22 @@ TEST(stream_over_the_guest_vsock)
         CHECK(res.seconds_after_cancel >= 0 && res.seconds_after_cancel < 1);
         CHECK(adbd.command == std::string("shell:logcat -s a\0", 18));
         CHECK(adbd.host_shutdown);
+    }
+    {
+        // ticks until on_tick wants no more: none after the third, the
+        // output still taken, the cancel seen within the idle slice
+        FakeAdbd adbd;
+        adbd.writes = {"D/a: one\n", "D/a: two\n"};
+        adbd.keep_open = true;
+        ShellStream opts;
+        opts.idle_slice = std::chrono::milliseconds(300);
+        Stream res;
+        res.tick_limit = 3;
+        run_stream(rig, adbd, opts, res, std::chrono::milliseconds(1000), std::chrono::seconds(10));
+        CHECK(!res.ok && res.why == "cancelled");
+        CHECK(res.output == "D/a: one\nD/a: two\n");
+        CHECK_EQ(res.ticks.load(), 3);
+        CHECK(res.seconds_after_cancel >= 0 && res.seconds_after_cancel < 1.3);
     }
     {
         // one that ends by itself: true, all of it
