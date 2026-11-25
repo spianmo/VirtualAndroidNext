@@ -77,11 +77,13 @@
 #            of 100 KiB from a server on the host's 127.0.0.1 through
 #            10.0.2.2 arrives whole (toybox nc); when the host itself
 #            reaches http://example.com/, so does the guest, by name; dumpsys
-#            connectivity has the Wi-Fi as the default network, and the
-#            stage reports whether Android validated it and its probes'
-#            results (not checked: its HTTPS probe needs www.google.com;
-#            the stage reports whether the host reaches Google's probe
-#            addresses; no setting changed)
+#            connectivity has the Wi-Fi as the default network; wifi-validated:
+#            the guest's captive_portal_mode is 0 (the runtime's guest
+#            setting: Android's validation off) and the network VALIDATED
+#            within 60 s of boot completion (at least 30 s after the stage's
+#            start), whether or not the host reaches Google's probe addresses
+#            (reported, with the runtime's setting and Wi-Fi lines and the
+#            probes' results)
 #   webview-net
 #            WebView Shell (org.chromium.webview_shell, a WebView) loads a
 #            page from an HTTP server on the host's 127.0.0.1 through the
@@ -92,7 +94,7 @@
 #            (SIGSYS), no death of the shell or the renderer and no tombstone
 #            of either
 #   vibrate  the runtime set the guest's Settings.System
-#            vibrate_input_devices to 1 (its one guest setting; the test's
+#            vibrate_input_devices to 1 (its setting for vibrations; the test's
 #            fresh data never had it); three guest vibrations of 300 ms through
 #            VibratorManagerService (cmd vibrator_manager synced oneshot),
 #            which forwards them to the input devices' vibrators, each
@@ -613,14 +615,14 @@ stage_bluetooth() {
 
 stage_vibrate() {
 	local t dev i reading probing n0 n1
-	# the runtime's one guest setting, after the boot completed
+	# the runtime's guest setting for vibrations, after the boot completed
 	t=$(( $(date +%s) + 180 ))
 	until grep -q '^van-rt: android: guest setting vibrate_input_devices = 1' "$logs/runtime.log"; do
 		alive
 		before "$t" || fail "the runtime did not set the guest's vibrate_input_devices"
 		sleep 2
 	done
-	grep '^van-rt: android: guest setting ' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
+	grep '^van-rt: android: guest setting vibrate_input_devices' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
 	[ "$(adb 'settings get system vibrate_input_devices' | tr -d '\r\n')" = 1 ] ||
 		fail "the guest's vibrate_input_devices is not 1"
 	# while the guest's VibratorManagerService vibrates: the keyboard's
@@ -1063,18 +1065,23 @@ stage_wifi() {
 	else
 		say "wifi: the host does not reach http://example.com/ (HTTP $v): no external fetch"
 	fi
-	# validation: Android's probes (HTTP connectivitycheck.gstatic.com,
-	# HTTPS www.google.com), waited for 120 s when the host reaches the first
-	v=$(host_http http://connectivitycheck.gstatic.com/generate_204)
-	say "wifi: the host's http://connectivitycheck.gstatic.com/generate_204: HTTP $v, https://www.google.com/generate_204: HTTP $(host_http https://www.google.com/generate_204)"
-	t=$(( $(date +%s) + 120 ))
+	# wifi-validated: the runtime turned Android's validation off
+	# (captive_portal_mode 0, its guest setting), so the network validates
+	# whether or not the host reaches Google's probes: within 60 s of boot
+	# completion (at least 30 s from now)
+	say "wifi: the host's http://connectivitycheck.gstatic.com/generate_204: HTTP $(host_http http://connectivitycheck.gstatic.com/generate_204), https://www.google.com/generate_204: HTTP $(host_http https://www.google.com/generate_204)"
+	grep '^van-rt: android: guest \(setting captive_portal_mode\|Wi-Fi\)' "$logs/runtime.log" |
+		sed 's/^van-rt: android: /android-bridges-test: wifi: runtime: /' || true
+	t=$((booted + 60))
+	[ "$t" -ge $(( $(date +%s) + 30 )) ] || t=$(( $(date +%s) + 30 ))
 	while :; do
 		adb 'dumpsys connectivity' >"$out/connectivity.txt"
 		python3 -I -B "$check" validated "$out/connectivity.txt" && break
-		[ "$v" = 204 ] || break
+		alive
 		before "$t" || break
-		sleep 10
+		sleep 5
 	done
+	adb 'settings get global captive_portal_mode' >"$out/captive-mode.txt"
 	adb 'dumpsys wifi' >"$out/wifi-dumpsys.txt"
 	# NetworkMonitor's probes of the network (their results, for the report)
 	adb 'dumpsys network_stack' >"$out/network-stack.txt"
@@ -1083,7 +1090,8 @@ stage_wifi() {
 	alive
 	python3 -I -B "$check" wifi --status "$out/wifi-status.txt" --addr "$out/wifi-addr.txt" \
 		--connectivity "$out/connectivity.txt" --dns "$out/wifi-dns.txt" --dns-want 10.0.2.2 \
-		--local "$out/wifi-local.http" --blob "$scratch/www/blob" "${ext[@]}" || fail "wifi"
+		--local "$out/wifi-local.http" --blob "$scratch/www/blob" "${ext[@]}" \
+		--want-validated --captive-mode "$out/captive-mode.txt" || fail "wifi"
 	say "wifi: PASS"
 }
 

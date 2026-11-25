@@ -125,12 +125,14 @@ composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestBridgesTests` (the host bridges without a guest: the sensor ids
 against `van/vm.h`'s, iOS's axes and units as Android's, the synthetic
-gravity of each orientation, the legacy orientation's degrees, NV12 to
-NV21, the synthetic camera's frame and the colours its bars decode to, its
-frames after the guest's start and none after its stop, the audio ring
-adapters and the tone, the Simulator's microphone at real time with
-coalesced timer fires and after a stall, the decision before a boot (what is asked, the
-plan, the fingerprint's finger; Speaker, Motion and Vibration off), the
+gravity of each orientation, the legacy orientation's degrees, the
+camera list's orientations (90 for the back, front and synthetic
+cameras), NV12 to NV21, the synthetic camera's frame and the colours
+its bars decode to, its frames after the guest's start and none after
+its stop, the audio ring adapters and the tone, the Simulator's
+microphone at real time with coalesced timer fires and after a stall,
+the decision before a boot (what is asked, the plan, the fingerprint's
+finger; Speaker, Motion and Vibration off), the
 `van_vm_host` of a plan and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions, the guest's vibrations
@@ -680,7 +682,9 @@ to the run in progress.
   the speaker, so the guest's sound card plays to paced silence and no
   engine starts, `location` no fix, `motion` `van_vm_host.sensors` 0, so
   the guest's sensors keep the stock values at rest and Motion & Fitness
-  is not asked, `network` the guest's Wi-Fi finds no access point,
+  is not asked, `network` the guest's Wi-Fi finds no access point (and
+  the runtime makes neither of the Wi-Fi's guest changes, the captive
+  portal mode and the rejoin: runtime/README.md, Guest settings),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
   them; `van_vm_host.vibrate` stays, so the runtime still makes the
   guest's haptics changes, `vibrate_input_devices` and the keyboard
@@ -689,15 +693,22 @@ to the run in progress.
   requests are not read; the panel's key still touches the sensor). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
-- Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
-  front camera (270), each at 1280 x 720, 640 x 480 and 320 x 240; the
-  guest's start runs an `AVCaptureSession` (420f, the preset of the size),
-  `VTPixelTransferSession` crops and scales to the size, the chroma is
-  swapped to NV21 (full range) and pushed (`van_vm_camera_frame()`); its
-  stop ends the capture. A capture that does not start (the camera busy)
-  or ends with a runtime error is made again 2 s later while the guest
-  keeps the camera on. Without camera hardware (the Simulator, macOS)
-  one synthetic back camera: colour bars (white, yellow, cyan, green,
+- Camera (`CameraBridge`): an iPhone's back camera and front camera,
+  each at 1280 x 720, 640 x 480 and 320 x 240 and each with sensor
+  orientation 90: the buffers are passed unrotated and unmirrored, and
+  the iPhone's front camera delivers them turned like the back camera's
+  (at an Android phone's usual 270 the front preview showed upside down);
+  Android mirrors the front preview itself, and a photo's JPEG
+  orientation is the guest's own (its camera app's `JPEG_ORIENTATION`
+  from the sensor orientation; the runtime only lists the orientation).
+  The guest's start runs an `AVCaptureSession` (420f, the preset of
+  the size), `VTPixelTransferSession` crops and scales to the size, the
+  chroma is swapped to NV21 (full range) and pushed
+  (`van_vm_camera_frame()`); its stop ends the capture. A capture that
+  does not start (the camera busy) or ends with a runtime error is made
+  again 2 s later while the guest keeps the camera on. Without camera
+  hardware (the Simulator, macOS) one synthetic back camera (orientation
+  90): colour bars (white, yellow, cyan, green,
   magenta, red, blue, black, left to right), a black and white checker in
   the top-left quarter and a blue square moving across the middle, at 30
   frames a second (what `runtime/tests/bridges/test_host.cpp` draws).
@@ -758,11 +769,16 @@ to the run in progress.
   1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
   guest's first connection to a device on the local network brings iOS's
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
-  guest reaches the internet but no local device. Where Google's
-  `www.google.com` is unreachable, Android's HTTPS probe fails and the
-  Wi-Fi shows as connected without full internet (partial connectivity)
-  though the internet works; no guest setting turns the probe off (the
-  earlier VirtualAndroid turned it off).
+  guest reaches the internet but no local device. With the network the
+  runtime turns Android's network validation off (the guest's
+  `captive_portal_mode` 0 where its data never had a mode, approved by
+  the user; runtime/README.md, Guest settings), so the Wi-Fi validates
+  and Android keeps joining it also where Google is unreachable (there
+  its HTTPS probe fails, and Android disables a network that never
+  validated for good; a saved network left disabled that way is joined
+  again, once per boot, while the guest's Wi-Fi is on and where the join
+  changes nothing else of the network). The guest detects no captive
+  portal; iOS handles a portal of the iPhone's own network.
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
   the guest's sensor (`van_vm_fingerprint_touch()`, half a second):
@@ -1027,8 +1043,9 @@ is cards (`UI/Device/`, one file each):
   sensors (accelerometer, gyroscope, magnetometer, and the barometer
   where iOS allows Motion & Fitness: when it does not, a second line says
   the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
-  network (with the note that where Google cannot be reached Android
-  marks the Wi-Fi as limited and it works all the same), Vibration
+  network (with the note that the guest's captive portal detection is
+  off, so the Wi-Fi validates and stays connected also where Google
+  cannot be reached: runtime/README.md, Guest settings), Vibration
   (Host bridges, Switches) and Face ID automatically (below); each with
   a state line:
   off in iOS's Settings with an Open Settings link when iOS refused the

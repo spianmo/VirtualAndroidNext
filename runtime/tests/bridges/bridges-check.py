@@ -116,13 +116,15 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
     bridges-check.py wifi --status <cmd wifi status> --addr <ip addr show wlan0>
                           --connectivity <dumpsys connectivity> --dns <ping output> [--dns-want A]
                           --local <HTTP reply> --blob <file> [--external <HTTP reply>]
+                          [--want-validated] [--captive-mode <settings get output>]
         the Wi-Fi connected to "AndroidWifi" with 10.0.2.16/24 on wlan0, its
         network connected and the default one (dumpsys connectivity), a
         name resolved (the ping's "PING name (address)" line; with
         --dns-want, that address), the local reply an HTTP 200 whose body is
         the blob, the external one (when given) an HTTP 200 or a redirect;
-        reports whether Android validated the network (VALIDATED), which it
-        does not check
+        whether Android validated the network (VALIDATED), checked with
+        --want-validated (wifi-validated), and with --captive-mode the
+        guest's captive_portal_mode 0 (wifi-validated)
     bridges-check.py validated <dumpsys connectivity>
         exit status 0 when a connected Wi-Fi network has VALIDATED, else 1
         (quiet: the boot test's wait)
@@ -1107,8 +1109,18 @@ def check_wifi(a) -> int:
         else:
             extra = " (PARTIAL_CONNECTIVITY)" if "PARTIAL_CONNECTIVITY" in caps else ""
             portal = " (CAPTIVE_PORTAL)" if "CAPTIVE_PORTAL" in caps else ""
-            say(f"wifi: validated: no{extra}{portal} (not checked: Android's HTTPS probe needs "
-                "www.google.com)")
+            if a.want_validated:
+                say(f"FAIL: wifi-validated: the Wi-Fi network is not VALIDATED{extra}{portal}")
+                rc = 1
+            else:
+                say(f"wifi: validated: no{extra}{portal} (not checked)")
+    if a.captive_mode:
+        mode = read_text(a.captive_mode).strip()
+        if mode == "0":
+            say("wifi: the guest's captive_portal_mode is 0")
+        else:
+            say(f"FAIL: wifi-validated: the guest's captive_portal_mode is {mode[:40]!r}, not 0")
+            rc = 1
     ping = read_text(a.dns)
     m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
     if not m:
@@ -1494,6 +1506,8 @@ def main() -> int:
     p.add_argument("--local", required=True)
     p.add_argument("--blob", required=True)
     p.add_argument("--external")
+    p.add_argument("--want-validated", action="store_true")
+    p.add_argument("--captive-mode")
     p = sub.add_parser("validated")
     p.add_argument("dumpsys")
     p = sub.add_parser("offs")

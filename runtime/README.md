@@ -26,8 +26,8 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`; `overlays/`: the keyboard haptics overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -390,12 +390,17 @@ point`, `... left the access point`):
   from the radio (A acknowledged), M messages to it (D dropped), B
   beacons, U frames to the uplink, F from it (X dropped)`).
 
-Whether Android validates the network is its own probes' result
+Android validates a network with its own probes
 (`http://connectivitycheck.gstatic.com/generate_204` and
 `https://www.google.com/generate_204`): where the host cannot reach
-Google, the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
-the HTTP probe answers) and apps still use it; the runtime changes no
-guest setting for it. The in-process guest sets `wifi.backend = slirp`
+Google the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
+the HTTP probe answers), and a network that never validated is disabled
+for good (`NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT`), so Android
+no longer joins it from the next boot on. With the uplink the Android
+extension therefore turns validation off (`captive_portal_mode` 0) and
+joins a network left disabled that way again where that changes
+nothing else of it (Guest settings). The
+in-process guest sets `wifi.backend = slirp`
 for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
 own `net.backend`, none by default (this image's eth0 is the radio's
 data link).
@@ -510,7 +515,8 @@ the port a sink), a line at each open and close of the port by the guest,
 and at the run's end the controller's counts (commands, unknown ones and
 the last, resets, inquiries started and ended, pages, events and dropped
 ones, dropped data packets). The guest's stack turns Bluetooth on at boot
-by itself (its persisted state); the runtime changes no guest setting.
+by itself (its persisted state); the runtime changes no guest setting
+for it.
 
 ## Running Android
 
@@ -892,8 +898,9 @@ battery).
   - audio: `host.audio`'s directions to the process's rings
     (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
     start's option file (The Wi-Fi: the access point on the slirp
-    network), 0 leaves the access point off; `van_vm_set_host()` refuses
-    1 in a build without libslirp;
+    network; the guest's `captive_portal_mode` 0, Guest settings), 0
+    leaves the access point off; `van_vm_set_host()` refuses 1 in a build
+    without libslirp;
   - vibration: the guest's oneshot and step waveform vibrations reach
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to
     input-device vibrators when its Settings.System
@@ -1047,11 +1054,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   host's resolver's loopback answer); 100 KiB from an HTTP server on the
   host's 127.0.0.1 reach the guest's `toybox nc` whole through 10.0.2.2;
   when the host reaches `http://example.com/`, so does the guest, by
-  name; the Wi-Fi is the default network in `dumpsys connectivity`. The
-  stage reports, without checking, whether Android validated the network
-  (it waits 120 s for it when the host reaches
-  `connectivitycheck.gstatic.com`), the host's answers from Google's probe
-  addresses and NetworkMonitor's probe results (`dumpsys network_stack`);
+  name; the Wi-Fi is the default network in `dumpsys connectivity`;
+  wifi-validated: the guest's `captive_portal_mode` is 0 (Guest settings)
+  and the network `VALIDATED` within 60 s of boot completion (at least 30
+  s after the stage's start) whether or not the host reaches Google; the
+  stage reports the host's answers from Google's probe addresses, the
+  runtime's setting and Wi-Fi lines and NetworkMonitor's probe results
+  (`dumpsys network_stack`);
 - webview-net: WebView Shell (`org.chromium.webview_shell`, a WebView)
   loads a page from an HTTP server on the host's 127.0.0.1 through the
   guest's Wi-Fi (`http://10.0.2.2:<port>/`, no internet needed): the
@@ -1138,8 +1147,10 @@ each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
 host call too few or of amplitude 0; the soft keyboard's area: its
 window's touchable region, not its whole-screen frame, and a hidden
 keyboard's bar or no region refused; the Wi-Fi's: another SSID, no
-lease, another default network, a cut body, a failed external fetch, an unresolved name or
-another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
+lease, another default network, a cut body, a failed external fetch, an
+unresolved name or another address, a network not or only partially
+validated, a captive portal mode other than 0; a `VALIDATED` of a
+request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls (and a version 2 struct without
@@ -1148,15 +1159,26 @@ and a shell command over a guest's vsock driver with a scripted adbd
 (refused, silent and cancelled too; a command longer than the adbd's
 maximum payload refused), a streamed command's pieces as they come, its
 ticks until it wants no more (then its cancel within its idle slice), its
-end at a cancel and at an open timeout, the guest setting against a model
-of the guest's settings across boots (fresh data set, the next boot and a
-user's 0 kept, reset data set again, a failure sets nothing) and once
-over the vsock, and the haptics overlay against a model of the guest's
-packages and overlays across boots (fresh data installed, the embedded
-APK byte for byte, and enabled with LatinIME stopped; kept at the next
-boots; enabled where installed but not enabled; installed again over an
-older version and after a data reset; skipped without LatinIME or where
-pm refuses its signer; a failed read, install or enable leaves it to the
+end at a cancel and at an open timeout, the guest settings' table (which
+a run keeps, in which order, their commands, which values differ), each
+setting against a model of the guest's settings across boots
+(`vibrate_input_devices`: fresh data set, the next boot and a user's 0
+kept, reset data set again; `captive_portal_mode` the same with a user's
+1; a failure or an answer that is no decimal integer sets nothing) and
+both over the vsock, the Wi-Fi's saved network (its state and choices in
+`dumpsys wifi`'s lines; disabled for no internet in the configured
+networks, not for another reason, another network or outside that block;
+joined again once against a model of `connect-network` with its choices
+carried and nothing else of it changed, also after the recheck; API 37.0
+r6's own lines; left as it is with the guest's Wi-Fi off, its
+Auto-connect off, unmetered, another field the command saves at another
+value or a line the dump lacks; nothing after a cancel or a failed
+read), and the haptics overlay against a model of the guest's packages
+and overlays across boots (fresh data installed, the embedded APK byte
+for byte, and enabled with LatinIME stopped; kept at the next boots;
+enabled where installed but not enabled; installed again over an older
+version and after a data reset; skipped without LatinIME or where pm
+refuses its signer; a failed read, install or enable leaves it to the
 next try) and once over the vsock; `runtime-haptics-overlay` (tooling)
 the embedded APK (Guest settings); `runtime-fingerprint-requests` (unit)
 the requests from the HAL's and the power service's lines of a boot of
@@ -1179,48 +1201,102 @@ under ThreadSanitizer on the build server.
 The guest changes the runtime makes, each approved by the user; this is
 their one list. No image, partition or init script is changed (a
 `qemu.settings.*` boot property does not reach the guest's settings on
-API 37), and nothing else is written.
+API 37), and nothing else is written. None is undone by the runtime: each
+stays in the guest's data (which a data reset clears, after which the
+next boot makes it again).
 
-| Change | When | Approved | What it costs |
-|---|---|---|---|
-| Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
-| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not (also after a user's disable) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+| Change | When | Undone or kept | Approved | What it costs |
+|---|---|---|---|---|
+| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch); written only where the guest's data never had it | kept, also in runs without the uplink; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
+| the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
+| Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not | kept installed and enabled; a user's disable or uninstall is undone by the next boot whose host vibrates (with the app, every boot) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
 
-The Android extension makes them after the guest's boot completed, on a
-thread of its own, through the guest's adbd over the board's vsock
-(`android/guest_adb.h`, a minimal adb client; a command waits for the
-guest in 50 ms slices that see the run's stop, and one longer than the
-adbd's maximum payload, its CNXN's, fails), in this order, each with up
-to 3 tries of 60 s per command, 5 s apart. Nothing is recorded on the
-host: the guest's own state says what to do, so a boot of data that has
-both does one read of each.
+**Not in this table yet** (rows that the branches adding them bring at
+their merge, each with the same columns): the keyboard option's
+`show_ime_with_hard_keyboard`, and fit-fullscreen's two display-cutout
+overlays `emu01` and `com.android.systemui.emulation.pixel_8_pro`.
 
-- `vibrate_input_devices` (`ensure_vibrate_input_devices()`): `settings
-  get system vibrate_input_devices` first; only its `null` (never set:
-  fresh data, or a data reset) is followed by `settings put system
-  vibrate_input_devices 1` and a read back, and any value, a decimal
-  integer (1 set before, a user's 0), is kept; any other answer (the
-  settings tool's error line among them) fails that try. The runtime log
-  has `android: guest setting vibrate_input_devices = 1 (the guest's
-  data had none)`, `... the guest's data has <value>, kept` or the
-  failure.
-- the keyboard haptics overlay (`ensure_haptics_overlay()`): one read of
-  the guest's state (`pm path com.android.inputmethod.latin`, `pm list
-  packages --show-versioncode <overlay>`, `cmd overlay list
-  com.android.inputmethod.latin`); without LatinIME it is skipped; at
-  `kHapticsOverlayVersion` (its versionCode) or later and enabled (`[x]`)
-  it is kept; absent or older, it is installed as the shell user, no root
-  (`echo '<base64>' | base64 -d | pm install -r -S <size>`: an overlay of
-  LatinIME must share its signer, so pm's refusal for different
-  certificates, an image whose LatinIME has another key, skips it); then
-  enabled (after up to 5 s for OverlayManagerService to list it: `cmd
-  overlay enable --user 0 <overlay> && am force-stop
-  com.android.inputmethod.latin`, as LatinIME reads the value once per
-  process) and read back as `[x]`. The runtime log has `android: guest
-  overlay <overlay> installed and enabled (the guest's data had
-  none|version <n>)`, `... enabled (installed, not enabled)`, `...:
-  enabled in the guest's data, kept`, `... not installed: <why>` (no
-  LatinIME, another signer) or the failure.
+The Android extension makes the four after the guest's boot completed,
+in one job on a thread of its own, through the guest's adbd over the
+board's vsock (`android/guest_adb.h`, a minimal adb client; a command
+waits for the guest in 50 ms slices that see the run's stop, and one
+longer than the adbd's maximum payload, its CNXN's, fails), in this
+order, each step with up to 3 tries of 60 s per command, 5 s apart,
+cancelled by the run's stop. Nothing is recorded on the host: the
+guest's own state says what to do, so a boot of data that has them all
+does one read of each.
+
+- each setting (`guest_settings_for()`, `ensure_guest_setting()`):
+  `settings get <namespace> <name>` first, whose one line is the guest's
+  value (`null` for a name never set: fresh data, or a data reset); only
+  where it is `null`, `settings put <namespace> <name> <value> &&
+  settings get <namespace> <name>`, whose read-back must be the value.
+  Both settings are integers: a value, a decimal integer (the runtime's
+  of a boot before, a user's), is kept; any other answer (the settings
+  tool's error line among them) fails that try. The runtime log has
+  `android: guest setting <name> = <value> (the guest's data had
+  none)`, `... the guest's data has <value>, kept` or the failure.
+  `captive_portal_mode` comes first: NetworkMonitor reads the mode when
+  Android joins a network, so a network joined before the write
+  validates with the old mode.
+- with the guest's `captive_portal_mode` 0 (written or kept; another
+  mode, set since, logs `android: guest Wi-Fi: captive_portal_mode is
+  <mode>, not 0: AndroidWifi left as it is`), the saved network
+  (`rejoin_wifi_if_disabled()`): the Wi-Fi's state and Android's
+  configured networks (`dumpsys wifi`: `Wi-Fi is <state>`,
+  WifiConfigManager's block) read; where "AndroidWifi" has
+  `mNetworkSelectionDisableReason
+  NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT` (or `_TEMPORARY`),
+  `cmd wifi connect-network AndroidWifi open` with the network's own
+  choices the command carries (`wifi_connect_command()`: `-m` where it
+  is metered, `-h` where it is hidden, `-r
+  none|persistent|non_persistent|auto` for its MAC randomization). The
+  command saves the network anew from its arguments (WifiConfigManager
+  copies a fresh configuration's BSSID, flags, carrier and subscription,
+  connect choice, BSSID allowlist, "Send device name" and Wi-Fi 7 over
+  the saved ones) and the shell becomes the network's last modifier, then
+  it enables the network and joins it as the user's choice; now
+  validated, Android joins it by itself again, once its store has the
+  enable (a run stopped within seconds, with no guest shutdown, loses it,
+  and the next boot joins it again). The network is left disabled where
+  the guest's Wi-Fi is not `enabled` (the user turned it off; turned on
+  later in that run, Android does not join the network until a later
+  boot joins it again or the user picks it), its Auto-connect is off (the
+  join would override it), it is to be treated as unmetered (no option
+  carries that), one of those other fields has a value other than the
+  command's (`SavedWifiNetwork::other_field`: the header's `BSSID: null`,
+  `HOME-PROVIDER-NETWORK: false`, `CarrierId: -1`, `SubscriptionId: -1`
+  and `SubscriptionGroup: null`, the flags `trusted` and none of
+  `restricted`, `oemPaid`, `oemPrivate`, `carrierMerged`, `meteredHint`,
+  `repeaterEnabled`, no `connect choice`, `bssidAllowlist unset`,
+  `mIsSendDhcpHostnameEnabled: true`, `setWifi7Enabled=true`), or the dump
+  lacks one of those lines. On the
+  boot that wrote the mode, a network found enabled is read once more 45
+  s later: one joined just before the write is disabled only once its
+  validation, with the old mode, fails (about 20 s after the join); the
+  join enables it, but Android does not join a network it is on anew, so
+  it validates at its next join (the next boot). The runtime log has
+  `android: guest Wi-Fi: AndroidWifi was disabled (<reason>): joined
+  again (<command>)`, `... AndroidWifi is disabled (<reason>; <why>),
+  left as it is`, `... AndroidWifi not disabled` or the failure.
+- where the host vibrates, the keyboard haptics overlay
+  (`ensure_haptics_overlay()`): one read of the guest's state (`pm path
+  com.android.inputmethod.latin`, `pm list packages --show-versioncode
+  <overlay>`, `cmd overlay list com.android.inputmethod.latin`); without
+  LatinIME it is skipped; at `kHapticsOverlayVersion` (its versionCode)
+  or later and enabled (`[x]`) it is kept; absent or older, it is
+  installed as the shell user, no root (`echo '<base64>' | base64 -d |
+  pm install -r -S <size>`: an overlay of LatinIME must share its
+  signer, so pm's refusal for different certificates, an image whose
+  LatinIME has another key, skips it); then enabled (after up to 5 s for
+  OverlayManagerService to list it: `cmd overlay enable --user 0
+  <overlay> && am force-stop com.android.inputmethod.latin`, as LatinIME
+  reads the value once per process) and read back as `[x]`. The runtime
+  log has `android: guest overlay <overlay> installed and enabled (the
+  guest's data had none|version <n>)`, `... enabled (installed, not
+  enabled)`, `...: enabled in the guest's data, kept`, `... not
+  installed: <why>` (no LatinIME, another signer) or the failure.
 
 The overlay's APK is generated output: `android/overlays/build-overlay.py`
 builds `android/overlays/latinime-haptics/` (its manifest and the one

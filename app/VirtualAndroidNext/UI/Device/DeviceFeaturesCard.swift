@@ -70,9 +70,9 @@ struct DeviceFeature: Identifiable {
                           inUse: { $0.sensors != 0 }),
             DeviceFeature(id: .network, systemImage: "wifi", title: Text("Wi-Fi network"),
                           footnote: Text("""
-                              Android's Wi-Fi reaches the internet through this \(host)'s connection. Where Google \
-                              cannot be reached, Android marks the Wi-Fi as limited; it works all the same. Off: \
-                              Android has no network.
+                              Android's Wi-Fi reaches the internet through this \(host)'s connection. Its captive \
+                              portal detection is off, so the Wi-Fi validates and stays connected also where Google \
+                              cannot be reached. Off: Android has no network.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),

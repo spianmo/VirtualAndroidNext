@@ -40,8 +40,9 @@ an audio HAL that fell back to its null sink), a capture of the host's
 tone on the microphone's input thread (and a silent capture, a short one,
 no input thread, a host microphone never on).; the
 Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
-validated or not (and another SSID, no lease, another default network, a
-cut body, an external fetch that failed, an unresolved name). The
+validated or not, wifi-validated (and another SSID, no lease, another
+default network, a cut body, an external fetch that failed, an unresolved
+name, a network not or partially validated, a captive portal mode not 0). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -760,6 +761,19 @@ def main() -> int:
                "  NetworkRequest [ LISTEN id=14, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ] ]\n")])
         expect("wifi not validated, no internet", 0, base + ["--connectivity", unvalidated],
                "validated: no")
+        # wifi-validated: VALIDATED and the guest's captive portal mode 0
+        mode0 = write(d, "captive-0.txt", "0\n")
+        expect("wifi-validated", 0, base + ["--connectivity", validated, "--want-validated", "--captive-mode", mode0],
+               "captive_portal_mode is 0")
+        expect("wifi-validated: not validated", 1, base + ["--connectivity", unvalidated, "--want-validated"],
+               "wifi-validated: the Wi-Fi network is not VALIDATED")
+        partial = write(d, "conn-p.txt", conn.replace("{caps}", "PARTIAL_CONNECTIVITY&"))
+        expect("wifi-validated: partial", 1, base + ["--connectivity", partial, "--want-validated"],
+               "not VALIDATED (PARTIAL_CONNECTIVITY)")
+        for name, text in (("null", "null\n"), ("prompt", "1\n"), ("none", "")):
+            expect(f"wifi-validated: captive_portal_mode {name}", 1,
+                   base + ["--connectivity", validated, "--want-validated", "--captive-mode",
+                           write(d, f"captive-{name}.txt", text)], "captive_portal_mode is")
         def but(opt: str, value: str) -> list[str]:
             args = list(base)
             args[args.index(opt) + 1] = value
