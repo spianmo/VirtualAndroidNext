@@ -749,9 +749,10 @@ stage_fingerprint() {
 	say "fingerprint: lock screen again: heard $heard, finger 1 unlocked it ($(touches_since "$k0") touch)"
 	[ "$(touches_since "$k0")" -eq 1 ] || fail "the host touched $(touches_since "$k0") times for one request"
 	# the runtime's one logcat in the guest, and its CPU time so far
-	lc=$(adb "ps -A -o TIME,ARGS | grep -F 'logcat -b main,system -v tag -s fingerprint-service.ranchu' | grep -v grep; true" |
-		tr -d '\r')
-	n0=$(printf '%s\n' "$lc" | grep -c logcat || true)
+	# (the process itself, not a shell that runs it)
+	lc=$(adb 'ps -A -o TIME,ARGS' | tr -d '\r' |
+		awk '$2 == "logcat" && $3 == "-b" && $4 == "main,system" && $8 == "fingerprint-service.ranchu:V"')
+	n0=$(printf '%s' "$lc" | grep -c logcat || true)
 	[ "$n0" -eq 1 ] || fail "the runtime's logcat of the fingerprint requests runs $n0 times in the guest"
 	say "fingerprint: the runtime's logcat in the guest: CPU time $(printf '%s' "$lc" | awk '{print $1}') at $(adb 'cut -d. -f1 /proc/uptime' | tr -d '\r\n') s of uptime"
 	adb 'locksettings clear --old 1111' >/dev/null
