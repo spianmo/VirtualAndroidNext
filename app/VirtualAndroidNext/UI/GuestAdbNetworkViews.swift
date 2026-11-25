@@ -207,13 +207,17 @@ struct AdbApprovalPrompt: View {
                     .accessibilityAddTraits(.isHeader)
             }
             VStack(alignment: .leading, spacing: 6) {
-                if r.name.isEmpty {
-                    Text("A computer at \(r.address) wants to control Android with adb.",
-                         comment: "ADB prompt; the computer's IP address")
-                } else {
-                    Text("\(r.name) at \(r.address) wants to control Android with adb.",
-                         comment: "ADB prompt; the computer's name (user@host) and its IP address")
+                Group {
+                    if r.name.isEmpty {
+                        Text("A computer at \(r.address) wants to control Android with adb.",
+                             comment: "ADB prompt; the computer's IP address")
+                    } else {
+                        Text("\(r.name) at \(r.address) wants to control Android with adb.",
+                             comment: "ADB prompt; the computer's name (user@host) and its IP address")
+                    }
                 }
+                // whole, on as many lines as it takes
+                .fixedSize(horizontal: false, vertical: true)
                 Text("The computer's RSA key fingerprint:")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
