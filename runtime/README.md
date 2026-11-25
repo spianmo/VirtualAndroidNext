@@ -26,8 +26,8 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`; `overlays/`: the keyboard haptics overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-audio-ring`, `runtime-net-slirp`), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -860,11 +860,14 @@ battery).
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to
     input-device vibrators when its Settings.System
     `vibrate_input_devices` is 1, and its InputManager plays only oneshot
-    and step waveforms there: prebaked effects (click, tick: touch and
-    keyboard haptic feedback), primitives and a long press's feedback
-    never reach the host, and the image's own vibrator (AOSP's example
-    HAL) drives no device (reaching the host with them would need a guest
-    change). The virtio keyboard has
+    and step waveforms there: prebaked effects (click, tick: touch haptic
+    feedback), primitives and a long press's feedback never reach the
+    host, and the image's own vibrator (AOSP's example HAL) drives no
+    device. The keyboard's key presses reach it through the keyboard
+    haptics overlay (Guest settings: LatinIME's are a 12 ms oneshot);
+    the rest of touch haptic feedback stays prebaked, as no overlay in
+    the guest's data reaches system_server's mapping of it (its resources
+    are the image's own). The virtio keyboard has
     one (EV_FF FF_RUMBLE, our kernel's `virtio_input` force feedback:
     `kernel/README.md`, `devices/README.md`), whose rumble plays and stops
     the extension turns into calls on the device models' event loop
@@ -875,22 +878,8 @@ battery).
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
     (Android's own stop at the end is no call). With `vibrate`, the
     extension sets the guest's `vibrate_input_devices` to 1 where the
-    guest's data never had it: after the guest's boot completed, on a
-    thread of its own, through the guest's adbd over the board's vsock
-    (`android/guest_adb.h`, a minimal adb client;
-    `ensure_vibrate_input_devices`), `settings get system
-    vibrate_input_devices` first; only its `null` (never set: fresh data,
-    or data reset) is followed by `settings put system
-    vibrate_input_devices 1` and a read back, and any value, a decimal
-    integer (1 set before, a user's 0), is kept, so nothing is recorded on
-    the host; any other answer (the settings tool's error line among them)
-    fails that try (up to 3 tries of 60 s per command, 5 s apart,
-    cancelled by the run's stop). It is the
-    only guest setting the runtime changes, approved by the user; no image
-    or init script is changed (a `qemu.settings.*` boot property does not
-    reach Settings.System on this image). The runtime log has
-    `android: guest setting vibrate_input_devices = 1 (the guest's data
-    had none)` or `... the guest's data has <value>, kept`.
+    guest's data never had it and installs the keyboard haptics overlay
+    where it has none (Guest settings).
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -1038,7 +1027,16 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   Linux passes queued events to the device's readers only at the next);
   a prebaked click (`prebaked 0`, touch haptic feedback) gets
   InputManager's warning that input devices do not support it (the
-  documented limit);
+  documented limit); the runtime installed and enabled the keyboard
+  haptics overlay on the fresh data (its log line; `cmd overlay list
+  com.android.inputmethod.latin` shows it `[x]`), and 4 taps on letter
+  keys of LatinIME's soft keyboard (in Settings' search field,
+  `show_ime_with_hard_keyboard` 1 for the stage, restored after; the
+  keyboard's area is its window's touchable region in `dumpsys window`,
+  and the host's calls are counted from 2 s after it showed, past the
+  vibration of its creation) are each LatinIME's 12 ms step, forwarded
+  to the input devices (`dumpsys vibrator_manager`), and a 12 ms call of
+  the host's `vibrate()`;
 - fingerprint: the guest's fingerprint HAL (`fingerprint-service.ranchu`)
   on the runtime's touches: with a PIN set (`locksettings set-pin`),
   Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`: its PIN
@@ -1075,17 +1073,28 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its kernel restarts, so the guest stops everything first).
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
-each also failing (the Wi-Fi's: another SSID, no lease, another default
-network, a cut body, a failed external fetch, an unresolved name or
+each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
+host call too few or of amplitude 0; the soft keyboard's area: its
+window's touchable region, not its whole-screen frame, and a hidden
+keyboard's bar or no region refused; the Wi-Fi's: another SSID, no
+lease, another default network, a cut body, a failed external fetch, an unresolved name or
 another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too), and the guest setting against a
-model of the guest's settings across boots (fresh data set, the next
-boot and a user's 0 kept, reset data set again, a failure sets nothing)
-and once over the vsock; `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too; a command longer than the adbd's
+maximum payload refused), the guest setting against a model of the
+guest's settings across boots (fresh data set, the next boot and a
+user's 0 kept, reset data set again, a failure sets nothing) and once
+over the vsock, and the haptics overlay against a model of the guest's
+packages and overlays across boots (fresh data installed, the embedded
+APK byte for byte, and enabled with LatinIME stopped; kept at the next
+boots; enabled where installed but not enabled; installed again over an
+older version and after a data reset; skipped without LatinIME or where
+pm refuses its signer; a failed read, install or enable leaves it to the
+next try) and once over the vsock; `runtime-haptics-overlay` (tooling)
+the embedded APK (Guest settings); `runtime-audio-ring` (unit) the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
@@ -1094,6 +1103,71 @@ host of two cameras through the guest's pipes, and its Bluetooth
 controller on the port (not where the option file gives the port a sink
 or the board has none) with its counts at the run's end; these three also
 under ThreadSanitizer on the build server.
+
+## Guest settings
+
+The guest changes the runtime makes, each approved by the user; this is
+their one list. No image, partition or init script is changed (a
+`qemu.settings.*` boot property does not reach the guest's settings on
+API 37), and nothing else is written.
+
+| Change | When | Approved | What it costs |
+|---|---|---|---|
+| Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not (also after a user's disable) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+
+The Android extension makes them after the guest's boot completed, on a
+thread of its own, through the guest's adbd over the board's vsock
+(`android/guest_adb.h`, a minimal adb client; a command waits for the
+guest in 50 ms slices that see the run's stop, and one longer than the
+adbd's maximum payload, its CNXN's, fails), in this order, each with up
+to 3 tries of 60 s per command, 5 s apart. Nothing is recorded on the
+host: the guest's own state says what to do, so a boot of data that has
+both does one read of each.
+
+- `vibrate_input_devices` (`ensure_vibrate_input_devices()`): `settings
+  get system vibrate_input_devices` first; only its `null` (never set:
+  fresh data, or a data reset) is followed by `settings put system
+  vibrate_input_devices 1` and a read back, and any value, a decimal
+  integer (1 set before, a user's 0), is kept; any other answer (the
+  settings tool's error line among them) fails that try. The runtime log
+  has `android: guest setting vibrate_input_devices = 1 (the guest's
+  data had none)`, `... the guest's data has <value>, kept` or the
+  failure.
+- the keyboard haptics overlay (`ensure_haptics_overlay()`): one read of
+  the guest's state (`pm path com.android.inputmethod.latin`, `pm list
+  packages --show-versioncode <overlay>`, `cmd overlay list
+  com.android.inputmethod.latin`); without LatinIME it is skipped; at
+  `kHapticsOverlayVersion` (its versionCode) or later and enabled (`[x]`)
+  it is kept; absent or older, it is installed as the shell user, no root
+  (`echo '<base64>' | base64 -d | pm install -r -S <size>`: an overlay of
+  LatinIME must share its signer, so pm's refusal for different
+  certificates, an image whose LatinIME has another key, skips it); then
+  enabled (after up to 5 s for OverlayManagerService to list it: `cmd
+  overlay enable --user 0 <overlay> && am force-stop
+  com.android.inputmethod.latin`, as LatinIME reads the value once per
+  process) and read back as `[x]`. The runtime log has `android: guest
+  overlay <overlay> installed and enabled (the guest's data had
+  none|version <n>)`, `... enabled (installed, not enabled)`, `...:
+  enabled in the guest's data, kept`, `... not installed: <why>` (no
+  LatinIME, another signer) or the failure.
+
+The overlay's APK is generated output: `android/overlays/build-overlay.py`
+builds `android/overlays/latinime-haptics/` (its manifest and the one
+array) with the Android SDK's build-tools (aapt2, zipalign, apksigner)
+against platform 36, signs it with APK Signature Scheme v2 alone with
+AOSP's public test key "shared" (fetched from AOSP's
+`build/target/product/security`, its two files pinned by SHA-256) and
+writes `latinime_haptics_apk.inc` (the APK's base64 and size, the
+sources' digest), which `guest_adb.cpp` includes; the build is
+reproducible (the same APK from the same sources and build-tools). A
+change of the sources is followed by the generator, and, so that guests
+with the old overlay get the new one, by a higher versionCode and
+`kHapticsOverlayVersion`. `runtime-haptics-overlay` (tooling) checks
+that the `.inc` is the generator's output of the current sources, the
+APK's stored and aligned resource table with LatinIME's value, its v2
+signature (the contents' digest and the signer's RSA signature) with the
+one pinned certificate, and the names `guest_adb.h` uses.
 
 ## The freestanding kernel (`van-kernel`)
 

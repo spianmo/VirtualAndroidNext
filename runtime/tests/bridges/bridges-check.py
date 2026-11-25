@@ -148,6 +148,22 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         marker at the guest's light sensor (guest-probe light: the guest's
         realtime) at most --within ms (default 100) after the service's record
         it served: the host's call, in the guest's own clock
+    bridges-check.py ime-frame <dumpsys window>
+        the soft keyboard's area: the IME's window (InputMethod) shown
+        (mViewVisibility=0x0) with a touchable region at least 200 pixels
+        high and wide, whose bounds it prints, "left top right bottom" (the
+        window's frame is the whole screen below the status bar; the region
+        is LatinIME's keys and suggestion strip; the hidden keyboard of a
+        hardware keyboard is a thin bar)
+    bridges-check.py keyboard-haptics <dumpsys vibrator_manager> <host lines> --before <host lines>
+                                      [--count N] [--duration MS]
+        LatinIME's key presses as the haptics overlay makes them: at least
+        --count (default 4) of VibratorManagerService's records of
+        com.android.inputmethod.latin forwarded to the input devices as a
+        Step of --duration ms (default 12), and as many of the synthetic
+        host's vibrate() calls of that duration after --before's, at an
+        amplitude of 1..255; LatinIME's prebaked clicks (its key presses
+        without the overlay) are counted and named
 """
 from __future__ import annotations
 
@@ -1339,6 +1355,78 @@ def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: st
     return rc
 
 
+def check_ime_frame(path: str) -> int:
+    """The shown soft keyboard's area (its window's touchable region) in dumpsys window."""
+    section, visible, frame, region = False, None, None, None
+    for line in read_text(path).splitlines():
+        if re.match(r"^\s+Window #\d+ Window\{[0-9a-f]+ u\d+ ", line):
+            section = bool(re.search(r" InputMethod\}:\s*$", line))
+            continue
+        if not section:
+            continue
+        m = re.search(r"\bmViewVisibility=(0x[0-9a-f]+)", line)
+        if m:
+            visible = int(m.group(1), 16) == 0
+        m = re.search(r"\bFrames: .*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", line)
+        if m:
+            frame = [int(x) for x in m.groups()]
+        # Region's toString: SkRegion((l,t,r,b)(l,t,r,b)...), SkRegion() for none
+        m = re.search(r"\btouchable region=SkRegion\(((?:\(-?\d+,-?\d+,-?\d+,-?\d+\))*)\)", line)
+        if m:
+            rects = [[int(x) for x in r] for r in re.findall(r"\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\)", m.group(1))]
+            region = ([min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects),
+                       max(r[3] for r in rects)] if rects else [])
+    if frame is None:
+        say(f"FAIL: no InputMethod window's frame in {path}")
+        return 1
+    if region is None:
+        say(f"FAIL: no touchable region of the InputMethod window in {path}")
+        return 1
+    if not visible or not region or region[3] - region[1] < 200 or region[2] - region[0] < 200:
+        say(f"FAIL: the soft keyboard is not shown (visible {visible}, frame {frame}, touchable region {region})")
+        return 1
+    print(" ".join(str(x) for x in region))
+    return 0
+
+
+LATIN_IME = "com.android.inputmethod.latin"
+
+
+def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, duration: int) -> int:
+    rc = 0
+    steps: dict[str, str] = {}
+    prebaked: dict[str, str] = {}
+    for line in read_text(dumpsys).splitlines():
+        line = line.strip()
+        m = GUEST_TIME.match(line)
+        if not m or f"| {LATIN_IME} (" not in line:
+            continue
+        at = m.group(0)
+        if "forwarded_to_input_devices" in line and f"played: Step={duration}ms" in line:
+            steps.setdefault(at, line)
+        elif "played: Prebaked=" in line:
+            prebaked.setdefault(at, line)
+    for at, line in sorted(steps.items()):
+        say(f"LatinIME at {at}: {re.sub(r' +', ' ', line)[:200]}")
+    say(f"LatinIME's records: {len(steps)} Step={duration}ms forwarded to the input devices, "
+        f"{len(prebaked)} prebaked")
+    if len(steps) < count:
+        say(f"FAIL: {len(steps)} of LatinIME's key presses forwarded as a Step of {duration} ms, not {count}"
+            + (f" ({len(prebaked)} prebaked: the overlay did not take)" if prebaked else ""))
+        rc = 1
+    calls = host_vibrations(host)[len(host_vibrations(before)):]
+    say(f"the host's vibrate() calls (ms, amplitude, marker, host realtime ms): {calls}")
+    ours = [c for c in calls if c[0] == duration]
+    if len(ours) < count:
+        say(f"FAIL: {len(ours)} host vibrations of {duration} ms, not {count}")
+        rc = 1
+    for d, a, _, _ in ours:
+        if not 1 <= a <= 255:
+            say(f"FAIL: amplitude {a} of a {d} ms vibration is not 1..255")
+            rc = 1
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="op", required=True)
@@ -1426,6 +1514,14 @@ def main() -> int:
     p.add_argument("--count", type=int, default=3)
     p.add_argument("--within", type=int, default=100)
     p.add_argument("--amplitude", type=int)
+    p = sub.add_parser("ime-frame")
+    p.add_argument("dumpsys")
+    p = sub.add_parser("keyboard-haptics")
+    p.add_argument("dumpsys")
+    p.add_argument("host")
+    p.add_argument("--before", required=True)
+    p.add_argument("--count", type=int, default=4)
+    p.add_argument("--duration", type=int, default=12)
     p = sub.add_parser("bluetooth-on")
     p.add_argument("dumpsys")
     p = sub.add_parser("bluetooth-enable")
@@ -1472,6 +1568,10 @@ def main() -> int:
         if a.op == "vibrate":
             return check_vibrate(a.dumpsys, a.host, a.probe, a.getevent, a.before, a.zone, a.duration, a.count,
                                  a.within, a.year, a.amplitude)
+        if a.op == "ime-frame":
+            return check_ime_frame(a.dumpsys)
+        if a.op == "keyboard-haptics":
+            return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1)
         if a.op == "uwb":

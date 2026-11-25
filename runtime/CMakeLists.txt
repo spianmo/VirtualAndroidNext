@@ -90,6 +90,10 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
         android/guest_adb.cpp)
+    # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
+    # by android/overlays/build-overlay.py (checked in)
+    set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/android/overlays/latinime_haptics_apk.inc")
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -655,6 +659,12 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # search activity, the waits' end when the probe ended.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
+
+# The keyboard haptics overlay's embedded APK (android/overlays/): the
+# generator's output of the current sources, its v2 signature with AOSP's
+# test key shared, the names guest_adb.h uses
+van_add_python_test(NAME runtime-haptics-overlay SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_haptics_overlay.py")
 
 # The bridges boot test's checks (tests/bridges/bridges-check.py) on
 # synthetic captures of the guest's tools, each also failing

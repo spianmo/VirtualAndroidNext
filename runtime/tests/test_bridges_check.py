@@ -29,7 +29,10 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play); the
+came more than 100 ms after the vibration, no rumble play); the soft
+keyboard's frame (and the hidden keyboard's bar, no keyboard); LatinIME's
+key presses as 12 ms steps at the host (and its prebaked clicks without
+the overlay, a call too few, one before the stage, an amplitude of 0); the
 audio stages: a guest playback whose tone reached the host's speaker
 with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
@@ -205,6 +208,38 @@ VMS_T0 = 1795491187565
 def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
     return "Recent vibrations:\n" + "".join(VMS_LINE.format(s=s).replace("forwarded_to_input_devices", status)
                                             for s in seconds)
+
+
+# LatinIME's key presses in dumpsys vibrator_manager (API 37), with the
+# haptics overlay and without it
+LATIN_STEP = ("    11-25 11:39:{s}  |   effect | forwarded_to_input_devices | duration:    12ms | start: 11:39:{s} "
+              "| end: 11:39:{s} | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:    0 | usage: TOUCH | "
+              "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: null | played: "
+              "Step=12ms(amplitude=1.00, startTime=-1) | original: Step=12ms(amplitude=-1.00, startTime=-1)\n")
+LATIN_PREBAKED = ("    11-25 11:36:{s}  |   effect | forwarded_to_input_devices | duration:     1ms | start: "
+                  "| end: 11:36:{s} | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:    0 | usage: IME | "
+                  "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: performHapticFeedback(constant=3): "
+                  "ViewRootImpl#performHapticFeedback | played: Prebaked=CLICK(MEDIUM, with fallback) | original: "
+                  "null\n")
+
+
+def ime_window(visibility: str, region: str | None, frame: str = "[0,48][720,1280]") -> str:
+    """dumpsys window's IME window (LatinIME's: its frame the whole screen
+    below the status bar, its touchable region the keys and the strip)."""
+    touchable = ("    mTouchableInsets=3 mGivenInsetsPending=false\n"
+                 f"    touchable region=SkRegion({region})\n") if region is not None else ""
+    return ("  Window #7 Window{1e2f3a4 u0 com.android.settings.intelligence/.search.SearchActivity}:\n"
+            "    mViewVisibility=0x0 mHaveFrame=true mObscured=false\n"
+            "    Frames: parent=[0,0][720,1280] display=[0,0][720,1280] frame=[0,0][720,1280] last=[0,0][720,1280]\n"
+            "  Window #8 Window{145e4de u0 InputMethod}:\n"
+            "    mOwnerUid=10112 showForAllUsers=false package=com.android.inputmethod.latin appop=NONE\n"
+            f"    mViewVisibility={visibility} mHaveFrame=true mObscured=false\n"
+            "    mGivenContentInsets=[0,610][0,0] mGivenVisibleInsets=[0,610][0,0]\n"
+            f"{touchable}"
+            f"    Frames: parent={frame} display={frame} frame={frame} last={frame} "
+            "insetsChanged=false\n"
+            "    WindowStateAnimator{58d9d29 InputMethod}:\n"
+            "  mInputMethodWindow=Window{145e4de u0 InputMethod}\n")
 
 
 def host_vibrate(calls) -> str:
@@ -587,6 +622,47 @@ def main() -> int:
         expect("vibrate, earlier calls left out", 1,
                ["vibrate", dump, host, seen, ev, *common, "--before", write(d, "before.txt", host_vibrate(calls[:1]))],
                "2 host vibrations of 300 ms")
+
+        # the soft keyboard's frame, and LatinIME's key presses as the
+        # haptics overlay makes them
+        expect("ime-frame", 0, ["ime-frame", write(d, "win-ime.txt", ime_window("0x0", "(0,658,720,1184)"))],
+               "0 658 720 1184")
+        expect("ime-frame, a region of two rectangles", 0,
+               ["ime-frame", write(d, "win-ime2.txt", ime_window("0x0", "(0,658,720,738)(0,738,720,1184)"))],
+               "0 658 720 1184")
+        expect("ime-frame, the hidden keyboard's bar", 1,
+               ["ime-frame", write(d, "win-bar.txt", ime_window("0x8", "(40,1184,680,1280)"))], "not shown")
+        expect("ime-frame, its bar shown", 1,
+               ["ime-frame", write(d, "win-bar2.txt", ime_window("0x0", "(40,1184,680,1280)"))], "not shown")
+        expect("ime-frame, an empty touchable region", 1,
+               ["ime-frame", write(d, "win-empty.txt", ime_window("0x0", ""))], "not shown")
+        expect("ime-frame, no touchable region", 1,
+               ["ime-frame", write(d, "win-noregion.txt", ime_window("0x0", None))], "no touchable region")
+        expect("ime-frame, no keyboard", 1,
+               ["ime-frame", write(d, "win-none.txt", ime_window("0x0", "(0,658,720,1184)").split("  Window #8")[0])],
+               "no InputMethod window")
+        latin = write(d, "vms-latin.txt", "Recent vibrations:\n" + LATIN_PREBAKED.format(s="47.303") +
+                      "".join(LATIN_STEP.format(s=x) for x in ("05.096", "06.471", "07.860", "09.233")) +
+                      "Aggregated vibration history:\n" + LATIN_STEP.format(s="09.233"))
+        keys = [(12, 255, 10 + i, VMS_T0 + 1000 * i) for i in range(4)]
+        before = write(d, "host-before.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)]))
+        khost = write(d, "host-keys.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)] + keys))
+        expect("keyboard-haptics", 0, ["keyboard-haptics", latin, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 1 prebaked")
+        expect("keyboard-haptics, prebaked clicks (no overlay)", 1,
+               ["keyboard-haptics", write(d, "vms-latin0.txt", "Recent vibrations:\n" + "".join(
+                   LATIN_PREBAKED.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before, "--before",
+                before], "the overlay did not take")
+        expect("keyboard-haptics, a call too few", 1,
+               ["keyboard-haptics", latin, write(d, "host-keys3.txt", host_vibrate(keys[:3])), "--before",
+                write(d, "host-none.txt", "")], "3 host vibrations of 12 ms")
+        expect("keyboard-haptics, a call before the stage", 1,
+               ["keyboard-haptics", latin, khost, "--before",
+                write(d, "host-before2.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)] + keys[:1]))],
+               "3 host vibrations of 12 ms")
+        expect("keyboard-haptics, amplitude 0", 1,
+               ["keyboard-haptics", latin, write(d, "host-keys0.txt", host_vibrate([(12, 0, 9, VMS_T0)] + keys[1:])),
+                "--before", write(d, "host-none2.txt", "")], "amplitude 0")
 
         # audio-out: the probe's playback and the host's speaker
         play_ok = write(d, "play.txt", "probe: play rate 48000 channels 2 frames 192000 xruns 0 result AAUDIO_OK\n")

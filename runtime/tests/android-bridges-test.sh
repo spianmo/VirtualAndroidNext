@@ -105,7 +105,13 @@
 #            the device's readers until the next); a prebaked click (touch haptic
 #            feedback) is not played on input devices (InputManager's
 #            warning; runtime/README.md, Host bridges: only oneshot and
-#            step waveforms reach the host)
+#            step waveforms reach the host); the keyboard haptics overlay:
+#            the runtime installed and enabled it on the fresh data (cmd
+#            overlay list: [x]), and 4 key presses on LatinIME's soft
+#            keyboard (shown in Settings' search field with
+#            show_ime_with_hard_keyboard 1, restored after) are each a
+#            12 ms step forwarded to the input devices and a 12 ms call of
+#            the host's vibrate()
 #   fingerprint
 #            the guest's fingerprint HAL (fingerprint-service.ranchu) on the
 #            runtime's touches (van_vm_fingerprint_touch, the synthetic
@@ -643,7 +649,73 @@ stage_vibrate() {
 	say "vibrate: a prebaked click: InputManager's 'not supported' warnings $n0 -> $n1"
 	[ "${n1:-0}" -gt "${n0:-0}" ] ||
 		fail "a prebaked click was not refused by the input devices: the documented limit changed"
+	keyboard_haptics
 	say "vibrate: PASS"
+}
+
+# The keyboard haptics overlay (runtime/README.md, Guest settings): the
+# runtime's install on the fresh data, then LatinIME's key presses at the
+# host as 12 ms steps
+keyboard_haptics() {
+	local t ime frame x keys=4 prev overlay=org.virtualandroidnext.latinime.haptics
+	t=$(( $(date +%s) + 180 ))
+	until grep -q "^van-rt: android: guest overlay $overlay installed and enabled (the guest's data had none)" \
+		"$logs/runtime.log"; do
+		alive
+		before "$t" || {
+			grep '^van-rt: android: guest overlay ' "$logs/runtime.log" >&2 || true
+			fail "the runtime did not install the keyboard haptics overlay"
+		}
+		sleep 2
+	done
+	grep '^van-rt: android: guest overlay ' "$logs/runtime.log" | sed 's/^van-rt: android: /android-bridges-test: /'
+	adb 'cmd overlay list com.android.inputmethod.latin' >"$out/overlays-latin.txt"
+	grep -q "^\[x\] $overlay\$" "$out/overlays-latin.txt" ||
+		fail "the overlay is not enabled: $(tr '\n' ' ' <"$out/overlays-latin.txt")"
+	# the soft keyboard with the virtio keyboard attached: the guest's
+	# setting for it, restored after the stage
+	prev=$(adb 'settings get secure show_ime_with_hard_keyboard' | tr -d '\r\n')
+	adb 'settings put secure show_ime_with_hard_keyboard 1' >/dev/null
+	adb 'am start -a com.android.settings.action.SETTINGS_SEARCH' >/dev/null
+	t=$(( $(date +%s) + 60 ))
+	ime=
+	until adb 'dumpsys window windows' >"$out/ime-window.txt" &&
+		ime=$(python3 -I -B "$check" ime-frame "$out/ime-window.txt" 2>/dev/null); do
+		alive
+		before "$t" || fail "LatinIME's soft keyboard did not show in Settings' search"
+		# the field without the focus: a tap on it
+		ui
+		tap android:id/search_src_text || true
+		sleep 3
+	done
+	read -r -a frame <<<"$ime"
+	say "vibrate: the soft keyboard at [${frame[0]},${frame[1]}][${frame[2]},${frame[3]}]"
+	# LatinIME's creation of its keyboard view vibrates once too (its emoji
+	# palette's set-up calls the key-press feedback): before the count
+	sleep 2
+	grep -a '^van-run-bridges: vibrate ' "$logs/kernel.log" >"$out/host-vibrate-keys-0.txt" || true
+	# letter keys of the second row: the area is LatinIME's suggestion
+	# strip (its top 15 %) over four rows of keys, the second 36..58 % down
+	for x in 3 4 5 6; do
+		adb "input tap $(( frame[0] + (frame[2] - frame[0]) * x / 10 )) $(( frame[1] + (frame[3] - frame[1]) * 47 / 100 ))" \
+			>/dev/null
+		sleep 1
+	done
+	sleep 1
+	adb 'dumpsys vibrator_manager' >"$out/vibrator_manager-keys.txt"
+	grep -a '^van-run-bridges: vibrate ' "$logs/kernel.log" >"$out/host-vibrate-keys.txt" || true
+	adb 'input keyevent KEYCODE_BACK; input keyevent KEYCODE_HOME' >/dev/null
+	if [ "$prev" = null ]; then
+		adb 'settings delete secure show_ime_with_hard_keyboard' >/dev/null
+	else
+		adb "settings put secure show_ime_with_hard_keyboard $prev" >/dev/null
+	fi
+	grep -a 'ResourceUtils: Find override value: resource=keypress_vibration_durations' "$logs/logcat.log" |
+		tail -n 1 | sed 's/^/android-bridges-test: /' || true
+	python3 -I -B "$check" keyboard-haptics "$out/vibrator_manager-keys.txt" "$out/host-vibrate-keys.txt" \
+		--before "$out/host-vibrate-keys-0.txt" --count "$keys" --duration 12 || fail "keyboard haptics"
+	# Settings' search took the front from Camera2: a later stage starts it again
+	camera_on=0
 }
 
 # Waits until the guest has run $1 seconds (/proc/uptime)

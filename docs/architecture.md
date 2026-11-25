@@ -286,9 +286,11 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   enable still on off when a run ends (runtime/README.md, Host bridges).
   With the host's vibration the Android extension sets the guest's
   Settings.System `vibrate_input_devices` to 1 through the guest's adbd
-  where the guest's data never had it: the only guest setting the
-  runtime changes, approved by the user (runtime/README.md, Host
-  bridges); the image itself is never changed.
+  where the guest's data never had it and installs the keyboard haptics
+  overlay (a resource overlay of LatinIME, in the guest's data) where it
+  has none: the guest changes the runtime makes, approved by the user
+  and listed in runtime/README.md, Guest settings; the image itself is
+  never changed.
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

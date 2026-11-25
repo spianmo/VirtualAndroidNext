@@ -49,11 +49,12 @@
 //
 // Vibration: with the host's vibrate(), the keyboard's rumbles (Android's
 // input-device vibrator) go to it from the device models' event loop
-// (vm_host.h, Vibrator), and once the guest's boot completed the guest's
-// Settings.System vibrate_input_devices is set to 1 through its adbd
+// (vm_host.h, Vibrator), and once the guest's boot completed, through its
+// adbd, the guest's Settings.System vibrate_input_devices is set to 1
 // where the guest's data never had it (guest_adb.h,
-// ensure_vibrate_input_devices): the only guest setting the runtime
-// changes, approved by the user.
+// ensure_vibrate_input_devices) and the keyboard haptics overlay is
+// installed and enabled where the guest has none (ensure_haptics_overlay):
+// the guest changes the runtime makes, approved by the user.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -292,8 +293,8 @@ struct State {
     std::condition_variable cv;
     bool stopping = false;
     std::thread screenshot_thread;
-    // the guest setting vibration needs, once the boot completed: wanted
-    // when the host vibrates (set at init)
+    // the guest setting and overlay vibration needs, once the boot
+    // completed: wanted when the host vibrates (set at init)
     bool settings_wanted = false;
     std::thread settings_thread;
     std::atomic<bool> settings_cancel{false};
@@ -324,41 +325,36 @@ void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uin
     p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
 }
 
-// ---- the guest setting (Settings.System vibrate_input_devices) ----
+// ---- the guest changes (vibrate_input_devices, the haptics overlay) ----
 
 constexpr int kSettingTries = 3;
 constexpr auto kSettingTimeout = std::chrono::seconds(60);
 constexpr auto kSettingRetry = std::chrono::seconds(5);
 
-// At init: whether this run sees to the guest's vibrate_input_devices
-// (the host vibrates)
+// At init: whether this run sees to the guest's vibrate_input_devices and
+// haptics overlay (the host vibrates)
 void plan_guest_settings(Runtime&)
 {
     g->settings_wanted = proc().vib_fn != nullptr;
 }
 
-// On its own thread, after the boot completed: the setting through the
-// guest's adbd where its data never had it (guest_adb.h); bounded,
-// cancelled by the run's stop
-void guest_settings_job(Runtime* rt, State* s)
+using GuestShell = van::runtime::android::GuestShell;
+
+// Up to kSettingTries tries of one change, kSettingRetry apart; false when
+// the run's stop cancelled them
+bool retry_wait(State* s, int i)
+{
+    if (i) {
+        std::unique_lock lock(s->mu);
+        s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
+    }
+    return !s->settings_cancel.load();
+}
+
+void vibrate_setting(Runtime* rt, State* s, const GuestShell& shell)
 {
     using Outcome = van::runtime::android::GuestSetting::Outcome;
-    auto* vsock = rt->board().vsock();
-    if (!vsock) {
-        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
-        return;
-    }
-    const uint32_t port = rt->config().adb_port;
-    auto shell = [vsock, port, s](const std::string& command, std::string* out, std::string* why) {
-        return van::runtime::android::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out,
-                                                  why);
-    };
-    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
-        if (i) {
-            std::unique_lock lock(s->mu);
-            s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
-            if (s->settings_cancel.load()) break;
-        }
+    for (int i = 0; i < kSettingTries && retry_wait(s, i); i++) {
         const auto r = van::runtime::android::ensure_vibrate_input_devices(shell);
         if (r.outcome == Outcome::Set) {
             rt->log("android: guest setting vibrate_input_devices = 1 (the guest's data had none)");
@@ -372,6 +368,59 @@ void guest_settings_job(Runtime* rt, State* s)
     }
     if (!s->settings_cancel.load())
         rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);
+}
+
+void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
+{
+    using Outcome = van::runtime::android::GuestOverlay::Outcome;
+    const char* name = van::runtime::android::kHapticsOverlay;
+    for (int i = 0; i < kSettingTries && retry_wait(s, i); i++) {
+        const auto r = van::runtime::android::ensure_haptics_overlay(shell);
+        switch (r.outcome) {
+        case Outcome::Installed:
+            if (r.detail.empty()) {
+                rt->log("android: guest overlay %s installed and enabled (the guest's data had none)", name);
+            } else {
+                rt->log("android: guest overlay %s installed and enabled (the guest's data had version %s)", name,
+                        r.detail.c_str());
+            }
+            return;
+        case Outcome::Enabled:
+            rt->log("android: guest overlay %s enabled (installed, not enabled)", name);
+            return;
+        case Outcome::Kept:
+            rt->log("android: guest overlay %s: enabled in the guest's data, kept", name);
+            return;
+        case Outcome::Skipped:
+            rt->log("android: guest overlay %s not installed: %s", name, r.detail.c_str());
+            return;
+        case Outcome::Failed:
+            rt->log("android: guest overlay %s: try %d: %s", name, i + 1, r.detail.c_str());
+            break;
+        }
+    }
+    if (!s->settings_cancel.load())
+        rt->log("android: guest overlay %s: not installed after %d tries", name, kSettingTries);
+}
+
+// On its own thread, after the boot completed: the setting, then the
+// overlay, through the guest's adbd where its data calls for them
+// (guest_adb.h); bounded, cancelled by the run's stop
+void guest_settings_job(Runtime* rt, State* s)
+{
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
+        rt->log("android: guest overlay %s: no vsock, not installed", van::runtime::android::kHapticsOverlay);
+        return;
+    }
+    const uint32_t port = rt->config().adb_port;
+    auto shell = [vsock, port, s](const std::string& command, std::string* out, std::string* why) {
+        return van::runtime::android::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out,
+                                                  why);
+    };
+    vibrate_setting(rt, s, shell);
+    haptics_overlay(rt, s, shell);
 }
 
 // The guest's boot completed (on a vCPU with the pipe lock held): the
