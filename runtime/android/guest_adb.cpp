@@ -3,7 +3,9 @@
 // The guest's adbd over the board's vsock (guest_adb.h).
 #include "guest_adb.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -256,6 +258,15 @@ std::string one_line(std::string s)
     return s;
 }
 
+// A value of the setting: a decimal integer (the tool's error lines are not)
+bool integer_value(const std::string& s)
+{
+    const size_t digits = s.size() - (!s.empty() && s[0] == '-');
+    return digits >= 1 && digits <= 10 &&
+           std::all_of(s.end() - static_cast<std::ptrdiff_t>(digits), s.end(),
+                       [](char c) { return c >= '0' && c <= '9'; });
+}
+
 }  // namespace
 
 GuestSetting ensure_vibrate_input_devices(const GuestShell& shell)
@@ -271,9 +282,13 @@ GuestSetting ensure_vibrate_input_devices(const GuestShell& shell)
         r.detail = "reading it gave '" + out.substr(0, 64) + "'";
         return r;
     }
-    if (out != "null") {
+    if (integer_value(out)) {
         r.outcome = GuestSetting::Outcome::Kept;
         r.detail = out;
+        return r;
+    }
+    if (out != "null") {
+        r.detail = "reading it gave '" + out + "'";
         return r;
     }
     if (!shell(kVibrateSet, &out, &why)) {

@@ -881,9 +881,11 @@ battery).
     `ensure_vibrate_input_devices`), `settings get system
     vibrate_input_devices` first; only its `null` (never set: fresh data,
     or data reset) is followed by `settings put system
-    vibrate_input_devices 1` and a read back, and any value (1 set before,
-    a user's 0) is kept, so nothing is recorded on the host (up to 3 tries
-    of 60 s per command, 5 s apart, cancelled by the run's stop). It is the
+    vibrate_input_devices 1` and a read back, and any value, a decimal
+    integer (1 set before, a user's 0), is kept, so nothing is recorded on
+    the host; any other answer (the settings tool's error line among them)
+    fails that try (up to 3 tries of 60 s per command, 5 s apart,
+    cancelled by the run's stop). It is the
     only guest setting the runtime changes, approved by the user; no image
     or init script is changed (a `qemu.settings.*` boot property does not
     reach Settings.System on this image). The runtime log has

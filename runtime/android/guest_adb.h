@@ -102,9 +102,11 @@ bool guest_shell(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::
 // Settings.System vibrate_input_devices where the guest's data never had
 // it: the guest's settings read it first and answer "null" for a name
 // never set (fresh data, or data reset); then it is set to 1 and read
-// back. Any value it has (1 set before, a user's 0) is kept, so nothing
-// is recorded on the host. shell runs one command in the guest (its
-// output; false with the reason when it did not run).
+// back. Any value it has, a decimal integer (1 set before, a user's 0),
+// is kept, so nothing is recorded on the host; any other answer (the
+// tool's error line among them) fails, to be tried again. shell runs one
+// command in the guest (its output; false with the reason when it did
+// not run).
 inline constexpr const char* kVibrateGet = "settings get system vibrate_input_devices";
 inline constexpr const char* kVibrateSet =
     "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";

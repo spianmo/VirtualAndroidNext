@@ -374,12 +374,26 @@ TEST(vibrate_setting_once_per_data)
     r = refused.boot();
     CHECK(r.outcome == Outcome::Failed && r.detail.find("setting it gave 'Error") == 0);
     CHECK(refused.value == "null");
-    // output that is not one value: nothing set
-    for (const char* says : {"", "\n", "1\n0\n", "cmd: Can't find service: settings\nnull\n"}) {
+    // output that is not one value, or one line that is no integer (the
+    // settings tool's errors): nothing set, the next boot tries again
+    for (const char* says : {"", "\n", "1\n0\n", "cmd: Can't find service: settings\nnull\n",
+                             "cmd: Can't find service: settings\n", "Exception occurred while executing 'get':\n",
+                             "-\n", "1x\n", "12345678901\n", "true\n"}) {
         GuestSettings odd;
         odd.get_says = says;
         r = odd.boot();
         CHECK(r.outcome == Outcome::Failed && odd.commands.size() == 1u && odd.value == "null");
+        if (r.outcome != Outcome::Failed) std::fprintf(stderr, "get said '%s': not failed\n", says);
+        odd.get_says.reset();
+        r = odd.boot();
+        CHECK(r.outcome == Outcome::Set && odd.value == "1");
+    }
+    // a decimal integer the user stored: kept
+    for (const char* v : {"2", "-1", "0\r"}) {
+        GuestSettings stored;
+        stored.get_says = std::string(v) + "\n";
+        r = stored.boot();
+        CHECK(r.outcome == Outcome::Kept && stored.commands.size() == 1u);
     }
 }
 
