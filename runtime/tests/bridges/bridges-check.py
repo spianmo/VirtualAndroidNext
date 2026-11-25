@@ -149,9 +149,12 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         realtime) at most --within ms (default 100) after the service's record
         it served: the host's call, in the guest's own clock
     bridges-check.py ime-frame <dumpsys window>
-        the soft keyboard's window (InputMethod) shown (mViewVisibility=0x0)
-        at least 200 pixels high: its frame "left top right bottom" (the
-        hidden keyboard of a hardware keyboard is the IME's thin bar)
+        the soft keyboard's area: the IME's window (InputMethod) shown
+        (mViewVisibility=0x0) with a touchable region at least 200 pixels
+        high and wide, whose bounds it prints, "left top right bottom" (the
+        window's frame is the whole screen below the status bar; the region
+        is LatinIME's keys and suggestion strip; the hidden keyboard of a
+        hardware keyboard is a thin bar)
     bridges-check.py keyboard-haptics <dumpsys vibrator_manager> <host lines> --before <host lines>
                                       [--count N] [--duration MS]
         LatinIME's key presses as the haptics overlay makes them: at least
@@ -1353,8 +1356,8 @@ def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: st
 
 
 def check_ime_frame(path: str) -> int:
-    """The shown soft keyboard's frame in dumpsys window."""
-    section, visible, frame = False, None, None
+    """The shown soft keyboard's area (its window's touchable region) in dumpsys window."""
+    section, visible, frame, region = False, None, None, None
     for line in read_text(path).splitlines():
         if re.match(r"^\s+Window #\d+ Window\{[0-9a-f]+ u\d+ ", line):
             section = bool(re.search(r" InputMethod\}:\s*$", line))
@@ -1366,15 +1369,23 @@ def check_ime_frame(path: str) -> int:
             visible = int(m.group(1), 16) == 0
         m = re.search(r"\bFrames: .*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", line)
         if m:
-            frame = tuple(int(x) for x in m.groups())
+            frame = [int(x) for x in m.groups()]
+        # Region's toString: SkRegion((l,t,r,b)(l,t,r,b)...), SkRegion() for none
+        m = re.search(r"\btouchable region=SkRegion\(((?:\(-?\d+,-?\d+,-?\d+,-?\d+\))*)\)", line)
+        if m:
+            rects = [[int(x) for x in r] for r in re.findall(r"\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\)", m.group(1))]
+            region = ([min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects),
+                       max(r[3] for r in rects)] if rects else [])
     if frame is None:
         say(f"FAIL: no InputMethod window's frame in {path}")
         return 1
-    left, top, right, bottom = frame
-    if not visible or bottom - top < 200 or right - left < 200:
-        say(f"FAIL: the soft keyboard is not shown (visible {visible}, frame {list(frame)})")
+    if region is None:
+        say(f"FAIL: no touchable region of the InputMethod window in {path}")
         return 1
-    print(f"{left} {top} {right} {bottom}")
+    if not visible or not region or region[3] - region[1] < 200 or region[2] - region[0] < 200:
+        say(f"FAIL: the soft keyboard is not shown (visible {visible}, frame {frame}, touchable region {region})")
+        return 1
+    print(" ".join(str(x) for x in region))
     return 0
 
 

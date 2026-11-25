@@ -6,7 +6,7 @@
 // key "shared", certificate SHA-256 28bbfe4a7b97e74681dc55c2fbb6ccb8
 // d6c74963733f6af6ae74d8c3a6e879fd; APK SHA-256 472ba4b4ed910a2badf70bf1c2a58375
 // cd1b0b366e004f291528d838a6fb5254; sources SHA-256
-// 5e2f7ec8d490aaf48098b1649eb1925ca26de6a1dd97d8796a77db49bfc6fbb1.
+// 4c84de30177c2fbd19391b5eaf46092df0026d00e73e59fc8e599876dec7fcf0.
 inline constexpr size_t kHapticsOverlayApkSize = 8339;
 inline constexpr char kHapticsOverlayApkBase64[] =
     "UEsDBAAAAAAIAAAAIQBRLwJGFAIAAHQFAAATAAAAQW5kcm9pZE1hbmlmZXN0LnhtbJWTwW7TQBCG"

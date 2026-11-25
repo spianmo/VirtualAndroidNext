@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-<!-- The keyboard haptics overlay (runtime/README.md, Host bridges): a
+<!-- The keyboard haptics overlay (runtime/README.md, Guest settings): a
      resource overlay of LatinIME that the runtime installs into the guest's
      /data. build-overlay.py makes its APK; versionCode is
      kHapticsOverlayVersion (guest_adb.h). -->

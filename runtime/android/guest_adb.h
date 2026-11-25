@@ -10,7 +10,7 @@
 // maximum payload, its CNXN's arg1), the device's OKAY, WRTE of the output
 // (each answered with OKAY) and CLSE.
 //
-// The guest changes the runtime makes (runtime/README.md, Host bridges):
+// The guest changes the runtime makes (runtime/README.md, Guest settings):
 // the guest setting ensure_vibrate_input_devices() and the keyboard
 // haptics overlay ensure_haptics_overlay().
 #pragma once

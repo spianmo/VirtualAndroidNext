@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The keyboard haptics overlay's APK (runtime/README.md, Host bridges).
+"""The keyboard haptics overlay's APK (runtime/README.md, Guest settings).
 
     build-overlay.py [--sdk DIR] [--keys DIR] [--out FILE]
 
@@ -12,8 +12,8 @@ test-keys images, which an overlay of it must share), checks it with
 apksigner, and writes latinime_haptics_apk.inc (its size and base64), which
 android/guest_adb.cpp includes. The key's two files come from AOSP (or
 --keys DIR with shared.pk8 and shared.x509.pem), each checked against its
-pinned SHA-256 (curl, the environment's proxy). Generated output: change this script or the sources, never
-the .inc. Every tool runs under a timeout; nothing reads stdin.
+pinned SHA-256 (curl, the environment's proxy). Generated output: change this
+script or the sources, never the .inc. Every tool runs under a timeout; nothing reads stdin.
 """
 from __future__ import annotations
 

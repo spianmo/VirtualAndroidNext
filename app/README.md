@@ -654,7 +654,8 @@ to the run in progress.
   duration, `VibrationEffect.createOneShot` and `createWaveform` of
   steps, notifications' and alarms' patterns, the charging ramp) and,
   through the overlay, the key presses of the guest's soft keyboard (12
-  ms at full amplitude). What does not: the rest of touch haptic feedback
+  ms at full amplitude; also once when the keyboard's process first shows
+  it). What does not: the rest of touch haptic feedback
   (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
   and double click of taps, navigation buttons and a long press), haptic
   primitives (`VibrationEffect.Composition`) and anything while the user

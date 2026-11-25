@@ -690,10 +690,14 @@ keyboard_haptics() {
 	done
 	read -r -a frame <<<"$ime"
 	say "vibrate: the soft keyboard at [${frame[0]},${frame[1]}][${frame[2]},${frame[3]}]"
+	# LatinIME's creation of its keyboard view vibrates once too (its emoji
+	# palette's set-up calls the key-press feedback): before the count
+	sleep 2
 	grep -a '^van-run-bridges: vibrate ' "$logs/kernel.log" >"$out/host-vibrate-keys-0.txt" || true
-	# letter keys: the second row (a 4-row keyboard under the suggestion strip)
+	# letter keys of the second row: the area is LatinIME's suggestion
+	# strip (its top 15 %) over four rows of keys, the second 36..58 % down
 	for x in 3 4 5 6; do
-		adb "input tap $(( frame[0] + (frame[2] - frame[0]) * x / 10 )) $(( frame[1] + (frame[3] - frame[1]) * 3 / 10 ))" \
+		adb "input tap $(( frame[0] + (frame[2] - frame[0]) * x / 10 )) $(( frame[1] + (frame[3] - frame[1]) * 47 / 100 ))" \
 			>/dev/null
 		sleep 1
 	done

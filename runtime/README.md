@@ -964,11 +964,14 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   InputManager's warning that input devices do not support it (the
   documented limit); the runtime installed and enabled the keyboard
   haptics overlay on the fresh data (its log line; `cmd overlay list
-  com.android.inputmethod.latin` shows it `[x]`), and 4 taps on LatinIME's
-  soft keyboard (in Settings' search field, `show_ime_with_hard_keyboard`
-  1 for the stage, restored after) are each LatinIME's 12 ms step,
-  forwarded to the input devices (`dumpsys vibrator_manager`), and a
-  12 ms call of the host's `vibrate()`;
+  com.android.inputmethod.latin` shows it `[x]`), and 4 taps on letter
+  keys of LatinIME's soft keyboard (in Settings' search field,
+  `show_ime_with_hard_keyboard` 1 for the stage, restored after; the
+  keyboard's area is its window's touchable region in `dumpsys window`,
+  and the host's calls are counted from 2 s after it showed, past the
+  vibration of its creation) are each LatinIME's 12 ms step, forwarded
+  to the input devices (`dumpsys vibrator_manager`), and a 12 ms call of
+  the host's `vibrate()`;
 - fingerprint: the guest's fingerprint HAL (`fingerprint-service.ranchu`)
   on the runtime's touches: with a PIN set (`locksettings set-pin`),
   Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`: its PIN
@@ -1006,8 +1009,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
-host call too few or of amplitude 0; the Wi-Fi's: another SSID, no lease, another default
-network, a cut body, a failed external fetch, an unresolved name or
+host call too few or of amplitude 0; the soft keyboard's area: its
+window's touchable region, not its whole-screen frame, and a hidden
+keyboard's bar or no region refused; the Wi-Fi's: another SSID, no
+lease, another default network, a cut body, a failed external fetch, an unresolved name or
 another address; a `VALIDATED` of a request is not the network's); `runtime-vm-host` (unit) checks `copy_host()` (a
 version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
@@ -1044,7 +1049,7 @@ API 37), and nothing else is written.
 | Change | When | Approved | What it costs |
 |---|---|---|---|
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
-| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not (also after a user's disable) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none or an older version, enabled wherever it is not (also after a user's disable) | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME is stopped once after an install or enable (a keyboard shown just then closes) |
 
 The Android extension makes them after the guest's boot completed, on a
 thread of its own, through the guest's adbd over the board's vsock

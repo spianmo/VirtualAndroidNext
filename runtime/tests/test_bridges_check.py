@@ -223,14 +223,20 @@ LATIN_PREBAKED = ("    11-25 11:36:{s}  |   effect | forwarded_to_input_devices 
                   "null\n")
 
 
-def ime_window(visibility: str, frame: str) -> str:
+def ime_window(visibility: str, region: str | None, frame: str = "[0,48][720,1280]") -> str:
+    """dumpsys window's IME window (LatinIME's: its frame the whole screen
+    below the status bar, its touchable region the keys and the strip)."""
+    touchable = ("    mTouchableInsets=3 mGivenInsetsPending=false\n"
+                 f"    touchable region=SkRegion({region})\n") if region is not None else ""
     return ("  Window #7 Window{1e2f3a4 u0 com.android.settings.intelligence/.search.SearchActivity}:\n"
             "    mViewVisibility=0x0 mHaveFrame=true mObscured=false\n"
             "    Frames: parent=[0,0][720,1280] display=[0,0][720,1280] frame=[0,0][720,1280] last=[0,0][720,1280]\n"
             "  Window #8 Window{145e4de u0 InputMethod}:\n"
             "    mOwnerUid=10112 showForAllUsers=false package=com.android.inputmethod.latin appop=NONE\n"
             f"    mViewVisibility={visibility} mHaveFrame=true mObscured=false\n"
-            f"    Frames: parent=[0,0][720,1280] display=[0,0][720,1280] frame={frame} last={frame} "
+            "    mGivenContentInsets=[0,610][0,0] mGivenVisibleInsets=[0,610][0,0]\n"
+            f"{touchable}"
+            f"    Frames: parent={frame} display={frame} frame={frame} last={frame} "
             "insetsChanged=false\n"
             "    WindowStateAnimator{58d9d29 InputMethod}:\n"
             "  mInputMethodWindow=Window{145e4de u0 InputMethod}\n")
@@ -619,14 +625,21 @@ def main() -> int:
 
         # the soft keyboard's frame, and LatinIME's key presses as the
         # haptics overlay makes them
-        expect("ime-frame", 0, ["ime-frame", write(d, "win-ime.txt", ime_window("0x0", "[0,790][720,1280]"))],
-               "0 790 720 1280")
+        expect("ime-frame", 0, ["ime-frame", write(d, "win-ime.txt", ime_window("0x0", "(0,658,720,1184)"))],
+               "0 658 720 1184")
+        expect("ime-frame, a region of two rectangles", 0,
+               ["ime-frame", write(d, "win-ime2.txt", ime_window("0x0", "(0,658,720,738)(0,738,720,1184)"))],
+               "0 658 720 1184")
         expect("ime-frame, the hidden keyboard's bar", 1,
-               ["ime-frame", write(d, "win-bar.txt", ime_window("0x8", "[40,1184][680,1280]"))], "not shown")
+               ["ime-frame", write(d, "win-bar.txt", ime_window("0x8", "(40,1184,680,1280)"))], "not shown")
         expect("ime-frame, its bar shown", 1,
-               ["ime-frame", write(d, "win-bar2.txt", ime_window("0x0", "[40,1184][680,1280]"))], "not shown")
+               ["ime-frame", write(d, "win-bar2.txt", ime_window("0x0", "(40,1184,680,1280)"))], "not shown")
+        expect("ime-frame, an empty touchable region", 1,
+               ["ime-frame", write(d, "win-empty.txt", ime_window("0x0", ""))], "not shown")
+        expect("ime-frame, no touchable region", 1,
+               ["ime-frame", write(d, "win-noregion.txt", ime_window("0x0", None))], "no touchable region")
         expect("ime-frame, no keyboard", 1,
-               ["ime-frame", write(d, "win-none.txt", ime_window("0x0", "[0,0][720,1280]").split("  Window #8")[0])],
+               ["ime-frame", write(d, "win-none.txt", ime_window("0x0", "(0,658,720,1184)").split("  Window #8")[0])],
                "no InputMethod window")
         latin = write(d, "vms-latin.txt", "Recent vibrations:\n" + LATIN_PREBAKED.format(s="47.303") +
                       "".join(LATIN_STEP.format(s=x) for x in ("05.096", "06.471", "07.860", "09.233")) +
