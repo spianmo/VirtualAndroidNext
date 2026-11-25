@@ -14,6 +14,31 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         /// the shell user may not read it (another app's data, /data)
         case noAccess
         case cancelled
+        /// another operation on the guest's files runs
+        case busy
+        /// the storage does not take the name (GuestPath.refusedCharacters)
+        case refusedName
+        /// a name or path over the guest's limits
+        case tooLong
+        /// something of that name is there
+        case exists
+        /// nothing is there
+        case notFound
+        /// the guest does not allow it (Permission denied, a read-only file system)
+        case notPermitted
+        /// a file where a folder was meant
+        case notAFolder
+        /// a folder where a file was meant
+        case notAFile
+        /// part of a folder stayed (a delete)
+        case partlyRemoved
+        /// the guest did not answer, or closed its end
+        case noAnswer
+        /// this device's file could not be read, or written
+        case hostRead, hostWrite
+        /// anything else of the runtime's or the guest's (reason: its words)
+        case guest
+        /// the app's own words (reason, already in the user's language)
         case other
     }
 
@@ -26,14 +51,41 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         self.reason = reason
     }
 
-    /// The runtime's reason, sorted into its kind
+    /// The runtime's reason (English, or the guest tools' words), sorted
+    /// into its kind
     init(runtime reason: String) {
+        self.init(Self.kind(of: reason), reason)
+    }
+
+    static func kind(of reason: String) -> Kind {
+        let lower = reason.lowercased()
+        func has(_ words: String...) -> Bool { words.contains { lower.contains($0) } }
         switch reason {
-        case "the guest is not running", "the guest's adbd is not listening yet": self.init(.notRunning, reason)
-        case "no access": self.init(.noAccess, reason)
-        case "cancelled", "the guest stopped": self.init(.cancelled, reason)
-        default: self.init(.other, reason)
+        case "the guest is not running", "the guest's adbd is not listening yet": return .notRunning
+        case "no access": return .noAccess
+        case "cancelled", "the guest stopped": return .cancelled
+        case "another file operation of the guest is still running": return .busy
+        case "the storage refused the name": return .refusedName
+        case "already exists", "a folder has that name": return .exists
+        case "no such file or folder": return .notFound
+        case "not permitted": return .notPermitted
+        case "not a folder": return .notAFolder
+        case "not a file", "a folder": return .notAFile
+        default: break
         }
+        if has("some of it could not be removed") { return .partlyRemoved }
+        if has("too long", "a path over 1024 bytes") { return .tooLong }
+        if has("the guest did not answer", "closed the connection", "closed the stream", "the guest's vsock",
+               "malformed", "gave no exit status") { return .noAnswer }
+        if has("cannot open the host file", "reading the host file", "the host file is not a regular file",
+               "cannot open the apk", "the apk is not a regular file") { return .hostRead }
+        if has("cannot write the host file", "writing the host file", "renaming the host file") { return .hostWrite }
+        if has("file exists") { return .exists }
+        if has("no such file or directory") { return .notFound }
+        if has("permission denied", "operation not permitted", "read-only file system") { return .notPermitted }
+        if has("not a directory") { return .notAFolder }
+        if has("is a directory") { return .notAFile }
+        return .guest
     }
 
     var errorDescription: String? {
@@ -41,8 +93,36 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         case .notRunning: String(localized: "Android is not running.")
         case .noAccess: String(localized: "No access to this folder.")
         case .cancelled: String(localized: "Cancelled.")
+        case .busy: String(localized: "Android is busy with another copy. Try again once it ends.")
+        case .refusedName: GuestPath.refusedNameText
+        case .tooLong: String(localized: "The name or its folder's path is too long for Android.")
+        case .exists: String(localized: "An item of that name is already there.")
+        case .notFound: String(localized: "The item is no longer there.")
+        case .notPermitted: String(localized: "Android does not allow this here.")
+        case .notAFolder: String(localized: "This is a file, not a folder.")
+        case .notAFile: String(localized: "This is a folder, not a file.")
+        case .partlyRemoved: String(localized: "Some of it could not be deleted.")
+        case .noAnswer: String(localized: "Android did not answer. Try again.")
+        case .hostRead: String(localized: "The file on this device cannot be read.")
+        case .hostWrite: String(localized: "The file could not be saved on this device.")
+        case .guest: String(localized: "Android could not do it.")
         case .other: reason
         }
+    }
+
+    /// The runtime's or the guest's own words, as a detail line under the
+    /// description (nil where the description says it all)
+    var detail: String? {
+        switch kind {
+        case .other, .notRunning, .noAccess, .cancelled, .busy, .refusedName: nil
+        default: reason.isEmpty ? nil : reason
+        }
+    }
+
+    /// The description and the detail, for an alert's message
+    var fullText: String {
+        guard let detail else { return localizedDescription }
+        return localizedDescription + "\n" + detail
     }
 }
 
@@ -70,13 +150,24 @@ struct GuestInstallResult: Equatable, Sendable {
     /// The outcome in the user's words
     var text: String {
         if installed {
-            let name = package.isEmpty ? String(localized: "The app") : package
-            return version.isEmpty ? String(localized: "\(name) is installed.")
-                : String(localized: "\(name) \(version) is installed.")
+            if package.isEmpty { return String(localized: "The app is installed.") }
+            return version.isEmpty ? String(localized: "\(package) is installed.")
+                : String(localized: "\(package) (version \(version)) is installed.")
         }
         if let words = GuestInstallText.failure(code: code) { return words }
         return GuestInstallText.failure(message: message)
     }
+
+    /// The installer's own words under a failure (its code, else its text),
+    /// nil for an install
+    var detail: String? {
+        guard !installed else { return nil }
+        if !code.isEmpty { return code }
+        return message.isEmpty ? nil : message
+    }
+
+    /// Android compiles it later: it starts slowly until then
+    var slowStart: Bool { installed && dexopt == "run-from-apk" }
 }
 
 protocol GuestFileService: Sendable {

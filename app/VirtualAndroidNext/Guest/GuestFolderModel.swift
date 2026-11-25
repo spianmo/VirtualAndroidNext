@@ -23,6 +23,27 @@ private func guestListing(_ service: any GuestFileService, _ folder: String) asy
     }
 }
 
+/// What the browser tells the user: a title (what failed) and why, with
+/// the guest's own words as a detail line
+struct GuestNotice: Equatable, Sendable {
+    var title: String
+    var message: String
+    var detail: String?
+
+    init(_ title: String, _ message: String, detail: String? = nil) {
+        self.title = title
+        self.message = message
+        self.detail = detail
+    }
+
+    init(_ title: String, _ error: GuestFileError) {
+        self.init(title, error.localizedDescription, detail: error.detail)
+    }
+
+    /// The message and the detail, for an alert
+    var text: String { detail.map { message + "\n" + $0 } ?? message }
+}
+
 /// Tasks that end with their owner (deinit, any thread)
 final class GuestTaskBag: @unchecked Sendable {
     private let lock = NSLock()
@@ -90,7 +111,7 @@ final class GuestFolderModel: ObservableObject {
     /// An import or an export in progress
     @Published private(set) var transfer: GuestTransfer?
     /// What to tell the user (an operation's failure)
-    @Published var notice: String?
+    @Published var notice: GuestNotice?
 
     private let defaults: UserDefaults
     private let bag = GuestTaskBag()
@@ -187,18 +208,26 @@ final class GuestFolderModel: ObservableObject {
 
     // ---- the operations ----
 
+    /// Why a name cannot be used, nil when it can
+    private func nameProblem(_ name: String) -> String? {
+        if GuestPath.validName(name) { return nil }
+        if !name.isEmpty, GuestPath.hasRefusedCharacters(name) { return GuestPath.refusedNameText }
+        return String(localized: "That name cannot be used.")
+    }
+
     /// A new folder in this one; false (with the notice) when it failed
     func makeFolder(named name: String) async -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard GuestPath.validName(name) else {
-            notice = String(localized: "That name cannot be used.")
+        let title = String(localized: "The folder was not created")
+        if let problem = nameProblem(name) {
+            notice = GuestNotice(title, problem)
             return false
         }
         if listed.contains(where: { $0.name.lowercased() == name.lowercased() }) {
-            notice = String(localized: "An item named “\(name)” already exists.")
+            notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform { try await self.service.makeFolder(GuestPath.join(self.folder, name)) }
+        let ok = await perform(title) { try await self.service.makeFolder(GuestPath.join(self.folder, name)) }
         await reload()
         return ok
     }
@@ -206,20 +235,21 @@ final class GuestFolderModel: ObservableObject {
     func rename(_ entry: GuestFileEntry, to newName: String) async -> Bool {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard name != entry.name else { return true }
+        let title = String(localized: "“\(entry.name)” was not renamed")
         guard entry.exactName else {
-            notice = String(localized: "This name has characters the app cannot pass on.")
+            notice = GuestNotice(title, String(localized: "This name has characters the app cannot pass on."))
             return false
         }
-        guard GuestPath.validName(name) else {
-            notice = String(localized: "That name cannot be used.")
+        if let problem = nameProblem(name) {
+            notice = GuestNotice(title, problem)
             return false
         }
         // another item of that name (a change of case alone is allowed)
         if listed.contains(where: { $0.id != entry.id && $0.name.lowercased() == name.lowercased() }) {
-            notice = String(localized: "An item named “\(name)” already exists.")
+            notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform { try await self.service.rename(entry.path, to: GuestPath.join(entry.folder, name)) }
+        let ok = await perform(title) { try await self.service.rename(entry.path, to: GuestPath.join(entry.folder, name)) }
         await reload()
         return ok
     }
@@ -227,21 +257,22 @@ final class GuestFolderModel: ObservableObject {
     /// Removes the entries (folders with everything in them)
     func delete(_ entries: [GuestFileEntry]) async {
         for e in entries where e.exactName {
-            if !(await perform({ try await self.service.remove(e.path) })) { break }
+            let title = String(localized: "“\(e.name)” was not deleted")
+            if !(await perform(title, { try await self.service.remove(e.path) })) { break }
         }
         selection.subtract(entries.map(\.id))
         if selection.isEmpty { selecting = false }
         await reload()
     }
 
-    /// An operation's failure becomes the notice
-    private func perform(_ body: @escaping () async throws -> Void) async -> Bool {
+    /// An operation's failure becomes the notice (under title)
+    private func perform(_ title: String, _ body: @escaping () async throws -> Void) async -> Bool {
         do {
             try await body()
             return true
         } catch {
             let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-            if e.kind != .cancelled { notice = e.localizedDescription }
+            if e.kind != .cancelled { notice = GuestNotice(title, e) }
             return false
         }
     }
@@ -249,9 +280,10 @@ final class GuestFolderModel: ObservableObject {
     // ---- import, export ----
 
     /// Copies the host's files into this folder, each under a name the
-    /// folder does not have yet; `scoped`: security-scoped URLs (a
-    /// document picker's), accessed while each is copied. The copy holds
-    /// the model weakly: its release cancels it.
+    /// folder does not have yet and the storage takes (its refused
+    /// characters as "_"), each listed once it is in; `scoped`:
+    /// security-scoped URLs (a document picker's), accessed while each is
+    /// copied. The copy holds the model weakly: its release cancels it.
     func importFiles(_ urls: [URL], scoped: Bool) {
         guard transfer == nil, !urls.isEmpty else { return }
         let folder = folder
@@ -263,27 +295,38 @@ final class GuestFolderModel: ObservableObject {
             if let fresh = try? await service.list(folder) { taken = Set(fresh.map(\.name)) }
             for (i, url) in urls.enumerated() {
                 if Task.isCancelled { break }
-                let name = GuestFileNames.unique(url.lastPathComponent, taken: taken)
+                let name = GuestFileNames.unique(GuestPath.storageName(url.lastPathComponent), taken: taken)
                 taken.insert(name)
                 guard let progress = self?.begin(GuestTransfer(kind: .importing, name: name, index: i + 1,
                                                                count: urls.count)) else { break }
                 let access = scoped && url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let path = GuestPath.join(folder, name)
                 do {
                     try await GuestHostFiles.materialize(url)
-                    try await service.push(url, to: GuestPath.join(folder, name), progress: progress)
+                    try await service.push(url, to: path, progress: progress)
                 } catch {
                     let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
                     if e.kind != .cancelled {
-                        self?.notice = String(localized: "“\(name)” was not imported: \(e.localizedDescription)")
+                        self?.notice = GuestNotice(String(localized: "“\(name)” was not imported"), e)
                     }
                     break
                 }
+                // listed now (the rest still to come)
+                if let entry = try? await service.stat(path) { self?.arrived(entry, in: folder) }
             }
             guard let self else { return }
             self.transfer = nil
             await self.reload()
         }
+    }
+
+    /// An imported file in the listing (its folder still shown)
+    private func arrived(_ entry: GuestFileEntry, in folder: String) {
+        guard folder == self.folder else { return }
+        var entries = listed.filter { $0.id != entry.id }
+        entries.append(entry)
+        listed = entries
     }
 
     /// The transfer's next file shown; its progress callback
@@ -299,14 +342,19 @@ final class GuestFolderModel: ObservableObject {
         let dir = GuestHostFiles.exportDirectory()
         let result: [URL]? = await withCheckedContinuation { (c: CheckedContinuation<[URL]?, Never>) in
             startTransfer {
+                var failed = ""
                 do {
                     var urls: [URL] = []
                     for (i, e) in entries.enumerated() {
+                        failed = e.name
                         guard e.exactName else { throw GuestFileError(.other, String(localized: "This name has characters the app cannot pass on.")) }
                         self.transfer = GuestTransfer(kind: .exporting, name: e.name, index: i + 1, count: entries.count)
                         if e.kind == .folder {
                             urls.append(try await self.exportFolder(e, into: dir))
                         } else {
+                            guard GuestHostFiles.room(for: e.size) else {
+                                throw GuestFileError(.other, String(localized: "This device has not enough free space for a copy of it."))
+                            }
                             let out = dir.appendingPathComponent(e.name)
                             try await self.service.pull(e.path, to: out, progress: self.progress())
                             urls.append(out)
@@ -316,8 +364,12 @@ final class GuestFolderModel: ObservableObject {
                     c.resume(returning: urls)
                 } catch {
                     self.transfer = nil
+                    // nothing of a failed or cancelled export stays
+                    try? FileManager.default.removeItem(at: dir)
                     let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-                    if e.kind != .cancelled { self.notice = e.localizedDescription }
+                    if e.kind != .cancelled {
+                        self.notice = GuestNotice(String(localized: "“\(failed)” cannot be shared"), e)
+                    }
                     c.resume(returning: nil)
                 }
             }
@@ -325,9 +377,12 @@ final class GuestFolderModel: ObservableObject {
         return result
     }
 
-    /// A folder's files pulled below `dir`, then zipped
+    /// A folder's files pulled below `dir`, then zipped (the pulled tree
+    /// removed either way)
     private func exportFolder(_ entry: GuestFileEntry, into dir: URL) async throws -> URL {
-        let root = dir.appendingPathComponent("tree", isDirectory: true).appendingPathComponent(entry.name, isDirectory: true)
+        let tree = dir.appendingPathComponent("tree", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tree) }
+        let root = tree.appendingPathComponent(entry.name, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var pending: [(guest: String, host: URL)] = [(entry.path, root)]
         var files: [(guest: String, host: URL, size: UInt64)] = []
@@ -345,7 +400,8 @@ final class GuestFolderModel: ObservableObject {
                 default:
                     break
                 }
-                if files.count > GuestHostFiles.archiveMaxFiles || bytes > GuestHostFiles.archiveMaxBytes {
+                if files.count > GuestHostFiles.archiveMaxFiles || bytes > GuestHostFiles.archiveMaxBytes
+                    || !GuestHostFiles.room(for: bytes * 2) {
                     throw GuestFileError(.other, String(localized: "The folder is too large to share (at most \(GuestHostFiles.archiveMaxFiles) files and \(GuestHostFiles.archiveMaxText)). Share its files instead."))
                 }
             }
@@ -359,7 +415,6 @@ final class GuestFolderModel: ObservableObject {
         }
         let zip = dir.appendingPathComponent(entry.name + ".zip")
         try await GuestHostFiles.zip(root, to: zip)
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent("tree"))
         return zip
     }
 
@@ -404,7 +459,7 @@ final class GuestApkInstaller: ObservableObject {
         case idle
         case working(GuestTransfer)
         case done(GuestInstallResult)
-        case failed(String)
+        case failed(GuestFileError)
     }
 
     let service: any GuestFileService
@@ -480,7 +535,7 @@ final class GuestApkInstaller: ObservableObject {
                 self?.state = .done(r)
             } catch {
                 let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-                self?.state = e.kind == .cancelled ? .idle : .failed(e.localizedDescription)
+                self?.state = e.kind == .cancelled ? .idle : .failed(e)
             }
         }
         task = t
@@ -504,8 +559,16 @@ final class GuestApkInstaller: ObservableObject {
 enum GuestHostFiles {
     static let archiveMaxFiles = 5000
     static let archiveMaxBytes: UInt64 = 2 << 30
-    static var archiveMaxText: String {
-        ByteCountFormatter.string(fromByteCount: Int64(archiveMaxBytes), countStyle: .file)
+    /// "2 GiB" (the browser's binary units)
+    static var archiveMaxText: String { GuestFileSize.text(archiveMaxBytes) }
+
+    /// Whether this device's temporary volume has room for `bytes` (and
+    /// 256 MiB to spare); true when it cannot tell
+    static func room(for bytes: UInt64) -> Bool {
+        let values = try? FileManager.default.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let free = values?.volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
+        return UInt64(free) >= bytes &+ (256 << 20)
     }
 
     /// A picked file's bytes on this device (a cloud file downloaded): a
@@ -554,8 +617,9 @@ enum GuestHostFiles {
                 var copyError: Error?
                 NSFileCoordinator().coordinate(readingItemAt: box.url, options: .forUploading, error: &coordError) { zip in
                     do {
+                        // the coordinator's archive moved (it is removed after the block)
                         try? FileManager.default.removeItem(at: outBox.url)
-                        try FileManager.default.copyItem(at: zip, to: outBox.url)
+                        try FileManager.default.moveItem(at: zip, to: outBox.url)
                     } catch {
                         copyError = error
                     }

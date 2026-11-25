@@ -22,21 +22,32 @@ struct GuestAppsSection: View {
     private var running: Bool { session.phase == .running }
     private var enabled: Bool { running && !installer.working }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         Section {
             Button {
                 pick()
             } label: {
-                HStack(spacing: Theme.tileSpacing) {
-                    IconTile(systemImage: "arrow.down.to.line", style: enabled ? .accent : .neutral)
-                    Text("Install APK…")
-                        .foregroundStyle(enabled ? Theme.accentText : Color.secondary)
-                    Spacer(minLength: 8)
+                // "From Files" beside the title, under it at accessibility
+                // sizes (ValueRow's layout)
+                let stacked = typeSize.isAccessibilitySize
+                let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                                     : AnyLayout(HStackLayout(alignment: .center, spacing: Theme.tileSpacing))
+                layout {
+                    HStack(spacing: Theme.tileSpacing) {
+                        IconTile(systemImage: "arrow.down.to.line", style: enabled ? .accent : .neutral)
+                        Text("Install APK…")
+                            .foregroundStyle(enabled ? Theme.accentText : Color.secondary)
+                            .layoutPriority(1)
+                    }
+                    if !stacked { Spacer(minLength: 8) }
                     // grey, not the button's tint
                     Text("From Files")
                         .foregroundStyle(Color(uiColor: .secondaryLabel))
-                        .lineLimit(1)
+                        .multilineTextAlignment(stacked ? .leading : .trailing)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .disabled(!enabled)
@@ -45,7 +56,11 @@ struct GuestAppsSection: View {
         } header: {
             Text("Apps")
         } footer: {
-            Text("The app is copied into Android and installed there; an installed version of it is replaced.")
+            if running {
+                Text("The app is copied into Android and installed there; an installed version of it is replaced.")
+            } else {
+                Text("Apps can be installed while Android runs.")
+            }
         }
         .onChange(of: installer.working, initial: true) { _, working in presenter.setBusy("apps", working) }
         .onDisappear { presenter.setBusy("apps", false) }
@@ -67,6 +82,10 @@ struct GuestAppsSection: View {
 /// An install's progress (with Cancel) or its outcome
 struct GuestInstallStatusRow: View {
     @ObservedObject var installer: GuestApkInstaller
+
+    static var slowStartText: String {
+        String(localized: "Android could not compile it in time: it starts slowly until Android compiles it later.")
+    }
 
     var body: some View {
         switch installer.state {
@@ -100,21 +119,26 @@ struct GuestInstallStatusRow: View {
                     .foregroundStyle(r.installed ? Color.green : Theme.warning)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: r.text)
-                    if !r.installed, !r.code.isEmpty {
-                        Text(verbatim: r.code).font(.footnote).foregroundStyle(.secondary)
+                    if let detail = r.detail {
+                        Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
                     }
-                    if r.installed, r.dexopt == "run-from-apk" {
-                        Text("Android could not compile it in time: it starts slowly until Android compiles it later.")
+                    if r.slowStart {
+                        Text(verbatim: Self.slowStartText)
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(r.installed ? "guest.install.done" : "guest.install.failed")
-        case .failed(let why):
+        case .failed(let e):
             HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-                Text(verbatim: why)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: e.localizedDescription)
+                    if let detail = e.detail {
+                        Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                    }
+                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("guest.install.failed")

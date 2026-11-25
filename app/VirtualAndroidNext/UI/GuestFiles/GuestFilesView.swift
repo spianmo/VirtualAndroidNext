@@ -102,12 +102,12 @@ struct GuestFilesView: View {
             } message: {
                 Text("The app is installed in Android; an installed version of it is replaced.")
             }
-            .alert("VirtualAndroidNext", isPresented: Binding(get: { model.notice != nil },
-                                                              set: { if !$0 { model.notice = nil } })) {
+            .alert(Text(verbatim: model.notice?.title ?? ""),
+                   isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) { model.notice = nil }
                     .accessibilityIdentifier("guest.files.notice.ok")
             } message: {
-                Text(verbatim: model.notice ?? "")
+                Text(verbatim: model.notice?.text ?? "")
             }
             .alert(installResultTitle, isPresented: Binding(get: { installResult != nil }, set: { if !$0 { installer.clear() } })) {
                 Button("OK", role: .cancel) { installer.clear() }
@@ -129,13 +129,14 @@ struct GuestFilesView: View {
                 .background(Theme.background)
                 .accessibilityIdentifier("guest.files.loading")
         } else if model.entries.isEmpty {
-            ContentUnavailableView {
-                Label("This folder is empty", systemImage: "folder")
-            } description: {
-                Text("Import files from this device with Import.")
+            refreshableState {
+                ContentUnavailableView {
+                    Label("This folder is empty", systemImage: "folder")
+                } description: {
+                    // not while the import's files are on their way
+                    if !busy { Text("Import files from this device with Import.") }
+                }
             }
-            .background(Theme.background)
-            .refreshable { await model.reload() }
             .accessibilityIdentifier("guest.files.empty")
         } else {
             List(selection: $model.selection) {
@@ -150,26 +151,39 @@ struct GuestFilesView: View {
     }
 
     private func failure(_ e: GuestFileError) -> some View {
-        ContentUnavailableView {
-            switch e.kind {
-            case .notRunning: Label("Android is not running", systemImage: "power")
-            case .noAccess: Label("No access", systemImage: "lock")
-            default: Label("This folder cannot be shown", systemImage: "exclamationmark.triangle")
-            }
-        } description: {
-            switch e.kind {
-            case .notRunning: Text("Start Android to see its files.")
-            case .noAccess: Text("Android does not let this app read this folder (another app's data).")
-            default: Text(verbatim: e.localizedDescription)
-            }
-        } actions: {
-            if e.kind != .notRunning {
-                Button("Try Again") { model.load() }
-                    .accessibilityIdentifier("guest.files.retry")
+        refreshableState {
+            ContentUnavailableView {
+                switch e.kind {
+                case .notRunning: Label("Android is not running", systemImage: "power")
+                case .noAccess: Label("No access", systemImage: "lock")
+                default: Label("This folder cannot be shown", systemImage: "exclamationmark.triangle")
+                }
+            } description: {
+                switch e.kind {
+                case .notRunning: Text("Start Android to see its files.")
+                case .noAccess: Text("Android does not let this app read this folder (another app's data).")
+                default: Text(verbatim: e.fullText)
+                }
+            } actions: {
+                if e.kind != .notRunning {
+                    Button("Try Again") { model.load() }
+                        .accessibilityIdentifier("guest.files.retry")
+                }
             }
         }
-        .background(Theme.background)
         .accessibilityIdentifier("guest.files.error")
+    }
+
+    /// An empty or failed folder's state, which pull to refresh lists again
+    /// (a scroll view the size of the screen)
+    private func refreshableState(@ViewBuilder _ content: () -> some View) -> some View {
+        ScrollView {
+            content()
+                .containerRelativeFrame([.horizontal, .vertical])
+        }
+        .scrollBounceBehavior(.always)
+        .background(Theme.background)
+        .refreshable { if !busy { await model.reload() } }
     }
 
     @ViewBuilder
@@ -338,7 +352,7 @@ struct GuestFilesView: View {
         }
         let items = Text("\(model.entries.count) items")
         guard let free = model.available else { return items }
-        return items + Text(verbatim: " · ") + Text("\(ByteFormat.binaryBytes(free)) free")
+        return items + Text(verbatim: " · ") + Text("\(GuestFileSize.text(free)) free")
     }
 
     private var menu: some View {
@@ -420,8 +434,10 @@ struct GuestFilesView: View {
 
     private var installResult: String? {
         switch installer.state {
-        case .done(let r): r.text + (r.installed || r.code.isEmpty ? "" : "\n" + r.code)
-        case .failed(let why): why
+        case .done(let r):
+            r.slowStart ? r.text + "\n" + GuestInstallStatusRow.slowStartText
+                : r.text + (r.detail.map { "\n" + $0 } ?? "")
+        case .failed(let e): e.fullText
         default: nil
         }
     }
@@ -544,11 +560,13 @@ struct GuestFilesView: View {
     }
 }
 
-/// A row of the browser: the tile, the name, its date (and size), a
-/// chevron for a folder
+/// A row of the browser: the tile, the name, its size (a file's) and date,
+/// a chevron for a folder; at accessibility text sizes the size and the
+/// date on lines of their own (the size first: it is cut last)
 struct GuestFileRow: View {
     let entry: GuestFileEntry
     let inRoot: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: Theme.tileSpacing) {
@@ -557,11 +575,10 @@ struct GuestFileRow: View {
                 Text(verbatim: entry.name)
                     .font(.body)
                     .foregroundStyle(entry.isHidden ? Color.secondary : Color.primary)
-                    .lineLimit(2)
-                Text(verbatim: details)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                details
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if entry.kind == .folder {
@@ -574,14 +591,43 @@ struct GuestFileRow: View {
         .frame(minHeight: Theme.minimumTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(kindText)
+        .accessibilityHint(hint)
     }
 
-    private var details: String {
-        let date = entry.modified > Date(timeIntervalSince1970: 0)
-            ? entry.modified.formatted(date: .long, time: .omitted) : ""
-        guard entry.kind == .file else { return date }
-        let size = ByteFormat.string(entry.size)
-        return date.isEmpty ? size : date + " · " + size
+    private var size: String? { entry.kind == .file ? GuestFileSize.text(entry.size) : nil }
+
+    private var date: String? {
+        entry.modified > Date(timeIntervalSince1970: 0) ? entry.modified.formatted(date: .long, time: .omitted) : nil
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                if let size { Text(verbatim: size) }
+                if let date { Text(verbatim: date) }
+            }
+        } else {
+            Text(verbatim: [size, date].compactMap { $0 }.joined(separator: " · "))
+                .lineLimit(1)
+        }
+    }
+
+    private var kindText: Text {
+        switch entry.kind {
+        case .folder: Text("Folder")
+        case .file: entry.isAPK ? Text("Android app") : Text("File")
+        case .other: Text("Other item")
+        }
+    }
+
+    private var hint: Text {
+        switch entry.kind {
+        case .folder: Text("Opens the folder.")
+        case .file: entry.isAPK ? Text("Offers to install the app.") : Text("Shares the file.")
+        case .other: Text("")
+        }
     }
 }
 
@@ -597,13 +643,14 @@ struct GuestFileTile: View {
         if entry.kind == .folder {
             ZStack {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: size * 0.56, weight: .semibold))
+                    .font(.system(size: size * 0.62, weight: .semibold))
                     .foregroundStyle(.white)
                 if inRoot, let symbol = GuestFileSymbols.standardFolder(entry.name) {
+                    // on the folder's face, below its tab
                     Image(systemName: symbol)
-                        .font(.system(size: size * 0.21, weight: .bold))
+                        .font(.system(size: size * 0.27, weight: .bold))
                         .foregroundStyle(Theme.accent)
-                        .offset(y: size * 0.04)
+                        .offset(y: size * 0.05)
                 }
             }
             .frame(width: size, height: size)

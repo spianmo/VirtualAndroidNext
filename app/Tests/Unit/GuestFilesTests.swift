@@ -176,17 +176,22 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertEqual(GuestFileSymbols.file("data.bin"), "doc")
     }
 
-    func testTheFreeSpaceInBinaryUnits() {
-        // the header's "N items · X free" (en)
-        XCTAssertEqual(ByteFormat.binaryBytes(UInt64(7.5 * 1_073_741_824)), "7.5 GiB")
-        XCTAssertEqual(ByteFormat.binaryBytes(512 << 20), "512 MiB")
+    func testSizesInBinaryUnitsThroughout() {
+        // the header's "N items · X free" and the rows' sizes (en)
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(GuestFileSize.text(UInt64(7.5 * 1_073_741_824), locale: en), "7.5 GiB")
+        XCTAssertEqual(GuestFileSize.text(512 << 20, locale: en), "512 MiB")
+        XCTAssertEqual(GuestFileSize.text(1536, locale: en), "1.5 KiB")
+        XCTAssertEqual(GuestFileSize.text(2 << 30, locale: en), "2 GiB", "the archive's limit, round")
+        XCTAssertTrue(GuestFileSize.text(30, locale: en).hasPrefix("30"))
+        XCTAssertFalse(GuestFileSize.text(30, locale: en).contains("KB"))
     }
 
     // ---- the installer's outcome ----
 
     func testInstallOutcomeInWords() {
         XCTAssertEqual(GuestInstallResult(installed: true, package: "org.example.app", version: "1.2").text,
-                       "org.example.app 1.2 is installed.")
+                       "org.example.app (version 1.2) is installed.")
         XCTAssertEqual(GuestInstallResult(installed: true, package: "org.example.app").text,
                        "org.example.app is installed.")
         XCTAssertEqual(GuestInstallResult(installed: true).text, "The app is installed.")
@@ -197,24 +202,83 @@ final class GuestFilesTests: XCTestCase {
                        "The file is not a valid Android app (APK).")
         XCTAssertEqual(GuestInstallResult(installed: false, code: "INSTALL_FAILED_NO_MATCHING_ABIS").text,
                        "The app has no code for this Android's processor (arm64).")
-        // pm's own text for a code without words, and for none
-        XCTAssertEqual(GuestInstallResult(installed: false, code: "INSTALL_FAILED_ABORTED",
-                                          message: "Failure [INSTALL_FAILED_ABORTED]").text,
-                       "Failure [INSTALL_FAILED_ABORTED]")
+        // general words for a code without words of its own, and for none:
+        // pm's code or text as the detail
+        let aborted = GuestInstallResult(installed: false, code: "INSTALL_FAILED_ABORTED",
+                                         message: "Failure [INSTALL_FAILED_ABORTED]")
+        XCTAssertEqual(aborted.text, "Android did not install the app.")
+        XCTAssertEqual(aborted.detail, "INSTALL_FAILED_ABORTED")
         XCTAssertEqual(GuestInstallResult(installed: false, message: "Failed to parse /data/local/tmp/x.apk").text,
                        "The file is not a valid Android app (APK).")
-        XCTAssertEqual(GuestInstallResult(installed: false, message: "Error: something else").text,
-                       "Error: something else")
+        let other = GuestInstallResult(installed: false, message: "Error: something else")
+        XCTAssertEqual(other.text, "Android did not install the app.")
+        XCTAssertEqual(other.detail, "Error: something else")
+        XCTAssertEqual(GuestInstallResult(installed: false, message: "the guest did not answer within 30 s").text,
+                       "Android did not answer. Try again.")
+        XCTAssertNil(GuestInstallResult(installed: true, package: "a.b").detail)
+        XCTAssertTrue(GuestInstallResult(installed: true, dexopt: "run-from-apk").slowStart)
+        XCTAssertFalse(GuestInstallResult(installed: true, dexopt: "verify").slowStart)
     }
 
     func testRuntimeReasonsSortedIntoKinds() {
-        XCTAssertEqual(GuestFileError(runtime: "the guest is not running").kind, .notRunning)
-        XCTAssertEqual(GuestFileError(runtime: "the guest's adbd is not listening yet").kind, .notRunning)
-        XCTAssertEqual(GuestFileError(runtime: "no access").kind, .noAccess)
-        XCTAssertEqual(GuestFileError(runtime: "cancelled").kind, .cancelled)
-        let other = GuestFileError(runtime: "a file is in the way")
-        XCTAssertEqual(other.kind, .other)
-        XCTAssertEqual(other.localizedDescription, "a file is in the way")
+        let kinds: [(String, GuestFileError.Kind)] = [
+            ("the guest is not running", .notRunning), ("the guest's adbd is not listening yet", .notRunning),
+            ("no access", .noAccess), ("cancelled", .cancelled), ("the guest stopped", .cancelled),
+            ("another file operation of the guest is still running", .busy),
+            ("the storage refused the name", .refusedName),
+            ("the folder's path is too long for a push", .tooLong), ("a path over 1024 bytes", .tooLong),
+            ("the name is too long", .tooLong),
+            ("already exists", .exists), ("a folder has that name", .exists),
+            ("mkdir: '/storage/emulated/0/x': File exists", .exists),
+            ("no such file or folder", .notFound), ("mv: /storage/emulated/0/a: No such file or directory", .notFound),
+            ("not permitted", .notPermitted), ("mkdir: '/storage/emulated/0/x': Permission denied", .notPermitted),
+            ("not a folder", .notAFolder), ("not a file", .notAFile),
+            ("rm: /storage/emulated/0/x/y: Permission denied\nsome of it could not be removed", .partlyRemoved),
+            ("the guest did not answer within 30 s", .noAnswer), ("the guest's adbd closed the connection", .noAnswer),
+            ("cannot open the host file: No such file or directory", .hostRead),
+            ("writing the host file: No space left on device", .hostWrite),
+            ("exit status 1", .guest), ("df gave no sizes", .guest),
+        ]
+        for (reason, kind) in kinds {
+            XCTAssertEqual(GuestFileError(runtime: reason).kind, kind, reason)
+        }
+        // the user's words, the guest's as the detail
+        let busy = GuestFileError(runtime: "another file operation of the guest is still running")
+        XCTAssertEqual(busy.localizedDescription, "Android is busy with another copy. Try again once it ends.")
+        XCTAssertNil(busy.detail)
+        let guest = GuestFileError(runtime: "exit status 1")
+        XCTAssertEqual(guest.localizedDescription, "Android could not do it.")
+        XCTAssertEqual(guest.detail, "exit status 1")
+        XCTAssertEqual(guest.fullText, "Android could not do it.\nexit status 1")
+        let denied = GuestFileError(runtime: "mkdir: 'x': Permission denied")
+        XCTAssertEqual(denied.localizedDescription, "Android does not allow this here.")
+        XCTAssertEqual(denied.detail, "mkdir: 'x': Permission denied")
+        // the app's own words as they are
+        XCTAssertEqual(GuestFileError(.other, "a file is in the way").localizedDescription, "a file is in the way")
+        XCTAssertNil(GuestFileError(.other, "a file is in the way").detail)
+    }
+
+    // ---- names the storage takes ----
+
+    func testNamesTheStorageRefuses() {
+        for bad in ["a*b", "a:b", "a?b", "a\"b", "a|b", "a<b>", "a\\b", "a\tb", "a\nb", "", ".", "..", "a/b",
+                    String(repeating: "x", count: 256)] {
+            XCTAssertFalse(GuestPath.validName(bad), bad)
+        }
+        for good in ["a b.txt", "it's", "$(id)", "日本語", "a,b", "#1", "a (1).txt", String(repeating: "x", count: 255)] {
+            XCTAssertTrue(GuestPath.validName(good), good)
+        }
+        XCTAssertTrue(GuestPath.hasRefusedCharacters("a*b"))
+        XCTAssertFalse(GuestPath.hasRefusedCharacters("a/b"))
+        // an import's name as the storage takes it
+        XCTAssertEqual(GuestPath.storageName("photo: 1?.jpg"), "photo_ 1_.jpg")
+        XCTAssertEqual(GuestPath.storageName("a\nb|c.txt"), "a_b_c.txt")
+        XCTAssertEqual(GuestPath.storageName("plain.txt"), "plain.txt")
+        XCTAssertEqual(GuestPath.storageName(".."), "_..")
+        let long = GuestPath.storageName(String(repeating: "日", count: 100) + ".tar.gz")
+        XCTAssertLessThanOrEqual(long.utf8.count, 255)
+        XCTAssertTrue(long.hasSuffix(".gz"))
+        XCTAssertTrue(GuestPath.validName(long))
     }
 
     // ---- an APK's dex code ----
@@ -388,16 +452,25 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertTrue(fake.exists("Documents/New 文件夹"))
         let twice = await m.makeFolder(named: "new 文件夹")
         XCTAssertFalse(twice)
-        XCTAssertEqual(m.notice, "An item named “new 文件夹” already exists.")
+        XCTAssertEqual(m.notice, GuestNotice("The folder was not created", "An item named “new 文件夹” already exists."))
         m.notice = nil
         let bad = await m.makeFolder(named: "a/b")
         XCTAssertFalse(bad)
-        XCTAssertEqual(m.notice, "That name cannot be used.")
+        XCTAssertEqual(m.notice?.message, "That name cannot be used.")
+        m.notice = nil
+        let refused = await m.makeFolder(named: "sub*dir")
+        XCTAssertFalse(refused, "the storage's refused characters")
+        XCTAssertEqual(m.notice?.message, GuestPath.refusedNameText)
+        XCTAssertFalse(fake.exists("Documents/sub*dir"))
         m.notice = nil
 
         let note = try XCTUnwrap(m.entries.first { $0.name == "note.txt" })
         let clash = await m.rename(note, to: "Old")
         XCTAssertFalse(clash, "another item of that name")
+        m.notice = nil
+        let starred = await m.rename(note, to: "x*y.txt")
+        XCTAssertFalse(starred)
+        XCTAssertEqual(m.notice?.title, "“note.txt” was not renamed")
         m.notice = nil
         let renamed = await m.rename(note, to: "Notes (final).txt")
         XCTAssertTrue(renamed)
@@ -415,11 +488,20 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertFalse(fake.exists("Documents/OLD/inner.txt"), "a folder with everything in it")
         XCTAssertFalse(m.selecting)
 
-        // a failure is the notice
-        fake.failing = "a file is in the way"
+        // a failure is the notice: in the user's words, the guest's as the detail
+        fake.failing = "mkdir: 'X': Permission denied"
         let failed = await m.makeFolder(named: "X")
         XCTAssertFalse(failed)
-        XCTAssertEqual(m.notice, "a file is in the way")
+        XCTAssertEqual(m.notice, GuestNotice("The folder was not created", "Android does not allow this here.",
+                                             detail: "mkdir: 'X': Permission denied"))
+        fake.failing = nil
+        m.notice = nil
+        fake.file("Documents/keep.txt", Data())
+        await m.reload()
+        fake.failing = "rm: x: Permission denied\nsome of it could not be removed"
+        await m.delete(m.entries.filter { $0.name == "keep.txt" })
+        XCTAssertEqual(m.notice?.title, "“keep.txt” was not deleted")
+        XCTAssertEqual(m.notice?.message, "Some of it could not be deleted.")
     }
 
     @MainActor
@@ -436,27 +518,52 @@ final class GuestFilesTests: XCTestCase {
         }
         let a = host.appendingPathComponent("1/photo.jpg"), b = host.appendingPathComponent("2/Photo.JPG")
         let c = host.appendingPathComponent("新 文件.txt")
+        let d = host.appendingPathComponent("what? *now*.txt")
         try Data(repeating: 7, count: 300_000).write(to: a)
         try Data("B".utf8).write(to: b)
         try Data("C".utf8).write(to: c)
+        try Data("D".utf8).write(to: d)
         let m = try model(fake, folder: Self.root + "/Download")
         await m.reload()
         var seen: [GuestTransfer] = []
         let watch = m.$transfer.sink { if let t = $0 { seen.append(t) } }
         defer { watch.cancel() }
-        m.importFiles([a, b, c], scoped: false)
+        m.importFiles([a, b, c, d], scoped: false)
         XCTAssertNotNil(m.transfer)
         await until("the import ended") { m.transfer == nil }
-        await until("listed after it") { m.entries.count == 4 }
+        await until("listed after it") { m.entries.count == 5 }
         XCTAssertNil(m.notice)
         XCTAssertEqual(fake.data("Download/photo.jpg"), Data("old".utf8), "the folder's file stays")
         XCTAssertEqual(fake.data("Download/photo (1).jpg")?.count, 300_000)
         XCTAssertEqual(fake.data("Download/Photo (2).JPG"), Data("B".utf8))
         XCTAssertEqual(fake.data("Download/新 文件.txt"), Data("C".utf8))
-        XCTAssertEqual(Set(seen.map(\.index)), [1, 2, 3])
-        XCTAssertTrue(seen.allSatisfy { $0.count == 3 && $0.kind == .importing })
+        XCTAssertEqual(fake.data("Download/what_ _now_.txt"), Data("D".utf8), "the storage's refused characters as _")
+        XCTAssertEqual(Set(seen.map(\.index)), [1, 2, 3, 4])
+        XCTAssertTrue(seen.allSatisfy { $0.count == 4 && $0.kind == .importing })
         XCTAssertTrue(seen.contains { $0.name == "photo (1).jpg" })
         XCTAssertTrue(seen.contains { ($0.fraction ?? 0) > 0 }, "the copy's progress")
+    }
+
+    /// Each imported file is listed once it is in, the rest still to come
+    @MainActor
+    func testImportListsEachFileAsItArrives() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Download")
+        fake.slowFrom = 2
+        let host = FileManager.default.temporaryDirectory.appendingPathComponent("GuestFilesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: host) }
+        let a = host.appendingPathComponent("first.txt"), b = host.appendingPathComponent("second.bin")
+        try Data("1".utf8).write(to: a)
+        try Data(repeating: 2, count: 1_000_000).write(to: b)
+        let m = try model(fake, folder: Self.root + "/Download")
+        await m.reload()
+        XCTAssertTrue(m.entries.isEmpty)
+        m.importFiles([a, b], scoped: false)
+        await until("the second file's copy began") { m.transfer?.index == 2 && (m.transfer?.done ?? 0) > 0 }
+        XCTAssertEqual(m.entries.map(\.name), ["first.txt"], "the first file listed during the second's copy")
+        await until("the import ended") { m.transfer == nil }
+        await until("both listed") { m.entries.count == 2 }
     }
 
     @MainActor
@@ -544,10 +651,46 @@ final class GuestFilesTests: XCTestCase {
         let zips = await m.export([album])
         let zip = try XCTUnwrap(zips?.first)
         XCTAssertEqual(zip.lastPathComponent, "Album.zip")
-        let head = try Data(contentsOf: zip).prefix(4)
-        XCTAssertEqual(Array(head), [0x50, 0x4b, 0x03, 0x04], "a zip archive")
+        let archive = try Data(contentsOf: zip)
+        XCTAssertEqual(Array(archive.prefix(4)), [0x50, 0x4b, 0x03, 0x04], "a zip archive")
+        // every file of the folder in it, with its size
+        let inside = Self.zipEntries(archive).filter { !$0.name.hasSuffix("/") }
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: inside.map { ($0.name, $0.size) }),
+                       ["Album/1.mp3": 1000, "Album/2.mp3": 2000])
         XCTAssertNil(m.transfer)
         XCTAssertNil(m.notice)
+        // the pulled tree went; the share sheet's end removes the rest
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.deletingLastPathComponent()
+            .appendingPathComponent("tree").path))
+        GuestHostFiles.removeExports()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.path))
+
+        // a failed export leaves nothing behind
+        fake.failing = "the guest did not answer within 30 s"
+        let none = await m.export([album])
+        XCTAssertNil(none)
+        XCTAssertEqual(m.notice?.title, "“Album” cannot be shared")
+        XCTAssertEqual(m.notice?.message, "Android did not answer. Try again.")
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: GuestHostFiles.exportBase.path)) ?? []
+        XCTAssertTrue(left.isEmpty, "\(left)")
+    }
+
+    /// A zip archive's central directory: each entry's name and size
+    private static func zipEntries(_ data: Data) -> [(name: String, size: Int)] {
+        let b = [UInt8](data)
+        func le16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
+        func le32(_ i: Int) -> Int { le16(i) | le16(i + 2) << 16 }
+        guard b.count >= 22, let eocd = stride(from: b.count - 22, through: 0, by: -1).first(where: {
+            b[$0] == 0x50 && b[$0 + 1] == 0x4b && b[$0 + 2] == 0x05 && b[$0 + 3] == 0x06
+        }) else { return [] }
+        var at = le32(eocd + 16), out: [(String, Int)] = []
+        for _ in 0..<le16(eocd + 10) {
+            guard at + 46 <= b.count, le32(at) == 0x0201_4b50 else { break }
+            let n = le16(at + 28), e = le16(at + 30), c = le16(at + 32)
+            out.append((String(decoding: b[(at + 46)..<(at + 46 + n)], as: UTF8.self), le32(at + 24)))
+            at += 46 + n + e + c
+        }
+        return out
     }
 
     @MainActor
@@ -581,7 +724,7 @@ final class GuestFilesTests: XCTestCase {
         fake.running = false
         installer.install(guest: GuestFileEntry(folder: Self.root, name: "x.apk", kind: .file, size: 1))
         await until("the failed install ended") { !installer.working }
-        XCTAssertEqual(installer.state, .failed("Android is not running."))
+        XCTAssertEqual(installer.state, .failed(GuestFileError(.notRunning, "the guest is not running")))
         installer.clear()
         XCTAssertEqual(installer.state, .idle)
     }
@@ -613,6 +756,8 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
     private var _denied: Set<String> = []
     private var _failing: String?
     private var _slow = false
+    private var _slowFrom = 0
+    private var _pushes = 0
     private var _installs: [(guest: String?, verify: Bool)] = []
     private var _cancelledInstalls = 0
     private var _installResult = GuestInstallResult(installed: true, package: "org.example.app", version: "1.0",
@@ -643,6 +788,11 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
     var slow: Bool {
         get { locked { _slow } }
         set { locked { _slow = newValue } }
+    }
+    /// The pushes from this one on (1: the first) are slow
+    var slowFrom: Int {
+        get { locked { _slowFrom } }
+        set { locked { _slowFrom = newValue } }
     }
     var installs: [(guest: String?, verify: Bool)] { locked { _installs } }
     var cancelledInstalls: Int { locked { _cancelledInstalls } }
@@ -727,6 +877,10 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
         try check()
         let data = try Data(contentsOf: host)
         let total = UInt64(data.count)
+        let slow = locked { () -> Bool in
+            _pushes += 1
+            return _slow || (_slowFrom > 0 && _pushes >= _slowFrom)
+        }
         var done: UInt64 = 0
         while done < total {
             done = min(total, done + 65_536)

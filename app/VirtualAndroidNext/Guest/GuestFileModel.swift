@@ -102,11 +102,47 @@ enum GuestPath {
         return out
     }
 
-    /// A name a folder or a file may take: not empty, no "/" or NUL, not
-    /// "." or "..", at most 255 bytes (ext4's and FUSE's limit)
+    /// What the shared storage's FUSE daemon refuses in a name (Android's
+    /// MediaProvider: these and the control characters)
+    static let refusedCharacters: Set<Character> = ["\"", "*", ":", "<", ">", "?", "\\", "|"]
+
+    /// Why such a name is refused, in the user's words
+    static var refusedNameText: String {
+        String(localized: "Android's storage does not take these characters in a name: \" * : < > ? \\ | or a line break.")
+    }
+
+    /// A character the storage refuses in a name
+    static func refused(_ c: Character) -> Bool {
+        refusedCharacters.contains(c) || c.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
+    }
+
+    /// A name a folder or a file may take: not empty, no "/" or NUL or a
+    /// character the storage refuses, not "." or "..", at most 255 bytes
+    /// (ext4's and FUSE's limit)
     static func validName(_ name: String) -> Bool {
-        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(where: refused)
             && name.utf8.count <= 255
+    }
+
+    /// Whether a name fails only for the storage's refused characters
+    static func hasRefusedCharacters(_ name: String) -> Bool {
+        name.contains(where: refused)
+    }
+
+    /// A host file's name as the storage takes it: each refused character
+    /// as "_", at most 255 bytes (cut before its extension), never empty,
+    /// "." or ".."
+    static func storageName(_ name: String) -> String {
+        var out = String(name.map { refused($0) || $0 == "/" ? "_" : $0 })
+        if out.isEmpty || out == "." || out == ".." { out = "_" + out }
+        guard out.utf8.count > 255 else { return out }
+        var ext = ""
+        if let dot = out.lastIndex(of: "."), dot != out.startIndex, out[dot...].utf8.count <= 32 {
+            ext = String(out[dot...])
+            out = String(out[..<dot])
+        }
+        while out.utf8.count + ext.utf8.count > 255 { out.removeLast() }
+        return out + ext
     }
 }
 
@@ -188,6 +224,23 @@ enum GuestFileNames {
     }
 }
 
+/// Sizes in the browser, in binary units throughout (the free space's
+/// GiB, the files' sizes): "30 bytes", "1.5 KiB", "512 MiB", "7.5 GiB"
+enum GuestFileSize {
+    static func text(_ bytes: UInt64, locale: Locale = .autoupdatingCurrent) -> String {
+        if bytes < 1024 {
+            return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .binary)
+        }
+        let b = Double(bytes)
+        let (value, unit): (Double, UnitInformationStorage) =
+            b < 1_048_576 ? (b / 1024, .kibibytes) : b < 1_073_741_824 ? (b / 1_048_576, .mebibytes)
+                : (b / 1_073_741_824, .gibibytes)
+        return Measurement(value: value, unit: unit).formatted(
+            .measurement(width: .abbreviated, usage: .asProvided,
+                         numberFormatStyle: .number.grouping(.never).precision(.fractionLength(0...1))).locale(locale))
+    }
+}
+
 /// The browser's symbols
 enum GuestFileSymbols {
     /// The symbol of a standard folder of the storage's top level (Android's
@@ -258,13 +311,16 @@ enum GuestInstallText {
         }
     }
 
-    /// pm's text when it has no code: a parser's exception is "not a valid APK"
+    /// pm's text when it has no code: a parser's exception is "not a valid
+    /// APK", anything else in general words (pm's own text is the detail)
     static func failure(message: String) -> String {
         let lower = message.lowercased()
         if lower.contains("failed to parse") || lower.contains("parse") && lower.contains("apk") {
             return String(localized: "The file is not a valid Android app (APK).")
         }
-        return message
+        let kind = GuestFileError.kind(of: message)
+        if kind != .guest, kind != .other { return GuestFileError(kind, message).localizedDescription }
+        return String(localized: "Android did not install the app.")
     }
 }
 
