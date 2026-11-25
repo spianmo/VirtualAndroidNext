@@ -662,7 +662,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   chosen (a failure before Show on screen went off leaves the statistics
   on); `GuestUITests` launches with it too and then sets the Device
   features card's Keyboard to the iOS keyboard before Start, so its iOS
-  keyboard steps run with Android's own input method hidden. The tests allow a permission
+  keyboard steps run with Android's own input method hidden, and at its
+  end, passed or not, launches with it again (the default back). The tests allow a permission
   prompt if one shows (`GuestStart`). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless all three
   passed, not skipped, with every screenshot and no note that a

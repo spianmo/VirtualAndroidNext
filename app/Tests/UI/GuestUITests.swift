@@ -13,7 +13,8 @@
 // As a user starts it (every instance's keyboard never chosen first:
 // -VANForgetKeyboards; then the Device features card's Keyboard set to the
 // iOS keyboard, whose test this is, over the app's default, the Android
-// keyboard): the Device tab, then Start (GuestStart, which
+// keyboard; at the end, passed or not, a launch with -VANForgetKeyboards
+// YES leaves it never chosen again): the Device tab, then Start (GuestStart, which
 // allows the permission prompts); Android boots in the app (SELinux
 // enforcing, 4 vCPUs) and its launcher has the focus (a screenshot). The
 // guest screen is full screen: the display is drawn where the guest's size
@@ -97,6 +98,18 @@ final class GuestUITests: XCTestCase {
         // the device upright again whatever the test left (the next tests' layout)
         addTeardownBlock {
             await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+        }
+        // every instance's keyboard never chosen again (the app's default,
+        // the Android keyboard), for the tests and runs after this one
+        // (Debug builds), passed or not
+        addTeardownBlock {
+            await MainActor.run {
+                let app = XCUIApplication()
+                app.launchArguments = ["-VANForgetKeyboards", "YES"]
+                app.launch()
+                _ = app.tabBars.firstMatch.waitForExistence(timeout: 60)
+                app.terminate()
+            }
         }
     }
 
