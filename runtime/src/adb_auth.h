@@ -18,9 +18,9 @@
 //    each signature it does not accept, and once its keys are tried the
 //    computer sends AUTH RSAPUBLICKEY (its public key) for the user to
 //    allow. AuthSession is that exchange; after the user allowed a key it
-//    asks for a signature of that key too (a new token), so a computer
-//    that sent a public key whose private key it does not hold gets no
-//    connection.
+//    asks for a signature of that key too (a new token), and takes only
+//    that key's (not a trusted key's), so a computer that sent a public
+//    key whose private key it does not hold gets no connection.
 // Verification uses the platform's crypto (Security.framework and
 // CommonCrypto on Apple hosts, the only ones that build it).
 #pragma once

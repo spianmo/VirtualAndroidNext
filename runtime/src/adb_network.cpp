@@ -117,7 +117,9 @@ const char* answer_name(Answer a)
 }  // namespace
 
 struct Listener::Conn {
-    enum class Phase { Handshake, Relay, Held, Closed };
+    // Connecting: in, its connection to the adb forward on the way
+    enum class Phase { Handshake, Connecting, Relay, Held, Closed };
+    uint64_t id = 0;
     int fd = -1;  // the computer
     int up = -1;  // the loopback adb forward, once in
     uint32_t addr = 0;
@@ -129,9 +131,13 @@ struct Listener::Conn {
     std::string to_up;  // to adbd
     Clock::time_point deadline = Clock::time_point::max();
     uint64_t request = 0;  // its key request in progress
+    bool queued = false;   // its unknown key waits for its turn to be asked about
     bool answered = false;
     bool via_trust = false;  // let in by a trusted key, or allowed always
     PublicKey key;
+    std::string fingerprint;
+    std::string comment;  // as it asked
+    Entry entry = Entry::TrustedKey;
 };
 
 struct Listener::Loop {
@@ -145,6 +151,7 @@ struct Listener::Loop {
     std::vector<std::unique_ptr<Conn>> conns;
     std::map<uint32_t, Record> failures;
     uint64_t next_request = 1;
+    uint64_t next_conn = 1;
     uint64_t seen_generation = 0;
 
     explicit Loop(Listener& listener) : l(listener), o(listener.options_) {}
@@ -159,21 +166,31 @@ struct Listener::Loop {
     unsigned handshakes() const
     {
         unsigned n = 0;
-        for (const auto& c : conns) n += c->phase == Conn::Phase::Handshake || c->phase == Conn::Phase::Held;
+        for (const auto& c : conns) {
+            n += c->phase == Conn::Phase::Handshake || c->phase == Conn::Phase::Connecting ||
+                 c->phase == Conn::Phase::Held;
+        }
         return n;
     }
 
     void publish()
     {
-        unsigned relay = 0;
-        for (const auto& c : conns) relay += c->phase == Conn::Phase::Relay;
+        std::vector<Connection> live;
+        for (const auto& c : conns) {
+            if (c->phase == Conn::Phase::Relay)
+                live.push_back(Connection{c->id, c->peer, c->fingerprint, c->comment, c->entry});
+        }
+        const unsigned relay = static_cast<unsigned>(live.size());
         const unsigned hs = handshakes();
         bool changed = false;
         {
             std::lock_guard lock(l.mutex_);
-            changed = l.connections_ != relay || l.handshakes_ != hs;
+            changed = l.connections_ != relay || l.handshakes_ != hs ||
+                      !std::equal(live.begin(), live.end(), l.live_.begin(), l.live_.end(),
+                                  [](const Connection& a, const Connection& b) { return a.id == b.id; });
             l.connections_ = relay;
             l.handshakes_ = hs;
+            if (changed) l.live_ = std::move(live);
         }
         if (changed && o.changed) o.changed();
     }
@@ -223,16 +240,17 @@ struct Listener::Loop {
         if (o.request_ended) o.request_ended(id, end);
     }
 
-    // failed: a failed attempt of its address
-    void close(Conn& c, const std::string& why, bool failed)
+    // weight: the failed attempts of its address it counts as (0: none);
+    // end: how a question in progress ends
+    void close(Conn& c, const std::string& why, unsigned weight, RequestEnd end = RequestEnd::Gone)
     {
         if (c.phase == Conn::Phase::Closed) return;
-        if (failed) {
-            failure(c.addr, 1);
+        if (weight) {
+            failure(c.addr, weight);
             std::lock_guard lock(l.mutex_);
             l.refused_++;
         }
-        end_request(c, RequestEnd::Gone);
+        end_request(c, end);
         if (c.fd >= 0) ::close(c.fd);
         if (c.up >= 0) ::close(c.up);
         c.fd = c.up = -1;
@@ -272,6 +290,7 @@ struct Listener::Loop {
                 continue;
             }
             auto c = std::make_unique<Conn>();
+            c->id = next_conn++;
             c->fd = fd;
             c->addr = addr;
             c->peer = peer;
@@ -302,43 +321,110 @@ struct Listener::Loop {
     {
         const uint16_t port = upstream();
         if (!port) {
-            close(c, "Android is not running", false);
+            close(c, "Android is not running", 0);
             return;
         }
-        const int up = ::socket(AF_INET, SOCK_STREAM, 0);
-        sockaddr_in sa{};
-        sa.sin_family = AF_INET;
-        sa.sin_port = htons(port);
-        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (up < 0 || ::connect(up, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) {
-            const std::string err = std::strerror(errno);
-            if (up >= 0) ::close(up);
-            close(c, "the adb forward did not take it: " + err, false);
-            return;
-        }
-        configure(up, true);
-        c.up = up;
-        // its CNXN first, then whatever it sent after it
-        c.to_up = c.auth->cnxn() + c.reader.rest();
         c.key = c.auth->signer();
+        c.fingerprint = fingerprint_md5(c.key);
         const bool trusted = c.auth->by_trusted_key();
-        c.via_trust = trusted || c.auth->allowed() == Answer::AllowAlways;
-        if (!trusted && c.auth->allowed() == Answer::AllowAlways) {
+        const Answer allowed = c.auth->allowed();
+        c.entry = trusted                           ? Entry::TrustedKey
+                  : allowed == Answer::AllowAlways ? Entry::AllowedAlways
+                                                   : Entry::AllowedOnce;
+        c.via_trust = c.entry != Entry::AllowedOnce;
+        if (c.entry == Entry::AllowedAlways) {
             std::lock_guard lock(l.mutex_);
             const bool known = std::any_of(l.trusted_.begin(), l.trusted_.end(),
                                            [&](const PublicKey& k) { return same_key(k, c.key); });
             if (!known && l.trusted_.size() < o.max_trusted_keys) l.trusted_.push_back(c.key);
         }
-        const std::string how = trusted ? "a trusted key" : answer_name(c.auth->allowed());
+        // its CNXN first, then whatever it sent after it
+        c.to_up = c.auth->cnxn() + c.reader.rest();
         c.auth.reset();
-        c.phase = Conn::Phase::Relay;
-        c.deadline = Clock::time_point::max();
         {
             std::lock_guard lock(l.mutex_);
             l.accepted_++;
         }
-        log(c.peer + " in: " + how + ", key " + fingerprint_md5(c.key));
+        log(c.peer + " in: " + (trusted ? "a trusted key" : answer_name(allowed)) + ", key " + c.fingerprint);
         end_request(c, RequestEnd::Connected);
+        // the run's adb forward, without blocking this thread: Connecting
+        // until the connection is up (connecting_io), handshake_timeout at most
+        const int up = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (up < 0) {
+            close(c, std::string("the adb forward did not take it: ") + std::strerror(errno), 0);
+            return;
+        }
+        configure(up, true);
+        c.up = up;
+        c.phase = Conn::Phase::Connecting;
+        c.deadline = Clock::now() + o.handshake_timeout;
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(port);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::connect(up, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0) {
+            connected(c);
+        } else if (errno != EINPROGRESS && errno != EINTR) {
+            close(c, std::string("the adb forward did not take it: ") + std::strerror(errno), 0);
+        }
+    }
+
+    void connected(Conn& c)
+    {
+        c.phase = Conn::Phase::Relay;
+        c.deadline = Clock::time_point::max();
+    }
+
+    void connecting_io(Conn& c)
+    {
+        pollfd p{c.up, POLLOUT, 0};
+        if (::poll(&p, 1, 0) <= 0) return;
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (::getsockopt(c.up, SOL_SOCKET, SO_ERROR, &err, &len) != 0) err = errno;
+        if (err) {
+            close(c, std::string("the adb forward did not take it: ") + std::strerror(err), 0);
+            return;
+        }
+        connected(c);
+        relay_io(c);
+    }
+
+    // Asks about its key unless another question is in progress
+    bool ask(Conn& c)
+    {
+        uint64_t id = 0;
+        {
+            std::lock_guard lock(l.mutex_);
+            if (l.pending_request_) return false;
+            id = next_request++;
+            l.pending_request_ = id;
+        }
+        c.queued = false;
+        c.request = id;
+        c.deadline = Clock::now() + o.decision_timeout;
+        const PublicKey& key = c.auth->asked();
+        KeyRequest r;
+        r.id = id;
+        r.key = key.text();
+        r.comment = c.comment;
+        r.fingerprint_md5 = fingerprint_md5(key);
+        r.fingerprint_sha256 = fingerprint_sha256(key);
+        r.peer = c.peer;
+        log(c.peer + " asks with the key " + r.fingerprint_md5);
+        o.key_request(r);
+        return true;
+    }
+
+    // The next computer waiting for its turn, once no question is in progress
+    void ask_next()
+    {
+        for (auto& c : conns) {
+            if (c->phase == Conn::Phase::Handshake && c->queued) {
+                ask(*c);
+                return;
+            }
+        }
     }
 
     void step(Conn& c, AuthSession::Step s)
@@ -353,31 +439,21 @@ struct Listener::Loop {
                 step(c, c.auth->answer(Answer::Deny));
                 return;
             }
-            uint64_t id = 0;
-            {
-                std::lock_guard lock(l.mutex_);
-                if (!l.pending_request_) {
-                    id = next_request++;
-                    l.pending_request_ = id;
-                }
+            // questions_per_address: asked, or waiting for their turn
+            unsigned same = 0;
+            for (const auto& other : conns) {
+                same += other.get() != &c && other->phase == Conn::Phase::Handshake && other->addr == c.addr &&
+                        (other->request || other->queued);
             }
-            if (!id) {
-                close(c, "another computer waits for an answer", false);
+            if (same >= o.questions_per_address) {
+                close(c, "its address has a question already", 0);
                 return;
             }
-            c.request = id;
+            c.comment = c.auth->comment();
+            c.queued = true;
             c.answered = false;
             c.deadline = Clock::now() + o.decision_timeout;
-            const PublicKey& key = c.auth->asked();
-            KeyRequest r;
-            r.id = id;
-            r.key = key.text();
-            r.comment = c.auth->comment();
-            r.fingerprint_md5 = fingerprint_md5(key);
-            r.fingerprint_sha256 = fingerprint_sha256(key);
-            r.peer = c.peer;
-            log(c.peer + " asks with the key " + r.fingerprint_md5 + " (" + r.comment + ")");
-            if (o.key_request) o.key_request(r);
+            if (!ask(c)) log(c.peer + " waits for its turn to ask");
             break;
         }
         case AuthSession::Step::Accept:
@@ -395,7 +471,7 @@ struct Listener::Loop {
             end_request(c, RequestEnd::Denied);
             break;
         case AuthSession::Step::Fail:
-            close(c, s.why, true);
+            close(c, s.why, 1);
             break;
         }
     }
@@ -403,7 +479,7 @@ struct Listener::Loop {
     void handshake_io(Conn& c)
     {
         if (!flush(c.fd, c.out)) {
-            close(c, "the connection broke", true);
+            close(c, "the connection broke", 1);
             return;
         }
         while (c.phase == Conn::Phase::Handshake) {
@@ -415,13 +491,13 @@ struct Listener::Loop {
                 continue;
             }
             if (r == MessageReader::Result::Bad) {
-                close(c, "a malformed or oversized message", true);
+                close(c, "a malformed or oversized message", 1);
                 return;
             }
             uint8_t buf[4096];
             const size_t room = std::min(c.reader.room(), sizeof(buf));
             if (room == 0) {
-                close(c, "a malformed or oversized message", true);
+                close(c, "a malformed or oversized message", 1);
                 return;
             }
             const ssize_t n = ::recv(c.fd, buf, room, MSG_DONTWAIT);
@@ -431,13 +507,13 @@ struct Listener::Loop {
             }
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-            close(c, "the computer left during the handshake", true);
+            close(c, "the computer left during the handshake", 1);
             return;
         }
         if (c.phase == Conn::Phase::Relay) {
             relay_io(c);
         } else if (c.phase == Conn::Phase::Handshake && !flush(c.fd, c.out)) {
-            close(c, "the connection broke", true);
+            close(c, "the connection broke", 1);
         }
     }
 
@@ -449,7 +525,7 @@ struct Listener::Loop {
             if (n > 0) continue;
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
-            close(c, "denied, and it left", false);
+            close(c, "denied, and it left", 0);
             return;
         }
     }
@@ -458,21 +534,21 @@ struct Listener::Loop {
     {
         const size_t cap = o.relay_buffer;
         for (int round = 0; round < 2 && c.phase == Conn::Phase::Relay; round++) {
-            if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", false);
-            if (!flush(c.fd, c.out)) return close(c, "the computer's side broke", false);
+            if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", 0);
+            if (!flush(c.fd, c.out)) return close(c, "the computer's side broke", 0);
             // an end: what the other side has not taken yet goes as far as it takes it now
             if (fill(c.fd, c.to_up, cap) < 0) {
                 flush(c.up, c.to_up);
-                return close(c, "the computer closed the connection", false);
+                return close(c, "the computer closed the connection", 0);
             }
             if (fill(c.up, c.out, cap) < 0) {
                 flush(c.fd, c.out);
-                return close(c, "adbd closed the connection", false);
+                return close(c, "adbd closed the connection", 0);
             }
         }
         if (c.phase == Conn::Phase::Relay) {
-            if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", false);
-            if (!flush(c.fd, c.out)) return close(c, "the computer's side broke", false);
+            if (!flush(c.up, c.to_up)) return close(c, "adbd's side broke", 0);
+            if (!flush(c.fd, c.out)) return close(c, "the computer's side broke", 0);
         }
     }
 
@@ -508,7 +584,21 @@ struct Listener::Loop {
             if (c->phase != Conn::Phase::Relay || !c->via_trust) continue;
             const bool kept =
                 std::any_of(trusted.begin(), trusted.end(), [&](const PublicKey& k) { return same_key(k, c->key); });
-            if (!kept) close(*c, "its key is no longer trusted", false);
+            if (!kept) close(*c, "its key is no longer trusted", 0);
+        }
+    }
+
+    void take_kicks()
+    {
+        std::vector<uint64_t> kicks;
+        {
+            std::lock_guard lock(l.mutex_);
+            kicks.swap(l.kicks_);
+        }
+        for (const uint64_t id : kicks) {
+            for (auto& c : conns) {
+                if (c->id == id && c->phase == Conn::Phase::Relay) close(*c, "disconnected by the user", 0);
+            }
         }
     }
 
@@ -517,10 +607,17 @@ struct Listener::Loop {
         const auto now = Clock::now();
         for (auto& c : conns) {
             if (now < c->deadline) continue;
-            if (c->phase == Conn::Phase::Handshake) {
-                close(*c, c->request ? "no answer in time" : "no handshake in time", true);
+            if (c->phase == Conn::Phase::Handshake && c->request) {
+                // a question left without an answer counts as a denial
+                close(*c, "no answer in time", o.failures_allowed, RequestEnd::Expired);
+            } else if (c->phase == Conn::Phase::Handshake && c->queued) {
+                close(*c, "no turn to ask in time", 0);
+            } else if (c->phase == Conn::Phase::Handshake) {
+                close(*c, "no handshake in time", 1);
+            } else if (c->phase == Conn::Phase::Connecting) {
+                close(*c, "the adb forward did not take it in time", 0);
             } else if (c->phase == Conn::Phase::Held) {
-                close(*c, "denied", false);
+                close(*c, "denied", 0);
             }
         }
     }
@@ -536,6 +633,13 @@ struct Listener::Loop {
             // side drained it (its hang-up would wake the loop for nothing)
             auto watch = [&fds](int fd, short ev) { fds.push_back(pollfd{ev ? fd : -1, ev, 0}); };
             for (const auto& c : conns) {
+                next = std::min(next, c->deadline);
+                if (c->phase == Conn::Phase::Connecting) {
+                    // the computer's bytes wait in its socket until the relay
+                    watch(c->up, POLLOUT);
+                    watch(c->fd, c->out.empty() ? 0 : POLLOUT);
+                    continue;
+                }
                 short ev = POLLIN;
                 if (!c->out.empty()) ev |= POLLOUT;
                 if (c->phase == Conn::Phase::Relay) {
@@ -545,7 +649,6 @@ struct Listener::Loop {
                     watch(c->up, up);
                 }
                 watch(c->fd, ev);
-                next = std::min(next, c->deadline);
             }
             const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
             ::poll(fds.data(), fds.size(), static_cast<int>(std::clamp<long long>(wait + 1, 0, 1000)));
@@ -556,22 +659,25 @@ struct Listener::Loop {
             }
             if (l.stop_.load()) break;
             take_answers();
+            take_kicks();
             check_trusted();
             accept_new();
             for (size_t i = 0; i < conns.size(); i++) {
                 Conn& c = *conns[i];
                 switch (c.phase) {
                 case Conn::Phase::Handshake: handshake_io(c); break;
+                case Conn::Phase::Connecting: connecting_io(c); break;
                 case Conn::Phase::Relay: relay_io(c); break;
                 case Conn::Phase::Held: held_io(c); break;
                 case Conn::Phase::Closed: break;
                 }
             }
             check_deadlines();
+            ask_next();
             std::erase_if(conns, [](const auto& c) { return c->phase == Conn::Phase::Closed; });
             publish();
         }
-        for (auto& c : conns) close(*c, "the listener stopped", false);
+        for (auto& c : conns) close(*c, "the listener stopped", 0);
         conns.clear();
         publish();
     }
@@ -579,11 +685,15 @@ struct Listener::Loop {
 
 Listener::Listener(Options options) : options_(std::move(options)) {}
 
-std::unique_ptr<Listener> Listener::start(Options options, std::string* error)
+std::unique_ptr<Listener> Listener::start(Options options, std::string* error, StartError* code)
 {
+    if (code) *code = StartError::None;
     std::unique_ptr<Listener> l(new Listener(std::move(options)));
-    if (!l->set_trusted(l->options_.trusted_keys, error)) return nullptr;
-    if (!l->bind(error)) return nullptr;
+    if (!l->set_trusted(l->options_.trusted_keys, error)) {
+        if (code) *code = StartError::Keys;
+        return nullptr;
+    }
+    if (!l->bind(error, code)) return nullptr;
     if (l->options_.log) l->options_.log("adb network: listening on " + l->address_ + ":" + std::to_string(l->port_));
     l->thread_ = start_host_thread([p = l.get()] {
         Loop loop(*p);
@@ -592,10 +702,11 @@ std::unique_ptr<Listener> Listener::start(Options options, std::string* error)
     return l;
 }
 
-bool Listener::bind(std::string* error)
+bool Listener::bind(std::string* error, StartError* code)
 {
-    auto fail = [&](const std::string& why) {
+    auto fail = [&](const std::string& why, StartError kind = StartError::Other) {
         if (error) *error = why;
+        if (code) *code = kind;
         return false;
     };
     sockaddr_in sa{};
@@ -626,8 +737,11 @@ bool Listener::bind(std::string* error)
     }
     if (!bound) {
         return fail("cannot listen on " + (a.empty() ? std::string("0.0.0.0") : a) + " port " +
-                    (first ? std::to_string(first) + (last > first ? ".." + std::to_string(last) : "") : "0") + ": " +
-                    std::strerror(err));
+                        (first ? std::to_string(first) + (last > first ? ".." + std::to_string(last) : "") : "0") +
+                        ": " + std::strerror(err),
+                    err == EADDRINUSE      ? StartError::Ports
+                    : err == EADDRNOTAVAIL ? StartError::Address
+                                           : StartError::Other);
     }
     if (::listen(listen_fd_, 8) != 0) return fail(std::string("listen: ") + std::strerror(errno));
     socklen_t len = sizeof(sa);
@@ -699,6 +813,23 @@ bool Listener::set_trusted(const std::vector<std::string>& keys, std::string* er
         std::lock_guard lock(mutex_);
         trusted_ = std::move(parsed);
         trusted_generation_++;
+    }
+    wake();
+    return true;
+}
+
+std::vector<Connection> Listener::connections() const
+{
+    std::lock_guard lock(mutex_);
+    return live_;
+}
+
+bool Listener::disconnect(uint64_t id)
+{
+    {
+        std::lock_guard lock(mutex_);
+        if (std::none_of(live_.begin(), live_.end(), [id](const Connection& c) { return c.id == id; })) return false;
+        kicks_.push_back(id);
     }
     wake();
     return true;

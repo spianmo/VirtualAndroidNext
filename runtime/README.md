@@ -1058,31 +1058,42 @@ reach adbd only after it:
   (`key_request`: the key, its comment as printable ASCII of at most 128
   bytes, its MD5 fingerprint as Android's prompt shows it, its SHA-256 and
   the computer's address). Allowed (once, or always), the computer must
-  still sign a new token with that key (proof that it holds the private
-  key, which adb's client does as it tries its keys again); a computer that
-  sent another's public key never gets in. Denied, it gets no answer and
-  stays (adb shows it as unauthorized) for 60 s. Allowed always, the key is
+  still sign a new token with that key, and only that key's signature
+  counts (proof that it holds the private key, which adb's client does as
+  it tries its keys again); a computer that sent another's public key
+  never gets in. Denied, it gets no answer and stays (adb shows it as
+  unauthorized) for 60 s. Allowed always, the key is
   trusted for the listener's later connections once the computer signed;
   the host keeps it and passes it again as `trusted_keys` at the next
   start. A real adb client reports `failed to authenticate` to `adb
   connect` while the host decides, as with a phone, and comes online once
   it is allowed.
 - Then its connection goes to `127.0.0.1:<adb forward>` of the run in
-  progress, its CNXN first as the computer sent it, and both ways as they
-  come (at most 256 KiB held per direction; the forward's end or the
-  computer's closes both).
+  progress (connected without blocking the listener's thread, within 10
+  s), its CNXN first as the computer sent it, and both ways as they come
+  (at most 256 KiB held per direction; the forward's end or the
+  computer's closes both). `van_vm_adb_network_connections()` lists the
+  computers in (id, address, fingerprint, the name it asked with, and
+  whether a trusted key, an allow once or an allow always let it in);
+  `van_vm_adb_network_disconnect()` closes one.
 - Refused at once (counted in `refused`): connections from this host's own
   addresses (its loopback and every interface's: the guest's own network
   leaves through them, so a guest app could otherwise ask to become adb's
   shell user) unless `VAN_VM_ADB_NETWORK_THIS_HOST`, an address with 5
   failed attempts within 60 s (a timeout, a bad message, a signature
-  limit, a failed proof, a computer that left) or a denial, for 60 s,
-  more than 8 connections authenticating or 16 open, and every connection
-  while no run is in progress. A handshake has 10 s (the answer 120 s,
-  then the question ends as gone); a message of the handshake at most 4
-  KiB of data (more, or a bad magic, ends it at once); 10 tokens per
-  connection; one question at a time (another computer with an unknown key
-  meanwhile is refused); at most 64 trusted keys, compared whole in
+  limit, a failed proof, a computer that left), a denial or a question
+  left without an answer, for 60 s, more than 8 connections
+  authenticating or 16 open, and every connection while no run is in
+  progress. A handshake has 10 s (the answer 120 s: then the connection
+  closes, the question ends as expired and its address is refused as
+  after a denial, so one computer cannot keep the question busy); a
+  message of the handshake at most 4 KiB of data (more, or a bad magic,
+  ends it at once); 10 tokens per connection; one question at a time:
+  another computer with an unknown key waits for its turn (one per
+  address, a second of it is refused; at most 120 s) and is asked once
+  the question before it ended; at most 64 trusted keys
+  (`VAN_VM_ADB_NETWORK_MAX_TRUSTED`; more fail with
+  `VAN_VM_ADB_NETWORK_E_KEYS`, nothing changed), compared whole in
   constant time.
 - Its address: `address` (the app gives the Wi-Fi's IPv4) or every
   interface; port 5555, else the next free one up to 5585, or `port`. Its
@@ -1090,8 +1101,11 @@ reach adbd only after it:
   `van_vm_adb_network_set_trusted()` replaces the trusted keys and closes
   the connections a removed key let in; `van_vm_adb_network_stop()` (and
   `van_vm_destroy()`) closes every connection and ends a question in
-  progress (gone) before it returns. The log lines (`log`) name the
-  computer, the key's fingerprint and each decision.
+  progress (gone) before it returns. A failed start or trusted-key change
+  says why (`error`) and of what kind (`VAN_VM_ADB_NETWORK_E_PORTS`: no
+  free port; `_E_ADDRESS`: not this host's address; `_E_KEYS`; `_E_OTHER`).
+  The log lines (`log`) name the computer's address, the key's fingerprint
+  and each decision, not the name a computer gives itself.
 
 `runtime-adb-network` (unit, Apple hosts) checks adb's framing (split
 streams, a bad magic, data over the bound), keys (an `adbkey.pub` line of
@@ -1100,21 +1114,28 @@ non-canonical base64, other sizes, exponents and an even modulus refused,
 the comment's limits, the fingerprints of a fixed record against values
 computed outside), signatures (a changed token, signature or key fails;
 the signature as PKCS#1 v1.5 of a SHA-1 digest, checked with a bignum of
-its own), the handshake, and the listener with fake computers in front of
+its own), the handshake (an allowed key proven by its own signature only,
+not a trusted key's), and the listener with fake computers in front of
 a fake adbd: a trusted key in without a question and its CNXN replayed
 byte for byte, allowed once and asked again, allowed always and not asked
 again until its key is no longer trusted (then disconnected), a denial
 held and its address refused for the block time, a public key without its
 private key never at adbd, bad signatures up to the limit, truncated,
-oversized and malformed messages, the timeouts, the connection limits, no
-run, this host's own address, one question at a time, a stop ending the
-question, the next free port. `runtime-vm-adb-network` (unit, macOS)
+oversized and malformed messages, the timeouts (a question without an
+answer: expired, its address refused), the connection limits, no run,
+this host's own address, one question at a time (a second computer waits
+for its turn, is asked and let in), the computers in and a disconnect of
+one, a stop ending the question, an adb forward that does not take the
+connection (the listener serves others meanwhile), the next free port and
+the start's failures by kind. `runtime-vm-adb-network` (unit, macOS)
 checks the C API of `libvan_vm` without a run: bad sizes, versions,
-ports, flags and trusted keys refused, a start at a port and its info, a
-second start replacing the first (its port free), a connection refused
-while no run is in progress and, without `VAN_VM_ADB_NETWORK_THIS_HOST`,
-as this host's own address, an answer to no question refused, and
-`van_vm_adb_network_stop()` and `van_vm_destroy()` freeing the port.
+ports, flags and trusted keys refused (`_E_KEYS`), a taken port
+(`_E_PORTS`) and an address not this host's (`_E_ADDRESS`), a start at a
+port and its info, a second start replacing the first (its port free), a
+connection refused while no run is in progress and, without
+`VAN_VM_ADB_NETWORK_THIS_HOST`, as this host's own address, an answer to
+no question refused, no computers in and a disconnect of none refused,
+and `van_vm_adb_network_stop()` and `van_vm_destroy()` freeing the port.
 `runtime-adb-network-adb` (integration,
 macOS, with Android's platform tools' `adb`, `VAN_ADB`, found in the SDK
 by default) runs Google's adb on a private server against the listener

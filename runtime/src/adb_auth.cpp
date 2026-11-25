@@ -310,8 +310,10 @@ AuthSession::Step AuthSession::signature(const Message& m)
     PublicKey signer;
     bool ok = false;
     bool trusted = false;
-    if (state_ == State::Proof && verify_signature(asked_, token_.data(), token_.size(), m.data)) {
-        ok = true;
+    if (state_ == State::Proof) {
+        // allowed: only the key the user allowed proves it (one trusted
+        // already would let in, and remember, a key nobody proved)
+        ok = verify_signature(asked_, token_.data(), token_.size(), m.data);
         signer = asked_;
     } else if (find_signer_ && find_signer_(token_.data(), m.data, &signer)) {
         ok = trusted = true;

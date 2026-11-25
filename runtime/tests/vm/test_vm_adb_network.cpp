@@ -7,9 +7,12 @@
 // replacing the first (its port free again); a connection while no run is
 // in progress refused ("Android is not running" in its log), and without
 // VAN_VM_ADB_NETWORK_THIS_HOST refused as this host's own address; a bad
-// trusted key refused at the start and by set_trusted() (nothing changed);
-// an answer to no question refused; stop() (info: not listening, the port
-// free) and van_vm_destroy() stopping a listener that runs.
+// trusted key refused at the start and by set_trusted() (nothing changed;
+// VAN_VM_ADB_NETWORK_E_KEYS), a taken port (E_PORTS) and an address not
+// this host's (E_ADDRESS) at the start; an answer to no question refused;
+// no computers in (van_vm_adb_network_connections(), a bad entry size
+// refused) and a disconnect of none refused; stop() (info: not listening,
+// the port free) and van_vm_destroy() stopping a listener that runs.
 #include <arpa/inet.h>
 #include <chrono>
 #include <cstdio>
@@ -163,9 +166,29 @@ int main()
     const char* bad_keys[] = {"not a key", nullptr};
     o = options(log, free_port(), VAN_VM_ADB_NETWORK_THIS_HOST);
     o.trusted_keys = bad_keys;
-    check(van_vm_adb_network_start(vm, &o, error, sizeof(error)) == -1 && std::strstr(error, "trusted key"),
-          "a bad trusted key refused at the start");
+    check(van_vm_adb_network_start(vm, &o, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_KEYS &&
+              std::strstr(error, "trusted key"),
+          "a bad trusted key refused at the start (E_KEYS)");
     check(info_of(vm, &info) && info.listening == 0, "nothing started by a refused start");
+    {
+        // a port another socket holds
+        const int held = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        ::bind(held, reinterpret_cast<sockaddr*>(&sa), sizeof(sa));
+        ::listen(held, 1);
+        socklen_t len = sizeof(sa);
+        ::getsockname(held, reinterpret_cast<sockaddr*>(&sa), &len);
+        o = options(log, ntohs(sa.sin_port), VAN_VM_ADB_NETWORK_THIS_HOST);
+        check(van_vm_adb_network_start(vm, &o, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_PORTS,
+              "a taken port refused (E_PORTS)");
+        ::close(held);
+    }
+    o = options(log, free_port(), VAN_VM_ADB_NETWORK_THIS_HOST);
+    o.address = "192.0.2.1";  // TEST-NET-1: not this host's
+    check(van_vm_adb_network_start(vm, &o, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_ADDRESS,
+          "an address not this host's refused (E_ADDRESS)");
 
     // a start, its info, a connection without a run
     const uint16_t port = free_port();
@@ -178,11 +201,17 @@ int main()
     check(refused(port), "a connection without a run: closed");
     check(log.has("Android is not running"), "refused: Android is not running");
     check(info_of(vm, &info) && info.refused >= 1 && info.accepted == 0, "counted as refused");
-    check(van_vm_adb_network_set_trusted(vm, bad_keys, error, sizeof(error)) == -1, "set_trusted: a bad key refused");
+    check(van_vm_adb_network_set_trusted(vm, bad_keys, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_KEYS,
+          "set_trusted: a bad key refused (E_KEYS)");
     const char* none[] = {nullptr};
     check(van_vm_adb_network_set_trusted(vm, none, error, sizeof(error)) == 0, "set_trusted: none");
     check(van_vm_adb_network_answer(vm, 1, VAN_VM_ADB_ALLOW_ONCE) == -1, "an answer to no question refused");
     check(van_vm_adb_network_answer(vm, 1, 7) == -1, "a bad answer refused");
+    van_vm_adb_connection in[4];
+    check(van_vm_adb_network_connections(vm, in, 4, sizeof(in[0])) == 0, "no computers in");
+    check(van_vm_adb_network_connections(vm, in, 4, 8) == -1, "a bad entry size refused");
+    check(van_vm_adb_network_connections(vm, nullptr, 0, sizeof(in[0])) == 0, "their count alone");
+    check(van_vm_adb_network_disconnect(vm, 1) == -1, "a disconnect of none refused");
 
     // a second start replaces it: its port free again
     const uint16_t port2 = free_port();
@@ -196,7 +225,10 @@ int main()
     van_vm_adb_network_stop(vm);
     check(info_of(vm, &info) && info.listening == 0, "stopped: not listening");
     check(bindable(port2), "stopped: its port free");
-    check(van_vm_adb_network_set_trusted(vm, none, error, sizeof(error)) == -1, "set_trusted without a listener");
+    check(van_vm_adb_network_set_trusted(vm, none, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_OTHER,
+          "set_trusted without a listener");
+    check(van_vm_adb_network_connections(vm, nullptr, 0, sizeof(van_vm_adb_connection)) == 0,
+          "no computers without a listener");
     van_vm_adb_network_stop(vm);
 
     // destroy stops one that runs

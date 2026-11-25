@@ -15,8 +15,8 @@
 //  - The handshake: CNXN first, AUTH TOKEN after it; a trusted key's
 //    signature lets it in; an unknown key: new tokens, then its public key
 //    asked about; deny holds it; allow wants its signature with that key
-//    (one by another key does not do, nor a public key alone); the token
-//    limit; nothing else before the handshake ended.
+//    (one by another key does not do, a trusted one neither, nor a public
+//    key alone); the token limit; nothing else before the handshake ended.
 //  - The listener with fake computers in front of a fake adbd: a trusted
 //    key in without a question, its CNXN replayed byte for byte, a shell
 //    command through it; an unknown key asked about (fingerprint, comment,
@@ -25,17 +25,26 @@
 //    denied: held without an answer, its address refused for the block
 //    time; a public key whose private key the computer lacks never reaches
 //    adbd; bad signatures up to the limit; truncated, oversized and
-//    malformed messages; the handshake's and the answer's timeouts; the
+//    malformed messages; the handshake's timeout; a question without an
+//    answer (EXPIRED, its address refused as after a denial); the
 //    connection limit; no run (no upstream); this host's own address; one
-//    question at a time; stop() ending a question; an adbd that stops
-//    reading (the relay's bound, no spinning once the computer hung up);
-//    the next free port.
+//    question at a time (another computer waits for its turn, then is
+//    asked and let in; a second of one address refused); the computers in
+//    (connections(): how each got in, its fingerprint and name) and the
+//    user's disconnect(); stop() ending a question; an adbd that stops
+//    reading (the relay's bound, no spinning once the computer hung up); an
+//    adb forward that does not take the connection (a full accept queue:
+//    the listener serves others meanwhile, the connection ends at the
+//    handshake's timeout); the next free port and start()'s failures by
+//    kind (ports, address, keys).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <fcntl.h>
 #include <functional>
 #include <mutex>
+#include <poll.h>
 #include <string>
 #include <sys/resource.h>
 #include <thread>
@@ -327,6 +336,23 @@ TEST(handshake)
         CHECK(in.kind == an::AuthSession::Step::Accept);
         CHECK(!s.by_trusted_key());
         CHECK(s.allowed() == an::Answer::AllowOnce);
+        CHECK(an::same_key(s.signer(), s.asked()));
+    }
+    {
+        // allowed: only the allowed key's signature proves it, not a
+        // trusted key's (that would let in, and remember, a key nobody proved)
+        auto s = trusted.session();
+        const auto t1 = feed(s, cnxn());
+        feed(s, signature(unknown, t1.send[0]));
+        REQUIRE(feed(s, public_key(unknown)).kind == an::AuthSession::Step::Ask);
+        const auto proof = s.answer(an::Answer::AllowAlways);
+        REQUIRE(is_token(proof));
+        const auto by_trusted = feed(s, signature(known, proof.send[0]));
+        CHECK(is_token(by_trusted));
+        REQUIRE(by_trusted.kind == an::AuthSession::Step::Continue && !by_trusted.send.empty());
+        const auto in = feed(s, signature(unknown, by_trusted.send[0]));
+        CHECK(in.kind == an::AuthSession::Step::Accept);
+        CHECK(!s.by_trusted_key());
         CHECK(an::same_key(s.signer(), s.asked()));
     }
     {
@@ -684,14 +710,100 @@ TEST(listener_malformed)
 TEST(listener_answer_timeout)
 {
     Key key;
-    Rig rig([](an::Listener::Options& o) { o.decision_timeout = 500ms; });
+    Rig rig([](an::Listener::Options& o) {
+        o.decision_timeout = 500ms;
+        o.block_time = 1500ms;
+    });
     Computer c(rig.port());
     CHECK(!c.connect({&key}));
     REQUIRE(rig.ev.wait([&] { return !rig.ev.ended.empty(); }));
-    std::lock_guard lock(rig.ev.mu);
-    CHECK(rig.ev.ended[0].second == an::RequestEnd::Gone);
-    // answering it afterwards does nothing
-    CHECK(!rig.listener->answer(rig.ev.requests[0].id, an::Answer::AllowOnce));
+    {
+        std::lock_guard lock(rig.ev.mu);
+        CHECK(rig.ev.ended[0].second == an::RequestEnd::Expired);
+        // answering it afterwards does nothing
+        CHECK(!rig.listener->answer(rig.ev.requests[0].id, an::Answer::AllowOnce));
+    }
+    // a question left without an answer counts as a denial: its address is
+    // refused for the block time, so one computer cannot keep the question
+    // busy by asking again and again
+    {
+        Computer again(rig.port());
+        CHECK(adb_test::closed_within(again.fd, 1s));
+    }
+    CHECK_EQ(rig.requests(), 1u);
+}
+
+// One question at a time: another unknown computer waits for its turn and
+// is asked once the question before it ended
+TEST(listener_queue)
+{
+    Key a, b;
+    Rig rig([](an::Listener::Options& o) {
+        o.questions_per_address = 2;  // both computers are at 127.0.0.1
+        o.failures_allowed = 100;
+    });
+    {
+        std::lock_guard lock(rig.ev.mu);
+        rig.ev.on_request = [&](const an::KeyRequest& r) {
+            if (r.key == b.text) rig.listener->answer(r.id, an::Answer::AllowOnce);
+        };
+    }
+    Computer first(rig.port());
+    REQUIRE(first.send(cnxn()));
+    an::Message m;
+    REQUIRE(first.read(m) == 1);
+    REQUIRE(first.send(public_key(a)));
+    REQUIRE(rig.ev.wait([&] { return rig.ev.requests.size() == 1; }));
+    uint64_t first_id = 0;
+    {
+        std::lock_guard lock(rig.ev.mu);
+        first_id = rig.ev.requests[0].id;
+    }
+    Computer second(rig.port());
+    std::atomic<bool> in{false};
+    std::thread t([&] { in = second.connect({&b}); });
+    std::this_thread::sleep_for(400ms);
+    CHECK_EQ(rig.requests(), 1u);  // waiting, not refused, and not asked yet
+    CHECK(rig.listener->answer(first_id, an::Answer::Deny));
+    t.join();
+    CHECK(in.load());
+    CHECK_EQ(rig.requests(), 2u);
+    CHECK_EQ(second.shell("getprop ro.build.version.sdk"), std::string("37\n"));
+}
+
+// The computers in, as connections(), and the user's disconnect()
+TEST(listener_connections_and_disconnect)
+{
+    Key trusted, once;
+    std::atomic<int> changes{0};
+    Rig rig([&](an::Listener::Options& o) {
+        o.trusted_keys = {trusted.line()};
+        o.changed = [&] { changes++; };
+    });
+    rig.answer_with(an::Answer::AllowOnce);
+    Computer a(rig.port());
+    REQUIRE(a.connect({&trusted}));
+    Computer b(rig.port());
+    REQUIRE(b.connect({&once}));
+    REQUIRE(eventually([&] { return rig.listener->connections().size() == 2; }));
+    const auto live = rig.listener->connections();
+    CHECK(live[0].entry == an::Entry::TrustedKey);
+    CHECK(live[0].comment.empty());
+    CHECK(live[0].peer.rfind("127.0.0.1:", 0) == 0);
+    CHECK(live[1].entry == an::Entry::AllowedOnce);
+    CHECK_EQ(live[1].comment, std::string("tester@test-host"));
+    an::PublicKey k;
+    REQUIRE(an::parse_public_key(once.text, &k, nullptr, nullptr));
+    CHECK_EQ(live[1].fingerprint_md5, an::fingerprint_md5(k));
+    CHECK(live[0].id != live[1].id);
+    CHECK(changes.load() >= 2);
+    // the user ends b's connection: b alone
+    CHECK(rig.listener->disconnect(live[1].id));
+    CHECK(adb_test::closed_within(b.fd, 2s));
+    REQUIRE(eventually([&] { return rig.listener->connections().size() == 1; }));
+    CHECK_EQ(a.shell("getprop ro.build.version.sdk"), std::string("37\n"));
+    CHECK(!rig.listener->disconnect(live[1].id));
+    CHECK(!rig.listener->disconnect(999999));
 }
 
 TEST(listener_limits)
@@ -712,7 +824,8 @@ TEST(listener_limits)
     idle.clear();
     REQUIRE(eventually([&] { return rig.listener->info().handshakes == 0; }));
 
-    // one question at a time: a second unknown computer meanwhile is refused
+    // one question per address: a second unknown computer of its address
+    // meanwhile is refused
     Computer first(rig.port());
     REQUIRE(first.send(cnxn()));
     an::Message m;
@@ -828,6 +941,66 @@ TEST(listener_stalled_adbd)
     ::close(up);
 }
 
+// An adb forward whose accept queue is full: the connection to it waits
+// (Connecting) without holding up the listener's thread: another computer
+// gets its token meanwhile, the waiting one is closed at the handshake's
+// timeout, and stop() returns at once
+TEST(listener_stalled_forward)
+{
+    const int up = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(up, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0 && ::listen(up, 1) == 0);
+    socklen_t len = sizeof(sa);
+    ::getsockname(up, reinterpret_cast<sockaddr*>(&sa), &len);
+    const uint16_t up_port = ntohs(sa.sin_port);
+    // its queue filled by connections nobody accepts, until one waits
+    std::vector<int> fillers;
+    bool full = false;
+    for (int i = 0; i < 16 && !full; i++) {
+        const int f = ::socket(AF_INET, SOCK_STREAM, 0);
+        ::fcntl(f, F_SETFL, ::fcntl(f, F_GETFL) | O_NONBLOCK);
+        fillers.push_back(f);
+        if (::connect(f, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0) continue;
+        pollfd p{f, POLLOUT, 0};
+        full = ::poll(&p, 1, 200) == 0;
+    }
+    REQUIRE(full);
+
+    Key key;
+    an::Listener::Options o;
+    o.address = "127.0.0.1";
+    o.first_port = 0;
+    o.refuse_this_host = false;
+    o.trusted_keys = {key.line()};
+    o.upstream_port = [up_port] { return up_port; };
+    o.handshake_timeout = 1s;
+    std::string why;
+    auto l = an::Listener::start(o, &why);
+    REQUIRE(l);
+    Computer a(l->info().port);
+    REQUIRE(a.send(cnxn()));
+    an::Message t;
+    REQUIRE(a.read(t) == 1);
+    REQUIRE(a.send(signature(key, t)));
+    std::this_thread::sleep_for(100ms);
+    // another computer is served meanwhile
+    const auto t0 = Clock::now();
+    Computer b(l->info().port);
+    REQUIRE(b.send(cnxn()));
+    an::Message tb;
+    CHECK(b.read(tb, 500ms) == 1 && tb.command == an::kAuth);
+    CHECK(Clock::now() - t0 < 500ms);
+    // the waiting one ends at the handshake's timeout
+    CHECK(adb_test::closed_within(a.fd, 3s));
+    const auto t1 = Clock::now();
+    l->stop();
+    CHECK(Clock::now() - t1 < 500ms);
+    for (int f : fillers) ::close(f);
+    ::close(up);
+}
+
 TEST(listener_ports)
 {
     // the next free port of the range
@@ -847,14 +1020,28 @@ TEST(listener_ports)
         std::fprintf(stderr, "  (port %u taken by another process: %s)\n", taken + 1, why.c_str());
     }
     o.last_port = taken;
-    CHECK(!an::Listener::start(o, &why));
+    an::StartError code = an::StartError::None;
+    CHECK(!an::Listener::start(o, &why, &code));
     CHECK(why.find("cannot listen") != std::string::npos);
+    CHECK(code == an::StartError::Ports);
     o.address = "not-an-address";
-    CHECK(!an::Listener::start(o, &why));
-    o.address = "127.0.0.1";
+    CHECK(!an::Listener::start(o, &why, &code));
+    CHECK(code == an::StartError::Other);
+    // not one of this host's addresses (TEST-NET-1)
+    o.address = "192.0.2.1";
     o.first_port = 0;
+    CHECK(!an::Listener::start(o, &why, &code));
+    CHECK(code == an::StartError::Address);
+    o.address = "127.0.0.1";
     o.trusted_keys = {"garbage"};
-    CHECK(!an::Listener::start(o, &why));
+    CHECK(!an::Listener::start(o, &why, &code));
+    CHECK(code == an::StartError::Keys);
+    // more than max_trusted_keys
+    std::vector<Key> many(3);
+    o.trusted_keys = {many[0].line(), many[1].line(), many[2].line()};
+    o.max_trusted_keys = 2;
+    CHECK(!an::Listener::start(o, &why, &code));
+    CHECK(code == an::StartError::Keys);
 }
 
 }  // namespace

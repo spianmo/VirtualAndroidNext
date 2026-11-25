@@ -25,6 +25,7 @@
 #define VAN_VM_MEMORY_LIMIT 0
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -700,6 +701,23 @@ namespace adbnet = van::runtime::adbnet;
 static_assert(static_cast<int>(adbnet::RequestEnd::Connected) == VAN_VM_ADB_REQUEST_CONNECTED);
 static_assert(static_cast<int>(adbnet::RequestEnd::Denied) == VAN_VM_ADB_REQUEST_DENIED);
 static_assert(static_cast<int>(adbnet::RequestEnd::Gone) == VAN_VM_ADB_REQUEST_GONE);
+static_assert(static_cast<int>(adbnet::RequestEnd::Expired) == VAN_VM_ADB_REQUEST_EXPIRED);
+static_assert(static_cast<int>(adbnet::Entry::TrustedKey) == VAN_VM_ADB_ENTRY_TRUSTED_KEY);
+static_assert(static_cast<int>(adbnet::Entry::AllowedOnce) == VAN_VM_ADB_ENTRY_ALLOWED_ONCE);
+static_assert(static_cast<int>(adbnet::Entry::AllowedAlways) == VAN_VM_ADB_ENTRY_ALLOWED_ALWAYS);
+static_assert(sizeof(van_vm_adb_connection::comment) > van::runtime::adbnet::kMaxComment);
+
+int start_error(adbnet::StartError e)
+{
+    switch (e) {
+    case adbnet::StartError::Ports: return VAN_VM_ADB_NETWORK_E_PORTS;
+    case adbnet::StartError::Address: return VAN_VM_ADB_NETWORK_E_ADDRESS;
+    case adbnet::StartError::Keys: return VAN_VM_ADB_NETWORK_E_KEYS;
+    case adbnet::StartError::None:
+    case adbnet::StartError::Other: break;
+    }
+    return VAN_VM_ADB_NETWORK_E_OTHER;
+}
 
 std::shared_ptr<adbnet::Listener> adb_listener(van_vm* vm)
 {
@@ -723,11 +741,11 @@ VAN_VM_EXPORT int van_vm_adb_network_start(van_vm* vm, const van_vm_adb_network*
     if (!options || options->version < 1 || options->version > VAN_VM_ADB_NETWORK_VERSION ||
         options->size < sizeof(*options)) {
         set_error(error, error_size, "bad options (size or version)");
-        return -1;
+        return VAN_VM_ADB_NETWORK_E_OTHER;
     }
     if (options->port > 65535 || (options->flags & ~VAN_VM_ADB_NETWORK_THIS_HOST)) {
         set_error(error, error_size, "bad options (port or flags)");
-        return -1;
+        return VAN_VM_ADB_NETWORK_E_OTHER;
     }
     van_vm_adb_network_stop(vm);
     const van_vm_adb_network cb = *options;
@@ -740,6 +758,7 @@ VAN_VM_EXPORT int van_vm_adb_network_start(van_vm* vm, const van_vm_adb_network*
         return static_cast<uint16_t>(port > 0 ? port : 0);
     };
     o.trusted_keys = key_lines(options->trusted_keys);
+    o.max_trusted_keys = VAN_VM_ADB_NETWORK_MAX_TRUSTED;
     if (cb.key_request) {
         o.key_request = [cb](const adbnet::KeyRequest& r) {
             const van_vm_adb_key_request q{r.id,
@@ -759,10 +778,11 @@ VAN_VM_EXPORT int van_vm_adb_network_start(van_vm* vm, const van_vm_adb_network*
     if (cb.changed) o.changed = [cb] { cb.changed(cb.opaque); };
     if (cb.log) o.log = [cb](const std::string& line) { cb.log(cb.opaque, line.c_str()); };
     std::string why;
-    std::shared_ptr<adbnet::Listener> l = adbnet::Listener::start(std::move(o), &why);
+    adbnet::StartError code = adbnet::StartError::None;
+    std::shared_ptr<adbnet::Listener> l = adbnet::Listener::start(std::move(o), &why, &code);
     if (!l) {
         set_error(error, error_size, why);
-        return -1;
+        return start_error(code);
     }
     // one started meanwhile by another thread is stopped outside the lock
     // (its callbacks take it)
@@ -808,12 +828,12 @@ VAN_VM_EXPORT int van_vm_adb_network_set_trusted(van_vm* vm, const char* const* 
     const auto l = adb_listener(vm);
     if (!l) {
         set_error(error, error_size, "no listener");
-        return -1;
+        return VAN_VM_ADB_NETWORK_E_OTHER;
     }
     std::string why;
     if (!l->set_trusted(key_lines(keys), &why)) {
         set_error(error, error_size, why);
-        return -1;
+        return VAN_VM_ADB_NETWORK_E_KEYS;
     }
     return 0;
 }
@@ -835,4 +855,30 @@ VAN_VM_EXPORT int van_vm_adb_network_get_info(van_vm* vm, van_vm_adb_network_inf
     info->accepted = i.accepted;
     info->refused = i.refused;
     return 0;
+}
+
+VAN_VM_EXPORT int van_vm_adb_network_connections(van_vm* vm, van_vm_adb_connection* out, uint32_t capacity,
+                                                 size_t entry_size)
+{
+    if (!vm || entry_size < sizeof(van_vm_adb_connection) || (capacity && !out)) return -1;
+    const auto l = adb_listener(vm);
+    if (!l) return 0;
+    const std::vector<adbnet::Connection> live = l->connections();
+    for (size_t i = 0; i < live.size() && i < capacity; i++) {
+        auto* e = reinterpret_cast<van_vm_adb_connection*>(reinterpret_cast<char*>(out) + i * entry_size);
+        std::memset(e, 0, entry_size);
+        e->id = live[i].id;
+        e->entry = static_cast<int32_t>(live[i].entry);
+        std::snprintf(e->peer, sizeof(e->peer), "%s", live[i].peer.c_str());
+        std::snprintf(e->fingerprint_md5, sizeof(e->fingerprint_md5), "%s", live[i].fingerprint_md5.c_str());
+        std::snprintf(e->comment, sizeof(e->comment), "%s", live[i].comment.c_str());
+    }
+    return static_cast<int>(live.size());
+}
+
+VAN_VM_EXPORT int van_vm_adb_network_disconnect(van_vm* vm, uint64_t id)
+{
+    if (!vm) return -1;
+    const auto l = adb_listener(vm);
+    return l && l->disconnect(id) ? 0 : -1;
 }
