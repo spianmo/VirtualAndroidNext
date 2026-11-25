@@ -110,8 +110,9 @@ struct GuestConfiguration: Equatable, Sendable {
     var readbackPeriod: Double = 0
     /// The host's peripherals this start may offer (the instance's switches)
     var peripherals = GuestPeripheralSwitches()
-    /// The guest's keyboard at the start (the instance's choice; nil: never
-    /// chosen, the iOS keyboard with the guest's setting left as it is)
+    /// The guest's keyboard at the start (the app gives the instance's,
+    /// AppModel.keyboard(for:); nil: none, van/vm.h's
+    /// VAN_VM_KEYBOARD_DEFAULT, the guest's setting left as it is)
     var keyboard: GuestKeyboardChoice?
 
     /// The kernel package and the renderer embedded in this application,
@@ -171,7 +172,8 @@ final class GuestSession: ObservableObject {
     /// The guest's vibrations the haptics played since the last start
     @Published private(set) var vibrations = 0
     /// The guest's keyboard: the start's, then each change (setKeyboard());
-    /// nil while none was chosen (the iOS keyboard)
+    /// nil for a start without one (the macOS viewer's: the runtime leaves
+    /// the guest's setting alone); the app's starts always give one
     @Published private(set) var keyboard: GuestKeyboardChoice?
     /// The host's peripherals (README.md, Host bridges)
     let bridges = GuestBridges()
