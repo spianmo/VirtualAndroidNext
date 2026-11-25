@@ -625,14 +625,14 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   power are what `UIDevice` says (the Simulator's: unknown, 100 % on AC);
   the runtime set the guest's `vibrate_input_devices` to 1, and a guest
   vibration (`cmd vibrator_manager synced oneshot`), forwarded to the
-  input devices, shows in the guest settings' Vibrations
+  input devices, shows in the guest settings' Statistics: Vibrations
   (`guest.settings.vibrations`, the sheet opened from the panel's gear);
   4 s recorded
   as root on the guest's sound card (`tinycap`, card 0 device 0, the
   board's virtio-snd that its audio HAL uses) are the app's microphone,
   the Simulator's 300 Hz tone (RMS of at least 1000, at least half of
   its 20 ms windows with at least half their power at 300 Hz), and 2 s of a constant level played there
-  (`tinyplay`) reach the app's speaker (the guest settings' Sound played,
+  (`tinyplay`) reach the app's speaker (Statistics: Sound played,
   `guest.settings.sound`, up by at least 1.5 s; the sheet closed again);
   the licences screen (`android.settings.LICENSE`) opens in the HTML
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
@@ -755,7 +755,7 @@ to the run in progress.
   stopped start again, an engine's configuration change makes that engine
   again, a media services reset both. In the Simulator the microphone is
   a 300 Hz tone unless `-VANSimulatorMic YES` (Debug builds) asks for the
-  Mac's. The guest settings' Vibration and sound section shows the seconds
+  Mac's. The guest settings' Statistics show the seconds
   of the guest's sound the speaker played since the start (its frames
   that were not silent; `GuestSession.soundSeconds`, read each second);
   `session.log` has each engine's starts, the frames pulled and taken at
@@ -807,8 +807,8 @@ to the run in progress.
   intensity, at most 30 s, also for a vibration until stopped;
   `UIImpactFeedbackGenerator` without Core Haptics; nothing where the
   device has no haptics, as the Simulator and a Mac, where it only
-  counts). The guest settings' Vibration and sound section shows how
-  many played since the start; `session.log` has a line of each of a start's first 10
+  counts). The guest settings' Statistics show how many played since
+  the start; `session.log` has a line of each of a start's first 10
   vibrations and then of every 100th (`vibration N: 300 ms at amplitude
   200, played`, or dropped with why: no run, in the background) and the
   counts at the end.
@@ -1249,11 +1249,9 @@ tabs), as on a phone whose whole screen is Android's:
   display of the next start (the launch option, saved at once; a different
   one offers Restart to apply it, in this process, without opening the app
   again); Clipboard: Paste the clipboard; Diagnostics:
-  Export log bundle, Save screenshot; the host bridges' sections follow
-  (`hostSections`): Vibration and sound, the guest's vibrations the
-  haptics played (`guest.settings.vibrations`) and the seconds of its
-  sound the speaker played (`guest.settings.sound`, one decimal) since the
-  start; then Restart, Stop (confirmed) and Close.
+  Export log bundle, Save screenshot; the host bridges' sections join
+  there (`hostSections`, none yet); then Restart, Stop (confirmed) and
+  Close.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
   the app's CPU use as a share of all the device's cores (every thread's
   time, `task_info` `MACH_TASK_BASIC_INFO` for the ended threads and
@@ -1265,6 +1263,10 @@ tabs), as on a phone whose whole screen is Android's:
   frames per second, from the frame numbers it posted
   (`guest.settings.fps`). One sample a second, taken off the main
   thread, only while the sheet's Statistics or the overlay shows them.
+  The sheet's Statistics also show the session's counts since the start:
+  the guest's vibrations the haptics played (`guest.settings.vibrations`)
+  and the seconds of its sound the speaker played
+  (`guest.settings.sound`, one decimal).
   Show on screen (`guest.settings.overlay`, kept in `settings.json`)
   draws them in a small card at the display's top leading corner
   (`guest.stats`), which takes no touches.
@@ -1350,7 +1352,7 @@ WebView licences without an ANR; not the fingerprint button, the network
 switch or the Wi-Fi: the build server's bridges boot test enrols a finger
 and unlocks with it through the runtime's touch and checks the Wi-Fi),
 which passed there with the earlier guest screen; its vibration and
-speaker checks now read the guest settings' Vibration and sound section
+speaker checks now read the guest settings' Statistics
 (`guest.settings.vibrations`, `guest.settings.sound`) and have not run
 on this tree yet (above); not run on an iPhone yet:
 the real cameras (orientation, the front camera's mirroring, cost, a

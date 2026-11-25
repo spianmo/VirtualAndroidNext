@@ -26,8 +26,8 @@
 //    (its one guest setting, through the guest's adbd after the boot), and
 //    a guest vibration (cmd vibrator_manager synced oneshot), which
 //    dumpsys vibrator_manager shows forwarded to the input devices,
-//    reaches the app's haptics (the guest settings' Vibrations at least
-//    1);
+//    reaches the app's haptics (the guest settings' Statistics:
+//    Vibrations at least 1);
 //  - the microphone: 4 s recorded as root on the guest's sound card
 //    (tinycap, card 0 device 0, the device its audio HAL uses: the board's
 //    virtio-snd) are the app's microphone, the Simulator's synthetic
@@ -37,8 +37,8 @@
 //    drops or repeats a little of the tone still passes);
 //  - the speaker: 2 s of a quiet constant level played as root on that
 //    card (tinyplay; a level, not a tone: nothing to hear) reach the app's
-//    speaker (AudioBridge's pull: the guest settings' Sound played up by
-//    at least 1.5 s; the sheet closed again);
+//    speaker (AudioBridge's pull: the guest settings' Statistics: Sound
+//    played up by at least 1.5 s; the sheet closed again);
 //  - WebView: the licences screen (android.settings.LICENSE) opens in the
 //    HTML viewer, which keeps the focus for 15 s with no ANR of it or of
 //    WebView (attached).
@@ -225,8 +225,8 @@ final class GuestBridgesUITests: XCTestCase {
 
     // ---- the guest settings sheet ----
 
-    /// A value of the guest settings' Vibration and sound section, the
-    /// sheet opened from the panel (its gear) and scrolled to it
+    /// A value of the guest settings' Statistics section, the sheet opened
+    /// from the panel (its gear) and scrolled to it
     @MainActor
     private func settingsValue(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         let done = GuestStart.element(app, "guest.settings.done")

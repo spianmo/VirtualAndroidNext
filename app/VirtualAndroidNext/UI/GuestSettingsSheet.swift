@@ -4,14 +4,13 @@
 // panel's gear: a grouped sheet of what this app can do for the running
 // guest. Android: its state, boot time, vCPUs, frames and display;
 // Statistics: the app's CPU share with a sparkline, its memory against its
-// limit, the guest's frame rate, sampled once a second while shown, and
-// the overlay on the display; the display of its next start; Clipboard:
-// the host's text pasted into the guest;
-// Diagnostics: the log bundle and the renderer's readback as a PNG;
-// Vibration and sound: the guest's vibrations this device's haptics played
-// and the seconds of the guest's sound its speaker played since the start
-// (the host bridges' sections, hostSections); then Restart, Stop and
-// Close.
+// limit, the guest's frame rate, sampled once a second while shown, the
+// guest's vibrations this device's haptics played and the seconds of the
+// guest's sound its speaker played since the start, and the overlay on
+// the display; the display of its next start; Clipboard: the host's text
+// pasted into the guest; Diagnostics: the log bundle and the renderer's
+// readback as a PNG; then Restart, Stop and Close. The host bridges'
+// sections join between Diagnostics and the power section (hostSections).
 import SwiftUI
 import UIKit
 
@@ -205,6 +204,22 @@ struct GuestSettingsSheet: View {
                 .monospacedDigit()
                 .accessibilityIdentifier("guest.settings.fps")
             }
+            HStack {
+                Label("Vibrations", systemImage: "iphone.radiowaves.left.and.right")
+                Spacer()
+                Text(verbatim: "\(session.vibrations)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.vibrations")
+            }
+            HStack {
+                Label("Sound played", systemImage: "speaker.wave.2")
+                Spacer()
+                Text("\(session.soundSeconds, format: .number.precision(.fractionLength(1))) s")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.sound")
+            }
             Toggle(isOn: $model.settings.statsOverlay) {
                 Label("Show on screen", systemImage: "rectangle.inset.topleading.filled")
             }
@@ -212,11 +227,13 @@ struct GuestSettingsSheet: View {
         } header: {
             Text("Statistics")
         } footer: {
+            let sampled = Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+            let since = Text("Since the start: Android's vibrations this \(host)'s haptics played and the seconds of Android's sound its speaker played.",
+                             comment: "Guest settings; the host device's model")
             if s.memoryShare == nil {
-                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
-                    + Text(verbatim: " ") + Text("No memory limit here (the Simulator).")
+                sampled + Text(verbatim: " ") + Text("No memory limit here (the Simulator).") + Text(verbatim: " ") + since
             } else {
-                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+                sampled + Text(verbatim: " ") + since
             }
         }
         .onAppear { stats.acquire() }
@@ -267,29 +284,7 @@ struct GuestSettingsSheet: View {
 
     @ViewBuilder
     private var hostSections: some View {
-        Section {
-            HStack {
-                Label("Vibrations", systemImage: "iphone.radiowaves.left.and.right")
-                Spacer()
-                Text(verbatim: "\(session.vibrations)")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .accessibilityIdentifier("guest.settings.vibrations")
-            }
-            HStack {
-                Label("Sound played", systemImage: "speaker.wave.2")
-                Spacer()
-                Text("\(session.soundSeconds, format: .number.precision(.fractionLength(1))) s")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .accessibilityIdentifier("guest.settings.sound")
-            }
-        } header: {
-            Text("Vibration and sound")
-        } footer: {
-            Text("Since the start: Android's vibrations this \(host)'s haptics played and the seconds of Android's sound its speaker played.",
-                 comment: "Guest settings; the host device's model")
-        }
+        EmptyView()
     }
 
     // ---- power ----

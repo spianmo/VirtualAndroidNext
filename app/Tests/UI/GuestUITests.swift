@@ -5,10 +5,12 @@
 // environment has VAN_UI_GUEST=1 (xcodebuild TEST_RUNNER_VAN_UI_GUEST=1:
 // scripts/test.sh --simulator-only with a guest image,
 // scripts/device-ui-test.sh), which needs a build with the guest's
-// frameworks for its SDK and the image in the app's store. Elements are
-// found by their identifiers, never by a title (the app is localized;
-// VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
-// in another language, such as zh-Hans).
+// frameworks for its SDK and the image in the app's store; on an iPhone
+// its current keyboard one of Apple's (XCUITest types nothing on a
+// keyboard extension: the field keeps its hint where "android" is typed).
+// Elements are found by their identifiers, never by a title (the app is
+// localized; VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild,
+// runs the app in another language, such as zh-Hans).
 //
 // As a user starts it: the Device tab, then Start (GuestStart, which
 // allows the permission prompts); Android boots in the app (SELinux

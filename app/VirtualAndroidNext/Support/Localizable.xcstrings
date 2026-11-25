@@ -4119,24 +4119,6 @@
         }
       }
     },
-    "Vibration and sound" : {
-      "comment" : "A section of the guest settings",
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vibration and sound"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "振动与声音"
-          }
-        }
-      }
-    },
     "Vibrations" : {
       "comment" : "Guest settings: the guest's vibrations the host's haptics played",
       "extractionState" : "manual",
