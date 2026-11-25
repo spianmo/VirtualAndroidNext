@@ -35,7 +35,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, Face ID and local network usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestStart.swift` the start both make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestStart.swift` the start both make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
@@ -1225,7 +1225,7 @@ tabs), as on a phone whose whole screen is Android's:
   own above every screen, sheet and alert (wherever the user is): Allow
   ADB from this computer?, its name and address, its RSA key's fingerprint
   as Android shows it (MD5), Always allow from this computer
-  (`guest.adb.prompt.always`, on by default), Deny (`guest.adb.prompt.deny`)
+  (`guest.adb.prompt.always`, off for each question), Deny (`guest.adb.prompt.deny`)
   and Allow (`guest.adb.prompt.allow`). Allowed always, the computer is
   remembered for the device once it signed with that key; no answer
   within 120 s denies (the runtime's), and the card goes. iOS asks for the

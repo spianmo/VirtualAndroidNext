@@ -137,13 +137,13 @@ private struct DeveloperSectionContent: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("guest.settings.adbNetwork.computer")
             CapsuleButton("Revoke", role: .destructive) { revoke(computer.key) }
                 .accessibilityIdentifier("guest.settings.adbNetwork.revoke")
         }
         .padding(.horizontal, Theme.rowPadding)
         .padding(.vertical, 8)
         .frame(minHeight: Theme.rowMinHeight)
-        .accessibilityIdentifier("guest.settings.adbNetwork.computer")
     }
 }
 
@@ -204,7 +204,8 @@ final class AdbApprovalWindow {
 /// The question: a dimmed screen and a card in the app's look
 struct AdbApprovalPrompt: View {
     @ObservedObject var network: GuestAdbNetwork
-    @State private var always = true
+    /// off for each question: the user chooses to remember a computer
+    @State private var always = false
 
     var body: some View {
         ZStack {
@@ -220,7 +221,7 @@ struct AdbApprovalPrompt: View {
         }
         .animation(.easeOut(duration: 0.2), value: network.request?.id)
         .tint(Theme.accentText)
-        .onChange(of: network.request?.id) { _, _ in always = true }
+        .onChange(of: network.request?.id) { _, _ in always = false }
     }
 
     private func card(_ r: AdbKeyRequest) -> some View {
