@@ -631,9 +631,10 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   viewer and keeps the focus for 15 s with no ANR of it or of WebView (a
   screenshot). `GuestKeyboardUITests` (Keyboard; the app in Simplified
   Chinese, `VAN_UI_LANGUAGE` another language, the guest's UI unchanged)
-  sets the Device features card's Keyboard to the Android keyboard (its
-  second choice) before Start (`GuestStart`), with a screenshot of the
-  row; once
+  launches with `-VANForgetKeyboards YES`, so the instance's keyboard was
+  never chosen, and finds the Device features card's Keyboard showing the
+  app's default, the Android keyboard (its second choice), selected
+  before Start (`GuestStart`), with a screenshot of the row; once
   Android runs, the guest's `show_ime_with_hard_keyboard` is 1 written by
   `com.android.shell`; on the dialer's search field (the launcher's Phone
   icon, then the field) LatinIME's keyboard view is in uiautomator's dump
@@ -652,12 +653,16 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   keyboard during the run sets the setting to 0 within 60 s and hides
   LatinIME's view on the focused field within 20 s; on a fresh dialer's
   search field LatinIME's view stays hidden although the field asked for
-  the input method, and the iOS keyboard types `android` and `世界`
-  (screenshots of each step). At its end, passed or not, a launch with
+  the input method, and the iOS keyboard types `android` and `世界`;
+  the sheet's Keyboard back to the Android keyboard sets the setting to
+  1 by the shell again within 60 s, shows LatinIME's view on the focused
+  field within 20 s and on a fresh dialer's search field (screenshots of
+  each step). At its end, passed or not, a launch with
   `-VANForgetKeyboards YES` leaves every instance's keyboard never
   chosen (a failure before Show on screen went off leaves the statistics
-  on); `GuestUITests` launches with it too, so it runs the keyboard that
-  was never chosen (`VAN_VM_KEYBOARD_DEFAULT`). The tests allow a permission
+  on); `GuestUITests` launches with it too and then sets the Device
+  features card's Keyboard to the iOS keyboard before Start, so its iOS
+  keyboard steps run with Android's own input method hidden. The tests allow a permission
   prompt if one shows (`GuestStart`). `test.sh` then reads the result
   bundle (`scripts/check-ui-results.py`): the run fails unless all three
   passed, not skipped, with every screenshot and no note that a
@@ -804,16 +809,24 @@ Android keyboard (`GuestKeyboardChoice`; the device's `keyboard` in
 `settings.json`'s `devices`, written once chosen; an unknown value is
 dropped alone, the device's other settings kept; the top-level `keyboards`
 of earlier builds, by instance, is read into the devices that name none
-and not written again):
+and not written again). A device whose keyboard the user did not choose
+gets the Android keyboard (`GuestKeyboardChoice.appDefault`, the user's
+decision; `AppModel.keyboard(for:)`): both pickers show it selected and
+every start passes `VAN_VM_KEYBOARD_GUEST`, while `settings.json` keeps
+no keyboard for it until the user picks one. The runtime's
+`VAN_VM_KEYBOARD_DEFAULT` (never read or write the guest's setting) stays
+for embedders that do not choose, such as the macOS viewer (which keeps
+the Mac's keyboard): the default is the app's decision, not the
+runtime's.
 
-- iOS keyboard (the choice shown while none was made): the panel's
+- iOS keyboard: the panel's
   keyboard button opens it (`GuestTextInput`: ASCII as the virtio
   keyboard's keys, the rest through the guest's clipboard and its paste
   key, every input method iOS has: Chinese, Japanese, dictation, a
   hardware keyboard). Android's own input method stays hidden, as it does
   with a hardware keyboard (the board's virtio keyboard is one).
-- Android keyboard: the image's input method (LatinIME on the stock
-  images: Latin layouts, no Chinese input) opens inside the guest's
+- Android keyboard (the default): the image's input method (LatinIME on
+  the stock images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches
   like any other. The expanded panel floats over the display's trailing
   edge and covers the rightmost keys of the LatinIME rows it sits beside
@@ -835,16 +848,25 @@ and not written again):
   it during the run (`GuestSession.setKeyboard()`,
   `van_vm_set_keyboard()`): the field that has the focus shows or hides
   LatinIME within seconds, as does every later focus. The row's footnote
-  and the sheet's footer say that Chinese and other non-Latin input works
-  only through the iOS keyboard; the strings are in the String Catalog
-  (English, Simplified Chinese).
+  and the sheet's footer say that Android's own keyboard types English
+  (Latin letters) only, and that Chinese goes through the iOS keyboard
+  from the panel or through another input method installed in Android
+  (an APK) and chosen in Android's settings; the strings are in the
+  String Catalog (English, Simplified Chinese).
 - The guest's setting: the runtime writes Settings.Secure
   `show_ime_with_hard_keyboard` for it (runtime/README.md, Guest
-  settings): 1 for the Android keyboard; with the iOS keyboard chosen,
-  only its own 1 goes back to 0; an instance whose keyboard was never
-  chosen (`VAN_VM_KEYBOARD_DEFAULT`) never has it read or written, so a
-  value the user set inside Android stays theirs. `session.log` names the
-  start's keyboard and each change. A run that ends while the runtime
+  settings): 1 for the Android keyboard, the default too (an instance at
+  0 that never chose gets 1 at its next start; a 1 anyone wrote is
+  kept); with the iOS keyboard chosen, only its own 1 goes back to 0, so
+  a 1 the user set inside Android stays theirs. `session.log` names the
+  start's keyboard and each change.
+- Android's input method selection is never changed: neither the app
+  nor the runtime writes `default_input_method` or
+  `enabled_input_methods` or runs `ime enable`/`ime set`
+  (`repository-input-method-selection` checks every source). An input
+  method the user installs in Android and picks in Android's settings
+  stays theirs, and `show_ime_with_hard_keyboard` = 1 lets its view show
+  as LatinIME's does. A run that ends while the runtime
   writes it (Stop, Restart, the kernel's panic) stops that write; each
   start, the session's held Restart's too, gives the next run the
   instance's choice, which the runtime applies at that run's boot.
@@ -1036,8 +1058,9 @@ is cards (`UI/Device/`, one file each):
   title.
   Under the switches, Keyboard (`DeviceFeatures.keyboard`, the device's
   `DeviceSettings.keyboard`): the iOS keyboard or the Android keyboard,
-  a segmented choice shown as the iOS keyboard while none was made, that
-  applies at once, to the running Android too (Keyboard).
+  a segmented choice shown as the Android keyboard, the app's default,
+  while none was made, that applies at once, to the running Android too
+  (Keyboard).
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -1328,7 +1351,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
-| `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again: Keyboard) |
+| `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
@@ -1366,7 +1389,11 @@ typed on the iOS keyboard (keys and pastes), a Pinyin composition shown
 and committed (`GuestUITests`), and the per-instance keyboard's with the
 app in Chinese (`GuestKeyboardUITests`: LatinIME typing, also with the
 iOS keyboard over it, the composition at the display's top clear of the
-open panel, the switch back to the iOS keyboard during the run); except
+open panel, the switch back to the iOS keyboard during the run), as they
+were before the Android keyboard became the default: since then
+`GuestKeyboardUITests` (the default shown and applied, the iOS keyboard,
+back to Android) and `GuestUITests`' iOS keyboard chosen before Start
+are type-checked only, not run; except
 `GuestBridgesUITests`, which fails at its vibration step on this tree
 (it waits for the `guest.subtitle` identifier, which the guest screen
 no longer has), so `test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`
@@ -1377,8 +1404,10 @@ marks need an iPhone's memory limit).
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not
 reached the guest in a test (only the decision which keys go is
-checked); nor has the Android keyboard (LatinIME's latency on the
-phone, a hardware keyboard with `show_ime_with_hard_keyboard` 1). Not yet in the iOS app: the app's background beyond the
+checked); the Android keyboard has been tried by hand on an iPhone
+(chosen, before it became the default), not in a test there (LatinIME's
+latency on the phone, a hardware keyboard with
+`show_ime_with_hard_keyboard` 1). Not yet in the iOS app: the app's background beyond the
 display (no frame is presented there and the host bridges pause, but the
 guest is not quiesced when the app leaves the foreground, and nothing
 stops it when the app ends; iOS suspends it: H1). The host bridges pass

@@ -4,11 +4,13 @@
 // the test runner's environment has VAN_UI_GUEST=1, as GuestUITests. The
 // app runs in Simplified Chinese (VAN_UI_LANGUAGE: another language), so
 // the run shows the keyboard's Chinese strings; the guest's UI is
-// Android's own. As a user does it: the Device features card's Keyboard
-// set to the Android keyboard (a screenshot) before Start (GuestStart:
-// the start's van_vm_host.keyboard); once Android runs, the
-// runtime set the guest's show_ime_with_hard_keyboard to 1 through the
-// guest's shell (dumpsys settings names com.android.shell); a tap on the
+// Android's own. As a user finds it: a launch with -VANForgetKeyboards YES
+// leaves every instance's keyboard never chosen, and the Device features
+// card's Keyboard shows the app's default, the Android keyboard, selected
+// (a screenshot) before Start (GuestStart: the start's
+// van_vm_host.keyboard); once Android runs, the runtime set the guest's
+// show_ime_with_hard_keyboard to 1 through the guest's shell (dumpsys
+// settings names com.android.shell); a tap on the
 // launcher's Phone icon, then on the dialer's search field: the guest's
 // own input method (LatinIME's keyboard view, com.android.inputmethod.latin,
 // in a uiautomator dump of every window) shows itself in the display with
@@ -31,13 +33,16 @@
 // the next focus of a fresh dialer's search field shows no input view of
 // LatinIME although the field asked for it; the iOS keyboard types
 // "android" (keys) and 世界 (the guest's clipboard and paste) into it (a
-// screenshot). At the end, passed or not, a launch with
-// -VANForgetKeyboards YES leaves every instance's keyboard never chosen,
-// so the shared app's later tests and runs start from the default (a
-// failure before Show on screen went off leaves it on). Each wait is
-// bounded; elements are found by identifier, the segmented controls'
-// choices by their order (iOS, then Android), each tapped once its page
-// stopped scrolling and again while a tap did not select it.
+// screenshot). Then the sheet's Keyboard back to the Android keyboard:
+// the setting is 1 by the shell again within 60 s, LatinIME's view shows
+// on the field that has the focus within 20 s, and a fresh dialer's
+// search field shows LatinIME's keyboard view (a screenshot). At the end,
+// passed or not, a launch with -VANForgetKeyboards YES leaves every
+// instance's keyboard never chosen, so the shared app's later tests and
+// runs start from the default (a failure before Show on screen went off
+// leaves it on). Each wait is bounded; elements are found by identifier,
+// the segmented controls' choices by their order (iOS, then Android:
+// GuestStart.keyboardRow, GuestStart.choose).
 import CoreGraphics
 import UIKit
 import XCTest
@@ -54,8 +59,8 @@ final class GuestKeyboardUITests: XCTestCase {
     private static let dump = "f=/data/local/tmp/van-ui.xml; rm -f $f; uiautomator dump $f >/dev/null 2>&1; "
         + "[ -s $f ] && cat $f"
     /// The segmented controls' choices (GuestKeyboardChoice.allCases' order)
-    private static let ios = 0
-    private static let android = 1
+    private static let ios = GuestStart.iosKeyboard
+    private static let android = GuestStart.androidKeyboard
 
     private var port: UInt16 = 15555
     private var pinyin = false
@@ -90,16 +95,22 @@ final class GuestKeyboardUITests: XCTestCase {
     }
 
     @MainActor
-    func testAndroidKeyboardAndBackToIOS() throws {
+    func testAndroidKeyboardByDefaultThenIOSAndBack() throws {
         let app = XCUIApplication()
-        // (Debug builds only); the panel collapses only at a touch on the display
-        app.launchArguments = ["-VANAdbPort", String(port), "-VANPanelIdleSeconds", "0",
+        // (Debug builds only); every instance's keyboard never chosen; the
+        // panel collapses only at a touch on the display
+        app.launchArguments = ["-VANAdbPort", String(port), "-VANPanelIdleSeconds", "0", "-VANForgetKeyboards", "YES",
                                "-AppleLanguages", "(\(language))"]
         if language == "zh-Hans" { app.launchArguments += ["-AppleLocale", "zh_CN"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
-        // the Device features card's Keyboard, then Start (GuestStart)
-        chooseKeyboard(app, Self.android)
+        // the Device features card's Keyboard: the default, the Android
+        // keyboard, with nothing chosen; then Start (GuestStart)
+        let row = GuestStart.keyboardRow(app)
+        XCTAssertTrue(row.buttons.element(boundBy: Self.android).isSelected,
+                      "never chosen: the Keyboard row shows the Android keyboard")
+        XCTAssertFalse(row.buttons.element(boundBy: Self.ios).isSelected)
+        attach(XCUIScreen.main.screenshot(), "keyboard by default")
         _ = GuestStart.start(app)
         XCTAssertTrue(running(app, timeout: 900), "the guest runs")
         let set = GuestAdb.poll(port: port, Self.setting, timeout: 180, interval: 3) {
@@ -180,7 +191,7 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertTrue(sheetPicker.waitForExistence(timeout: 10), "the settings sheet's Keyboard")
         XCTAssertTrue(sheetPicker.buttons.element(boundBy: Self.android).isSelected, "the sheet shows the Android keyboard")
         attach(XCUIScreen.main.screenshot(), "keyboard in the settings")
-        XCTAssertTrue(Self.choose(sheetPicker, Self.ios), "the sheet's Keyboard shows the iOS keyboard")
+        XCTAssertTrue(GuestStart.choose(sheetPicker, Self.ios), "the sheet's Keyboard shows the iOS keyboard")
         let done = app.buttons["guest.settings.done"]
         XCTAssertTrue(done.waitForExistence(timeout: 10), "the sheet's Done")
         done.tap()
@@ -219,69 +230,44 @@ final class GuestKeyboardUITests: XCTestCase {
         attach(XCUIScreen.main.screenshot(), "iOS keyboard again")
         tapPanel(app, "guest.keyboard")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 20), "the keyboard hidden")
+
+        // back to the Android keyboard during the run (the settings sheet)
+        tapPanel(app, "guest.settings")
+        reveal(app, sheetPicker)
+        XCTAssertTrue(sheetPicker.waitForExistence(timeout: 10), "the settings sheet's Keyboard")
+        XCTAssertTrue(sheetPicker.buttons.element(boundBy: Self.ios).isSelected, "the sheet shows the iOS keyboard")
+        XCTAssertTrue(GuestStart.choose(sheetPicker, Self.android), "the sheet's Keyboard shows the Android keyboard")
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the sheet's Done")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 10), "the sheet closed")
+        let reset = GuestAdb.poll(port: port, Self.setting, timeout: 60, interval: 2) {
+            $0.hasPrefix("1") && $0.contains("pkg:com.android.shell ")
+        }
+        XCTAssertTrue(reset.ok, "the runtime set show_ime_with_hard_keyboard to 1 again: \(reset.last)")
+        // the field that has the focus: LatinIME's view shown within 20 s
+        live = try imeState()
+        let shownEnd = Date().addingTimeInterval(20)
+        while !live.shown, Date() < shownEnd {
+            Thread.sleep(forTimeInterval: 2)
+            live = try imeState()
+        }
+        XCTAssertTrue(live.shown, "LatinIME's view shown on the focused field after the live change: \(live.fields)")
+        // a fresh dialer's search field: LatinIME shows itself again
+        _ = try GuestAdb.shell(port: port, "am force-stop com.android.dialer", timeout: 60)
+        tapPanel(app, "guest.key.home")
+        try openDialerSearch(display)
+        let latinAgain = GuestAdb.poll(port: port, Self.dumpAll, timeout: 120, interval: 3) {
+            Self.keyboardView(in: $0) != nil
+        }
+        XCTAssertNotNil(Self.keyboardView(in: latinAgain.last),
+                        "LatinIME's keyboard view again: \(latinAgain.last.prefix(400))")
+        XCTAssertTrue(try imeState().shown, "LatinIME's input view shown again")
+        Thread.sleep(forTimeInterval: 3)
+        attach(XCUIScreen.main.screenshot(), "Android keyboard again")
         XCTAssertTrue(running(app, timeout: 30), "still running")
     }
 
     // ---- steps ----
-
-    /// The Device features card's Keyboard set to the choice at `index`
-    /// (iOS 0, Android 1), with a screenshot of the row: the Device tab's
-    /// page scrolled until the row is clear of the floating bar (a tap
-    /// under the bar lands on Start)
-    @MainActor
-    private func chooseKeyboard(_ app: XCUIApplication, _ index: Int) {
-        // the Device tab: the third
-        let deviceTab = app.tabBars.buttons.element(boundBy: 2)
-        XCTAssertTrue(deviceTab.waitForExistence(timeout: 60), "the Device tab")
-        deviceTab.tap()
-        XCTAssertTrue(app.buttons["device.start"].waitForExistence(timeout: 30), "the Device tab's Start")
-        let picker = app.segmentedControls["device.keyboard"]
-        let bar = app.buttons.matching(NSPredicate(format: "identifier IN {'device.start', 'device.show'}")).firstMatch
-        func clear() -> Bool {
-            guard picker.exists, picker.isHittable else { return false }
-            return !bar.exists || picker.frame.maxY <= bar.frame.minY - 4
-        }
-        for _ in 0..<20 where !clear() {
-            app.swipeUp(velocity: .slow)
-        }
-        Self.settle(picker)
-        XCTAssertTrue(clear(), "the Device features card's Keyboard above the floating bar")
-        XCTAssertTrue(picker.buttons.element(boundBy: Self.ios).label.contains("iOS"), "the first choice: the iOS keyboard")
-        XCTAssertTrue(picker.buttons.element(boundBy: Self.android).label.contains("Android"),
-                      "the second choice: the Android keyboard")
-        XCTAssertTrue(picker.buttons.element(boundBy: index).waitForExistence(timeout: 20), "the Keyboard's choice \(index)")
-        XCTAssertTrue(Self.choose(picker, index), "the Keyboard shows choice \(index)")
-        attach(XCUIScreen.main.screenshot(), "keyboard chosen")
-    }
-
-    /// A segmented control's choice at `index` selected: a tap on it, again
-    /// while a tap did not select it (a tap on a page that still moves only
-    /// stops it), up to three; whether it is so
-    @MainActor
-    private static func choose(_ picker: XCUIElement, _ index: Int) -> Bool {
-        let choice = picker.buttons.element(boundBy: index)
-        for _ in 0..<3 {
-            if choice.isSelected { return true }
-            settle(picker)
-            choice.tap()
-            if wait(timeout: 5, { choice.isSelected }) { return true }
-        }
-        return choice.isSelected
-    }
-
-    /// Waits (up to 3 s) until `e` stops moving: a swipe's scroll goes on
-    /// after it, and a tap on a page still moving only stops it
-    @MainActor
-    private static func settle(_ e: XCUIElement) {
-        var last = e.exists ? e.frame : .null
-        let end = Date().addingTimeInterval(3)
-        while Date() < end {
-            Thread.sleep(forTimeInterval: 0.25)
-            let now = e.exists ? e.frame : .null
-            if now == last { return }
-            last = now
-        }
-    }
 
     /// From wherever the guest is: the launcher with the focus, a tap on its
     /// Phone icon, the dialer with the focus, a tap on its search field and
@@ -344,7 +330,7 @@ final class GuestKeyboardUITests: XCTestCase {
         XCTAssertLessThan(bubble.frame.midY, shown.midY, "the composition at the display's top: \(bubble.frame) in \(shown)")
         // the composition's room kept free: the open panel below it
         XCTAssertTrue(panel.waitForExistence(timeout: 5), "the panel still open with the composition")
-        Self.settle(panel)
+        GuestStart.settle(panel)
         print("GuestKeyboardUITests: the composition \(bubble.frame), the open panel \(panel.frame)")
         XCTAssertFalse(panel.frame.intersects(bubble.frame), "the panel \(panel.frame) clear of the composition \(bubble.frame)")
         XCTAssertGreaterThanOrEqual(panel.frame.minY, bubble.frame.maxY,
@@ -452,7 +438,7 @@ final class GuestKeyboardUITests: XCTestCase {
             guard sheet.exists else { return }
             sheet.swipeUp(velocity: .slow)
         }
-        Self.settle(row)
+        GuestStart.settle(row)
     }
 
     /// A switch row of the settings sheet turned on or off (a tap on its

@@ -1106,7 +1106,7 @@ the guest's settings on API 37), and no other setting is written.
 | Setting | Written | Approved |
 |---|---|---|
 | Settings.System `vibrate_input_devices` | 1, with `van_vm_host.vibrate` (when and how: Host bridges, vibration) | by the user, for the guest's vibrations at the host |
-| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen (below) | by the user, only for the keyboard option (the app's Android keyboard) |
+| Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard (in the app by default: every device whose keyboard the user did not choose, and the Android keyboard chosen); the runtime's own 1 back to 0 with the host's chosen; never with `VAN_VM_KEYBOARD_DEFAULT`, an embedder's that does not choose (below) | by the user, only for the keyboard option (the app's Android keyboard), and as the app's default |
 
 No input method selection is changed: the runtime never writes
 `default_input_method`, `enabled_input_methods` or the input method
@@ -1132,7 +1132,11 @@ view hidden on a focused field (`dumpsys input_method`:
 changing the setting. The keyboard (`van/vm.h`, `enum van_vm_keyboard`):
 
 - `VAN_VM_KEYBOARD_DEFAULT` (0, an earlier host version's): never chosen;
-  the setting is neither read nor written.
+  the setting is neither read nor written. It is the runtime's default,
+  for an embedder that does not choose (the macOS viewer, which keeps the
+  Mac's keyboard); the default keyboard is the embedder's decision, and
+  the app passes `VAN_VM_KEYBOARD_GUEST` for every device whose keyboard
+  the user did not choose (app/README.md, Keyboard).
 - `VAN_VM_KEYBOARD_GUEST` (2): the setting is read and, unless it is 1
   already (whoever wrote it), set to 1.
 - `VAN_VM_KEYBOARD_HOST` (1): the setting is read and set back to 0 only

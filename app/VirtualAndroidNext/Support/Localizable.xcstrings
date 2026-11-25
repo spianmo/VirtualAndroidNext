@@ -807,6 +807,17 @@
         }
       }
     },
+    "Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard from the panel, or install another input method in Android (an APK) and choose it in Android's settings." : {
+      "comment" : "The guest settings sheet's Keyboard section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 自带的键盘只能输入英文（拉丁字母）。要输入中文，请用面板中的 iOS 键盘，或在 Android 中安装其他输入法（APK）并在 Android 的设置中选择它。"
+          }
+        }
+      }
+    },
     "Android's sound plays on this %@, as its other apps' does." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -1271,17 +1282,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "渠道"
-          }
-        }
-      }
-    },
-    "Chinese and other non-Latin input only through the iOS keyboard." : {
-      "comment" : "The guest settings sheet's Keyboard section's footer",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "中文和其他非拉丁文字只能用 iOS 键盘输入。"
           }
         }
       }
@@ -3584,13 +3584,13 @@
         }
       }
     },
-    "The iOS keyboard of this %@ types into Android; the Android keyboard is Android's own, inside its screen. Chinese and other non-Latin input only through the iOS keyboard. A change applies at once, while Android runs too." : {
+    "The iOS keyboard of this %@ types into Android; the Android keyboard is Android's own, inside its screen. Android's own keyboard types English (Latin letters) only: for Chinese, use the iOS keyboard from the panel, or install another input method in Android (an APK) and choose it in Android's settings. A change applies at once, while Android runs too." : {
       "comment" : "Device features: the Keyboard row; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此 %@ 的 iOS 键盘向 Android 输入；Android 键盘是 Android 自带的键盘，显示在它的屏幕里。中文和其他非拉丁文字只能用 iOS 键盘输入。更改立即生效，Android 运行时也是如此。"
+            "value" : "此 %@ 的 iOS 键盘向 Android 输入；Android 键盘是 Android 自带的键盘，显示在它的屏幕里。Android 自带的键盘只能输入英文（拉丁字母）：要输入中文，请用面板中的 iOS 键盘，或在 Android 中安装其他输入法（APK）并在 Android 的设置中选择它。更改立即生效，Android 运行时也是如此。"
           }
         }
       }

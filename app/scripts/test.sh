@@ -316,7 +316,7 @@ fi
 if [ "$rc" = 0 ] && [ -n "$image" ]; then
     guest_test='GuestUITests/testBootShowsTheLauncherAndATapOpensPhone()'
     bridges_test='GuestBridgesUITests/testBridgesReachTheGuest()'
-    keyboard_test='GuestKeyboardUITests/testAndroidKeyboardAndBackToIOS()'
+    keyboard_test='GuestKeyboardUITests/testAndroidKeyboardByDefaultThenIOSAndBack()'
     # the Device tab's tests with the image (HomeUITests) ran too
     set -- --passed 'HomeUITests/testDeviceTab()' --passed 'HomeUITests/testWithoutAnImageStartIsDisabled()'
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
@@ -327,8 +327,9 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     for a in "camera preview" "camera preview (guest)" landscape licences; do
         set -- "$@" --attached "$bridges_test=$a"
     done
-    for a in "keyboard chosen" "Android keyboard" "typed on the Android keyboard" "both keyboards" \
-        "composition with the Android keyboard" "keyboard in the settings" "iOS keyboard again"; do
+    for a in "keyboard by default" "Android keyboard" "typed on the Android keyboard" "both keyboards" \
+        "composition with the Android keyboard" "keyboard in the settings" "iOS keyboard again" \
+        "Android keyboard again"; do
         set -- "$@" --attached "$keyboard_test=$a"
     done
     echo "== simulator-results"

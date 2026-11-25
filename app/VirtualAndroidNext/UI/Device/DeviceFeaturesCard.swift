@@ -10,7 +10,8 @@
 // barometer from Android. DeviceFeatures.switches names the rows'
 // switches: a feature whose switch the settings gain becomes one there.
 // Under the switches the Keyboard row (DeviceFeatures.keyboard): the iOS
-// keyboard or Android's own, taken at once (AppModel.setKeyboard).
+// keyboard or Android's own (the default), taken at once
+// (AppModel.setKeyboard).
 import CoreMotion
 import LocalAuthentication
 import SwiftUI
@@ -259,8 +260,9 @@ private struct KeyboardRow: View {
                     .accessibilityIdentifier("device.keyboard")
                 Footnote(Text("""
                     The iOS keyboard of this \(host) types into Android; the Android keyboard is Android's own, \
-                    inside its screen. Chinese and other non-Latin input only through the iOS keyboard. A change \
-                    applies at once, while Android runs too.
+                    inside its screen. Android's own keyboard types English (Latin letters) only: for Chinese, \
+                    use the iOS keyboard from the panel, or install another input method in Android (an APK) and \
+                    choose it in Android's settings. A change applies at once, while Android runs too.
                     """, comment: "Device features: the Keyboard row; the host device's model"))
             }
         }

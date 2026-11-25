@@ -349,7 +349,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     }
 
     /// The keyboard chosen for an instance (by its installed image's
-    /// directory name); nil when none was
+    /// directory name); nil when none was (AppModel.keyboard(for:) gives
+    /// the app's default then)
     func keyboard(for instance: String) -> GuestKeyboardChoice? {
         device(instance).keyboard
     }
@@ -438,8 +439,8 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     var peripherals = GuestPeripheralSwitches()
     /// The keyboard the device's guest gets (GuestKeyboardChoice; the
     /// Device features card's Keyboard row and the guest screen's
-    /// settings); nil: never chosen, the iOS keyboard with the guest's
-    /// setting left as it is. Written only once chosen.
+    /// settings); nil: never chosen, the app's default (the Android
+    /// keyboard: GuestKeyboardChoice.appDefault). Written only once chosen.
     var keyboard: GuestKeyboardChoice?
 
     init(vcpus: UInt32 = 0, ramMiB: UInt32 = 0, includeInBackup: Bool = false,

@@ -155,12 +155,18 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
 /// keyboard) or the image's own Android keyboard (LatinIME on the stock
 /// images), which shows itself inside the guest's display on a focused
 /// field; the runtime sets the guest's show_ime_with_hard_keyboard for it.
-/// An instance whose keyboard was never chosen gets the iOS keyboard and
-/// the runtime leaves that setting as the guest has it (nil: van/vm.h's
-/// VAN_VM_KEYBOARD_DEFAULT). A choice takes effect at once, during a run too.
+/// An instance whose keyboard was never chosen gets the app's default, the
+/// Android keyboard (`appDefault`); nil, which only a session started
+/// without a choice has (the macOS viewer's), is van/vm.h's
+/// VAN_VM_KEYBOARD_DEFAULT: the runtime leaves that setting as the guest
+/// has it. A choice takes effect at once, during a run too.
 enum GuestKeyboardChoice: String, Codable, CaseIterable, Identifiable, Sendable {
     case ios
     case android
+
+    /// The keyboard of a device whose keyboard the user did not choose
+    /// (README.md, Keyboard)
+    static let appDefault = GuestKeyboardChoice.android
 
     var id: String { rawValue }
 

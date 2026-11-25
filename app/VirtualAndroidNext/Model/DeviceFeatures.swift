@@ -42,12 +42,11 @@ enum DeviceFeatures {
     }
 
     /// The Keyboard row's choice (device.keyboard; README.md, Keyboard):
-    /// the device's keyboard, shown as the iOS keyboard while none was
-    /// chosen (the guest's setting then left as it is). Unlike a switch it
-    /// applies at once, to the device's running Android too
-    /// (AppModel.setKeyboard)
+    /// the device's keyboard, the app's default (the Android keyboard)
+    /// while none was chosen. Unlike a switch it applies at once, to the
+    /// device's running Android too (AppModel.setKeyboard)
     static func keyboard(_ device: DeviceSettings) -> GuestKeyboardChoice {
-        device.keyboard ?? .ios
+        device.keyboard ?? .appDefault
     }
 
     /// A row's state: iOS's answer first (`permission` nil: none needed),

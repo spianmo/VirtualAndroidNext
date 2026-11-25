@@ -141,13 +141,15 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertNil(DeviceFeatures.switches[.vibration])
     }
 
-    /// The Keyboard row: the device's keyboard, the iOS keyboard while none
-    /// was chosen; a choice is kept in the device's settings beside the
-    /// others (a device without its own gets the shared RAM, as
-    /// device(_:) gives it) and reaches the running guest of that device
-    /// at once, never another device's
+    /// The Keyboard row: the device's keyboard, the app's default (the
+    /// Android keyboard) while none was chosen, which is also the keyboard
+    /// a start gives the guest, settings.json keeping none; a choice is
+    /// kept in the device's settings beside the others (a device without
+    /// its own gets the shared RAM, as device(_:) gives it) and reaches the
+    /// running guest of that device at once, never another device's
     func testDeviceFeatureKeyboard() async throws {
-        XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings()), .ios, "none chosen: shown as the iOS keyboard")
+        XCTAssertEqual(GuestKeyboardChoice.appDefault, .android)
+        XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings()), .android, "none chosen: the Android keyboard")
         XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings(keyboard: .android)), .android)
         XCTAssertEqual(DeviceFeatures.keyboard(DeviceSettings(keyboard: .ios)), .ios)
 
@@ -155,6 +157,10 @@ final class DeviceSettingsTests: XCTestCase {
         let model = AppModel(paths: .rooted(at: root), profilesDirectory: nil)
         model.settings.ramMiB = 3072
         model.settings.devices["a-r1"] = DeviceSettings(vcpus: 2, includeInBackup: true)
+        XCTAssertEqual(model.keyboard(for: "a-r1"), .android, "never chosen: the app's default")
+        XCTAssertEqual(model.keyboard(for: "c-r1"), .android, "a device without settings too")
+        XCTAssertNil(model.settings.keyboard(for: "a-r1"), "none stored")
+        XCTAssertNil(model.settings.devices["c-r1"], "no entry made")
         let session = GuestSession()
         model.setKeyboard(.android, for: "a-r1", session: session)
         XCTAssertEqual(model.settings.device("a-r1"), DeviceSettings(vcpus: 2, includeInBackup: true, keyboard: .android))
@@ -177,6 +183,7 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(session.keyboard, .android, "another device's choice")
         model.setKeyboard(.ios, for: "a-r1", session: session)
         XCTAssertEqual(session.keyboard, .ios, "its own device's: at once")
+        XCTAssertEqual(model.keyboard(for: "a-r1"), .ios, "the iOS keyboard chosen")
         let deadline = Date().addingTimeInterval(10)
         while session.isActive, Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)

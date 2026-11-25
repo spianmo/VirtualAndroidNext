@@ -11,7 +11,9 @@
 // in another language, such as zh-Hans).
 //
 // As a user starts it (every instance's keyboard never chosen first:
-// -VANForgetKeyboards): the Device tab, then Start (GuestStart, which
+// -VANForgetKeyboards; then the Device features card's Keyboard set to the
+// iOS keyboard, whose test this is, over the app's default, the Android
+// keyboard): the Device tab, then Start (GuestStart, which
 // allows the permission prompts); Android boots in the app (SELinux
 // enforcing, 4 vCPUs) and its launcher has the focus (a screenshot). The
 // guest screen is full screen: the display is drawn where the guest's size
@@ -102,13 +104,16 @@ final class GuestUITests: XCTestCase {
     func testBootShowsTheLauncherAndATapOpensPhone() throws {
         let app = XCUIApplication()
         // (Debug builds only; Release ignores them)
-        // every instance's keyboard never chosen: the runtime neither reads
-        // nor writes the guest's keyboard setting (README.md, Keyboard)
+        // every instance's keyboard never chosen, then this one's the iOS
+        // keyboard (README.md, Keyboard): Android's own input method stays
+        // hidden, as the iOS keyboard's steps expect
         app.launchArguments = ["-VANReadbackPeriod", "10", "-VANAdbPort", String(port),
                                "-VANPanelIdleSeconds", String(Int(Self.panelIdle)), "-VANForgetKeyboards", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
+        let keyboardRow = GuestStart.keyboardRow(app)
+        XCTAssertTrue(GuestStart.choose(keyboardRow, GuestStart.iosKeyboard), "the Keyboard set to the iOS keyboard")
         // the Device tab's Start, the permission prompts allowed
         let screen = GuestStart.start(app)
         XCTAssertTrue(running(app, timeout: 900), "the guest runs: \(state(app))")

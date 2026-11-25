@@ -264,7 +264,9 @@ enum van_vm_sensor {
  * stays theirs. */
 enum van_vm_keyboard {
 	/* the host's, never chosen (also an earlier version's caller): the
-	 * runtime neither reads nor writes the guest's setting */
+	 * runtime neither reads nor writes the guest's setting. The runtime's
+	 * default: which keyboard a device gets when its user did not choose
+	 * is the embedder's decision (the app passes VAN_VM_KEYBOARD_GUEST) */
 	VAN_VM_KEYBOARD_DEFAULT = 0,
 	/* the host's (the application's input method, as van_vm_text()
 	 * types), chosen: a 1 the runtime wrote goes back to 0, so the guest's

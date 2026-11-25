@@ -374,10 +374,11 @@ final class AppModel: ObservableObject {
 
     /// The keyboard of an instance's guest (by its installed image's
     /// directory name, GuestConfiguration.image): the device's setting, which
-    /// the Device features card and the guest screen's settings choose; nil
-    /// while none was chosen
-    func keyboard(for instance: String) -> GuestKeyboardChoice? {
-        settings.keyboard(for: instance)
+    /// the Device features card and the guest screen's settings choose; the
+    /// app's default (GuestKeyboardChoice.appDefault, the Android keyboard)
+    /// while none was chosen, settings.json keeping none
+    func keyboard(for instance: String) -> GuestKeyboardChoice {
+        settings.keyboard(for: instance) ?? .appDefault
     }
 
     /// A choice of the instance's keyboard: kept in its device's settings,

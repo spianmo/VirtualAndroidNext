@@ -461,7 +461,9 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     /// The start's keyboard: van_vm_host version 3's keyboard, van/vm.h's
-    /// values, the default (never chosen) without a choice
+    /// values, the runtime's default (never chosen, the guest's setting
+    /// left alone) without a choice, which the app never gives (its default
+    /// is the Android keyboard: AppModel.keyboard(for:))
     func testHostKeyboard() {
         let bridges = GuestBridges()
         let plan = GuestPeripheralPlan()
@@ -652,12 +654,12 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     /// The keyboard of an instance, its device's setting: none until chosen
-    /// (the iOS keyboard, the guest's setting left as it is) and then
-    /// written, a stored one kept beside the device's other settings, an
-    /// unknown one dropped alone (that entry's other settings kept), kept
-    /// where the old peripheral switches join the device, and the top-level
-    /// `keyboards` of earlier builds (by instance) read into the devices
-    /// that name none, never written again
+    /// (the app's default then: AppModel.keyboard(for:)) and then written, a
+    /// stored one kept beside the device's other settings, an unknown one
+    /// dropped alone (that entry's other settings kept), kept where the old
+    /// peripheral switches join the device, and the top-level `keyboards`
+    /// of earlier builds (by instance) read into the devices that name
+    /// none, never written again
     func testKeyboardInSettings() throws {
         var s = AppSettings()
         XCTAssertNil(s.keyboard(for: "x-r1"))
@@ -737,6 +739,7 @@ final class GuestBridgesTests: XCTestCase {
         let forgot = AppModel(paths: paths, profilesDirectory: nil, launchOptions: options)
         XCTAssertNil(forgot.settings.keyboard(for: "x-r1"), "never chosen")
         XCTAssertNil(forgot.settings.keyboard(for: "z-r3"))
+        XCTAssertEqual(forgot.keyboard(for: "z-r3"), .android, "the app's default again")
         XCTAssertEqual(forgot.settings.device("x-r1"), DeviceSettings(vcpus: 2), "the device's other settings kept")
         XCTAssertEqual(forgot.settings.ramMiB, 3072)
         let saved = AppSettings.load(from: paths.settingsFile)

@@ -229,7 +229,7 @@ struct GuestSettingsSheet: View {
     private var keyboardSection: some View {
         Section {
             GuestKeyboardPicker(selection: Binding(
-                get: { session.keyboard ?? .ios },
+                get: { session.keyboard ?? .appDefault },
                 set: { choice in
                     if let instance = session.configuration?.image {
                         model.setKeyboard(choice, for: instance, session: session)
@@ -241,7 +241,11 @@ struct GuestSettingsSheet: View {
         } header: {
             Text("Keyboard")
         } footer: {
-            Text("Chinese and other non-Latin input only through the iOS keyboard.")
+            Text("""
+                Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard \
+                from the panel, or install another input method in Android (an APK) and choose it in \
+                Android's settings.
+                """, comment: "The guest settings sheet's Keyboard section's footer")
         }
     }
 
