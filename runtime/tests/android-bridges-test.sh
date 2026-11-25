@@ -672,14 +672,18 @@ focus_search() {
 	done
 	fail "keyboard: LatinIME is not $want on the focused search field in 3 tries"
 }
-# A tap on LatinIME's g: the field holds g
+# A tap on LatinIME's g: the field holds g (up to 3 tries, each after a
+# new focus of the field: a young system may report LatinIME's view shown
+# before its window is drawn)
 type_on_latin() {
-	local xy text
-	xy=$(python3 -I -B "$check" imekey "$out/keyboard-$kbd_n-windows.txt") || fail "keyboard: no LatinIME window"
-	adb "input tap $xy" >/dev/null
-	sleep 4
-	ui
-	text=$(python3 -I -B - "$out/ui.xml" <<'PY'
+	local try xy text
+	for try in 1 2 3; do
+		[ "$try" = 1 ] || focus_search shown
+		xy=$(python3 -I -B "$check" imekey "$out/keyboard-$kbd_n-windows.txt") || fail "keyboard: no LatinIME window"
+		adb "input tap $xy" >/dev/null
+		sleep 4
+		ui
+		text=$(python3 -I -B - "$out/ui.xml" <<'PY'
 import sys
 from xml.etree import ElementTree
 for n in ElementTree.parse(sys.argv[1]).iter("node"):
@@ -688,8 +692,14 @@ for n in ElementTree.parse(sys.argv[1]).iter("node"):
         break
 PY
 )
-	[ "$text" = g ] || fail "keyboard: a tap on LatinIME's g at $xy left '$text' in the field"
-	say "keyboard: a tap on LatinIME's g at $xy typed g"
+		if [ "$text" = g ]; then
+			say "keyboard: a tap on LatinIME's g at $xy typed g (try $try)"
+			return 0
+		fi
+		adb_to 'screencap -p' "$out/keyboard-$kbd_n-tap.png"
+		say "keyboard: try $try: a tap on LatinIME's g at $xy left '$text' in the field ($out/keyboard-$kbd_n-tap.png)"
+	done
+	fail "keyboard: a tap on LatinIME's g typed no g in 3 tries"
 }
 # The setting's value and its writer as the guest's SettingsProvider has them
 kbd_setting() { # --value V [--by P | --not-by P]

@@ -1018,7 +1018,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   not both true); the guest's keyboard, at the start or live, makes it 1
   written by `com.android.shell`, LatinIME's view shown (after a live
   change within 20 s on the field that has the focus) and on the next
-  focus, and a tap on its g (its window's touchable region) types g; a
+  focus, and a tap on its g (its window's touchable region) types g
+  (up to 3 tries, each on a new focus: a young system may report the
+  view shown before its window is drawn); a
   live change to the host's sets the shell's 1 back to 0 within 60 s and
   the view hides on the focused field within 20 s and on the next focus;
   then another writer's 1 (`su 0 settings put`: `root`, as the user's own,
