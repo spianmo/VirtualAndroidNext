@@ -11,8 +11,9 @@
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
-// again. While it is up with no sheet over it and the app is active, the
-// guest's fingerprint requests may bring up Face ID (GuestFingerprintAuto).
+// again. While it is up with no sheet or alert over it and the app is
+// active, the guest's fingerprint requests may bring up Face ID
+// (GuestFingerprintAuto).
 import SwiftUI
 import UIKit
 
@@ -84,6 +85,7 @@ struct GuestScreen: View {
         .onChange(of: scenePhase) { _, _ in presence() }
         .onChange(of: settingsShown) { _, _ in presence() }
         .onChange(of: shared == nil) { _, _ in presence() }
+        .onChange(of: message == nil) { _, _ in presence() }
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
@@ -101,10 +103,10 @@ struct GuestScreen: View {
         }
     }
 
-    /// Where Face ID automatically may ask: this screen with no sheet over
-    /// it, and the application's phase
+    /// Where Face ID automatically may ask: this screen with no sheet or
+    /// alert over it, and the application's phase
     private func presence() {
-        session.guestScreen(shown: !settingsShown && shared == nil, phase: Self.phase(scenePhase))
+        session.guestScreen(shown: !settingsShown && shared == nil && message == nil, phase: Self.phase(scenePhase))
     }
 
     private static func phase(_ phase: ScenePhase) -> GuestAppPhase {

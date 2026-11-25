@@ -159,6 +159,25 @@ enum GuestPermission: Equatable, Sendable {
     case denied
 }
 
+/// The device's Face ID or Touch ID for a prompt (LAContext's
+/// canEvaluatePolicy, read before a start)
+enum GuestBiometrics: Equatable, Sendable {
+    /// Set up and allowed
+    case available
+    /// Locked out for now (too many failures until the passcode): a prompt
+    /// runs and says so, so the start answers requests all the same
+    case lockedOut
+    /// No face or finger enrolled, or no passcode: not set up
+    case notEnrolled
+    /// The app's use refused in iOS Settings
+    case denied
+    /// None on this device
+    case none
+
+    /// A start answers the guest's requests with a prompt
+    var prompts: Bool { self == .available || self == .lockedOut }
+}
+
 struct GuestPermissionSnapshot: Equatable, Sendable {
     var camera: GuestPermission
     var microphone: GuestPermission
@@ -175,8 +194,8 @@ struct GuestHostCapabilities: Equatable, Sendable {
     /// The microphone is a synthetic tone (the Simulator): no permission
     var microphoneSynthetic = false
     var hasLocation = true
-    /// Face ID or Touch ID is set up and allowed (a prompt can run)
-    var biometrics = false
+    /// Face ID's or Touch ID's state for a prompt
+    var biometrics = GuestBiometrics.none
 
     var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
 }
@@ -242,7 +261,7 @@ enum GuestPeripheralDecision {
         var p = GuestPeripheralPlan()
         p.sensors = host.sensors
         p.network = switches.network
-        p.fingerprintRequests = switches.autoFingerprint && host.biometrics
+        p.fingerprintRequests = switches.autoFingerprint && host.biometrics.prompts
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {
                 p.cameras = Array(host.cameras.prefix(2))

@@ -76,17 +76,49 @@ final class GuestFingerprintAuto: @unchecked Sendable {
         self.output = output
     }
 
-    /// The device's biometrics: whether a prompt can run (set up, allowed),
-    /// and their kind (also when not set up); none in the macOS viewer,
-    /// which has no guest screen to ask over (so its runs read no requests)
-    static func biometrics() -> (available: Bool, type: LABiometryType) {
+    /// The device's biometrics: whether a prompt can run (set up, allowed;
+    /// GuestBiometrics), and their kind (also when not set up); none in the
+    /// macOS viewer, which has no guest screen to ask over (so its runs read
+    /// no requests)
+    static func biometrics() -> (state: GuestBiometrics, type: LABiometryType) {
 #if os(macOS)
-        (false, .none)
+        (.none, .none)
 #else
         let context = LAContext()
-        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-        return (available, context.biometryType)
+        var error: NSError?
+        let ok = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        let code = error.flatMap { $0.domain == LAErrorDomain ? LAError.Code(rawValue: $0.code) : nil }
+        return (state(ok, code, context.biometryType), context.biometryType)
 #endif
+    }
+
+    /// canEvaluatePolicy's answer as GuestBiometrics: a lockout can still
+    /// prompt (the prompt reports it), a refused permission is iOS
+    /// Settings' (LAError.biometryNotAvailable of a device that has the
+    /// biometry), not set up (no face or finger, no passcode) and none
+    /// (no biometry) are not
+    static func state(_ ok: Bool, _ code: LAError.Code?, _ type: LABiometryType) -> GuestBiometrics {
+        if ok { return .available }
+        switch code {
+        case .biometryLockout?: return .lockedOut
+        case .biometryNotEnrolled?, .passcodeNotSet?: return .notEnrolled
+        case .biometryNotAvailable? where type != .none: return .denied
+        default: return .none
+        }
+    }
+
+    /// How evaluatePolicy ended, for the state machine: passed; a face or
+    /// finger that did not match; ended by the system or another app's
+    /// context (not ours: a withdrawn prompt's outcome is dropped before),
+    /// or refused because the app was not in front, interrupted; anything
+    /// else (cancelled, locked out, not available) none
+    static func outcome(passed: Bool, _ code: LAError.Code?) -> GuestBiometricOutcome {
+        if passed { return .passed }
+        switch code {
+        case .authenticationFailed?: return .failed
+        case .systemCancel?, .appCancel?, .notInteractive?: return .interrupted
+        default: return .none
+        }
     }
 
     /// The runtime's call (any thread, at once): to the main queue
@@ -146,8 +178,7 @@ final class GuestFingerprintAuto: @unchecked Sendable {
         let reason = request == .enroll ? String(localized: "Android enrols a fingerprint")
             : String(localized: "Android asks for your fingerprint")
         context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { passed, error in
-            let outcome: GuestBiometricOutcome = passed ? .passed
-                : (error as? LAError)?.code == .authenticationFailed ? .failed : .none
+            let outcome = Self.outcome(passed: passed, (error as? LAError)?.code)
             let why = (error as? LAError).map { "LAError \($0.code.rawValue)" } ?? ""
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

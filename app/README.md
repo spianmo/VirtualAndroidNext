@@ -145,11 +145,15 @@ prompt per request, only with the guest screen up and the app active, a
 request from the background asked once on the return, passed finger 1,
 not matched finger 2, else none, the guest's end of its request and
 leaving the screen withdrawing the prompt (asked again on the return),
-Face ID's own sheet not, an enrolment's one prompt and touches until it
-ends with Settings' second enroll session without a prompt, nothing when
-off; the switch in `settings.json` from before it, the plan, the
-`van_vm_host` of a plan with `fingerprint_request` only when the plan
-answers requests),
+Face ID's own sheet not, a prompt the system interrupted asked again once
+the app or the screen was away and is back (the outcome before or after
+the background) and not without that, an enrolment's one prompt and
+touches until it ends with Settings' second enroll session without a
+prompt, nothing when off, also on the screen's return; LocalAuthentication's
+errors as outcomes and as the device's biometrics; the switch in
+`settings.json` from before it, the plan (a lockout answers, not set up,
+refused or none not), the card's state line, the `van_vm_host` of a plan
+with `fingerprint_request` only when the plan answers requests),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
@@ -752,19 +756,26 @@ to the run in progress.
   started an authenticate: the lock screen, an app's BiometricPrompt; or
   an enroll: Settings' enrolment), Face ID or Touch ID comes up by itself.
   A start whose switch is on, where Face ID or Touch ID is set up and
-  allowed (`GuestHostCapabilities.biometrics`; never in the macOS viewer,
-  which has no guest screen to ask over), offers
+  allowed or only locked out for now (`GuestHostCapabilities.biometrics`,
+  `GuestBiometrics` from `canEvaluatePolicy`'s error: a lockout's prompt
+  says so itself; not set up, refused in iOS's Settings or none on the
+  device do not answer; never in the macOS viewer, which has no guest
+  screen to ask over), offers
   `fingerprint_request` (van_vm_host version 3; the plan's
   `fingerprintRequests`), so the runtime reads the guest's requests
   (runtime/README.md, Host bridges); off, or without them, the runtime
   reads none and only the panel's key touches the sensor. The callback hops
   to the main queue (`GuestFingerprintAuto`), whose state machine
   (`GuestFingerprintRequests`, pure) decides: a prompt only while the guest
-  screen is up with no sheet over it and the app is active (`GuestScreen`
-  reports both; a request that comes otherwise is asked once when they
-  are back, and a prompt they leave is withdrawn and asked again on the
-  return; Face ID's own sheet, which makes the app inactive, does not
-  withdraw it); one prompt per request (no passcode fallback: Android's
+  screen is up with no sheet or alert over it and the app is active
+  (`GuestScreen` reports both; a request that comes otherwise is asked
+  once when they are back, and a prompt they leave is withdrawn and asked
+  again on the return; Face ID's own sheet, which makes the app inactive,
+  does not withdraw it; a prompt iOS ended itself, `LAError.systemCancel`,
+  `.appCancel` or `.notInteractive`, as when the app leaves, whichever of
+  that end and the background comes first, is asked again once the app
+  was in the background or the screen away and is back, and is no answer
+  without that); one prompt per request (no passcode fallback: Android's
   PIN is that): passed touches finger 1, a face or finger that did not
   match finger 2, anything else (cancelled, locked out, not available)
   none, and nothing more until the guest asks again (the lock screen keeps
@@ -992,9 +1003,12 @@ is cards (`UI/Device/`, one file each):
   accessibility text sizes a row's switch or Always on goes under its
   title.
   Face ID automatically (Touch ID automatically on an iPhone with Touch
-  ID; Host bridges), last, with Face ID's or Touch ID's symbol: its state
-  line says it is off in iOS's Settings while on where Face ID or Touch ID
-  is not set up or not allowed for the app.
+  ID; Host bridges), last, with Face ID's or Touch ID's symbol: while on,
+  its state line says it is off in iOS's Settings where they are refused
+  to the app (with Open Settings), that Face ID (Touch ID) is not set up
+  on this iPhone, or that it has neither (`DeviceFeatures.state(on:
+  biometrics:inUse:)`; a lockout says nothing of its own), else as the
+  other switches'.
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest

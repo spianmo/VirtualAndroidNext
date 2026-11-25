@@ -57,7 +57,7 @@ final class GuestBridges: @unchecked Sendable {
     var capabilities: GuestHostCapabilities {
         GuestHostCapabilities(cameras: camera.available, sensors: motion.offered, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true,
-                              biometrics: GuestFingerprintAuto.biometrics().available)
+                              biometrics: GuestFingerprintAuto.biometrics().state)
     }
 
     /// The plan of the runs of the next start (before van_vm_start())

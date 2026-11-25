@@ -10,7 +10,11 @@
 //   the app is active; a request that comes otherwise waits and is asked
 //   once the screen is back. A prompt the app leaves (the background, the
 //   guest screen closed or covered) is invalidated and asked again on the
-//   return; Face ID's own sheet (the app inactive) does not end it.
+//   return; Face ID's own sheet (the app inactive) does not end it. A
+//   prompt the system ended (interrupted: iOS cancels it when the app
+//   leaves, which may come before the app's background) is asked again
+//   once the app was in the background or the screen away and is back; an
+//   interruption without that is no answer (no loop).
 // - Once per request: one prompt; passed touches the owner's finger (1),
 //   a face that did not match another (2), anything else (cancelled, no
 //   biometrics, a lockout) none; nothing more until the guest asks again (a
@@ -40,6 +44,9 @@ enum GuestBiometricOutcome: Equatable, Sendable {
     case failed
     /// Cancelled, no biometrics, locked out: no answer
     case none
+    /// Ended by the system (the app left, another app came in front): asked
+    /// again on the return
+    case interrupted
 }
 
 /// The application's state for a prompt (SwiftUI's ScenePhase)
@@ -72,6 +79,9 @@ struct GuestFingerprintRequests: Sendable {
     private(set) var touching = false
     // this request had its prompt (or is having it)
     private var asked = false
+    // its prompt was interrupted: asked again once the app or the screen
+    // was away and is back
+    private var awaitingReturn = false
     private var screen = false
     private var phase = GuestAppPhase.background
     private var enrollGrantUntil: Double?
@@ -94,6 +104,7 @@ struct GuestFingerprintRequests: Sendable {
         enabled = false
         request = .none
         asked = false
+        awaitingReturn = false
         enrollGrantUntil = nil
         return actions
     }
@@ -110,6 +121,7 @@ struct GuestFingerprintRequests: Sendable {
         if r == .authenticate { enrollGrantUntil = nil }
         request = r
         asked = false
+        awaitingReturn = false
         guard enabled, r != .none else { return actions }
         if r == .enroll, let until = enrollGrantUntil, now <= until {
             enrollGrantUntil = nil
@@ -125,6 +137,7 @@ struct GuestFingerprintRequests: Sendable {
     mutating func presence(screen: Bool, phase: GuestAppPhase) -> [Action] {
         self.screen = screen
         self.phase = phase
+        if !screen || phase == .background { awaitingReturn = false }
         if prompting != nil, !screen || phase == .background {
             // left: asked again on the return
             asked = false
@@ -143,12 +156,20 @@ struct GuestFingerprintRequests: Sendable {
         case (.enroll, .passed):
             touching = true
             return [.enrollTouches(true)]
+        case (_, .interrupted):
+            // asked again once the app or the screen was away and is back
+            // (a prompt showing has both up: leaving withdraws it)
+            asked = false
+            awaitingReturn = true
+            return []
         default: return []
         }
     }
 
     private mutating func ask() -> [Action] {
-        guard enabled, request != .none, !asked, prompting == nil, screen, phase == .active else { return [] }
+        guard enabled, request != .none, !asked, !awaitingReturn, prompting == nil, screen, phase == .active else {
+            return []
+        }
         asked = true
         tokens += 1
         prompting = tokens

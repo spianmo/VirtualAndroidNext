@@ -8,11 +8,15 @@
 // finger 2, anything else none; a lock screen that keeps listening does not
 // ask again; the guest's end of its request withdraws the prompt; leaving
 // the screen withdraws it and asks again on the return, Face ID's own sheet
-// (inactive) does not; an enrolment is one prompt and touches until it
-// ends, Settings' second enroll session without a prompt; off, nothing. And
-// the switch (settings.json without it, the plan, the van_vm_host a plan
-// makes).
+// (inactive) does not; a prompt the system ended (interrupted) asked again
+// once the app was away and is back, in either order of the outcome and
+// the background, and not without leaving; an enrolment is one prompt and
+// touches until it ends, Settings' second enroll session without a prompt;
+// off, nothing, also on the screen's return. LocalAuthentication's answers
+// as outcomes and as the device's biometrics. And the switch (settings.json
+// without it, the plan, the van_vm_host a plan makes, the card's state line).
 import Foundation
+import LocalAuthentication
 import VanVMTypes
 import XCTest
 
@@ -78,6 +82,75 @@ final class GuestFingerprintTests: XCTestCase {
         XCTAssertEqual(m.presence(screen: true, phase: .active), [])
     }
 
+    /// iOS ends the prompt when the app leaves (systemCancel); that outcome
+    /// may reach the main queue before or after the background
+    func testInterruptedPromptAskedOnTheReturn() {
+        var m = ready()
+        // the outcome first, while Face ID's sheet keeps the app inactive
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 0), [.prompt(.authenticate, token: 1)])
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 1, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 2)])
+        // the background first: withdrawn there, the late outcome dropped
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [.cancelPrompt])
+        XCTAssertEqual(m.promptEnded(token: 2, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 3)])
+        // interrupted without leaving (the sheet gone, the app active again):
+        // no answer, no loop
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 3, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        // ... until the guest asks again, which asks at once
+        XCTAssertEqual(m.guestRequested(.none, now: 1), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 2), [.prompt(.authenticate, token: 4)])
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 4, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        // ... or the screen goes and comes back
+        XCTAssertEqual(m.presence(screen: false, phase: .active), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 5)])
+        // interrupted, then the guest's end before the return: nothing on
+        // it; its next request asks at once
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 5, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.guestRequested(.none, now: 3), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        XCTAssertEqual(m.guestRequested(.enroll, now: 4), [.prompt(.enroll, token: 6)])
+        // an enrolment's interrupted prompt as well
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 6, .interrupted), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.enroll, token: 7)])
+        XCTAssertEqual(m.promptEnded(token: 7, .passed), [.enrollTouches(true)])
+    }
+
+    /// LocalAuthentication's answers: the prompt's outcome, the device's
+    /// biometrics before a start
+    func testLocalAuthenticationAnswers() {
+        typealias A = GuestFingerprintAuto
+        XCTAssertEqual(A.outcome(passed: true, nil), .passed)
+        XCTAssertEqual(A.outcome(passed: false, .authenticationFailed), .failed)
+        for code: LAError.Code in [.systemCancel, .appCancel, .notInteractive] {
+            XCTAssertEqual(A.outcome(passed: false, code), .interrupted, "\(code)")
+        }
+        for code: LAError.Code in [.userCancel, .userFallback, .biometryLockout, .biometryNotAvailable,
+                                   .biometryNotEnrolled, .invalidContext] {
+            XCTAssertEqual(A.outcome(passed: false, code), GuestBiometricOutcome.none, "\(code)")
+        }
+        XCTAssertEqual(A.outcome(passed: false, nil), GuestBiometricOutcome.none)
+        XCTAssertEqual(A.state(true, nil, .faceID), .available)
+        XCTAssertEqual(A.state(false, .biometryLockout, .faceID), .lockedOut)
+        XCTAssertEqual(A.state(false, .biometryNotEnrolled, .touchID), .notEnrolled)
+        XCTAssertEqual(A.state(false, .passcodeNotSet, .faceID), .notEnrolled)
+        XCTAssertEqual(A.state(false, .biometryNotAvailable, .faceID), .denied, "the app's use refused")
+        XCTAssertEqual(A.state(false, .biometryNotAvailable, .none), GuestBiometrics.none, "no biometry")
+        XCTAssertEqual(A.state(false, nil, .none), GuestBiometrics.none)
+    }
+
     func testTheGuestsEndWithdrawsThePrompt() {
         var m = ready()
         XCTAssertEqual(m.guestRequested(.authenticate, now: 0), [.prompt(.authenticate, token: 1)])
@@ -133,6 +206,9 @@ final class GuestFingerprintTests: XCTestCase {
         XCTAssertEqual(m.guestRequested(.authenticate, now: 0), [])
         XCTAssertEqual(m.guestRequested(.enroll, now: 1), [])
         XCTAssertEqual(m.request, .enroll, "followed all the same")
+        // the screen's return asks nothing either
+        XCTAssertEqual(m.presence(screen: false, phase: .active), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
         // the next start's
         XCTAssertEqual(m.begin(enabled: true), [])
         XCTAssertEqual(m.request, .none)
@@ -157,15 +233,42 @@ final class GuestFingerprintTests: XCTestCase {
     func testPlanAnswersRequestsWithBiometrics() {
         let permissions = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted)
         var host = GuestHostCapabilities(cameras: [], sensors: 0)
-        XCTAssertFalse(GuestPeripheralDecision.plan(GuestPeripheralSwitches(), permissions, host).fingerprintRequests,
-                       "no Face ID or Touch ID set up")
-        host.biometrics = true
+        for b: GuestBiometrics in [.none, .notEnrolled, .denied] {
+            host.biometrics = b
+            XCTAssertFalse(GuestPeripheralDecision.plan(GuestPeripheralSwitches(), permissions, host).fingerprintRequests,
+                           "\(b): no prompt")
+        }
+        host.biometrics = .available
         let on = GuestPeripheralDecision.plan(GuestPeripheralSwitches(), permissions, host)
         XCTAssertTrue(on.fingerprintRequests)
         XCTAssertTrue(on.summary.hasSuffix(", fingerprint requests"))
         var off = GuestPeripheralSwitches()
         off.autoFingerprint = false
         XCTAssertFalse(GuestPeripheralDecision.plan(off, permissions, host).fingerprintRequests)
+        // locked out at the start: the prompts say so, the start answers
+        host.biometrics = .lockedOut
+        XCTAssertTrue(GuestPeripheralDecision.plan(GuestPeripheralSwitches(), permissions, host).fingerprintRequests)
+    }
+
+    /// The card's state line: the device's biometrics while on, then as
+    /// the other switches' (a lockout says nothing of its own)
+    func testCardStateOfTheBiometrics() {
+        typealias S = DeviceFeatures.State
+        func state(_ on: Bool, _ b: GuestBiometrics, _ inUse: Bool?) -> S {
+            DeviceFeatures.state(on: on, biometrics: b, inUse: inUse)
+        }
+        XCTAssertEqual(state(true, .denied, nil), .offInSettings)
+        XCTAssertEqual(state(true, .denied, false), .offInSettings)
+        XCTAssertEqual(state(true, .notEnrolled, nil), .notSetUp, "not iOS Settings' refusal")
+        XCTAssertEqual(state(true, .notEnrolled, false), .notSetUp)
+        XCTAssertEqual(state(true, .none, nil), .unavailable)
+        XCTAssertEqual(state(true, .lockedOut, nil), .none)
+        XCTAssertEqual(state(true, .lockedOut, true), .inUse)
+        XCTAssertEqual(state(true, .available, true), .inUse)
+        XCTAssertEqual(state(true, .available, false), .notInThisRun)
+        XCTAssertEqual(state(true, .available, nil), .none)
+        XCTAssertEqual(state(false, .notEnrolled, nil), .none, "off: nothing to say")
+        XCTAssertEqual(state(false, .denied, true), .inUseUntilStop)
     }
 
     func testHostReadsRequestsOnlyWithThePlan() throws {

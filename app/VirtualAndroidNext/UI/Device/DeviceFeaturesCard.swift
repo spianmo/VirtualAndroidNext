@@ -8,9 +8,11 @@
 // does not allow it, or asked at the next start. The features without a
 // switch say what they do; the motion sensors' row says when iOS keeps the
 // barometer from Android. Face ID automatically is named after the
-// device's biometrics (Touch ID's devices: Touch ID automatically) and is
-// off in iOS's Settings where they are not set up or not allowed. DeviceFeatures.switches names the rows'
-// switches: a feature whose switch the settings gain becomes one there.
+// device's biometrics (Touch ID's devices: Touch ID automatically); its
+// state line says when iOS's Settings refuse them to the app, when they
+// are not set up and when the device has none. DeviceFeatures.switches
+// names the rows' switches: a feature whose switch the settings gain
+// becomes one there.
 import CoreMotion
 import LocalAuthentication
 import SwiftUI
@@ -179,8 +181,11 @@ struct DeviceFeaturesCard: View {
     private func state(_ feature: DeviceFeature, on: Bool) -> some View {
         let plan = guest.isActive ? guest.peripheralPlan : nil
         let id = "device.peripheral.\(feature.id.rawValue).state"
-        switch DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission),
-                                    inUse: plan.map { feature.inUse($0) }) {
+        let inUse = plan.map { feature.inUse($0) }
+        let state = feature.permission == .biometrics
+            ? DeviceFeatures.state(on: on, biometrics: capabilities?.biometrics ?? .available, inUse: inUse)
+            : DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission), inUse: inUse)
+        switch state {
         case .none:
             EmptyView()
         case .offInSettings:
@@ -198,6 +203,17 @@ struct DeviceFeaturesCard: View {
                 .accessibilityIdentifier(id)
         case .askedAtNextStart:
             StatusLine("iOS asks at the next start", systemImage: "questionmark.circle", tint: .secondary)
+                .accessibilityIdentifier(id)
+        case .notSetUp:
+            if biometryType == .touchID {
+                StatusLine("Touch ID is not set up on this \(host)", systemImage: "info.circle", tint: .secondary)
+                    .accessibilityIdentifier(id)
+            } else {
+                StatusLine("Face ID is not set up on this \(host)", systemImage: "info.circle", tint: .secondary)
+                    .accessibilityIdentifier(id)
+            }
+        case .unavailable:
+            StatusLine("No Face ID or Touch ID on this \(host)", systemImage: "info.circle", tint: .secondary)
                 .accessibilityIdentifier(id)
         }
     }
@@ -223,7 +239,8 @@ struct DeviceFeaturesCard: View {
         case .microphone:
             return capabilities.hasMicrophone && !capabilities.microphoneSynthetic ? permissions.microphone : nil
         case .location: return capabilities.hasLocation ? permissions.location : nil
-        case .biometrics: return capabilities.biometrics ? nil : .denied
+        // the device's biometrics' own states (DeviceFeatures.state(on:biometrics:inUse:))
+        case .biometrics: return nil
         }
     }
 

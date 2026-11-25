@@ -39,6 +39,11 @@ enum DeviceFeatures {
         case notInThisRun
         /// On, iOS has not answered yet: it asks at the next start
         case askedAtNextStart
+        /// On, Face ID or Touch ID is not set up on the device (no face or
+        /// finger, no passcode): no prompt
+        case notSetUp
+        /// On, the device has no Face ID or Touch ID
+        case unavailable
     }
 
     /// A row's state: iOS's answer first (`permission` nil: none needed),
@@ -52,5 +57,20 @@ enum DeviceFeatures {
         }
         if on, permission == .undecided { return .askedAtNextStart }
         return .none
+    }
+
+    /// Face ID automatically's state: the device's biometrics first while
+    /// on (refused for the app: off in iOS's Settings; not set up; none on
+    /// the device; a lockout prompts, so it says nothing), then as state()
+    static func state(on: Bool, biometrics: GuestBiometrics, inUse: Bool?) -> State {
+        if on {
+            switch biometrics {
+            case .denied: return .offInSettings
+            case .notEnrolled: return .notSetUp
+            case .none: return .unavailable
+            case .available, .lockedOut: break
+            }
+        }
+        return state(on: on, permission: nil, inUse: inUse)
     }
 }

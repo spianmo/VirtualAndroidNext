@@ -1748,6 +1748,17 @@
         }
       }
     },
+    "Face ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置面容 ID"
+          }
+        }
+      }
+    },
     "Failed" : {
       "comment" : "The guest's state",
       "localizations" : {
@@ -2235,6 +2246,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新设备数据"
+          }
+        }
+      }
+    },
+    "No Face ID or Touch ID on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 没有面容 ID 或触控 ID"
           }
         }
       }
@@ -3905,6 +3927,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自动使用触控 ID"
+          }
+        }
+      }
+    },
+    "Touch ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置触控 ID"
           }
         }
       }
