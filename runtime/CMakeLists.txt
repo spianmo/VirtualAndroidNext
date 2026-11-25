@@ -12,6 +12,8 @@
 #   van_runtime_instance        an instance's boot planned (src/instance.h)
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
+#   van_runtime_adb_network     adb on the network (src/adb_auth.h: adb's
+#                               authentication; Apple hosts)
 #   van_runtime_android         the Android extension: pipe services, the
 #                               host renderer (with services/) and the
 #                               Bluetooth controller's port endpoint
@@ -82,6 +84,16 @@ target_compile_options(van_runtime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 add_library(van_runtime_instance STATIC src/instance.cpp)
 target_link_libraries(van_runtime_instance PUBLIC van_runtime)
 van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
+
+# adb on the network: adb's authentication, the device's side
+# (src/adb_auth.*); Apple hosts (Security.framework and CommonCrypto verify
+# and name the keys)
+if(APPLE)
+    add_library(van_runtime_adb_network STATIC src/adb_auth.cpp)
+    target_link_libraries(van_runtime_adb_network PUBLIC van_runtime "-framework Security"
+        "-framework CoreFoundation")
+    van_target_defaults(van_runtime_adb_network NO_EXCEPTIONS)
+endif()
 
 # The Android extension ("android"): the pipe services of services/ and the
 # host renderer of gfx/ (loaded with dlopen(); only its C header is used
@@ -529,6 +541,18 @@ target_link_libraries(van-runtime-test-vm-input PRIVATE van_runtime)
 target_include_directories(van-runtime-test-vm-input PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 van_target_defaults(van-runtime-test-vm-input)
 van_add_test(NAME runtime-vm-input SUITE unit COMMAND van-runtime-test-vm-input)
+
+# adb's authentication (src/adb_auth.h): messages, keys (of
+# Security.framework), signatures, the handshake
+if(TARGET van_runtime_adb_network)
+    find_package(Threads REQUIRED)
+    add_executable(van-runtime-test-adb-network tests/test_adb_network.cpp)
+    target_link_libraries(van-runtime-test-adb-network PRIVATE van_runtime_adb_network Threads::Threads)
+    target_include_directories(van-runtime-test-adb-network PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    van_target_defaults(van-runtime-test-adb-network)
+    van_add_test(NAME runtime-adb-network SUITE unit COMMAND van-runtime-test-adb-network)
+endif()
 
 # The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
 # its size and version, the battery, a camera's latest frame
