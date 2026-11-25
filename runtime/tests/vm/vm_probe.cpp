@@ -22,7 +22,8 @@
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
 // keyup CODE | text HEX | paste HEX | clip HEX | footprint |
 // battery PERCENT CHARGING AC | fingerprint ID | stop MS | quit
-// (footprint: the process's physical footprint in bytes)
+// (footprint: the process's physical footprint in bytes), and the guest's
+// files (file_command(): paths and texts hex-encoded)
 #include <unistd.h>
 
 #include <algorithm>
@@ -117,6 +118,103 @@ void on_frame(void*, const van_vm_frame* f)
 }
 
 void on_clipboard(void*, const char* utf8, size_t len) { say("clipboard " + hex(utf8, len)); }
+
+// ---- the guest's files (van_vm_files_*): replies with hex-encoded text ----
+
+std::string file_word(const van_vm_file& f)
+{
+    return std::to_string(f.type) + ":" + std::to_string(f.mode) + ":" + std::to_string(f.size) + ":" +
+           std::to_string(f.mtime) + ":" + std::to_string(f.symlink) + ":" + hex(f.name ? f.name : "", f.name_len);
+}
+
+// A progress that counts its calls and cancels once `cancel_at` bytes are
+// done (0: never)
+struct Progress {
+    uint64_t calls = 0, done = 0, total = 0;
+    uint32_t phases = 0;  // bit per phase seen
+    uint64_t cancel_at = 0;
+};
+
+int on_progress(void* opaque, uint32_t phase, uint64_t done, uint64_t total)
+{
+    auto* p = static_cast<Progress*>(opaque);
+    p->calls++;
+    p->done = done;
+    p->total = total;
+    p->phases |= 1u << (phase & 31);
+    return p->cancel_at && done >= p->cancel_at ? 1 : 0;
+}
+
+std::string progress_words(const Progress& p)
+{
+    return "calls=" + std::to_string(p.calls) + " done=" + std::to_string(p.done) + " total=" + std::to_string(p.total) +
+           " phases=" + std::to_string(p.phases);
+}
+
+// The file commands: ls HEX | stat HEX | space HEX | mkdir HEX |
+// rename HEX HEX | rm HEX | push HOSTHEX GUESTHEX [CANCEL_AT] |
+// pull GUESTHEX HOSTHEX [CANCEL_AT] | install HOSTHEX|- GUESTHEX|- FLAGS;
+// false for another command
+bool file_command(van_vm* vm, const std::string& cmd, std::istringstream& in, std::string* reply)
+{
+    static const char* const kNames[] = {"ls", "stat", "space", "mkdir", "rename", "rm", "push", "pull", "install"};
+    if (std::find(std::begin(kNames), std::end(kNames), cmd) == std::end(kNames)) return false;
+    std::string a, b, c;
+    in >> a >> b >> c;
+    std::string pa, pb;
+    auto arg = [](const std::string& h, std::string* out) { return h == "-" ? (out->clear(), true) : unhex(h, out); };
+    if (!arg(a, &pa) || (!b.empty() && !arg(b, &pb))) {
+        *reply = "err hex";
+        return true;
+    }
+    char error[1024] = {};
+    auto err = [&] { return "err " + hex(error, std::strlen(error)); };
+    const auto t0 = std::chrono::steady_clock::now();
+    auto ms = [&] {
+        return std::to_string(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    };
+    if (cmd == "ls") {
+        std::string words;
+        auto each = [](void* opaque, const van_vm_file* f) { *static_cast<std::string*>(opaque) += " " + file_word(*f); };
+        *reply = van_vm_files_list(vm, pa.c_str(), each, &words, error, sizeof(error)) == 0 ? "ok ls" + words : err();
+    } else if (cmd == "stat") {
+        van_vm_file f{};
+        const int rc = van_vm_files_stat(vm, pa.c_str(), &f, error, sizeof(error));
+        *reply = rc < 0 ? err() : "ok stat " + std::to_string(rc) + (rc ? " " + file_word(f) : "");
+    } else if (cmd == "space") {
+        uint64_t avail = 0, total = 0;
+        *reply = van_vm_files_space(vm, pa.c_str(), &avail, &total, error, sizeof(error)) == 0
+                     ? "ok space " + std::to_string(avail) + " " + std::to_string(total)
+                     : err();
+    } else if (cmd == "mkdir") {
+        *reply = van_vm_files_mkdir(vm, pa.c_str(), error, sizeof(error)) == 0 ? "ok" : err();
+    } else if (cmd == "rename") {
+        *reply = van_vm_files_rename(vm, pa.c_str(), pb.c_str(), error, sizeof(error)) == 0 ? "ok" : err();
+    } else if (cmd == "rm") {
+        *reply = van_vm_files_remove(vm, pa.c_str(), error, sizeof(error)) == 0 ? "ok" : err();
+    } else if (cmd == "push" || cmd == "pull") {
+        Progress p;
+        p.cancel_at = c.empty() ? 0 : std::strtoull(c.c_str(), nullptr, 10);
+        const int rc = cmd == "push"
+                           ? van_vm_files_push(vm, pa.c_str(), pb.c_str(), on_progress, &p, error, sizeof(error))
+                           : van_vm_files_pull(vm, pa.c_str(), pb.c_str(), on_progress, &p, error, sizeof(error));
+        *reply = (rc == 0 ? "ok " + cmd : err()) + " " + progress_words(p) + " ms=" + ms();
+    } else {
+        Progress p;
+        van_vm_install_result r{};
+        r.size = sizeof(r);
+        const uint32_t flags = static_cast<uint32_t>(std::strtoul(c.c_str(), nullptr, 10));
+        const int rc = van_vm_install_apk(vm, a == "-" ? nullptr : pa.c_str(), b == "-" ? nullptr : pb.c_str(), flags,
+                                          on_progress, &p, &r);
+        *reply = std::string(rc == 0 ? "ok install" : "err install") +
+                 " package=" + hex(r.package, std::strlen(r.package)) + " version=" + hex(r.version, std::strlen(r.version)) +
+                 " code=" + hex(r.code, std::strlen(r.code)) + " message=" + hex(r.message, std::strlen(r.message)) +
+                 " dexopt=" + hex(r.dexopt, std::strlen(r.dexopt)) +
+                 " " + progress_words(p) + " ms=" + ms();
+    }
+    return true;
+}
 
 // The last frame's surface against the renderer's readback: differing
 // pixels (the frames before and after, to spot a post in between)
@@ -473,6 +571,8 @@ int main(int argc, char** argv)
         } else if (cmd == "quit") {
             say("ok");
             break;
+        } else if (std::string reply; file_command(vm, cmd, in, &reply)) {
+            say(reply);
         } else {
             say("err unknown command " + cmd);
         }

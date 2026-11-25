@@ -14,7 +14,8 @@
  * footprint (the renderer stays), and a later van_vm_start() boots again in
  * the same process.
  *
- * Threads: the functions may be called from any thread. The callbacks run
+ * Threads: the functions may be called from any thread (the guest's files
+ * below: any but the callbacks' threads, as they wait for the guest). The callbacks run
  * on the guest's threads (the boot thread, the renderer's frame thread,
  * the pipe services' thread), with the synchronous fault signals (SIGSEGV,
  * SIGBUS, SIGILL, SIGFPE, SIGTRAP) unblocked; they must return quickly and
@@ -70,8 +71,9 @@
 extern "C" {
 #endif
 
-/* 3: the host peripherals (van_vm_host and its pushes) */
-#define VAN_VM_ABI_VERSION 3u
+/* 3: the host peripherals (van_vm_host and its pushes); 4: the guest's
+ * files (van_vm_files_*, van_vm_install_apk) */
+#define VAN_VM_ABI_VERSION 4u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -376,6 +378,115 @@ int van_vm_battery_set(van_vm *vm, const van_vm_battery *battery);
 /* finger_id > 0 touches the fingerprint sensor, 0 lifts the finger; 0, or
  * -1 without a run */
 int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
+
+/* ---- The guest's files (runtime/README.md, The guest's files) ----
+ *
+ * The run's files through the guest's adbd over the board's vsock, as adb's
+ * host side reaches them: adbd runs each operation as the shell user
+ * (uid 2000), so it reaches what that user may read and write, the shared
+ * storage (/storage/emulated/0, also named /sdcard) above all. Paths are
+ * absolute guest paths in UTF-8 (the guest's bytes; "/sdcard" and below
+ * name the storage; no "." or ".." components, at most 1024 bytes); the
+ * writes (push, mkdir, rename, remove) stay within the storage, and the
+ * storage itself is never renamed or removed.
+ *  - A run in progress only: from the Android extension's start (its adbd
+ *    answers once the guest's init started it: before that an operation
+ *    fails with "the guest's adbd is not listening yet") to its stop, which
+ *    cancels the operation in progress and waits for its end (they see the
+ *    cancel within 50 ms; one that does not end within 10 s ends the
+ *    process); without a run: -1, "the guest is not running".
+ *  - One operation at a time per process: another one waits up to 30 s for
+ *    its turn, then fails.
+ *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
+ *    answer), 30 minutes for pm install.
+ *  - Threads: any but the callbacks' (van_vm_callbacks, van_vm_host); the
+ *    calls wait for the guest. progress is called on the calling thread at
+ *    least every 250 ms while the operation runs and once at its end; it
+ *    must return at once (never wait for a thread that stops the guest);
+ *    nonzero cancels the operation (a push's partial file and a pull's are
+ *    removed; a file a push would replace stays as it was). A cancel
+ *    during pm's install no longer waits for it: the guest's installer may
+ *    still finish.
+ *  - Errors: -1 and the reason (English) in error, which may be NULL.
+ */
+
+enum van_vm_file_type {
+	VAN_VM_FILE_OTHER = 0,		/* a device, socket, pipe, a dangling link */
+	VAN_VM_FILE_REGULAR = 1,
+	VAN_VM_FILE_DIRECTORY = 2,
+};
+
+typedef struct van_vm_file {
+	const char *name;	/* the entry's name, NUL-terminated (valid during the callback; stat: the last component) */
+	uint32_t name_len;	/* its bytes */
+	uint32_t type;		/* enum van_vm_file_type; a link's target's */
+	uint32_t mode;		/* the entry's own st_mode (S_IFLNK for a link) */
+	uint32_t symlink;	/* 1: a symbolic link (type, size and mtime its target's where the guest can stat it) */
+	uint64_t size;		/* bytes */
+	int64_t mtime;		/* seconds since 1970 */
+} van_vm_file;
+
+/* Phases of a long operation's progress */
+enum van_vm_files_phase {
+	VAN_VM_FILES_COPY = 0,		/* bytes copied of total */
+	VAN_VM_FILES_INSTALL = 1,	/* pm install runs (no counts) */
+};
+
+/* Bytes done of total (0: unknown); nonzero cancels */
+typedef int (*van_vm_files_progress)(void *opaque, uint32_t phase, uint64_t done, uint64_t total);
+
+/* The folder's entries, without "." and "..", in the guest's order, each
+ * to entry on the calling thread; a folder the shell user cannot read
+ * fails with "no access" */
+int van_vm_files_list(van_vm *vm, const char *dir, void (*entry)(void *opaque, const van_vm_file *file),
+		      void *opaque, char *error, size_t error_size);
+/* 1 with *out (links followed), 0 when nothing is at path, -1 */
+int van_vm_files_stat(van_vm *vm, const char *path, van_vm_file *out, char *error, size_t error_size);
+/* The bytes free for the shell user and in all on path's file system (df) */
+int van_vm_files_space(van_vm *vm, const char *path, uint64_t *available, uint64_t *total, char *error,
+		       size_t error_size);
+/* A new folder; -1 when anything is at path or its parent is missing */
+int van_vm_files_mkdir(van_vm *vm, const char *path, char *error, size_t error_size);
+/* Renames or moves; -1 when anything is at to */
+int van_vm_files_rename(van_vm *vm, const char *from, const char *to, char *error, size_t error_size);
+/* Removes a file, or a folder with everything in it */
+int van_vm_files_remove(van_vm *vm, const char *path, char *error, size_t error_size);
+/* The host's file (host_path) to guest_path, created or replaced (its
+ * folders made), with the host file's modification time: written to a
+ * hidden .van-partial-* file in guest_path's folder and renamed over
+ * guest_path at its end (one left by a run's stop stays) */
+int van_vm_files_push(van_vm *vm, const char *host_path, const char *guest_path, van_vm_files_progress progress,
+		      void *opaque, char *error, size_t error_size);
+/* The guest's file to host_path (written to host_path.partial, renamed
+ * over host_path at its end) */
+int van_vm_files_pull(van_vm *vm, const char *guest_path, const char *host_path, van_vm_files_progress progress,
+		      void *opaque, char *error, size_t error_size);
+
+/* flags of van_vm_install_apk(): this install's dexopt with the verify
+ * compiler filter (pm install --dexopt-compiler-filter verify; this
+ * package's install only, the guest's defaults unchanged): an install
+ * whose dex2oat would not finish within installd's time limit on an
+ * emulated CPU (runtime/README.md, The guest's files: big APKs) */
+#define VAN_VM_INSTALL_VERIFY 1u
+
+typedef struct van_vm_install_result {
+	uint64_t size;		/* sizeof(struct van_vm_install_result), set by the caller */
+	char package[256];	/* the installed package (empty when it could not be told) */
+	char version[128];	/* its versionName */
+	char code[128];		/* the installer's failure code (INSTALL_FAILED_...), or empty */
+	char message[1024];	/* pm install's text ("Success", "Failure [...]") or the runtime's reason */
+	/* the installed package's dexopt status (pm art dump: "verify",
+	 * "speed-profile", ...; "run-from-apk": dex2oat did not finish), or empty */
+	char dexopt[64];
+} van_vm_install_result;
+
+/* Installs an APK, replacing an installed version of it (pm install -r
+ * -t): the host's file (host_path; pushed to /data/local/tmp) or a file of
+ * the guest's (guest_path; copied there in the guest), one of them NULL;
+ * the copy is removed either way. 0 when it installed, -1 otherwise
+ * (result->message says why, result->code is pm's code) */
+int van_vm_install_apk(van_vm *vm, const char *host_path, const char *guest_path, uint32_t flags,
+		       van_vm_files_progress progress, void *opaque, van_vm_install_result *result);
 
 #ifdef __cplusplus
 }

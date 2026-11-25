@@ -13,8 +13,9 @@
 #                               for van-run and libvan_vm; not in the
 #                               kernel's host bundle (no streams there)
 #   van_runtime_android         the Android extension: pipe services, the
-#                               host renderer (with services/) and the
-#                               Bluetooth controller's port endpoint
+#                               host renderer (with services/), the
+#                               Bluetooth controller's port endpoint and
+#                               the guest's files through its adbd
 #   van_runtime_net_slirp       the slirp network (net.backend and
 #                               wifi.backend = slirp, src/net_slirp.*) on
 #                               van_slirp, libslirp of third_party/libslirp/
@@ -89,7 +90,7 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/guest_adb.cpp)
+        android/guest_adb.cpp android/guest_files.cpp)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -300,7 +301,7 @@ if(TARGET van_kernel_host)
     # README.md, The in-process guest), exporting only van_vm_*; macOS
     # (libvan_vm.dylib), iOS and the iOS Simulator (VanVM.framework)
     if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
-        add_library(van_vm SHARED src/vm.cpp)
+        add_library(van_vm SHARED src/vm.cpp src/vm_files.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance
@@ -630,6 +631,16 @@ if(TARGET van_runtime_android)
         "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
     van_target_defaults(van-runtime-test-guest-adb)
     van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
+
+    # The guest's files through its adbd (android/guest_files.h): the sync
+    # protocol's records, paths and the tools' output, and the operations
+    # over a guest's vsock driver with a fake adbd (sync: and shell:)
+    add_executable(van-runtime-test-guest-files tests/test_guest_files.cpp)
+    target_link_libraries(van-runtime-test-guest-files PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-files PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-guest-files)
+    van_add_test(NAME runtime-guest-files SUITE unit COMMAND van-runtime-test-guest-files)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:
@@ -759,6 +770,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --display-change
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # the guest's files (van_vm_files_*, van_vm_install_apk) against the
+    # guest's own tools
+    van_add_python_test(NAME runtime-vm-darwin-files SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --files
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

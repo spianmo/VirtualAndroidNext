@@ -85,6 +85,7 @@
 
 #include "android_host.h"
 #include "guest_adb.h"
+#include "guest_files.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
@@ -1243,6 +1244,8 @@ bool android_start(Runtime& rt, std::string* error)
         std::unique_lock lock(p.rt_mu);
         p.rt = &rt;
     }
+    // the guest's files through its adbd (guest_files.h), until the stop
+    van::runtime::android::files::run_started(rt.board().vsock(), rt.config().adb_port, &rt);
     {
         // the host's battery, after boot.json's
         std::lock_guard lock(p.battery_mu);
@@ -1315,6 +1318,8 @@ void android_stop(Runtime& rt)
         g->settings_cancel.store(true);
     }
     g->cv.notify_all();
+    // the file operations end while the board's vsock is still there
+    van::runtime::android::files::run_stopping();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
     // the guest setting's thread waits for the guest in slices that see
     // the cancel (guest_adb.h), and the board, whose vsock it uses, is

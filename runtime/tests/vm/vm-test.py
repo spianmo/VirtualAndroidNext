@@ -49,7 +49,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
-               [--display-change]
+               [--display-change | --files]
 
 runtime-vm-darwin-display (--display-change) checks instead the display
 across starts of one process: the instance prepared at 720x1280 boots
@@ -62,6 +62,28 @@ at 720x1280 again and started, it boots at that display once more. The
 probe must live through all of it (before the renderer followed the
 display, the second start's kernel panicked and the process died of
 SIGABRT).
+
+runtime-vm-darwin-files (--files) checks the guest's files of van/vm.h
+(van_vm_files_*, van_vm_install_apk) on the booted image, against the
+guest's own tools over the adb forward: the free space as df gives it;
+the shared storage's standard folders listed (Download a folder); a
+folder made with a name of spaces, a quote and CJK; a file of random
+bytes pushed into it (progress to its size), listed with its size and
+the host file's time, its sha256sum in the guest the host file's, pulled
+back byte for byte; a push into folders that do not exist yet (made); a
+rename and its refusal over an existing name; a stat of a missing path;
+a folder the shell user cannot read ("no access"); the writes outside
+the storage refused; a push cancelled from its progress, after which the
+next operation runs; the removal of the folder with everything in it;
+an install of an APK of the image's (BasicDreams, pulled from
+/system/app) from the host (Success, the package, its update in
+/data/app) and from the shared storage with the verify filter (dexopt
+status verify), a file that is no APK refused with pm's code, no
+temporary copy left in /data/local/tmp, the image's own version restored
+(pm uninstall-system-updates); the 216 MiB WebView APK pushed and pulled
+(throughput logged) and installed with the verify filter (its time
+logged); after a stop every operation fails with "the guest is not
+running".
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -808,6 +830,268 @@ def display_change(args, data: str) -> int:
         probe.close()
 
 
+def shq(text: str) -> str:
+    """for the guest's sh: single-quoted"""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def hexs(text: str) -> str:
+    return text.encode("utf-8").hex()
+
+
+def fields(reply: str) -> dict[str, str]:
+    """the key=value words of a probe reply"""
+    return dict(w.split("=", 1) for w in reply.split() if "=" in w)
+
+
+def text_of(value: str) -> str:
+    return bytes.fromhex(value).decode("utf-8", "replace")
+
+
+def listing(probe: Probe, path: str) -> dict[str, dict]:
+    """van_vm_files_list() of path: name -> type, mode, size, mtime, symlink"""
+    reply = probe.call(f"ls {hexs(path)}", timeout=120)
+    out = {}
+    for word in reply.split()[2:]:
+        t, mode, size, mtime, link, name = word.split(":")
+        out[text_of(name)] = {"type": int(t), "mode": int(mode), "size": int(size), "mtime": int(mtime),
+                              "symlink": link == "1"}
+    return out
+
+
+def probe_error(probe: Probe, line: str, timeout: float = 120) -> str:
+    """the error text of a probe command that must fail"""
+    try:
+        reply = probe.call(line, timeout=timeout)
+    except Failure as e:
+        msg = str(e)
+        err = msg.rsplit(": err ", 1)
+        if len(err) != 2:
+            raise
+        word = err[1].split()[0]
+        try:
+            return text_of(word)
+        except ValueError:
+            return err[1]
+    raise Failure(f"{line!r} did not fail: {reply}")
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def files_check(args, data: str) -> int:
+    """runtime-vm-darwin-files: the guest's files of van/vm.h (module
+    docstring)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    host = os.path.join(args.scratch, "host files")
+    os.makedirs(host, exist_ok=True)
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    root = "/storage/emulated/0"
+    folder = f"{root}/Download/van files 日本 it's"
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        guest.boot(600)
+        log(f"booted in {time.monotonic() - t0:.0f} s")
+
+        # the storage's standard folders (the guest's media provider makes
+        # them after a first boot)
+        want = {"Alarms", "DCIM", "Documents", "Download", "Movies", "Music", "Pictures"}
+
+        def standard() -> dict | None:
+            t = listing(probe, "/sdcard")
+            return t if want <= set(t) else None
+
+        top = guest.wait("the standard folders in /sdcard", standard, 300, 5)
+        if top["Download"]["type"] != 2:
+            raise Failure(f"/sdcard lists {top}")
+        log(f"/sdcard: {len(top)} entries, the standard folders among them")
+
+        # free space: df's own numbers
+        avail, total = (int(x) for x in probe.call(f"space {hexs('/sdcard')}").split()[2:4])
+        out = guest.sh("df -k /storage/emulated/0").strip().splitlines()
+        df = out[-1].split() if len(out) > 1 else []
+        if len(df) < 4 or total != int(df[1]) * 1024 or abs(avail - int(df[3]) * 1024) > 64 << 20 or \
+                not 0 < avail <= total:
+            raise Failure(f"space {avail}/{total} is not df's {out}")
+        log(f"space: {avail >> 20} MiB free of {total >> 20} MiB")
+
+        # a folder, a file pushed into it, listed, checked in the guest, pulled back
+        probe.call(f"mkdir {hexs(folder)}")
+        why = probe_error(probe, f"mkdir {hexs(folder)}")
+        if "File exists" not in why:
+            raise Failure(f"a second mkdir: {why}")
+        src = os.path.join(host, "random 1.bin")
+        payload = os.urandom(3 * 1024 * 1024 + 4321)
+        with open(src, "wb") as f:
+            f.write(payload)
+        os.utime(src, (1700000000, 1700000000))
+        name = "random it's 日本 1.bin"
+        reply = probe.call(f"push {hexs(src)} {hexs(folder + '/' + name)}", timeout=300)
+        p = fields(reply)
+        if int(p["done"]) != len(payload) or int(p["total"]) != len(payload):
+            raise Failure(f"push progress: {reply}")
+        entries = listing(probe, folder)
+        e = entries.get(name)
+        if not e or e["type"] != 1 or e["size"] != len(payload) or e["mtime"] != 1700000000:
+            raise Failure(f"the pushed file is listed as {e}")
+        guest_sum = guest.sh(f"sha256sum {shq(folder + '/' + name)}").split()[0]
+        if guest_sum != hashlib.sha256(payload).hexdigest():
+            raise Failure(f"the guest's sha256 {guest_sum} differs")
+        back = os.path.join(host, "pulled.bin")
+        probe.call(f"pull {hexs(folder + '/' + name)} {hexs(back)}", timeout=300)
+        with open(back, "rb") as f:
+            if f.read() != payload:
+                raise Failure("the pulled file differs")
+        if os.path.exists(back + ".partial"):
+            raise Failure("a .partial file was left")
+        log(f"pushed, listed (size, time), checked in the guest and pulled back: {len(payload)} bytes ({p['ms']} ms)")
+
+        # a push into folders that do not exist yet
+        probe.call(f"push {hexs(src)} {hexs(folder + '/a/b c/deep.bin')}", timeout=300)
+        st = probe.call(f"stat {hexs(folder + '/a/b c/deep.bin')}").split()
+        if st[2] != "1" or int(st[3].split(":")[2]) != len(payload):
+            raise Failure(f"the deep file: {st}")
+        # renames
+        probe.call(f"rename {hexs(folder + '/' + name)} {hexs(folder + '/renamed.bin')}")
+        if probe.call(f"stat {hexs(folder + '/' + name)}").split()[2] != "0":
+            raise Failure("the old name is still there")
+        why = probe_error(probe, f"rename {hexs(folder + '/renamed.bin')} {hexs(folder + '/a')}")
+        if "already exists" not in why:
+            raise Failure(f"a rename over a folder: {why}")
+        log("a push into new folders, a rename, a rename over an existing name refused")
+
+        # refusals
+        why = probe_error(probe, f"ls {hexs('/data')}")
+        if why != "no access":
+            raise Failure(f"/data: {why}")
+        why = probe_error(probe, f"push {hexs(src)} {hexs('/data/local/tmp/x.bin')}")
+        if "shared storage" not in why:
+            raise Failure(f"a push outside the storage: {why}")
+        why = probe_error(probe, f"rm {hexs('/sdcard')}")
+        if "shared storage" not in why:
+            raise Failure(f"the storage's removal: {why}")
+        why = probe_error(probe, f"ls {hexs('/sdcard/../data')}")
+        if ".." not in why:
+            raise Failure(f"a path with ..: {why}")
+        log(f"refused: /data ('no access'), writes outside the storage, '..'")
+
+        # a cancelled push, then the next operation
+        big = os.path.join(host, "big.bin")
+        with open(big, "wb") as f:
+            for _ in range(64):
+                f.write(os.urandom(1 << 20))
+        why = probe_error(probe, f"push {hexs(big)} {hexs(folder + '/big.bin')} {8 << 20}", timeout=300)
+        if why != "cancelled":
+            raise Failure(f"a cancelled push: {why}")
+        left = [n for n in listing(probe, folder) if n == "big.bin" or n.startswith(".van-partial-")]
+        if left:
+            raise Failure(f"a cancelled push left {left}")
+        log("a push cancelled from its progress: nothing left; the next operation runs")
+
+        # the removal of the folder with everything in it
+        probe.call(f"rm {hexs(folder)}")
+        if probe.call(f"stat {hexs(folder)}").split()[2] != "0":
+            raise Failure("the folder is still there")
+        log("removed the folder with everything in it")
+
+        # installs: an APK of the image's, from the host and from the storage
+        apk = os.path.join(host, "BasicDreams.apk")
+        probe.call(f"pull {hexs('/system/app/BasicDreams/BasicDreams.apk')} {hexs(apk)}")
+        reply = probe.call(f"install {hexs(apk)} - 0", timeout=1800)
+        r = fields(reply)
+        log(f"install from the host: {text_of(r['message'])}, {text_of(r['package'])} "
+            f"{text_of(r['version'])}, dexopt {text_of(r['dexopt'])}, {r['ms']} ms")
+        if text_of(r["package"]) != "com.android.dreams.basic" or text_of(r["message"]) != "Success":
+            raise Failure(f"install: {reply}")
+        if "/data/app/" not in guest.sh("pm path com.android.dreams.basic"):
+            raise Failure("the update is not in /data/app")
+        probe.call(f"push {hexs(apk)} {hexs(root + '/Download/Basic Dreams.apk')}")
+        reply = probe.call(f"install - {hexs(root + '/Download/Basic Dreams.apk')} 1", timeout=1800)
+        r = fields(reply)
+        log(f"install from the storage with the verify filter: {text_of(r['message'])}, dexopt {text_of(r['dexopt'])}")
+        if text_of(r["package"]) != "com.android.dreams.basic" or text_of(r["dexopt"]) != "verify":
+            raise Failure(f"install (verify): {reply}")
+        not_apk = os.path.join(host, "not an apk.apk")
+        with open(not_apk, "wb") as f:
+            f.write(b"this is no zip archive\n" * 100)
+        try:
+            reply = probe.call(f"install {hexs(not_apk)} - 0", timeout=600)
+        except Failure as e:
+            reply = str(e)
+        # (pm's parser throws: its message, no code, no stack frames)
+        m = re.search(r"err install .*code=(\S*) message=(\S*)", reply)
+        message = text_of(m.group(2)) if m else ""
+        if not m or "parse" not in message.lower() or "\tat " in message:
+            raise Failure(f"a file that is no APK: {reply}")
+        log(f"no APK: refused: code '{text_of(m.group(1))}', {message!r}")
+        left = guest.sh("ls /data/local/tmp").split()
+        if any(x.startswith("van-install-") for x in left):
+            raise Failure(f"temporary copies left: {left}")
+        guest.sh("pm uninstall-system-updates com.android.dreams.basic")
+        probe.call(f"rm {hexs(root + '/Download/Basic Dreams.apk')}")
+
+        # a large APK of the image's: throughput and the install's time
+        wv = os.path.join(host, "webview.apk")
+        reply = probe.call(f"pull {hexs('/product/app/webview/webview.apk')} {hexs(wv)}", timeout=1800)
+        size = os.path.getsize(wv)
+        pull_ms = int(fields(reply)["ms"])
+        reply = probe.call(f"push {hexs(wv)} {hexs(root + '/Download/webview.apk')}", timeout=1800)
+        push_ms = int(fields(reply)["ms"])
+        guest_sum = guest.sh(f"sha256sum {root}/Download/webview.apk").split()[0]
+        if guest_sum != sha256(wv):
+            raise Failure("the large file differs in the guest")
+        log(f"{size >> 20} MiB: pulled in {pull_ms} ms ({size / max(pull_ms, 1) / 1048.576:.0f} MiB/s), "
+            f"pushed in {push_ms} ms ({size / max(push_ms, 1) / 1048.576:.0f} MiB/s)")
+        reply = probe.call(f"install {hexs(wv)} - 1", timeout=1800)
+        r = fields(reply)
+        log(f"install of the {size >> 20} MiB WebView APK with the verify filter: {text_of(r['message'])} in "
+            f"{int(r['ms']) / 1000:.1f} s, dexopt {text_of(r['dexopt'])}")
+        if text_of(r["message"]) != "Success":
+            raise Failure(f"the large install: {reply}")
+        guest.sh("pm uninstall-system-updates com.android.webview")
+        probe.call(f"rm {hexs(root + '/Download/webview.apk')}")
+
+        # after a stop: not running
+        probe.call("stop 60000", timeout=90)
+        why = probe_error(probe, f"ls {hexs('/sdcard')}")
+        if why != "the guest is not running":
+            raise Failure(f"after the stop: {why}")
+        log("after the stop: 'the guest is not running'")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        if probe.p.poll() is not None:
+            log(f"the probe ended with status {probe.p.returncode}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
@@ -819,6 +1103,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=1500, help="per boot")
     ap.add_argument("--vcpus", type=int, default=0, help="0: the runtime's default")
     ap.add_argument("--display-change", action="store_true", help="runtime-vm-darwin-display's checks")
+    ap.add_argument("--files", action="store_true", help="runtime-vm-darwin-files' checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -830,6 +1115,8 @@ def main() -> int:
     data = os.path.join(args.scratch, "Application Support", "VM one")
     if args.display_change:
         return display_change(args, data)
+    if args.files:
+        return files_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
