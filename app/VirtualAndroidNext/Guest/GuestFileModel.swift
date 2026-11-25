@@ -271,7 +271,9 @@ enum GuestInstallText {
 /// An APK's zip archive, read as far as the install needs it
 enum ApkArchive {
     /// The uncompressed bytes of its dex code (the classes*.dex entries of
-    /// its zip directory), nil when the file is no zip archive
+    /// its zip directory; UInt64.max when their sizes add up past it), nil
+    /// when the file is no zip archive or its records point outside it.
+    /// It reads the file: call it off the main actor.
     static func dexBytes(_ url: URL) -> UInt64? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
@@ -290,14 +292,14 @@ enum ApkArchive {
         if (count == 0xffff || dirSize == 0xffff_ffff || dirOffset == 0xffff_ffff), eocd >= 20,
            le32(bytes, eocd - 20) == 0x0706_4b50 {
             let at = le64(bytes, eocd - 12)
-            guard (try? h.seek(toOffset: at)) != nil, let rec = try? h.read(upToCount: 56), rec.count == 56 else { return nil }
+            guard size >= 56, at <= size - 56, (try? h.seek(toOffset: at)) != nil, let rec = try? h.read(upToCount: 56), rec.count == 56 else { return nil }
             let r = [UInt8](rec)
             guard le32(r, 0) == 0x0606_4b50 else { return nil }
             count = le64(r, 32)
             dirSize = le64(r, 40)
             dirOffset = le64(r, 48)
         }
-        guard dirOffset + dirSize <= size, dirSize < 64 << 20,
+        guard dirOffset <= size, dirSize <= size - dirOffset, dirSize < 64 << 20,
               (try? h.seek(toOffset: dirOffset)) != nil, let dirData = try? h.read(upToCount: Int(dirSize)),
               dirData.count == Int(dirSize) else { return nil }
         let dir = [UInt8](dirData)
@@ -318,7 +320,10 @@ enum ApkArchive {
                     e += 4 + len
                 }
             }
-            if name.hasPrefix("classes"), name.hasSuffix(".dex"), !name.contains("/") { total += usize }
+            if name.hasPrefix("classes"), name.hasSuffix(".dex"), !name.contains("/") {
+                let (sum, over) = total.addingReportingOverflow(usize)
+                total = over ? .max : sum
+            }
             at += 46 + nameLen + extraLen + commentLen
         }
         return total

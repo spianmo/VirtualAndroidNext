@@ -233,6 +233,17 @@ final class GuestFilesTests: XCTestCase {
         try Data("not a zip archive".utf8).write(to: text)
         XCTAssertNil(ApkArchive.dexBytes(text))
         XCTAssertNil(ApkArchive.dexBytes(dir.appendingPathComponent("missing.apk")))
+        // crafted records: a ZIP64 directory past any offset, sizes that
+        // overflow when added: no answer (or the largest), no trap
+        let crafted = dir.appendingPathComponent("crafted.apk")
+        try Self.zip64Tail(dirOffset: UInt64.max - 0x10, dirSize: 0x100).write(to: crafted)
+        XCTAssertNil(ApkArchive.dexBytes(crafted))
+        try Self.zip64Tail(dirOffset: 0x10, dirSize: UInt64.max - 0x8).write(to: crafted)
+        XCTAssertNil(ApkArchive.dexBytes(crafted))
+        try Self.zip64Tail(dirOffset: 0, dirSize: 0x100, locator: UInt64.max - 3).write(to: crafted)
+        XCTAssertNil(ApkArchive.dexBytes(crafted))
+        try Self.storedZip([("classes.dex", 0), ("classes2.dex", 0)], zip64Size: UInt64.max - 1).write(to: crafted)
+        XCTAssertEqual(ApkArchive.dexBytes(crafted), UInt64.max, "the sizes' sum saturates")
 
         // the verify filter: an iPhone's install of much dex code only
         XCTAssertTrue(ApkArchive.installVerified(dexBytes: 16 << 20, apkBytes: 0, device: true))
@@ -242,8 +253,10 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertFalse(ApkArchive.installVerified(dexBytes: nil, apkBytes: (64 << 20) - 1, device: true))
     }
 
-    /// A zip archive of stored entries of the given sizes (zero bytes)
-    private static func storedZip(_ files: [(String, Int)]) -> Data {
+    /// A zip archive of stored entries of the given sizes (zero bytes);
+    /// zip64Size: each entry's uncompressed size in a ZIP64 extra field
+    /// instead (its 32-bit field 0xffffffff)
+    private static func storedZip(_ files: [(String, Int)], zip64Size: UInt64? = nil) -> Data {
         var out = Data(), dir = Data()
         func le16(_ v: Int, _ d: inout Data) { d.append(UInt8(v & 0xff)); d.append(UInt8(v >> 8 & 0xff)) }
         func le32(_ v: Int, _ d: inout Data) { le16(v & 0xffff, &d); le16(v >> 16 & 0xffff, &d) }
@@ -255,14 +268,34 @@ final class GuestFilesTests: XCTestCase {
             out.append(contentsOf: n)
             out.append(Data(count: size))
             le32(0x0201_4b50, &dir); le16(20, &dir); le16(10, &dir); le16(0, &dir); le16(0, &dir); le32(0, &dir)
-            le32(0, &dir); le32(size, &dir); le32(size, &dir); le16(n.count, &dir); le16(0, &dir); le16(0, &dir)
+            le32(0, &dir); le32(size, &dir); le32(zip64Size == nil ? size : 0xffff_ffff, &dir); le16(n.count, &dir)
+            le16(zip64Size == nil ? 0 : 12, &dir); le16(0, &dir)
             le16(0, &dir); le16(0, &dir); le32(0, &dir); le32(offset, &dir)
             dir.append(contentsOf: n)
+            if let big = zip64Size {
+                le16(1, &dir); le16(8, &dir)
+                le32(Int(big & 0xffff_ffff), &dir); le32(Int(big >> 32), &dir)
+            }
         }
         let dirOffset = out.count
         out.append(dir)
         le32(0x0605_4b50, &out); le16(0, &out); le16(0, &out); le16(files.count, &out); le16(files.count, &out)
         le32(dir.count, &out); le32(dirOffset, &out); le16(0, &out)
+        return out
+    }
+
+    /// The end of a zip archive whose ZIP64 records name the directory
+    /// (dirOffset, dirSize) and the ZIP64 record's offset (locator, else
+    /// where it is)
+    private static func zip64Tail(dirOffset: UInt64, dirSize: UInt64, locator: UInt64? = nil) -> Data {
+        var out = Data(count: 100)
+        func le(_ v: UInt64, _ bytes: Int) { for i in 0..<bytes { out.append(UInt8(v >> (8 * UInt64(i)) & 0xff)) } }
+        let record = UInt64(out.count)
+        le(0x0606_4b50, 4); le(44, 8); le(45, 2); le(45, 2); le(0, 4); le(0, 4)
+        le(1, 8); le(1, 8); le(dirSize, 8); le(dirOffset, 8)
+        le(0x0706_4b50, 4); le(0, 4); le(locator ?? record, 8); le(1, 4)
+        le(0x0605_4b50, 4); le(0, 2); le(0, 2); le(0xffff, 2); le(0xffff, 2); le(0xffff_ffff, 4); le(0xffff_ffff, 4)
+        le(0, 2)
         return out
     }
 
