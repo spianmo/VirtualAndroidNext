@@ -107,7 +107,7 @@ final class GuestBridges: @unchecked Sendable {
         h.size = UInt64(MemoryLayout<van_vm_host>.size)
         h.version = VAN_VM_HOST_VERSION
         h.opaque = Unmanaged.passUnretained(self).toOpaque()
-        // the start's keyboard (host version 3): VAN_VM_KEYBOARD_DEFAULT
+        // the start's keyboard (van_vm_host.keyboard): VAN_VM_KEYBOARD_DEFAULT
         // for a start without one (the app gives the instance's, its
         // default the Android keyboard: AppModel.keyboard(for:))
         h.keyboard = GuestKeyboardChoice.vmValue(keyboard)

@@ -31,6 +31,10 @@ inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, keyboard);
 inline constexpr uint64_t kHostSizeV3 = sizeof(van_vm_host);
 inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
+// The version whose struct adds keyboard (van/vm.h), which is its first
+// field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
+inline constexpr uint32_t kHostKeyboardVersion = 3;
+static_assert(kHostSizes[kHostKeyboardVersion - 1] == offsetof(van_vm_host, keyboard));
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
 inline constexpr uint32_t kMaxSensorValues = 4;

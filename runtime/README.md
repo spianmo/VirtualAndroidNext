@@ -1072,8 +1072,8 @@ battery).
     (`the restarted framework did not enable the screen within 600 s, not
     checked` when it does not).
   - the keyboard: `keyboard` is the guest's keyboard at the start
-    (Guest settings, below), `van_vm_set_keyboard()` changes it at any
-    time.
+    (Guest settings, below), `van_vm_set_keyboard()` (`VAN_VM_ABI_VERSION`
+    6) changes it at any time.
   - guest changes: what the runtime changes in the guest, all of it
     (no other setting, property, package, file or overlay of the guest
     is changed without the user's approval), the two changes that persist
@@ -1272,7 +1272,7 @@ network, a cut body, a failed external fetch, an unresolved name or
 another address; a `VALIDATED` of a request is not the network's; the
 keyboard's: a field that did not ask, the wrong state either way, no
 LatinIME window, another value or writer of the setting); `runtime-vm-host` (unit) checks `copy_host()` (a
-version 1 struct without `vibrate`, a version 2 struct without
+version 1 struct without `vibrate`, an earlier version's struct without
 `keyboard`, a keyboard past the guest's refused), the battery mapping,
 the fix and sensor checks, the latest-frame buffer (also from two
 threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb

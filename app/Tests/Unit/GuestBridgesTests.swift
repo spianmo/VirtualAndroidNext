@@ -460,14 +460,14 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertNil(bridges.camera.state.active)
     }
 
-    /// The start's keyboard: van_vm_host version 3's keyboard, van/vm.h's
-    /// values, the runtime's default (never chosen, the guest's setting
-    /// left alone) without a choice, which the app never gives (its default
-    /// is the Android keyboard: AppModel.keyboard(for:))
+    /// The start's keyboard: van_vm_host.keyboard (at the runtime's
+    /// version), van/vm.h's values, the runtime's default (never chosen,
+    /// the guest's setting left alone) without a choice, which the app never
+    /// gives (its default is the Android keyboard: AppModel.keyboard(for:))
     func testHostKeyboard() {
         let bridges = GuestBridges()
         let plan = GuestPeripheralPlan()
-        XCTAssertEqual(VAN_VM_HOST_VERSION, 3)
+        XCTAssertEqual(bridges.makeHost(plan).version, VAN_VM_HOST_VERSION, "the version that has the keyboard")
         XCTAssertEqual(bridges.makeHost(plan).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(bridges.makeHost(plan, keyboard: nil).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(bridges.makeHost(plan, keyboard: .ios).keyboard, VAN_VM_KEYBOARD_HOST.rawValue)

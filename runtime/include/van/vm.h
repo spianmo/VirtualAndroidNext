@@ -81,8 +81,9 @@ extern "C" {
 
 /* 3: the host peripherals (van_vm_host and its pushes)
  * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
- * 5: adb on the network (van_vm_adb_network_*) */
-#define VAN_VM_ABI_VERSION 5u
+ * 5: adb on the network (van_vm_adb_network_*)
+ * 6: the keyboard (van_vm_set_keyboard) */
+#define VAN_VM_ABI_VERSION 6u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
