@@ -650,12 +650,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   root with Download and DCIM and its … menu, an import of the three
   into the test's own folder in Download (`van-uitest-<id>`, made and
   removed through adb; the progress caught when it shows) that adb sees
-  with their sizes and the APK byte for byte, a rename (the text file's
-  extension deleted: the Simulator's keyboard composes Pinyin) and a
-  delete through the context menu, a delete in selection mode, the APK
-  installed from the browser and from the sheet's Install APK…, each as
-  an update of BasicDreams in `/data/app` (`pm path`), the image's
-  version put back after each (`pm uninstall-system-updates`);
+  with their sizes and the APK byte for byte, a delete in selection
+  mode, the APK installed from the browser and from the sheet's Install
+  APK…, each as an update of BasicDreams in `/data/app` (`pm path`), the
+  image's version put back after each (`pm uninstall-system-updates`),
+  and last (a third-party keyboard on an iPhone may fail it) a rename
+  (the text file's extension deleted: the Simulator's keyboard composes
+  Pinyin) and a delete through the context menu;
   screenshots of each step (`VAN_UI_LANGUAGE=zh-Hans` for the Chinese
   ones); a second launch in dark mode (`-VANAppearance dark`) at an
   accessibility text size (Accessibility L) takes screenshots of the

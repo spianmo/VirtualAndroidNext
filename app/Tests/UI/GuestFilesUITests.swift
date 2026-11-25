@@ -25,15 +25,15 @@
 // through adb; the guest's other files are not touched), empty, then
 // Import copies the files in (the progress in the floating bar: a
 // screenshot when the big file's copy is caught), they are listed (a
-// screenshot) and adb sees them with their sizes; the text file renamed
-// through its context menu (four characters deleted: the Simulator's
-// keyboard composes Pinyin; a third-party keyboard on an iPhone may fail
-// it) and deleted there (confirmed), the big file deleted in selection
-// mode, each as adb sees it; a tap on the APK offers its install, which
-// replaces the image's BasicDreams (pm path in /data/app; the result's
-// alert: a screenshot); back on the sheet, Install APK… installs the
-// picked APK again (the result row: a screenshot). Then the test's folder
-// is removed and BasicDreams is the image's again. A second launch in dark
+// screenshot) and adb sees them with their sizes; the big file deleted in
+// selection mode, as adb sees it; a tap on the APK offers its install,
+// which replaces the image's BasicDreams (pm path in /data/app; the
+// result's alert: a screenshot); back on the sheet, Install APK… installs
+// the picked APK again (the result row: a screenshot); last (a third-party
+// keyboard on an iPhone may fail it), back in the test's folder, the text
+// file renamed through its context menu (four characters deleted: the
+// Simulator's keyboard composes Pinyin) and deleted there (confirmed),
+// each as adb sees it. Then the test's folder is removed and BasicDreams is the image's again. A second launch in dark
 // mode at an accessibility text size takes screenshots of the sheet's Apps
 // and File browser, the browser's root and the test's folder with a file.
 // The guest's state is read through its adb forward (GuestAdb). Each wait
@@ -197,35 +197,6 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertEqual(try sh("cat \(folder)/\(Self.text)"), "VirtualAndroidNext files test")
         XCTAssertEqual(try sh("cmp \(folder)/\(Self.apk) \(Self.systemApk) && echo same"), "same")
 
-        // rename (its context menu): the extension deleted
-        textRow.press(forDuration: 1.2)
-        let rename = element(app, "guest.files.rename")
-        XCTAssertTrue(rename.waitForExistence(timeout: 10), "the context menu's Rename")
-        rename.tap()
-        let named = element(app, "guest.files.name")
-        let field = named.waitForExistence(timeout: 10) ? named : app.alerts.firstMatch.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "the name field")
-        // the alert's field has the focus, the caret after the name
-        if !((field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false) { field.tap() }
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
-        dialogButton(app, "guest.files.rename.confirm", titles: ["Rename", "重命名"]).tap()
-        let stem = String(Self.text.dropLast(4))
-        let renamedRow = element(app, "guest.files.item." + stem)
-        XCTAssertTrue(renamedRow.waitForExistence(timeout: 60), "renamed to \(stem)")
-        XCTAssertFalse(textRow.exists)
-        XCTAssertEqual(try sh("ls \(folder) | grep van-files-uitest"), stem)
-
-        // delete (its context menu), confirmed
-        renamedRow.press(forDuration: 1.2)
-        let delete = element(app, "guest.files.delete")
-        XCTAssertTrue(delete.waitForExistence(timeout: 10), "the context menu's Delete")
-        delete.tap()
-        let confirm = dialogButton(app, "guest.files.delete.confirm", titles: ["Delete", "删除"])
-        XCTAssertTrue(confirm.exists, "the delete's confirmation")
-        confirm.tap()
-        XCTAssertTrue(gone(renamedRow, timeout: 60), "the renamed file deleted")
-        XCTAssertEqual(try sh("ls \(folder) | grep -c van-files-uitest; true"), "0")
-
         // selection mode: the big file deleted
         element(app, "guest.files.menu").tap()
         let select = element(app, "guest.files.select")
@@ -239,7 +210,7 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(confirmSelected.exists, "the delete's confirmation")
         confirmSelected.tap()
         XCTAssertTrue(gone(bigRow, timeout: 60), "the big file deleted")
-        XCTAssertEqual(try sh("ls \(folder)"), Self.apk)
+        XCTAssertEqual(try sh("ls \(folder) | grep -c van-files-big; true"), "0")
 
         // a tap on the APK offers its install
         apkRow.tap()
@@ -279,10 +250,51 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(done.exists, "installed from the sheet: \(refused.exists ? refused.label : "timed out")")
         XCTAssertTrue(try sh("pm path \(Self.package)").hasPrefix("package:/data/app/"), "installed again")
 
+        _ = try sh("pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
+
+        // last, as a third-party keyboard on an iPhone may fail it: the
+        // browser again, the text file renamed and deleted there
+        XCTAssertTrue(files.waitForExistence(timeout: 10) && files.isEnabled, "Internal storage after the install")
+        files.tap()
+        XCTAssertTrue(reveal(app, downloadRow, timeout: 60), "the storage's Download folder again")
+        downloadRow.tap()
+        XCTAssertTrue(reveal(app, ours, timeout: 60), "the test's folder again")
+        ours.tap()
+        XCTAssertTrue(textRow.waitForExistence(timeout: 60), "the text file listed again")
+
+        // rename (its context menu): the extension deleted
+        textRow.press(forDuration: 1.2)
+        let rename = element(app, "guest.files.rename")
+        XCTAssertTrue(rename.waitForExistence(timeout: 10), "the context menu's Rename")
+        rename.tap()
+        let named = element(app, "guest.files.name")
+        let field = named.waitForExistence(timeout: 10) ? named : app.alerts.firstMatch.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "the name field")
+        // the alert's field has the focus, the caret after the name
+        if !((field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false) { field.tap() }
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        dialogButton(app, "guest.files.rename.confirm", titles: ["Rename", "重命名"]).tap()
+        let stem = String(Self.text.dropLast(4))
+        let renamedRow = element(app, "guest.files.item." + stem)
+        XCTAssertTrue(renamedRow.waitForExistence(timeout: 60), "renamed to \(stem)")
+        XCTAssertFalse(textRow.exists)
+        XCTAssertEqual(try sh("ls \(folder) | grep van-files-uitest"), stem)
+
+        // delete (its context menu), confirmed
+        renamedRow.press(forDuration: 1.2)
+        let delete = element(app, "guest.files.delete")
+        XCTAssertTrue(delete.waitForExistence(timeout: 10), "the context menu's Delete")
+        delete.tap()
+        let confirm = dialogButton(app, "guest.files.delete.confirm", titles: ["Delete", "删除"])
+        XCTAssertTrue(confirm.exists, "the delete's confirmation")
+        confirm.tap()
+        XCTAssertTrue(gone(renamedRow, timeout: 60), "the renamed file deleted")
+        XCTAssertEqual(try sh("ls \(folder) | grep -c van-files-uitest; true"), "0")
+        XCTAssertEqual(try sh("ls \(folder)"), Self.apk)
+
         // the guest as it was
         _ = try sh("rm -rf \(folder); pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
         XCTAssertEqual(try sh("ls -d \(folder) 2>/dev/null; true"), "", "the test's folder removed")
-        element(app, "guest.settings.done").tap()
     }
 
     /// The sheet's Apps and File browser, the browser's root and a folder
