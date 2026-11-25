@@ -1016,9 +1016,6 @@ to the run in progress.
   amplitude 255, transient, played`, or dropped with why: no run,
   switched off, in the background, within 15 ms of the last) and the
   counts at the end (the bridge's transient, continuous and skipped).
-  vibrations and then of every 100th (`vibration N: 300 ms at amplitude
-  200, played`, or dropped with why: no run, in the background) and the
-  counts at the end.
 - Keyboard: the instance's keyboard reaches the guest as
   `van_vm_host.keyboard` at each start and through
   `van_vm_set_keyboard()` at each change (Keyboard, below).
