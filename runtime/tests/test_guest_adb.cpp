@@ -10,20 +10,24 @@
 // (devices/tests/support) with a scripted adbd on the guest's port 5555:
 // the command's output; a refused connection, a guest that never answers
 // (the timeout) and a cancel each end it within their bound, and without
-// a live driver it fails at once. The one guest setting
-// (ensure_vibrate_input_devices) against a model of the guest's settings
-// across boots of one instance: fresh data is set to 1, the next boot
-// keeps it, a user's 0 is kept, reset data is set again, a failure sets
-// nothing and the next boot tries again; and once over the vsock. A
-// command longer than the guest's adbd's maximum payload is refused. The
-// keyboard haptics overlay (ensure_haptics_overlay) against a model of the
-// guest's packages and overlays across boots: fresh data gets the APK
-// (decoded from the install command, byte for byte the embedded one),
-// enabled and LatinIME stopped; the next boot keeps it, one not enabled is
-// enabled, an older version and reset data are installed again; a guest
-// without LatinIME or whose LatinIME has another signer is skipped; a
-// failed read, install or enable leaves it for the next try; and once over
-// the vsock, the install's long OPEN whole.
+// a live driver it fails at once. guest_shell_stream(): a command that
+// writes on (a logcat) gives each piece as it comes, ticks while it waits,
+// is not ended by its open timeout once open, and ends at a cancel; once its
+// on_tick wants no more ticks none comes, the output does, and a cancel ends
+// it within its idle slice; one that never opens fails at its open timeout.
+// The one guest setting (ensure_vibrate_input_devices) against a model of
+// the guest's settings across boots of one instance: fresh data is set to
+// 1, the next boot keeps it, a user's 0 is kept, reset data is set again, a
+// failure sets nothing and the next boot tries again; and once over the
+// vsock. A command longer than the guest's adbd's maximum payload is
+// refused. The keyboard haptics overlay (ensure_haptics_overlay) against a
+// model of the guest's packages and overlays across boots: fresh data gets
+// the APK (decoded from the install command, byte for byte the embedded
+// one), enabled and LatinIME stopped; the next boot keeps it, one not
+// enabled is enabled, an older version and reset data are installed again;
+// a guest without LatinIME or whose LatinIME has another signer is skipped;
+// a failed read, install or enable leaves it for the next try; and once
+// over the vsock, the install's long OPEN whole.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -89,6 +93,10 @@ struct FakeAdbd {
     Mode mode = Mode::Answer;
     uint32_t max_payload = 4096;  // its CNXN's
     std::string output = "1\n";
+    // the writes instead of output's two (the shell's way); keep_open: no
+    // CLSE after the last (a command that runs on)
+    std::vector<std::string> writes;
+    bool keep_open = false;
     std::string command;  // the OPEN's
     uint32_t host_port = 0;
     bool host_closed_stream = false;  // the host's CLSE of the shell stream
@@ -132,15 +140,21 @@ struct FakeAdbd {
                     continue;
                 }
                 send(g, {adb::kOkay, 7, m.arg0, {}});
-                // the output in two writes, the shell's way
-                send(g, {adb::kWrte, 7, m.arg0, output.substr(0, 1)});
+                if (writes.empty()) {
+                    // the output in two writes, the shell's way
+                    writes.push_back(output.substr(0, 1));
+                    if (output.size() > 1) writes.push_back(output.substr(1));
+                }
+                send(g, {adb::kWrte, 7, m.arg0, writes[0]});
+                written_ = 1;
             } else if (m.command == adb::kOkay && m.arg1 == 7) {
-                if (written_ == 0 && output.size() > 1) {
-                    written_ = 1;
-                    send(g, {adb::kWrte, 7, m.arg0, output.substr(1)});
-                } else if (!closed_) {
+                if (written_ < writes.size()) {
+                    send(g, {adb::kWrte, 7, m.arg0, writes[written_++]});
+                } else if (!closed_ && !keep_open) {
                     closed_ = true;
                     send(g, {adb::kClse, 7, m.arg0, {}});
+                } else {
+                    all_taken = true;
                 }
             } else if (m.command == adb::kClse && m.arg1 == 7) {
                 host_closed_stream = true;
@@ -149,8 +163,10 @@ struct FakeAdbd {
         return host_shutdown;
     }
 
+    bool all_taken = false;  // the host took the last write (keep_open)
+
 private:
-    int written_ = 0;
+    size_t written_ = 0;
     bool closed_ = false;
 };
 
@@ -731,5 +747,111 @@ TEST(haptics_overlay_over_the_guest_vsock)
                   haptics_overlay_install_command());
         CHECK(!res.ok && res.why.find("longer than the guest's adbd takes") != std::string::npos);
         CHECK(adbd.command.empty());
+    }
+}
+
+namespace {
+
+// guest_shell_stream() on a thread while the test plays the guest: what it
+// gave, its ticks, its result; the test cancels it `cancel_after` after
+// the guest's last write was taken (or after it started, for a guest that
+// never opens), and waits for it within limit
+struct Stream {
+    std::atomic<bool> done{false};
+    std::atomic<bool> cancel{false};
+    std::atomic<int> ticks{0};
+    int tick_limit = -1;  // the tick that wants no more; -1: none
+    bool ok = false;
+    std::string output, why;
+    double seconds_after_cancel = -1;  // from the cancel to its return
+};
+
+void run_stream(Rig& rig, FakeAdbd& adbd, ShellStream opts, Stream& res, std::chrono::milliseconds cancel_after,
+                std::chrono::milliseconds limit)
+{
+    const auto t0 = Clock::now();
+    opts.on_output = [&res](std::string_view piece) { res.output += piece; };
+    opts.on_tick = [&res] { return ++res.ticks != res.tick_limit; };
+    std::thread t([&] {
+        res.ok = guest_shell_stream(rig.vsock, vs::kAdbGuestPort, "logcat -s a", opts, res.cancel, &res.why);
+        res.done.store(true);
+    });
+    Clock::time_point taken{}, cancelled{};
+    while (!res.done.load() && Clock::now() < t0 + limit) {
+        adbd.step(rig.g);
+        if (adbd.all_taken && taken == Clock::time_point{}) taken = Clock::now();
+        const auto from = adbd.writes.empty() || adbd.mode == FakeAdbd::Mode::Silent ? t0 : taken;
+        if (from != Clock::time_point{} && !res.cancel.load() && Clock::now() - from >= cancel_after) {
+            res.cancel.store(true);
+            cancelled = Clock::now();
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    t.join();
+    if (cancelled != Clock::time_point{})
+        res.seconds_after_cancel = std::chrono::duration<double>(Clock::now() - cancelled).count();
+    adbd.step(rig.g);
+}
+
+}  // namespace
+
+TEST(stream_over_the_guest_vsock)
+{
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    {
+        // a command that writes on: each piece as it comes, ticks while it
+        // waits past its open timeout, its end at the cancel
+        FakeAdbd adbd;
+        adbd.writes = {"D/a: one\n", "D/a: tw", "o\r\n"};
+        adbd.keep_open = true;
+        ShellStream opts;
+        opts.open_timeout = std::chrono::milliseconds(300);
+        Stream res;
+        run_stream(rig, adbd, opts, res, std::chrono::milliseconds(800), std::chrono::seconds(10));
+        CHECK(!res.ok && res.why == "cancelled");
+        CHECK(res.output == "D/a: one\nD/a: two\r\n");
+        CHECK(res.ticks.load() >= 8);  // 800 ms of 50 ms slices, at least
+        CHECK(res.seconds_after_cancel >= 0 && res.seconds_after_cancel < 1);
+        CHECK(adbd.command == std::string("shell:logcat -s a\0", 18));
+        CHECK(adbd.host_shutdown);
+    }
+    {
+        // ticks until on_tick wants no more: none after the third, the
+        // output still taken, the cancel seen within the idle slice
+        FakeAdbd adbd;
+        adbd.writes = {"D/a: one\n", "D/a: two\n"};
+        adbd.keep_open = true;
+        ShellStream opts;
+        opts.idle_slice = std::chrono::milliseconds(300);
+        Stream res;
+        res.tick_limit = 3;
+        run_stream(rig, adbd, opts, res, std::chrono::milliseconds(1000), std::chrono::seconds(10));
+        CHECK(!res.ok && res.why == "cancelled");
+        CHECK(res.output == "D/a: one\nD/a: two\n");
+        CHECK_EQ(res.ticks.load(), 3);
+        CHECK(res.seconds_after_cancel >= 0 && res.seconds_after_cancel < 1.3);
+    }
+    {
+        // one that ends by itself: true, all of it
+        FakeAdbd adbd;
+        adbd.writes = {"x", "y", "z\n"};
+        Stream res;
+        run_stream(rig, adbd, ShellStream{}, res, std::chrono::seconds(30), std::chrono::seconds(10));
+        CHECK(res.ok && res.output == "xyz\n" && adbd.host_closed_stream);
+    }
+    {
+        // a guest that never opens it: the open timeout
+        FakeAdbd adbd;
+        adbd.mode = FakeAdbd::Mode::Silent;
+        ShellStream opts;
+        opts.open_timeout = std::chrono::milliseconds(400);
+        Stream res;
+        const auto t0 = Clock::now();
+        run_stream(rig, adbd, opts, res, std::chrono::seconds(30), std::chrono::seconds(10));
+        const double s = std::chrono::duration<double>(Clock::now() - t0).count();
+        CHECK(!res.ok && res.why.find("no answer within 400 ms") != std::string::npos);
+        CHECK(s >= 0.35 && s < 2);
+        CHECK(res.ticks.load() >= 4);
     }
 }

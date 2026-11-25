@@ -49,11 +49,18 @@
 //   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
 //              which the bridges boot test sets, as libvan_vm does for it)
 //   fingerprint
-//              with VAN_BRIDGES_FINGER_FILE set, each time that file
-//              exists (looked for every 250 ms) the finger it names (a
-//              number from 1) touches the sensor for half a second
-//              (android_host.h, fingerprint_touch(); "fingerprint: finger N
-//              down", then "... up"), and the file is removed
+//              the guest's requests (fingerprint_request: "fingerprint:
+//              request authenticate|enroll|none") answered as the app
+//              answers them after Face ID, without a touch of the test's:
+//              half a second after an authenticate began, one touch of half
+//              a second (android_host.h, fingerprint_touch(); "fingerprint:
+//              finger N down", then "... up") with the finger that the file
+//              VAN_BRIDGES_FINGER_FILE names when the request began (1
+//              without the file: the enrolled finger; another: a stranger's;
+//              0: none, a cancelled Face ID), and none more for that request
+//              ("fingerprint: answer finger N for authenticate"); an enroll
+//              touched with finger 1 (half a second down, a second up) until
+//              it ends ("fingerprint: answer enroll")
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -132,6 +139,8 @@ struct State {
     bool audio_on[2] = {};
     uint32_t audio_rate[2] = {}, audio_channels[2] = {};
     uint32_t vibrations = 0;  // the vibrate calls: the light sensor's marker
+    int32_t fp_request = VAN_VM_FINGERPRINT_NONE;  // the guest's last request
+    uint64_t fp_generation = 0;                    // its changes
     std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
 };
 
@@ -219,8 +228,13 @@ void feed()
     if (hold && !*hold) hold = nullptr;
     const char* finger_file = std::getenv("VAN_BRIDGES_FINGER_FILE");
     if (finger_file && !*finger_file) finger_file = nullptr;
-    Clock::time_point finger_look{}, finger_up{};
-    int32_t finger = 0;
+    // the request being answered, the finger down and when it goes up, the
+    // next touch
+    int32_t request = VAN_VM_FINGERPRINT_NONE;
+    uint64_t request_generation = 0;
+    Clock::time_point finger_up{}, next_touch{};
+    int32_t finger = 0, answer = 1;
+    bool answered = false;
     std::vector<uint8_t> frame;
     uint64_t frames = 0, generation = 0, frames_logged = 0;
     std::vector<int16_t> pcm(4800 * 2);
@@ -243,9 +257,12 @@ void feed()
         const auto now = Clock::now();
         bool camera, location, booted, audio_on[2];
         uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2], marker;
-        uint64_t gen;
+        uint64_t gen, fp_generation;
+        int32_t fp_request;
         {
             std::lock_guard lock(s.mu);
+            fp_request = s.fp_request;
+            fp_generation = s.fp_generation;
             camera = s.camera_on;
             w = s.width;
             h = s.height;
@@ -342,28 +359,44 @@ void feed()
             battery_step++;
             battery_at = now + kBatteryStep;
         }
-        // the fingerprint: a touch of half a second for each request
+        // the fingerprint: the guest's requests answered (once for an
+        // authenticate, touch after touch for an enroll)
         if (finger && now >= finger_up) {
             const bool ok = android::fingerprint_touch(0);
             say("fingerprint: finger %d up%s", finger, ok ? "" : " (not passed on)");
             finger = 0;
+            next_touch = now + std::chrono::seconds(1);
         }
-        if (finger_file && !finger && now >= finger_look) {
-            finger_look = now + std::chrono::milliseconds(250);
-            if (FILE* f = std::fopen(finger_file, "r")) {
-                int id = 0;
-                const bool read = std::fscanf(f, "%d", &id) == 1;
-                std::fclose(f);
-                std::remove(finger_file);
-                if (read && id > 0) {
-                    const bool ok = android::fingerprint_touch(id);
-                    say("fingerprint: finger %d down%s", id, ok ? "" : " (not passed on)");
-                    finger = id;
-                    finger_up = now + std::chrono::milliseconds(500);
-                } else {
-                    say("fingerprint: the request names no finger");
+        if (fp_generation != request_generation) {
+            request_generation = fp_generation;
+            request = fp_request;
+            answered = false;
+            answer = 1;
+            if (finger_file) {
+                if (FILE* f = std::fopen(finger_file, "r")) {
+                    if (std::fscanf(f, "%d", &answer) != 1 || answer < 0) answer = 1;
+                    std::fclose(f);
                 }
             }
+            next_touch = now + std::chrono::milliseconds(500);
+        }
+        if (!finger && request == VAN_VM_FINGERPRINT_AUTHENTICATE && !answered && now >= next_touch) {
+            answered = true;
+            say("fingerprint: answer finger %d for authenticate", answer);
+            if (answer > 0) {
+                const bool ok = android::fingerprint_touch(answer);
+                say("fingerprint: finger %d down%s", answer, ok ? "" : " (not passed on)");
+                finger = answer;
+                finger_up = now + std::chrono::milliseconds(500);
+            }
+        }
+        if (!finger && request == VAN_VM_FINGERPRINT_ENROLL && now >= next_touch) {
+            if (!answered) say("fingerprint: answer enroll");
+            answered = true;
+            const bool ok = android::fingerprint_touch(1);
+            say("fingerprint: finger 1 down%s", ok ? "" : " (not passed on)");
+            finger = 1;
+            finger_up = now + std::chrono::milliseconds(500);
         }
         // audio (van_vm_audio_read() and _write()'s rings): the speaker
         // drained and counted, the microphone fed a tone
@@ -564,6 +597,26 @@ void vibrate(void*, uint32_t duration_ms, uint32_t amplitude)
     android::sensor_event(VAN_VM_SENSOR_LIGHT, &v, 1);
 }
 
+const char* request_name(int32_t kind)
+{
+    switch (kind) {
+    case VAN_VM_FINGERPRINT_AUTHENTICATE: return "authenticate";
+    case VAN_VM_FINGERPRINT_ENROLL: return "enroll";
+    default: return "none";
+    }
+}
+
+void fingerprint_request(void*, int32_t kind)
+{
+    {
+        std::lock_guard lock(state().mu);
+        state().fp_request = kind;
+        state().fp_generation++;
+        note("fingerprint: request %s", request_name(kind));
+    }
+    start_feeder();
+}
+
 void boot_completed(void*)
 {
     {
@@ -594,6 +647,7 @@ van_vm_host make_host()
     h.audio = 3;
     h.audio_stream = audio_stream;
     h.vibrate = vibrate;
+    h.fingerprint_request = fingerprint_request;
     // the network (recorded: the embedder level has no option file of its
     // own, so the bridges boot test passes wifi.backend = slirp itself, as
     // libvan_vm does for this value)

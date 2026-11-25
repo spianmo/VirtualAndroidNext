@@ -24,10 +24,12 @@
 namespace van::runtime::vm {
 
 // The least size a caller of each version may pass (index: the version):
-// version 1's struct ends before vibrate, version 2's is this runtime's
+// version 1's struct ends before vibrate, version 2's before
+// fingerprint_request, version 3's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
-inline constexpr uint64_t kHostSizeV2 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2};
+inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
+inline constexpr uint64_t kHostSizeV3 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)

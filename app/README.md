@@ -23,8 +23,8 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage; Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
-| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
@@ -138,6 +138,20 @@ through `vibrate` to the haptics on the main queue only while the runs
 last, with the vibration in the plan and in the foreground, a vibration still playing stopped once at the
 runs' end and in the background, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
+`GuestFingerprintTests` (Face ID automatically's state machine: one
+prompt per request, only with the guest screen up and the app active, a
+request from the background asked once on the return, passed finger 1,
+not matched finger 2, else none, the guest's end of its request and
+leaving the screen withdrawing the prompt (asked again on the return),
+Face ID's own sheet not, a prompt the system interrupted asked again once
+the app or the screen was away and is back (the outcome before or after
+the background) and not without that, an enrolment's one prompt and
+touches until it ends with Settings' second enroll session without a
+prompt, nothing when off, also on the screen's return; LocalAuthentication's
+errors as outcomes and as the device's biometrics; the switch in
+`settings.json` from before it, the plan (a lockout answers, not set up,
+refused or none not), the card's state line, the `van_vm_host` of a plan
+with `fingerprint_request` only when the plan answers requests),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
@@ -668,8 +682,11 @@ to the run in progress.
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point,
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
-  them; `van_vm_host.vibrate` stays, so the runtime still sets the
-  guest's `vibrate_input_devices` where its data never had it). The card
+  them; `van_vm_host.vibrate` stays, so the runtime still makes the
+  guest's haptics changes, `vibrate_input_devices` and the keyboard
+  haptics overlay: runtime/README.md, Guest settings),
+  `autoFingerprint` no Face ID automatically (below: the guest's
+  requests are not read; the panel's key still touches the sensor). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
@@ -751,6 +768,44 @@ to the run in progress.
   the guest's sensor (`van_vm_fingerprint_touch()`, half a second):
   finger 1 after Face ID or Touch ID passed (or at once where neither is
   set up), finger 2 when they failed, none when the check was cancelled.
+  It stays when Face ID comes up by itself.
+- Face ID automatically (the switch, `GuestPeripheralSwitches.autoFingerprint`,
+  on by default): when the guest asks for a finger (its fingerprint HAL
+  started an authenticate: the lock screen, an app's BiometricPrompt; or
+  an enroll: Settings' enrolment), Face ID or Touch ID comes up by itself.
+  A start whose switch is on, where Face ID or Touch ID is set up and
+  allowed or only locked out for now (`GuestHostCapabilities.biometrics`,
+  `GuestBiometrics` from `canEvaluatePolicy`'s error: a lockout's prompt
+  says so itself; not set up, refused in iOS's Settings or none on the
+  device do not answer; never in the macOS viewer, which has no guest
+  screen to ask over), offers
+  `fingerprint_request` (van_vm_host version 3; the plan's
+  `fingerprintRequests`), so the runtime reads the guest's requests
+  (runtime/README.md, Host bridges); off, or without them, the runtime
+  reads none and only the panel's key touches the sensor. The callback hops
+  to the main queue (`GuestFingerprintAuto`), whose state machine
+  (`GuestFingerprintRequests`, pure) decides: a prompt only while the guest
+  screen is up with no sheet or alert over it and the app is active
+  (`GuestScreen` reports both; a request that comes otherwise is asked
+  once when they are back, and a prompt they leave is withdrawn and asked
+  again on the return; Face ID's own sheet, which makes the app inactive,
+  does not withdraw it; a prompt iOS ended itself, `LAError.systemCancel`,
+  `.appCancel` or `.notInteractive`, as when the app leaves, whichever of
+  that end and the background comes first, is asked again once the app
+  was in the background or the screen away and is back, and is no answer
+  without that); one prompt per request (no passcode fallback: Android's
+  PIN is that): passed touches finger 1, a face or finger that did not
+  match finger 2, anything else (cancelled, locked out, not available)
+  none, and nothing more until the guest asks again (the lock screen keeps
+  listening after a wrong finger without a second prompt); the guest's
+  end of its request (a success, the display off, a cancel) withdraws the
+  prompt showing (`LAContext.invalidate()`). An enroll gets one prompt
+  and then touches paced like a finger (half a second down, a second
+  lifted) until it ends; an enroll that starts within 5 s of a passed
+  one's end goes on without a prompt (Settings' enrolment is two enroll
+  sessions, 0.2 s apart), and a failed or cancelled prompt enrols nothing.
+  The session log has the guest's requests, the prompts and their
+  outcomes, and the touches (`fingerprint: ...`).
 - Time zone: every prepare passes the device's (`TimeZone.current`) as
   `timezone` (Launch options), which the guest takes as
   `persist.sys.timezone`.
@@ -973,8 +1028,9 @@ is cards (`UI/Device/`, one file each):
   where iOS allows Motion & Fitness: when it does not, a second line says
   the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
   network (with the note that where Google cannot be reached Android
-  marks the Wi-Fi as limited and it works all the same) and Vibration
-  (Host bridges, Switches); each with a state line:
+  marks the Wi-Fi as limited and it works all the same), Vibration
+  (Host bridges, Switches) and Face ID automatically (below); each with
+  a state line:
   off in iOS's Settings with an Open Settings link when iOS refused the
   permission (not in the Simulator, whose camera and microphone are
   synthetic), in use while Android runs and has it (the start's plan),
@@ -983,6 +1039,13 @@ is cards (`UI/Device/`, one file each):
   `DeviceFeatures.switches` gives every row its switch, the
   `GuestPeripheralSwitches` field of the row's name. At accessibility
   text sizes a row's switch goes under its title.
+  Face ID automatically (Touch ID automatically on an iPhone with Touch
+  ID; Host bridges), last, with Face ID's or Touch ID's symbol: while on,
+  its state line says it is off in iOS's Settings where they are refused
+  to the app (with Open Settings), that Face ID (Touch ID) is not set up
+  on this iPhone, or that it has neither (`DeviceFeatures.state(on:
+  biometrics:inUse:)`; a lockout says nothing of its own), else as the
+  other switches'.
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -1049,7 +1112,7 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
 `device.changeResolution`, `device.storage`, `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
-network, vibration>` (the switches; `.state` their state lines,
+network, vibration, autoFingerprint>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.feature.<battery, fingerprint, clipboard,
 timezone, cellular, bluetooth>`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
@@ -1254,7 +1317,8 @@ tabs), as on a phone whose whole screen is Android's:
 
 - Localization (Localization, above): every string the guest screen,
   its panel, its sheet and the display choices show or speak, and the
-  fingerprint check's reason, is a catalog key; accessibility labels are
+  fingerprint check's reasons (the panel's key and Face ID
+  automatically's), is a catalog key; accessibility labels are
   localized, accessibility identifiers are not, and the UI tests find
   elements by identifier only. The guest's state details
   (`GuestSession.detail`) and the runtime's errors stay English, as the
@@ -1325,8 +1389,9 @@ location, the accelerometer of the turned Simulator with the guest screen
 portrait, the battery, the time zone, a guest vibration at the app's
 haptics, the app's microphone and speaker on the guest's sound card, the
 WebView licences without an ANR; not the fingerprint button, the network
-switch or the Wi-Fi: the build server's bridges boot test enrols a finger
-and unlocks with it through the runtime's touch and checks the Wi-Fi),
+switch or the Wi-Fi: the build server's bridges boot test answers the
+guest's fingerprint requests as Face ID automatically does, enrols a
+finger and unlocks with it, and checks the Wi-Fi),
 which passes there on the guest screen with the control panel and the
 Speaker, Motion and Vibration switches (the vibration and speaker checks
 read the guest settings' Statistics, `guest.settings.vibrations` and
@@ -1336,7 +1401,8 @@ the real cameras (orientation, the front camera's mirroring, cost, a
 capture made again after a runtime error), Core Motion's axes, rates and
 cost, Core Location, the permission prompts (the barometer's Motion &
 Fitness and the local network's among them), the fingerprint button with
-Face ID, the microphone and speaker (latency, interruptions, routes, an
+Face ID, Face ID coming up by itself at the guest's lock screen and
+enrolment, the microphone and speaker (latency, interruptions, routes, an
 engine's configuration change, a recording while the speaker starts and
 stops), the Wi-Fi over the phone's own networks, the haptics on a device
 that has them (while the microphone records too).

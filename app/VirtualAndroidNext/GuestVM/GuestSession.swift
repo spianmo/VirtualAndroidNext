@@ -7,8 +7,8 @@
 // clipboard both ways, the host's peripherals (GuestBridges: the
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
-// fingerprint sensor, the guest's vibrations to the haptics while its runs
-// last), the restart (stop, then the caller's start once stopped), the
+// fingerprint sensor and the guest's requests for a finger, the guest's
+// vibrations to the haptics while its runs last), the restart (stop, then the caller's start once stopped), the
 // renderer's readback, a session log and the log bundle. The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -252,6 +252,7 @@ final class GuestSession: ObservableObject {
         box.session = self
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
+        bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
     }
 
     // ---- lifecycle ----
@@ -383,6 +384,7 @@ final class GuestSession: ObservableObject {
         // the guest's vibrations play until the runs end (runEnded)
         bridges.begin(plan)
         bridges.haptics.begin(playing: plan.vibration)
+        bridges.fingerprint.begin(enabled: plan.fingerprintRequests)
         var host = bridges.makeHost(plan)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail("The host's peripherals: \(Self.text(error))")
@@ -421,6 +423,7 @@ final class GuestSession: ObservableObject {
         bridges.sink = nil
         bridges.stopAll()
         bridges.haptics.end()
+        bridges.fingerprint.end()
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
@@ -584,6 +587,14 @@ final class GuestSession: ObservableObject {
         log("at the end: \(bridges.haptics.status)")
         bridges.stopAll()
         bridges.haptics.end()
+        bridges.fingerprint.end()
+    }
+
+    /// The guest screen is up with nothing over it (screen), and the
+    /// application's phase: where Face ID automatically may ask
+    /// (GuestFingerprintAuto)
+    func guestScreen(shown screen: Bool, phase: GuestAppPhase) {
+        bridges.fingerprint.presence(screen: screen, phase: phase)
     }
 
     struct Info {

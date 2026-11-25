@@ -89,7 +89,7 @@ van_target_defaults(van_runtime_instance NO_EXCEPTIONS)
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/guest_adb.cpp)
+        android/fingerprint_requests.cpp android/guest_adb.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
     # by android/overlays/build-overlay.py (checked in)
     set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
@@ -634,6 +634,16 @@ if(TARGET van_runtime_android)
         "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
     van_target_defaults(van-runtime-test-guest-adb)
     van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
+
+    # The guest's fingerprint requests from its HAL's and its power
+    # service's log lines (android/fingerprint_requests.h), on the lines
+    # of a boot of the API 37 image
+    add_executable(van-runtime-test-fingerprint-requests tests/test_fingerprint_requests.cpp)
+    target_link_libraries(van-runtime-test-fingerprint-requests PRIVATE van_runtime_android)
+    target_include_directories(van-runtime-test-fingerprint-requests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-fingerprint-requests)
+    van_add_test(NAME runtime-fingerprint-requests SUITE unit COMMAND van-runtime-test-fingerprint-requests)
 endif()
 
 # The Android launcher (scripts/run-android.sh) with a stand-in kernel:

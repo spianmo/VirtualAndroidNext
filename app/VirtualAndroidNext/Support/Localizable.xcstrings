@@ -672,6 +672,17 @@
         }
       }
     },
+    "Android asks for your fingerprint" : {
+      "comment" : "Face ID or Touch ID's reason when Android asks for a fingerprint",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 请求你的指纹"
+          }
+        }
+      }
+    },
     "Android boots in this app; the first boot of a device takes longest." : {
       "comment" : "Under the progress while the guest boots",
       "extractionState" : "manual",
@@ -704,6 +715,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 显示屏"
+          }
+        }
+      }
+    },
+    "Android enrols a fingerprint" : {
+      "comment" : "Face ID or Touch ID's reason when Android's Settings enrol a fingerprint",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在录入指纹"
           }
         }
       }
@@ -1722,6 +1744,28 @@
         }
       }
     },
+    "Face ID automatically" : {
+      "comment" : "Device features: a switch (Face ID devices)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动使用面容 ID"
+          }
+        }
+      }
+    },
+    "Face ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置面容 ID"
+          }
+        }
+      }
+    },
     "Failed" : {
       "comment" : "The guest's state",
       "localizations" : {
@@ -2227,6 +2271,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新设备数据"
+          }
+        }
+      }
+    },
+    "No Face ID or Touch ID on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 没有面容 ID 或触控 ID"
           }
         }
       }
@@ -3926,6 +3981,28 @@
         }
       }
     },
+    "Touch ID automatically" : {
+      "comment" : "Device features: a switch (Touch ID devices)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动使用触控 ID"
+          }
+        }
+      }
+    },
+    "Touch ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置触控 ID"
+          }
+        }
+      }
+    },
     "Touch and hold for Recents" : {
       "comment" : "The Home key's hint (accessibility)",
       "extractionState" : "manual",
@@ -4206,6 +4283,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调高音量"
+          }
+        }
+      }
+    },
+    "When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) while its screen is open, Face ID comes up by itself: a face that passes touches the sensor with your finger, one that does not with another. Off: only the screen's fingerprint button touches it." : {
+      "comment" : "Device features: Face ID automatically's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 屏幕打开时，若 Android 请求指纹（锁屏、应用、设置中的录入），面容 ID 会自动弹出：面容验证通过即用你的手指触碰传感器，未通过则用另一根手指。关闭后：只有屏幕上的指纹按钮会触碰它。"
+          }
+        }
+      }
+    },
+    "When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) while its screen is open, Touch ID comes up by itself: a fingerprint that passes touches the sensor with your finger, one that does not with another. Off: only the screen's fingerprint button touches it." : {
+      "comment" : "Device features: Touch ID automatically's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 屏幕打开时，若 Android 请求指纹（锁屏、应用、设置中的录入），触控 ID 会自动弹出：指纹验证通过即用你的手指触碰传感器，未通过则用另一根手指。关闭后：只有屏幕上的指纹按钮会触碰它。"
           }
         }
       }

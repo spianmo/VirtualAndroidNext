@@ -10,7 +10,7 @@ enum DeviceFeatures {
     /// The card's rows, in order; the accessibility identifiers are
     /// device.peripheral.<rawValue>
     enum ID: String, CaseIterable, Sendable {
-        case camera, microphone, speaker, location, motion, network, vibration
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
     }
 
     /// The rows' switches: a row's is the one of its name
@@ -23,6 +23,7 @@ enum DeviceFeatures {
         .motion: \.motion,
         .network: \.network,
         .vibration: \.vibration,
+        .autoFingerprint: \.autoFingerprint,
     ]
 
     /// What a row's state line says
@@ -40,6 +41,11 @@ enum DeviceFeatures {
         case notInThisRun
         /// On, iOS has not answered yet: it asks at the next start
         case askedAtNextStart
+        /// On, Face ID or Touch ID is not set up on the device (no face or
+        /// finger, no passcode): no prompt
+        case notSetUp
+        /// On, the device has no Face ID or Touch ID
+        case unavailable
     }
 
     /// A row's state: iOS's answer first (`permission` nil: none needed),
@@ -53,5 +59,20 @@ enum DeviceFeatures {
         }
         if on, permission == .undecided { return .askedAtNextStart }
         return .none
+    }
+
+    /// Face ID automatically's state: the device's biometrics first while
+    /// on (refused for the app: off in iOS's Settings; not set up; none on
+    /// the device; a lockout prompts, so it says nothing), then as state()
+    static func state(on: Bool, biometrics: GuestBiometrics, inUse: Bool?) -> State {
+        if on {
+            switch biometrics {
+            case .denied: return .offInSettings
+            case .notEnrolled: return .notSetUp
+            case .none: return .unavailable
+            case .available, .lockedOut: break
+            }
+        }
+        return state(on: on, permission: nil, inUse: inUse)
     }
 }

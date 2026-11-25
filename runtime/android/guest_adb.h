@@ -2,7 +2,8 @@
 //
 // A minimal adb client of the guest's adbd over the board's vsock (the
 // guest's vsock port of the adb forward, 5555): one shell command, as
-// runtime/scripts/adb.py runs it. The image sets ro.adb.secure=0, so adbd
+// runtime/scripts/adb.py runs it, its output whole or as it comes (a
+// command that runs until it is cancelled, such as a filtered logcat). The image sets ro.adb.secure=0, so adbd
 // asks for no authentication. The protocol (AOSP packages/modules/adb,
 // protocol.txt): 24-byte little-endian headers {command, arg0, arg1,
 // data length, data checksum, command ^ 0xffffffff} and their payloads;
@@ -22,6 +23,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace van::devices::virtio {
@@ -69,8 +71,9 @@ private:
 };
 
 // One shell command's session: start() gives the CNXN, each device
-// message gives the replies to send; done() once the command's stream
-// closed (output() is what it wrote), failed() for a device that wants
+// message gives the replies to send; opened() once the device opened the
+// command's stream, done() once it closed it (output() is what it wrote
+// and take_output() did not take), failed() for a device that wants
 // authentication, refuses the stream or closes it before it opened, or
 // takes a smaller payload than the OPEN of the command
 class ShellSession {
@@ -78,10 +81,13 @@ public:
     explicit ShellSession(std::string command) : command_(std::move(command)) {}
     std::vector<Message> start();
     std::vector<Message> on_message(const Message& m);
+    bool opened() const { return remote_ != 0; }
     bool done() const { return done_; }
     bool failed() const { return !error_.empty(); }
     const std::string& error() const { return error_; }
     const std::string& output() const { return output_; }
+    // What it wrote since the last take, taken from output()
+    std::string take_output() { return std::exchange(output_, {}); }
 
 private:
     static constexpr uint32_t kLocalId = 1;
@@ -166,5 +172,27 @@ struct GuestOverlay {
 };
 
 GuestOverlay ensure_haptics_overlay(const GuestShell& shell);
+
+// A command whose output is taken as it comes: on_output gets each piece
+// in order, on_tick is called at least every 50 ms while it runs until it
+// returns false (both on the calling thread, which they must not block).
+// open_timeout bounds the connection until the guest's adbd opened the
+// command's stream, run_timeout (0: none) the whole command; cancel and
+// the timeouts are checked every 50 ms while on_tick is called, else
+// every idle_slice (a long-lived stream's thread need not wake 20 times a
+// second). True once the command ended (its stream closed); false with the
+// reason when it did not open in time, ran past run_timeout, lost the
+// connection or was cancelled. Any thread but a vCPU's or the device
+// models' event loop.
+struct ShellStream {
+    std::chrono::milliseconds open_timeout{60000};
+    std::chrono::milliseconds run_timeout{0};
+    std::function<void(std::string_view)> on_output;
+    // true: called again
+    std::function<bool()> on_tick;
+    std::chrono::milliseconds idle_slice{50};
+};
+bool guest_shell_stream(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::string& command,
+                        const ShellStream& stream, const std::atomic<bool>& cancel, std::string* why);
 
 }  // namespace van::runtime::android

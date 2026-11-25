@@ -6,7 +6,9 @@
 // callbacks are van/vm.h's van_vm_host (one versioned struct, taken at the
 // next start) instead of va_host.h's; the pushes go to a GuestPeripheralSink
 // (the run in progress); the clipboard is GuestSession's own; the guest's
-// vibrations (vibrate, host version 2) go to GuestHaptics.
+// vibrations (vibrate, host version 2) go to GuestHaptics, its
+// fingerprint requests (fingerprint_request, host version 3) to
+// GuestFingerprintAuto.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -32,6 +34,7 @@ final class GuestBridges: @unchecked Sendable {
     let camera: CameraBridge
     let audio: AudioBridge
     let haptics = GuestHaptics()
+    let fingerprint: GuestFingerprintAuto
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -41,6 +44,7 @@ final class GuestBridges: @unchecked Sendable {
         battery = BatteryBridge(output: output)
         camera = CameraBridge(output: output)
         audio = AudioBridge(output: output)
+        fingerprint = GuestFingerprintAuto(output: output)
     }
 
     /// Where the pushes go (nil: dropped)
@@ -53,7 +57,8 @@ final class GuestBridges: @unchecked Sendable {
     var capabilities: GuestHostCapabilities {
         GuestHostCapabilities(cameras: camera.available, sensors: motion.offered,
                               pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
-                              microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true)
+                              microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true,
+                              biometrics: GuestFingerprintAuto.biometrics().state)
     }
 
     /// The plan of the runs of the next start (before van_vm_start())
@@ -157,6 +162,13 @@ final class GuestBridges: @unchecked Sendable {
         // has them and the plan has the vibration (GuestHaptics.begin)
         h.vibrate = { opaque, durationMs, amplitude in
             GuestBridges.from(opaque).haptics.guestVibrated(durationMs: durationMs, amplitude: amplitude)
+        }
+        // Face ID automatically: the runtime reads the guest's requests
+        // only when the plan answers them
+        if plan.fingerprintRequests {
+            h.fingerprint_request = { opaque, kind in
+                GuestBridges.from(opaque).fingerprint.guestRequested(kind)
+            }
         }
         return h
     }

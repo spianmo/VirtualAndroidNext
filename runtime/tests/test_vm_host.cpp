@@ -3,7 +3,8 @@
 // runtime-vm-host: the in-process guest's host peripherals (src/vm_host.h)
 // without a guest. van_vm_host copied by its size (a larger struct's
 // extra bytes not read; a version 1 caller's struct, which ends before
-// vibrate, gives vibrate as 0), refused for a version outside 1 to this
+// vibrate, gives vibrate as 0, a version 2 caller's fingerprint_request),
+// refused for a version outside 1 to this
 // runtime's, a size below its version's, a sensor the guest's HAL lacks
 // and each bad value; the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
@@ -100,7 +101,8 @@ TEST(host_copied_by_size)
         CHECK(copy_host(at, &out, &why));
     }
     // version 1's struct ends before vibrate: the bytes after it are not
-    // read, vibrate is 0; version 2 needs its whole struct
+    // read, vibrate is 0; version 2's before fingerprint_request; version 3
+    // needs its whole struct
     static_assert(kHostSizeV1 == offsetof(van_vm_host, audio_stream) + sizeof(void*));
     van_vm_host v1 = h;
     v1.version = 1;
@@ -113,8 +115,17 @@ TEST(host_copied_by_size)
     v2.version = 2;
     CHECK(refused(v2, "smaller than version 2"));
     v2.size = kHostSizeV2;
+    v2.fingerprint_request = [](void*, int32_t) {};
     REQUIRE(copy_host(v2, &out, &why));
     CHECK(out.vibrate == v1.vibrate);
+    CHECK(out.fingerprint_request == nullptr);
+    static_assert(kHostSizeV2 == offsetof(van_vm_host, vibrate) + sizeof(void*));
+    van_vm_host v3 = v2;
+    v3.version = 3;
+    CHECK(refused(v3, "smaller than version 3"));
+    v3.size = kHostSizeV3;
+    REQUIRE(copy_host(v3, &out, &why));
+    CHECK(out.vibrate == v1.vibrate && out.fingerprint_request == v2.fingerprint_request);
 }
 
 TEST(vibrator_calls)

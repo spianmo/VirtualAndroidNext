@@ -2,9 +2,10 @@
 //
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
-// (Camera, Microphone, Speaker, Location, Motion, Network, Vibration), the
-// permissions settled before the boot (the guest lists its cameras and sensors once per boot, so a
-// later answer could not reach it), and the plan they make. Also the
+// (Camera, Microphone, Speaker, Location, Motion, Network, Vibration, Face ID
+// automatically), the permissions settled before the boot (the guest lists
+// its cameras and sensors once per boot, so a later answer could not reach
+// it), and the plan they make. Also the
 // Swift types of the pushes and the sink they go to (GuestSession's, over
 // van/vm.h). Foundation only: the decisions are pure and unit-tested.
 import Foundation
@@ -145,9 +146,14 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// The guest's Wi-Fi to the host's network (van_vm_host.network)
     var network = true
     /// The guest's vibrations to the host's haptics (off: none plays; the
-    /// runtime still has van_vm_host.vibrate and so still sets the guest's
-    /// vibrate_input_devices)
+    /// runtime still has van_vm_host.vibrate and so still makes the guest's
+    /// haptics changes: vibrate_input_devices and the keyboard haptics
+    /// overlay)
     var vibration = true
+    /// Face ID (or Touch ID) comes up by itself when the guest asks for a
+    /// finger (van_vm_host.fingerprint_request; GuestFingerprintRequests);
+    /// off: only the guest screen's fingerprint button touches the sensor
+    var autoFingerprint = true
 
     init() {}
 
@@ -160,6 +166,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         motion = (try? c.decodeIfPresent(Bool.self, forKey: .motion)) ?? true
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
         vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
+        autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
     }
 }
 
@@ -168,6 +175,25 @@ enum GuestPermission: Equatable, Sendable {
     case undecided
     case granted
     case denied
+}
+
+/// The device's Face ID or Touch ID for a prompt (LAContext's
+/// canEvaluatePolicy, read before a start)
+enum GuestBiometrics: Equatable, Sendable {
+    /// Set up and allowed
+    case available
+    /// Locked out for now (too many failures until the passcode): a prompt
+    /// runs and says so, so the start answers requests all the same
+    case lockedOut
+    /// No face or finger enrolled, or no passcode: not set up
+    case notEnrolled
+    /// The app's use refused in iOS Settings
+    case denied
+    /// None on this device
+    case none
+
+    /// A start answers the guest's requests with a prompt
+    var prompts: Bool { self == .available || self == .lockedOut }
 }
 
 struct GuestPermissionSnapshot: Equatable, Sendable {
@@ -191,6 +217,8 @@ struct GuestHostCapabilities: Equatable, Sendable {
     /// The microphone is a synthetic tone (the Simulator): no permission
     var microphoneSynthetic = false
     var hasLocation = true
+    /// Face ID's or Touch ID's state for a prompt
+    var biometrics = GuestBiometrics.none
 
     var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
 }
@@ -216,6 +244,9 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     /// The guest's vibrations play on the haptics (GuestHaptics.begin);
     /// van_vm_host.vibrate is there either way
     var vibration = true
+    /// The guest's fingerprint requests answered with Face ID or Touch ID
+    /// (van_vm_host.fingerprint_request set)
+    var fingerprintRequests = false
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -232,6 +263,7 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         parts.append(n == 0 ? "sensors at rest" : "\(n) sensors")
         parts.append(network ? "network" : "no network")
         parts.append(vibration ? "vibration" : "no vibration")
+        if fingerprintRequests { parts.append("fingerprint requests") }
         return parts.joined(separator: ", ")
     }
 }
@@ -272,6 +304,7 @@ enum GuestPeripheralDecision {
                            : "barometer: not answered")
         }
         p.network = switches.network
+        p.fingerprintRequests = switches.autoFingerprint && host.biometrics.prompts
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {
                 p.cameras = Array(host.cameras.prefix(2))
