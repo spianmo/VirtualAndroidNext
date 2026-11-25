@@ -889,10 +889,12 @@ to the run in progress.
 
 Each instance's guest text fields get the iOS keyboard or the image's own
 Android keyboard (`GuestKeyboardChoice`; the device's `keyboard` in
-`settings.json`'s `devices`, written once chosen; an unknown value is
-dropped alone, the device's other settings kept; the top-level `keyboards`
-of earlier builds, by instance, is read into the devices that name none
-and not written again). A device whose keyboard the user did not choose
+`settings.json`'s `devices`, one of its keys, written once chosen; an
+unknown value reads as never chosen and is not written back, the
+device's other keys kept, those this build does not know too (Data); the
+top-level `keyboards` of earlier builds, by instance, is read into the
+devices that name none and neither written again nor kept as an unknown
+key). A device whose keyboard the user did not choose
 gets the Android keyboard (`GuestKeyboardChoice.appDefault`, the user's
 decision; `AppModel.keyboard(for:)`): both pickers show it selected and
 every start passes `VAN_VM_KEYBOARD_GUEST`, while `settings.json` keeps
@@ -920,7 +922,8 @@ runtime's.
   either types into the field (LatinIME's keys
   are then smaller, in the display shrunk above the iOS keyboard: about
   24 points wide on a 402-point-wide iPhone); the iOS keyboard's
-  composition (Pinyin, kana) is shown at the display's top, below the
+  composition (Pinyin, kana) is shown at the top of the display's part in
+  the safe area (below the sensor housing), below the
   statistics' card when Show on screen draws it there, clear of LatinIME's
   keys at its bottom (`GuestCompositionPlace`), with its room kept free by
   the panel.
@@ -933,9 +936,9 @@ runtime's.
   LatinIME within seconds, as does every later focus. The row's footnote
   and the sheet's footer say that Android's own keyboard types English
   (Latin letters) only, and that Chinese goes through the iOS keyboard
-  from the panel or through another input method installed in Android
-  (an APK) and chosen in Android's settings; the strings are in the
-  String Catalog (English, Simplified Chinese).
+  from the panel or through an input method installed with Install APK…
+  (the sheet's Apps) and chosen in Android's settings; the strings are
+  in the String Catalog (English, Simplified Chinese).
 - The guest's setting: the runtime writes Settings.Secure
   `show_ime_with_hard_keyboard` for it (runtime/README.md, Guest
   settings): 1 for the Android keyboard, the default too (an instance at

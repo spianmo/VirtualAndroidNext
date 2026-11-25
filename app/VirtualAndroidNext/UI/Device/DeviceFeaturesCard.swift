@@ -261,8 +261,8 @@ private struct KeyboardRow: View {
                 Footnote(Text("""
                     The iOS keyboard of this \(host) types into Android; the Android keyboard is Android's own, \
                     inside its screen. Android's own keyboard types English (Latin letters) only: for Chinese, \
-                    use the iOS keyboard from the panel, or install another input method in Android (an APK) and \
-                    choose it in Android's settings. A change applies at once, while Android runs too.
+                    use the iOS keyboard from the panel, or install an input method with Install APK… and choose \
+                    it in Android's settings. A change applies at once, while Android runs too.
                     """, comment: "Device features: the Keyboard row; the host device's model"))
             }
         }

@@ -253,8 +253,8 @@ struct GuestSettingsSheet: View {
         } footer: {
             Text("""
                 Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard \
-                from the panel, or install another input method in Android (an APK) and choose it in \
-                Android's settings.
+                from the panel, or install an input method with Install APK… and choose it in Android's \
+                settings.
                 """, comment: "The guest settings sheet's Keyboard section's footer")
         }
     }
