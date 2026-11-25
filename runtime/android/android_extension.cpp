@@ -49,12 +49,23 @@
 //
 // Vibration: with the host's vibrate(), the keyboard's rumbles (Android's
 // input-device vibrator) go to it from the device models' event loop
-// (vm_host.h, Vibrator), and once the guest's boot completed the guest's
-// Settings.System vibrate_input_devices is set to 1 through its adbd
-// (guest_adb.h) unless the instance's record (<instance>/guest-settings)
-// says that was done for its userdata: one of the guest settings the
-// runtime changes (runtime/README.md, Guest settings), approved by the
-// user.
+// (vm_host.h, Vibrator).
+//
+// Guest changes (runtime/README.md, Guest settings; each approved by the
+// user): once the guest's boot completed, one job through the guest's adbd
+// (guest_adb.h) on a thread of its own: Settings.Global
+// captive_portal_mode 0 where the Wi-Fi's access point has an uplink, then
+// Settings.System vibrate_input_devices 1 where the host vibrates, each
+// where the guest's data never had it (guest_settings_for(),
+// ensure_guest_setting()); with the uplink and the mode 0, the Wi-Fi's
+// saved network joined again where its validation disabled it and the
+// join changes nothing else of it (rejoin_wifi_if_disabled()); then, where
+// the host vibrates, the keyboard haptics overlay installed and enabled
+// where the guest has none (ensure_haptics_overlay()). The emulation
+// overlays a boot names (Display cutout) are the cutout's thread's; each
+// names only its own overlays, so neither changes the other's. The
+// keyboard's Settings.Secure show_ime_with_hard_keyboard is its worker's
+// (Keyboard, below), not this job's.
 //
 // Display cutout (guest_cutout.h): the overlays a boot names in its
 // default overlays (the embedder's cutout) are kept in effect. A boot whose
@@ -81,6 +92,20 @@
 // only from the end of an init that succeeded and stops at the run's stop
 // (android_stop(), also at a reboot and after the kernel's panic, which
 // end the run's runtime as a stop does).
+//
+// Fingerprint requests: with the host's fingerprint_request(), once the
+// guest's boot completed, one long-lived logcat of the fingerprint HAL's
+// and the power service's lines through the guest's adbd (guest_adb.h,
+// fingerprint_requests.h) on a thread of its own, again after a stream
+// that ended (5 s, doubling up to 60 s); each change of the guest's request
+// goes to the host, and a request still open is ended at the run's end.
+// Once a stream's history is over the thread wakes for the guest's lines
+// and 4 times a second for the stop.
+//
+// Guest files (guest_files.h): from the run's start to its stop, the
+// embedder's file operations through the guest's adbd. Each of these users
+// of the guest's adbd opens its own vsock connections; none waits on
+// another's.
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -112,6 +137,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "fingerprint_requests.h"
 #include "guest_adb.h"
 #include "guest_cutout.h"
 #include "guest_files.h"
@@ -310,6 +336,13 @@ struct Process {
     std::mutex kbd_mu;
     uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
     van::runtime::android::GuestKeyboard* kbd_worker = nullptr;
+    // the guest's fingerprint requests to the host's fingerprint_request():
+    // from init (with one) to the balanced off; under fp_mu
+    std::timed_mutex fp_mu;
+    bool fp_forwarding = false;
+    void (*fp_fn)(void*, int32_t) = nullptr;
+    void* fp_opaque = nullptr;
+    int32_t fp_reported = VAN_VM_FINGERPRINT_NONE;
 };
 
 Process& proc()
@@ -337,14 +370,18 @@ struct State {
     std::thread screenshot_thread;
     // the guest's keyboard's worker (guest_keyboard.h), made at init
     std::unique_ptr<van::runtime::android::GuestKeyboard> keyboard;
-    // the guest setting vibration needs, once the boot completed: wanted
-    // when the host vibrates and the instance's record does not say it was
-    // done for this userdata (set at init)
-    bool settings_wanted = false;
-    std::string settings_record;  // <instance>/guest-settings
-    std::string settings_line;    // what the record holds once it is done
+    // the guest changes this run makes once the boot completed (set at
+    // init): the settings it keeps, whether it sees to the Wi-Fi's saved
+    // network and to the keyboard haptics overlay
+    std::vector<van::runtime::android::GuestSettingSpec> settings;
+    bool wifi_rejoin = false;
+    bool haptics_overlay = false;
     std::thread settings_thread;
     std::atomic<bool> settings_cancel{false};  // the overlays' thread's too
+    // the guest's fingerprint requests, read once the boot completed while
+    // the host takes them
+    std::thread requests_thread;
+    std::atomic<bool> requests_cancel{false};
     // the boot's default overlays, the display cutout (guest_cutout.h; set at init)
     cutout::Decision cutout;
     std::string cutout_record;    // <instance>/guest-cutout
@@ -380,13 +417,290 @@ void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uin
     p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
 }
 
-// ---- the guest setting (Settings.System vibrate_input_devices) ----
+// ---- the guest changes (guest_adb.h: the settings, the Wi-Fi, the overlay) ----
 
-constexpr const char* kSettingCommand =
-    "settings put system vibrate_input_devices 1 && settings get system vibrate_input_devices";
 constexpr int kSettingTries = 3;
 constexpr auto kSettingTimeout = std::chrono::seconds(60);
 constexpr auto kSettingRetry = std::chrono::seconds(5);
+// The Wi-Fi's saved network read again this long after the boot that
+// wrote the captive portal mode (a network joined just before the write
+// is disabled once its validation, about 20 s, fails)
+constexpr auto kWifiRecheck = std::chrono::seconds(45);
+
+// At init: the settings this run keeps (the captive portal mode where the
+// Wi-Fi's access point has an uplink, the host's network; the vibration's
+// where the host vibrates), whether it sees to the saved network (the
+// uplink) and to the haptics overlay (the host vibrates)
+void plan_guest_settings(Runtime& rt)
+{
+    const auto* wifi = rt.wifi();
+    const bool network = wifi && wifi->config().access_point;
+    const bool vibrates = proc().vib_fn != nullptr;
+    g->settings = van::runtime::android::guest_settings_for(network, vibrates);
+    g->wifi_rejoin = network;
+    g->haptics_overlay = vibrates;
+}
+
+using GuestShell = van::runtime::android::GuestShell;
+
+// Waits d unless the run stops (false then)
+template <typename D>
+bool settings_pause(State* s, D d)
+{
+    std::unique_lock lock(s->mu);
+    s->cv.wait_for(lock, d, [s] { return s->settings_cancel.load(); });
+    return !s->settings_cancel.load();
+}
+
+// The captive portal mode as the guest has it after the settings: unset
+// where this run does not keep it or it failed
+struct PortalMode {
+    std::optional<std::string> value;
+    bool written = false;  // by this boot
+};
+
+// Each setting up to kSettingTries tries, kSettingRetry apart
+PortalMode keep_settings(Runtime* rt, State* s, const GuestShell& shell)
+{
+    namespace ga = van::runtime::android;
+    using Outcome = ga::GuestSetting::Outcome;
+    PortalMode mode;
+    for (const ga::GuestSettingSpec& spec : s->settings) {
+        std::optional<ga::GuestSetting> got;
+        for (int i = 0; i < kSettingTries && !got && !s->settings_cancel.load(); i++) {
+            if (i && !settings_pause(s, kSettingRetry)) break;
+            const auto r = ga::ensure_guest_setting(shell, spec);
+            if (r.outcome == Outcome::Set) {
+                rt->log("android: guest setting %s = %s (the guest's data had %s)", spec.key, spec.value,
+                        r.detail == "null" ? "none" : r.detail.c_str());
+                got = r;
+            } else if (r.outcome == Outcome::Kept) {
+                rt->log("android: guest setting %s: the guest's data has %s, kept", spec.key, r.detail.c_str());
+                got = r;
+            } else {
+                rt->log("android: guest setting %s: try %d: %s", spec.key, i + 1, r.detail.c_str());
+            }
+        }
+        if (s->settings_cancel.load()) return mode;
+        if (!got) rt->log("android: guest setting %s: not set after %d tries", spec.key, kSettingTries);
+        if (got && std::strcmp(spec.key, ga::kCaptivePortalMode.key) == 0) {
+            mode.written = got->outcome == Outcome::Set;
+            mode.value = mode.written ? std::string(spec.value) : got->detail;
+        }
+    }
+    return mode;
+}
+
+// With the mode 0: the saved network joined again where its validation
+// disabled it; each read up to kSettingTries tries, kSettingRetry apart,
+// the join sent once
+void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMode& mode)
+{
+    namespace ga = van::runtime::android;
+    if (!mode.value) return;
+    if (*mode.value != ga::kCaptivePortalMode.value) {
+        rt->log("android: guest Wi-Fi: captive_portal_mode is %s, not %s: %s left as it is", mode.value->c_str(),
+                ga::kCaptivePortalMode.value, ga::kWifiSsid);
+        return;
+    }
+    const auto w = ga::rejoin_wifi_if_disabled(
+        shell, mode.written, [s] { return settings_pause(s, kWifiRecheck); }, kSettingTries,
+        [s] { return settings_pause(s, kSettingRetry); });
+    if (w.outcome == ga::WifiRejoin::Outcome::Rejoined) {
+        rt->log("android: guest Wi-Fi: %s was disabled (%s): joined again (%s)", ga::kWifiSsid, w.detail.c_str(),
+                w.command.c_str());
+    } else if (w.outcome == ga::WifiRejoin::Outcome::Left) {
+        rt->log("android: guest Wi-Fi: %s is disabled (%s), left as it is", ga::kWifiSsid, w.detail.c_str());
+    } else if (w.outcome == ga::WifiRejoin::Outcome::Enabled) {
+        rt->log("android: guest Wi-Fi: %s not disabled", ga::kWifiSsid);
+    } else if (w.outcome == ga::WifiRejoin::Outcome::NotSaved) {
+        rt->log("android: guest Wi-Fi: %s is not among the saved networks (%s)", ga::kWifiSsid, w.detail.c_str());
+    } else if (!s->settings_cancel.load()) {
+        rt->log("android: guest Wi-Fi: %s", w.detail.c_str());
+    }
+}
+
+// The overlay up to kSettingTries tries, kSettingRetry apart; once a try
+// sent the install, the later ones enable the overlay they find disabled
+void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
+{
+    using Outcome = van::runtime::android::GuestOverlay::Outcome;
+    const char* name = van::runtime::android::kHapticsOverlay;
+    bool installing = false;
+    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
+        if (i && !settings_pause(s, kSettingRetry)) break;
+        const auto r = van::runtime::android::ensure_haptics_overlay(shell, installing);
+        installing = installing || r.install_sent;
+        switch (r.outcome) {
+        case Outcome::Installed:
+            if (r.detail.empty()) {
+                rt->log("android: guest overlay %s installed and enabled (the guest's data had none)", name);
+            } else {
+                rt->log("android: guest overlay %s installed and enabled (the guest's data had version %s)", name,
+                        r.detail.c_str());
+            }
+            return;
+        case Outcome::Enabled:
+            rt->log("android: guest overlay %s enabled (installed, not enabled)", name);
+            return;
+        case Outcome::Kept:
+            rt->log("android: guest overlay %s: enabled in the guest's data, kept", name);
+            return;
+        case Outcome::Disabled:
+            rt->log("android: guest overlay %s: version %s, disabled in the guest's data, kept", name,
+                    r.detail.c_str());
+            return;
+        case Outcome::Skipped:
+            rt->log("android: guest overlay %s not installed: %s", name, r.detail.c_str());
+            return;
+        case Outcome::Failed:
+            rt->log("android: guest overlay %s: try %d: %s", name, i + 1, r.detail.c_str());
+            break;
+        }
+    }
+    if (!s->settings_cancel.load())
+        rt->log("android: guest overlay %s: not installed after %d tries", name, kSettingTries);
+}
+
+// On its own thread, after the boot completed: the settings, the Wi-Fi's
+// saved network, then the overlay, through the guest's adbd where the
+// guest's data calls for them (guest_adb.h); bounded, cancelled by the
+// run's stop
+void guest_settings_job(Runtime* rt, State* s)
+{
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: guest changes: no vsock, none made");
+        return;
+    }
+    const uint32_t port = rt->config().adb_port;
+    auto shell = [vsock, port, s](const std::string& command, std::string* out, std::string* why) {
+        return van::runtime::android::guest_shell(*vsock, port, command, kSettingTimeout, s->settings_cancel, out,
+                                                  why);
+    };
+    const PortalMode mode = keep_settings(rt, s, shell);
+    if (s->wifi_rejoin && !s->settings_cancel.load()) rejoin_wifi(rt, s, shell, mode);
+    if (s->haptics_overlay && !s->settings_cancel.load()) haptics_overlay(rt, s, shell);
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// settings' thread, started from the device models' event loop
+void start_guest_settings(Runtime& rt)
+{
+    if (!g || g->settings.empty()) return;
+    Runtime* r = &rt;
+    State* s = g;
+    rt.loop().post([r, s] {
+        std::lock_guard lock(s->mu);
+        if (s->stopping || s->settings_thread.joinable()) return;
+        s->settings_thread = van::runtime::start_host_thread([r, s] { guest_settings_job(r, s); });
+    });
+}
+
+// ---- the guest's fingerprint requests (fingerprint_requests.h) ----
+
+constexpr auto kRequestsOpen = std::chrono::seconds(60);
+// the stream's thread once its history is over: woken by the guest's lines,
+// else 4 times a second (the stop's cancel)
+constexpr auto kRequestsIdle = std::chrono::milliseconds(250);
+constexpr auto kRequestsRetry = std::chrono::seconds(5);
+constexpr auto kRequestsRetryMax = std::chrono::seconds(60);
+
+const char* request_name(int32_t kind)
+{
+    switch (kind) {
+    case VAN_VM_FINGERPRINT_AUTHENTICATE: return "authenticate";
+    case VAN_VM_FINGERPRINT_ENROLL: return "enroll";
+    default: return "none";
+    }
+}
+
+// A change of the guest's request, to the host while the run forwards them
+void report_request(Runtime* rt, int32_t kind)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.fp_mu);
+    if (!p.fp_forwarding || kind == p.fp_reported) return;
+    p.fp_reported = kind;
+    rt->log("android: fingerprint request %s", request_name(kind));
+    p.fp_fn(p.fp_opaque, kind);
+}
+
+// On its own thread, from the boot's completion to the run's stop: the
+// guest's log stream, made again when it ends
+void fingerprint_requests_job(Runtime* rt, State* s)
+{
+    namespace a = van::runtime::android;
+    auto* vsock = rt->board().vsock();
+    if (!vsock) {
+        rt->log("android: fingerprint requests: no vsock, not read");
+        return;
+    }
+    a::FingerprintRequestStream stream;
+    auto retry = kRequestsRetry;
+    for (unsigned connection = 1; !s->requests_cancel.load(); connection++) {
+        stream.connected(now_ms());
+        bool told = false;
+        auto deliver = [&] {
+            if (const std::optional<int32_t> kind = stream.report(now_ms())) report_request(rt, *kind);
+            if (!told && !stream.in_history()) {
+                told = true;
+                rt->log("android: fingerprint requests: the guest's log read (connection %u: request %s, %s)",
+                        connection, request_name(stream.requests().request()),
+                        stream.requests().awake() ? "awake" : "asleep");
+            }
+        };
+        a::ShellStream opts;
+        opts.open_timeout = kRequestsOpen;
+        opts.on_output = [&](std::string_view piece) {
+            stream.feed(piece, now_ms());
+            deliver();
+        };
+        // ticks until the history is over (its end is a quiet time); then
+        // only the lines change the request
+        opts.on_tick = [&] {
+            deliver();
+            return stream.in_history();
+        };
+        opts.idle_slice = kRequestsIdle;
+        std::string why;
+        const uint64_t t0 = now_ms();
+        const bool ended = a::guest_shell_stream(*vsock, rt->config().adb_port, a::kRequestsCommand, opts,
+                                                 s->requests_cancel, &why);
+        if (s->requests_cancel.load()) break;
+        // a stream that ran a while starts the backoff again
+        if (now_ms() - t0 >= 60000) retry = kRequestsRetry;
+        rt->log("android: fingerprint requests: the guest's log stream %u ended (%s); again in %lld s", connection,
+                ended ? "the command ended" : why.c_str(), static_cast<long long>(retry.count()));
+        std::unique_lock lock(s->mu);
+        if (s->cv.wait_for(lock, retry, [s] { return s->requests_cancel.load(); })) break;
+        retry = std::min(retry * 2, kRequestsRetryMax);
+    }
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// requests' thread, started from the device models' event loop
+void start_fingerprint_requests(Runtime& rt)
+{
+    if (!g || !proc().fp_fn) return;
+    Runtime* r = &rt;
+    State* s = g;
+    rt.loop().post([r, s] {
+        std::lock_guard lock(s->mu);
+        if (s->stopping || s->requests_thread.joinable()) return;
+        s->requests_thread = van::runtime::start_host_thread([r, s] { fingerprint_requests_job(r, s); });
+    });
+}
+
+// ---- the guest's default overlays: the display cutout (guest_cutout.h) ----
+
+// a try of at most 30 s, one a second, for at most 30 minutes from the
+// run's start (a boot takes up to 15); the guest booted again 3 s after
+// the check, so the overlay service has written its settings
+constexpr auto kCutoutTry = std::chrono::seconds(30);
+constexpr auto kCutoutPoll = std::chrono::seconds(1);
+constexpr auto kCutoutLimit = std::chrono::minutes(30);
+constexpr auto kCutoutSettle = std::chrono::seconds(3);
 
 // A file of at most limit bytes (more: false)
 bool read_small_file(const std::string& path, std::string& out, size_t limit = 1 << 20)
@@ -414,7 +728,7 @@ bool write_small_file(const std::string& path, const std::string& text)
 
 // The instance's userdata disk (boot.json's role "userdata") as
 // "<device>:<inode>": a data reset (vanimg prepare --reset-data) makes a
-// new file, so a setting recorded for the old one is made again
+// new file, so the record of the old one is dropped
 std::string userdata_identity(const std::string& boot_json)
 {
     std::string text, why;
@@ -433,85 +747,6 @@ std::string userdata_identity(const std::string& boot_json)
     }
     return "none";
 }
-
-// At init: whether this run sets the guest's vibrate_input_devices (the
-// host vibrates, the instance has a boot.json, its record is not this
-// userdata's)
-void plan_guest_settings(Runtime& rt)
-{
-    const std::string& boot_json = rt.config().boot_json;
-    g->settings_wanted = false;
-    if (!proc().vib_fn || boot_json.empty()) return;
-    const size_t slash = boot_json.rfind('/');
-    const std::string dir = slash == std::string::npos ? "." : boot_json.substr(0, slash);
-    g->settings_record = dir + "/guest-settings";
-    g->settings_line = "vibrate_input_devices=1 userdata=" + userdata_identity(boot_json) + "\n";
-    std::string had;
-    if (read_small_file(g->settings_record, had) && had == g->settings_line) {
-        rt.log("android: guest setting vibrate_input_devices: set for this instance's data already");
-        return;
-    }
-    g->settings_wanted = true;
-}
-
-// On its own thread, after the boot completed: the setting through the
-// guest's adbd, then the record; bounded, cancelled by the run's stop
-void guest_settings_job(Runtime* rt, State* s)
-{
-    auto* vsock = rt->board().vsock();
-    if (!vsock) {
-        rt->log("android: guest setting vibrate_input_devices: no vsock, not set");
-        return;
-    }
-    std::string out, why;
-    for (int i = 0; i < kSettingTries && !s->settings_cancel.load(); i++) {
-        if (i) {
-            std::unique_lock lock(s->mu);
-            s->cv.wait_for(lock, kSettingRetry, [s] { return s->settings_cancel.load(); });
-            if (s->settings_cancel.load()) break;
-        }
-        if (!van::runtime::android::guest_shell(*vsock, rt->config().adb_port, kSettingCommand, kSettingTimeout,
-                                                s->settings_cancel, &out, &why)) {
-            rt->log("android: guest setting vibrate_input_devices: try %d: %s", i + 1, why.c_str());
-            continue;
-        }
-        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-        if (out != "1") {
-            rt->log("android: guest setting vibrate_input_devices: the guest's settings gave '%.64s'", out.c_str());
-            continue;
-        }
-        if (!write_small_file(s->settings_record, s->settings_line))
-            rt->log("android: guest setting vibrate_input_devices: cannot record it in %s", s->settings_record.c_str());
-        rt->log("android: guest setting vibrate_input_devices = 1 (once for this instance's data)");
-        return;
-    }
-    if (!s->settings_cancel.load())
-        rt->log("android: guest setting vibrate_input_devices: not set after %d tries", kSettingTries);
-}
-
-// The guest's boot completed (on a vCPU with the pipe lock held): the
-// setting's thread, started from the device models' event loop
-void start_guest_settings(Runtime& rt)
-{
-    if (!g || !g->settings_wanted) return;
-    Runtime* r = &rt;
-    State* s = g;
-    rt.loop().post([r, s] {
-        std::lock_guard lock(s->mu);
-        if (s->stopping || s->settings_thread.joinable()) return;
-        s->settings_thread = van::runtime::start_host_thread([r, s] { guest_settings_job(r, s); });
-    });
-}
-
-// ---- the guest's default overlays: the display cutout (guest_cutout.h) ----
-
-// a try of at most 30 s, one a second, for at most 30 minutes from the
-// run's start (a boot takes up to 15); the guest booted again 3 s after
-// the check, so the overlay service has written its settings
-constexpr auto kCutoutTry = std::chrono::seconds(30);
-constexpr auto kCutoutPoll = std::chrono::seconds(1);
-constexpr auto kCutoutLimit = std::chrono::minutes(30);
-constexpr auto kCutoutSettle = std::chrono::seconds(3);
 
 // The instance's userdata disk (boot.json's role "userdata") was never
 // mounted (cutout::never_mounted)
@@ -850,6 +1085,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         rt->guest_boot_completed();
         if (const auto* e = proc().embedder; e && e->boot_completed) e->boot_completed(e->opaque);
         start_guest_settings(*rt);
+        start_fingerprint_requests(*rt);
         guest_cutout_booted(*rt);
         start_guest_keyboard(*rt);
         break;
@@ -1061,9 +1297,10 @@ bool take_host(Runtime& rt, std::string* error)
         return false;
     }
     b.have = true;
-    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s",
+    rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s, "
+           "fingerprint requests %s",
            static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
-           b.host.network, b.host.vibrate ? "yes" : "no");
+           b.host.network, b.host.vibrate ? "yes" : "no", b.host.fingerprint_request ? "yes" : "no");
     return true;
 }
 
@@ -1121,6 +1358,22 @@ bool balanced_off(Runtime& rt)
         p.vib_mu.unlock();
     } else {
         rt.log("android: the host's vibrate() did not return for %lld s: its vibration is not stopped",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the guest's fingerprint requests: nothing more forwarded; one still
+    // open ended
+    if (p.fp_mu.try_lock_for(kOffWait)) {
+        if (p.fp_forwarding) {
+            p.fp_forwarding = false;
+            if (p.fp_reported != VAN_VM_FINGERPRINT_NONE) {
+                p.fp_reported = VAN_VM_FINGERPRINT_NONE;
+                rt.log("android: fingerprint request none at the run's end");
+                p.fp_fn(p.fp_opaque, VAN_VM_FINGERPRINT_NONE);
+            }
+        }
+        p.fp_mu.unlock();
+    } else {
+        rt.log("android: the host's fingerprint_request() did not return for %lld s: its request is not ended",
                static_cast<long long>(kOffWait.count()));
     }
     // a guest call that comes after this forwards nothing; one in progress
@@ -1572,6 +1825,15 @@ bool android_init(Runtime& rt, std::string* error)
         }
     }
     plan_guest_settings(rt);
+    {
+        // the guest's fingerprint requests to the host, from the boot's
+        // completion on
+        std::lock_guard lock(p.fp_mu);
+        p.fp_fn = p.bridges.have ? p.bridges.host.fingerprint_request : nullptr;
+        p.fp_opaque = p.bridges.host.opaque;
+        p.fp_forwarding = p.fp_fn != nullptr;
+        p.fp_reported = VAN_VM_FINGERPRINT_NONE;
+    }
     plan_guest_cutout(rt);
     make_keyboard(rt);
     g->services_host = services_host(rt);
@@ -1690,15 +1952,17 @@ void android_stop(Runtime& rt)
         std::lock_guard lock(g->mu);
         g->stopping = true;
         g->settings_cancel.store(true);
+        g->requests_cancel.store(true);
     }
     g->cv.notify_all();
     // the file operations end while the board's vsock is still there
     van::runtime::android::files::run_stopping();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
-    // the guest setting's and the cutout's threads wait for the guest in
-    // slices that see the cancel (guest_adb.h), and the board, whose vsock
-    // they use, is still there
+    // the guest settings', the requests' and the cutout's threads wait for
+    // the guest in slices that see the cancel (guest_adb.h), and the board,
+    // whose vsock they use, is still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
+    if (g->requests_thread.joinable()) g->requests_thread.join();
     if (g->cutout_thread.joinable()) g->cutout_thread.join();
     {
         // no change reaches the keyboard's worker; its command in progress

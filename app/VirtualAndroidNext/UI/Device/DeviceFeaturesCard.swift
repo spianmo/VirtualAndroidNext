@@ -2,16 +2,18 @@
 //
 // The Device tab's Device features card: what of this iPhone the device's
 // Android uses (README.md, Host bridges). Its switches (the device's
-// DeviceSettings.peripherals, each taken at the next start) have a
-// footnote and a live state line (DeviceFeatures.state): in use while
-// Android runs, or off in iOS's Settings (with a link to them) when iOS
-// does not allow it, or asked at the next start. The features without a
-// switch say what they do; the motion sensors' row says when iOS keeps the
-// barometer from Android. DeviceFeatures.switches names the rows'
-// switches: a feature whose switch the settings gain becomes one there.
-// Under the switches the Keyboard row (DeviceFeatures.keyboard): the iOS
-// keyboard or Android's own (the default), taken at once
-// (AppModel.setKeyboard).
+// DeviceSettings.peripherals, each taken at the next start;
+// DeviceFeatures.switches names them) have a footnote and a live state
+// line (DeviceFeatures.state): in use while Android runs, or off in iOS's
+// Settings (with a link to them) when iOS does not allow it, or asked at
+// the next start; the motion sensors' row also says when iOS keeps the
+// barometer from Android. Face ID automatically is named after the
+// device's biometrics (Touch ID's devices: Touch ID automatically); its
+// state line says when iOS's Settings refuse them to the app, when they
+// are not set up and when the device has none. Under the switches the
+// Keyboard row (DeviceFeatures.keyboard): the iOS keyboard or Android's
+// own (the default), taken at once (AppModel.setKeyboard). The features
+// without a switch are the rows of the card under it (statusRows).
 import CoreMotion
 import LocalAuthentication
 import SwiftUI
@@ -22,6 +24,8 @@ struct DeviceFeature: Identifiable {
     /// What iOS has to allow
     enum Permission: Sendable {
         case camera, microphone, location
+        /// Face ID or Touch ID set up and allowed for the app
+        case biometrics
     }
 
     /// The row's accessibility identifiers: device.peripheral.<id>
@@ -33,14 +37,16 @@ struct DeviceFeature: Identifiable {
     /// The running guest has it (its start's plan)
     var inUse: @MainActor (GuestPeripheralPlan) -> Bool
 
-    /// The switch in the device's settings; nil: no switch yet, the
-    /// feature is always on
+    /// The switch in the device's settings (every row has one:
+    /// DeviceFeatures.switches)
     var key: (WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable)? { DeviceFeatures.switches[id] }
 
-    /// The rows, in order; `host` is the host device's model ("iPhone")
+    /// The rows, in order; `host` is the host device's model ("iPhone"),
+    /// `biometry` its biometrics' kind
     @MainActor
-    static func rows(host: String) -> [DeviceFeature] {
-        [
+    static func rows(host: String, biometry: LABiometryType = .faceID) -> [DeviceFeature] {
+        let touchID = biometry == .touchID
+        return [
             DeviceFeature(id: .camera, systemImage: "camera.fill", title: Text("Camera"),
                           footnote: Text("Android's camera apps see this \(host)'s back and front cameras. Off: Android shows its own test picture.",
                                          comment: "Device features; the host device's model"),
@@ -50,7 +56,7 @@ struct DeviceFeature: Identifiable {
                                          comment: "Device features; the host device's model"),
                           permission: .microphone, inUse: { $0.microphone }),
             DeviceFeature(id: .speaker, systemImage: "speaker.wave.2.fill", title: Text("Speaker"),
-                          footnote: Text("Android's sound plays on this \(host), as its other apps' does.",
+                          footnote: Text("Android's sound plays on this \(host), as its other apps' does. Off: Android's sound does not play.",
                                          comment: "Device features; the host device's model"),
                           inUse: { $0.speaker }),
             DeviceFeature(id: .location, systemImage: "location.fill", title: Text("Location"),
@@ -60,20 +66,39 @@ struct DeviceFeature: Identifiable {
             DeviceFeature(id: .motion, systemImage: "gyroscope", title: Text("Motion sensors"),
                           footnote: Text("""
                               Android's accelerometer, gyroscope and magnetometer follow this \(host)'s, and its \
-                              barometer where iOS allows Motion & Fitness.
+                              barometer where iOS allows Motion & Fitness. Off: Android's sensors stay at rest, and \
+                              iOS does not ask for Motion & Fitness.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.sensors != 0 }),
             DeviceFeature(id: .network, systemImage: "wifi", title: Text("Wi-Fi network"),
                           footnote: Text("""
-                              Android's Wi-Fi reaches the internet through this \(host)'s connection. Where Google \
-                              cannot be reached, Android marks the Wi-Fi as limited; it works all the same. Off: \
-                              Android has no network.
+                              Android's Wi-Fi reaches the internet through this \(host)'s connection. Its captive \
+                              portal detection is off, so the Wi-Fi validates and stays connected also where Google \
+                              cannot be reached. Off: Android has no network.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
-                          footnote: Text("Android's vibrations play as this \(host)'s haptics.",
-                                         comment: "Device features; the host device's model"),
-                          inUse: { _ in true }),
+                          footnote: Text("""
+                              Android's vibrations play as this \(host)'s haptics, its keyboard's key presses as \
+                              taps. Off: they do not play.
+                              """, comment: "Device features; the host device's model"),
+                          inUse: { $0.vibration }),
+            DeviceFeature(id: .autoFingerprint, systemImage: touchID ? "touchid" : "faceid",
+                          title: touchID ? Text("Touch ID automatically") : Text("Face ID automatically"),
+                          footnote: touchID
+                              ? Text("""
+                                  When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) \
+                                  while its screen is open, Touch ID comes up by itself: a fingerprint that passes \
+                                  touches the sensor with your finger, one that does not with another. Off: only the \
+                                  screen's fingerprint button touches it.
+                                  """)
+                              : Text("""
+                                  When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) \
+                                  while its screen is open, Face ID comes up by itself: a face that passes touches \
+                                  the sensor with your finger, one that does not with another. Off: only the \
+                                  screen's fingerprint button touches it.
+                                  """),
+                          permission: .biometrics, inUse: { $0.fingerprintRequests }),
         ]
     }
 }
@@ -90,6 +115,12 @@ struct DeviceFeaturesCard: View {
     @State private var capabilities: GuestHostCapabilities?
     /// Motion & Fitness, which the barometer needs; nil: no barometer
     @State private var barometer: CMAuthorizationStatus?
+    /// The device's biometrics' kind (Face ID automatically's name)
+    @State private var biometryType = LABiometryType.faceID
+    /// The device's biometrics as the fingerprint button checks a touch
+    /// (GuestFingerprint), read in refresh(): an LAContext's query is a
+    /// call to the system, too slow for every redraw
+    @State private var fingerprint: (state: GuestBiometrics, type: LABiometryType) = (.none, .none)
 
     private var host: String { UIDevice.current.localizedModel }
 
@@ -97,7 +128,7 @@ struct DeviceFeaturesCard: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Device features")
             Card {
-                let rows = DeviceFeature.rows(host: host)
+                let rows = DeviceFeature.rows(host: host, biometry: biometryType)
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, feature in
                     if i > 0 { CardDivider() }
                     row(feature)
@@ -131,12 +162,15 @@ struct DeviceFeaturesCard: View {
         permissions = guest.bridges.permissions()
         capabilities = guest.bridges.capabilities
         barometer = CMAltimeter.isRelativeAltitudeAvailable() ? CMAltimeter.authorizationStatus() : nil
+        let device = GuestFingerprintAuto.biometrics()
+        biometryType = device.type == .touchID ? .touchID : .faceID
+        fingerprint = device
     }
 
     @ViewBuilder
     private func row(_ feature: DeviceFeature) -> some View {
         if let key = feature.key {
-            let switches = model.peripherals(for: image)
+            let on = model.peripherals(for: image)[keyPath: key]
             ToggleRow(systemImage: feature.systemImage, title: feature.title,
                       isOn: Binding(get: { model.peripherals(for: image)[keyPath: key] },
                                     set: { on in
@@ -145,14 +179,11 @@ struct DeviceFeaturesCard: View {
                                         model.setPeripherals(s, for: image)
                                     }),
                       footnoteText: feature.footnote, identifier: "device.peripheral.\(feature.id.rawValue)") {
-                state(feature, on: switches[keyPath: key])
-            }
-        } else {
-            AlwaysOnRow(feature: feature) {
-                if feature.id == .motion, barometerRefused {
+                state(feature, on: on)
+                if feature.id == .motion, on, barometerRefused {
                     StatusLine("Barometer off in iOS Settings", systemImage: "exclamationmark.triangle.fill",
                                tint: Theme.warning, linkTitle: "Open Settings", action: openSettings)
-                        .accessibilityIdentifier("device.peripheral.motion.state")
+                        .accessibilityIdentifier("device.peripheral.motion.barometer")
                 }
             }
         }
@@ -163,8 +194,11 @@ struct DeviceFeaturesCard: View {
     private func state(_ feature: DeviceFeature, on: Bool) -> some View {
         let plan = guest.isActive ? guest.peripheralPlan : nil
         let id = "device.peripheral.\(feature.id.rawValue).state"
-        switch DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission),
-                                    inUse: plan.map { feature.inUse($0) }) {
+        let inUse = plan.map { feature.inUse($0) }
+        let state = feature.permission == .biometrics
+            ? DeviceFeatures.state(on: on, biometrics: capabilities?.biometrics ?? .available, inUse: inUse)
+            : DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission), inUse: inUse)
+        switch state {
         case .none:
             EmptyView()
         case .offInSettings:
@@ -182,6 +216,17 @@ struct DeviceFeaturesCard: View {
                 .accessibilityIdentifier(id)
         case .askedAtNextStart:
             StatusLine("iOS asks at the next start", systemImage: "questionmark.circle", tint: .secondary)
+                .accessibilityIdentifier(id)
+        case .notSetUp:
+            if biometryType == .touchID {
+                StatusLine("Touch ID is not set up on this \(host)", systemImage: "info.circle", tint: .secondary)
+                    .accessibilityIdentifier(id)
+            } else {
+                StatusLine("Face ID is not set up on this \(host)", systemImage: "info.circle", tint: .secondary)
+                    .accessibilityIdentifier(id)
+            }
+        case .unavailable:
+            StatusLine("No Face ID or Touch ID on this \(host)", systemImage: "info.circle", tint: .secondary)
                 .accessibilityIdentifier(id)
         }
     }
@@ -207,6 +252,8 @@ struct DeviceFeaturesCard: View {
         case .microphone:
             return capabilities.hasMicrophone && !capabilities.microphoneSynthetic ? permissions.microphone : nil
         case .location: return capabilities.hasLocation ? permissions.location : nil
+        // the device's biometrics' own states (DeviceFeatures.state(on:biometrics:inUse:))
+        case .biometrics: return nil
         }
     }
 
@@ -215,11 +262,7 @@ struct DeviceFeaturesCard: View {
         [
             ("battery", "battery.75percent", Text("Battery"),
              Text("Follows this \(host)'s charge and charging", comment: "Device features; the host device's model")),
-            ("fingerprint", biometry?.systemImage ?? "touchid", Text("Fingerprint"),
-             biometry.map {
-                 Text("A button of the guest screen's panel touches Android's sensor after \($0.name)",
-                      comment: "Device features; Face ID or Touch ID")
-             } ?? Text("A button of the guest screen's panel touches Android's sensor")),
+            ("fingerprint", biometry?.systemImage ?? "touchid", Text("Fingerprint"), fingerprintText),
             ("clipboard", "doc.on.clipboard", Text("Clipboard"),
              Text("Android's copies reach iOS; the guest screen's settings paste iOS's text into Android")),
             ("timezone", "clock.fill", Text("Time zone"),
@@ -232,15 +275,27 @@ struct DeviceFeaturesCard: View {
     }
 
     /// The host's biometrics, which check a touch of the fingerprint
-    /// button (GuestFingerprint); nil: none, a touch is the owner's at once
+    /// button (GuestFingerprint; refresh() reads them); nil: none set up, a
+    /// touch is the owner's at once
     private var biometry: (name: String, systemImage: String)? {
-        let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
-        switch context.biometryType {
+        guard GuestPeripheralDecision.fingerprintCheck(fingerprint.state) != .atOnce else { return nil }
+        switch fingerprint.type {
         case .faceID: return ("Face ID", "faceid")  // i18n-verbatim: Apple's names
         case .touchID: return ("Touch ID", "touchid")  // i18n-verbatim: Apple's names
         default: return nil
         }
+    }
+
+    /// The fingerprint row: after Face ID or Touch ID (locked out, the
+    /// passcode ends the lockout), nothing where iOS Settings refuse them
+    /// the app, at once without them
+    private var fingerprintText: Text {
+        guard let biometry else { return Text("A button of the guest screen's panel touches Android's sensor") }
+        if GuestPeripheralDecision.fingerprintCheck(fingerprint.state) == .refused {
+            return Text(verbatim: GuestFingerprint.refusedText(fingerprint.type))
+        }
+        return Text("A button of the guest screen's panel touches Android's sensor after \(biometry.name)",
+                    comment: "Device features; Face ID or Touch ID")
     }
 }
 
@@ -269,64 +324,5 @@ private struct KeyboardRow: View {
         .padding(.horizontal, Theme.rowPadding)
         .padding(.vertical, 10)
         .frame(minHeight: Theme.rowMinHeight)
-    }
-}
-
-/// A feature of the card without a switch: tile, title, "Always on", the
-/// footnote under the title and an optional status line; at accessibility
-/// text sizes "Always on" under the title
-private struct AlwaysOnRow<Status: View>: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let feature: DeviceFeature
-    private let status: Status
-
-    init(feature: DeviceFeature, @ViewBuilder status: () -> Status) {
-        self.feature = feature
-        self.status = status()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: Theme.tileSpacing) {
-                            IconTile(systemImage: feature.systemImage)
-                            VStack(alignment: .leading, spacing: 2) {
-                                feature.title.font(.body)
-                                always
-                            }
-                        }
-                        Footnote(feature.footnote)
-                    }
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
-                        IconTile(systemImage: feature.systemImage)
-                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline) {
-                                feature.title.font(.body)
-                                Spacer(minLength: 8)
-                                always
-                            }
-                            Footnote(feature.footnote)
-                        }
-                    }
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("device.peripheral.\(feature.id.rawValue)")
-            status
-                .padding(.leading, typeSize.isAccessibilitySize ? 0 : Theme.tileSize + Theme.tileSpacing)
-        }
-        .padding(.horizontal, Theme.rowPadding)
-        .padding(.vertical, 10)
-        .frame(minHeight: Theme.rowMinHeight)
-    }
-
-    private var always: some View {
-        Text("Always on", comment: "Device features: a feature without a switch")
-            .font(.body)
-            .foregroundStyle(.secondary)
     }
 }

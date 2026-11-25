@@ -4,7 +4,7 @@
 // van/vm.h) gets from it beyond the option file: the frames, the guest's
 // clipboard and its boot, the host side of the clipboard and the screen,
 // and the host's peripherals (van_vm_host: sensors, location, cameras,
-// audio, battery, fingerprint). The extension keeps the renderer for the
+// audio, battery, fingerprint and its requests). The extension keeps the renderer for the
 // life of the process (gfx/: one renderer per process), across guest
 // reboots and boots in the same process, each run's display given to it
 // before the run's guest runs; the rest is per run (runtime/README.md,
@@ -36,12 +36,16 @@ struct Embedder {
     // them: vm_host.h, copy_host()), copied at each run's init; null: none.
     // Their callbacks follow vm.h's rules: on the pipe services' thread with
     // the pipe lock held (the pushes below are allowed from them), vibrate
-    // on the device models' event loop, each one still on called off when
+    // on the device models' event loop, fingerprint_request on the thread
+    // that reads the guest's requests, each one still on called off when
     // the run stops, before its stop returns (unless the pipe lock stays
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
-    // the guest's vibrate_input_devices once per instance
-    // (runtime/README.md, Host bridges). Its keyboard is not read here:
-    // the embedder gives it to set_keyboard() at its start.
+    // the guest's vibrate_input_devices where its data never had it and
+    // installs the keyboard haptics overlay; with the Wi-Fi's uplink
+    // (network), it sets captive_portal_mode 0 and joins the Wi-Fi again
+    // where that had disabled it (runtime/README.md, Guest settings). Its
+    // keyboard is not read here: the embedder gives it to set_keyboard()
+    // at its start.
     const van_vm_host* host = nullptr;
     // The renderer stays for the next run in this process (the in-process
     // guest, which runs the kernel again in it); false: it is torn down at

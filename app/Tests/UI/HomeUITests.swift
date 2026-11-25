@@ -9,8 +9,9 @@
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
 // does not, the Resolution sheet chooses another display, the Device
-// features card has its switches, its Keyboard row (its two choices) and
-// its rows without one, a switch keeps
+// features card has its eight switches in order (camera to Face ID
+// automatically), its Keyboard row (its two choices) and the six features
+// without one (the card under it), a switch keeps
 // its value over a relaunch, a reset location permission gives its row
 // "iOS asks at the next start" (the location permission is left undecided:
 // test.sh grants it again before the guest's tests), the Backup switch
@@ -449,15 +450,20 @@ final class HomeUITests: XCTestCase {
         let skin = otherID.dropFirst("resolution.".count).split(separator: "x")
         XCTAssertTrue(skin.allSatisfy { resolution.label.contains($0) }, "\(resolution.label): \(otherID)")
 
-        // Device features: the host peripherals' switches, the features
-        // without one
+        // Device features: the host peripherals' eight switches (every
+        // DeviceFeatures.ID, in the card's order), the features without one
         let camera = app.switches["device.peripheral.camera"]
         scrollTo(app, camera)
         XCTAssertTrue(app.staticTexts[labels.deviceFeatures].exists, "the Device features header")
-        for id in ["device.peripheral.microphone", "device.peripheral.location", "device.peripheral.network"] {
-            XCTAssertTrue(app.switches[id].exists, id)
+        let switchRows = ["camera", "microphone", "speaker", "location", "motion", "network", "vibration",
+                          "autoFingerprint"]
+        var above = -CGFloat.infinity
+        for name in switchRows {
+            let row = app.switches["device.peripheral.\(name)"]
+            XCTAssertTrue(row.exists, "the \(name) switch")
+            XCTAssertGreaterThan(row.frame.minY, above, "the \(name) switch below the one before it")
+            above = row.frame.minY
         }
-        XCTAssertTrue(element(app, "device.peripheral.speaker").exists, "the speaker, always on")
         shot("device features", language)
         // a switch keeps its value over a relaunch (turned back after it);
         // the other switches keep theirs

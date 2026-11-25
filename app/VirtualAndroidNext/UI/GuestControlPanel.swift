@@ -4,7 +4,8 @@
 // floats over the display at the screen's trailing edge. A row of two
 // square buttons (Settings: the settings sheet, with ADB over the
 // network's mark while it listens (AdbPanelMark); Power: its status dot and
-// a menu with the power key, Restart, Stop and Close), two tall pills (Back
+// a menu with the power key, the power key held, Restart, Stop and
+// Close), two tall pills (Back
 // over Home, whose touch held is Recents; volume up over volume down: the
 // virtio keyboard's keys), and a row of accessories (the keyboard's toggle;
 // the host bridges add theirs, such as a fingerprint). It collapses into
@@ -23,6 +24,8 @@ import UIKit
 enum GuestPowerAction {
     /// The guest's power key (KEY_POWER: the display off and on)
     case powerKey
+    /// The guest's power key held 1.2 s (Android's power menu)
+    case holdPowerKey
     /// Stop, then start again with the current settings
     case restart
     /// Cut the guest's power
@@ -317,7 +320,7 @@ struct GuestControlPanel: View {
     // ---- the power menu ----
 
     private var menuSize: CGSize {
-        CGSize(width: GuestPanelMetrics.menuWidth, height: confirmStop ? 150 : 4 * 48 + 12)
+        CGSize(width: GuestPanelMetrics.menuWidth, height: confirmStop ? 150 : 5 * 48 + 12)
     }
 
     /// Beside the panel, level with the power button, inside the room
@@ -363,6 +366,9 @@ struct GuestControlPanel: View {
                 .padding(.bottom, 6)
             } else {
                 menuRow("Power key", symbol: "power", id: "guest.power.key", enabled: running) { power(.powerKey) }
+                menuRow("Hold the power key", symbol: "power.circle", id: "guest.power.hold", enabled: running) {
+                    power(.holdPowerKey)
+                }
                 menuRow("Restart", symbol: "arrow.clockwise", id: "guest.restart",
                         enabled: session.phase != .stopping && session.phase != .starting) { power(.restart) }
                 menuRow("Stop", symbol: "stop.fill", id: "guest.stop", role: .destructive,

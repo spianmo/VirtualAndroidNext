@@ -214,7 +214,8 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   2^38 up, 1 GiB aligned; the guest's user address space ends at the
   window (at 2^39 at most). Never returned while the process lives;
   mappings replace parts of it with `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`
-  and a released part is reserved again, never deallocated; the text's
+  and a released part is reserved again, never deallocated (each
+  reservation with the host's VM tag, `VAN_KERNEL_HOST_DARWIN_VM_TAG`); the text's
   alias stays in a reused window (iOS refuses to replace an executable
   mapping). Layout: the image (guest-physical 0), RAM directly after it,
   the files area, the vmalloc area. No fixed link address (macOS 26
@@ -280,14 +281,35 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   them leave the kernel once all are parked; every run gives its RAM back
   when it ends (runtime/README.md, The in-process guest). The
   application's peripherals reach the guest through one versioned struct,
-  `van_vm_host` (cameras, sensors, location, audio directions, vibration,
-  the guest's keyboard), and pushes; the runtime calls every enable still
-  on off when a run ends (runtime/README.md, Host bridges). Every change
-  the runtime makes in the guest (for them, the display cutout and the
-  keyboard) is listed, with its approval, in runtime/README.md, Guest
-  settings; the files and packages the user writes or installs through
-  the runtime (the guest's files) and what a computer the user allowed
-  does over adb are the user's, not the runtime's.
+  `van_vm_host` (cameras, sensors, location, audio directions, the
+  network; version 2: vibration; version 3: the guest's fingerprint
+  requests, read from its log through its adbd; version 4: the guest's
+  keyboard), and pushes; the runtime calls every enable still on off and
+  ends a request still open when a run ends (runtime/README.md, Host
+  bridges).
+  Through the guest's adbd the Android extension makes the guest changes
+  the user approved (runtime/README.md, Guest settings, their one list):
+  each where the guest's data does not have it yet, and kept, with the
+  host's network Settings.Global `captive_portal_mode` 0 (and the Wi-Fi's
+  saved network joined again where validation had disabled it and the
+  join changes nothing else of it), with the host's vibration
+  Settings.System `vibrate_input_devices` 1 and the keyboard haptics
+  overlay (a resource overlay of LatinIME, in the guest's data); on a boot
+  that names them the display cutout's two emulation overlays
+  (`com.android.internal.display.cutout.emulation.emu01`,
+  `com.android.systemui.emulation.pixel_8_pro`), enabled early in it, at
+  most one more guest boot where they came too late for it, and turned off
+  early in a later boot that names none (the one record on the host,
+  `<instance>/guest-cutout`), with `cmd activity update-appinfo 0 android`
+  where the window manager or the status bar missed the cutout; with the
+  guest's keyboard (the app's default, the Android keyboard)
+  Settings.Secure `show_ime_with_hard_keyboard` 1 unless it is 1 already,
+  at each boot and at once on a change, which the host's keyboard sets
+  back to 0 where the 1 is the shell's (its own worker; Android's input
+  method selection is never changed). The files and packages the user
+  writes or installs through the runtime (the guest's files) and what a
+  computer the user allowed does over adb are the user's, not the
+  runtime's. The image itself is never changed.
 - x18: Darwin sets it to zero on every system call, signal and preemption;
   the kernel and everything linked into it use `-ffixed-x18`, and the fault
   frame's x18 is never written back. Bridge calls pass 64-bit scalars and

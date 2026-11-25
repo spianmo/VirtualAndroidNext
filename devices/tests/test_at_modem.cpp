@@ -180,6 +180,11 @@ TEST(the_rest_of_the_table)
         {"AT+CSCB?", "\r+CSCB: 0,\"\",\"\"\rOK\r"},
         {"AT+CSCA?", "\r+CSCA: \"\",145\rOK\r"},
         {"AT+CMGS=23", "\r+CMS ERROR: 302\r"},
+        {"AT+CMGW=23,1", "\r+CMS ERROR: 302\r"},
+        // SMS as the HAL's filters take it: a delete as a SIM command, an
+        // acknowledgement OK
+        {"AT+CMGD=1", "\r+CME ERROR: 10\r"},
+        {"AT+CNMA=1", "\rOK\r"},
         {"AT+CGDCONT=1,\"IP\",\"internet\"", "\r+CME ERROR: 30\r"},
         {"AT+CGCONTRDP=1", "\r+CME ERROR: 30\r"},
         {"AT+WSOS=0", "\rOK\r"},

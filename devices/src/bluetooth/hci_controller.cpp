@@ -147,7 +147,9 @@ std::array<uint8_t, 64> hci_supported_commands()
     for (const HciCommandInfo& c : kCommands) {
         const unsigned ogf = c.opcode >> 10, ocf = c.opcode & 0x3ff;
         const bool channel_sounding = ogf == 0x08 && ocf >= 0x089 && ocf <= 0x096;
-        if (c.index < 0 || c.index >= 350 || c.index % 10 > 7 || channel_sounding) continue;
+        // octets 0..34, and of octet 35 LE Read Maximum Data Length (353,
+        // LE Data Length's; not 350..352, LE privacy's, which is not offered)
+        if (c.index < 0 || (c.index >= 350 && c.index != 353) || c.index % 10 > 7 || channel_sounding) continue;
         bits[static_cast<size_t>(c.index / 10)] |= static_cast<uint8_t>(1u << (c.index % 10));
     }
     return bits;

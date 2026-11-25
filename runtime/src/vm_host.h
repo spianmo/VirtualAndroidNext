@@ -25,16 +25,18 @@ namespace van::runtime::vm {
 
 // The least size a caller of each version may pass (index: the version):
 // each version's struct ends before the field the next one adds (version
-// 1's before vibrate, kHostKeyboardVersion - 1's before keyboard), the
-// last one's is this runtime's
+// 1's before vibrate, version 2's before fingerprint_request,
+// kHostKeyboardVersion - 1's before keyboard), the last one's is this
+// runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
-inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, keyboard);
-inline constexpr uint64_t kHostSizeV3 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3};
+inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
+inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
+inline constexpr uint64_t kHostSizeV4 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
-inline constexpr uint32_t kHostKeyboardVersion = 3;
+inline constexpr uint32_t kHostKeyboardVersion = 4;
 static_assert(kHostSizes[kHostKeyboardVersion - 1] == offsetof(van_vm_host, keyboard));
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)

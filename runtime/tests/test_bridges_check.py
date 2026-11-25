@@ -29,7 +29,10 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play); the
+came more than 100 ms after the vibration, no rumble play); the soft
+keyboard's frame (and the hidden keyboard's bar, no keyboard); LatinIME's
+key presses as 12 ms steps at the host (and its prebaked clicks without
+the overlay, a call too few, one before the stage, an amplitude of 0); the
 audio stages: a guest playback whose tone reached the host's speaker
 with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
@@ -37,13 +40,14 @@ an audio HAL that fell back to its null sink), a capture of the host's
 tone on the microphone's input thread (and a silent capture, a short one,
 no input thread, a host microphone never on).; the
 Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
-validated or not (and another SSID, no lease, another default network, a
-cut body, an external fetch that failed, an unresolved name); the guest's
-keyboard: LatinIME's view shown or hidden on a field that asked for it (and
-a field that did not ask, the wrong expectation either way, no LatinIME),
-its "g" in its window's touchable region (and no input method window), and
-show_ime_with_hard_keyboard's value and writer (and another value, another
-writer, the shell where it must not be, no line). The
+validated or not, wifi-validated (and another SSID, no lease, another
+default network, a cut body, an external fetch that failed, an unresolved
+name, a network not or partially validated, a captive portal mode not 0);
+the guest's keyboard: LatinIME's view shown or hidden on a field that asked
+for it (and a field that did not ask, the wrong expectation either way, no
+LatinIME), its "g" in its window's touchable region (and no input method
+window), and show_ime_with_hard_keyboard's value and writer (and another
+value, another writer, the shell where it must not be, no line). The
 photo check (Pillow) runs when Pillow is there (and a photo without the
 fix's EXIF position). Works in $VAN_TEST_SCRATCH (or a temporary
 directory).
@@ -212,6 +216,38 @@ def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
                                             for s in seconds)
 
 
+# LatinIME's key presses in dumpsys vibrator_manager (API 37), with the
+# haptics overlay and without it
+LATIN_STEP = ("    11-25 11:39:{s}  |   effect | forwarded_to_input_devices | duration:    12ms | start: 11:39:{s} "
+              "| end: 11:39:{s} | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:    0 | usage: TOUCH | "
+              "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: null | played: "
+              "Step=12ms(amplitude=1.00, startTime=-1) | original: Step=12ms(amplitude=-1.00, startTime=-1)\n")
+LATIN_PREBAKED = ("    11-25 11:36:{s}  |   effect | forwarded_to_input_devices | duration:     1ms | start: "
+                  "| end: 11:36:{s} | scale:      NONE (1.00) | adaptiveScale=1.00 | flags:    0 | usage: IME | "
+                  "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: performHapticFeedback(constant=3): "
+                  "ViewRootImpl#performHapticFeedback | played: Prebaked=CLICK(MEDIUM, with fallback) | original: "
+                  "null\n")
+
+
+def ime_window(visibility: str, region: str | None, frame: str = "[0,48][720,1280]") -> str:
+    """dumpsys window's IME window (LatinIME's: its frame the whole screen
+    below the status bar, its touchable region the keys and the strip)."""
+    touchable = ("    mTouchableInsets=3 mGivenInsetsPending=false\n"
+                 f"    touchable region=SkRegion({region})\n") if region is not None else ""
+    return ("  Window #7 Window{1e2f3a4 u0 com.android.settings.intelligence/.search.SearchActivity}:\n"
+            "    mViewVisibility=0x0 mHaveFrame=true mObscured=false\n"
+            "    Frames: parent=[0,0][720,1280] display=[0,0][720,1280] frame=[0,0][720,1280] last=[0,0][720,1280]\n"
+            "  Window #8 Window{145e4de u0 InputMethod}:\n"
+            "    mOwnerUid=10112 showForAllUsers=false package=com.android.inputmethod.latin appop=NONE\n"
+            f"    mViewVisibility={visibility} mHaveFrame=true mObscured=false\n"
+            "    mGivenContentInsets=[0,610][0,0] mGivenVisibleInsets=[0,610][0,0]\n"
+            f"{touchable}"
+            f"    Frames: parent={frame} display={frame} frame={frame} last={frame} "
+            "insetsChanged=false\n"
+            "    WindowStateAnimator{58d9d29 InputMethod}:\n"
+            "  mInputMethodWindow=Window{145e4de u0 InputMethod}\n")
+
+
 def host_vibrate(calls) -> str:
     return "".join(f"van-run-bridges: vibrate {d} ms, amplitude {a}, marker {m}, at {t} ms\n" for d, a, m, t in calls)
 
@@ -290,9 +326,10 @@ FLINGER_INPUT = """Input thread 0xb4000078a4be7000, name AudioIn_2E, tid 900, ty
 """
 
 
-def speaker_lines(n: int, rms: float, tone: float, tonal: int) -> str:
-    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * i:.3f} s: 48000 Hz, 24000 frames, rms {rms:.1f}, "
-                   f"{tone:.3f} at 1000 Hz, 0 silent, {tonal} of 25 windows tonal\n" for i in range(n))
+def speaker_lines(n: int, rms: float, tone: float, tonal: int, start: int = 0) -> str:
+    return "".join(f"van-run-bridges: audio: speaker at {10 + 0.5 * (start + i):.3f} s: 48000 Hz, 24000 frames, "
+                   f"rms {rms:.1f}, {tone:.3f} at 1000 Hz, {0 if tonal else 24000} silent, {tonal} of 25 windows "
+                   f"tonal\n" for i in range(n))
 
 
 def input_method(asked: bool, visible: bool, view: bool) -> str:
@@ -686,6 +723,47 @@ def main() -> int:
                ["vibrate", dump, host, seen, ev, *common, "--before", write(d, "before.txt", host_vibrate(calls[:1]))],
                "2 host vibrations of 300 ms")
 
+        # the soft keyboard's frame, and LatinIME's key presses as the
+        # haptics overlay makes them
+        expect("ime-frame", 0, ["ime-frame", write(d, "win-ime.txt", ime_window("0x0", "(0,658,720,1184)"))],
+               "0 658 720 1184")
+        expect("ime-frame, a region of two rectangles", 0,
+               ["ime-frame", write(d, "win-ime2.txt", ime_window("0x0", "(0,658,720,738)(0,738,720,1184)"))],
+               "0 658 720 1184")
+        expect("ime-frame, the hidden keyboard's bar", 1,
+               ["ime-frame", write(d, "win-bar.txt", ime_window("0x8", "(40,1184,680,1280)"))], "not shown")
+        expect("ime-frame, its bar shown", 1,
+               ["ime-frame", write(d, "win-bar2.txt", ime_window("0x0", "(40,1184,680,1280)"))], "not shown")
+        expect("ime-frame, an empty touchable region", 1,
+               ["ime-frame", write(d, "win-empty.txt", ime_window("0x0", ""))], "not shown")
+        expect("ime-frame, no touchable region", 1,
+               ["ime-frame", write(d, "win-noregion.txt", ime_window("0x0", None))], "no touchable region")
+        expect("ime-frame, no keyboard", 1,
+               ["ime-frame", write(d, "win-none.txt", ime_window("0x0", "(0,658,720,1184)").split("  Window #8")[0])],
+               "no InputMethod window")
+        latin = write(d, "vms-latin.txt", "Recent vibrations:\n" + LATIN_PREBAKED.format(s="47.303") +
+                      "".join(LATIN_STEP.format(s=x) for x in ("05.096", "06.471", "07.860", "09.233")) +
+                      "Aggregated vibration history:\n" + LATIN_STEP.format(s="09.233"))
+        keys = [(12, 255, 10 + i, VMS_T0 + 1000 * i) for i in range(4)]
+        before = write(d, "host-before.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)]))
+        khost = write(d, "host-keys.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)] + keys))
+        expect("keyboard-haptics", 0, ["keyboard-haptics", latin, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 1 prebaked")
+        expect("keyboard-haptics, prebaked clicks (no overlay)", 1,
+               ["keyboard-haptics", write(d, "vms-latin0.txt", "Recent vibrations:\n" + "".join(
+                   LATIN_PREBAKED.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before, "--before",
+                before], "the overlay did not take")
+        expect("keyboard-haptics, a call too few", 1,
+               ["keyboard-haptics", latin, write(d, "host-keys3.txt", host_vibrate(keys[:3])), "--before",
+                write(d, "host-none.txt", "")], "3 host vibrations of 12 ms")
+        expect("keyboard-haptics, a call before the stage", 1,
+               ["keyboard-haptics", latin, khost, "--before",
+                write(d, "host-before2.txt", host_vibrate([(300, 200, 1, VMS_T0 - 9000)] + keys[:1]))],
+               "3 host vibrations of 12 ms")
+        expect("keyboard-haptics, amplitude 0", 1,
+               ["keyboard-haptics", latin, write(d, "host-keys0.txt", host_vibrate([(12, 0, 9, VMS_T0)] + keys[1:])),
+                "--before", write(d, "host-none2.txt", "")], "amplitude 0")
+
         # audio-out: the probe's playback and the host's speaker
         play_ok = write(d, "play.txt", "probe: play rate 48000 channels 2 frames 192000 xruns 0 result AAUDIO_OK\n")
         speaker = write(d, "speaker.txt", "van-run-bridges: audio out on 48000 Hz, 2 channels\n" +
@@ -698,14 +776,26 @@ def main() -> int:
                          "probe: play rate 48000 channels 2 frames 0 xruns 0 result AAUDIO_ERROR_INTERNAL\n")
         expect("audio-out: a playback that failed", 1, ["audio-out", play_bad, speaker], "did not play")
         expect("audio-out: silence at the speaker", 1,
-               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 50")
+               ["audio-out", play_ok, write(d, "speaker-0.txt", speaker_lines(8, 0.0, 0.0, 0))], "fewer than 150")
         expect("audio-out: noise at the speaker", 1,
-               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 50")
-        # a glitchy guest: 2 windows in every 25, 16 in all (fails), 7 in every 25, 56 in all (passes)
-        expect("audio-out: a few windows of the tone", 1,
-               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.2, 2))], "fewer than 50")
-        expect("audio-out: enough windows of a glitchy tone", 0,
-               ["audio-out", play_ok, write(d, "speaker-h.txt", speaker_lines(8, 270.0, 0.3, 7))], "56 of 200")
+               ["audio-out", play_ok, write(d, "speaker-n.txt", speaker_lines(8, 3000.0, 0.02, 0))], "fewer than 150")
+        # a glitchy guest: 7 windows in every 25, 56 in all
+        expect("audio-out: a glitchy tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-g.txt", speaker_lines(8, 270.0, 0.3, 7))], "fewer than 150")
+        # the tone whole but for a 3 s break, silence after it: its span, not the silence, is counted
+        expect("audio-out: a 3 s break in the tone", 1,
+               ["audio-out", play_ok, write(d, "speaker-b.txt", speaker_lines(1, 2900.0, 0.998, 25) +
+                                            speaker_lines(6, 0.0, 0.0, 0, 1) +
+                                            speaker_lines(1, 2900.0, 0.998, 25, 7) +
+                                            speaker_lines(3, 0.0, 0.0, 0, 8))],
+               "50 of 200 20 ms windows")
+        # 3 s of the tone in its 4 s span (a 1 s break), silent half seconds after it: passes
+        expect("audio-out: 3 s of the tone", 0,
+               ["audio-out", play_ok, write(d, "speaker-3.txt", speaker_lines(3, 2900.0, 0.998, 25) +
+                                            speaker_lines(2, 0.0, 0.0, 0, 3) +
+                                            speaker_lines(3, 2900.0, 0.998, 25, 5) +
+                                            speaker_lines(3, 0.0, 0.0, 0, 8))],
+               "150 of 200 20 ms windows")
         expect("audio-out: the speaker thread in standby", 1,
                ["audio-out", play_ok, speaker, "--flinger",
                 write(d, "flinger-standby.txt", FLINGER.format(out_standby="yes", input=""))],
@@ -770,6 +860,19 @@ def main() -> int:
                "  NetworkRequest [ LISTEN id=14, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ] ]\n")])
         expect("wifi not validated, no internet", 0, base + ["--connectivity", unvalidated],
                "validated: no")
+        # wifi-validated: VALIDATED and the guest's captive portal mode 0
+        mode0 = write(d, "captive-0.txt", "0\n")
+        expect("wifi-validated", 0, base + ["--connectivity", validated, "--want-validated", "--captive-mode", mode0],
+               "captive_portal_mode is 0")
+        expect("wifi-validated: not validated", 1, base + ["--connectivity", unvalidated, "--want-validated"],
+               "wifi-validated: the Wi-Fi network is not VALIDATED")
+        partial = write(d, "conn-p.txt", conn.replace("{caps}", "PARTIAL_CONNECTIVITY&"))
+        expect("wifi-validated: partial", 1, base + ["--connectivity", partial, "--want-validated"],
+               "not VALIDATED (PARTIAL_CONNECTIVITY)")
+        for name, text in (("null", "null\n"), ("prompt", "1\n"), ("none", "")):
+            expect(f"wifi-validated: captive_portal_mode {name}", 1,
+                   base + ["--connectivity", validated, "--want-validated", "--captive-mode",
+                           write(d, f"captive-{name}.txt", text)], "captive_portal_mode is")
         def but(opt: str, value: str) -> list[str]:
             args = list(base)
             args[args.index(opt) + 1] = value

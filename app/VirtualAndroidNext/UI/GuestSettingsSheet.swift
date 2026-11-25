@@ -5,14 +5,16 @@
 // guest. Android: its state, boot time, vCPUs, frames and display; Apps
 // and the file browser (UI/GuestFiles/GuestFilesSections.swift);
 // Statistics: the app's CPU share with a sparkline, its memory against its
-// limit, the guest's frame rate, sampled once a second while shown, and
-// the overlay on the display; Developer: ADB over the network
-// (GuestDeveloperSection); the display of its next start; Keyboard: the
-// iOS keyboard or the image's own Android keyboard, at once (the
-// instance's choice); Clipboard: the host's text pasted into the guest;
-// Diagnostics: the log bundle and the renderer's readback as a PNG; then
-// Restart, Stop and Close. The host bridges' sections join between
-// Diagnostics and the power section (hostSections).
+// limit, the guest's frame rate, sampled once a second while shown, the
+// guest's vibrations this device's haptics played and the seconds of the
+// guest's sound its speaker played since the start, and the overlay on
+// the display; Developer: ADB over the network (GuestDeveloperSection);
+// the display of its next start; Keyboard: the iOS keyboard or the image's
+// own Android keyboard (the default), at once (the instance's choice);
+// Clipboard: the host's text pasted into the guest; Diagnostics: the log
+// bundle and the renderer's readback as a PNG; then Restart, Stop and
+// Close. The host bridges' sections join between Diagnostics and the
+// power section (hostSections).
 import SwiftUI
 import UIKit
 
@@ -31,6 +33,7 @@ struct GuestSettingsSheet: View {
     @StateObject private var presenter = GuestSheetPresenter()
 
     private var running: Bool { session.phase == .running }
+    private var host: String { UIDevice.current.localizedModel }
 
     var body: some View {
         NavigationStack {
@@ -214,6 +217,22 @@ struct GuestSettingsSheet: View {
                 .monospacedDigit()
                 .accessibilityIdentifier("guest.settings.fps")
             }
+            HStack {
+                Label("Vibrations", systemImage: "iphone.radiowaves.left.and.right")
+                Spacer()
+                Text(verbatim: "\(session.vibrations)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.vibrations")
+            }
+            HStack {
+                Label("Sound played", systemImage: "speaker.wave.2")
+                Spacer()
+                Text("\(session.soundSeconds, format: .number.precision(.fractionLength(1))) s")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("guest.settings.sound")
+            }
             Toggle(isOn: $model.settings.statsOverlay) {
                 Label("Show on screen", systemImage: "rectangle.inset.topleading.filled")
             }
@@ -221,11 +240,13 @@ struct GuestSettingsSheet: View {
         } header: {
             Text("Statistics")
         } footer: {
+            let sampled = Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+            let since = Text("Since the start: Android's vibrations this \(host)'s haptics played and the seconds of Android's sound its speaker played.",
+                             comment: "Guest settings; the host device's model")
             if s.memoryShare == nil {
-                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
-                    + Text(verbatim: " ") + Text("No memory limit here (the Simulator).")
+                sampled + Text(verbatim: " ") + Text("No memory limit here (the Simulator).") + Text(verbatim: " ") + since
             } else {
-                Text("This app's CPU share of all \(s.cores) cores and its memory against what iOS lets it use, sampled once a second while shown.")
+                sampled + Text(verbatim: " ") + since
             }
         }
         .onAppear { stats.acquire() }

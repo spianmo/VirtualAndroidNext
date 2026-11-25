@@ -13,13 +13,21 @@
 // Frames are captured as 420f (NV12, full range) in the sensor's native
 // landscape orientation, scaled and cropped to the size the guest started
 // the camera at with VTPixelTransferSession, then the chroma plane is
-// byte-swapped to NV21 (VU). Sensor orientation is reported like a phone's:
-// back 90, front 270. Without camera hardware (the Simulator, macOS) one
-// synthetic back camera is listed instead: colour bars at 30 frames a
+// byte-swapped to NV21 (VU). The buffers are passed unrotated and
+// unmirrored, so the sensor orientation Android gets says how they lie:
+// 90 for both cameras, as the iPhone's front camera delivers its buffers
+// turned like the back camera's (an Android phone's front camera is
+// usually 270, which showed the front preview upside down); Android
+// mirrors a front camera's preview itself. Without camera hardware (the
+// Simulator, macOS) one synthetic back camera is listed instead (also
+// 90): colour bars at 30 frames a
 // second (white, yellow, cyan, green, magenta, red, blue, black, left to
 // right; 100 % bars, which show as 0 and 255 only), a black and white
 // 16-pixel checker in the top-left quarter and a blue square moving
 // across the middle (runtime/tests/bridges/test_host.cpp draws the same).
+// A capture that does not start (the camera busy in another app) or stops
+// with a runtime error (a media services reset among them) is made again
+// 2 s later while the guest keeps the camera on.
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -57,6 +65,9 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
     private var nv21 = [UInt8]()
     private var synthBase: (width: Int, height: Int, frame: [UInt8])?
     private var synthTick = 0
+    private var runtimeErrors: NSObjectProtocol?
+    private var retry: DispatchWorkItem?
+    static let retrySeconds = 2.0
 
     init(output: GuestSinkBox) {
         self.output = output
@@ -74,19 +85,34 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video,
                                                          position: .unspecified)
         if let back = discovery.devices.first(where: { $0.position == .back }) {
-            result.append(Camera(info: GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: false,
-                                                       name: "back"), device: back))
+            result.append(Camera(info: info(.back), device: back))
         }
         if let front = discovery.devices.first(where: { $0.position == .front }) {
-            result.append(Camera(info: GuestCameraInfo(facing: .front, orientation: 270, sizes: sizes,
-                                                       synthetic: false, name: "front"), device: front))
+            result.append(Camera(info: info(.front), device: front))
         }
 #endif
         if result.isEmpty {
-            result.append(Camera(info: GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: true,
-                                                       name: "synthetic"), device: nil))
+            result.append(Camera(info: info(.synthetic), device: nil))
         }
         return result
+    }
+
+    /// The cameras the list can hold
+    enum Kind: CaseIterable {
+        case back, front, synthetic
+    }
+
+    /// What the guest lists for a camera: the iPhone's buffers of either
+    /// camera lie as a sensor at 90 does (the header)
+    static func info(_ kind: Kind) -> GuestCameraInfo {
+        switch kind {
+        case .back:
+            GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: false, name: "back")
+        case .front:
+            GuestCameraInfo(facing: .front, orientation: 90, sizes: sizes, synthetic: false, name: "front")
+        case .synthetic:
+            GuestCameraInfo(facing: .back, orientation: 90, sizes: sizes, synthetic: true, name: "synthetic")
+        }
     }
 
     // ---- the guest's start and stop (the pipe services' thread: return at once) ----
@@ -153,10 +179,25 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
             startSynthetic(index: want.index, width: want.width, height: want.height)
             return
         }
-        startCapture(device, width: want.width, height: want.height)
+        // the permission was settled before the boot (GuestBridges.settle): without it nothing captures
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        if !startCapture(device, width: want.width, height: want.height) { again() }
+    }
+
+    /// The capture made again in a while (sessionQueue): what the guest
+    /// has on then
+    private func again() {
+        teardown()
+        let w = DispatchWorkItem { [weak self] in self?.reconfigure() }
+        retry = w
+        sessionQueue.asyncAfter(deadline: .now() + Self.retrySeconds, execute: w)
     }
 
     private func teardown() {
+        retry?.cancel()
+        retry = nil
+        if let o = runtimeErrors { NotificationCenter.default.removeObserver(o) }
+        runtimeErrors = nil
         synthTimer?.cancel()
         synthTimer = nil
         session?.stopRunning()
@@ -168,9 +209,8 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         configured = nil
     }
 
-    private func startCapture(_ device: AVCaptureDevice, width w: Int, height h: Int) {
-        // the permission was settled before the boot (GuestBridges.settle)
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+    /// false when the capture could not start
+    private func startCapture(_ device: AVCaptureDevice, width w: Int, height h: Int) -> Bool {
         let session = AVCaptureSession()
         session.beginConfiguration()
         if w <= 640 && h <= 480, session.canSetSessionPreset(.vga640x480) {
@@ -180,7 +220,8 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         }
         guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
             session.commitConfiguration()
-            return
+            NSLog("VirtualAndroidNext: the camera's input could not be added (busy?); trying again")
+            return false
         }
         session.addInput(input)
         let videoOutput = AVCaptureVideoDataOutput()
@@ -191,7 +232,7 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         videoOutput.setSampleBufferDelegate(self, queue: frameQueue)
         guard session.canAddOutput(videoOutput) else {
             session.commitConfiguration()
-            return
+            return false
         }
         session.addOutput(videoOutput)
         session.commitConfiguration()
@@ -215,7 +256,18 @@ final class CameraBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
             pool = p
         }
         self.session = session
+        let id = ObjectIdentifier(session)
+        runtimeErrors = NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                                                               object: session, queue: nil) { [weak self] note in
+            NSLog("VirtualAndroidNext: the camera's capture failed: \(String(describing: note.userInfo?[AVCaptureSessionErrorKey]))")
+            guard let self else { return }
+            self.sessionQueue.async {
+                guard let s = self.session, ObjectIdentifier(s) == id else { return }
+                self.again()
+            }
+        }
         session.startRunning()
+        return true
     }
 
     // frameQueue

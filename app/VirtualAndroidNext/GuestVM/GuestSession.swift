@@ -7,13 +7,14 @@
 // clipboard both ways, the host's peripherals (GuestBridges: the
 // permissions settled after the prepare and before the boot, the plan
 // given to the guest as its van_vm_host, the bridges' pushes, the
-// fingerprint sensor, the guest's vibrations to the haptics while its runs
-// last), its files (GuestStorage.swift), the guest's keyboard (the iOS
-// keyboard or the image's own, at the start and live:
-// van_vm_set_keyboard()), the restart (stop, then the caller's start once
-// stopped), the renderer's readback, a session log and the log bundle; ADB
-// over the network while Android runs in the foreground
-// (GuestAdbNetwork). The guest's callbacks come on its threads and reach the main
+// fingerprint sensor and the guest's requests for a finger, the guest's
+// vibrations to the haptics while its runs last), its files
+// (GuestStorage.swift), the guest's keyboard (the iOS keyboard or the
+// image's own, at the start and live: van_vm_set_keyboard()), the restart
+// (stop, then the caller's start once stopped), the renderer's readback,
+// a session log and the log bundle; ADB over the network while Android
+// runs in the foreground (GuestAdbNetwork).
+// The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
 import CoreGraphics
@@ -23,6 +24,8 @@ import IOSurface
 import UniformTypeIdentifiers
 #if canImport(VanVM)
 import VanVM
+#elseif canImport(VanVMTypes)
+import VanVMTypes
 #endif
 #if os(macOS)
 import AppKit
@@ -60,9 +63,29 @@ struct VMHandle: @unchecked Sendable {
 /// before the main thread took it is let go at once.
 final class CallbackBox: @unchecked Sendable {
     weak var session: GuestSession?
+    /// The session's bridges (thread-safe: each takes its lock and hops to
+    /// its own queue)
+    let bridges: GuestBridges?
     private let lock = NSLock()
     private var pending: SendableSurface?
     private var scheduled = false
+
+    init(bridges: GuestBridges? = nil) {
+        self.bridges = bridges
+    }
+
+    /// The boot thread's state report, then the session's on the main
+    /// queue. At a guest reboot the bridges' state of the run that ended
+    /// is cleared here, before the runtime goes on to the next run
+    /// (van/vm.h: the offs come before VAN_VM_REBOOTING): cleared on the
+    /// main queue, it could come after the next run's first enables and
+    /// turn those off with the guest believing them on.
+    func state(_ state: Int32, _ detail: Int64) {
+#if canImport(VanVM) || canImport(VanVMTypes)
+        if state == Int32(VAN_VM_REBOOTING.rawValue) { bridges?.stopAll() }
+#endif
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.session?.stateChanged(state, detail) } }
+    }
 
     /// The renderer's frame thread
     func frame(_ s: SendableSurface) {
@@ -178,8 +201,14 @@ final class GuestSession: ObservableObject {
     /// nil for a start without one (the macOS viewer's: the runtime leaves
     /// the guest's setting alone); the app's starts always give one
     @Published private(set) var keyboard: GuestKeyboardChoice?
+    /// Seconds of the guest's sound the speaker played since the last
+    /// start (its frames that were not silent; updated each second while
+    /// the guest runs)
+    @Published private(set) var soundSeconds: Double = 0
+    private var soundBase: Double = 0
+    private var soundWatch: Task<Void, Never>?
     /// The host's peripherals (README.md, Host bridges)
-    let bridges = GuestBridges()
+    let bridges: GuestBridges
     /// The guest's files (GuestStorage.swift): the guest's while it is made
     let files = GuestFilesProxy()
     /// ADB over the network (GuestAdbNetwork)
@@ -192,7 +221,7 @@ final class GuestSession: ObservableObject {
             if display !== oldValue { redisplay() }
         }
     }
-    let box = CallbackBox()
+    let box: CallbackBox
     private var vm: VMHandle?
     private var vmConfiguration: GuestConfiguration?
 #if canImport(VanVM)
@@ -208,6 +237,9 @@ final class GuestSession: ObservableObject {
     // paste waits for the guest)
     private let input = GuestInputLanes()
     private var displaySize = CGSize(width: 720, height: 1280)
+    // what the guest screen reported last (guestScreen(shown:phase:))
+    private var screenShown = false
+    private var screenPhase = GuestAppPhase.background
     private var startedAt: Date?
     private var framesShown = 0
     // frames reach the display only in the foreground. The last frame that
@@ -235,10 +267,15 @@ final class GuestSession: ObservableObject {
     }
 
     init() {
+        let bridges = GuestBridges()
+        self.bridges = bridges
+        box = CallbackBox(bridges: bridges)
         box.session = self
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
+        bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
         adbNetwork.onLog = { [weak self] line in self?.log(line) }
+        adbNetwork.onQuestion = { [weak self] _ in self?.reportPresence() }
     }
 
     // ---- lifecycle ----
@@ -267,6 +304,8 @@ final class GuestSession: ObservableObject {
         keyboard = config.keyboard
         bootSeconds = nil
         vibrations = 0
+        soundBase = bridges.audio.soundSeconds
+        soundSeconds = 0
         phase = .starting
         detail = "Preparing the instance"
         preparing = true
@@ -323,8 +362,7 @@ final class GuestSession: ObservableObject {
             cb.size = UInt64(MemoryLayout<van_vm_callbacks>.size)
             cb.opaque = Unmanaged.passUnretained(box).toOpaque()
             cb.state = { opaque, state, detail in
-                let box = Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue()
-                DispatchQueue.main.async { MainActor.assumeIsolated { box.session?.stateChanged(state, detail) } }
+                Unmanaged<CallbackBox>.fromOpaque(opaque!).takeUnretainedValue().state(state, detail)
             }
             cb.frame = { opaque, frame in
                 guard let frame, let ptr = frame.pointee.surface else { return }
@@ -371,7 +409,8 @@ final class GuestSession: ObservableObject {
         // the host's peripherals of this start's runs, and their pushes;
         // the guest's vibrations play until the runs end (runEnded)
         bridges.begin(plan)
-        bridges.haptics.begin()
+        bridges.haptics.begin(playing: plan.vibration)
+        bridges.fingerprint.begin(enabled: plan.fingerprintRequests)
         // the keyboard as it is now (a change while the instance was
         // prepared included)
         var host = bridges.makeHost(plan, keyboard: keyboard)
@@ -427,6 +466,7 @@ final class GuestSession: ObservableObject {
         bridges.sink = nil
         bridges.stopAll()
         bridges.haptics.end()
+        bridges.fingerprint.end()
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
@@ -525,7 +565,12 @@ final class GuestSession: ObservableObject {
         case Int(VAN_VM_STARTING.rawValue): phase = .starting; detail = "Loading the kernel"
         case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
         case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
-        case Int(VAN_VM_REBOOTING.rawValue): phase = .rebooting; detail = "Rebooting in this process"
+        case Int(VAN_VM_REBOOTING.rawValue):
+            // what the guest turned on is off already (CallbackBox.state();
+            // vm.h: a run's end may come without the runtime's offs); the
+            // haptics stay open for the next run
+            phase = .rebooting
+            detail = "Rebooting in this process"
         case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed
@@ -563,9 +608,21 @@ final class GuestSession: ObservableObject {
             }
             startReadback()
         }
+        if phase == .running, soundWatch == nil {
+            soundWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self else { return }
+                    let s = self.bridges.audio.soundSeconds - self.soundBase
+                    if abs(s - self.soundSeconds) >= 0.05 { self.soundSeconds = s }
+                }
+            }
+        }
         if phase != .running {
             readback?.cancel()
             readback = nil
+            soundWatch?.cancel()
+            soundWatch = nil
         }
     }
 
@@ -576,6 +633,23 @@ final class GuestSession: ObservableObject {
         log("at the end: \(bridges.haptics.status)")
         bridges.stopAll()
         bridges.haptics.end()
+        bridges.fingerprint.end()
+    }
+
+    /// The guest screen is up with no sheet or alert of its own over it
+    /// (screen), and the application's phase: where Face ID automatically
+    /// may ask (GuestFingerprintAuto)
+    func guestScreen(shown screen: Bool, phase: GuestAppPhase) {
+        screenShown = screen
+        screenPhase = phase
+        reportPresence()
+    }
+
+    /// The screen counts as covered while ADB over the network asks too:
+    /// UIKit presents its approval prompt over the guest screen, which does
+    /// not see it (no Face ID over a question waiting for its answer)
+    private func reportPresence() {
+        bridges.fingerprint.presence(screen: screenShown && adbNetwork.request == nil, phase: screenPhase)
     }
 
     struct Info {
@@ -822,6 +896,15 @@ final class GuestSession: ObservableObject {
     func press(_ code: UInt16) {
         key(code, down: true)
         key(code, down: false)
+    }
+
+    /// A key held down for `seconds` (Power's long press: the power menu)
+    func hold(_ code: UInt16, seconds: Double) {
+        key(code, down: true)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            self?.key(code, down: false)
+        }
     }
 
     /// Committed text (an input method's): US-layout keys, the rest pasted;

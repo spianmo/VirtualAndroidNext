@@ -29,7 +29,9 @@
 // vCPUs started, kernel bits and kicks, a timer each, TLB shootdowns while
 // vCPU 1 runs guest code on the engine) three times in the process; after
 // the first run the process's mapped memory (Linux: VmSize; Darwin: the
-// virtual size) grows by less than 1 MiB over the other two (the host
+// accessible regions and the host's reservations, by their tag, but not
+// the allocator's regions) grows by less than 1 MiB over the other two,
+// and on Darwin the allocator's bytes in use by less than 1 MiB (the host
 // keeps each vCPU's stacks for later runs; not checked in a
 // ThreadSanitizer build, whose runtime maps state of its own for every new
 // thread).
@@ -105,6 +107,8 @@
 
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <malloc/malloc.h>
 #endif
 
 #ifdef __GLIBC__
@@ -323,17 +327,54 @@ int stall_test(van_kernel_host_options& o)
 // The image's SMP_* bits (tests/kernel_host/image.c)
 constexpr int64_t kSmpAll = 0xff;
 
-// The process's mapped memory: VmSize (Linux), the task's virtual size
-// (Darwin)
-uint64_t mapped()
+// The process's mapped memory: VmSize (Linux); on Darwin the task's
+// accessible regions and the kernel host's reservations without access
+// (VAN_KERNEL_HOST_DARWIN_VM_TAG; their size also to *reserved), not the
+// allocator's regions, whose size goes to *allocator (malloc reserves
+// gigabytes without access, untagged, and maps regions of 4 MiB in and at
+// times beside them as threads on other cores allocate: a run whose
+// threads ran elsewhere may add some)
+uint64_t mapped(uint64_t* allocator = nullptr, uint64_t* reserved = nullptr)
 {
 #ifdef __APPLE__
-    task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
-        return 0;
-    return info.virtual_size;
+    uint64_t total = 0, heap = 0, host = 0;
+    mach_vm_address_t at = 0;
+    for (;;) {
+        mach_vm_size_t size = 0;
+        vm_region_extended_info_data_t info{};
+        mach_msg_type_number_t count = VM_REGION_EXTENDED_INFO_COUNT;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &at, &size, VM_REGION_EXTENDED_INFO,
+                           reinterpret_cast<vm_region_info_t>(&info), &count, &object) != KERN_SUCCESS)
+            break;
+        if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+        switch (info.user_tag) {
+        case VM_MEMORY_MALLOC:
+        case VM_MEMORY_MALLOC_SMALL:
+        case VM_MEMORY_MALLOC_LARGE:
+        case VM_MEMORY_MALLOC_HUGE:
+        case VM_MEMORY_MALLOC_TINY:
+        case VM_MEMORY_MALLOC_LARGE_REUSABLE:
+        case VM_MEMORY_MALLOC_LARGE_REUSED:
+        case VM_MEMORY_MALLOC_NANO:
+        case VM_MEMORY_MALLOC_MEDIUM:
+            heap += size;
+            break;
+        case VAN_KERNEL_HOST_DARWIN_VM_TAG:
+            host += size;
+            total += size;
+            break;
+        default:
+            if (info.protection != VM_PROT_NONE) total += size;
+        }
+        at += size;
+    }
+    if (allocator) *allocator = heap;
+    if (reserved) *reserved = host;
+    return total;
 #else
+    if (allocator) *allocator = 0;
+    if (reserved) *reserved = 0;
     uint64_t kib = 0;
     if (FILE* f = std::fopen("/proc/self/status", "r")) {
         char line[256];
@@ -342,6 +383,20 @@ uint64_t mapped()
         std::fclose(f);
     }
     return kib << 10;
+#endif
+}
+
+// The allocator's bytes in use: on Darwin every zone's (the regions above
+// are not counted); 0 on Linux, whose VmSize has malloc's growth (its
+// large blocks are mappings of their own, the rest the heap's break)
+uint64_t allocated()
+{
+#ifdef __APPLE__
+    malloc_statistics_t st{};
+    malloc_zone_statistics(nullptr, &st);
+    return st.size_in_use;
+#else
+    return 0;
 #endif
 }
 
@@ -379,24 +434,52 @@ int smp_test(van_kernel_host_options& o)
 // The smp mode three times in the process: after the first run, the
 // process's mapped memory grows by less than 1 MiB over the next two (the
 // host keeps each vCPU's stacks for later runs; a carrier's signal stack
-// made anew in each run is 4 x 320 KiB a run)
+// made anew in each run is 4 x 320 KiB a run), and on Darwin the
+// allocator's bytes in use by less than kAllocatedGrowth; the Darwin
+// host's window is among the mapped memory (its tag); neither bound
+// under ThreadSanitizer
+#ifndef VAN_TEST_TSAN
+constexpr uint64_t kAllocatedGrowth = 1ull << 20;
+#endif
 int smp_runs_test(van_kernel_host_options& o)
 {
-    uint64_t first = 0;
+    uint64_t first = 0, first_in_use = 0;
     for (int run = 1; run <= 3; run++) {
         if (smp_test(o)) return 1;
-        const uint64_t now = mapped();
-        std::fprintf(stderr, "run %d: mapped memory %llu KiB\n", run, static_cast<unsigned long long>(now >> 10));
-        if (run == 1) first = now;
+        uint64_t heap = 0, reserved = 0;
+        const uint64_t now = mapped(&heap, &reserved);
+        const uint64_t in_use = allocated();
+        std::fprintf(stderr, "run %d: mapped memory %llu KiB", run, static_cast<unsigned long long>(now >> 10));
+        if (reserved)
+            std::fprintf(stderr, " (the host's reservations %llu KiB)", static_cast<unsigned long long>(reserved >> 10));
+        if (heap)
+            std::fprintf(stderr, "; the allocator's regions %llu KiB, not counted, %llu KiB in use",
+                         static_cast<unsigned long long>(heap >> 10), static_cast<unsigned long long>(in_use >> 10));
+        std::fprintf(stderr, "\n");
+#ifdef __APPLE__
+        if (!reserved) {
+            std::fprintf(stderr, "FAIL: no region with the host's tag %d (its window)\n", VAN_KERNEL_HOST_DARWIN_VM_TAG);
+            return 1;
+        }
+#endif
+        if (run == 1) {
+            first = now;
+            first_in_use = in_use;
+        }
 #ifndef VAN_TEST_TSAN  // ThreadSanitizer maps state of its own for every new thread
         else if (now > first + (1ull << 20)) {
             std::fprintf(stderr, "FAIL: the runs after the first mapped %lld KiB more\n",
                          static_cast<long long>((static_cast<int64_t>(now) - static_cast<int64_t>(first)) >> 10));
             return 1;
+        } else if (in_use > first_in_use + kAllocatedGrowth) {
+            std::fprintf(stderr, "FAIL: the runs after the first left %lld KiB more allocated\n",
+                         static_cast<long long>((static_cast<int64_t>(in_use) - static_cast<int64_t>(first_in_use)) >> 10));
+            return 1;
         }
 #endif
     }
     (void)first;
+    (void)first_in_use;
     return 0;
 }
 

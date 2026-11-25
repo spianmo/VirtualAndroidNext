@@ -59,7 +59,10 @@
 # requires its "Displayed com.android.htmlviewer" within 20 s, no ANR of
 # HTML Viewer or WebView (am_anr) in the 15 s after, and, with --vkprobe
 # (a guest build of tests/guest/vkprobe.c; default VAN_TEST_VKPROBE),
-# vkEnumerateInstanceVersion answered within 1 s; it reports every check
+# vkEnumerateInstanceVersion answered within 1 s; until HTML Viewer's stop
+# WebView's sandboxed renderer started, and logcat has no "Sanity checks
+# are failing" (Chromium's seccomp Trap handler, kernel/README.md), no
+# death of HTML Viewer or the renderer and no tombstone of either; it reports every check
 # that failed (without --vkprobe it says the probe was skipped) and
 # leaves HTML Viewer stopped. A hung WebView fails a different leg at
 # each multiplier: Android's input ANR comes 5 s times the multiplier
@@ -460,7 +463,12 @@ fi
 # WebView: Settings' third-party licences are an HTML Viewer activity, a
 # WebView. The guest's Vulkan driver (ro.hardware.vulkan) would send its
 # first call to a renderer without Vulkan and wait forever (WebView's GPU
-# thread at startup, then an ANR of the app); images/README.md.
+# thread at startup, then an ANR of the app); images/README.md. Its
+# renderer runs in Chromium's seccomp sandbox, whose Trap handler checks
+# the SIGSYS it gets ("Sanity checks are failing after receiving SIGSYS"
+# when the signal's address is not the system call's: kernel/README.md):
+# until the app is stopped, the renderer starts, neither it nor HTML
+# Viewer dies and no tombstone of either is written.
 webview=()
 # a bug report holds SurfaceFlinger: none may run while the app starts
 wait_bugreports
@@ -496,13 +504,23 @@ if [ -n "$vkprobe" ]; then
 			webview+=("vkEnumerateInstanceVersion did not answer within 1 s: ${probe:-no output}")
 	fi
 fi
+# the logcat of the app's run, before its stop (a file: grep -q's early
+# exit must not end a writer)
+tail -c +$((from + 1)) "$logs/logcat.log" | tr -d '\r' >"$scratch/webview-logcat.txt"
+renderer='com\.(google\.)?android\.webview:sandboxed_process'
+grep -a -q -E "ActivityManager: Start proc [0-9]+:$renderer" "$scratch/webview-logcat.txt" ||
+	webview+=("WebView's sandboxed renderer did not start")
+bad=$(grep -a -E "Sanity checks are failing|ActivityManager: Process (com\.android\.htmlviewer|$renderer)[^ ]* \(pid [0-9]+\) has died|F DEBUG   : Cmdline: .*(htmlviewer|webview|sandboxed_process)" \
+	"$scratch/webview-logcat.txt" | sed -n 1,3p || true)
+[ -z "$bad" ] || webview+=("the renderer or HTML Viewer failed: $(printf '%s' "$bad" | tr '\n' '|')")
 adb 'am force-stop com.android.htmlviewer; am force-stop com.android.settings' >/dev/null
 responsive
 if [ ${#webview[@]} -gt 0 ]; then
 	printf 'android-boot-test: webview: %s\n' "${webview[@]}" >&2
 	fail "webview: ${#webview[@]} of the checks failed"
 fi
-echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s" \
+echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s," \
+	"the sandboxed renderer started, no SIGSYS sanity failure, death or tombstone of it or HTML Viewer" \
 	"(multiplier $hw_timeout_multiplier: the input ANR would come after $((5 * (hw_timeout_multiplier > 0 ? hw_timeout_multiplier : 1))) s);" \
 	"vkprobe: ${probe#vkprobe: }"
 

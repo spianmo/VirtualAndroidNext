@@ -100,6 +100,17 @@
         }
       }
     },
+    "%@ is off for this app in iOS Settings: the fingerprint button touches nothing" : {
+      "comment" : "Face ID or Touch ID",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 App 的 %@ 已在 iOS“设置”中关闭：指纹按钮不触碰传感器"
+          }
+        }
+      }
+    },
     "%@ of %@" : {
       "comment" : "Download progress: received of total",
       "localizations" : {
@@ -118,6 +129,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ / %2$@ 已用"
+          }
+        }
+      }
+    },
+    "%@ s" : {
+      "comment" : "Seconds with one decimal",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ s"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 秒"
           }
         }
       }
@@ -869,17 +898,6 @@
         }
       }
     },
-    "Always on" : {
-      "comment" : "Device features: a feature without a switch",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终开启"
-          }
-        }
-      }
-    },
     "An app of the same name with another signature is installed in Android: uninstall it first." : {
       "comment" : "APK install",
       "localizations" : {
@@ -942,6 +960,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 应用"
+          }
+        }
+      }
+    },
+    "Android asks for your fingerprint" : {
+      "comment" : "Face ID or Touch ID's reason when Android asks for a fingerprint",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 请求你的指纹"
           }
         }
       }
@@ -1044,6 +1073,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 不允许本应用读取此文件夹（其他应用的数据）。"
+          }
+        }
+      }
+    },
+    "Android enrols a fingerprint" : {
+      "comment" : "Face ID or Touch ID's reason when Android's Settings enrol a fingerprint",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在录入指纹"
           }
         }
       }
@@ -1155,24 +1195,24 @@
         }
       }
     },
-    "Android's Wi-Fi reaches the internet through this %@'s connection. Where Google cannot be reached, Android marks the Wi-Fi as limited; it works all the same. Off: Android has no network." : {
+    "Android's Wi-Fi reaches the internet through this %@'s connection. Its captive portal detection is off, so the Wi-Fi validates and stays connected also where Google cannot be reached. Off: Android has no network." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。在无法访问 Google 的地方，Android 会把 Wi-Fi 标为受限，但照常可用。关闭后，Android 没有网络。"
+            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。它的强制门户检测已关闭，因此在无法访问 Google 的地方，Wi-Fi 也能通过验证并保持连接。关闭后，Android 没有网络。"
           }
         }
       }
     },
-    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness." : {
+    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness. Off: Android's sensors stay at rest, and iOS does not ask for Motion & Fitness." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。"
+            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。关闭后，Android 的传感器保持静止，iOS 也不会询问“运动与健身”。"
           }
         }
       }
@@ -1231,13 +1271,13 @@
         }
       }
     },
-    "Android's sound plays on this %@, as its other apps' does." : {
+    "Android's sound plays on this %@, as its other apps' does. Off: Android's sound does not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。"
+            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。关闭后，Android 的声音不会播放。"
           }
         }
       }
@@ -1253,13 +1293,13 @@
         }
       }
     },
-    "Android's vibrations play as this %@'s haptics." : {
+    "Android's vibrations play as this %@'s haptics, its keyboard's key presses as taps. Off: they do not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的振动由此 %@ 的触感引擎播放。"
+            "value" : "Android 的振动由此 %@ 的触感引擎播放，其键盘的按键为轻触。关闭后，振动不会播放。"
           }
         }
       }
@@ -2442,6 +2482,28 @@
         }
       }
     },
+    "Face ID automatically" : {
+      "comment" : "Device features: a switch (Face ID devices)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动使用面容 ID"
+          }
+        }
+      }
+    },
+    "Face ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置面容 ID"
+          }
+        }
+      }
+    },
     "Failed" : {
       "comment" : "The guest's state",
       "localizations" : {
@@ -2681,6 +2743,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐藏 iOS 键盘"
+          }
+        }
+      }
+    },
+    "Hold the power key" : {
+      "comment" : "Power menu: the guest's power key held 1.2 s (Android's power menu)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold the power key"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长按电源键"
           }
         }
       }
@@ -3149,6 +3229,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新设备数据"
+          }
+        }
+      }
+    },
+    "No Face ID or Touch ID on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 没有面容 ID 或触控 ID"
           }
         }
       }
@@ -4351,6 +4442,24 @@
         }
       }
     },
+    "Since the start: Android's vibrations this %@'s haptics played and the seconds of Android's sound its speaker played." : {
+      "comment" : "Guest settings; the host device's model",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Since the start: Android's vibrations this %@'s haptics played and the seconds of Android's sound its speaker played."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自本次启动以来，此 %@ 的触感反馈播放的 Android 振动次数，以及其扬声器播放 Android 声音的秒数。"
+          }
+        }
+      }
+    },
     "Size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4399,6 +4508,24 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "排序方式"
+          }
+        }
+      }
+    },
+    "Sound played" : {
+      "comment" : "Guest settings: the seconds of the guest's sound the host's speaker played",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sound played"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已播放声音"
           }
         }
       }
@@ -5384,6 +5511,28 @@
         }
       }
     },
+    "Touch ID automatically" : {
+      "comment" : "Device features: a switch (Touch ID devices)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动使用触控 ID"
+          }
+        }
+      }
+    },
+    "Touch ID is not set up on this %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %@ 尚未设置触控 ID"
+          }
+        }
+      }
+    },
     "Touch and hold for Recents" : {
       "comment" : "The Home key's hint (accessibility)",
       "extractionState" : "manual",
@@ -5577,6 +5726,24 @@
         }
       }
     },
+    "Vibrations" : {
+      "comment" : "Guest settings: the guest's vibrations the host's haptics played",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vibrations"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "振动次数"
+          }
+        }
+      }
+    },
     "Virtual device" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5657,6 +5824,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调高音量"
+          }
+        }
+      }
+    },
+    "When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) while its screen is open, Face ID comes up by itself: a face that passes touches the sensor with your finger, one that does not with another. Off: only the screen's fingerprint button touches it." : {
+      "comment" : "Device features: Face ID automatically's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 屏幕打开时，若 Android 请求指纹（锁屏、应用、设置中的录入），面容 ID 会自动弹出：面容验证通过即用你的手指触碰传感器，未通过则用另一根手指。关闭后：只有屏幕上的指纹按钮会触碰它。"
+          }
+        }
+      }
+    },
+    "When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) while its screen is open, Touch ID comes up by itself: a fingerprint that passes touches the sensor with your finger, one that does not with another. Off: only the screen's fingerprint button touches it." : {
+      "comment" : "Device features: Touch ID automatically's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 屏幕打开时，若 Android 请求指纹（锁屏、应用、设置中的录入），触控 ID 会自动弹出：指纹验证通过即用你的手指触碰传感器，未通过则用另一根手指。关闭后：只有屏幕上的指纹按钮会触碰它。"
           }
         }
       }

@@ -97,6 +97,14 @@ int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
 			    char *error, size_t error_size);
 
 /*
+ * On Darwin the host's reservations without access (each window and the
+ * parts of it reserved again) carry this VM tag,
+ * VM_MEMORY_APPLICATION_SPECIFIC_1 ("Application Specific 1" in vmmap),
+ * so a count of the process's regions can tell them from the allocator's
+ */
+#define VAN_KERNEL_HOST_DARWIN_VM_TAG 240
+
+/*
  * Asks the running kernel to stop (any thread): every vCPU parks at its
  * next idle wait, engine run or timer change, where it holds no host
  * lock, and once all of them are parked at once each leaves the kernel

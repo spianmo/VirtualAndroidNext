@@ -19,7 +19,9 @@
 // (GuestCompositionPlace). While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
 // bundle. Closing leaves a running guest running; the Device tab opens it
-// again.
+// again. While it is up with no sheet, alert or ADB approval prompt over it
+// and the app is active, the guest's fingerprint requests may bring up
+// Face ID (GuestFingerprintAuto).
 import SwiftUI
 import UIKit
 
@@ -27,6 +29,7 @@ struct GuestScreen: View {
     @EnvironmentObject private var session: GuestSession
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var shared: ShareItem?
     @State private var message: String?
     @State private var keyboard = false
@@ -66,7 +69,15 @@ struct GuestScreen: View {
         .defersSystemGestures(on: .all)
         .guestPortraitLock(iconAngle: $iconAngle, unlocked: settingsShown)
         .environmentObject(stats)
-        .onAppear { stats.session = session }
+        .onAppear {
+            stats.session = session
+            presence()
+        }
+        .onDisappear { session.guestScreen(shown: false, phase: Self.phase(scenePhase)) }
+        .onChange(of: scenePhase) { _, _ in presence() }
+        .onChange(of: settingsShown) { _, _ in presence() }
+        .onChange(of: shared == nil) { _, _ in presence() }
+        .onChange(of: message == nil) { _, _ in presence() }
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
@@ -82,6 +93,22 @@ struct GuestScreen: View {
             Button("OK", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    /// Where Face ID automatically may ask: this screen with no sheet or
+    /// alert of its own over it (the session adds ADB over the network's
+    /// approval prompt, which UIKit presents over it), and the
+    /// application's phase
+    private func presence() {
+        session.guestScreen(shown: !settingsShown && shared == nil && message == nil, phase: Self.phase(scenePhase))
+    }
+
+    private static func phase(_ phase: ScenePhase) -> GuestAppPhase {
+        switch phase {
+        case .active: .active
+        case .inactive: .inactive
+        default: .background
         }
     }
 
@@ -152,7 +179,9 @@ struct GuestScreen: View {
                         enabled: session.phase == .running) { keyboard.toggle() },
          GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
                         label: "Touch the fingerprint sensor",
-                        enabled: session.phase == .running) { GuestFingerprint.touch(session) }]
+                        enabled: session.phase == .running) {
+                            if let refused = GuestFingerprint.touch(session) { message = refused }
+                        }]
     }
 
     /// The composition, at the display's bottom or (the Android keyboard)
@@ -217,6 +246,8 @@ struct GuestScreen: View {
         switch action {
         case .powerKey:
             session.press(GuestKeys.power)
+        case .holdPowerKey:
+            session.hold(GuestKeys.power, seconds: 1.2)
         case .restart:
             settingsShown = false
             // the session holds the restart: it goes on if this screen closes

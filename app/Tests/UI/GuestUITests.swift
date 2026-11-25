@@ -5,10 +5,12 @@
 // environment has VAN_UI_GUEST=1 (xcodebuild TEST_RUNNER_VAN_UI_GUEST=1:
 // scripts/test.sh --simulator-only with a guest image,
 // scripts/device-ui-test.sh), which needs a build with the guest's
-// frameworks for its SDK and the image in the app's store. Elements are
-// found by their identifiers, never by a title (the app is localized;
-// VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild, runs the app
-// in another language, such as zh-Hans).
+// frameworks for its SDK and the image in the app's store; on an iPhone
+// its current keyboard one of Apple's (XCUITest types nothing on a
+// keyboard extension: the field keeps its hint where "android" is typed).
+// Elements are found by their identifiers, never by a title (the app is
+// localized; VAN_UI_LANGUAGE, TEST_RUNNER_VAN_UI_LANGUAGE for xcodebuild,
+// runs the app in another language, such as zh-Hans).
 //
 // As a user starts it (every instance's keyboard never chosen first:
 // -VANForgetKeyboards; then the Device features card's Keyboard set to the
@@ -168,8 +170,12 @@ final class GuestUITests: XCTestCase {
         XCTAssertGreaterThan(before, 0.2, "the launcher on the display (lit share \(before))")
         let placed = openPanel(app).frame
         tapPower(app, "guest.close")
+        // the Device tab's button is in the hierarchy under the guest
+        // screen: tapped once the screen's dismissal left it hittable
         let show = app.buttons["device.show"]
-        XCTAssertTrue(show.waitForExistence(timeout: 20), "Show Android")
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true && isHittable == true"),
+                                                 object: show)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 20), .completed, "Show Android, hittable")
         show.tap()
         XCTAssertTrue(display.waitForExistence(timeout: 20), "the display again")
         Thread.sleep(forTimeInterval: 2)

@@ -4,22 +4,30 @@
 // on macOS and in the Simulator, without a guest: the sensor ids are
 // van/vm.h's; iOS's axes and units as Android's (acceleration = -iOS x g,
 // kPa x 10 = hPa, the synthetic gravity of each physical orientation, the
-// legacy orientation's degrees); NV12 to NV21 (the padding dropped, U and
-// V swapped); the synthetic camera's frame (its bars decode to the colours
+// legacy orientation's degrees); the camera list's orientations (90 for
+// each); NV12 to NV21 (the padding dropped, U and V swapped); the
+// synthetic camera's frame (its bars decode to the colours
 // the UI test looks for) and its frames pushed after the guest's start and
 // none after its stop; the ring adapters (S16 interleaved to float with
-// silence for what the ring lacks; the microphone's tone); the decision
-// before a boot (what to ask, the plan, the fingerprint's finger); the
-// van_vm_host a plan makes (module VanVMTypes: van/vm.h's types) and its
-// callbacks reaching the bridges, everything off after stopAll(), the
-// start's keyboard in it (van/vm.h's values; the default while none was
-// chosen); the battery's and the location's conversions; the haptics' pulse and the
-// guest's vibrations through van_vm_host.vibrate to them on the main
-// queue, only while the runs are open and in the foreground, a vibration
-// still playing stopped once at the runs' end and in the background; the
-// per-instance switches and keyboard in settings.json (none stored by
-// default, an unknown one dropped alone, the top-level `keyboards` of
-// earlier builds read into the devices); a bounded await.
+// silence for what the ring lacks; the microphone's tone; the Simulator's
+// microphone at real time by the host's clock, also when timer fires
+// coalesce, and after a stall only its last 100 ms); the decision
+// before a boot (what to ask, the plan, the fingerprint's finger; the
+// Speaker, Motion and Vibration switches off); the van_vm_host a plan
+// makes (module VanVMTypes: van/vm.h's types) and its callbacks reaching
+// the bridges, everything off after stopAll(), the switches' offs in it,
+// the start's keyboard in it (van/vm.h's values; the default while none
+// was chosen); the battery's and the location's conversions; the haptics'
+// pulse (a vibration under 30 ms a transient, else continuous), the
+// transients' rate limit (one within 15 ms of the last played one
+// dropped, by a test clock) and
+// the guest's vibrations through van_vm_host.vibrate to them on the main
+// queue, only while the runs are open, with the vibration in the plan and
+// in the foreground, a vibration still playing stopped once at the runs'
+// end and in the background; the per-instance switches and keyboard in
+// settings.json (none stored by default, an unknown one dropped alone,
+// the top-level `keyboards` of earlier builds read into the devices); a
+// bounded await.
 import AVFoundation
 import CoreLocation
 import Foundation
@@ -82,6 +90,24 @@ private final class LineLog {
     var lines: [String] = []
 }
 
+/// The haptics' clock in a test (ns): moved by hand
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t: UInt64 = 100_000_000_000
+
+    var now: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return t
+    }
+
+    func advance(ms: UInt64) {
+        lock.lock()
+        t += ms * 1_000_000
+        lock.unlock()
+    }
+}
+
 private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
     let end = Date().addingTimeInterval(timeout)
     while Date() < end {
@@ -95,7 +121,7 @@ private let synthetic = GuestCameraInfo(facing: .back, orientation: 90, sizes: C
                                         name: "synthetic")
 private let realBack = GuestCameraInfo(facing: .back, orientation: 90, sizes: CameraBridge.sizes, synthetic: false,
                                        name: "back")
-private let realFront = GuestCameraInfo(facing: .front, orientation: 270, sizes: CameraBridge.sizes, synthetic: false,
+private let realFront = GuestCameraInfo(facing: .front, orientation: 90, sizes: CameraBridge.sizes, synthetic: false,
                                         name: "front")
 
 final class GuestBridgesTests: XCTestCase {
@@ -146,23 +172,68 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(MotionBridge.gravity(.unknown), [0, g, 0])
     }
 
-    /// Core Motion's identity attitude (x magnetic north, z up; the phone
-    /// flat, its top to the west): Android's azimuth 270, pitch 0, roll 0
+    /// Core Motion's attitude (device to its reference frame: x magnetic
+    /// north, y west, z up) of a phone whose top points to `heading`
+    /// (degrees clockwise from north), raised by `pitch` degrees, its right
+    /// edge level; and the gravity it reads (in g, the device's axes)
+    private static func attitude(heading: Double, pitch: Double) -> (q: SIMD4<Double>, gravity: SIMD3<Double>) {
+        let h = heading * .pi / 180, p = pitch * .pi / 180
+        // the device's axes in east, north, up
+        let x = SIMD3(cos(h), -sin(h), 0)
+        let y = SIMD3(sin(h) * cos(p), cos(h) * cos(p), sin(p))
+        let z = simd_cross(x, y)
+        let nwu = { (v: SIMD3<Double>) in SIMD3(v.y, -v.x, v.z) }
+        let q = simd_quatd(simd_double3x3(columns: (nwu(x), nwu(y), nwu(z))))
+        return (SIMD4(q.imag.x, q.imag.y, q.imag.z, q.real), -SIMD3(x.z, y.z, z.z))
+    }
+
+    /// Android's orientation (azimuth, pitch, roll) of the phone flat with
+    /// its top to the west (Core Motion's identity: 270, 0, 0), to the
+    /// north (0) and turned clockwise to the east (90); of one tilted 60
+    /// degrees with its top to the west (270, -60, 0), also when its
+    /// attitude comes the other way round (conjugated), which only its
+    /// gravity tells apart
     func testOrientationDegrees() {
-        let q = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0, 1), gravity: SIMD3(0, 0, -1))
-        let o = MotionBridge.orientationDegrees(q)
-        XCTAssertEqual(o[0], 270, accuracy: 0.01)
-        XCTAssertEqual(o[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o[2], 0, accuracy: 0.01)
-        // the same attitude given the other way round: the gravity decides
-        let flipped = MotionBridge.androidRotation(attitude: SIMD4(0, 0, 0.7071068, 0.7071068),
-                                                   gravity: SIMD3(0, 0, -1))
-        let o2 = MotionBridge.orientationDegrees(flipped)
-        XCTAssertEqual(o2[1], 0, accuracy: 0.01)
-        XCTAssertEqual(o2[2], 0, accuracy: 0.01)
+        func degrees(_ a: SIMD4<Double>, _ g: SIMD3<Double>) -> [Float] {
+            MotionBridge.orientationDegrees(MotionBridge.androidRotation(attitude: a, gravity: g))
+        }
+        func check(_ o: [Float], _ want: [Float], _ what: String) {
+            XCTAssertEqual(o[0], want[0], accuracy: 0.05, "\(what): azimuth \(o)")
+            XCTAssertEqual(o[1], want[1], accuracy: 0.05, "\(what): pitch \(o)")
+            XCTAssertEqual(o[2], want[2], accuracy: 0.05, "\(what): roll \(o)")
+        }
+        check(degrees(SIMD4(0, 0, 0, 1), SIMD3(0, 0, -1)), [270, 0, 0], "identity")
+        for (heading, azimuth) in [(0.0, Float(0)), (90, 90), (180, 180), (270, 270)] {
+            let a = Self.attitude(heading: heading, pitch: 0)
+            let o = degrees(a.q, a.gravity)
+            XCTAssertEqual(min(abs(o[0] - azimuth), 360 - abs(o[0] - azimuth)), 0, accuracy: 0.05,
+                           "flat, top to \(heading): azimuth \(o)")
+        }
+        let tilted = Self.attitude(heading: 270, pitch: 60)
+        check(degrees(tilted.q, tilted.gravity), [270, -60, 0], "tilted")
+        let conjugated = SIMD4(-tilted.q.x, -tilted.q.y, -tilted.q.z, tilted.q.w)
+        // the conjugate's up (its matrix's third row) is against the gravity here
+        let m = simd_matrix3x3(simd_quatd(ix: conjugated.x, iy: conjugated.y, iz: conjugated.z, r: conjugated.w))
+        XCTAssertLessThan(simd_dot(SIMD3(m.columns.0.z, m.columns.1.z, m.columns.2.z), -tilted.gravity), 0)
+        check(degrees(conjugated, tilted.gravity), [270, -60, 0], "tilted, conjugated")
     }
 
     // ---- the camera ----
+
+    /// The camera list's orientations: the iPhone's back and front cameras
+    /// at 90 (both deliver their buffers turned alike; the front at 270
+    /// showed its preview upside down), the synthetic camera at 90; a host
+    /// without camera hardware (macOS, the Simulator) lists it alone
+    func testCameraListOrientations() {
+        XCTAssertEqual(CameraBridge.info(.back), realBack)
+        XCTAssertEqual(CameraBridge.info(.front), realFront)
+        XCTAssertEqual(CameraBridge.info(.synthetic), synthetic)
+        for kind in CameraBridge.Kind.allCases {
+            XCTAssertEqual(CameraBridge.info(kind).orientation, 90, "\(kind)")
+        }
+        XCTAssertEqual(CameraBridge.info(.front).facing, .front)
+        XCTAssertEqual(CameraBridge(output: GuestSinkBox()).available, [synthetic])
+    }
 
     /// The rows without their padding, U and V swapped
     func testNV12ToNV21() {
@@ -299,6 +370,56 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual((0..<8).map { both[$0] }, [0.5, -0.5, 0, 0, 0, 0, 0, 0])
     }
 
+    /// The engines a stream's change touches: its own direction's only;
+    /// both when the session's category changes (the microphone starts or
+    /// stops recording) or nothing is wanted
+    func testEngineChange() {
+        typealias C = AudioBridge.EngineChange
+        let s48 = AudioBridge.Stream(rate: 48000, channels: 2), s44 = AudioBridge.Stream(rate: 44100, channels: 2)
+        let m48 = AudioBridge.Stream(rate: 48000, channels: 1)
+        func change(_ running: (AudioBridge.Stream?, AudioBridge.Stream?), _ records: Bool,
+                    _ want: (AudioBridge.Stream?, AudioBridge.Stream?), _ wantRecords: Bool) -> C {
+            AudioBridge.engineChange(running: running, records: records, want: want, wantRecords: wantRecords)
+        }
+        // the guest's sounds start and stop the speaker while the microphone records: it runs on
+        XCTAssertEqual(change((nil, m48), true, (s48, m48), true), C(startSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (nil, m48), true), C(stopSpeaker: true))
+        XCTAssertEqual(change((s48, m48), true, (s44, m48), true), C(stopSpeaker: true, startSpeaker: true))
+        // the microphone stops or starts recording while the speaker plays: the category changes
+        XCTAssertEqual(change((s48, m48), true, (s48, nil), false), C(stopSpeaker: true, stopMic: true, startSpeaker: true))
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), true), C(stopSpeaker: true, startSpeaker: true, startMic: true))
+        // a synthetic microphone records nothing: neither direction touches the other
+        XCTAssertEqual(change((s48, nil), false, (s48, m48), false), C(startMic: true))
+        XCTAssertEqual(change((s48, m48), false, (nil, m48), false), C(stopSpeaker: true))
+        // the same streams: nothing; nothing wanted: everything stops
+        XCTAssertEqual(change((s48, m48), true, (s48, m48), true), C())
+        XCTAssertEqual(change((s48, m48), true, (nil, nil), false), C(stopSpeaker: true, stopMic: true))
+        XCTAssertEqual(change((nil, nil), false, (nil, nil), false), C())
+    }
+
+    /// The guest's sounds start and stop the speaker three times while the
+    /// microphone takes: the speaker's engine starts each time, the
+    /// microphone's (where it is the synthetic tone) once
+    func testSpeakerChangesKeepTheMicrophone() {
+        let box = GuestSinkBox()
+        box.sink = RecordingSink()
+        let audio = AudioBridge(output: box)
+        audio.setTakes(speaker: true, microphone: true)
+        audio.stream(.microphone, on: true, rate: 48000, channels: 1)
+        for _ in 0..<3 {
+            audio.stream(.speaker, on: true, rate: 48000, channels: 2)
+            audio.settle()
+            audio.stream(.speaker, on: false, rate: 0, channels: 0)
+            audio.settle()
+        }
+        let c = audio.counts
+        XCTAssertEqual(c.speakerStarts, 3)
+        if audio.microphoneSynthetic {
+            XCTAssertEqual(c.microphoneStarts, 1, "the microphone ran on")
+        }
+        audio.stopAllNow()
+    }
+
     /// The Simulator's microphone: a tone, every channel the same, its
     /// phase carried from one block to the next
     func testTone() {
@@ -318,21 +439,78 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(a.map { abs(Int($0)) }.max() ?? 0, 16383, accuracy: 2)
     }
 
+    /// The Simulator's microphone at real time by the host's clock: timer
+    /// fires that came late or coalesced under load still write every
+    /// frame due, in buffers of at most 20 ms, the tone continuous; a gap
+    /// past 100 ms writes the last 100 ms of it
+    func testSyntheticMicrophoneKeepsRealTime() {
+        let ms: UInt64 = 1_000_000
+        let start: UInt64 = 5_000 * ms
+        let mic = SyntheticMicrophone(rate: 48000, channels: 2, startNs: start)
+        var got: [Int16] = []
+        var sizes: [Int] = []
+        func tick(_ at: UInt64) -> Int {
+            mic.tick(nowNs: start + at * ms) { pcm, n in
+                got.append(contentsOf: UnsafeBufferPointer(start: pcm, count: n * 2))
+                sizes.append(n)
+                return n
+            }
+        }
+        XCTAssertEqual(tick(0), 0, "nothing due at the start")
+        XCTAssertEqual(tick(20), 960)
+        // three fires coalesced into one at 80 ms
+        XCTAssertEqual(tick(80), 2880, "every frame due since the last")
+        XCTAssertEqual(tick(80), 0)
+        XCTAssertEqual(tick(100), 960)
+        XCTAssertEqual(got.count / 2, 4800, "100 ms of frames at 100 ms")
+        XCTAssertLessThanOrEqual(sizes.max() ?? 0, 960, "buffers of at most 20 ms")
+        // the tone continuous across the buffers (300 Hz at 0.1 of full scale: a step of at most 129)
+        let left = stride(from: 0, to: got.count, by: 2).map { Int(got[$0]) }
+        XCTAssertLessThanOrEqual(zip(left, left.dropFirst()).map { abs($1 - $0) }.max() ?? 0, 130)
+        XCTAssertEqual(left.map(abs).max() ?? 0, 3276, accuracy: 2)
+        // a stall of 1 s: the last 100 ms of it, the rest dropped
+        XCTAssertEqual(tick(1100), 4800)
+        XCTAssertEqual(mic.dropped, 43200)
+        XCTAssertEqual(tick(1120), 960, "real time again after it")
+    }
+
     // ---- the decision before a boot ----
 
-    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided)
-    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted)
+    private let undecided = GuestPermissionSnapshot(camera: .undecided, microphone: .undecided, location: .undecided,
+                                                    motion: .undecided)
+    private let granted = GuestPermissionSnapshot(camera: .granted, microphone: .granted, location: .granted,
+                                                  motion: .granted)
+    /// An iPhone's: two cameras; accelerometer, gyroscope, magnetometer and
+    /// barometer, which needs Motion & Fitness
+    private let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111,
+                                               pressureNeedsPermission: true)
 
     func testDecisionAsksOnlyWhatIsOnAndUndecided() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
-        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone), [.camera, .microphone, .location])
+        XCTAssertEqual(GuestPeripheralDecision.requests(all, undecided, iphone),
+                       [.camera, .microphone, .location, .motion])
         XCTAssertEqual(GuestPeripheralDecision.requests(all, granted, iphone), [])
         var off = GuestPeripheralSwitches()
         off.camera = false
         off.microphone = false
         off.location = false
-        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [])
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, iphone), [.motion],
+                       "the barometer's Motion & Fitness: Motion is on")
+        var still = off
+        still.motion = false
+        XCTAssertEqual(GuestPeripheralDecision.requests(still, undecided, iphone), [],
+                       "Motion off: no Motion & Fitness prompt")
+        var silent = GuestPeripheralSwitches()
+        silent.speaker = false
+        silent.vibration = false
+        XCTAssertEqual(GuestPeripheralDecision.requests(silent, undecided, iphone),
+                       [.camera, .microphone, .location, .motion], "the speaker and the vibration need no permission")
+        var motionDenied = undecided
+        motionDenied.motion = .denied
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, motionDenied, iphone), [])
+        var noBarometer = iphone
+        noBarometer.sensors &= ~GuestSensor.pressure.bit
+        XCTAssertEqual(GuestPeripheralDecision.requests(off, undecided, noBarometer), [])
         // the Simulator: a synthetic camera and microphone need no permission
         var simulator = GuestHostCapabilities(cameras: [synthetic], sensors: GuestSensor.acceleration.bit)
         simulator.microphoneSynthetic = true
@@ -343,26 +521,36 @@ final class GuestBridgesTests: XCTestCase {
     }
 
     func testDecisionPlans() {
-        let iphone = GuestHostCapabilities(cameras: [realBack, realFront], sensors: 0b1000_0111)
         let all = GuestPeripheralSwitches()
         let full = GuestPeripheralDecision.plan(all, granted, iphone)
         XCTAssertEqual(full.cameras, [realBack, realFront])
-        XCTAssertTrue(full.microphone && full.speaker && full.location && full.network)
+        XCTAssertTrue(full.microphone && full.speaker && full.location && full.network && full.vibration)
         XCTAssertEqual(full.audioBits, 3)
         XCTAssertEqual(full.sensors, 0b1000_0111)
         XCTAssertTrue(full.notes.isEmpty)
 
-        // denied: no host camera (the guest's own test camera stays), silence, no fix
-        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied)
+        // denied: no host camera (the guest's own test camera stays), silence, no fix, no barometer
+        let denied = GuestPermissionSnapshot(camera: .denied, microphone: .denied, location: .denied, motion: .denied)
         let none = GuestPeripheralDecision.plan(all, denied, iphone)
         XCTAssertEqual(none.cameras, [])
         XCTAssertFalse(none.microphone)
         XCTAssertFalse(none.location)
         XCTAssertTrue(none.speaker)
         XCTAssertEqual(none.audioBits, 1)
-        XCTAssertEqual(none.notes.count, 3)
+        XCTAssertEqual(none.sensors, 0b0000_0111, "no barometer without Motion & Fitness")
+        XCTAssertEqual(none.notes.count, 4)
+        XCTAssertTrue(none.notes.contains { $0.hasPrefix("barometer: not allowed") })
         // unanswered counts as not allowed for this start
-        XCTAssertEqual(GuestPeripheralDecision.plan(all, undecided, iphone).cameras, [])
+        let unanswered = GuestPeripheralDecision.plan(all, undecided, iphone)
+        XCTAssertEqual(unanswered.cameras, [])
+        XCTAssertEqual(unanswered.sensors, 0b0000_0111)
+        // only the barometer depends on it
+        var noMotion = granted
+        noMotion.motion = .denied
+        let rest = GuestPeripheralDecision.plan(all, noMotion, iphone)
+        XCTAssertEqual(rest.sensors, 0b0000_0111)
+        XCTAssertEqual(rest.cameras, [realBack, realFront])
+        XCTAssertEqual(rest.notes, ["barometer: not allowed (Settings > Privacy > Motion & Fitness)"])
 
         // the switches off: nothing, however allowed
         var off = GuestPeripheralSwitches()
@@ -374,7 +562,43 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(quiet.cameras, [])
         XCTAssertFalse(quiet.microphone || quiet.location || quiet.network)
         XCTAssertTrue(quiet.notes.isEmpty)
-        XCTAssertEqual(quiet.sensors, 0b1000_0111, "the sensors have no switch")
+        XCTAssertEqual(quiet.sensors, 0b1000_0111, "Motion on: the sensors")
+        XCTAssertTrue(quiet.speaker && quiet.vibration)
+        XCTAssertEqual(quiet.audioBits, 1)
+        // Speaker, Motion and Vibration off too: paced silence, the sensors
+        // at rest (no barometer note however Motion & Fitness answered), no
+        // vibration played
+        off.speaker = false
+        off.motion = false
+        off.vibration = false
+        for permissions in [granted, denied, undecided] {
+            let nothing = GuestPeripheralDecision.plan(off, permissions, iphone)
+            XCTAssertEqual(nothing.sensors, 0)
+            XCTAssertFalse(nothing.speaker || nothing.vibration)
+            XCTAssertEqual(nothing.audioBits, 0)
+            XCTAssertTrue(nothing.notes.isEmpty, "\(nothing.notes)")
+            XCTAssertEqual(nothing.summary,
+                           "no host camera, no microphone, no speaker, no location, sensors at rest, no network, no vibration")
+        }
+        // each alone
+        var speakerOff = GuestPeripheralSwitches()
+        speakerOff.speaker = false
+        let mute = GuestPeripheralDecision.plan(speakerOff, granted, iphone)
+        XCTAssertFalse(mute.speaker)
+        XCTAssertEqual(mute.audioBits, 2, "the microphone without the speaker")
+        XCTAssertEqual(mute.sensors, 0b1000_0111)
+        var motionOff = GuestPeripheralSwitches()
+        motionOff.motion = false
+        let atRest = GuestPeripheralDecision.plan(motionOff, noMotion, iphone)
+        XCTAssertEqual(atRest.sensors, 0)
+        XCTAssertTrue(atRest.notes.isEmpty, "Motion off: no barometer note")
+        XCTAssertTrue(atRest.speaker && atRest.vibration && atRest.cameras.count == 2)
+        var vibrationOff = GuestPeripheralSwitches()
+        vibrationOff.vibration = false
+        let unfelt = GuestPeripheralDecision.plan(vibrationOff, granted, iphone)
+        XCTAssertFalse(unfelt.vibration)
+        XCTAssertEqual(unfelt.audioBits, 3)
+        XCTAssertEqual(unfelt.sensors, 0b1000_0111)
 
         // the Simulator: the synthetic camera and microphone without permissions
         var simulator = GuestHostCapabilities(cameras: [synthetic], sensors: GuestSensor.acceleration.bit)
@@ -383,7 +607,7 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(sim.cameras, [synthetic])
         XCTAssertTrue(sim.microphone)
         XCTAssertFalse(sim.location)
-        XCTAssertEqual(sim.summary, "camera synthetic, microphone, no location, 1 sensors, network")
+        XCTAssertEqual(sim.summary, "camera synthetic, microphone, speaker, no location, 1 sensors, network, vibration")
     }
 
     func testFingerprintFinger() {
@@ -391,6 +615,17 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(GuestPeripheralDecision.fingerprint(biometrics: true, passed: true, cancelled: false), 1)
         XCTAssertEqual(GuestPeripheralDecision.fingerprint(biometrics: true, passed: false, cancelled: false), 2)
         XCTAssertNil(GuestPeripheralDecision.fingerprint(biometrics: true, passed: false, cancelled: true))
+    }
+
+    /// The fingerprint button's check: the owner's finger at once only
+    /// where neither Face ID nor Touch ID is set up; a lockout asks for the
+    /// passcode, a refusal in iOS Settings touches nothing
+    func testFingerprintButtonCheck() {
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.available), .biometrics)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.lockedOut), .passcode)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.denied), .refused)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.notEnrolled), .atOnce)
+        XCTAssertEqual(GuestPeripheralDecision.fingerprintCheck(.none), .atOnce)
     }
 
     // ---- van_vm_host ----
@@ -440,6 +675,9 @@ final class GuestBridgesTests: XCTestCase {
         } else {
             XCTAssertEqual(bridges.motion.enabled, [:], "a sensor this host does not feed")
         }
+        // a sensor the plan does not offer (here: the gyroscope) is never fed
+        sensorEnable(host.opaque, GuestSensor.gyroscope.rawValue, 1, 20)
+        XCTAssertNil(bridges.motion.enabled[.gyroscope], "not in this start's plan")
         locationEnable(host.opaque, 1)
         XCTAssertTrue(bridges.location.isEnabled)
         audioStream(host.opaque, 0, 1, 48000, 2)
@@ -476,6 +714,48 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(GuestKeyboardChoice.android.vmValue, VAN_VM_KEYBOARD_GUEST.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.vmValue(nil), VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.allCases, [.ios, .android], "the pickers' order")
+    }
+
+    /// The switches' offs in the van_vm_host: no speaker in `audio`, no
+    /// sensors, `vibrate` still there (the runtime sets the guest's
+    /// vibrate_input_devices with it) and the haptics dropping what it
+    /// brings; the next start with the vibration plays again
+    @MainActor
+    func testSwitchedOffHost() throws {
+        var off = GuestPeripheralSwitches()
+        off.speaker = false
+        off.motion = false
+        off.vibration = false
+        let plan = GuestPeripheralDecision.plan(off, granted, iphone)
+        let bridges = GuestBridges()
+        bridges.begin(plan)
+        let host = bridges.makeHost(plan)
+        XCTAssertEqual(host.audio, 2, "the microphone alone")
+        XCTAssertEqual(host.sensors, 0)
+        XCTAssertNotNil(host.vibrate, "vibrate offered: the runtime still sets vibrate_input_devices")
+        let sensorEnable = try XCTUnwrap(host.sensor_enable)
+        sensorEnable(host.opaque, GuestSensor.acceleration.rawValue, 1, 20)
+        XCTAssertEqual(bridges.motion.enabled, [:], "no sensor fed")
+        let audioStream = try XCTUnwrap(host.audio_stream)
+        audioStream(host.opaque, 0, 1, 48000, 2)
+        XCTAssertNil(bridges.audio.streams.speaker, "no speaker: the guest plays to paced silence")
+        let haptics = bridges.haptics
+        let lines = LineLog()
+        haptics.onLog = { lines.lines.append($0) }
+        haptics.begin(playing: plan.vibration)
+        haptics.handle(durationMs: 300, amplitude: 200)
+        XCTAssertEqual(haptics.counts.played, 0)
+        XCTAssertEqual(haptics.counts.dropped, 1)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 0)
+        XCTAssertEqual(lines.lines, ["vibration 1: 300 ms at amplitude 200, continuous, dropped (switched off)"])
+        haptics.end()
+        XCTAssertEqual(haptics.bridge.counts.stops, 0, "nothing played, nothing stopped")
+        haptics.begin(playing: true)
+        haptics.handle(durationMs: 300, amplitude: 200)
+        XCTAssertEqual(haptics.counts.played, 1)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 1)
+        haptics.end()
+        bridges.stopAll()
     }
 
     // ---- battery, location, haptics ----
@@ -516,16 +796,91 @@ final class GuestBridgesTests: XCTestCase {
     func testHapticsPulse() {
         XCTAssertNil(HapticsBridge.pulse(durationMs: 0, amplitude: 255), "0 ms stops")
         XCTAssertNil(HapticsBridge.pulse(durationMs: 300, amplitude: 0), "amplitude 0 stops")
-        XCTAssertEqual(HapticsBridge.pulse(durationMs: 300, amplitude: 255), HapticsBridge.Pulse(duration: 0.3, intensity: 1))
+        XCTAssertNil(HapticsBridge.pulse(durationMs: 12, amplitude: 0), "amplitude 0 stops a short one too")
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 300, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .continuous, duration: 0.3, intensity: 1))
         XCTAssertEqual(HapticsBridge.pulse(durationMs: 60000, amplitude: 51),
-                       HapticsBridge.Pulse(duration: 30, intensity: 0.2))
+                       HapticsBridge.Pulse(kind: .continuous, duration: 30, intensity: 0.2))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: UInt32.max, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .continuous, duration: 30, intensity: 1), "until stopped: 30 s")
         XCTAssertEqual(HapticsBridge.pulse(durationMs: 10, amplitude: 4000)?.intensity, 1)
+        // shorter than 30 ms: a transient (LatinIME's key press is 12 ms
+        // at full amplitude), its intensity the amplitude's as well
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 12, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .transient, duration: 0.012, intensity: 1))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 1, amplitude: 51),
+                       HapticsBridge.Pulse(kind: .transient, duration: 0.001, intensity: 0.2))
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 29, amplitude: 128)?.kind, .transient)
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 30, amplitude: 128)?.kind, .continuous, "30 ms: continuous")
+        XCTAssertEqual(HapticsBridge.transientBelowMs, 30)
+        XCTAssertTrue((0...1).contains(HapticsBridge.transientSharpness))
+        XCTAssertTrue((0...1).contains(HapticsBridge.continuousSharpness))
         // on this host (no haptics hardware): counted, nothing fails
         let h = HapticsBridge()
-        h.vibrate(durationMs: 100, amplitude: 128)
+        XCTAssertEqual(h.vibrate(durationMs: 100, amplitude: 128), .played(.continuous))
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
         h.stop()
-        XCTAssertEqual(h.counts.vibrations, 1)
-        XCTAssertEqual(h.counts.stops, 1)
+        XCTAssertEqual(h.vibrate(durationMs: 0, amplitude: 0), .stopped)
+        let c = h.counts
+        XCTAssertEqual(c.vibrations, 2)
+        XCTAssertEqual(c.transients, 1)
+        XCTAssertEqual(c.stops, 2)
+        XCTAssertEqual(c.skipped, 0)
+        XCTAssertTrue(h.status.hasSuffix("vibrations=2 transient=1 continuous=1 skipped=0"), h.status)
+    }
+
+    /// The transients' rate limit: one that arrives within 15 ms of the
+    /// last played transient's start is dropped, a dropped one moves
+    /// nothing, a continuous vibration always plays and moves nothing
+    func testHapticsTransientGate() {
+        XCTAssertEqual(HapticsBridge.transientSpacingNs, 15_000_000)
+        let ms: UInt64 = 1_000_000
+        let t0: UInt64 = 10_000 * ms
+        var gate = HapticsBridge.TransientGate()
+        XCTAssertNil(gate.lastStart)
+        XCTAssertTrue(gate.admit(.transient, at: t0), "the first")
+        XCTAssertFalse(gate.admit(.transient, at: t0), "at the same time")
+        XCTAssertFalse(gate.admit(.transient, at: t0 + 10 * ms), "10 ms on")
+        XCTAssertTrue(gate.admit(.continuous, at: t0 + 11 * ms), "a continuous one within it plays")
+        XCTAssertEqual(gate.lastStart, t0, "and moves nothing")
+        XCTAssertFalse(gate.admit(.transient, at: t0 + 15 * ms - 1), "just under 15 ms on")
+        XCTAssertEqual(gate.lastStart, t0, "a dropped one moves nothing")
+        XCTAssertTrue(gate.admit(.transient, at: t0 + 15 * ms), "15 ms on")
+        XCTAssertEqual(gate.lastStart, t0 + 15 * ms)
+        XCTAssertTrue(gate.admit(.transient, at: t0 + 115 * ms), "a key press 100 ms later")
+        // a burst every 5 ms for 100 ms: one in each 15 ms (at 0, 15, ...)
+        var burst = HapticsBridge.TransientGate()
+        let played = (0..<20).filter { burst.admit(.transient, at: t0 + UInt64($0) * 5 * ms) }
+        XCTAssertEqual(played, [0, 3, 6, 9, 12, 15, 18])
+        // a clock that went back (never: monotonic) does not lock it
+        var back = HapticsBridge.TransientGate()
+        XCTAssertTrue(back.admit(.transient, at: t0))
+        XCTAssertTrue(back.admit(.transient, at: t0 - ms))
+    }
+
+    /// The bridge's own rate limit by the arrival of its calls (a test
+    /// clock): a fast typist's key presses do not queue; what it skips is
+    /// counted, and a continuous vibration plays within the 15 ms
+    func testHapticsTransientsRateLimited() {
+        let clock = TestClock()
+        let h = HapticsBridge(now: { clock.now })
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .skipped)
+        XCTAssertEqual(h.vibrate(durationMs: 300, amplitude: 200), .played(.continuous))
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 0, amplitude: 0), .stopped)
+        XCTAssertEqual(h.vibrate(durationMs: 20, amplitude: 100), .skipped, "10 ms after the transient")
+        clock.advance(ms: 5)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient), "15 ms after it")
+        for _ in 0..<100 { XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .skipped) }
+        clock.advance(ms: 100)
+        XCTAssertEqual(h.vibrate(durationMs: 12, amplitude: 255), .played(.transient))
+        let c = h.counts
+        XCTAssertEqual(c.vibrations, 4)
+        XCTAssertEqual(c.transients, 3)
+        XCTAssertEqual(c.skipped, 102)
+        XCTAssertEqual(c.stops, 1)
     }
 
     /// The guest's vibrations through van_vm_host.vibrate (the runtime's
@@ -604,9 +959,12 @@ final class GuestBridgesTests: XCTestCase {
     /// and amplitude (played, or dropped and why), then every 100th
     @MainActor
     func testHapticsLogTheFirstVibrations() throws {
-        let haptics = GuestBridges().haptics
+        let clock = TestClock()
+        let haptics = GuestHaptics(bridge: HapticsBridge(now: { clock.now }))
         let lines = LineLog()
+        let plays = PlayLog()
         haptics.onLog = { lines.lines.append($0) }
+        haptics.onPlay = { plays.counts.append($0) }
         haptics.handle(durationMs: 300, amplitude: 200)  // before the runs
         haptics.begin()
         haptics.handle(durationMs: 300, amplitude: 200)
@@ -614,18 +972,38 @@ final class GuestBridgesTests: XCTestCase {
         haptics.handle(durationMs: UInt32.max, amplitude: 255)
         haptics.setForeground(false)
         haptics.handle(durationMs: 40, amplitude: 10)
+        haptics.handle(durationMs: 12, amplitude: 255)
         haptics.setForeground(true)
+        // key presses: a transient, one 5 ms after it dropped, one 15 ms
+        // after the first played
+        haptics.handle(durationMs: 12, amplitude: 255)
+        clock.advance(ms: 5)
+        haptics.handle(durationMs: 12, amplitude: 255)
+        clock.advance(ms: 10)
+        haptics.handle(durationMs: 12, amplitude: 255)
         XCTAssertEqual(lines.lines, [
-            "vibration 1: 300 ms at amplitude 200, dropped (no run)",
-            "vibration 1: 300 ms at amplitude 200, played",
-            "vibration 2: until stopped at amplitude 255, played",
-            "vibration 3: 40 ms at amplitude 10, dropped (in the background)",
+            "vibration 1: 300 ms at amplitude 200, continuous, dropped (no run)",
+            "vibration 1: 300 ms at amplitude 200, continuous, played",
+            "vibration 2: until stopped at amplitude 255, continuous, played",
+            "vibration 3: 40 ms at amplitude 10, continuous, dropped (in the background)",
+            "vibration 4: 12 ms at amplitude 255, transient, dropped (in the background)",
+            "vibration 5: 12 ms at amplitude 255, transient, played",
+            "vibration 6: 12 ms at amplitude 255, transient, dropped (within 15 ms of the last)",
+            "vibration 7: 12 ms at amplitude 255, transient, played",
         ])
-        for _ in 4...250 { haptics.handle(durationMs: 20, amplitude: 100) }
-        XCTAssertEqual(lines.lines.count, 4 + (GuestHaptics.loggedFirst - 3) + 2, "the first 10, then the 100th and 200th")
-        XCTAssertEqual(lines.lines.last, "vibration 200: 20 ms at amplitude 100, played")
+        XCTAssertEqual(plays.counts, [1, 2, 3, 4], "the played ones only")
+        XCTAssertEqual(haptics.counts.played, 4)
+        XCTAssertEqual(haptics.counts.dropped, 3, "the background's and the skipped one")
+        for _ in 8...250 {
+            clock.advance(ms: 100)
+            haptics.handle(durationMs: 20, amplitude: 100)
+        }
+        XCTAssertEqual(lines.lines.count, 8 + (GuestHaptics.loggedFirst - 7) + 2, "the first 10, then the 100th and 200th")
+        XCTAssertEqual(lines.lines.last, "vibration 200: 20 ms at amplitude 100, transient, played")
+        XCTAssertTrue(haptics.status.contains("transient=245 continuous=2 skipped=1 played=247 dropped=3"),
+                      haptics.status)
         haptics.end()
-        XCTAssertNil(GuestHaptics.logLine(11, durationMs: 1, amplitude: 1, dropped: nil))
+        XCTAssertNil(GuestHaptics.logLine(11, durationMs: 1, amplitude: 1, kind: .transient, dropped: nil))
     }
 
     // ---- settings, waits ----

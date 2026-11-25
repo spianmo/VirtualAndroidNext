@@ -29,16 +29,18 @@
  * ...) feed the run in progress.
  *  - The van_vm_host callbacks run on the guest's threads: the pipe
  *    services' thread, which holds the services' pipe lock, the sound
- *    device's, or (vibrate) the device models' event loop thread. They
- *    must return at once: no I/O, no wait for another
- *    thread, no AVFoundation, Core Motion or Core Location call inline
- *    (hop to a queue of the application's). They may call the pushes;
- *    they must not call van_vm_set_host(), van_vm_stop() or
- *    van_vm_destroy().
+ *    device's, (vibrate) the device models' event loop thread, or
+ *    (fingerprint_request) the runtime's thread that reads the guest's
+ *    fingerprint requests. They must return at once: no I/O, no wait for
+ *    another thread, no AVFoundation, Core Motion, Core Location or
+ *    LocalAuthentication call inline (hop to a queue of the
+ *    application's). They may call the pushes; they must not call
+ *    van_vm_set_host(), van_vm_stop() or van_vm_destroy().
  *  - On and off are balanced: when a run ends (a stop, a failure, a guest
  *    reboot between two runs) every callback still on is called off
  *    (sensor_enable, location_enable and audio_stream with on = 0,
- *    camera_stop, vibrate(0, 0) for a vibration not yet at its end) on a
+ *    camera_stop, vibrate(0, 0) for a vibration not yet at its end,
+ *    fingerprint_request(VAN_VM_FINGERPRINT_NONE) for a request) on a
  *    runtime thread, before the state callback reports
  *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
  *    is a guest call into a callback that does not return (the services'
@@ -222,9 +224,9 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 3: keyboard (version 2's struct is version 3's up to it; version 1's
- * ends before vibrate) */
-#define VAN_VM_HOST_VERSION 3u
+/* 4: keyboard (each version's struct is the next one's up to the fields
+ * that version adds; 3: fingerprint_request; 2: vibrate) */
+#define VAN_VM_HOST_VERSION 4u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -288,6 +290,13 @@ enum van_vm_keyboard {
 enum van_vm_audio_dir {
 	VAN_VM_AUDIO_OUT = 0,	/* the guest plays: van_vm_audio_read() */
 	VAN_VM_AUDIO_IN = 1,	/* the guest records: van_vm_audio_write() */
+};
+
+/* What the guest's fingerprint HAL waits for (van_vm_host.fingerprint_request) */
+enum van_vm_fingerprint_request {
+	VAN_VM_FINGERPRINT_NONE = 0,		/* nothing: no session listens for a finger */
+	VAN_VM_FINGERPRINT_AUTHENTICATE = 1,	/* a finger to check (the lock screen, an app's prompt, Settings) */
+	VAN_VM_FINGERPRINT_ENROLL = 2,		/* a finger to enrol: one touch per step until it ends */
 };
 
 #define VAN_VM_MAX_CAMERAS 2u
@@ -355,7 +364,12 @@ typedef struct van_vm_host {
 	 * build without libslirp refuses it); 0 the guest's Wi-Fi finds no
 	 * network (its radio is there, the access point is off). Images
 	 * without the Wi-Fi device (API 30 and older) have no network
-	 * either way. */
+	 * either way. With 1 the runtime sets the guest's Settings.Global
+	 * captive_portal_mode to 0 where the guest's data never had it,
+	 * Android's network validation off, and, once per boot, joins the
+	 * Wi-Fi's saved network "AndroidWifi" again where Android disabled it
+	 * for no internet and the join changes nothing else of it
+	 * (runtime/README.md, Guest settings). */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 
@@ -366,15 +380,29 @@ typedef struct van_vm_host {
 	 * vibrate(0, 0): the guest stopped it before its end. Called on the
 	 * device models' event loop thread. NULL: the guest's vibrations go
 	 * nowhere. With it, the runtime sets the guest's Settings.System
-	 * vibrate_input_devices to 1 once per instance (runtime/README.md,
-	 * Guest settings). */
+	 * vibrate_input_devices to 1 where the guest's data never had it (a
+	 * user's 0 is kept) and installs the keyboard haptics overlay, whose
+	 * key presses are 12 ms vibrations (runtime/README.md, Guest
+	 * settings). */
 	void (*vibrate)(void *opaque, uint32_t duration_ms, uint32_t amplitude);
 
-	/* Version 3. The guest's keyboard at the start (enum van_vm_keyboard;
+	/* Version 3. The guest asks for a finger: its fingerprint HAL started
+	 * an authenticate or an enroll (kind, enum van_vm_fingerprint_request),
+	 * or ended it (VAN_VM_FINGERPRINT_NONE: a success, the enrolment's last
+	 * step, a lockout, a cancel). Called on a change only, on the runtime's
+	 * thread that reads the HAL's log (runtime/README.md, Host bridges:
+	 * one filtered logcat through the guest's adbd from the guest's boot
+	 * completion on), a few ms to a second after the HAL's own change; a
+	 * failed attempt keeps the authenticate (the guest still listens).
+	 * The host answers with van_vm_fingerprint_touch(). NULL: the guest's
+	 * requests are not read. */
+	void (*fingerprint_request)(void *opaque, int32_t kind);
+
+	/* Version 4. The guest's keyboard at the start (enum van_vm_keyboard;
 	 * VAN_VM_KEYBOARD_DEFAULT for an earlier version) for every run of the
 	 * start, until van_vm_set_keyboard(). */
 	uint32_t keyboard;
-	uint32_t reserved3;
+	uint32_t reserved4;
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude

@@ -104,7 +104,12 @@ endif()
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/guest_adb.cpp android/guest_cutout.cpp android/guest_files.cpp android/guest_keyboard.cpp)
+        android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
+        android/guest_files.cpp android/guest_keyboard.cpp)
+    # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
+    # by android/overlays/build-overlay.py (checked in)
+    set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/android/overlays/latinime_haptics_apk.inc")
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -672,6 +677,16 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-guest-adb)
     van_add_test(NAME runtime-guest-adb SUITE unit COMMAND van-runtime-test-guest-adb)
 
+    # The guest's fingerprint requests from its HAL's and its power
+    # service's log lines (android/fingerprint_requests.h), on the lines
+    # of a boot of the API 37 image
+    add_executable(van-runtime-test-fingerprint-requests tests/test_fingerprint_requests.cpp)
+    target_link_libraries(van-runtime-test-fingerprint-requests PRIVATE van_runtime_android)
+    target_include_directories(van-runtime-test-fingerprint-requests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-fingerprint-requests)
+    van_add_test(NAME runtime-fingerprint-requests SUITE unit COMMAND van-runtime-test-fingerprint-requests)
+
     # The guest's files through its adbd (android/guest_files.h): the sync
     # protocol's records, paths and the tools' output, and the operations
     # over a guest's vsock driver with a fake adbd (sync: and shell:)
@@ -728,6 +743,12 @@ van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
 # search activity, the waits' end when the probe ended.
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
+
+# The keyboard haptics overlay's embedded APK (android/overlays/): the
+# generator's output of the current sources, its v2 signature with AOSP's
+# test key shared, the names guest_adb.h uses
+van_add_python_test(NAME runtime-haptics-overlay SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_haptics_overlay.py")
 
 # The bridges boot test's checks (tests/bridges/bridges-check.py) on
 # synthetic captures of the guest's tools, each also failing

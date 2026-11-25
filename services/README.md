@@ -133,7 +133,7 @@ bridges (`app/README.md`, Host bridges) at each start.
 | `camera_read_frame` | the camera's latest-frame buffer in the runtime | `van_vm_camera_frame()` (NV21, full range) | `AVCaptureSession` frames scaled and swapped to NV21; the synthetic camera's bars |
 | `address_space_write` | checks that one allocated goldfish_address_space block backs `[offset, offset + len)` of the area, then copies into its host memory | — | — |
 | `multidisplay_bind`, `van_services_display_set` | not set | — | — |
-| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | the guest screen's fingerprint button (Face ID or Touch ID first where set up) |
+| `van_services_fingerprint_touch` | passed on to the run's services | `van_vm_fingerprint_touch()` | the guest screen's fingerprint button (Face ID or Touch ID first where set up), and the guest's requests answered by Face ID automatically (the requests come from the guest's log, not this channel: runtime/README.md, Host bridges) |
 | (the board: goldfish battery) | boot.json's, then the host's | `van_vm_battery_set()` | `BatteryBridge`: `UIDevice`'s level and state; the Mac's power sources (viewer) |
 | (the board's sound device, none yet) | the host's audio rings | `van_vm_host.audio`, `audio_stream`, `van_vm_audio_read()`/`_write()` | `AudioBridge`: `AVAudioEngine` speaker, microphone with its permission (a tone in the Simulator) |
 | `lights_set_brightness` | not set (older images only) | — | — |

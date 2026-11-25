@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Device features card's model (UI/Device/DeviceFeaturesCard.swift):
-// its rows, the switch of each row that has one (in the device's
-// GuestPeripheralSwitches, named as the row), the decision of a row's
-// live state line, and the Keyboard row's choice (the device's
-// DeviceSettings.keyboard). A switch the settings gain becomes its row's
-// by one entry of `switches`.
+// its rows, the switch of each (in the device's GuestPeripheralSwitches,
+// named as the row), and the decision of a row's live state line. Every
+// row has its switch, every switch its row (DeviceSettingsTests). Under
+// the rows, the Keyboard row's choice (the device's DeviceSettings.keyboard,
+// the Android keyboard while none was chosen).
 import Foundation
 
 enum DeviceFeatures {
     /// The card's rows, in order; the accessibility identifiers are
     /// device.peripheral.<rawValue>
     enum ID: String, CaseIterable, Sendable {
-        case camera, microphone, speaker, location, motion, network, vibration
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
     }
 
-    /// The rows' switches; a row without one is always on. A row's switch
-    /// is the one of its name (GuestPeripheralSwitches' key in settings.json)
+    /// The rows' switches: a row's is the one of its name
+    /// (GuestPeripheralSwitches' key in settings.json)
     static let switches: [ID: WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable] = [
         .camera: \.camera,
         .microphone: \.microphone,
+        .speaker: \.speaker,
         .location: \.location,
+        .motion: \.motion,
         .network: \.network,
+        .vibration: \.vibration,
+        .autoFingerprint: \.autoFingerprint,
     ]
 
     /// What a row's state line says
@@ -39,6 +43,11 @@ enum DeviceFeatures {
         case notInThisRun
         /// On, iOS has not answered yet: it asks at the next start
         case askedAtNextStart
+        /// On, Face ID or Touch ID is not set up on the device (no face or
+        /// finger, no passcode): no prompt
+        case notSetUp
+        /// On, the device has no Face ID or Touch ID
+        case unavailable
     }
 
     /// The Keyboard row's choice (device.keyboard; README.md, Keyboard):
@@ -60,5 +69,20 @@ enum DeviceFeatures {
         }
         if on, permission == .undecided { return .askedAtNextStart }
         return .none
+    }
+
+    /// Face ID automatically's state: the device's biometrics first while
+    /// on (refused for the app: off in iOS's Settings; not set up; none on
+    /// the device; a lockout prompts, so it says nothing), then as state()
+    static func state(on: Bool, biometrics: GuestBiometrics, inUse: Bool?) -> State {
+        if on {
+            switch biometrics {
+            case .denied: return .offInSettings
+            case .notEnrolled: return .notSetUp
+            case .none: return .unavailable
+            case .available, .lockedOut: break
+            }
+        }
+        return state(on: on, permission: nil, inUse: inUse)
     }
 }

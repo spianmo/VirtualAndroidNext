@@ -116,13 +116,15 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
     bridges-check.py wifi --status <cmd wifi status> --addr <ip addr show wlan0>
                           --connectivity <dumpsys connectivity> --dns <ping output> [--dns-want A]
                           --local <HTTP reply> --blob <file> [--external <HTTP reply>]
+                          [--want-validated] [--captive-mode <settings get output>]
         the Wi-Fi connected to "AndroidWifi" with 10.0.2.16/24 on wlan0, its
         network connected and the default one (dumpsys connectivity), a
         name resolved (the ping's "PING name (address)" line; with
         --dns-want, that address), the local reply an HTTP 200 whose body is
         the blob, the external one (when given) an HTTP 200 or a redirect;
-        reports whether Android validated the network (VALIDATED), which it
-        does not check
+        whether Android validated the network (VALIDATED), checked with
+        --want-validated (wifi-validated), and with --captive-mode the
+        guest's captive_portal_mode 0 (wifi-validated)
     bridges-check.py validated <dumpsys connectivity>
         exit status 0 when a connected Wi-Fi network has VALIDATED, else 1
         (quiet: the boot test's wait)
@@ -168,6 +170,22 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         marker at the guest's light sensor (guest-probe light: the guest's
         realtime) at most --within ms (default 100) after the service's record
         it served: the host's call, in the guest's own clock
+    bridges-check.py ime-frame <dumpsys window>
+        the soft keyboard's area: the IME's window (InputMethod) shown
+        (mViewVisibility=0x0) with a touchable region at least 200 pixels
+        high and wide, whose bounds it prints, "left top right bottom" (the
+        window's frame is the whole screen below the status bar; the region
+        is LatinIME's keys and suggestion strip; the hidden keyboard of a
+        hardware keyboard is a thin bar)
+    bridges-check.py keyboard-haptics <dumpsys vibrator_manager> <host lines> --before <host lines>
+                                      [--count N] [--duration MS]
+        LatinIME's key presses as the haptics overlay makes them: at least
+        --count (default 4) of VibratorManagerService's records of
+        com.android.inputmethod.latin forwarded to the input devices as a
+        Step of --duration ms (default 12), and as many of the synthetic
+        host's vibrate() calls of that duration after --before's, at an
+        amplitude of 1..255; LatinIME's prebaked clicks (its key presses
+        without the overlay) are counted and named
 """
 from __future__ import annotations
 
@@ -908,6 +926,7 @@ SPEAKER_RMS_MIN = 30.0
 MIC_RMS_MIN = 1000.0
 AUDIO_SECONDS = 3
 TONAL_WINDOWS_MIN = 50  # 20 ms each: 1 s of the clean tone
+SPEAKER_TONAL_MIN = 150  # 20 ms each: 3 s of the probe's 4 s tone
 # The image's audio HAL (android.hardware.audio@7.1-impl.ranchu) when it
 # finds no sound card: a null sink for the speaker, a tone for the mic
 HAL_FALLBACK = re.compile(r"failed to create alsa (?:sink|source)|creating NullSink|creating a tone source|"
@@ -993,13 +1012,19 @@ def check_audio_out(play: str, speaker: str, flinger: str | None, logcat: str | 
               for m in SPEAKER.finditer(read_text(speaker))]
     heard = sum(b[0] for b in blocks)
     silent = sum(b[2] for b in blocks)
-    tonal = sum(b[3] for b in blocks)
-    windows = sum(b[4] for b in blocks)
-    loud = [b[1] for b in blocks if b[3]]
-    say(f"host speaker: {len(blocks)} half seconds ({heard} frames, {silent} in silent runs), {tonal} of {windows} "
-        f"20 ms windows of the 1 kHz tone" + (f" (rms {min(loud):.0f}..{max(loud):.0f})" if loud else ""))
-    if tonal < TONAL_WINDOWS_MIN:
-        say(f"FAIL: fewer than {TONAL_WINDOWS_MIN} windows of the tone reached the host's speaker")
+    # the tone's span: its first half second with a tonal window to its last
+    # (the silence around it is not counted)
+    at = [i for i, b in enumerate(blocks) if b[3]]
+    span = blocks[at[0]:at[-1] + 1] if at else []
+    tonal = sum(b[3] for b in span)
+    windows = sum(b[4] for b in span)
+    loud = [b[1] for b in span if b[3]]
+    say(f"host speaker: {len(blocks)} half seconds ({heard} frames, {silent} in silent runs); the tone's span "
+        f"{len(span)} half seconds: {tonal} of {windows} 20 ms windows of the 1 kHz tone" +
+        (f" (rms {min(loud):.0f}..{max(loud):.0f}; per half second {','.join(str(b[3]) for b in span)})"
+         if loud else ""))
+    if tonal < SPEAKER_TONAL_MIN:
+        say(f"FAIL: fewer than {SPEAKER_TONAL_MIN} windows (3 s) of the guest's 4 s tone reached the host's speaker")
         rc = 1
     if flinger:
         rc |= check_flinger(flinger, "Output", "AUDIO_DEVICE_OUT_SPEAKER")
@@ -1104,8 +1129,18 @@ def check_wifi(a) -> int:
         else:
             extra = " (PARTIAL_CONNECTIVITY)" if "PARTIAL_CONNECTIVITY" in caps else ""
             portal = " (CAPTIVE_PORTAL)" if "CAPTIVE_PORTAL" in caps else ""
-            say(f"wifi: validated: no{extra}{portal} (not checked: Android's HTTPS probe needs "
-                "www.google.com)")
+            if a.want_validated:
+                say(f"FAIL: wifi-validated: the Wi-Fi network is not VALIDATED{extra}{portal}")
+                rc = 1
+            else:
+                say(f"wifi: validated: no{extra}{portal} (not checked)")
+    if a.captive_mode:
+        mode = read_text(a.captive_mode).strip()
+        if mode == "0":
+            say("wifi: the guest's captive_portal_mode is 0")
+        else:
+            say(f"FAIL: wifi-validated: the guest's captive_portal_mode is {mode[:40]!r}, not 0")
+            rc = 1
     ping = read_text(a.dns)
     m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
     if not m:
@@ -1447,6 +1482,78 @@ def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: st
     return rc
 
 
+def check_ime_frame(path: str) -> int:
+    """The shown soft keyboard's area (its window's touchable region) in dumpsys window."""
+    section, visible, frame, region = False, None, None, None
+    for line in read_text(path).splitlines():
+        if re.match(r"^\s+Window #\d+ Window\{[0-9a-f]+ u\d+ ", line):
+            section = bool(re.search(r" InputMethod\}:\s*$", line))
+            continue
+        if not section:
+            continue
+        m = re.search(r"\bmViewVisibility=(0x[0-9a-f]+)", line)
+        if m:
+            visible = int(m.group(1), 16) == 0
+        m = re.search(r"\bFrames: .*?\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", line)
+        if m:
+            frame = [int(x) for x in m.groups()]
+        # Region's toString: SkRegion((l,t,r,b)(l,t,r,b)...), SkRegion() for none
+        m = re.search(r"\btouchable region=SkRegion\(((?:\(-?\d+,-?\d+,-?\d+,-?\d+\))*)\)", line)
+        if m:
+            rects = [[int(x) for x in r] for r in re.findall(r"\((-?\d+),(-?\d+),(-?\d+),(-?\d+)\)", m.group(1))]
+            region = ([min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects),
+                       max(r[3] for r in rects)] if rects else [])
+    if frame is None:
+        say(f"FAIL: no InputMethod window's frame in {path}")
+        return 1
+    if region is None:
+        say(f"FAIL: no touchable region of the InputMethod window in {path}")
+        return 1
+    if not visible or not region or region[3] - region[1] < 200 or region[2] - region[0] < 200:
+        say(f"FAIL: the soft keyboard is not shown (visible {visible}, frame {frame}, touchable region {region})")
+        return 1
+    print(" ".join(str(x) for x in region))
+    return 0
+
+
+LATIN_IME = "com.android.inputmethod.latin"
+
+
+def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, duration: int) -> int:
+    rc = 0
+    steps: dict[str, str] = {}
+    prebaked: dict[str, str] = {}
+    for line in read_text(dumpsys).splitlines():
+        line = line.strip()
+        m = GUEST_TIME.match(line)
+        if not m or f"| {LATIN_IME} (" not in line:
+            continue
+        at = m.group(0)
+        if "forwarded_to_input_devices" in line and f"played: Step={duration}ms" in line:
+            steps.setdefault(at, line)
+        elif "played: Prebaked=" in line:
+            prebaked.setdefault(at, line)
+    for at, line in sorted(steps.items()):
+        say(f"LatinIME at {at}: {re.sub(r' +', ' ', line)[:200]}")
+    say(f"LatinIME's records: {len(steps)} Step={duration}ms forwarded to the input devices, "
+        f"{len(prebaked)} prebaked")
+    if len(steps) < count:
+        say(f"FAIL: {len(steps)} of LatinIME's key presses forwarded as a Step of {duration} ms, not {count}"
+            + (f" ({len(prebaked)} prebaked: the overlay did not take)" if prebaked else ""))
+        rc = 1
+    calls = host_vibrations(host)[len(host_vibrations(before)):]
+    say(f"the host's vibrate() calls (ms, amplitude, marker, host realtime ms): {calls}")
+    ours = [c for c in calls if c[0] == duration]
+    if len(ours) < count:
+        say(f"FAIL: {len(ours)} host vibrations of {duration} ms, not {count}")
+        rc = 1
+    for d, a, _, _ in ours:
+        if not 1 <= a <= 255:
+            say(f"FAIL: amplitude {a} of a {d} ms vibration is not 1..255")
+            rc = 1
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="op", required=True)
@@ -1514,6 +1621,8 @@ def main() -> int:
     p.add_argument("--local", required=True)
     p.add_argument("--blob", required=True)
     p.add_argument("--external")
+    p.add_argument("--want-validated", action="store_true")
+    p.add_argument("--captive-mode")
     p = sub.add_parser("validated")
     p.add_argument("dumpsys")
     p = sub.add_parser("offs")
@@ -1551,6 +1660,14 @@ def main() -> int:
     p.add_argument("--count", type=int, default=3)
     p.add_argument("--within", type=int, default=100)
     p.add_argument("--amplitude", type=int)
+    p = sub.add_parser("ime-frame")
+    p.add_argument("dumpsys")
+    p = sub.add_parser("keyboard-haptics")
+    p.add_argument("dumpsys")
+    p.add_argument("host")
+    p.add_argument("--before", required=True)
+    p.add_argument("--count", type=int, default=4)
+    p.add_argument("--duration", type=int, default=12)
     p = sub.add_parser("bluetooth-on")
     p.add_argument("dumpsys")
     p = sub.add_parser("bluetooth-enable")
@@ -1603,6 +1720,10 @@ def main() -> int:
         if a.op == "vibrate":
             return check_vibrate(a.dumpsys, a.host, a.probe, a.getevent, a.before, a.zone, a.duration, a.count,
                                  a.within, a.year, a.amplitude)
+        if a.op == "ime-frame":
+            return check_ime_frame(a.dumpsys)
+        if a.op == "keyboard-haptics":
+            return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1)
         if a.op == "uwb":

@@ -15,7 +15,8 @@
 // its kind until the listener is no longer wanted; trusted keys the
 // listener refuses stop it (fail closed); only a computer that came in
 // after Always allow is remembered; the computers in, their names, the
-// arrival and a disconnect.
+// arrival and a disconnect; an open question counts as over the guest
+// screen for Face ID automatically.
 import XCTest
 
 @MainActor
@@ -328,6 +329,43 @@ final class AdbNetworkTests: XCTestCase {
         XCTAssertEqual(fake.disconnects, [8])
         n.setForeground(false)
         XCTAssertEqual(n.connections, [], "the background disconnects every computer")
+    }
+
+    /// The approval prompt is presented over the guest screen without the
+    /// screen knowing: while a question is open the session tells Face ID
+    /// automatically that something is over the screen (a guest's request
+    /// brings up no Face ID over the card), whatever the screen reports
+    /// meanwhile, and the screen counts as uncovered once the question ended
+    func testAQuestionCoversTheGuestScreenForFaceID() {
+        continueAfterFailure = false
+        let session = GuestSession()
+        let n = session.adbNetwork
+        n.interfaces = { [("en0", "192.0.2.10")] }
+        n.attach(listener: FakeListener())
+        n.use(AdbNetworkSettings(enabled: true))
+        n.setRunning(true)
+        let fingerprint = session.bridges.fingerprint
+        session.guestScreen(shown: true, phase: .active)
+        XCTAssertTrue(fingerprint.machine.screen, "the guest screen is up with nothing over it")
+        n.listenerAsked(request(1))
+        XCTAssertFalse(fingerprint.machine.screen, "the approval prompt is over it")
+        session.guestScreen(shown: true, phase: .active)
+        XCTAssertFalse(fingerprint.machine.screen, "the screen's own report leaves the question over it")
+        fingerprint.begin(enabled: true)
+        fingerprint.handle(GuestFingerprintRequest.authenticate.rawValue)
+        XCTAssertNil(fingerprint.machine.prompting, "no Face ID over the question")
+        // ended before the screen is uncovered: no prompt in the test
+        fingerprint.end()
+        n.answer(id: 1, allow: false, always: false)
+        XCTAssertTrue(fingerprint.machine.screen, "answered: nothing over the screen")
+        n.listenerAsked(request(2, "192.0.2.51:40001"))
+        XCTAssertFalse(fingerprint.machine.screen)
+        n.listenerEnded(2, .expired)
+        XCTAssertTrue(fingerprint.machine.screen, "a question that ended unanswered uncovers it too")
+        session.guestScreen(shown: false, phase: .active)
+        n.listenerAsked(request(3, "192.0.2.52:40002"))
+        n.listenerEnded(3, .gone)
+        XCTAssertFalse(fingerprint.machine.screen, "the guest screen closed stays closed")
     }
 }
 

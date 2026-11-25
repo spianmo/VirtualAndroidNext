@@ -307,7 +307,11 @@ final class GuestAdbNetwork: ObservableObject {
 
     @Published private(set) var status: AdbNetworkStatus = .off
     /// The question shown (the approval prompt); nil when none
-    @Published private(set) var request: AdbKeyRequest?
+    @Published private(set) var request: AdbKeyRequest? {
+        didSet {
+            if (request == nil) != (oldValue == nil) { onQuestion?(request != nil) }
+        }
+    }
     /// The computers in now, in the order they came
     @Published private(set) var connections: [AdbConnection] = []
     /// The computer that came in last, for arrivalTime
@@ -320,6 +324,9 @@ final class GuestAdbNetwork: ObservableObject {
     var onRemember: ((AdbComputer) -> Void)?
     /// The listener's log lines (the session log)
     var onLog: ((String) -> Void)?
+    /// A question came (true) or ended (false), `request` already set: the
+    /// approval prompt is over whatever is on screen while it lasts
+    var onQuestion: ((Bool) -> Void)?
     /// Computers at this host's own addresses too (Debug: -VANAdbThisHost)
     var allowThisHost = false
     /// This device's interfaces (a test's list)

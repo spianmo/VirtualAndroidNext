@@ -12,7 +12,8 @@
 // - Window: one vm_map reservation without access from 1 TiB up
 //   (VM_FLAGS_ANYWHERE takes the address as where its search starts),
 //   never released. Mappings replace parts of it (VM_FLAGS_FIXED |
-//   VM_FLAGS_OVERWRITE); an unmapped part is reserved again.
+//   VM_FLAGS_OVERWRITE); an unmapped part is reserved again. Every
+//   reservation carries VAN_KERNEL_HOST_DARWIN_VM_TAG (van/kernel_host.h).
 // - RAM: one named memory entry (MAP_MEM_NAMED_CREATE) from the image's
 //   first writable page; the linear mapping and every kernel view map it,
 //   and so does a read-write view of the host's own outside the window.
@@ -39,6 +40,7 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/vm_map.h>
+#include <mach/vm_statistics.h>
 #include <os/os_sync_wait_on_address.h>
 #include <pthread.h>
 #include <sys/event.h>
@@ -56,6 +58,7 @@
 #include <mutex>
 #include <thread>
 
+#include "van/kernel_host.h"
 #include "van/kernel_package.h"
 #include "van/runtime/runtime.h"
 
@@ -89,11 +92,16 @@ int64_t kr_errno(kern_return_t kr)
     }
 }
 
+// The tag of the host's reservations (van/kernel_host.h)
+static_assert(VAN_KERNEL_HOST_DARWIN_VM_TAG == VM_MEMORY_APPLICATION_SPECIFIC_1);
+constexpr int kReservedTag = VM_MAKE_TAG(VAN_KERNEL_HOST_DARWIN_VM_TAG);
+
 kern_return_t reserve(uint64_t addr, uint64_t len)
 {
     vm_address_t a = static_cast<vm_address_t>(addr);
-    return vm_map(mach_task_self(), &a, static_cast<vm_size_t>(len), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
-                  MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE);
+    return vm_map(mach_task_self(), &a, static_cast<vm_size_t>(len), 0,
+                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE | kReservedTag, MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE,
+                  VM_PROT_NONE, VM_INHERIT_NONE);
 }
 
 // mach absolute time and ns
@@ -243,8 +251,8 @@ uint8_t* reserve_window(uint64_t size, uint64_t align, uint64_t lo, uint64_t hi,
     // VM_FLAGS_ANYWHERE searches from the address it is given
     vm_address_t a = static_cast<vm_address_t>(lo);
     const kern_return_t kr = vm_map(mach_task_self(), &a, static_cast<vm_size_t>(size),
-                                    static_cast<vm_address_t>(align - 1), VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0,
-                                    FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE);
+                                    static_cast<vm_address_t>(align - 1), VM_FLAGS_ANYWHERE | kReservedTag,
+                                    MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE);
     if (kr != KERN_SUCCESS) {
         if (why) *why = mach_error_string(kr);
         return nullptr;

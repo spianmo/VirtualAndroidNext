@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<resources>
+    <!-- LatinIME's keypress vibration where its own preference (Keypress
+         vibration duration) is unset: entries "KEY=regex[:KEY=regex],ms"
+         matched against the build's HARDWARE, MODEL, ... (an entry with no
+         condition is skipped), so HARDWARE=.* for every device. LatinIME
+         then vibrates that long (a oneshot, which input-device vibrators
+         play) instead of its prebaked click. -->
+    <string-array name="keypress_vibration_durations" translatable="false">
+        <item>HARDWARE=.*,12</item>
+    </string-array>
+</resources>
