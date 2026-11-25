@@ -404,8 +404,7 @@ final class GuestUITests: XCTestCase {
         let overlay = app.switches["guest.settings.overlay"]
         reveal(app, overlay)
         XCTAssertTrue(overlay.waitForExistence(timeout: 10), "Show on screen")
-        if (overlay.value as? String) != "1" { Self.toggle(overlay) }
-        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "1" }, "Show on screen on")
+        XCTAssertTrue(Self.turn(overlay, on: true), "Show on screen on")
         attach(XCUIScreen.main.screenshot(), "statistics")
         app.buttons["guest.settings.done"].tap()
         let stats = element(app, "guest.stats")
@@ -418,8 +417,7 @@ final class GuestUITests: XCTestCase {
         tapPanel(app, "guest.settings")
         reveal(app, overlay)
         XCTAssertTrue(overlay.waitForExistence(timeout: 10))
-        Self.toggle(overlay)
-        XCTAssertTrue(Self.wait(timeout: 10) { (overlay.value as? String) == "0" }, "Show on screen off")
+        XCTAssertTrue(Self.turn(overlay, on: false), "Show on screen off")
         app.buttons["guest.settings.done"].tap()
         XCTAssertTrue(stats.waitForNonExistence(timeout: 10), "no statistics over the display")
     }
@@ -435,11 +433,19 @@ final class GuestUITests: XCTestCase {
         }
     }
 
-    /// A tap on a switch's own control (its trailing end: the row's middle
-    /// may be its title)
+    /// A switch row of the settings sheet turned on or off: a tap on its
+    /// own control (its trailing end: the row's middle may be its title),
+    /// again while a tap did not turn it (a tap right after the sheet's
+    /// scroll may not), up to three; whether it is so
     @MainActor
-    private static func toggle(_ row: XCUIElement) {
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+    private static func turn(_ row: XCUIElement, on: Bool) -> Bool {
+        let want = on ? "1" : "0"
+        for _ in 0..<3 {
+            if (row.value as? String) == want { return true }
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            if wait(timeout: 5, { (row.value as? String) == want }) { return true }
+        }
+        return (row.value as? String) == want
     }
 
     /// The device turned to landscape: the display stays as it was (the
