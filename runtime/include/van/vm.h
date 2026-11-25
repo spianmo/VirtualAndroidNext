@@ -324,8 +324,10 @@ typedef struct van_vm_host {
 	 * without the Wi-Fi device (API 30 and older) have no network
 	 * either way. With 1 the runtime sets the guest's Settings.Global
 	 * captive_portal_mode to 0 where the guest's data never had it,
-	 * Android's network validation off (runtime/README.md, Guest
-	 * settings). */
+	 * Android's network validation off, and, once per boot, joins the
+	 * Wi-Fi's saved network "AndroidWifi" again where Android disabled it
+	 * for no internet and the join changes nothing else of it
+	 * (runtime/README.md, Guest settings). */
 	uint32_t network;
 	void (*audio_stream)(void *opaque, int32_t dir, int32_t on, uint32_t rate, uint32_t channels);
 
