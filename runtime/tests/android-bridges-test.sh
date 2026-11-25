@@ -79,7 +79,7 @@
 #            the stage reports whether the host reaches Google's probe
 #            addresses; no setting changed)
 #   vibrate  the runtime set the guest's Settings.System
-#            vibrate_input_devices to 1 (one of its two guest settings,
+#            vibrate_input_devices to 1 (one of its guest settings,
 #            runtime/README.md, Guest settings) and recorded
 #            it in the instance; three guest vibrations of 300 ms through
 #            VibratorManagerService (cmd vibrator_manager synced oneshot),
@@ -581,7 +581,7 @@ stage_bluetooth() {
 
 stage_vibrate() {
 	local t dev i reading probing
-	# the runtime's vibration setting (one of its two guest settings,
+	# the runtime's vibration setting (one of its guest settings,
 	# runtime/README.md, Guest settings), after the boot completed, and its
 	# record in the instance
 	t=$(( $(date +%s) + 180 ))

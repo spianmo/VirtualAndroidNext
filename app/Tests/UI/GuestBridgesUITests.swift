@@ -23,7 +23,7 @@
 //  - the battery: dumpsys battery's level and AC power are what UIDevice
 //    says here (unknown: 100 % on AC);
 //  - vibration: the runtime set the guest's vibrate_input_devices to 1
-//    (one of its two guest settings, runtime/README.md, Guest settings;
+//    (one of its guest settings, runtime/README.md, Guest settings;
 //    through the guest's adbd after the boot), and
 //    a guest vibration (cmd vibrator_manager synced oneshot), which
 //    dumpsys vibrator_manager shows forwarded to the input devices,

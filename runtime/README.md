@@ -869,7 +869,7 @@ battery).
     stop), then the record `<instance>/guest-settings`
     (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
     userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is one of the two guest settings the
+    this userdata's sets nothing. It is one of the guest settings the
     runtime changes (Guest settings, below). The runtime log has
     `android: guest setting vibrate_input_devices = 1 (once for this
     instance's data)`;
@@ -1096,8 +1096,8 @@ ThreadSanitizer on the build server.
 
 ## Guest settings
 
-The runtime changes two of the guest's settings, each approved by the
-user for the feature that needs it; this is their one list. No image or
+The runtime changes the guest's settings listed here, each approved by
+the user for the feature that needs it; this is their one list. No image or
 init script is changed (a `qemu.settings.*` boot property does not reach
 the guest's settings on API 37), and no other setting is written.
 
@@ -1106,7 +1106,7 @@ the guest's settings on API 37), and no other setting is written.
 | Settings.System `vibrate_input_devices` | 1, with `van_vm_host.vibrate` (when and how: Host bridges, vibration) | by the user, for the guest's vibrations at the host |
 | Settings.Secure `show_ime_with_hard_keyboard` | 1 with the guest's keyboard chosen; the runtime's own 1 back to 0 with the host's chosen; never while no keyboard was chosen (below) | by the user, only for the keyboard option (the app's Android keyboard) |
 
-Both are written by the Android extension after the guest's boot
+Each is written by the Android extension after the guest's boot
 completed, on a thread of its own, through the guest's shell: its adbd
 over the board's vsock (`android/guest_adb.h`, a minimal adb client; a
 command waits for the guest in 50 ms slices that see the run's stop),

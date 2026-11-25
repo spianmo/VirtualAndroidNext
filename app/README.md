@@ -770,7 +770,7 @@ to the run in progress.
   `persist.sys.timezone`.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
-  `vibrate_input_devices` to 1 once per instance (one of the two guest
+  `vibrate_input_devices` to 1 once per instance (one of the guest
   settings it changes, each approved by the user: runtime/README.md,
   Guest settings) and Android's vibrations reach the app. The call (the
   device models' event loop thread) hops to the main queue; there a vibration plays while the

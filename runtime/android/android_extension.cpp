@@ -52,7 +52,7 @@
 // (vm_host.h, Vibrator), and once the guest's boot completed the guest's
 // Settings.System vibrate_input_devices is set to 1 through its adbd
 // (guest_adb.h) unless the instance's record (<instance>/guest-settings)
-// says that was done for its userdata: one of the two guest settings the
+// says that was done for its userdata: one of the guest settings the
 // runtime changes (runtime/README.md, Guest settings), approved by the
 // user.
 //
@@ -60,9 +60,9 @@
 // process's until the next set_keyboard() (android_host.h), is applied by
 // each run's worker (guest_keyboard.h), which writes Settings.Secure
 // show_ime_with_hard_keyboard through the guest's adbd once the guest's
-// boot completed and at once on a change during the run: the second guest
-// setting the runtime changes, approved by the user only for the Android
-// keyboard (runtime/README.md, Guest settings). The worker gets changes
+// boot completed and at once on a change during the run: one of the
+// guest settings the runtime changes, approved by the user only for the
+// Android keyboard (runtime/README.md, Guest settings). The worker gets changes
 // only from the end of an init that succeeded and stops at the run's stop
 // (android_stop(), also at a reboot and after the kernel's panic, which
 // end the run's runtime as a stop does).
