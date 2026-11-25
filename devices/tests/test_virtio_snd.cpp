@@ -391,6 +391,8 @@ TEST(set_params_and_the_stream_states)
     CHECK_EQ(rig.set_params(0, 8704, 0, 2, kRate48000), snd::kStatusBadMsg);
     CHECK_EQ(rig.set_params(0, 1000, 2176, 2, kRate48000), snd::kStatusBadMsg);
     CHECK_EQ(rig.set_params(0, 8704, 2174, 2, kRate48000), snd::kStatusBadMsg);  // not whole frames
+    CHECK_EQ(rig.set_params(0, snd::kBufferBytesMax + 4, 2176, 2, kRate48000), snd::kStatusBadMsg);  // over the cap
+    CHECK_EQ(rig.set_params(0, 0xfffffffcu, 2176, 2, kRate48000), snd::kStatusBadMsg);
     std::vector<uint8_t> short_req(20, 0);
     put32(short_req, 0, snd::kPcmSetParams);
     CHECK_EQ(rig.ctl(short_req), snd::kStatusBadMsg);
@@ -784,6 +786,25 @@ TEST(bad_io_messages_are_answered_at_once)
     CHECK_EQ(rig.status_of(big_in), snd::kStatusBadMsg);
     CHECK_EQ(rig.dev.counts(0).bad_messages, 5u);
     CHECK_EQ(rig.dev.counts(1).bad_messages, 2u);
+    // a SET_PARAMS buffer over the cap: refused, the stream's buffer kept,
+    // so a message over it is still refused (the host's scratch never
+    // sized from a guest's buffer of 512 MiB); a buffer at the cap taken
+    CHECK_EQ(rig.set_params(0, 512u << 20, 2176, 2, kRate48000), snd::kStatusBadMsg);
+    CHECK_EQ(rig.set_params(0, snd::kBufferBytesMax + 4, 2176, 2, kRate48000), snd::kStatusBadMsg);
+    CHECK_EQ(rig.set_params(1, snd::kBufferBytesMax + 2, 960, 1, kRate48000), snd::kStatusBadMsg);
+    Io big_again = rig.tx(0, ramp(4353, 0));
+    CHECK_EQ(rig.used(snd::kQueueTx).size(), 1u);
+    CHECK_EQ(rig.status_of(big_again), snd::kStatusBadMsg);
+    Io big_in_again = rig.rx(1, 3842);
+    CHECK_EQ(rig.used(snd::kQueueRx).size(), 1u);
+    CHECK_EQ(rig.status_of(big_in_again), snd::kStatusBadMsg);
+    REQUIRE(rig.set_params(0, snd::kBufferBytesMax, 2176, 2, kRate48000) == snd::kStatusOk);
+    const Io at_cap = rig.tx(0, ramp(snd::kBufferBytesMax / 2, 0));
+    CHECK(rig.used(snd::kQueueTx).empty());
+    CHECK_EQ(rig.dev.queued(0), 1u);
+    REQUIRE(rig.set_params(0, 8704, 2176, 2, kRate48000) == snd::kStatusOk);  // completes it
+    CHECK_EQ(rig.used(snd::kQueueTx).size(), 1u);
+    CHECK_EQ(rig.status_of(at_cap), snd::kStatusOk);
     // a whole buffer is a message (PREPARE gives it back)
     const Io whole = rig.tx(0, ramp(4352, 0));
     CHECK(rig.used(snd::kQueueTx).empty());

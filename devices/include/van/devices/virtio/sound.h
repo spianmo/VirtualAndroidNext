@@ -12,7 +12,8 @@
 //  - Control queue: PCM_INFO, PCM_SET_PARAMS, PREPARE, START, STOP and
 //    RELEASE are answered at once (the driver waits 1 s for each); a
 //    malformed request, a stream or item that does not exist (every jack
-//    and channel map) or a command in the wrong state get BAD_MSG, an
+//    and channel map), a SET_PARAMS buffer over snd::kBufferBytesMax or a
+//    command in the wrong state get BAD_MSG, an
 //    unsupported format, rate, channel count or feature NOT_SUPP, the
 //    control elements' and unknown commands NOT_SUPP.
 //  - Event queue: its buffers stay with the driver (no event ever: no
@@ -138,6 +139,11 @@ inline constexpr uint8_t kChannelsMax = 2;
 // 44100, 48000, the range the host's audio takes
 inline constexpr uint64_t kRatesOffered = 0xfe;
 inline constexpr uint64_t kFormatsOffered = uint64_t{1} << kFormatS16;
+// A stream's buffer (SET_PARAMS' buffer_bytes) at most: a second of the
+// highest rate offered at the most channels, S16, in whole 64 KiB pages
+// (the driver's is 160 ms of that, page-aligned)
+static_assert(kRates[7] == 48000 && (kRatesOffered >> 8) == 0, "48000 Hz: the highest rate offered");
+inline constexpr uint32_t kBufferBytesMax = (48000u * kChannelsMax * 2 + 0xffffu) & ~0xffffu;
 }  // namespace snd
 
 // The host's side of the guest's sound. Every call comes with the device's

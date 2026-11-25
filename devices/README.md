@@ -254,7 +254,9 @@ memory the device does not own); the device calls it with its lock held.
   (`VIRTIO_SND_F_CTLS` not offered; the HAL's mixer controls are optional).
   The control queue answers PCM_INFO, SET_PARAMS, PREPARE, START, STOP
   and RELEASE at once (BAD_MSG for a malformed request, an item that does
-  not exist or the wrong state, NOT_SUPP for an unsupported format, rate,
+  not exist, a SET_PARAMS buffer over a second of 48 kHz stereo in whole
+  64 KiB pages (`snd::kBufferBytesMax`, 192 KiB; the driver's is 160 ms)
+  or the wrong state, NOT_SUPP for an unsupported format, rate,
   channel count or feature and for the control elements' and unknown
   requests); event buffers stay with the driver. An I/O message of a
   stream with parameters, with at most the stream's buffer of frames

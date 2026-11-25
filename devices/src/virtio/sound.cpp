@@ -294,7 +294,9 @@ uint32_t VirtioSound::set_params(VirtioTransport& t, Stream& s, const uint8_t* r
         rate >= std::size(snd::kRates) || !((snd::kRatesOffered >> rate) & 1)) {
         return snd::kStatusNotSupp;
     }
-    if (period_bytes == 0 || buffer_bytes < period_bytes || period_bytes % (2u * channels) != 0)
+    // the buffer bounds the messages, so the host's scratch
+    if (period_bytes == 0 || buffer_bytes < period_bytes || buffer_bytes > snd::kBufferBytesMax ||
+        period_bytes % (2u * channels) != 0)
         return snd::kStatusBadMsg;
     flush(t, s);
     s.has_params = true;
