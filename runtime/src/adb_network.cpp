@@ -532,6 +532,9 @@ struct Listener::Loop {
             fds.push_back(pollfd{l.wake_[0], POLLIN, 0});
             fds.push_back(pollfd{l.listen_fd_, POLLIN, 0});
             auto next = Clock::now() + std::chrono::seconds(1);
+            // a side whose buffer is full is left out until the other
+            // side drained it (its hang-up would wake the loop for nothing)
+            auto watch = [&fds](int fd, short ev) { fds.push_back(pollfd{ev ? fd : -1, ev, 0}); };
             for (const auto& c : conns) {
                 short ev = POLLIN;
                 if (!c->out.empty()) ev |= POLLOUT;
@@ -539,9 +542,9 @@ struct Listener::Loop {
                     if (c->to_up.size() >= o.relay_buffer) ev &= static_cast<short>(~POLLIN);
                     short up = c->out.size() < o.relay_buffer ? POLLIN : 0;
                     if (!c->to_up.empty()) up |= POLLOUT;
-                    fds.push_back(pollfd{c->up, up, 0});
+                    watch(c->up, up);
                 }
-                fds.push_back(pollfd{c->fd, ev, 0});
+                watch(c->fd, ev);
                 next = std::min(next, c->deadline);
             }
             const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();

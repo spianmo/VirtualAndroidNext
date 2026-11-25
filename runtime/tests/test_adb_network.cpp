@@ -27,7 +27,9 @@
 //    adbd; bad signatures up to the limit; truncated, oversized and
 //    malformed messages; the handshake's and the answer's timeouts; the
 //    connection limit; no run (no upstream); this host's own address; one
-//    question at a time; stop() ending a question; the next free port.
+//    question at a time; stop() ending a question; an adbd that stops
+//    reading (the relay's bound, no spinning once the computer hung up);
+//    the next free port.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -35,6 +37,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <sys/resource.h>
 #include <thread>
 #include <vector>
 
@@ -758,6 +761,71 @@ TEST(listener_refusals)
         CHECK_EQ(rig.requests(), 0u);
         CHECK_EQ(rig.adbd.connections(), 0u);
     }
+}
+
+// An adbd that takes the connection and never reads: the computer's
+// bytes fill the relay's buffer, the computer then hangs up, and the
+// listener waits without spinning (its CPU time over a second) until the
+// connection ends at the listener's stop
+TEST(listener_stalled_adbd)
+{
+    const int up = ::socket(AF_INET, SOCK_STREAM, 0);
+    const int small = 4096;
+    ::setsockopt(up, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(up, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0 && ::listen(up, 4) == 0);
+    socklen_t len = sizeof(sa);
+    ::getsockname(up, reinterpret_cast<sockaddr*>(&sa), &len);
+    const uint16_t up_port = ntohs(sa.sin_port);
+
+    Key key;
+    an::Listener::Options o;
+    o.address = "127.0.0.1";
+    o.first_port = 0;
+    o.refuse_this_host = false;
+    o.trusted_keys = {key.line()};
+    o.upstream_port = [up_port] { return up_port; };
+    o.relay_buffer = 64 * 1024;
+    std::string why;
+    auto l = an::Listener::start(o, &why);
+    REQUIRE(l);
+    Computer c(l->info().port);
+    REQUIRE(c.send(cnxn()));
+    an::Message t;
+    REQUIRE(c.read(t) == 1);
+    REQUIRE(c.send(signature(key, t)));
+    REQUIRE(eventually([&] { return l->info().connections == 1; }));
+    // fill it: the computer's sends block once every buffer is full
+    const int fd = c.fd;
+    std::atomic<size_t> sent{0};
+    std::thread flood([fd, &sent] {
+        const std::string chunk(16384, 'x');
+        for (int i = 0; i < 256; i++) {
+            const ssize_t n = ::send(fd, chunk.data(), chunk.size(), 0);
+            if (n <= 0) break;
+            sent += static_cast<size_t>(n);
+        }
+    });
+    std::this_thread::sleep_for(500ms);
+    ::shutdown(fd, SHUT_RDWR);
+    flood.join();
+    CHECK(sent.load() > o.relay_buffer);
+    CHECK(sent.load() < 256u * 16384u);  // held back: not all of it went
+    auto cpu = [] {
+        rusage u{};
+        ::getrusage(RUSAGE_SELF, &u);
+        return u.ru_utime.tv_sec + u.ru_stime.tv_sec + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6;
+    };
+    const double before = cpu();
+    std::this_thread::sleep_for(1s);
+    const double used = cpu() - before;
+    std::fprintf(stderr, "  CPU time over 1 s with adbd stalled: %.3f s\n", used);
+    CHECK(used < 0.3);
+    l->stop();
+    CHECK_EQ(l->info().connections, 0u);
+    ::close(up);
 }
 
 TEST(listener_ports)
