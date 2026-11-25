@@ -20,10 +20,21 @@
 // boot. The record <instance>/guest-cutout has the overlays in effect for
 // the data (in_effect: a change the overlay service refused is tried
 // again at the next boot). Only overlays a boot named are touched; Developer options'
-// Display cutout choices (another category) stay the user's. Pure logic
-// here; the extension runs it (android_extension.cpp).
+// Display cutout choices (another category) stay the user's.
+//
+// After the boot (Verify): the display service gets the cutout late in
+// every boot, and the window manager learns of it only from its display
+// listener, which drops a change that adds nothing but the cutout once the
+// display's committed state reached it before; it then lays out with no
+// cutout, and SystemUI's status bar is its default height, under the
+// housing. So every boot whose overlays are in effect is checked once its
+// boot completed, and a miss is repaired once by applying the framework's
+// overlays again (kRepairCommand), which tells the window manager as well;
+// neither leaves anything in the guest. Pure logic here; the extension
+// runs it (android_extension.cpp).
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <utility>
 #include <vector>
@@ -107,5 +118,87 @@ std::vector<std::string> in_effect(const Decision& decision, const Answer& answe
 bool reboot(const Answer& answer, bool fresh);
 
 const char* name(State s);
+
+// ---- after the boot: the cutout the window manager and SystemUI have ----
+
+// One check's shell command (uid shell): the display device's cutout
+// (dumpsys display), then of display 0 in dumpsys window displays the
+// window manager's cutout, the status bar's frame and the rotation, as
+// "van-cutout:display:", "van-cutout:window:", "van-cutout:status:" and
+// "van-cutout:rotation:" lines with what was found (nothing when absent),
+// then "van-cutout:end"
+std::string check_command();
+
+// The repair: the framework's overlays applied again, as an overlay change
+// applies them (the window manager's and every process's configuration;
+// no activity is relaunched, nothing is persisted)
+inline constexpr const char* kRepairCommand = "cmd activity update-appinfo 0 android";
+
+struct Layout {
+    bool complete = false;     // the end marker came
+    bool display = false;      // the display device has a cutout
+    int display_top = 0;       // its top inset
+    bool window_read = false;  // the window manager's cutout was found
+    bool window = false;       // it has one
+    int rotation = -1;         // the window manager's (0-3), -1: not found
+    int status_bar = -1;       // the status bar's height, -1: not found
+};
+
+Layout layout(const std::string& output);
+
+enum class Look {
+    Fine,    // the window manager has the cutout; at rotation 0 the status bar is as tall as its top
+    None,    // the display has no cutout (not yet, or the image has none)
+    Missed,  // the display has one; the window manager has none, or at rotation 0 the status bar is shorter
+    Unread,  // the output does not say
+};
+
+Look look(const Layout& l);
+
+// For the log: "display 171, window manager 0, status bar 60, rotation 0"
+std::string describe(const Layout& l);
+
+// The steps after the boot completed: a check at once; a miss checked
+// again kConfirm later (the cutout may still be on its way) and then
+// repaired once, after which it is checked every kRepairPoll until it
+// holds, kRepairChecks times at most; a display with no cutout checked
+// kNoneChecks times kNoneWait apart, an unread output kUnreadChecks times.
+// Every path ends (Done) within those bounds, with one repair at most.
+class Verify {
+public:
+    enum class Step { Check, Repair, Done };
+    struct Next {
+        Step step = Step::Check;
+        std::chrono::milliseconds wait{0};  // before the step
+    };
+    enum class Outcome { Pending, InPlace, NoCutout, Repaired, NotRepaired, Unread };
+
+    static constexpr std::chrono::milliseconds kConfirm{2000};
+    static constexpr std::chrono::milliseconds kRepairPoll{1000};
+    static constexpr int kRepairChecks = 15;
+    static constexpr std::chrono::milliseconds kNoneWait{2000};
+    static constexpr int kNoneChecks = 5;
+    static constexpr std::chrono::milliseconds kUnreadWait{2000};
+    static constexpr int kUnreadChecks = 3;
+
+    Next first() const { return {}; }
+    Next checked(Look look);  // after a Check
+    Next repaired();          // after the Repair ran (whether or not its command succeeded)
+    Outcome outcome() const { return outcome_; }
+    bool repairing() const { return repaired_; }
+    int checks() const { return checks_; }
+
+private:
+    Next done(Outcome o);
+    Outcome outcome_ = Outcome::Pending;
+    bool repaired_ = false;
+    int checks_ = 0;
+    int misses_ = 0;
+    int none_ = 0;
+    int unread_ = 0;
+    int after_ = 0;
+};
+
+const char* name(Verify::Outcome o);
 
 }  // namespace van::runtime::android::cutout

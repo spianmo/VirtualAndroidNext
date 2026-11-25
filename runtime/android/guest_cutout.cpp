@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The guest's default overlays: the plan of a run and the shell command
-// that checks and changes them (guest_cutout.h).
+// that checks and changes them; after the boot, the check of the cutout
+// the window manager and SystemUI have and its repair (guest_cutout.h).
 #include "guest_cutout.h"
 
 #include <algorithm>
@@ -206,6 +207,177 @@ const char* name(State s)
     case State::Off: return "off already";
     case State::Absent: return "not in this image";
     case State::Failed: return "refused by the overlay service";
+    }
+    return "?";
+}
+
+// ---- after the boot ----
+
+std::string check_command()
+{
+    // mksh and toybox; dumpsys's "Broken pipe" when grep -m1 leaves goes
+    // to stderr. Display 0's part of the window manager's dump runs from
+    // its "Display: mDisplayId=0" to the next display's.
+    return "d=$(dumpsys display 2>/dev/null | grep -m1 'DisplayDeviceInfo{.*uniqueId=\"local:' | grep -o 'cutout "
+           "DisplayCutout{insets=Rect([^)]*)'); w=$(dumpsys window displays 2>/dev/null | sed -n '/Display: "
+           "mDisplayId=0/,/Display: mDisplayId=[1-9]/p'); echo \"van-cutout:display:$d\"; echo "
+           "\"van-cutout:window:$(printf '%s\\n' \"$w\" | grep -m1 -o "
+           "'mDisplayCutout=DisplayCutout{insets=Rect([^)]*)')\"; "
+           "echo \"van-cutout:status:$(printf '%s\\n' \"$w\" | grep -m1 -o 'type=statusBars "
+           "frame=\\[[^]]*\\]\\[[^]]*\\]')\"; echo \"van-cutout:rotation:$(printf '%s\\n' \"$w\" | grep -m1 -o "
+           "'mRotation=[0-3] ')\"; echo van-cutout:end";
+}
+
+namespace {
+
+// The integers of s from `from` up to the first `until` after it (a '-'
+// right before a digit is a sign; anything else between them separates)
+std::vector<long> numbers(const std::string& s, size_t from, char until)
+{
+    std::vector<long> out;
+    size_t i = from;
+    while (i < s.size() && s[i] != until) {
+        const bool neg = s[i] == '-' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9';
+        if (neg) i++;
+        if (s[i] >= '0' && s[i] <= '9') {
+            long v = 0;
+            while (i < s.size() && s[i] >= '0' && s[i] <= '9' && v < 1000000) v = v * 10 + (s[i++] - '0');
+            out.push_back(neg ? -v : v);
+            continue;
+        }
+        i++;
+    }
+    return out;
+}
+
+// "...Rect(l, t - r, b)": its four values
+bool rect(const std::string& s, std::vector<long>& v)
+{
+    const size_t at = s.find("Rect(");
+    if (at == std::string::npos || s.find(')', at) == std::string::npos) return false;
+    v = numbers(s, at + 5, ')');
+    return v.size() == 4;
+}
+
+}  // namespace
+
+Layout layout(const std::string& output)
+{
+    Layout l;
+    size_t at = 0;
+    while (at < output.size()) {
+        size_t end = output.find('\n', at);
+        if (end == std::string::npos) end = output.size();
+        std::string line = output.substr(at, end - at);
+        at = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        const auto value = [&](const char* key, std::string& v) {
+            const std::string k = std::string("van-cutout:") + key + ":";
+            if (line.rfind(k, 0) != 0) return false;
+            v = line.substr(k.size());
+            return true;
+        };
+        std::string v;
+        std::vector<long> r;
+        if (line == "van-cutout:end") {
+            l.complete = true;
+        } else if (value("display", v)) {
+            if (rect(v, r)) {
+                l.display = r[0] > 0 || r[1] > 0 || r[2] > 0 || r[3] > 0;
+                l.display_top = static_cast<int>(std::max(0L, r[1]));
+            }
+        } else if (value("window", v)) {
+            if (rect(v, r)) {
+                l.window_read = true;
+                l.window = r[0] > 0 || r[1] > 0 || r[2] > 0 || r[3] > 0;
+            }
+        } else if (value("status", v)) {
+            const size_t f = v.find("frame=[");
+            if (f != std::string::npos) {
+                // [left,top][right,bottom]
+                const size_t close = v.find(']', v.find(']', f) + 1);
+                if (close != std::string::npos) {
+                    const std::vector<long> n = numbers(v.substr(0, close), f + 7, '\0');
+                    if (n.size() == 4 && n[3] >= n[1]) l.status_bar = static_cast<int>(n[3] - n[1]);
+                }
+            }
+        } else if (value("rotation", v)) {
+            if (v.size() == 11 && v.rfind("mRotation=", 0) == 0 && v[10] >= '0' && v[10] <= '3')
+                l.rotation = v[10] - '0';
+        }
+    }
+    return l;
+}
+
+Look look(const Layout& l)
+{
+    if (!l.complete) return Look::Unread;
+    if (!l.display) return Look::None;
+    if (!l.window_read) return Look::Unread;
+    if (!l.window) return Look::Missed;
+    if (l.rotation == 0) {
+        if (l.status_bar < 0) return Look::Unread;
+        if (l.status_bar < l.display_top) return Look::Missed;
+    }
+    return Look::Fine;
+}
+
+std::string describe(const Layout& l)
+{
+    const auto n = [](int v) { return v < 0 ? std::string("?") : std::to_string(v); };
+    return "display " + (l.display ? std::to_string(l.display_top) : std::string("none")) + ", window manager " +
+           (l.window_read ? (l.window ? "has it" : "none") : "?") + ", status bar " + n(l.status_bar) +
+           ", rotation " + n(l.rotation);
+}
+
+Verify::Next Verify::done(Outcome o)
+{
+    outcome_ = o;
+    return {Step::Done, {}};
+}
+
+Verify::Next Verify::checked(Look look)
+{
+    if (outcome_ != Outcome::Pending) return {Step::Done, {}};
+    checks_++;
+    if (look == Look::Fine) return done(repaired_ ? Outcome::Repaired : Outcome::InPlace);
+    if (repaired_) {
+        if (++after_ >= kRepairChecks) return done(Outcome::NotRepaired);
+        return {Step::Check, kRepairPoll};
+    }
+    switch (look) {
+    case Look::Missed:
+        if (++misses_ < 2) return {Step::Check, kConfirm};
+        return {Step::Repair, {}};
+    case Look::None:
+        if (++none_ >= kNoneChecks) return done(Outcome::NoCutout);
+        return {Step::Check, kNoneWait};
+    case Look::Unread:
+        if (++unread_ >= kUnreadChecks) return done(Outcome::Unread);
+        return {Step::Check, kUnreadWait};
+    case Look::Fine:
+        break;
+    }
+    return done(Outcome::InPlace);
+}
+
+Verify::Next Verify::repaired()
+{
+    if (outcome_ != Outcome::Pending) return {Step::Done, {}};
+    if (repaired_) return done(Outcome::NotRepaired);
+    repaired_ = true;
+    return {Step::Check, kRepairPoll};
+}
+
+const char* name(Verify::Outcome o)
+{
+    switch (o) {
+    case Verify::Outcome::Pending: return "not checked";
+    case Verify::Outcome::InPlace: return "the window manager and the status bar have it";
+    case Verify::Outcome::NoCutout: return "the display has none";
+    case Verify::Outcome::Repaired: return "the window manager missed it, repaired";
+    case Verify::Outcome::NotRepaired: return "the window manager missed it, not repaired";
+    case Verify::Outcome::Unread: return "not read";
     }
     return "?";
 }

@@ -1071,7 +1071,9 @@ sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
 (refused, silent and cancelled too), and the guest's default overlays'
-plan and command (`guest_cutout.h`); `runtime-audio-ring` (unit) the
+plan and command (`guest_cutout.h`), and the cutout's check after the boot
+(its command and lines as good and bad boots give them, what is a miss,
+the steps: one repair at most, every path bounded); `runtime-audio-ring` (unit) the
 ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their

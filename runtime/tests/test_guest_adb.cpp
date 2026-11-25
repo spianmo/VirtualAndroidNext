@@ -16,7 +16,9 @@
 // userdata's record dropped), the command and its markers (also as a
 // scripted adbd answers them), the overlays recorded after an answer (a
 // change the overlay service refused tried again), when the guest boots
-// once more.
+// once more. After the boot: the check's command, its lines as a good and
+// a bad boot give them (also over a scripted adbd), what is a miss, and
+// the steps that follow (one repair at most, every path bounded).
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -488,4 +490,232 @@ TEST(cutout_command_over_the_guest_vsock)
     CHECK(adbd.command == "shell:" + co::command({a}, {}) + std::string(1, '\0'));
     const auto r = co::answer(res.output);
     CHECK(!r.wait && r.overlays.size() == 1 && r.overlays[0].second == co::State::Default);
+}
+
+namespace {
+
+namespace co = van::runtime::android::cutout;
+
+// The check's output as the guest's shell writes it, from what dumpsys
+// gave in good and bad boots (display 1072x2328, the emulator cutout at
+// 171 px)
+std::string check_output(const std::string& display, const std::string& window, const std::string& status,
+                         const std::string& rotation, bool end = true, const char* eol = "\n")
+{
+    std::string s = "van-cutout:display:" + display + eol + "van-cutout:window:" + window + eol +
+                    "van-cutout:status:" + status + eol + "van-cutout:rotation:" + rotation + eol;
+    if (end) s += std::string("van-cutout:end") + eol;
+    return s;
+}
+
+const std::string kDisplay171 = "cutout DisplayCutout{insets=Rect(0, 171 - 0, 0)";
+const std::string kWindow171 = "mDisplayCutout=DisplayCutout{insets=Rect(0, 171 - 0, 0)";
+const std::string kWindowNone = "mDisplayCutout=DisplayCutout{insets=Rect(0, 0 - 0, 0)";
+const std::string kStatus171 = "type=statusBars frame=[0,0][1072,171]";
+const std::string kStatus60 = "type=statusBars frame=[0,0][1072,60]";
+const std::string kRotation0 = "mRotation=0 ";
+
+// Drives a Verify with the looks a check gives (the last one repeated):
+// the steps it asked for, and the total wait
+struct Drive {
+    std::vector<co::Verify::Step> steps;
+    std::chrono::milliseconds waited{0};
+    int repairs = 0;
+    co::Verify v;
+};
+
+Drive drive(const std::vector<co::Look>& looks, int limit = 100)
+{
+    Drive d;
+    co::Verify::Next n = d.v.first();
+    size_t at = 0;
+    for (int i = 0; i < limit && n.step != co::Verify::Step::Done; i++) {
+        d.steps.push_back(n.step);
+        d.waited += n.wait;
+        if (n.step == co::Verify::Step::Repair) {
+            d.repairs++;
+            n = d.v.repaired();
+        } else {
+            n = d.v.checked(looks[std::min(at++, looks.size() - 1)]);
+        }
+    }
+    d.steps.push_back(n.step);
+    return d;
+}
+
+}  // namespace
+
+TEST(cutout_check_command)
+{
+    const std::string cmd = co::check_command();
+    CHECK(cmd.find("dumpsys display 2>/dev/null") != std::string::npos);
+    CHECK(cmd.find("dumpsys window displays 2>/dev/null") != std::string::npos);
+    // the built-in display's device and display 0 of the window manager
+    CHECK(cmd.find("uniqueId=\"local:") != std::string::npos);
+    CHECK(cmd.find("/Display: mDisplayId=0/,/Display: mDisplayId=[1-9]/p") != std::string::npos);
+    for (const char* m : {"van-cutout:display:", "van-cutout:window:", "van-cutout:status:", "van-cutout:rotation:",
+                          "echo van-cutout:end"})
+        CHECK(cmd.find(m) != std::string::npos);
+    CHECK(cmd.find("mDisplayCutout=DisplayCutout{insets=Rect(") != std::string::npos);
+    CHECK(cmd.find("type=statusBars frame=\\[[^]]*\\]\\[[^]]*\\]") != std::string::npos);
+    CHECK(cmd.find("'mRotation=[0-3] '") != std::string::npos);
+    // nothing the check runs changes the guest
+    CHECK(cmd.find("cmd ") == std::string::npos && cmd.find("settings") == std::string::npos &&
+          cmd.find("setprop") == std::string::npos);
+    CHECK(std::string(co::kRepairCommand) == "cmd activity update-appinfo 0 android");
+}
+
+TEST(cutout_check_layout)
+{
+    // a good boot: the window manager has it, the status bar beside it
+    co::Layout l = co::layout(check_output(kDisplay171, kWindow171, kStatus171, kRotation0));
+    CHECK(l.complete && l.display && l.display_top == 171 && l.window_read && l.window);
+    CHECK(l.status_bar == 171 && l.rotation == 0);
+    CHECK(co::look(l) == co::Look::Fine);
+    CHECK(co::describe(l) == "display 171, window manager has it, status bar 171, rotation 0");
+    // as adb's shell may end lines
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, kStatus171, kRotation0, true, "\r\n"))) ==
+          co::Look::Fine);
+    // the bad boots: the window manager has none, the status bar its default height
+    l = co::layout(check_output(kDisplay171, kWindowNone, kStatus60, kRotation0));
+    CHECK(l.window_read && !l.window && l.status_bar == 60);
+    CHECK(co::look(l) == co::Look::Missed);
+    CHECK(co::describe(l) == "display 171, window manager none, status bar 60, rotation 0");
+    // the window manager has it, SystemUI laid out without it
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, kStatus60, kRotation0))) == co::Look::Missed);
+    // landscape: the cutout on a side, the status bar its default height
+    CHECK(co::look(co::layout(check_output(kDisplay171, "mDisplayCutout=DisplayCutout{insets=Rect(171, 0 - 0, 0)",
+                                           "type=statusBars frame=[0,0][2328,60]", "mRotation=1"))) == co::Look::Fine);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindowNone, "type=statusBars frame=[0,0][2328,60]",
+                                           "mRotation=3"))) == co::Look::Missed);
+    // the rotation not found: the status bar is not judged
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, kStatus60, ""))) == co::Look::Fine);
+    // the display has no cutout (yet): nothing to miss
+    CHECK(co::look(co::layout(check_output("", kWindowNone, kStatus60, kRotation0))) == co::Look::None);
+    CHECK(co::look(co::layout(check_output("cutout DisplayCutout{insets=Rect(0, 0 - 0, 0)", kWindowNone, kStatus60,
+                                           kRotation0))) == co::Look::None);
+    // the output does not say: cut short, the window manager's line or the
+    // status bar missing, a shell error
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindowNone, kStatus60, kRotation0, false))) ==
+          co::Look::Unread);
+    CHECK(co::look(co::layout(check_output(kDisplay171, "", kStatus60, kRotation0))) == co::Look::Unread);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, "", kRotation0))) == co::Look::Unread);
+    CHECK(co::look(co::layout(check_output(kDisplay171, "mDisplayCutout=DisplayCutout{insets=Rect(0, 171",
+                                           kStatus171, kRotation0))) == co::Look::Unread);
+    CHECK(co::look(co::layout("")) == co::Look::Unread);
+    // no dumpsys answered: no cutout to judge
+    CHECK(co::look(co::layout(check_output("", "", "", ""))) == co::Look::None);
+    l = co::layout(check_output(kDisplay171, kWindow171, "type=statusBars frame=[0,0][1072", "mRotation=7"));
+    CHECK(l.status_bar == -1 && l.rotation == -1);
+    CHECK(co::describe(co::layout("")) == "display none, window manager ?, status bar ?, rotation ?");
+}
+
+TEST(cutout_verify_steps)
+{
+    using Step = co::Verify::Step;
+    using Outcome = co::Verify::Outcome;
+    using Look = co::Look;
+    using ms = std::chrono::milliseconds;
+    // in place: one check, nothing else
+    Drive d = drive({Look::Fine});
+    CHECK(d.v.outcome() == Outcome::InPlace && d.v.checks() == 1 && d.repairs == 0);
+    CHECK(d.steps == (std::vector<Step>{Step::Check, Step::Done}) && d.waited == ms(0));
+    // a miss checked again before the repair: it may still land
+    d = drive({Look::Missed, Look::Fine});
+    CHECK(d.v.outcome() == Outcome::InPlace && d.repairs == 0 && d.waited == co::Verify::kConfirm);
+    // missed twice: repaired once, checked until it holds
+    d = drive({Look::Missed, Look::Missed, Look::Missed, Look::Fine});
+    CHECK(d.steps == (std::vector<Step>{Step::Check, Step::Check, Step::Repair, Step::Check, Step::Check, Step::Done}));
+    CHECK(d.v.outcome() == Outcome::Repaired && d.repairs == 1 && d.v.repairing());
+    CHECK(d.waited == co::Verify::kConfirm + 2 * co::Verify::kRepairPoll);
+    // still missing: logged as not repaired after kRepairChecks, no second
+    // repair, no loop
+    d = drive({Look::Missed});
+    CHECK(d.v.outcome() == Outcome::NotRepaired && d.repairs == 1);
+    CHECK(d.v.checks() == 2 + co::Verify::kRepairChecks);
+    CHECK(d.steps.back() == Step::Done);
+    // what a check says after the repair does not matter but Fine
+    CHECK(drive({Look::Missed, Look::Missed, Look::None}).v.outcome() == Outcome::NotRepaired);
+    CHECK(drive({Look::Missed, Look::Missed, Look::Unread}).v.outcome() == Outcome::NotRepaired);
+    // no cutout on the display: looked for a while, then left alone
+    d = drive({Look::None});
+    CHECK(d.v.outcome() == Outcome::NoCutout && d.repairs == 0 && d.v.checks() == co::Verify::kNoneChecks);
+    CHECK(d.waited == (co::Verify::kNoneChecks - 1) * co::Verify::kNoneWait);
+    CHECK(drive({Look::None, Look::None, Look::Fine}).v.outcome() == Outcome::InPlace);
+    CHECK(drive({Look::None, Look::Missed, Look::Missed, Look::Fine}).v.outcome() == Outcome::Repaired);
+    // unread: tried a few times, never repaired on it
+    d = drive({Look::Unread});
+    CHECK(d.v.outcome() == Outcome::Unread && d.repairs == 0 && d.v.checks() == co::Verify::kUnreadChecks);
+    CHECK(drive({Look::Unread, Look::Fine}).v.outcome() == Outcome::InPlace);
+    // once done, it stays done
+    co::Verify v;
+    CHECK(v.checked(Look::Fine).step == Step::Done);
+    CHECK(v.checked(Look::Missed).step == Step::Done && v.repaired().step == Step::Done);
+    CHECK(v.outcome() == Outcome::InPlace && v.checks() == 1);
+    // a second repair is never asked for
+    co::Verify w;
+    w.checked(Look::Missed);
+    CHECK(w.checked(Look::Missed).step == Step::Repair);
+    CHECK(w.repaired().step == Step::Check);
+    CHECK(w.repaired().step == Step::Done && w.outcome() == Outcome::NotRepaired);
+    CHECK(std::string(co::name(Outcome::Repaired)) == "the window manager missed it, repaired");
+    CHECK(std::string(co::name(Outcome::NotRepaired)) == "the window manager missed it, not repaired");
+}
+
+TEST(cutout_verify_bounded)
+{
+    // every sequence of looks up to 7 checks long, then each look held:
+    // it ends, within its bounds, with one repair at most and only after
+    // two misses
+    using Look = co::Look;
+    const Look all[] = {Look::Fine, Look::None, Look::Missed, Look::Unread};
+    const int most = co::Verify::kNoneChecks + co::Verify::kUnreadChecks + 2 + co::Verify::kRepairChecks;
+    int runs = 0;
+    for (int len = 1; len <= 7; len++) {
+        int combos = 1;
+        for (int i = 0; i < len; i++) combos *= 4;
+        for (int c = 0; c < combos; c++) {
+            for (Look tail : all) {
+                std::vector<Look> looks;
+                for (int i = 0, x = c; i < len; i++, x /= 4) looks.push_back(all[x % 4]);
+                looks.push_back(tail);
+                Drive d = drive(looks, 200);
+                runs++;
+                CHECK(d.steps.back() == co::Verify::Step::Done);
+                CHECK(d.v.outcome() != co::Verify::Outcome::Pending);
+                CHECK(d.repairs <= 1);
+                CHECK(d.v.checks() <= most);
+                // the repair comes right after the second miss
+                size_t checks = 0;
+                for (size_t i = 0; i < d.steps.size(); i++) {
+                    if (d.steps[i] == co::Verify::Step::Check) {
+                        checks++;
+                    }
+                    if (d.steps[i] == co::Verify::Step::Repair) {
+                        CHECK(i > 0 && d.steps[i - 1] == co::Verify::Step::Check);
+                        CHECK(looks[std::min(checks - 1, looks.size() - 1)] == Look::Missed);
+                    }
+                }
+                if (d.repairs == 0) CHECK(d.v.outcome() != co::Verify::Outcome::Repaired);
+                if (d.v.outcome() == co::Verify::Outcome::InPlace) CHECK(d.repairs == 0);
+            }
+        }
+    }
+    CHECK(runs > 80000);
+}
+
+TEST(cutout_check_over_the_guest_vsock)
+{
+    // the check reaches the guest's adbd as it is, its lines come back
+    Rig rig;
+    REQUIRE(rig.g.probe());
+    std::atomic<bool> cancel{false};
+    Result res;
+    FakeAdbd adbd;
+    adbd.output = check_output(kDisplay171, kWindowNone, kStatus60, kRotation0);
+    run_shell(rig, adbd, std::chrono::milliseconds(10000), cancel, res, std::chrono::milliseconds::max(), true,
+              co::check_command());
+    CHECK(res.ok);
+    CHECK(adbd.command == "shell:" + co::check_command() + std::string(1, '\0'));
+    CHECK(co::look(co::layout(res.output)) == co::Look::Missed);
 }
