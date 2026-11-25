@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -159,34 +160,77 @@ GuestSetting ensure_guest_setting(const GuestShell& shell, const GuestSettingSpe
 // The access point's network (runtime/README.md, The Wi-Fi), saved by the
 // guest's first-boot setup
 inline constexpr const char* kWifiSsid = "AndroidWifi";
-// Android's saved networks as `dumpsys wifi` shows them (WifiConfigManager's
+// The Wi-Fi's state and Android's saved networks as `dumpsys wifi` shows
+// them (WifiActiveModeWarden's "Wi-Fi is <state>", WifiConfigManager's
 // block of configured networks)
 inline constexpr const char* kWifiSavedNetworks =
-    "dumpsys wifi | sed -n '/^WifiConfigManager - Configured networks Begin/,"
+    "dumpsys wifi | sed -n -e '/^Wi-Fi is /p' -e '/^WifiConfigManager - Configured networks Begin/,"
     "/^WifiConfigManager - Configured networks End/p'";
-// What a tap on the network in the guest's Settings does: the network
-// enabled again and joined as the user's choice (its output nothing, or
-// "Connection initiated" when the join's listener answered within the
-// command's wait; anything else fails)
-inline constexpr const char* kWifiConnect = "cmd wifi connect-network AndroidWifi open";
 
-// The reason (NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT or
-// ..._TEMPORARY) for which the saved network ssid is disabled, else empty
-// (enabled, disabled for another reason, not saved, or no configured
-// networks in the dump). A network that never validated is disabled for
-// good when its validation fails, and Android no longer joins it.
+// The saved network ssid in that dump (WifiConfiguration's lines)
+struct SavedWifiNetwork {
+    bool saved = false;
+    // NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT or ..._TEMPORARY
+    // where it is disabled for that, else empty
+    std::string disabled_for;
+    // the user's choices on it, where the dump has them: Auto-connect
+    // (allowAutojoin=), hidden (HIDDEN:), the metered override
+    // (meteredOverride, a line only when not 0: 1 metered, 2 unmetered)
+    // and the MAC randomization (macRandomizationSetting: 0 none, 1
+    // persistent, 2 non-persistent, 3 auto)
+    std::optional<bool> autojoin;
+    std::optional<bool> hidden;
+    int metered_override = 0;
+    std::optional<int> mac_randomization;
+    // the other fields connect-network saves anew from its own values
+    // (WifiConfigManager's merge of an update): the first one with another
+    // value, as the dump shows it ("BSSID: <bssid>", "setWifi7Enabled=
+    // false", "restricted", ...), empty where each has the command's
+    // value; unset where the dump lacks one of their lines. They are the
+    // header's BSSID, HOME-PROVIDER-NETWORK, CarrierId, SubscriptionId and
+    // SubscriptionGroup, the flags (trusted, and none of restricted,
+    // oemPaid, oemPrivate, carrierMerged, meteredHint, repeaterEnabled),
+    // no connect choice, bssidAllowlist unset, mIsSendDhcpHostnameEnabled
+    // (the network's "Send device name") and setWifi7Enabled true.
+    std::optional<std::string> other_field;
+};
+SavedWifiNetwork saved_wifi_network(const std::string& dumpsys, const std::string& ssid = kWifiSsid);
+
+// Its disabled_for: a network that never validated is disabled for good
+// when its validation fails, and Android no longer joins it
 std::string wifi_disabled_for_no_internet(const std::string& dumpsys, const std::string& ssid = kWifiSsid);
 
+// The Wi-Fi's state in that dump ("enabled", "disabled", ...), empty when
+// the dump has none
+std::string wifi_state(const std::string& dumpsys);
+
+// The join of the saved network: `cmd wifi connect-network AndroidWifi
+// open`, which saves the network anew from its arguments (the shell
+// becomes the network's last modifier) and joins it as the user's choice,
+// with the network's own choices that it can carry: -m (metered), -h
+// (hidden), -r (MAC randomization). Empty, with why, where the save would
+// change anything else of the network's: its Auto-connect off (the join
+// would also override it), unmetered (no option), another field with a
+// value other than the command's (other_field), or one the dump does not
+// show. Its output is nothing, or "Connection initiated" when the join's
+// listener answered within the command's wait; anything else fails.
+std::string wifi_connect_command(const SavedWifiNetwork& network, std::string* why);
+
 struct WifiRejoin {
-    enum class Outcome { Enabled, Rejoined, Failed };
+    enum class Outcome { Enabled, Rejoined, Left, Failed };
     Outcome outcome = Outcome::Failed;
-    // Rejoined: the reason it was disabled; Failed: why
+    // Rejoined: the reason it was disabled; Left: that reason and why it
+    // is left disabled; Failed: why
     std::string detail;
+    // Rejoined: the join's command
+    std::string command;
 };
 
 // Once per boot, with the captive portal mode 0: the saved network read
 // (kWifiSavedNetworks) and, disabled for no internet, joined again
-// (kWifiConnect, at most once). With recheck (the boot that wrote the
+// (wifi_connect_command(), at most once), but left as it is where the
+// guest's Wi-Fi is not enabled (the user turned it off) or the join would
+// change anything else of the network's. With recheck (the boot that wrote the
 // mode: a network joined just before the write is disabled only once its
 // validation, with the old mode, fails) a network found enabled is read
 // once more after wait(), which returns false when the run stops; the

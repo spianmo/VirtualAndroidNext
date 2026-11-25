@@ -58,7 +58,8 @@
 // vibrates, each where the guest's data never had it
 // (guest_settings_for(), ensure_guest_setting()); with the uplink and the
 // mode 0, the Wi-Fi's saved network joined again where its validation
-// disabled it (rejoin_wifi_if_disabled()).
+// disabled it and the join changes nothing else of it
+// (rejoin_wifi_if_disabled()).
 //
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
@@ -407,7 +408,9 @@ void guest_settings_job(Runtime* rt, State* s)
     const auto w = ga::rejoin_wifi_if_disabled(shell, mode_written, [&] { return pause(kWifiRecheck); });
     if (w.outcome == ga::WifiRejoin::Outcome::Rejoined) {
         rt->log("android: guest Wi-Fi: %s was disabled (%s): joined again (%s)", ga::kWifiSsid, w.detail.c_str(),
-                ga::kWifiConnect);
+                w.command.c_str());
+    } else if (w.outcome == ga::WifiRejoin::Outcome::Left) {
+        rt->log("android: guest Wi-Fi: %s is disabled (%s), left as it is", ga::kWifiSsid, w.detail.c_str());
     } else if (w.outcome == ga::WifiRejoin::Outcome::Enabled) {
         rt->log("android: guest Wi-Fi: %s not disabled", ga::kWifiSsid);
     } else if (!s->settings_cancel.load()) {

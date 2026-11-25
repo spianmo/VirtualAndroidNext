@@ -380,7 +380,8 @@ the HTTP probe answers), and a network that never validated is disabled
 for good (`NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT`), so Android
 no longer joins it from the next boot on. With the uplink the Android
 extension therefore turns validation off (`captive_portal_mode` 0) and
-joins a network left disabled that way again (Guest settings). The
+joins a network left disabled that way again where that changes
+nothing else of it (Guest settings). The
 in-process guest sets `wifi.backend = slirp`
 for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
 own `net.backend`, none by default (this image's eth0 is the radio's
@@ -1017,11 +1018,16 @@ run keeps, in which order, their commands, which values differ), each
 setting against a model of the guest's settings across boots
 (`vibrate_input_devices`: fresh data set, the next boot and a user's 0
 kept, reset data set again; `captive_portal_mode` the same with a user's
-1; a failure sets nothing) and both over the vsock, and the
-Wi-Fi's saved network (disabled for no internet in `dumpsys wifi`'s
-configured networks, not for another reason, another network or outside
-that block; joined again once, also after the recheck, not after a
-cancel or a failed read); `runtime-audio-ring` (unit) the ring's units,
+1; a failure sets nothing) and both over the vsock, and the Wi-Fi's
+saved network (its state and choices in `dumpsys wifi`'s lines; disabled
+for no internet in the configured networks, not for another reason,
+another network or outside that block; joined again once against a model
+of `connect-network` with its choices carried and nothing else of it
+changed, also after the recheck; API 37.0 r6's own lines; left as it is
+with the guest's Wi-Fi off, its Auto-connect off, unmetered, another
+field the command saves at another value or a line the dump lacks;
+nothing after a cancel or a failed read); `runtime-audio-ring` (unit)
+the ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
@@ -1041,7 +1047,7 @@ API 37), and nothing else is written.
 | Change | When | Approved | What it costs |
 |---|---|---|---|
 | Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`); written only where the guest's data never had it, so a mode set since (a user's) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
-| the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0) | with the captive portal mode (the same decision) | the saved network then names the shell as its last modifier |
+| the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | with the captive portal mode (the same decision) | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`); written only where the guest's data never had it, so a user's 0 is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
 
 The Android extension makes them after the guest's boot completed, on a
@@ -1066,22 +1072,43 @@ guest in 50 ms slices that see the run's stop), in this order:
 - with the guest's `captive_portal_mode` 0 (written or kept; another
   mode, set since, logs `android: guest Wi-Fi: captive_portal_mode is
   <mode>, not 0: AndroidWifi left as it is`), the saved network
-  (`rejoin_wifi_if_disabled()`): Android's configured networks (`dumpsys
-  wifi`, WifiConfigManager's block) read; where "AndroidWifi" has
+  (`rejoin_wifi_if_disabled()`): the Wi-Fi's state and Android's
+  configured networks (`dumpsys wifi`: `Wi-Fi is <state>`,
+  WifiConfigManager's block) read; where "AndroidWifi" has
   `mNetworkSelectionDisableReason
   NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT` (or `_TEMPORARY`),
-  `cmd wifi connect-network AndroidWifi open`, what a tap on the network
-  in the guest's Settings does (the network enabled again and joined as
-  the user's choice; now validated, Android joins it by itself again,
-  once its store has the enable: a run stopped within seconds, with no
-  guest shutdown, loses it, and the next boot joins it again). On the
+  `cmd wifi connect-network AndroidWifi open` with the network's own
+  choices the command carries (`wifi_connect_command()`: `-m` where it
+  is metered, `-h` where it is hidden, `-r
+  none|persistent|non_persistent|auto` for its MAC randomization). The
+  command saves the network anew from its arguments (WifiConfigManager
+  copies a fresh configuration's BSSID, flags, carrier and subscription,
+  connect choice, BSSID allowlist, "Send device name" and Wi-Fi 7 over
+  the saved ones) and the shell becomes the network's last modifier, then
+  it enables the network and joins it as the user's choice; now
+  validated, Android joins it by itself again, once its store has the
+  enable (a run stopped within seconds, with no guest shutdown, loses it,
+  and the next boot joins it again). The network is left disabled where
+  the guest's Wi-Fi is not `enabled` (the user turned it off; turned on
+  later in that run, Android does not join the network until a later
+  boot joins it again or the user picks it), its Auto-connect is off (the
+  join would override it), it is to be treated as unmetered (no option
+  carries that), one of those other fields has a value other than the
+  command's (`SavedWifiNetwork::other_field`: the header's `BSSID: null`,
+  `HOME-PROVIDER-NETWORK: false`, `CarrierId: -1`, `SubscriptionId: -1`
+  and `SubscriptionGroup: null`, the flags `trusted` and none of
+  `restricted`, `oemPaid`, `oemPrivate`, `carrierMerged`, `meteredHint`,
+  `repeaterEnabled`, no `connect choice`, `bssidAllowlist unset`,
+  `mIsSendDhcpHostnameEnabled: true`, `setWifi7Enabled=true`), or the dump
+  lacks one of those lines. On the
   boot that wrote the mode, a network found enabled is read once more 45
   s later: one joined just before the write is disabled only once its
   validation, with the old mode, fails (about 20 s after the join); the
   join enables it, but Android does not join a network it is on anew, so
   it validates at its next join (the next boot). The runtime log has
   `android: guest Wi-Fi: AndroidWifi was disabled (<reason>): joined
-  again (...)`, `... AndroidWifi not disabled` or the failure.
+  again (<command>)`, `... AndroidWifi is disabled (<reason>; <why>),
+  left as it is`, `... AndroidWifi not disabled` or the failure.
 
 ## The freestanding kernel (`van-kernel`)
 

@@ -323,29 +323,151 @@ GuestSetting ensure_guest_setting(const GuestShell& shell, const GuestSettingSpe
     return r;
 }
 
-std::string wifi_disabled_for_no_internet(const std::string& dumpsys, const std::string& ssid)
+namespace {
+
+// The dump's lines, without their line ends
+template <typename F>
+void each_line(const std::string& text, F&& f)
+{
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t eol = text.find('\n', at);
+        if (eol == std::string::npos) eol = text.size();
+        std::string_view line(text.data() + at, eol - at);
+        at = eol + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (!f(line)) return;
+    }
+}
+
+// The word after key in line ("true", "3"), empty when key is not there
+std::string_view word_after(std::string_view line, std::string_view key)
+{
+    const size_t k = line.find(key);
+    if (k == std::string_view::npos) return {};
+    std::string_view w = line.substr(k + key.size());
+    return w.substr(0, w.find(' '));
+}
+
+std::optional<bool> boolean(std::string_view w)
+{
+    if (w == "true") return true;
+    if (w == "false") return false;
+    return std::nullopt;
+}
+
+// A small number (0..9), else -1
+int digit(std::string_view w)
+{
+    return w.size() == 1 && w[0] >= '0' && w[0] <= '9' ? w[0] - '0' : -1;
+}
+
+// The fields connect-network saves anew besides the choices it carries
+// (SavedWifiNetwork::other_field), as the network's lines show them
+struct OtherFields {
+    // the dump's key, the command's value, the network's value where seen
+    struct Field {
+        const char* key;
+        const char* value;
+        std::optional<std::string> seen;
+    };
+    Field fields[8] = {
+        {"BSSID: ", "null", {}},
+        {"HOME-PROVIDER-NETWORK: ", "false", {}},
+        {"CarrierId: ", "-1", {}},
+        {"SubscriptionId: ", "-1", {}},
+        {"SubscriptionGroup: ", "null", {}},
+        {"bssidAllowlist ", "unset", {}},
+        {"mIsSendDhcpHostnameEnabled: ", "true", {}},
+        {"setWifi7Enabled=", "true", {}},
+    };
+    // the flags after "shared" (or "not-shared"); one that differs
+    std::optional<std::string> flags;
+    std::string differs;
+
+    // the first five are the header's
+    void header(std::string_view first)
+    {
+        for (int i = 0; i < 5; i++) {
+            const std::string key = std::string(" ") + fields[i].key;
+            if (first.find(key) != std::string_view::npos) fields[i].seen = std::string(word_after(first, key));
+        }
+    }
+    // body: a line of the network's without its leading spaces
+    void line(std::string_view body)
+    {
+        for (int i = 5; i < 8; i++)
+            if (body.starts_with(fields[i].key)) fields[i].seen = std::string(word_after(body, fields[i].key));
+        // set, the list is "bssidAllowList: [<bssid>, ...]"
+        if (body.starts_with("bssidAllowList: ")) fields[5].seen = std::string(body.substr(16, 40));
+        // the network's preference for another one (none: no such line)
+        const size_t choice = body.find("connect choice: ");
+        if (choice != std::string_view::npos && differs.empty())
+            differs = std::string(body.substr(choice, body.find(' ', choice + 16) - choice));
+        // the flags: "[validatedInternetAccess] shared|not-shared [trusted]
+        // [restricted] ...", at the end of a line
+        if (flags) return;
+        size_t at = std::string_view::npos;
+        for (std::string_view word : {std::string_view("shared"), std::string_view("not-shared")}) {
+            for (size_t k = body.find(word); k != std::string_view::npos; k = body.find(word, k + 1)) {
+                const bool starts = k == 0 || body[k - 1] == ' ';
+                const bool ends = k + word.size() == body.size() || body[k + word.size()] == ' ';
+                if (starts && ends) {
+                    at = k + word.size();
+                    break;
+                }
+            }
+            if (at != std::string_view::npos) break;
+        }
+        if (at == std::string_view::npos) return;
+        flags = std::string(body.substr(at));
+    }
+    // other_field
+    std::optional<std::string> result() const
+    {
+        if (!differs.empty()) return differs;
+        for (const Field& f : fields) {
+            if (!f.seen) return std::nullopt;
+            if (*f.seen != f.value) return std::string(f.key) + *f.seen;
+        }
+        if (!flags) return std::nullopt;
+        bool trusted = false;
+        std::string_view rest = *flags;
+        while (!rest.empty()) {
+            while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+            const std::string_view w = rest.substr(0, rest.find(' '));
+            rest.remove_prefix(w.size());
+            if (w == "trusted") trusted = true;
+            for (const char* other : {"restricted", "oemPaid", "oemPrivate", "carrierMerged", "meteredHint",
+                                      "repeaterEnabled"})
+                if (w == other) return std::string(w);
+        }
+        if (!trusted) return std::string("not trusted");
+        return std::string();
+    }
+};
+
+}  // namespace
+
+SavedWifiNetwork saved_wifi_network(const std::string& dumpsys, const std::string& ssid)
 {
     static constexpr std::string_view kBegin = "WifiConfigManager - Configured networks Begin";
     static constexpr std::string_view kEnd = "WifiConfigManager - Configured networks End";
     static constexpr std::string_view kReason = "mNetworkSelectionDisableReason ";
     static constexpr std::string_view kNoInternet = "NETWORK_SELECTION_DISABLED_NO_INTERNET_";
     const std::string header = " SSID: \"" + ssid + "\" ";
+    SavedWifiNetwork n;
+    OtherFields others;
     bool in_block = false, in_network = false;
-    size_t at = 0;
-    while (at < dumpsys.size()) {
-        size_t eol = dumpsys.find('\n', at);
-        if (eol == std::string::npos) eol = dumpsys.size();
-        std::string_view line(dumpsys.data() + at, eol - at);
-        at = eol + 1;
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    each_line(dumpsys, [&](std::string_view line) {
         if (!in_block) {
             in_block = line.starts_with(kBegin);
-            continue;
+            return true;
         }
-        if (line.starts_with(kEnd)) break;
+        if (line.starts_with(kEnd)) return false;
         // a network's first line (WifiConfiguration's toString()): "ID: <n>
-        // SSID: "<ssid>" ...", after "* " for the current network and
-        // "- DSBLE " for a disabled one
+        // SSID: "<ssid>" ... HIDDEN: <bool> ...", after "* " for the current
+        // network and "- DSBLE " for a disabled one
         std::string_view first = line;
         if (first.starts_with("* ")) {
             first.remove_prefix(2);
@@ -353,23 +475,99 @@ std::string wifi_disabled_for_no_internet(const std::string& dumpsys, const std:
             first.remove_prefix(8);
         }
         if (first.starts_with("ID: ") && first.find(" SSID: ") != std::string_view::npos) {
+            // the next network: its block ended (the first of its name
+            // counts)
+            if (n.saved) return false;
             in_network = first.find(header) != std::string_view::npos;
-            continue;
+            if (in_network) {
+                n.saved = true;
+                n.hidden = boolean(word_after(first, " HIDDEN: "));
+                others.header(first);
+            }
+            return true;
         }
-        if (!in_network) continue;
-        const size_t r = line.find(kReason);
-        if (r == std::string_view::npos) continue;
-        std::string_view reason = line.substr(r + kReason.size());
-        while (!reason.empty() && reason.back() == ' ') reason.remove_suffix(1);
-        if (reason.starts_with(kNoInternet) && reason.find(' ') == std::string_view::npos) return std::string(reason);
+        if (!in_network) return true;
+        std::string_view body = line;
+        while (!body.empty() && body.front() == ' ') body.remove_prefix(1);
+        others.line(body);
+        if (body.starts_with(kReason)) {
+            std::string_view reason = body.substr(kReason.size());
+            while (!reason.empty() && reason.back() == ' ') reason.remove_suffix(1);
+            if (reason.starts_with(kNoInternet) && reason.find(' ') == std::string_view::npos)
+                n.disabled_for = std::string(reason);
+        } else if (body.starts_with("meteredOverride ")) {
+            n.metered_override = digit(word_after(body, "meteredOverride "));
+        } else if (body.starts_with("macRandomizationSetting: ")) {
+            const int m = digit(word_after(body, "macRandomizationSetting: "));
+            if (m >= 0) n.mac_randomization = m;
+        } else if (body.starts_with("cuid=")) {
+            n.autojoin = boolean(word_after(line, " allowAutojoin="));
+        }
+        return true;
+    });
+    if (n.saved) n.other_field = others.result();
+    return n;
+}
+
+std::string wifi_disabled_for_no_internet(const std::string& dumpsys, const std::string& ssid)
+{
+    return saved_wifi_network(dumpsys, ssid).disabled_for;
+}
+
+std::string wifi_state(const std::string& dumpsys)
+{
+    static constexpr std::string_view kState = "Wi-Fi is ";
+    std::string state;
+    each_line(dumpsys, [&](std::string_view line) {
+        if (!line.starts_with(kState)) return true;
+        line.remove_prefix(kState.size());
+        while (!line.empty() && line.back() == ' ') line.remove_suffix(1);
+        state = std::string(line.substr(0, 32));
+        return false;
+    });
+    return state;
+}
+
+std::string wifi_connect_command(const SavedWifiNetwork& network, std::string* why)
+{
+    static constexpr const char* kMac[] = {"none", "persistent", "non_persistent", "auto"};
+    if (!network.autojoin || !network.hidden || !network.mac_randomization || !network.other_field) {
+        *why = "its allowAutojoin, HIDDEN, macRandomizationSetting or another field connect-network saves is not in "
+               "the dump";
+        return {};
     }
-    return {};
+    if (!*network.autojoin) {
+        *why = "its Auto-connect is off";
+        return {};
+    }
+    if (network.metered_override == 2) {
+        *why = "it is to be treated as unmetered, which connect-network cannot keep";
+        return {};
+    }
+    if (network.metered_override != 0 && network.metered_override != 1) {
+        *why = "its meteredOverride is not 0, 1 or 2";
+        return {};
+    }
+    if (*network.mac_randomization > 3) {
+        *why = "its macRandomizationSetting is not 0 to 3";
+        return {};
+    }
+    if (!network.other_field->empty()) {
+        *why = "connect-network would reset its " + *network.other_field;
+        return {};
+    }
+    std::string c = std::string("cmd wifi connect-network ") + kWifiSsid + " open";
+    if (network.metered_override == 1) c += " -m";
+    if (*network.hidden) c += " -h";
+    c += std::string(" -r ") + kMac[*network.mac_randomization];
+    return c;
 }
 
 WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const std::function<bool()>& wait)
 {
     WifiRejoin r;
-    std::string out, why, reason;
+    std::string out, why;
+    SavedWifiNetwork network;
     for (int pass = 0; pass < (recheck ? 2 : 1); pass++) {
         if (pass && !wait()) {
             r.detail = "cancelled";
@@ -379,14 +577,29 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
             r.detail = "reading the saved networks: " + why;
             return r;
         }
-        reason = wifi_disabled_for_no_internet(out);
-        if (!reason.empty()) break;
+        network = saved_wifi_network(out);
+        if (!network.disabled_for.empty()) break;
     }
+    const std::string& reason = network.disabled_for;
     if (reason.empty()) {
         r.outcome = WifiRejoin::Outcome::Enabled;
         return r;
     }
-    if (!shell(kWifiConnect, &out, &why)) {
+    // the user turned the guest's Wi-Fi off: its saved network is theirs
+    // to join when they turn it on
+    const std::string state = wifi_state(out);
+    if (state != "enabled") {
+        r.outcome = WifiRejoin::Outcome::Left;
+        r.detail = reason + "; the guest's Wi-Fi is " + (state.empty() ? "in no state the dump shows" : state);
+        return r;
+    }
+    const std::string command = wifi_connect_command(network, &why);
+    if (command.empty()) {
+        r.outcome = WifiRejoin::Outcome::Left;
+        r.detail = reason + "; " + why;
+        return r;
+    }
+    if (!shell(command, &out, &why)) {
         r.detail = "joining it (" + reason + "): " + why;
         return r;
     }
@@ -400,6 +613,7 @@ WifiRejoin rejoin_wifi_if_disabled(const GuestShell& shell, bool recheck, const 
     }
     r.outcome = WifiRejoin::Outcome::Rejoined;
     r.detail = reason;
+    r.command = command;
     return r;
 }
 

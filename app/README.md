@@ -646,8 +646,9 @@ to the run in progress.
   and Android keeps joining it also where Google is unreachable (there
   its HTTPS probe fails, and Android disables a network that never
   validated for good; a saved network left disabled that way is joined
-  again, once per boot). The guest detects no captive portal; iOS
-  handles a portal of the iPhone's own network.
+  again, once per boot, while the guest's Wi-Fi is on and where the join
+  changes nothing else of the network). The guest detects no captive
+  portal; iOS handles a portal of the iPhone's own network.
 - Fingerprint: the guest screen's fingerprint button touches the guest's
   sensor (`van_vm_fingerprint_touch()`, half a second): finger 1 after Face
   ID or Touch ID passed (or at once where neither is set up), finger 2
