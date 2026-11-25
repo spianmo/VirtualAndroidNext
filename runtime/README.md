@@ -1539,8 +1539,10 @@ the haptics job never changes the cutout's, and the cutout's record has
 only the cutout's overlays in effect, from the markers its command writes
 for each of them (`[x] <overlay>` or `[ ] <overlay>` in `cmd overlay
 list`, whole lines). Every user of the guest's adbd (these two jobs, the
-fingerprint requests, the guest's files) opens its own vsock connections
-and waits on no other's lock.
+fingerprint requests, the guest's files, and the run's adb forward with
+one for each connection it accepts, adb on the network's relayed
+computers among them) opens its own vsock connections and waits on no
+other's lock.
 
 The overlay's APK is generated output: `android/overlays/build-overlay.py`
 builds `android/overlays/latinime-haptics/` (its manifest and the one
