@@ -103,12 +103,17 @@ KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now)
 std::string decision_command(Keyboard want)
 {
     const std::string name(kImeSetting);
+    // the put as the shell's uid also where adbd runs as root (adb root),
+    // whose writes SettingsProvider names root: through the image's su
+    // (a debuggable image's, as adb root needs one); without it the put
+    // fails and the decision is retried
+    const std::string as = "as=; if [ \"$(id -u)\" = 0 ]; then as='su " + std::to_string(kShellUid) + "'; fi; ";
     const std::string get = "v=$(settings get secure " + name + "); ";
     // dumpsys's complaint about the pipe grep closes early stays out
     const std::string line = "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:" + name + " '); ";
     const std::string show = "printf '%s\\n%s\\n' \"$v\" \"$l\"; ";
     auto put = [&name](const char* value) {
-        return "settings put secure " + name + " " + value + " && settings get secure " + name;
+        return "$as settings put secure " + name + " " + value + " && settings get secure " + name;
     };
     // the shell's 1 on the line: the line's last field (a row without a
     // default ends at its value) or one followed by others
@@ -118,11 +123,11 @@ std::string decision_command(Keyboard want)
         return {};
     case Keyboard::guest:
         // the value read last, right before the put
-        return line + get + show + "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then " + put("1") + "; fi";
+        return as + line + get + show + "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then " + put("1") + "; fi";
     case Keyboard::host:
         // the writer read last, right before the put
-        return get + line + show + "if [ \"$v\" = 1 ]; then case \"$l\" in " + shells + "'|" + shells + " '*) " +
-               put("0") + ";; esac; fi";
+        return as + get + line + show + "if [ \"$v\" = 1 ]; then case \"$l\" in " + shells + "'|" + shells +
+               " '*) " + put("0") + ";; esac; fi";
     }
     return {};
 }

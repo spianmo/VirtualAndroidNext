@@ -552,7 +552,9 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
 - `adb.py` speaks the adb protocol on the forwarded port itself (the image
   sets `ro.adb.secure=0`; no Android SDK on the server) and takes the port
   from the runtime's `adb: listening on` line; `push <file> <guest path>`
-  copies a file with mode 0755 (the sync service's `SEND`).
+  copies a file with mode 0755 (the sync service's `SEND`), `service
+  <name>` opens another service (`root:`, `unroot:`) and prints its
+  answer.
 - The kernel's console (`console=hvc0`) is the image's `/dev/console`; a
   debuggable image starts its console shell there, which `--stdin` feeds
   from the script's stdin (a pipe or a file: the kernel runs in a process
@@ -1228,7 +1230,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   then another writer's 1 (`su 0 settings put`: `root`, as the user's own,
   which this image's Settings offer no toggle for) is left by both
   keyboards, LatinIME shown with it, and set back to 0 by the same
-  writer; Android's input method selection (`default_input_method`,
+  writer; with adbd as root (`adb.py service root:`, as `adb root`) the
+  guest's keyboard's 1 is still written by `com.android.shell` and the
+  host's keyboard sets it back to 0, then adbd is the shell's again
+  (`unroot:`); Android's input method selection (`default_input_method`,
   `enabled_input_methods`) is at the stage's end what it was after the
   first decision; Camera2, which the stage takes out of the front, is
   started again by a later stage;
@@ -1284,7 +1289,9 @@ shell that writes where the command's own case pattern matches the
 setting's row (nothing before the boot, never chosen reading nothing,
 the user's own 1 left by both keyboards, the shell's 1 undone on a row
 without a default, another writer's 1 right after a decision's command
-left, retries and give-ups logged, a lost answer decided anew, coalesced
+left, with adbd as root the runtime's 1 still the shell's and undone
+(without the image's `su` nothing written, each try logged), retries and
+give-ups logged, a lost answer decided anew, coalesced
 changes, a change during a retry's wait, a stop and a cancel in the
 middle of a decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
 its own) extension inits that fail after and before they made the run's
@@ -1369,8 +1376,14 @@ SettingsProvider names each value's last writer (`dumpsys settings`,
 shell (`com.android.shell`), and any other writer is named as itself
 (`root`, an app holding WRITE_SECURE_SETTINGS, the guest's Settings on
 images whose Settings offer the toggle; API 37.0's Settings and input
-method switcher offer none). Each decision is one shell command
-(`decision_command()`): it reads the value (`settings get secure
+method switcher offer none). While adbd runs as root (`adb root`, the
+`root:` service, which a computer allowed on ADB over the network may
+send too) the guest's shell is uid 0, whose writes are `root`'s, so each
+put runs as the shell's uid through the image's `su 2000` (a debuggable
+image's, which `adb root` needs); where there is no `su` the put fails
+and the decision is retried as any failed try. Each decision is one shell
+command (`decision_command()`): it checks the shell's uid (`id -u`), reads
+the value (`settings get secure
 show_ime_with_hard_keyboard`) and the setting's line of `dumpsys settings
 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '` (user 0's
 secure table), prints both, and only where the decision's condition holds

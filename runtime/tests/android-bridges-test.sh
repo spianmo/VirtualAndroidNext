@@ -112,7 +112,10 @@
 #            the view hidden within 20 s on the focused field and on the
 #            next focus; then another writer's 1 (root's, as the user's
 #            own: the image's Settings has no toggle for it) is left by
-#            both keyboards, LatinIME shown with it; Android's input method
+#            both keyboards, LatinIME shown with it; with adbd as root (the
+#            root: service, adb root) the guest's keyboard's 1 is the
+#            shell's still and the host's keyboard sets it back to 0, then
+#            adbd is the shell's again (unroot:); Android's input method
 #            selection (default_input_method, enabled_input_methods) is
 #            the same at the stage's end as after the first decision. A
 #            start with the default or the host's checks it, guest, host;
@@ -766,6 +769,38 @@ kbd_users_own() {
 	say "keyboard: another writer's 1 (root) left by both keyboards"
 }
 
+# adbd restarted by the service $1 (adb.py service: root: or unroot:),
+# then its shell's uid $2 within 60 s (adb.py directly: adbd is away for a
+# moment, which adb() would record as an unresponsive guest)
+kbd_adbd() {
+	local o id t
+	o=$(timeout 60 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 30 \
+		service "$1" </dev/null 2>&1) || true
+	say "keyboard: adb's $1 service answered '$(printf '%s' "$o" | tr '\r\n' '  ')'"
+	t=$(( $(date +%s) + 60 ))
+	while :; do
+		sleep 2
+		alive
+		id=$(timeout 40 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+			--timeout 30 shell 'id -u' </dev/null 2>/dev/null | tr -d '\r\n') || true
+		[ "$id" = "$2" ] && return 0
+		before "$t" || fail "keyboard: adbd's shell is not uid $2 within 60 s of $1 ('$id')"
+	done
+}
+# adbd as root (adb root: the root: service, which a computer allowed on
+# ADB over the network may send too): the runtime's writes are still the
+# shell's, so the host's keyboard undoes the guest's 1 as before; then
+# adbd as the shell again (unroot:)
+kbd_adb_root() {
+	kbd_adbd root: 0
+	kbd_switch guest " = 1 (the guest's keyboard; it was 0)"
+	kbd_setting --value 1 --by com.android.shell
+	kbd_switch host " = 0 (the host's keyboard; the runtime's 1 undone)"
+	kbd_setting --value 0 --by com.android.shell
+	kbd_adbd unroot: 2000
+	say "keyboard: with adbd as root the runtime's 1 is the shell's, undone by the host's keyboard"
+}
+
 # Android's input method selection: the default input method and the
 # enabled ones, which the runtime never changes (runtime/README.md, Guest
 # settings)
@@ -810,6 +845,7 @@ stage_keyboard() {
 	kbd_setting --value 0 --by com.android.shell
 	focus_search hidden
 	kbd_users_own
+	kbd_adb_root
 	now=$(ime_selection)
 	[ -n "$selection" ] && [ "$now" = "$selection" ] ||
 		fail "keyboard: Android's input method selection changed: '$selection', then '$now'"

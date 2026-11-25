@@ -12,7 +12,8 @@
 // keeps the value and its writer as SettingsProvider does, prints its row
 // with or without the fields after its value, and runs a decision as one
 // command, its write only where the command's own case pattern matches
-// the row): nothing before the boot completed; never
+// the row, as root's where adbd runs as root and the command does not run
+// its put as the shell's uid): nothing before the boot completed; never
 // chosen reads nothing; the guest's keyboard writes 1 over the image's 0
 // and leaves any 1; the host's writes 0 only over the shell's 1 and
 // leaves the user's 1 and any 0, also on a row without a default (its
@@ -22,7 +23,9 @@
 // that is not up yet, one that does not answer, a write the guest refuses
 // and an answer lost after the write are retried within their bounds
 // (each try decided anew) and logged, then given up until the next
-// change; a change during a retry's wait takes over at once; a stop in
+// change; with adbd as root the runtime's 1 is the shell's still and
+// undone by the host's keyboard (without su nothing is written, each try
+// logged); a change during a retry's wait takes over at once; a stop in
 // the middle of a decision ends it within 1 s and nothing runs after it,
 // and so does a cancel (a run that could not stop), which does not join.
 #include <fnmatch.h>
@@ -48,20 +51,27 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
+// Each decision's put runs as the shell's uid (2000) also where adbd
+// runs as root (adb root), through the image's su
+const std::string kAsShell = "as=; if [ \"$(id -u)\" = 0 ]; then as='su 2000'; fi; ";
 // The guest's keyboard: its 1 only where the value is not 1 (read last)
 const std::string kGuest =
+    kAsShell +
     "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '); "
     "v=$(settings get secure show_ime_with_hard_keyboard); printf '%s\\n%s\\n' \"$v\" \"$l\"; "
-    "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then settings put secure show_ime_with_hard_keyboard 1 && settings get "
+    "if [ -n \"$v\" ] && [ \"$v\" != 1 ]; then $as settings put secure show_ime_with_hard_keyboard 1 && settings get "
     "secure show_ime_with_hard_keyboard; fi";
 // The host's: its 0 only over 1 on a line of the shell's (the line read
 // last), the value its last field or followed by others
 const std::string kHost =
+    kAsShell +
     "v=$(settings get secure show_ime_with_hard_keyboard); "
     "l=$(dumpsys settings 2>/dev/null | grep -m 1 ' name:show_ime_with_hard_keyboard '); "
     "printf '%s\\n%s\\n' \"$v\" \"$l\"; if [ \"$v\" = 1 ]; then case \"$l\" in *' pkg:com.android.shell value:1'|"
     "*' pkg:com.android.shell value:1 '*) "
-    "settings put secure show_ime_with_hard_keyboard 0 && settings get secure show_ime_with_hard_keyboard;; esac; fi";
+    "$as settings put secure show_ime_with_hard_keyboard 0 && settings get secure show_ime_with_hard_keyboard;; esac; fi";
+// The guest's shell where it has no su to run the put with
+const std::string kNoSu = "/system/bin/sh: su: inaccessible or not found";
 constexpr const char* kSettings = "com.android.settings";
 const std::string kRefused = "Error: no permission WRITE_SECURE_SETTINGS";
 
@@ -88,11 +98,20 @@ bool host_case_matches(const std::string& command, const std::string& line)
     }
 }
 
+// Whether a decision's put runs as the shell's uid where the guest's
+// shell is root (adbd as root): the command's own uid check first, its put
+// through it
+bool puts_as_shell(const std::string& command)
+{
+    return command.rfind(kAsShell, 0) == 0 && command.find("$as settings put ") != std::string::npos;
+}
+
 // The guest as the worker sees it: each command recorded, answered from
 // the script or, without one, as the guest's shell runs a decision (the
 // value and the setting's dumpsys line, then, where the decision's
-// condition holds, a put that sets the value with the shell as its writer
-// and its read-back)
+// condition holds, a put that sets the value with its uid's package as
+// its writer, the shell's or (adbd as root, the put not run as the
+// shell's uid) root's, and its read-back)
 struct FakeGuest {
     struct Reply {
         bool ok = true;
@@ -116,6 +135,11 @@ struct FakeGuest {
     std::function<void(size_t n)> after;
     // writes the guest refuses (settings put's error instead of the read-back)
     int refuse = 0;
+    // adbd runs as root (adb root): its shell's uid is 0, whose writes
+    // SettingsProvider names root; the image's su takes a command to
+    // another uid (none: the shell's error for su)
+    bool root = false;
+    bool su = true;
 
     void set(const std::string& v, const std::string& pkg)
     {
@@ -178,8 +202,10 @@ struct FakeGuest {
             refuse--;
             return out + kRefused + "\n";
         }
+        const bool as_shell = !root || puts_as_shell(command);
+        if (root && as_shell && !su) return out + kNoSu + "\n";
         value = command == kGuest ? "1" : "0";
-        package = "com.android.shell";
+        package = as_shell ? "com.android.shell" : "root";
         return out + value + "\n";
     }
 
@@ -578,6 +604,63 @@ TEST(another_writer_right_after_the_first_command)
 // A 1 whose writer the read could not name (a line of another value, a
 // changed format) is left by the host's keyboard: never undo what may be
 // the user's
+// adbd as root (adb root, which a computer allowed on ADB over the
+// network may ask for): the runtime's puts still run as the shell's uid,
+// so its 1 is the shell's and the host's keyboard undoes it, each
+// decision still one command; without su to run it so, nothing is
+// written (root's 1 would stay) and the decision is retried, logged and
+// given up until the next change
+TEST(adbd_as_root_writes_as_the_shell)
+{
+    FakeGuest guest;
+    guest.root = true;
+    Logs logs;
+    GuestKeyboard w(options(guest, logs), Keyboard::guest);
+    w.ready();
+    REQUIRE(w.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest}));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 1 (the guest's keyboard; it was 0)"));
+    CHECK_EQ(guest.now(), std::string("1 by com.android.shell"));
+    w.set(Keyboard::host);
+    REQUIRE(w.idle_within(5000ms));
+    CHECK(guest.sent() == (std::vector<std::string>{kGuest, kHost}));
+    CHECK(logs.has("guest setting show_ime_with_hard_keyboard = 0 (the host's keyboard; the runtime's 1 undone)"));
+    CHECK_EQ(guest.now(), std::string("0 by com.android.shell"));
+    CHECK_EQ(w.counts().commands, 2u);
+    CHECK_EQ(w.counts().writes, 2u);
+    w.stop();
+
+    FakeGuest nosu;
+    nosu.root = true;
+    nosu.su = false;
+    Logs nlogs;
+    GuestKeyboard n(options(nosu, nlogs), Keyboard::guest);
+    n.ready();
+    REQUIRE(n.idle_within(5000ms));
+    CHECK(nosu.sent() == std::vector<std::string>(3, kGuest));
+    CHECK(nlogs.has("guest setting show_ime_with_hard_keyboard: try 1: the guest's settings gave '0 | _id:115 "
+                    "name:show_ime_with_hard_keyboard pkg:android value:0 default:0 defaultSystemSet:true | " +
+                    kNoSu + "'"));
+    CHECK(nlogs.has("guest setting show_ime_with_hard_keyboard: not applied after 3 tries"));
+    CHECK_EQ(nosu.now(), std::string("0 by android"));
+    CHECK_EQ(n.counts().writes, 0u);
+    CHECK_EQ(n.counts().failed, 1u);
+    // adbd as the shell again (adb unroot): the next change applies it
+    {
+        std::lock_guard lock(nosu.mu);
+        nosu.root = false;
+    }
+    n.set(Keyboard::host);
+    n.set(Keyboard::guest);
+    REQUIRE(n.idle_within(5000ms));
+    CHECK_EQ(nosu.now(), std::string("1 by com.android.shell"));
+    n.stop();
+    if (rt_test::failures()) {
+        logs.dump();
+        nlogs.dump();
+    }
+}
+
 TEST(unknown_writer_left)
 {
     FakeGuest guest;

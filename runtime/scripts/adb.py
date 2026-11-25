@@ -9,6 +9,7 @@ authentication: the stock images set ro.adb.secure=0), so the build server
 needs no Android SDK.
 
     adb.py --port N shell '<command>'            run a command, print its output
+    adb.py --port N service <name>               open a service (root:, unroot:), print its answer
     adb.py --port N push <file> <guest path>     copy a file (mode 0755) to the guest
     adb.py --port N wait-boot [--timeout S]      poll sys.boot_completed until 1
     adb.py --runtime-log <runtime.log> ...       take the port from the runtime's log
@@ -146,8 +147,12 @@ class Connection:
         self.send(A_CLSE, local, remote)
 
     def shell(self, cmd: str) -> bytes:
+        return self.service("shell:" + cmd)
+
+    def service(self, name: str) -> bytes:
+        """A service's stream (shell:<command>, root:, ...) until the device closes it"""
         local = 1
-        self.send(A_OPEN, local, 0, b"shell:" + cmd.encode() + b"\0")
+        self.send(A_OPEN, local, 0, name.encode() + b"\0")
         out = bytearray()
         remote = 0
         while True:
@@ -168,6 +173,15 @@ def shell(host: str, port: int, cmd: str, timeout: float) -> bytes:
     try:
         conn.connect()
         return conn.shell(cmd)
+    finally:
+        conn.close()
+
+
+def service(host: str, port: int, name: str, timeout: float) -> bytes:
+    conn = Connection(host, port, time.monotonic() + timeout)
+    try:
+        conn.connect()
+        return conn.service(name)
     finally:
         conn.close()
 
@@ -203,6 +217,8 @@ def main() -> int:
     sub = ap.add_subparsers(dest="op", required=True)
     sp = sub.add_parser("shell")
     sp.add_argument("command")
+    vp = sub.add_parser("service")
+    vp.add_argument("name")
     pp = sub.add_parser("push")
     pp.add_argument("file")
     pp.add_argument("path")
@@ -216,6 +232,9 @@ def main() -> int:
             return 2
         if args.op == "shell":
             sys.stdout.buffer.write(shell(args.host, port, args.command, args.timeout))
+            return 0
+        if args.op == "service":
+            sys.stdout.buffer.write(service(args.host, port, args.name, args.timeout))
             return 0
         if args.op == "push":
             with open(args.file, "rb") as f:

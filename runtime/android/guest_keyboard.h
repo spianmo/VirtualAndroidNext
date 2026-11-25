@@ -12,10 +12,12 @@
 // The runtime keeps no record of its own: what it wrote is the guest's
 // own fact, the package SettingsProvider names as the setting's last
 // writer (dumpsys settings' "pkg:", kept across reboots): the runtime's
-// writes go through the guest's shell (com.android.shell), the image's
-// value on fresh data is 0 by android, and any other writer is named as
-// itself (root, an app, the guest's Settings on images that have the
-// toggle; API 37's has none). So:
+// writes go through the guest's shell (com.android.shell; as the shell's
+// uid through the image's su where adbd runs as root, after adb root,
+// whose own writes would be root's), the image's value on fresh data is 0
+// by android, and any other writer is named as itself (root, an app, the
+// guest's Settings on images that have the toggle; API 37's has none).
+// So:
 //
 //   default (never chosen)  the setting is neither read nor written
 //   guest's keyboard        read it; anything but 1 becomes 1 (a 1
@@ -61,8 +63,11 @@ std::optional<Keyboard> keyboard_from(uint32_t value);
 const char* keyboard_name(Keyboard keyboard);
 
 inline constexpr std::string_view kImeSetting = "show_ime_with_hard_keyboard";
-// The package of the guest's shell, through which the runtime writes
+// The package of the guest's shell, through which the runtime writes,
+// and its uid (Android's AID_SHELL), which each put runs as also where
+// adbd runs as root
 inline constexpr std::string_view kShellPackage = "com.android.shell";
+inline constexpr unsigned kShellUid = 2000;
 
 // The setting as the guest has it
 struct ImeSetting {
@@ -86,7 +91,8 @@ KeyboardStep keyboard_step(Keyboard want, const ImeSetting& now);
 // each, then, where keyboard_step()'s condition holds in the guest (the
 // guest's: a value that is not 1; the host's: 1 on a line that names the
 // shell, "pkg:com.android.shell value:1" at the line's end or before a
-// space), the write and its read-back as a third line
+// space), the write (as kShellUid through su where the shell is root)
+// and its read-back as a third line
 std::string decision_command(Keyboard want);
 // A decision's output: the setting before it, and the value read back
 // after its write (none when it wrote nothing)
