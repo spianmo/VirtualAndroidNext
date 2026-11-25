@@ -141,29 +141,34 @@ struct Layout {
     bool window_read = false;  // the window manager's cutout was found
     bool window = false;       // it has one
     int rotation = -1;         // the window manager's (0-3), -1: not found
-    int status_bar = -1;       // the status bar's height, -1: not found
+    int status_bar = -1;       // the status bar's height, -1: none (SystemUI has not added it)
 };
 
 Layout layout(const std::string& output);
 
 enum class Look {
-    Fine,    // the window manager has the cutout; at rotation 0 the status bar is as tall as its top
-    None,    // the display has no cutout (not yet, or the image has none)
-    Missed,  // the display has one; the window manager has none, or at rotation 0 the status bar is shorter
-    Unread,  // the output does not say
+    Fine,        // the window manager has the cutout; at rotation 0 the status bar is as tall as its top
+    None,        // the display has no cutout (not yet, or the image has none)
+    Missed,      // the display has one; the window manager has none, or at rotation 0 the status bar is
+                 // laid out shorter than its top
+    BarPending,  // the window manager has it; at rotation 0 SystemUI's status bar is not laid out yet
+                 // (none, or 0 high: until well after the boot completed)
+    Unread,      // the output does not say
 };
 
 Look look(const Layout& l);
 
-// For the log: "display 171, window manager 0, status bar 60, rotation 0"
+// For the log: "display 171, window manager none, status bar 60, rotation 0"
 std::string describe(const Layout& l);
 
 // The steps after the boot completed: a check at once; a miss checked
 // again kConfirm later (the cutout may still be on its way) and then
 // repaired once, after which it is checked every kRepairPoll until it
-// holds, kRepairChecks times at most; a display with no cutout checked
-// kNoneChecks times kNoneWait apart, an unread output kUnreadChecks times.
-// Every path ends (Done) within those bounds, with one repair at most.
+// holds, kRepairChecks times at most; a status bar not laid out yet
+// checked every kBarPoll, kBarChecks times at most (before and after a
+// repair together); a display with no cutout checked kNoneChecks times
+// kNoneWait apart, an unread output kUnreadChecks times. Every path ends
+// (Done) within those bounds, with one repair at most.
 class Verify {
 public:
     enum class Step { Check, Repair, Done };
@@ -171,11 +176,13 @@ public:
         Step step = Step::Check;
         std::chrono::milliseconds wait{0};  // before the step
     };
-    enum class Outcome { Pending, InPlace, NoCutout, Repaired, NotRepaired, Unread };
+    enum class Outcome { Pending, InPlace, NoCutout, Repaired, NotRepaired, NoStatusBar, Unread };
 
     static constexpr std::chrono::milliseconds kConfirm{2000};
     static constexpr std::chrono::milliseconds kRepairPoll{1000};
     static constexpr int kRepairChecks = 15;
+    static constexpr std::chrono::milliseconds kBarPoll{2000};
+    static constexpr int kBarChecks = 45;
     static constexpr std::chrono::milliseconds kNoneWait{2000};
     static constexpr int kNoneChecks = 5;
     static constexpr std::chrono::milliseconds kUnreadWait{2000};
@@ -197,6 +204,7 @@ private:
     int none_ = 0;
     int unread_ = 0;
     int after_ = 0;
+    int bar_ = 0;
 };
 
 const char* name(Verify::Outcome o);

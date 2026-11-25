@@ -921,20 +921,23 @@ battery).
     (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
     (`type=statusBars`) and the rotation (`mRotation`). A miss is a
     display with a cutout and a window manager with none, or at rotation
-    0 a status bar shorter than the cutout's top; it is checked again 2 s
-    later, then repaired once with `cmd activity update-appinfo 0
-    android` (the framework's overlays applied again, as an overlay
+    0 a status bar laid out shorter than the cutout's top; it is checked
+    again 2 s later, then repaired once with `cmd activity update-appinfo
+    0 android` (the framework's overlays applied again, as an overlay
     change applies them: the window manager's display and every
     process's configuration, which no activity relaunches for; it
     persists nothing) and checked every second, 15 times at most. A
-    display with no cutout is checked 5 times 2 s apart, an output that
-    does not say 3 times; then the check ends. One repair per run at
-    most, never a reboot; cancelled by the run's stop. The runtime log
-    has one line at the end, `android: guest cutout: the window manager
-    and the status bar have it`, `the display has none`, `the window
-    manager missed it, repaired`, `the window manager missed it, not
-    repaired` or `not read`, with the last check's values, the checks
-    and the seconds since the boot completed; and before a repair
+    status bar SystemUI has not laid out yet (none, or 0 high: until some
+    15 s after the boot completed) is waited for, a check every 2 s, 45
+    at most (before and after a repair); a display with no cutout is
+    checked 5 times 2 s apart, an output that does not say 3 times; then
+    the check ends. One repair per run at most, never a reboot; cancelled
+    by the run's stop. The runtime log has one line at the end, `android:
+    guest cutout: the window manager and the status bar have it`, `the
+    display has none`, `the window manager missed it, repaired`, `the
+    window manager missed it, not repaired`, `the status bar did not
+    show` or `not read`, with the last check's values, the checks and the
+    seconds since the boot completed; and before a repair
     `android: guest cutout: the window manager missed it (<values>): the
     framework's overlays applied again (<command>)`.
   - guest changes: what the runtime changes in the guest, all of it

@@ -316,7 +316,7 @@ Look look(const Layout& l)
     if (!l.window_read) return Look::Unread;
     if (!l.window) return Look::Missed;
     if (l.rotation == 0) {
-        if (l.status_bar < 0) return Look::Unread;
+        if (l.status_bar <= 0) return Look::BarPending;
         if (l.status_bar < l.display_top) return Look::Missed;
     }
     return Look::Fine;
@@ -324,10 +324,10 @@ Look look(const Layout& l)
 
 std::string describe(const Layout& l)
 {
-    const auto n = [](int v) { return v < 0 ? std::string("?") : std::to_string(v); };
     return "display " + (l.display ? std::to_string(l.display_top) : std::string("none")) + ", window manager " +
-           (l.window_read ? (l.window ? "has it" : "none") : "?") + ", status bar " + n(l.status_bar) +
-           ", rotation " + n(l.rotation);
+           (l.window_read ? (l.window ? "has it" : "none") : "?") + ", status bar " +
+           (l.status_bar < 0 ? std::string("none") : std::to_string(l.status_bar)) + ", rotation " +
+           (l.rotation < 0 ? std::string("?") : std::to_string(l.rotation));
 }
 
 Verify::Next Verify::done(Outcome o)
@@ -341,6 +341,10 @@ Verify::Next Verify::checked(Look look)
     if (outcome_ != Outcome::Pending) return {Step::Done, {}};
     checks_++;
     if (look == Look::Fine) return done(repaired_ ? Outcome::Repaired : Outcome::InPlace);
+    if (look == Look::BarPending) {
+        if (++bar_ >= kBarChecks) return done(Outcome::NoStatusBar);
+        return {Step::Check, kBarPoll};
+    }
     if (repaired_) {
         if (++after_ >= kRepairChecks) return done(Outcome::NotRepaired);
         return {Step::Check, kRepairPoll};
@@ -356,6 +360,7 @@ Verify::Next Verify::checked(Look look)
         if (++unread_ >= kUnreadChecks) return done(Outcome::Unread);
         return {Step::Check, kUnreadWait};
     case Look::Fine:
+    case Look::BarPending:
         break;
     }
     return done(Outcome::InPlace);
@@ -377,6 +382,7 @@ const char* name(Verify::Outcome o)
     case Verify::Outcome::NoCutout: return "the display has none";
     case Verify::Outcome::Repaired: return "the window manager missed it, repaired";
     case Verify::Outcome::NotRepaired: return "the window manager missed it, not repaired";
+    case Verify::Outcome::NoStatusBar: return "the status bar did not show";
     case Verify::Outcome::Unread: return "not read";
     }
     return "?";

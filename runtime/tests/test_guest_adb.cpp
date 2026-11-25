@@ -599,7 +599,20 @@ TEST(cutout_check_layout)
     CHECK(co::look(co::layout(check_output(kDisplay171, kWindowNone, kStatus60, kRotation0, false))) ==
           co::Look::Unread);
     CHECK(co::look(co::layout(check_output(kDisplay171, "", kStatus60, kRotation0))) == co::Look::Unread);
-    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, "", kRotation0))) == co::Look::Unread);
+    // SystemUI's status bar not laid out yet, as until well after the boot
+    // completed (none, then 0 high): waited for, not a miss; a window
+    // manager with no cutout is one whatever the status bar
+    l = co::layout(check_output(kDisplay171, kWindow171, "", kRotation0));
+    CHECK(l.status_bar == -1 && co::look(l) == co::Look::BarPending);
+    CHECK(co::describe(l) == "display 171, window manager has it, status bar none, rotation 0");
+    l = co::layout(check_output(kDisplay171, kWindow171, "type=statusBars frame=[0,0][0,0]", kRotation0));
+    CHECK(l.status_bar == 0 && co::look(l) == co::Look::BarPending);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, "type=statusBars frame=[0,0][1072,0]",
+                                           kRotation0))) == co::Look::BarPending);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindowNone, "", kRotation0))) == co::Look::Missed);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindowNone, "type=statusBars frame=[0,0][0,0]",
+                                           kRotation0))) == co::Look::Missed);
+    CHECK(co::look(co::layout(check_output(kDisplay171, kWindow171, "", "mRotation=1"))) == co::Look::Fine);
     CHECK(co::look(co::layout(check_output(kDisplay171, "mDisplayCutout=DisplayCutout{insets=Rect(0, 171",
                                            kStatus171, kRotation0))) == co::Look::Unread);
     CHECK(co::look(co::layout("")) == co::Look::Unread);
@@ -607,7 +620,7 @@ TEST(cutout_check_layout)
     CHECK(co::look(co::layout(check_output("", "", "", ""))) == co::Look::None);
     l = co::layout(check_output(kDisplay171, kWindow171, "type=statusBars frame=[0,0][1072", "mRotation=7"));
     CHECK(l.status_bar == -1 && l.rotation == -1);
-    CHECK(co::describe(co::layout("")) == "display none, window manager ?, status bar ?, rotation ?");
+    CHECK(co::describe(co::layout("")) == "display none, window manager ?, status bar none, rotation ?");
 }
 
 TEST(cutout_verify_steps)
@@ -643,6 +656,21 @@ TEST(cutout_verify_steps)
     CHECK(d.waited == (co::Verify::kNoneChecks - 1) * co::Verify::kNoneWait);
     CHECK(drive({Look::None, Look::None, Look::Fine}).v.outcome() == Outcome::InPlace);
     CHECK(drive({Look::None, Look::Missed, Look::Missed, Look::Fine}).v.outcome() == Outcome::Repaired);
+    // the status bar not laid out yet: waited for, never repaired on it
+    d = drive({Look::BarPending, Look::BarPending, Look::BarPending, Look::Fine});
+    CHECK(d.v.outcome() == Outcome::InPlace && d.repairs == 0 && d.v.checks() == 4);
+    CHECK(d.waited == 3 * co::Verify::kBarPoll);
+    d = drive({Look::BarPending});
+    CHECK(d.v.outcome() == Outcome::NoStatusBar && d.repairs == 0 && d.v.checks() == co::Verify::kBarChecks);
+    // then laid out short: a miss, repaired
+    d = drive({Look::BarPending, Look::Missed, Look::Missed, Look::Fine});
+    CHECK(d.v.outcome() == Outcome::Repaired && d.repairs == 1);
+    // a repair before SystemUI laid it out: waited for after it as well
+    d = drive({Look::Missed, Look::Missed, Look::BarPending, Look::BarPending, Look::Fine});
+    CHECK(d.v.outcome() == Outcome::Repaired && d.repairs == 1);
+    CHECK(d.waited == co::Verify::kConfirm + co::Verify::kRepairPoll + 2 * co::Verify::kBarPoll);
+    d = drive({Look::Missed, Look::Missed, Look::BarPending});
+    CHECK(d.v.outcome() == Outcome::NoStatusBar && d.repairs == 1);
     // unread: tried a few times, never repaired on it
     d = drive({Look::Unread});
     CHECK(d.v.outcome() == Outcome::Unread && d.repairs == 0 && d.v.checks() == co::Verify::kUnreadChecks);
@@ -664,20 +692,21 @@ TEST(cutout_verify_steps)
 
 TEST(cutout_verify_bounded)
 {
-    // every sequence of looks up to 7 checks long, then each look held:
+    // every sequence of looks up to 6 checks long, then each look held:
     // it ends, within its bounds, with one repair at most and only after
     // two misses
     using Look = co::Look;
-    const Look all[] = {Look::Fine, Look::None, Look::Missed, Look::Unread};
-    const int most = co::Verify::kNoneChecks + co::Verify::kUnreadChecks + 2 + co::Verify::kRepairChecks;
+    const Look all[] = {Look::Fine, Look::None, Look::Missed, Look::BarPending, Look::Unread};
+    const int most = co::Verify::kNoneChecks + co::Verify::kUnreadChecks + 2 + co::Verify::kRepairChecks +
+                     co::Verify::kBarChecks;
     int runs = 0;
-    for (int len = 1; len <= 7; len++) {
+    for (int len = 1; len <= 6; len++) {
         int combos = 1;
-        for (int i = 0; i < len; i++) combos *= 4;
+        for (int i = 0; i < len; i++) combos *= 5;
         for (int c = 0; c < combos; c++) {
             for (Look tail : all) {
                 std::vector<Look> looks;
-                for (int i = 0, x = c; i < len; i++, x /= 4) looks.push_back(all[x % 4]);
+                for (int i = 0, x = c; i < len; i++, x /= 5) looks.push_back(all[x % 5]);
                 looks.push_back(tail);
                 Drive d = drive(looks, 200);
                 runs++;
