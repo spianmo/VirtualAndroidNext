@@ -1302,7 +1302,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   Android's input method settings from the overlay's install on (every
   Settings.Secure name with `input_method` in it, in the secure table's
   history of `dumpsys settings` from the time of the overlay's APK on,
-  the history's times read in UTC or the guest's zone, whichever puts
+  taken 2 s after the runtime's line by a watcher from the boot, as
+  SettingsProvider keeps a table's latest 20 operations only; the
+  history's times read in UTC or the guest's zone, whichever puts
   them in the boot: system_server's zone at its start, UTC on a first
   boot; a force-stop of LatinIME, the selected input method, would
   make InputMethodManagerService write the selection anew), and 4 taps on letter

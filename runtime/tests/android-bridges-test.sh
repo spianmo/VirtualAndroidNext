@@ -111,7 +111,8 @@
 #            the runtime installed and enabled it on the fresh data (cmd
 #            overlay list: [x]) and ended LatinIME's process without
 #            Android's input method settings written from the overlay's
-#            install on (the secure table's history in dumpsys settings:
+#            install on (the secure table's history in dumpsys settings,
+#            taken 2 s after the runtime's line by a watcher from the boot:
 #            a force-stop of LatinIME, the selected input method, makes
 #            InputMethodManagerService choose it anew), and 4 key
 #            presses on LatinIME's soft keyboard (shown in Settings'
@@ -329,6 +330,7 @@ VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BA
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
+	[ -z "${snapshotting:-}" ] || kill -TERM "$snapshotting" 2>/dev/null || true
 	kill -TERM "$runner" 2>/dev/null || true
 	pkill -TERM -f -- "--kernel-process .*vanrt=$logs/vanrt.conf" 2>/dev/null || true
 	wait "$runner" 2>/dev/null || true
@@ -394,6 +396,45 @@ while kill -0 "$booting" 2>/dev/null; do
 done
 wait "$booting" || fail "sys.boot_completed is not 1"
 booted=$(date +%s)
+# The secure settings right after the runtime's keyboard haptics overlay
+# (the vibrate stage's check of Android's input method settings):
+# SettingsProvider keeps only a table's latest 20 operations, and the
+# stage may come minutes later. In the background from the boot, its own
+# adb error file; its outcome in $out/settings-overlay.{since,at,txt,done}
+# or .err
+overlay_snapshot() {
+	local t line apk since a
+	sadb() {
+		timeout 90 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 60 \
+			shell "$1" </dev/null 2>"$scratch/adb-snapshot.err" | tr -d '\r'
+	}
+	t=$(( $(date +%s) + 400 ))
+	until line=$(grep -m 1 -E '^van-rt: android: guest overlay org\.virtualandroidnext\.latinime\.haptics( installed and enabled | enabled \(installed|: enabled in the guest|: version [0-9]+, disabled| not installed|: not installed after)' \
+		"$logs/runtime.log"); do
+		kill -0 "$runner" 2>/dev/null || { echo "the kernel exited" >"$out/settings-overlay.err"; return; }
+		[ "$(date +%s)" -lt "$t" ] || { echo "no outcome of the overlay within 400 s" >"$out/settings-overlay.err"; return; }
+		sleep 1
+	done
+	# InputMethodManagerService writes within a second of a force-stop
+	sleep 2
+	apk=$(sadb "pm path org.virtualandroidnext.latinime.haptics" | sed -n 's/^package://p' | head -n 1)
+	since=$(sadb "stat -c %Y $apk")
+	sadb 'dumpsys settings' >"$out/settings-overlay.txt"
+	a=$(sadb 'echo $(date +%s) $(date +%z) $(cut -d" " -f1 /proc/uptime)')
+	case $since in
+	''|*[!0-9]*) echo "no time of the overlay's APK ($apk): '$since' ($(tr '\n' ' ' <"$scratch/adb-snapshot.err"))" \
+		>"$out/settings-overlay.err"; return ;;
+	esac
+	printf '%s\n' "$since" >"$out/settings-overlay.since"
+	printf '%s\n' "$a" >"$out/settings-overlay.at"
+	printf '%s\n' "$line" >"$out/settings-overlay.done"
+}
+snapshotting=
+rm -f "$out"/settings-overlay.*
+if has vibrate; then
+	overlay_snapshot &
+	snapshotting=$!
+fi
 say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux, keyboard $keyboard)"
 grep '^van-rt: android: host peripherals: ' "$logs/runtime.log" | head -n 1 | sed 's/^van-rt: /android-bridges-test: /' ||
 	fail "the runtime took no host peripherals"
@@ -732,7 +773,7 @@ stage_vibrate() {
 # runtime's install on the fresh data, then LatinIME's key presses at the
 # host as 12 ms steps
 keyboard_haptics() {
-	local t ime frame x keys=4 prev apk since now zone up overlay=org.virtualandroidnext.latinime.haptics
+	local t ime frame x keys=4 prev since now zone up overlay=org.virtualandroidnext.latinime.haptics
 	t=$(( $(date +%s) + 180 ))
 	until grep -q "^van-rt: android: guest overlay $overlay installed and enabled (the guest's data had none)" \
 		"$logs/runtime.log"; do
@@ -751,14 +792,19 @@ keyboard_haptics() {
 	# install on (its APK's time, in the guest's seconds since the epoch:
 	# its enable and LatinIME's stop came after it), as
 	# InputMethodManagerService writes them within a second of a
-	# force-stop of the selected input method's package; the history's
-	# times have no zone (bridges-check.py ime-writes)
-	apk=$(adb "pm path $overlay" | tr -d '\r' | sed -n 's/^package://p' | head -n 1)
-	since=$(adb "stat -c %Y $apk" | tr -d '\r\n')
-	case $since in ''|*[!0-9]*) fail "no time of the overlay's APK ($apk): '$since'" ;; esac
-	sleep 2
-	adb 'dumpsys settings' >"$out/settings-overlay.txt"
-	read -r now zone up <<<"$(adb 'echo $(date +%s) $(date +%z) $(cut -d" " -f1 /proc/uptime)' | tr -d '\r')"
+	# force-stop of the selected input method's package: the secure
+	# settings 2 s after the runtime's line (overlay_snapshot); the
+	# history's times have no zone (bridges-check.py ime-writes)
+	t=$(( $(date +%s) + 120 ))
+	until [ -f "$out/settings-overlay.done" ] || [ -f "$out/settings-overlay.err" ]; do
+		alive
+		before "$t" || fail "no snapshot of the secure settings after the overlay within 120 s"
+		sleep 1
+	done
+	[ ! -f "$out/settings-overlay.err" ] || fail "the secure settings after the overlay: $(cat "$out/settings-overlay.err")"
+	since=$(cat "$out/settings-overlay.since")
+	read -r now zone up <"$out/settings-overlay.at"
+	say "vibrate: the secure settings $(( now - since )) s after the overlay's install"
 	python3 -I -B "$check" ime-writes "$out/settings-overlay.txt" --since "$since" --now "$now" --uptime "$up" \
 		--zone "$zone" || fail "the overlay's install wrote Android's input method settings"
 	# LatinIME's exits, the latest first (the stop's: USER REQUESTED, STOP APP)
