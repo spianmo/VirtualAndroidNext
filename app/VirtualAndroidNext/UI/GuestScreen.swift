@@ -6,7 +6,9 @@
 // the trailing edge (GuestControlPanel: settings, power, Back, Home and
 // Recents, volume, the keyboard's toggle), the settings sheet behind its
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
-// statistics at the display's top leading corner (GuestStatsOverlay). Text goes to the guest through the hidden
+// statistics at the display's top leading corner (GuestStatsOverlay), and
+// a banner at the top when a computer connects with ADB over the network
+// (adbArrivalBanner). Text goes to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
@@ -78,13 +80,12 @@ struct GuestScreen: View {
         .onChange(of: session.phase) { _, phase in
             if phase != .running { keyboard = false }
         }
-        .adbApprovalPrompt(session.adbNetwork, layer: .guestScreen)
+        .adbArrivalBanner(session.adbNetwork)
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
                 .environmentObject(model)
                 .environmentObject(stats)
-                .adbApprovalPrompt(session.adbNetwork, layer: .guestSettings)
         }
         .sheet(item: $shared) { item in ActivityView(items: [item.url]) }
         .alert("VirtualAndroidNext", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {

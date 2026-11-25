@@ -1205,33 +1205,63 @@ tabs), as on a phone whose whole screen is Android's:
   the runtime's adb on the network, `runtime/README.md`): ADB over the
   network (`guest.settings.adbNetwork`, a `ToggleRow` with a terminal tile),
   off by default and kept per device (`DeviceSettings.adbNetwork` in
-  `settings.json`, with the computers allowed always). While it is on,
-  Android runs and the app is in the foreground, the runtime listens on
-  this device's Wi-Fi IPv4 address (`en0`'s, getifaddrs; a new address,
-  which `NWPathMonitor` reports, moves it there) on port 5555 or the next
-  free one; iOS suspends a background app, so it stops there and listens
-  again on the return while the switch stays on. Its status line
-  (`guest.settings.adbNetwork.state`): `adb connect <address>:<port>` with
-  Copy the command (the command to the clipboard), the computers
-  connected, Not on Wi-Fi, Listens once Android runs, or the runtime's
-  reason it cannot listen. The computers allowed always follow, each with
-  its name (`user@host`), its key's fingerprint and Revoke
-  (`guest.settings.adbNetwork.revoke`: the listener no longer trusts it and
-  disconnects it). The footer says that an allowed computer can control
-  Android, that each new one asks first and that Android's USB debugging
-  is not needed (the runtime's own adb always runs).
-- ADB approval prompt (`adbApprovalPrompt`, `guest.adb.prompt`): a
-  computer whose key the device does not trust brings up a card over the
-  topmost of the tabs, the guest screen and its settings sheet (wherever
-  the user is), the screen under it dimmed: Allow
-  ADB from this computer?, its name and address, its RSA key's fingerprint
-  as Android shows it (MD5), Always allow from this computer
-  (`guest.adb.prompt.always`, off for each question), Deny (`guest.adb.prompt.deny`)
-  and Allow (`guest.adb.prompt.allow`). Allowed always, the computer is
-  remembered for the device once it signed with that key; no answer
-  within 120 s denies (the runtime's), and the card goes. iOS asks for the
-  local network once (`NSLocalNetworkUsageDescription`); the listener
-  advertises no Bonjour service.
+  `settings.json`, with the computers allowed always, at most 64: the one
+  allowed longest ago goes). While it is on, Android runs and the app is
+  in the foreground, the runtime listens on this device's Wi-Fi IPv4
+  address (`en0`'s, getifaddrs; a new address, which `NWPathMonitor`
+  reports, moves it there) on port 5555 or the next free one; iOS suspends
+  a background app, so it stops there (every computer is disconnected; one
+  allowed once asks again) and listens again on the return while the
+  switch stays on. Its status line: On the network: and the command on a
+  line of its own (`adb connect <address>:<port>`, selectable,
+  `guest.settings.adbNetwork.state`) with Copy the command
+  (`guest.settings.adbNetwork.copy`; Copied for 2 s), Not on Wi-Fi (with
+  Personal Hotspot's network up: that it is not supported), Listens once
+  Android runs, or why it cannot listen (the ports 5555-5585 in use, the
+  Wi-Fi's address gone, too many allowed computers, another failure; the
+  runtime's words go to the session log); a failure is shown until the
+  listener is no longer wanted. After a Deny, or a question left without an
+  answer, a line names the address refused for a minute
+  (`guest.settings.adbNetwork.refusal`). Connected now lists the computers
+  in (`guest.settings.adbNetwork.connection`: the name it asked with or its
+  remembered computer's, its address, allowed this time or always) with
+  Disconnect (`guest.settings.adbNetwork.disconnect`; a computer allowed
+  always gets in again at its next connection: Revoke forgets it). Allowed
+  computers lists the computers allowed always, each with its name
+  (`user@host`), its key's fingerprint on two lines, the day it was
+  allowed and Revoke (`guest.settings.adbNetwork.revoke`: the listener no
+  longer trusts it and disconnects it; trusted keys the runtime refuses
+  stop the listener). The footer says that an allowed computer can control
+  Android, that each new one asks first, that Android's USB debugging is
+  not needed (the runtime's own adb always runs) and that it listens only
+  while the app is on screen.
+- On the guest screen: while it listens, a terminal mark on the panel's
+  gear (filled in the accent while a computer is connected, then also a
+  dot beside the collapsed handles), and a banner at the top for a few
+  seconds when a computer comes in (`guest.adb.arrival`, `<name> connected
+  with ADB`, also announced to VoiceOver).
+- ADB approval prompt (`AdbPromptPresenter`, `guest.adb.prompt`): a
+  computer whose key the device does not trust brings up a card presented
+  over whatever is on screen (the tabs, the guest screen, its settings
+  sheet, a share sheet, an alert: the topmost presented view controller of
+  the key window, put back if something is presented over it while the
+  question lasts), the screen under it dimmed, with a haptic and VoiceOver
+  focus on its title: Allow ADB from this computer?, A computer at
+  `<address>`, its RSA key's fingerprint as Android shows it (MD5), the
+  name it gives itself as its claim (It calls itself `<user@host>`.), Always
+  allow from this computer (`guest.adb.prompt.always`, off for each
+  question), what an allowed computer can do, Deny (`guest.adb.prompt.deny`)
+  and Allow (`guest.adb.prompt.allow`, active a second after the question
+  showed); each answers the question the card showed, not a later one. The
+  text scrolls where it does not fit (landscape, large text), the buttons
+  stay under it. Allowed always, the computer is remembered for the device
+  once it signed with that key. Denied, or not answered within 120 s, the
+  runtime refuses its address for 60 s; another computer's question waits
+  until this one ended. The local network usage string
+  (`NSLocalNetworkUsageDescription`) names Android's apps reaching devices
+  on the local network and ADB over the network: iOS asks once, for
+  outgoing local traffic (the guest's network); listening does not need
+  it. The listener advertises no Bonjour service.
 - Statistics (`Guest/GuestStats.swift`, `UI/GuestStatsViews.swift`):
   the app's CPU use as a share of all the device's cores (every thread's
   time, `task_info` `MACH_TASK_BASIC_INFO` for the ended threads and
@@ -1320,8 +1350,13 @@ approval prompt) passes `GuestAdbNetworkUITests` in the iOS Simulator
 (iOS 26.1, iPhone 17 Pro) with a test computer on the Mac: allowed always,
 `getprop` through the guest's adbd, remembered and revoked; in Chinese,
 denied. Google's adb against the runtime's listener passes on macOS
-(`runtime-adb-network-adb`); a computer on another machine of the network
-and the iPhone (its local network permission, its Wi-Fi) have not run it.
+(`runtime-adb-network-adb`). On an iPhone 17 Pro Max (iOS 27.2) the
+listener served the phone's Wi-Fi on port 5555 to a Mac's adb on the same
+network: the prompt, Always allow, later connections in without a
+question, `adb shell getprop ro.build.version.sdk` answering 37, the
+listener stopping in the background and listening again on the return;
+Deny and Revoke there by hand. A computer on another machine of the
+network than the Mac has not run it.
 
 The keyboard path (`GuestTextInput`, the paste's hold, the input lanes)
 has not run on an iPhone yet, and a hardware keyboard's keys have not

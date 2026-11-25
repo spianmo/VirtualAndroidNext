@@ -23,13 +23,13 @@
         }
       }
     },
-    "%@ at %@ wants to control Android with adb." : {
-      "comment" : "ADB prompt; the computer's name (user@host) and its IP address",
+    "%@ connected with ADB" : {
+      "comment" : "Guest screen's banner; a computer's name",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "位于 %2$@ 的 %1$@ 想通过 adb 控制 Android。"
+            "value" : "%@ 已通过 ADB 连接"
           }
         }
       }
@@ -107,6 +107,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ · 适配此屏幕"
+          }
+        }
+      }
+    },
+    "%@ · allowed this time" : {
+      "comment" : "Developer section; a computer's address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 仅允许本次"
+          }
+        }
+      }
+    },
+    "%@ · always allowed" : {
+      "comment" : "Developer section; a computer's address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 始终允许"
           }
         }
       }
@@ -249,35 +271,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld 字节"
-          }
-        }
-      }
-    },
-    "%lld computers connected" : {
-      "comment" : "Developer section; a count",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld computer connected"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld computers connected"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已连接 %lld 台电脑"
           }
         }
       }
@@ -561,6 +554,17 @@
         }
       }
     },
+    "A computer at %@ connected with ADB" : {
+      "comment" : "Guest screen's banner; the computer's IP address",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位于 %@ 的电脑已通过 ADB 连接"
+          }
+        }
+      }
+    },
     "A computer at %@ wants to control Android with adb." : {
       "comment" : "ADB prompt; the computer's IP address",
       "localizations" : {
@@ -727,13 +731,34 @@
         }
       }
     },
-    "Allow only computers you know: an allowed computer can install apps, read Android's files and type in it." : {
-      "comment" : "ADB prompt: the warning",
+    "Allow only computers you know: an allowed computer can run commands in Android, install and remove apps, read and change its files and settings, and use its screen." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请只允许您认识的电脑：获得允许的电脑可以安装 App、读取 Android 的文件并在其中输入。"
+            "value" : "请只允许您认识的电脑：获得允许的电脑可以在 Android 中执行命令、安装和卸载 App、读取和修改文件与设置，并操作屏幕。"
+          }
+        }
+      }
+    },
+    "Allowed %@" : {
+      "comment" : "Developer section; the day a remembered computer was allowed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许于 %@"
+          }
+        }
+      }
+    },
+    "Allowed computers" : {
+      "comment" : "Developer section; the label of the remembered ones",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已允许的电脑"
           }
         }
       }
@@ -745,17 +770,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "始终允许这台电脑"
-          }
-        }
-      }
-    },
-    "Always allowed" : {
-      "comment" : "Developer section; a remembered computer",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终允许"
           }
         }
       }
@@ -946,13 +960,13 @@
         }
       }
     },
-    "Anyone whose computer is allowed can control Android with adb. Each new computer asks on this %@ first; Android's own USB debugging setting is not needed. It listens only while this app is open." : {
+    "Anyone whose computer is allowed can control Android with adb. Each new computer asks on this %@ first; Android's own USB debugging setting is not needed. It listens only while this app is on screen; switching to another app disconnects computers." : {
       "comment" : "Developer section's footer; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "获得允许的电脑可通过 adb 控制 Android。每台新电脑都要先在这台 %@ 上获得允许；无需在 Android 中开启 USB 调试。仅在此 App 打开时监听。"
+            "value" : "获得允许的电脑可通过 adb 控制 Android。每台新电脑都要先在这台 %@ 上获得允许；无需在 Android 中开启 USB 调试。仅在此 App 显示在屏幕上时监听；切换到其他 App 会断开电脑。"
           }
         }
       }
@@ -1331,13 +1345,46 @@
         }
       }
     },
-    "Cannot listen: %@" : {
-      "comment" : "Developer section: the status; the runtime's reason",
+    "Cannot listen on the network" : {
+      "comment" : "Developer section: the status; another failure",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法监听：%@"
+            "value" : "无法在网络上监听"
+          }
+        }
+      }
+    },
+    "Cannot listen: ports 5555–5585 are all in use" : {
+      "comment" : "Developer section: the status; no free port",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法监听：端口 5555–5585 均被占用"
+          }
+        }
+      }
+    },
+    "Cannot listen: this device's Wi-Fi address is not available" : {
+      "comment" : "Developer section: the status; the address is gone",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法监听：此设备的 Wi-Fi 地址不可用"
+          }
+        }
+      }
+    },
+    "Cannot listen: too many allowed computers; revoke one" : {
+      "comment" : "Developer section: the status; more remembered computers than the listener takes",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法监听：已允许的电脑过多，请撤销一台"
           }
         }
       }
@@ -1509,6 +1556,17 @@
         }
       }
     },
+    "Connected now" : {
+      "comment" : "Developer section; the label of the computers in",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前已连接"
+          }
+        }
+      }
+    },
     "Controls" : {
       "comment" : "The guest screen's control panel (accessibility)",
       "extractionState" : "manual",
@@ -1659,6 +1717,17 @@
         }
       }
     },
+    "Denied %@: it can ask again in a minute" : {
+      "comment" : "Developer section; a computer's IP address, refused for a minute",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拒绝 %@：1 分钟后可再次请求"
+          }
+        }
+      }
+    },
     "Density" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1736,6 +1805,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "诊断"
+          }
+        }
+      }
+    },
+    "Disconnect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "断开连接"
           }
         }
       }
@@ -2258,6 +2337,17 @@
         }
       }
     },
+    "It calls itself %@." : {
+      "comment" : "ADB prompt; the name (user@host) the computer gives",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "它自称 %@。"
+          }
+        }
+      }
+    },
     "It does not contain the kernel, the A64 engine and the renderer that run Android." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2432,6 +2522,17 @@
         }
       }
     },
+    "No answer for %@: it can ask again in a minute" : {
+      "comment" : "Developer section; a computer's IP address, refused for a minute",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 未获答复：1 分钟后可再次请求"
+          }
+        }
+      }
+    },
     "No image installed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2519,6 +2620,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本次运行未使用：从下次启动起生效"
+          }
+        }
+      }
+    },
+    "Not on Wi-Fi: Personal Hotspot is not supported; join a Wi-Fi network to use it" : {
+      "comment" : "Developer section: the status with only Personal Hotspot's network",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未连接 Wi-Fi：不支持个人热点，请先加入 Wi-Fi 网络"
           }
         }
       }
@@ -2646,13 +2758,13 @@
         }
       }
     },
-    "On the network: adb connect %@:%@" : {
-      "comment" : "Developer section: the status; the Wi-Fi address and the port",
+    "On the network:" : {
+      "comment" : "Developer section; the command a computer runs follows",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已在网络上监听：adb connect %1$@:%2$@"
+            "value" : "已在网络上监听："
           }
         }
       }

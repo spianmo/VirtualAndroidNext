@@ -80,13 +80,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ADB over the network listens on this device's Wi-Fi for the computers you allow."
+            "value" : "Android's apps reach devices on your local network, and computers you allow connect with ADB over the network."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“通过网络使用 ADB”会在此设备的 Wi-Fi 上监听，供您允许的电脑连接。"
+            "value" : "Android 中的 App 可访问您本地网络上的设备，您允许的电脑可通过网络使用 ADB 连接。"
           }
         }
       }

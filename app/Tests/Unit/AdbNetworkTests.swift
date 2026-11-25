@@ -5,10 +5,17 @@
 // by default, and its computers allowed always, kept per device in
 // settings.json (lenient: a broken computer dropped alone, a settings.json
 // from before them), set, remembered and revoked through the model and
-// saved at once; the Wi-Fi's address among a device's interfaces (en0's,
-// not link-local) and the command a computer runs; the status line's
-// decision; GuestAdbNetwork without VanVM (nothing listens, the status
-// follows the switch, an answer without a question does nothing).
+// saved at once, at most 64 (the oldest forgotten); the Wi-Fi's address
+// among a device's interfaces (en0's, not link-local), Personal Hotspot's
+// network and the command a computer runs; the status line's decision;
+// GuestAdbNetwork without VanVM (nothing listens, the status follows the
+// switch, an answer without a question does nothing) and with a fake
+// listener: an answer goes to the question the prompt showed only; a Deny
+// and an expired question name the refused address; a failed start shows
+// its kind until the listener is no longer wanted; trusted keys the
+// listener refuses stop it (fail closed); only a computer that came in
+// after Always allow is remembered; the computers in, their names, the
+// arrival and a disconnect.
 import XCTest
 
 @MainActor
@@ -70,6 +77,26 @@ final class AdbNetworkTests: XCTestCase {
         XCTAssertEqual(a.trustedKeys, [key2])
     }
 
+    /// At most maxComputers (the runtime's 64 trusted keys): the one allowed
+    /// longest ago goes, at a remember and when decoded
+    func testRememberedAtMost64() throws {
+        var a = AdbNetworkSettings()
+        for i in 0..<AdbNetworkSettings.maxComputers {
+            a.remember(AdbComputer(key: "k\(i)", name: "n\(i)", fingerprint: "F",
+                                   added: Date(timeIntervalSince1970: TimeInterval(1000 + i))))
+        }
+        XCTAssertEqual(a.computers.count, 64)
+        a.remember(AdbComputer(key: "new", name: "new", fingerprint: "F", added: Date(timeIntervalSince1970: 5000)))
+        XCTAssertEqual(a.computers.count, 64)
+        XCTAssertFalse(a.trustedKeys.contains("k0"), "the oldest forgotten")
+        XCTAssertEqual(a.trustedKeys.last, "new")
+        var many = a
+        many.computers.append(AdbComputer(key: "old", name: "old", fingerprint: "F", added: Date(timeIntervalSince1970: 1)))
+        let decoded = try JSONDecoder().decode(AdbNetworkSettings.self, from: JSONEncoder().encode(many))
+        XCTAssertEqual(decoded.computers.count, 64)
+        XCTAssertFalse(decoded.trustedKeys.contains("old"))
+    }
+
     /// The model sets, remembers and revokes a device's settings and saves
     /// them at once
     func testModelPersistsEachChange() throws {
@@ -105,6 +132,12 @@ final class AdbNetworkTests: XCTestCase {
         XCTAssertEqual(AdbNetworkAddress.wifiIPv4([("en0", "169.254.1.1"), ("en0", "192.0.2.3")]), "192.0.2.3")
         XCTAssertNil(AdbNetworkAddress.wifiIPv4([("en0", "0.0.0.0"), ("en0", "300.1.1.1"), ("en0", "1.2.3")]))
         XCTAssertEqual(AdbNetworkAddress.command(address: "192.0.2.17", port: 5555), "adb connect 192.0.2.17:5555")
+        XCTAssertTrue(AdbNetworkAddress.hotspot([("en0", "169.254.3.3"), ("bridge100", "198.51.100.1")]))
+        XCTAssertFalse(AdbNetworkAddress.hotspot([("en0", "192.0.2.3"), ("bridge100", "169.254.2.2")]))
+        XCTAssertEqual(AdbNetworkAddress.host(of: "192.0.2.5:50123"), "192.0.2.5")
+        XCTAssertEqual(AdbFingerprint.lines("07:53:32:69:91:DD:72:77:23:FF:8E:03:B7:ED:E8:86"),
+                       "07:53:32:69:91:DD:72:77:\n23:FF:8E:03:B7:ED:E8:86", "two lines of 8 bytes")
+        XCTAssertEqual(AdbFingerprint.lines("AA:BB"), "AA:BB")
         // this host's interfaces as getifaddrs gives them: IPv4 only
         for i in AdbNetworkAddress.interfaces() {
             XCTAssertEqual(i.address.split(separator: ".").count, 4, i.address)
@@ -115,16 +148,18 @@ final class AdbNetworkTests: XCTestCase {
         XCTAssertEqual(AdbNetworkStatus.make(enabled: false, wifiAddress: "192.0.2.1", listening: nil, connected: 0,
                                              error: nil), .off)
         XCTAssertEqual(AdbNetworkStatus.make(enabled: true, wifiAddress: nil, listening: nil, connected: 0,
-                                             error: nil), .notOnWiFi)
+                                             error: nil), .notOnWiFi(hotspot: false))
+        XCTAssertEqual(AdbNetworkStatus.make(enabled: true, wifiAddress: nil, hotspot: true, listening: nil,
+                                             connected: 0, error: nil), .notOnWiFi(hotspot: true))
         XCTAssertEqual(AdbNetworkStatus.make(enabled: true, wifiAddress: "192.0.2.1", listening: nil, connected: 0,
                                              error: nil), .waiting)
         XCTAssertEqual(AdbNetworkStatus.make(enabled: true, wifiAddress: "192.0.2.1",
                                              listening: ("192.0.2.1", 5556), connected: 2, error: nil),
                        .listening(address: "192.0.2.1", port: 5556, connected: 2))
         XCTAssertEqual(AdbNetworkStatus.make(enabled: true, wifiAddress: "192.0.2.1", listening: nil, connected: 0,
-                                             error: "cannot listen"), .failed("cannot listen"))
+                                             error: .ports), .failed(.ports))
         XCTAssertEqual(AdbNetworkStatus.make(enabled: false, wifiAddress: nil, listening: nil, connected: 0,
-                                             error: "stale"), .off, "off: no error shown")
+                                             error: .other), .off, "off: no error shown")
     }
 
     func testKeyRequestAddress() {
@@ -139,12 +174,206 @@ final class AdbNetworkTests: XCTestCase {
         XCTAssertEqual(n.status, .off)
         n.use(AdbNetworkSettings(enabled: true, computers: [computer(key)]))
         n.setRunning(true)
-        XCTAssertTrue([.waiting, .notOnWiFi].contains(n.status), "\(n.status)")
-        n.answer(allow: true, always: true)
+        let expected: [AdbNetworkStatus] = [.waiting, .notOnWiFi(hotspot: false), .notOnWiFi(hotspot: true)]
+        XCTAssertTrue(expected.contains(n.status), "\(n.status)")
+        n.answer(id: 1, allow: true, always: true)
         XCTAssertNil(n.request)
         n.setForeground(false)
         n.setForeground(true)
         n.use(AdbNetworkSettings(enabled: false))
         XCTAssertEqual(n.status, .off)
+    }
+
+    // ---- with a fake listener ----
+
+    private func listening(_ fake: FakeListener, computers: [AdbComputer] = []) -> GuestAdbNetwork {
+        let n = GuestAdbNetwork()
+        n.interfaces = { [("en0", "192.0.2.10")] }
+        n.attach(listener: fake)
+        n.use(AdbNetworkSettings(enabled: true, computers: computers))
+        n.setRunning(true)
+        return n
+    }
+
+    private func request(_ id: UInt64, _ peer: String = "192.0.2.50:40000", name: String = "tester@test-host")
+        -> AdbKeyRequest {
+        AdbKeyRequest(id: id, key: key2, name: name, fingerprint: "AA:BB", peer: peer)
+    }
+
+    func testListensOnTheWiFi() {
+        let fake = FakeListener()
+        let n = listening(fake, computers: [computer(key)])
+        XCTAssertEqual(fake.started, ["192.0.2.10"])
+        XCTAssertEqual(fake.trusted, [key])
+        XCTAssertEqual(n.status, .listening(address: "192.0.2.10", port: 5555, connected: 0))
+        n.setForeground(false)
+        XCTAssertEqual(fake.stops, 1, "the background stops it")
+        XCTAssertEqual(n.status, .waiting)
+        n.setForeground(true)
+        XCTAssertEqual(fake.started.count, 2, "listens again on the return")
+    }
+
+    /// Allow and Deny answer the question the prompt showed: a tap that
+    /// lands after another question replaced it does nothing
+    func testAnswerTakesOnlyTheShownQuestion() {
+        let fake = FakeListener()
+        let n = listening(fake)
+        n.listenerAsked(request(1))
+        n.listenerEnded(1, .gone)
+        n.listenerAsked(request(2, "192.0.2.51:40001", name: "other@host"))
+        n.answer(id: 1, allow: true, always: true)
+        XCTAssertTrue(fake.answers.isEmpty, "the stale tap answers nothing")
+        XCTAssertEqual(n.request?.id, 2, "the new question stays")
+        n.answer(id: 2, allow: true, always: false)
+        XCTAssertEqual(fake.answers.map(\.0), [2])
+        XCTAssertEqual(fake.answers.map(\.1), [.allowOnce])
+        XCTAssertNil(n.request)
+    }
+
+    /// A Deny names the refused address for the minute; so does a question
+    /// left without an answer; the switch off clears it
+    func testRefusalAfterDenyAndExpiry() {
+        let fake = FakeListener()
+        let n = listening(fake)
+        n.listenerAsked(request(1))
+        n.answer(id: 1, allow: false, always: false)
+        XCTAssertEqual(fake.answers.map(\.1), [.deny])
+        XCTAssertEqual(n.refusal?.address, "192.0.2.50")
+        XCTAssertEqual(n.refusal?.unanswered, false)
+        XCTAssertGreaterThan(n.refusal?.until.timeIntervalSinceNow ?? 0, 50)
+        n.listenerEnded(1, .denied)
+        n.listenerAsked(request(2, "192.0.2.60:1234"))
+        n.listenerEnded(2, .expired)
+        XCTAssertNil(n.request)
+        XCTAssertEqual(n.refusal?.address, "192.0.2.60")
+        XCTAssertEqual(n.refusal?.unanswered, true)
+        n.use(AdbNetworkSettings(enabled: false))
+        XCTAssertNil(n.refusal)
+    }
+
+    /// A failed start shows its kind; once the listener is not wanted
+    /// (Android stopped, the background) the status no longer does
+    func testFailedStartIsNotKept() {
+        let fake = FakeListener()
+        fake.startError = AdbListenError(failure: .ports, reason: "cannot listen on 192.0.2.10 port 5555..5585")
+        var log: [String] = []
+        let n = GuestAdbNetwork()
+        n.onLog = { log.append($0) }
+        n.interfaces = { [("en0", "192.0.2.10")] }
+        n.attach(listener: fake)
+        n.use(AdbNetworkSettings(enabled: true))
+        n.setRunning(true)
+        XCTAssertEqual(n.status, .failed(.ports))
+        XCTAssertTrue(log.contains { $0.contains("5555..5585") }, "the runtime's words in the log")
+        n.setRunning(false)
+        XCTAssertEqual(n.status, .waiting, "Android stopped: the old failure is not shown")
+        fake.startError = nil
+        n.setRunning(true)
+        XCTAssertEqual(n.status, .listening(address: "192.0.2.10", port: 5555, connected: 0))
+    }
+
+    /// Trusted keys the listener refuses stop it (every computer
+    /// disconnected: a revoked one must not stay trusted); its start with
+    /// them is refused as well, as the runtime's is
+    func testRefusedTrustedKeysStopTheListener() {
+        let fake = FakeListener()
+        let n = listening(fake, computers: [computer(key), computer(key2)])
+        let refused = AdbListenError(failure: .tooManyComputers, reason: "more than 64 trusted keys")
+        fake.trustError = refused
+        fake.startError = refused
+        n.use(AdbNetworkSettings(enabled: true, computers: [computer(key2)]))
+        XCTAssertEqual(fake.stops, 1, "stopped")
+        XCTAssertEqual(fake.started.count, 1, "not listening again with keys it refuses")
+        XCTAssertEqual(n.status, .failed(.tooManyComputers))
+        XCTAssertEqual(n.connections, [])
+    }
+
+    /// Always allow remembers the computer once it came in, not when it went
+    func testRememberedOnlyOnceIn() {
+        let fake = FakeListener()
+        let n = listening(fake)
+        var remembered: [AdbComputer] = []
+        n.onRemember = { remembered.append($0) }
+        n.listenerAsked(request(1))
+        n.answer(id: 1, allow: true, always: true)
+        n.listenerEnded(1, .gone)
+        XCTAssertTrue(remembered.isEmpty, "it did not prove its key")
+        n.listenerAsked(request(2))
+        n.answer(id: 2, allow: true, always: true)
+        n.listenerEnded(2, .connected)
+        XCTAssertEqual(remembered.map(\.key), [key2])
+        XCTAssertEqual(remembered.first?.name, "tester@test-host")
+    }
+
+    /// The computers in: listed with their names, the newest one the
+    /// arrival; a disconnect goes to the listener
+    func testConnectionsArrivalAndDisconnect() {
+        let fake = FakeListener()
+        let remembered = AdbComputer(key: key, name: "known@host", fingerprint: "11:22", added: Date())
+        let n = listening(fake, computers: [remembered])
+        let a = AdbConnection(id: 7, peer: "192.0.2.70:5000", fingerprint: "11:22", comment: "", entry: .trustedKey)
+        fake.connections = [a]
+        n.listenerChanged()
+        XCTAssertEqual(n.connections, [a])
+        XCTAssertEqual(n.name(of: a), "known@host", "a trusted key: its remembered computer's name")
+        XCTAssertEqual(n.arrival, AdbArrival(id: 7, name: "known@host", address: "192.0.2.70"))
+        XCTAssertEqual(n.status, .listening(address: "192.0.2.10", port: 5555, connected: 1))
+        let b = AdbConnection(id: 8, peer: "192.0.2.71:5001", fingerprint: "33:44", comment: "once@host",
+                              entry: .allowedOnce)
+        fake.connections = [a, b]
+        n.listenerChanged()
+        XCTAssertEqual(n.arrival?.id, 8)
+        XCTAssertEqual(n.name(of: b), "once@host")
+        n.disconnect(b)
+        XCTAssertEqual(fake.disconnects, [8])
+        n.setForeground(false)
+        XCTAssertEqual(n.connections, [], "the background disconnects every computer")
+    }
+}
+
+/// A listener of the test's: it records what it was asked
+@MainActor
+private final class FakeListener: AdbListening {
+    var started: [String] = []
+    var trusted: [String] = []
+    var stops = 0
+    var answers: [(UInt64, AdbAnswer)] = []
+    var disconnects: [UInt64] = []
+    var connections: [AdbConnection] = []
+    var startError: AdbListenError?
+    var trustError: AdbListenError?
+    private var running = false
+
+    func start(address: String, trustedKeys: [String], thisHost: Bool, events: AdbNetworkBox) -> AdbListenError? {
+        if let startError { return startError }
+        started.append(address)
+        trusted = trustedKeys
+        running = true
+        return nil
+    }
+
+    func stop() {
+        stops += 1
+        running = false
+    }
+
+    func answer(_ id: UInt64, _ answer: AdbAnswer) -> Bool {
+        answers.append((id, answer))
+        return true
+    }
+
+    func setTrusted(_ keys: [String]) -> AdbListenError? {
+        if let trustError { return trustError }
+        trusted = keys
+        return nil
+    }
+
+    func info() -> AdbListenerInfo? {
+        running ? AdbListenerInfo(address: started.last ?? "", port: 5555, connections: connections) : nil
+    }
+
+    func disconnect(_ id: UInt64) -> Bool {
+        disconnects.append(id)
+        return true
     }
 }

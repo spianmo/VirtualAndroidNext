@@ -10,8 +10,9 @@
 // In English: the switch, off, then on: its status line names the
 // address (adb connect <Wi-Fi IPv4>:<port>; a screenshot); a computer of
 // the test's (NetworkAdbComputer, a key of its own) connects to it and the
-// prompt shows its name and its key's fingerprint, Always allow off (a
-// screenshot); Allow with Always allow turned on: the computer signs,
+// prompt shows its address, its key's fingerprint and the name it gives
+// itself, Always allow off, Allow active after a moment (a screenshot);
+// Allow with Always allow turned on: the computer signs,
 // reaches the guest's adbd and
 // `getprop ro.build.version.sdk` answers the image's API level; the sheet
 // lists it (a screenshot); it connects again without a question; Revoke
@@ -59,15 +60,16 @@ final class GuestAdbNetworkUITests: XCTestCase {
         let fingerprint = element(app, "guest.adb.prompt.fingerprint")
         XCTAssertTrue(fingerprint.exists)
         XCTAssertEqual(fingerprint.label.split(separator: ":").count, 16, "an MD5 fingerprint: \(fingerprint.label)")
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", computer.name)).firstMatch
-            .exists, "the computer's name")
+        XCTAssertTrue(element(app, "guest.adb.prompt.name").label.contains(computer.name), "the name it gives")
         shot(app, "prompt (en)")
         let always = app.switches["guest.adb.prompt.always"]
         XCTAssertEqual(always.value as? String, "0", "Always allow off for each question")
         tapSwitch(always)
         XCTAssertEqual(always.value as? String, "1", "Always allow on")
         shot(app, "prompt always (en)")
-        element(app, "guest.adb.prompt.allow").tap()
+        let allow = element(app, "guest.adb.prompt.allow")
+        XCTAssertTrue(allow.waitForEnabled(5), "Allow active after a moment")
+        allow.tap()
         XCTAssertTrue(try first.wait(30), "the computer is in")
         XCTAssertFalse(prompt.exists, "the prompt went")
         let sdk = try computer.shell("getprop ro.build.version.sdk").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -214,6 +216,18 @@ final class GuestAdbNetworkUITests: XCTestCase {
         a.name = name
         a.lifetime = .keepAlways
         add(a)
+    }
+}
+
+extension XCUIElement {
+    /// isEnabled within timeout (polled)
+    func waitForEnabled(_ timeout: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while !isEnabled {
+            if Date() >= end { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return true
     }
 }
 
