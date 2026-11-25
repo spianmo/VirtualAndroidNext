@@ -3,8 +3,9 @@
 // The Device tab's model: the vCPU and memory choices of the System sheet
 // and their marks under several host memory limits, the Device features
 // card's switches, state lines and keyboard, the per-device settings in
-// settings.json (and a settings.json from before them), the backup
-// exclusion of the app's data, and a device's storage usage.
+// settings.json (and a settings.json from before them; the keys this build
+// does not know kept beside the device's keyboard), the backup exclusion
+// of the app's data, and a device's storage usage.
 import Foundation
 import XCTest
 
@@ -484,6 +485,66 @@ final class DeviceSettingsTests: XCTestCase {
         let again = try JSONDecoder().decode(AppSettings.self, from: written)
         XCTAssertEqual(again, settings, "a second round trip changes nothing")
         XCTAssertNil(object["peripherals"], "a migrated legacy key is not written back")
+    }
+
+    /// The device's keyboard is one of its known keys beside those this
+    /// build does not know: a settings.json with unknown keys at the top and
+    /// in the devices' entries, a device's keyboard, one of an unknown value
+    /// and the top-level `keyboards` of earlier builds is written back with
+    /// every unknown key equal as JSON, the device's keyboard kept, the
+    /// unknown one read as never chosen (that entry's other keys kept) and
+    /// `keyboards` migrated into the devices that name none, once: it is
+    /// neither written back nor kept as an unknown key
+    func testUnknownKeysBesideTheKeyboard() throws {
+        let json = #"""
+        {"skin":"720x1280","ramMiB":3072,"futureTop":{"a":[1,2.5,"x",true,null],"b":{"c":"d"}},"futureFlag":false,
+         "keyboards":{"a-r1":"ios","b-r2":"ios","d-r4":"android"},
+         "devices":{"a-r1":{"vcpus":2,"futureDevice":{"n":18446744073709551615},"futureList":["z",-1]},
+                    "b-r2":{"keyboard":"android","futureDevice":"kept"},
+                    "c-r3":{"keyboard":"swype","includeInBackup":true,"futureDevice":[1,{"e":0.25}]}}}
+        """#
+        let data = Data(json.utf8)
+        let source = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let settings = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(settings.keyboard(for: "a-r1"), .ios, "the legacy map's, the device naming none")
+        XCTAssertEqual(settings.keyboard(for: "b-r2"), .android, "the device's own over the legacy map's")
+        XCTAssertNil(settings.keyboard(for: "c-r3"), "an unknown keyboard: never chosen")
+        XCTAssertTrue(settings.device("c-r3").includeInBackup, "the entry's other keys kept")
+        XCTAssertEqual(settings.device("d-r4"), DeviceSettings(ramMiB: 3072, keyboard: .android),
+                       "a device only the legacy map names")
+        XCTAssertEqual(Set(settings.unknown.values.keys), ["futureTop", "futureFlag"], "keyboards is known")
+        XCTAssertNil(settings.devices["b-r2"]?.unknown.values["keyboard"], "keyboard is known")
+        XCTAssertNil(settings.devices["c-r3"]?.unknown.values["keyboard"], "an unknown value is not kept")
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let written = try encoder.encode(settings)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [String: Any])
+        XCTAssertNil(object["keyboards"], "the legacy map is not written back")
+        for key in ["futureTop", "futureFlag"] {
+            XCTAssertEqual(try Self.json(object[key]), try Self.json(source[key]), key)
+        }
+        let devices = try XCTUnwrap(object["devices"] as? [String: [String: Any]])
+        let sourceDevices = try XCTUnwrap(source["devices"] as? [String: [String: Any]])
+        for (name, entry) in sourceDevices {
+            for key in entry.keys where key.hasPrefix("future") {
+                XCTAssertEqual(try Self.json(devices[name]?[key]), try Self.json(entry[key]), "\(name) \(key)")
+            }
+        }
+        XCTAssertEqual(devices["a-r1"]?["keyboard"] as? String, "ios")
+        XCTAssertEqual(devices["b-r2"]?["keyboard"] as? String, "android")
+        XCTAssertNil(devices["c-r3"]?["keyboard"], "never chosen: not written")
+        XCTAssertEqual(devices["c-r3"]?["includeInBackup"] as? Bool, true)
+        XCTAssertEqual(devices["d-r4"]?["keyboard"] as? String, "android")
+
+        let again = try JSONDecoder().decode(AppSettings.self, from: written)
+        XCTAssertEqual(again, settings, "a second read changes nothing")
+        XCTAssertEqual(try encoder.encode(again), written, "and writes the same")
+    }
+
+    /// A JSON value (or nil) as JSON text with sorted keys, for comparing
+    private static func json(_ value: Any?) throws -> Data {
+        try JSONSerialization.data(withJSONObject: value ?? NSNull(), options: [.sortedKeys, .fragmentsAllowed])
     }
 
 }
