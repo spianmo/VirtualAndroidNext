@@ -4,9 +4,10 @@
 // to the HapticsBridge (README.md, Host bridges). The runtime calls
 // vibrate on the device models' event loop thread; the call hops to the
 // main queue (no Core Haptics or UIKit call on the guest's thread), where
-// a vibration plays while a start's runs are open (begin() to end()) and
-// the application is in the foreground, and is counted as dropped
-// otherwise. The guest's own stop (0 ms or amplitude 0) stops the one
+// a vibration plays while a start's runs are open (begin() to end()), its
+// plan has the vibration (the device's Vibration switch) and the
+// application is in the foreground, and is counted as dropped otherwise.
+// The guest's own stop (0 ms or amplitude 0) stops the one
 // playing. Balanced on stop: end() (the runs ended: stopped, failed or
 // the guest freed) and the background stop a vibration that may still
 // play, whatever the guest's last call was. The session log gets a line of
@@ -29,6 +30,8 @@ final class GuestHaptics: @unchecked Sendable {
 
     // main queue
     private var open = false
+    /// The start's plan plays the guest's vibrations (begin(playing:))
+    private var allowed = true
     private var foreground = true
     private var playing = false
     private var playedCount = 0
@@ -54,10 +57,10 @@ final class GuestHaptics: @unchecked Sendable {
             return
         }
         asked += 1
-        guard open, foreground else {
+        guard open, allowed, foreground else {
             droppedCount += 1
-            if let line = Self.logLine(asked, durationMs: durationMs, amplitude: amplitude,
-                                       dropped: open ? "in the background" : "no run") {
+            let why = !open ? "no run" : !allowed ? "switched off" : "in the background"
+            if let line = Self.logLine(asked, durationMs: durationMs, amplitude: amplitude, dropped: why) {
                 onLog?(line)
             }
             return
@@ -71,10 +74,12 @@ final class GuestHaptics: @unchecked Sendable {
         }
     }
 
-    /// A start's runs begin: the guest's vibrations play, counted from 0
+    /// A start's runs begin: the guest's vibrations play (`playing` false:
+    /// the plan has no vibration, they are dropped), counted from 0
     @MainActor
-    func begin() {
+    func begin(playing: Bool = true) {
         open = true
+        allowed = playing
         playedCount = 0
         droppedCount = 0
         asked = 0

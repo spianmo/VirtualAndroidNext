@@ -9,7 +9,8 @@
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
 // does not, the Resolution sheet chooses another display, the Device
-// features card has its switches and its rows without one, a switch keeps
+// features card has its seven switches and the features without one (the
+// card under it), a switch keeps
 // its value over a relaunch, a reset location permission gives its row
 // "iOS asks at the next start" (the location permission is left undecided:
 // test.sh grants it again before the guest's tests), the Backup switch
@@ -450,10 +451,9 @@ final class HomeUITests: XCTestCase {
         let camera = app.switches["device.peripheral.camera"]
         scrollTo(app, camera)
         XCTAssertTrue(app.staticTexts[labels.deviceFeatures].exists, "the Device features header")
-        for id in ["device.peripheral.microphone", "device.peripheral.location", "device.peripheral.network"] {
-            XCTAssertTrue(app.switches[id].exists, id)
+        for name in ["microphone", "speaker", "location", "motion", "network", "vibration"] {
+            XCTAssertTrue(app.switches["device.peripheral.\(name)"].exists, "the \(name) switch")
         }
-        XCTAssertTrue(element(app, "device.peripheral.speaker").exists, "the speaker, always on")
         shot("device features", language)
         // a switch keeps its value over a relaunch (turned back after it);
         // the other switches keep theirs

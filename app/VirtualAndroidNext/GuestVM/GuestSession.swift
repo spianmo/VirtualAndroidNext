@@ -358,7 +358,7 @@ final class GuestSession: ObservableObject {
         // the host's peripherals of this start's runs, and their pushes;
         // the guest's vibrations play until the runs end (runEnded)
         bridges.begin(plan)
-        bridges.haptics.begin()
+        bridges.haptics.begin(playing: plan.vibration)
         var host = bridges.makeHost(plan)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail("The host's peripherals: \(Self.text(error))")

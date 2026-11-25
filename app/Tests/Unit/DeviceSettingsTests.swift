@@ -122,22 +122,48 @@ final class DeviceSettingsTests: XCTestCase {
 
     // MARK: Device features
 
-    /// Each switch row of the Device features card stores the switch of
-    /// its own name, and every switch of the settings has its row
+    /// Each row of the Device features card has a switch, the one of its
+    /// own name, and every switch of the settings has its row
     func testDeviceFeatureSwitchesAreTheirRowsOwn() throws {
         let all = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GuestPeripheralSwitches())) as? [String: Bool]
-        XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(DeviceFeatures.switches.keys.map(\.rawValue)),
-                       "a row for every switch, a switch for no row without one")
+        XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(DeviceFeatures.ID.allCases.map(\.rawValue)),
+                       "a switch for every row, a row for every switch")
+        XCTAssertEqual(Set(DeviceFeatures.switches.keys), Set(DeviceFeatures.ID.allCases), "every row has its switch")
         for (id, key) in DeviceFeatures.switches {
             var s = GuestPeripheralSwitches()
             XCTAssertTrue(s[keyPath: key], "\(id) on by default")
             s[keyPath: key] = false
             let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Bool])
             XCTAssertEqual(json.filter { !$0.value }.map(\.key), [id.rawValue], "\(id) writes its own switch")
+            XCTAssertEqual(try JSONDecoder().decode(GuestPeripheralSwitches.self, from: JSONEncoder().encode(s)), s,
+                           "\(id) off read back")
         }
-        XCTAssertNil(DeviceFeatures.switches[.speaker], "no switch yet: always on")
-        XCTAssertNil(DeviceFeatures.switches[.motion])
-        XCTAssertNil(DeviceFeatures.switches[.vibration])
+    }
+
+    /// A device's switches saved before the Speaker, Motion and Vibration
+    /// switches (no value for them, or one of the wrong type) read them as
+    /// on, the others as saved
+    func testSwitchesFromBeforeSpeakerMotionAndVibration() throws {
+        let old = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"""
+            {"vcpus": 2, "peripherals": {"camera": false, "microphone": true, "location": false, "network": true}}
+            """#.utf8))
+        var want = GuestPeripheralSwitches()
+        want.camera = false
+        want.location = false
+        XCTAssertEqual(old, DeviceSettings(vcpus: 2, peripherals: want))
+        XCTAssertTrue(old.peripherals.speaker && old.peripherals.motion && old.peripherals.vibration)
+        let odd = try JSONDecoder().decode(GuestPeripheralSwitches.self, from: Data(#"""
+            {"speaker": "no", "motion": 0, "vibration": null, "network": false}
+            """#.utf8))
+        XCTAssertTrue(odd.speaker && odd.motion && odd.vibration, "a value of the wrong type: on")
+        XCTAssertFalse(odd.network)
+        // saved with them: kept
+        var off = GuestPeripheralSwitches()
+        off.speaker = false
+        off.motion = false
+        off.vibration = false
+        let saved = try JSONEncoder().encode(DeviceSettings(peripherals: off))
+        XCTAssertEqual(try JSONDecoder().decode(DeviceSettings.self, from: saved).peripherals, off)
     }
 
     /// The state line of a switch row: iOS's refusal first, then the
@@ -299,6 +325,10 @@ final class DeviceSettingsTests: XCTestCase {
         c.camera = false
         XCTAssertEqual(s.device("c-r1"), DeviceSettings(ramMiB: 4096, peripherals: c), "its own switches win")
         XCTAssertEqual(s.peripherals(for: "a-r1"), a)
+        for name in ["a-r1", "b-r1", "c-r1"] {
+            let p = s.peripherals(for: name)
+            XCTAssertTrue(p.speaker && p.motion && p.vibration, "\(name): the switches it had no value for are on")
+        }
         XCTAssertEqual(s.peripherals(for: "e-r1"), GuestPeripheralSwitches(), "none: every one on")
         XCTAssertEqual(s.skin, "fit", "the rest kept")
         XCTAssertEqual(s.ramMiB, 3072)

@@ -2,8 +2,8 @@
 //
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
-// (Camera, Microphone, Location, Network), the permissions settled before
-// the boot (the guest lists its cameras and sensors once per boot, so a
+// (Camera, Microphone, Speaker, Location, Motion, Network, Vibration), the
+// permissions settled before the boot (the guest lists its cameras and sensors once per boot, so a
 // later answer could not reach it), and the plan they make. Also the
 // Swift types of the pushes and the sink they go to (GuestSession's, over
 // van/vm.h). Foundation only: the decisions are pure and unit-tested.
@@ -123,17 +123,31 @@ final class GuestSinkBox: @unchecked Sendable {
     }
 }
 
-/// The user's per-instance switches (Settings: the Device tab); each takes
-/// effect at the next start. Sensors and the battery always reach the guest.
+/// The user's per-instance switches (the Device tab's Device features card,
+/// kept in DeviceSettings.peripherals); each takes effect at the next start,
+/// each is on by default (also when settings.json has no value for it, as
+/// those of the app before it had the switch). The battery always reaches
+/// the guest.
 struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// The host's cameras (off: the guest shows its own test scene)
     var camera = true
     /// The microphone to the guest's recordings (off: it records silence)
     var microphone = true
+    /// The guest's sound to the host's speaker (off: van_vm_host.audio
+    /// without the speaker, the guest's sound card plays to paced silence)
+    var speaker = true
     /// The host's location to the guest's GPS
     var location = true
+    /// The host's motion sensors to the guest's (off: van_vm_host.sensors 0,
+    /// the guest's sensors rest at the stock values; Motion & Fitness is not
+    /// asked)
+    var motion = true
     /// The guest's Wi-Fi to the host's network (van_vm_host.network)
     var network = true
+    /// The guest's vibrations to the host's haptics (off: none plays; the
+    /// runtime still has van_vm_host.vibrate and so still sets the guest's
+    /// vibrate_input_devices)
+    var vibration = true
 
     init() {}
 
@@ -141,8 +155,11 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         camera = (try? c.decodeIfPresent(Bool.self, forKey: .camera)) ?? true
         microphone = (try? c.decodeIfPresent(Bool.self, forKey: .microphone)) ?? true
+        speaker = (try? c.decodeIfPresent(Bool.self, forKey: .speaker)) ?? true
         location = (try? c.decodeIfPresent(Bool.self, forKey: .location)) ?? true
+        motion = (try? c.decodeIfPresent(Bool.self, forKey: .motion)) ?? true
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
+        vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
     }
 }
 
@@ -196,6 +213,9 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     var speaker = true
     var microphone = false
     var network = false
+    /// The guest's vibrations play on the haptics (GuestHaptics.begin);
+    /// van_vm_host.vibrate is there either way
+    var vibration = true
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -206,10 +226,12 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         var parts: [String] = []
         parts.append(cameras.isEmpty ? "no host camera" : "camera " + cameras.map(\.name).joined(separator: "+"))
         parts.append(microphone ? "microphone" : "no microphone")
+        parts.append(speaker ? "speaker" : "no speaker")
         parts.append(location ? "location" : "no location")
         let n = GuestSensor.of(sensors).count
         parts.append(n == 0 ? "sensors at rest" : "\(n) sensors")
         parts.append(network ? "network" : "no network")
+        parts.append(vibration ? "vibration" : "no vibration")
         return parts.joined(separator: ", ")
     }
 }
@@ -217,10 +239,10 @@ struct GuestPeripheralPlan: Equatable, Sendable {
 /// The decision before a boot, as a pure state machine: the switches and
 /// the permissions give the questions to ask (only what is on and
 /// undecided; a synthetic camera or microphone needs none; the barometer's
-/// Motion & Fitness whatever the switches, as the sensors have none), and
-/// once asked, the plan (on only with the permission; a denied camera lists
-/// none, so the guest keeps its own test camera; without Motion & Fitness
-/// no barometer).
+/// Motion & Fitness with Motion on), and once asked, the plan (on only with
+/// the permission; a denied camera lists none, so the guest keeps its own
+/// test camera; without Motion & Fitness no barometer; Motion off no
+/// sensors; the speaker and the vibration as switched, they need none).
 enum GuestPeripheralDecision {
     static func requests(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
                          _ host: GuestHostCapabilities) -> GuestPermissionRequests {
@@ -230,7 +252,8 @@ enum GuestPeripheralDecision {
             r.insert(.microphone)
         }
         if switches.location, host.hasLocation, permissions.location == .undecided { r.insert(.location) }
-        if host.pressureNeedsPermission, host.sensors & GuestSensor.pressure.bit != 0, permissions.motion == .undecided {
+        if switches.motion, host.pressureNeedsPermission, host.sensors & GuestSensor.pressure.bit != 0,
+           permissions.motion == .undecided {
             r.insert(.motion)
         }
         return r
@@ -239,7 +262,9 @@ enum GuestPeripheralDecision {
     static func plan(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
                      _ host: GuestHostCapabilities) -> GuestPeripheralPlan {
         var p = GuestPeripheralPlan()
-        p.sensors = host.sensors
+        p.sensors = switches.motion ? host.sensors : 0
+        p.speaker = switches.speaker
+        p.vibration = switches.vibration
         if host.pressureNeedsPermission, p.sensors & GuestSensor.pressure.bit != 0, permissions.motion != .granted {
             p.sensors &= ~GuestSensor.pressure.bit
             p.notes.append(permissions.motion == .denied

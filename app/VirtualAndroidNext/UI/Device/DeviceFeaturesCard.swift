@@ -2,13 +2,13 @@
 //
 // The Device tab's Device features card: what of this iPhone the device's
 // Android uses (README.md, Host bridges). Its switches (the device's
-// DeviceSettings.peripherals, each taken at the next start) have a
-// footnote and a live state line (DeviceFeatures.state): in use while
-// Android runs, or off in iOS's Settings (with a link to them) when iOS
-// does not allow it, or asked at the next start. The features without a
-// switch say what they do; the motion sensors' row says when iOS keeps the
-// barometer from Android. DeviceFeatures.switches names the rows'
-// switches: a feature whose switch the settings gain becomes one there.
+// DeviceSettings.peripherals, each taken at the next start;
+// DeviceFeatures.switches names them) have a footnote and a live state
+// line (DeviceFeatures.state): in use while Android runs, or off in iOS's
+// Settings (with a link to them) when iOS does not allow it, or asked at
+// the next start; the motion sensors' row also says when iOS keeps the
+// barometer from Android. The features without a switch are the rows of
+// the card under it (statusRows).
 import CoreMotion
 import LocalAuthentication
 import SwiftUI
@@ -30,8 +30,8 @@ struct DeviceFeature: Identifiable {
     /// The running guest has it (its start's plan)
     var inUse: @MainActor (GuestPeripheralPlan) -> Bool
 
-    /// The switch in the device's settings; nil: no switch yet, the
-    /// feature is always on
+    /// The switch in the device's settings (every row has one:
+    /// DeviceFeatures.switches)
     var key: (WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable)? { DeviceFeatures.switches[id] }
 
     /// The rows, in order; `host` is the host device's model ("iPhone")
@@ -47,7 +47,7 @@ struct DeviceFeature: Identifiable {
                                          comment: "Device features; the host device's model"),
                           permission: .microphone, inUse: { $0.microphone }),
             DeviceFeature(id: .speaker, systemImage: "speaker.wave.2.fill", title: Text("Speaker"),
-                          footnote: Text("Android's sound plays on this \(host), as its other apps' does.",
+                          footnote: Text("Android's sound plays on this \(host), as its other apps' does. Off: Android's sound does not play.",
                                          comment: "Device features; the host device's model"),
                           inUse: { $0.speaker }),
             DeviceFeature(id: .location, systemImage: "location.fill", title: Text("Location"),
@@ -57,7 +57,8 @@ struct DeviceFeature: Identifiable {
             DeviceFeature(id: .motion, systemImage: "gyroscope", title: Text("Motion sensors"),
                           footnote: Text("""
                               Android's accelerometer, gyroscope and magnetometer follow this \(host)'s, and its \
-                              barometer where iOS allows Motion & Fitness.
+                              barometer where iOS allows Motion & Fitness. Off: Android's sensors stay at rest, and \
+                              iOS does not ask for Motion & Fitness.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.sensors != 0 }),
             DeviceFeature(id: .network, systemImage: "wifi", title: Text("Wi-Fi network"),
@@ -68,9 +69,9 @@ struct DeviceFeature: Identifiable {
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
-                          footnote: Text("Android's vibrations play as this \(host)'s haptics.",
+                          footnote: Text("Android's vibrations play as this \(host)'s haptics. Off: they do not play.",
                                          comment: "Device features; the host device's model"),
-                          inUse: { _ in true }),
+                          inUse: { $0.vibration }),
         ]
     }
 }
@@ -127,7 +128,7 @@ struct DeviceFeaturesCard: View {
     @ViewBuilder
     private func row(_ feature: DeviceFeature) -> some View {
         if let key = feature.key {
-            let switches = model.peripherals(for: image)
+            let on = model.peripherals(for: image)[keyPath: key]
             ToggleRow(systemImage: feature.systemImage, title: feature.title,
                       isOn: Binding(get: { model.peripherals(for: image)[keyPath: key] },
                                     set: { on in
@@ -136,14 +137,11 @@ struct DeviceFeaturesCard: View {
                                         model.setPeripherals(s, for: image)
                                     }),
                       footnoteText: feature.footnote, identifier: "device.peripheral.\(feature.id.rawValue)") {
-                state(feature, on: switches[keyPath: key])
-            }
-        } else {
-            AlwaysOnRow(feature: feature) {
-                if feature.id == .motion, barometerRefused {
+                state(feature, on: on)
+                if feature.id == .motion, on, barometerRefused {
                     StatusLine("Barometer off in iOS Settings", systemImage: "exclamationmark.triangle.fill",
                                tint: Theme.warning, linkTitle: "Open Settings", action: openSettings)
-                        .accessibilityIdentifier("device.peripheral.motion.state")
+                        .accessibilityIdentifier("device.peripheral.motion.barometer")
                 }
             }
         }
@@ -232,64 +230,5 @@ struct DeviceFeaturesCard: View {
         case .touchID: return ("Touch ID", "touchid")  // i18n-verbatim: Apple's names
         default: return nil
         }
-    }
-}
-
-/// A feature of the card without a switch: tile, title, "Always on", the
-/// footnote under the title and an optional status line; at accessibility
-/// text sizes "Always on" under the title
-private struct AlwaysOnRow<Status: View>: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let feature: DeviceFeature
-    private let status: Status
-
-    init(feature: DeviceFeature, @ViewBuilder status: () -> Status) {
-        self.feature = feature
-        self.status = status()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: Theme.tileSpacing) {
-                            IconTile(systemImage: feature.systemImage)
-                            VStack(alignment: .leading, spacing: 2) {
-                                feature.title.font(.body)
-                                always
-                            }
-                        }
-                        Footnote(feature.footnote)
-                    }
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.tileSpacing) {
-                        IconTile(systemImage: feature.systemImage)
-                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline) {
-                                feature.title.font(.body)
-                                Spacer(minLength: 8)
-                                always
-                            }
-                            Footnote(feature.footnote)
-                        }
-                    }
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("device.peripheral.\(feature.id.rawValue)")
-            status
-                .padding(.leading, typeSize.isAccessibilitySize ? 0 : Theme.tileSize + Theme.tileSpacing)
-        }
-        .padding(.horizontal, Theme.rowPadding)
-        .padding(.vertical, 10)
-        .frame(minHeight: Theme.rowMinHeight)
-    }
-
-    private var always: some View {
-        Text("Always on", comment: "Device features: a feature without a switch")
-            .font(.body)
-            .foregroundStyle(.secondary)
     }
 }

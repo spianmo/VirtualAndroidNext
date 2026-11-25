@@ -117,7 +117,8 @@ the runtime's rule on `fit_guest_ram()`'s own cases and the slider's
 marks, the notes' GiB, the slider's labels at large text, per-device
 settings and their lenient decoding (a broken entry alone dropped), an
 old settings.json, the backup exclusion, a device's storage usage, binary
-sizes, the Device features rows' switches and their state lines),
+sizes, the Device features rows' switches and their state lines, the
+switches of a device saved before Speaker, Motion and Vibration),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
 the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
@@ -133,11 +134,12 @@ gravity of each orientation, the legacy orientation's degrees, NV12 to
 NV21, the synthetic camera's frame and the colours its bars decode to, its
 frames after the guest's start and none after its stop, the audio ring
 adapters and the tone, the decision before a boot (what is asked, the
-plan, the fingerprint's finger), the `van_vm_host` of a plan and its
-callbacks reaching the bridges with everything off after a run's end, the
+plan, the fingerprint's finger; Speaker, Motion and Vibration off), the
+`van_vm_host` of a plan and its callbacks reaching the bridges with
+everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions, the guest's vibrations
 through `vibrate` to the haptics on the main queue only while the runs
-last and in the foreground, a vibration still playing stopped once at the
+last, with the vibration in the plan and in the foreground, a vibration still playing stopped once at the
 runs' end and in the background, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
 `GuestInputLanesTests` (touches past a paste in progress, a tap after the
@@ -688,20 +690,33 @@ to the run in progress.
   then the plan (`GuestPeripheralDecision`): a camera listed only with
   the camera permission (else none, and the guest shows its own test
   camera), the microphone with its permission (else the guest records
-  silence), the location with When In Use (else no fix), the barometer
-  with Motion & Fitness (asked whatever the switches where the device
-  has an altimeter: the sensors have no switch; else the guest's
-  barometer stays at rest), the speaker always, the network as switched.
+  silence), the location with When In Use (else no fix), the motion
+  sensors as switched and among them the barometer with Motion & Fitness
+  (asked with Motion on where the device has an altimeter; else the
+  guest's barometer stays at rest), the speaker, the network and the
+  vibration as switched (they need no permission).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks
   nothing. `session.log` names the plan and
   why something is off.
-- Switches (the Device tab's Device features card, Device screen; per
-  instance, the device's settings in `settings.json`, each on by
-  default): Camera, Microphone, Location, Network; a change takes effect
-  at the next start. The card shows for each whether the running guest
-  has it (the start's plan) and whether iOS refused its permission.
+- Switches (`GuestPeripheralSwitches`, the device's
+  `DeviceSettings.peripherals` in `settings.json`; the Device tab's
+  Device features card, Device screen), each on by default, also when
+  `settings.json` has no value for it (a device saved before the switch
+  existed, or the old per-instance `peripherals` key, which is read and
+  never written); a change takes effect at the next start. Off means:
+  `camera` the guest lists no host camera (its own test scene),
+  `microphone` it records silence, `speaker` `van_vm_host.audio` without
+  the speaker, so the guest's sound card plays to paced silence and no
+  engine starts, `location` no fix, `motion` `van_vm_host.sensors` 0, so
+  the guest's sensors keep the stock values at rest and Motion & Fitness
+  is not asked, `network` the guest's Wi-Fi finds no access point,
+  `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
+  them; `van_vm_host.vibrate` stays, so the runtime still sets the
+  guest's `vibrate_input_devices` where its data never had it). The card
+  shows for each whether the running guest has it (the start's plan) and
+  whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera (orientation 90) and
   front camera (270), each at 1280 x 720, 640 x 480 and 320 x 240; the
   guest's start runs an `AVCaptureSession` (420f, the preset of the size),
@@ -729,8 +744,9 @@ to the run in progress.
   the window manager's orientation listener on the accelerometer); the
   host cannot tell which sensors have clients without a guest change, so
   Core Motion (device motion, the accelerometer, the gyroscope, the
-  magnetometer, the altimeter) runs for the whole session at about 15 Hz;
-  its cost on an iPhone is not measured. The Simulator feeds the
+  magnetometer, the altimeter) runs for the whole session at about 15 Hz
+  with Motion on (off: not at all); its cost on an iPhone is not
+  measured. The Simulator feeds the
   acceleration as the gravity of the device's physical orientation
   (`UIDevice`; turning the Simulator turns it), once a second and at each
   turn; macOS feeds none.
@@ -741,7 +757,8 @@ to the run in progress.
   full) at the start and at each change (`van_vm_battery_set()`, which
   later runs keep); unknown (the Simulator) shows as 100 % on AC.
 - Audio (`AudioBridge`): each of the guest's streams (`audio_stream`)
-  starts its own `AVAudioEngine`: the speaker pulls the guest's S16
+  that the plan takes (the speaker with Speaker on, the microphone with
+  its switch and permission) starts its own `AVAudioEngine`: the speaker pulls the guest's S16
   frames on the render thread (`van_vm_audio_read()`, real-time safe,
   silence for what is missing), the microphone's tap converts to the
   stream's rate and channels and pushes them (`van_vm_audio_write()`); a
@@ -799,8 +816,9 @@ to the run in progress.
   guest change. The call (the device models' event
   loop thread) hops to the main queue; there a vibration plays while the
   start's runs last (`GuestSession` opens the haptics at the boot and
-  closes them when the guest stops, fails or is freed) and the app is in
-  the foreground, and is dropped otherwise; the guest's stop (0 ms or
+  closes them when the guest stops, fails or is freed), the start's plan
+  has the vibration (the Vibration switch) and the app is in the
+  foreground, and is dropped otherwise; the guest's stop (0 ms or
   amplitude 0) stops the one playing, and the runs' end and the
   background stop a vibration that may still play. `HapticsBridge`
   plays a Core Haptics continuous event (amplitude 1-255 as its
@@ -810,8 +828,8 @@ to the run in progress.
   counts). The guest settings' Statistics show how many played since
   the start; `session.log` has a line of each of a start's first 10
   vibrations and then of every 100th (`vibration N: 300 ms at amplitude
-  200, played`, or dropped with why: no run, in the background) and the
-  counts at the end.
+  200, played`, or dropped with why: no run, switched off, in the
+  background) and the counts at the end.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when a run ends (the guest stops, fails or
@@ -986,23 +1004,21 @@ is cards (`UI/Device/`, one file each):
 - Device features (`DeviceFeaturesCard`, Host bridges): what of this
   iPhone the device's Android uses. Switch rows, each with a footnote of
   what it gives Android and what off means, a change taken at the next
-  start: Camera (back and front), Microphone, Location, Wi-Fi network
-  (with the note that where Google cannot be reached Android marks the
-  Wi-Fi as limited and it works all the same); each with a state line:
+  start: Camera (back and front), Microphone, Speaker, Location, Motion
+  sensors (accelerometer, gyroscope, magnetometer, and the barometer
+  where iOS allows Motion & Fitness: when it does not, a second line says
+  the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
+  network (with the note that where Google cannot be reached Android
+  marks the Wi-Fi as limited and it works all the same) and Vibration
+  (Host bridges, Switches); each with a state line:
   off in iOS's Settings with an Open Settings link when iOS refused the
   permission (not in the Simulator, whose camera and microphone are
   synthetic), in use while Android runs and has it (the start's plan),
   not in this run when switched on after the start, or that iOS asks at
   the next start (`DeviceFeatures.state`, `Model/DeviceFeatures.swift`).
-  Speaker, Motion sensors (accelerometer, gyroscope, magnetometer, and
-  the barometer where iOS allows Motion & Fitness: when it does not, the
-  row says the barometer is off in iOS's Settings, with Open Settings)
-  and Vibration have no switch yet and say Always on
-  (`DeviceFeatures.switches` names the rows' switches, each the
-  `GuestPeripheralSwitches` field of the row's name: a switch the
-  device's settings gain becomes its row's by one entry there). At
-  accessibility text sizes a row's switch or Always on goes under its
-  title.
+  `DeviceFeatures.switches` gives every row its switch, the
+  `GuestPeripheralSwitches` field of the row's name. At accessibility
+  text sizes a row's switch goes under its title.
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -1068,10 +1084,9 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
 `device.changeResolution`, `device.storage`, `device.details`,
-`device.peripheral.<camera, microphone, location, network>` (the
-switches; `.state` their state lines), `device.peripheral.<speaker,
-motion, vibration>` (`device.peripheral.motion.state` the barometer's
-line), `device.feature.<battery, fingerprint, clipboard,
+`device.peripheral.<camera, microphone, speaker, location, motion,
+network, vibration>` (the switches; `.state` their state lines,
+`device.peripheral.motion.barometer` the barometer's), `device.feature.<battery, fingerprint, clipboard,
 timezone, cellular, bluetooth>`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,

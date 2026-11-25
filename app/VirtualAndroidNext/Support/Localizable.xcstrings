@@ -650,17 +650,6 @@
         }
       }
     },
-    "Always on" : {
-      "comment" : "Device features: a feature without a switch",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终开启"
-          }
-        }
-      }
-    },
     "Android" : {
       "comment" : "The guest settings sheet's first section",
       "localizations" : {
@@ -771,13 +760,13 @@
         }
       }
     },
-    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness." : {
+    "Android's accelerometer, gyroscope and magnetometer follow this %@'s, and its barometer where iOS allows Motion & Fitness. Off: Android's sensors stay at rest, and iOS does not ask for Motion & Fitness." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。"
+            "value" : "Android 的加速度计、陀螺仪和磁力计跟随此 %@ 的传感器；iOS 允许“运动与健身”时，气压计也跟随。关闭后，Android 的传感器保持静止，iOS 也不会询问“运动与健身”。"
           }
         }
       }
@@ -814,24 +803,24 @@
         }
       }
     },
-    "Android's sound plays on this %@, as its other apps' does." : {
+    "Android's sound plays on this %@, as its other apps' does. Off: Android's sound does not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。"
+            "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。关闭后，Android 的声音不会播放。"
           }
         }
       }
     },
-    "Android's vibrations play as this %@'s haptics." : {
+    "Android's vibrations play as this %@'s haptics. Off: they do not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的振动由此 %@ 的触感引擎播放。"
+            "value" : "Android 的振动由此 %@ 的触感引擎播放。关闭后，振动不会播放。"
           }
         }
       }

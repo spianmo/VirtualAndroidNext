@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Device features card's model (UI/Device/DeviceFeaturesCard.swift):
-// its rows, the switch of each row that has one (in the device's
-// GuestPeripheralSwitches, named as the row), and the decision of a row's
-// live state line. A switch the settings gain becomes its row's by one
-// entry of `switches`.
+// its rows, the switch of each (in the device's GuestPeripheralSwitches,
+// named as the row), and the decision of a row's live state line. Every
+// row has its switch, every switch its row (DeviceSettingsTests).
 import Foundation
 
 enum DeviceFeatures {
@@ -14,13 +13,16 @@ enum DeviceFeatures {
         case camera, microphone, speaker, location, motion, network, vibration
     }
 
-    /// The rows' switches; a row without one is always on. A row's switch
-    /// is the one of its name (GuestPeripheralSwitches' key in settings.json)
+    /// The rows' switches: a row's is the one of its name
+    /// (GuestPeripheralSwitches' key in settings.json)
     static let switches: [ID: WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable] = [
         .camera: \.camera,
         .microphone: \.microphone,
+        .speaker: \.speaker,
         .location: \.location,
+        .motion: \.motion,
         .network: \.network,
+        .vibration: \.vibration,
     ]
 
     /// What a row's state line says
