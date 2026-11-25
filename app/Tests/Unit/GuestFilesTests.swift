@@ -446,6 +446,51 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertFalse(fake.exists("Download/big.bin"))
     }
 
+    /// The browser's end: its model's release, or its close(), ends the
+    /// copy (the whole copy takes 0.3 s here)
+    @MainActor
+    func testReleaseOrCloseCancelsTheImport() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Download")
+        fake.slow = true
+        let host = FileManager.default.temporaryDirectory.appendingPathComponent("GuestFilesTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: host) }
+        let a = host.appendingPathComponent("big.bin")
+        try Data(repeating: 1, count: 1_000_000).write(to: a)
+        var m: GuestFolderModel? = try model(fake, folder: Self.root + "/Download")
+        await m!.reload()
+        m!.importFiles([a], scoped: false)
+        await until("the copy began") { (m!.transfer?.done ?? 0) > 0 }
+        weak var gone = m
+        m = nil
+        XCTAssertNil(gone, "the import holds the model")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertFalse(fake.exists("Download/big.bin"), "the released model's import went on")
+
+        let kept = try model(fake, folder: Self.root + "/Download")
+        await kept.reload()
+        kept.importFiles([a], scoped: false)
+        await until("the second copy began") { (kept.transfer?.done ?? 0) > 0 }
+        kept.close()
+        await until("the second import ended") { kept.transfer == nil }
+        XCTAssertNil(kept.notice, "a close is no failure")
+        XCTAssertFalse(fake.exists("Download/big.bin"), "the closed model's import went on")
+    }
+
+    @MainActor
+    func testReleaseCancelsTheInstall() async throws {
+        let fake = FakeGuestFiles()
+        fake.slow = true
+        var installer: GuestApkInstaller? = GuestApkInstaller(service: fake, device: false)
+        installer!.install(guest: GuestFileEntry(folder: Self.root, name: "app.apk", kind: .file, size: 1))
+        await until("the install began") { fake.installs.count == 1 }
+        weak var gone = installer
+        installer = nil
+        XCTAssertNil(gone, "the install holds the installer")
+        await until("the install was cancelled") { fake.cancelledInstalls == 1 }
+    }
+
     @MainActor
     func testExportAFileAndAFolderAsAnArchive() async throws {
         let fake = FakeGuestFiles()
@@ -536,6 +581,7 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
     private var _failing: String?
     private var _slow = false
     private var _installs: [(guest: String?, verify: Bool)] = []
+    private var _cancelledInstalls = 0
     private var _installResult = GuestInstallResult(installed: true, package: "org.example.app", version: "1.0",
                                                     message: "Success")
 
@@ -566,6 +612,7 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
         set { locked { _slow = newValue } }
     }
     var installs: [(guest: String?, verify: Bool)] { locked { _installs } }
+    var cancelledInstalls: Int { locked { _cancelledInstalls } }
     var installResult: GuestInstallResult {
         get { locked { _installResult } }
         set { locked { _installResult = newValue } }
@@ -672,6 +719,14 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
         locked { _installs.append((guest, verify)) }
         _ = progress(.copy, 1, 1)
         _ = progress(.install, 0, 0)
+        // a slow install (5 s) ends at its task's cancel
+        for _ in 0..<(slow ? 250 : 0) {
+            if Task.isCancelled {
+                locked { _cancelledInstalls += 1 }
+                throw GuestFileError(runtime: "cancelled")
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
         return installResult
     }
 }

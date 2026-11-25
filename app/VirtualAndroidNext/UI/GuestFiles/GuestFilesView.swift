@@ -12,7 +12,7 @@
 // selection mode Share and Delete. A tap opens a folder, offers an APK's
 // install, and shares any other file; each row's context menu has its
 // actions. The model (GuestFolderModel) does the work off the main thread;
-// it ends with the view.
+// its operations end with the view (its disappearance closes the model).
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -47,6 +47,11 @@ struct GuestFilesView: View {
             .floatingBar { bar }
             .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
             .task { model.load() }
+            .onDisappear {
+                // popped or the sheet closed: the transfers end (an export too)
+                model.close()
+                installer.cancel()
+            }
             .alert(Text("Rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField(text: $newName) { Text("Name") }
                     .accessibilityIdentifier("guest.files.name")

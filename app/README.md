@@ -1279,10 +1279,13 @@ tabs), as on a phone whose whole screen is Android's:
     (another app's data) shows No access, no guest "Android is not
     running" (`guest.files.error`), an empty folder its own state
     (`guest.files.empty`). The operations run off the main actor, one at
-    a time per guest (the runtime's queue); the browser's own tasks end
-    with it (closing the sheet cancels a transfer: a push's partial file
-    is removed, the file it would have replaced stays). A name whose
-    bytes are no UTF-8 is shown but cannot be renamed, deleted or shared.
+    a time per guest (the runtime's queue); the browser's and the Apps
+    section's tasks end with them: leaving the browser or closing
+    the sheet cancels a listing, an import or export and an install in
+    progress (a push's partial file is removed, the file it would have
+    replaced stays; an install that Android's installer already runs may
+    still finish there). A name whose bytes are no UTF-8 is shown but
+    cannot be renamed, deleted or shared.
 
 - Localization: every string the guest screen, its panel, its sheet and
   the display choices show or speak is a key of the String Catalog
