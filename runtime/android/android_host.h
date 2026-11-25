@@ -109,7 +109,8 @@ void battery_set(const van_vm_battery& battery);
 // The balanced off of a run that did not stop (van_kernel_host_run()
 // failed with a vCPU still in the kernel, so the run's device runtime and
 // its extension stay): every host enable still on is called off now and
-// nothing more reaches the host; nothing for a run that stopped. It waits
+// nothing more reaches the host, and the run's keyboard worker ends its
+// decision and gets no change; nothing for a run that stopped. It waits
 // at most 2 s for the pipe lock, which that vCPU may hold inside a
 // callback: false (logged) when it could not call them off, with nothing
 // more reaching the host either way.

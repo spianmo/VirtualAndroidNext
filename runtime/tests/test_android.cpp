@@ -29,7 +29,9 @@
 // option file gives it no sink, and logs its counts at the run's end. A
 // run that ends while its keyboard worker is in a decision (its boot
 // completed, no guest answering) ends within 2 s, and the next run's init
-// takes the process's keyboard, the latest change.
+// takes the process's keyboard, the latest change; a run that could not
+// stop (stop_host_peripherals()) ends its worker's decision, and no change
+// reaches that worker after it.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -664,6 +666,56 @@ TEST(bluetooth_controller_on_its_port)
     ::munmap(ram, kRamSize);
 }
 
+namespace {
+
+// A runtime log's lines that hold the text
+int log_count(const std::string& path, const std::string& text)
+{
+    std::ifstream in(path);
+    int n = 0;
+    for (std::string line; std::getline(in, line);)
+        if (line.find(text) != std::string::npos) n++;
+    return n;
+}
+
+bool log_has(const std::string& path, const std::string& text) { return log_count(path, text) > 0; }
+
+// An API 37 run of the Android extension alone, its log in the file
+Config keyboard_run_config(const std::string& log)
+{
+    Config c;
+    c.api_level = 37;
+    c.console_ports = stock_console_ports(37);
+    c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+    c.log = Sink{Sink::Kind::File, log};
+    c.extensions = {"android"};
+    return c;
+}
+
+std::string scratch_path(const std::string& name)
+{
+    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
+    return (scratch ? std::string(scratch) : std::string("/tmp")) + "/" + name;
+}
+
+// The guest's boot completed (QemuMiscPipe's bootcomplete): the run's
+// keyboard worker starts its decision; its first try fails at once (no
+// vsock driver in the guest), the next one waits. True once the log has
+// that try, within 10 s.
+bool keyboard_decision_started(const std::string& log)
+{
+    auto misc = open_pipe("pipe:QemuMiscPipe");
+    if (!misc) return false;
+    const std::string done = svc::protocol::le32_message(std::string("bootcomplete", 13));
+    if (misc->write(done) != static_cast<int>(done.size())) return false;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!log_has(log, "show_ime_with_hard_keyboard: try 1: ") && std::chrono::steady_clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return log_has(log, "show_ime_with_hard_keyboard: try 1: ");
+}
+
+}  // namespace
+
 // The guest's keyboard across runs (android/guest_keyboard.h): a run that
 // ends while its worker is in a decision (the guest's boot completed,
 // QemuMiscPipe's bootcomplete; no guest answers, as none does once the
@@ -677,62 +729,74 @@ TEST(a_run_that_ends_in_a_keyboard_decision)
     android::set_embedder(nullptr);
     void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     REQUIRE(ram != MAP_FAILED);
-    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
-    const std::string dir = scratch ? scratch : "/tmp";
-    auto has = [](const std::string& path, const std::string& text) {
-        std::ifstream in(path);
-        for (std::string line; std::getline(in, line);)
-            if (line.find(text) != std::string::npos) return true;
-        return false;
-    };
-    auto run_config = [](const std::string& log) {
-        Config c;
-        c.api_level = 37;
-        c.console_ports = stock_console_ports(37);
-        c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
-        c.log = Sink{Sink::Kind::File, log};
-        c.extensions = {"android"};
-        return c;
-    };
     std::string err;
     REQUIRE(android::set_keyboard(VAN_VM_KEYBOARD_GUEST));
-    const std::string first = dir + "/van-rt-android-keyboard-1.log";
+    const std::string first = scratch_path("van-rt-android-keyboard-1.log");
     ::unlink(first.c_str());
-    auto rt = Runtime::create(run_config(first), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+    auto rt = Runtime::create(keyboard_run_config(first), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
     REQUIRE(rt);
     REQUIRE(rt->start(&err));
-    {
-        // the boot completed: the worker's decision starts; its first try
-        // fails at once (no vsock driver in the guest), the next one waits
-        auto misc = open_pipe("pipe:QemuMiscPipe");
-        REQUIRE(misc);
-        const std::string done = svc::protocol::le32_message(std::string("bootcomplete", 13));
-        REQUIRE(misc->write(done) == static_cast<int>(done.size()));
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (!has(first, "show_ime_with_hard_keyboard: try 1: ") && std::chrono::steady_clock::now() < end)
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    CHECK(has(first, "android: guest keyboard: the guest's"));
-    CHECK(has(first, "guest setting show_ime_with_hard_keyboard: try 1: the guest's vsock driver is not live"));
+    CHECK(keyboard_decision_started(first));
+    CHECK(log_has(first, "android: guest keyboard: the guest's"));
+    CHECK(log_has(first, "guest setting show_ime_with_hard_keyboard: try 1: the guest's vsock driver is not live"));
     // a change during the run, from another thread: the worker's
     std::thread during([] { CHECK(android::set_keyboard(VAN_VM_KEYBOARD_HOST)); });
     during.join();
     const auto t0 = std::chrono::steady_clock::now();
     rt.reset();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
-    CHECK(!has(first, "not applied after"));
+    CHECK(!log_has(first, "not applied after"));
     // after the run: kept for the next one, no worker reached
     std::thread after([] { CHECK(android::set_keyboard(VAN_VM_KEYBOARD_GUEST)); });
     after.join();
 
     // the next run's init takes the latest change
-    const std::string second = dir + "/van-rt-android-keyboard-2.log";
+    const std::string second = scratch_path("van-rt-android-keyboard-2.log");
     ::unlink(second.c_str());
-    rt = Runtime::create(run_config(second), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+    rt = Runtime::create(keyboard_run_config(second), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
     REQUIRE(rt);
-    CHECK(has(second, "android: guest keyboard: the guest's"));
+    CHECK(log_has(second, "android: guest keyboard: the guest's"));
     rt.reset();
     CHECK_EQ(android::keyboard(), uint32_t{VAN_VM_KEYBOARD_GUEST});
+    CHECK(android::set_keyboard(VAN_VM_KEYBOARD_DEFAULT));
+    ::munmap(ram, kRamSize);
+}
+
+// A run that could not stop (a vCPU left in the kernel: the boot thread
+// calls stop_host_peripherals() before FAILED, the run's device runtime
+// kept) while its keyboard worker is in a decision: the decision ends and
+// no change reaches the worker from then on (a change starts no guest
+// command), as no push reaches the run; the process's keyboard still
+// takes the change
+TEST(a_run_that_could_not_stop_in_a_keyboard_decision)
+{
+    android::set_embedder(nullptr);
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    std::string err;
+    REQUIRE(android::set_keyboard(VAN_VM_KEYBOARD_GUEST));
+    const std::string log = scratch_path("van-rt-android-keyboard-stuck.log");
+    ::unlink(log.c_str());
+    auto rt = Runtime::create(keyboard_run_config(log), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    REQUIRE(rt->start(&err));
+    REQUIRE(keyboard_decision_started(log));
+    const float values[3] = {0.f, 9.8f, 0.f};
+    CHECK(android::stop_host_peripherals());
+    CHECK(!android::sensor_event(0, values, 3));
+    const int tries = log_count(log, "show_ime_with_hard_keyboard: try ");
+    // the worker waits 5 s for its next try, and a change would take over
+    // that wait at once
+    CHECK(android::set_keyboard(VAN_VM_KEYBOARD_HOST));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK_EQ(log_count(log, "show_ime_with_hard_keyboard: try "), tries);
+    CHECK(!log_has(log, "not applied after"));
+    CHECK_EQ(android::keyboard(), uint32_t{VAN_VM_KEYBOARD_HOST});
+    // the run's runtime destroyed after all (the process's end never does)
+    const auto t0 = std::chrono::steady_clock::now();
+    rt.reset();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    CHECK_EQ(log_count(log, "show_ime_with_hard_keyboard: try "), tries);
     CHECK(android::set_keyboard(VAN_VM_KEYBOARD_DEFAULT));
     ::munmap(ram, kRamSize);
 }

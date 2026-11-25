@@ -286,8 +286,9 @@ struct Process {
     uint64_t vib_calls = 0;  // this run's
     // the guest's keyboard for every run (set_keyboard()), and the worker
     // of the run in progress that applies it: from the end of an init that
-    // succeeded to the run's stop; under kbd_mu, which set_keyboard() holds
-    // only to pass the change on (no I/O)
+    // succeeded to the run's stop (or stop_host_peripherals() of a run that
+    // could not stop); under kbd_mu, which set_keyboard() holds only to
+    // pass the change on (no I/O)
     std::mutex kbd_mu;
     uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
     van::runtime::android::GuestKeyboard* kbd_worker = nullptr;
@@ -1529,6 +1530,14 @@ void battery_set(const van_vm_battery& battery)
 bool stop_host_peripherals()
 {
     Process& p = proc();
+    {
+        // no change reaches the run's keyboard worker, and its decision
+        // ends (a command in progress cancelled); a run that stopped
+        // unpublished and stopped its own
+        std::lock_guard lock(p.kbd_mu);
+        if (p.kbd_worker) p.kbd_worker->cancel();
+        p.kbd_worker = nullptr;
+    }
     Runtime* rt = nullptr;
     {
         std::shared_lock lock(p.rt_mu);

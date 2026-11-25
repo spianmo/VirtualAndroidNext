@@ -421,8 +421,9 @@ int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
  * later runs (a guest reboot); a later van_vm_start() takes
  * van_vm_host.keyboard again. It returns at once (any thread, a callback
  * too): a runtime thread reads and writes the guest setting, the last of
- * several calls winning, and a stop cancels a write in progress. 0, or -1
- * for another value */
+ * several calls winning, and a stop cancels a write in progress (so does
+ * the end of a run that could not stop, FAILED with a vCPU left in the
+ * kernel, which takes no change after it). 0, or -1 for another value */
 int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
 
 #ifdef __cplusplus

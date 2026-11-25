@@ -105,7 +105,8 @@ bool decision_done(Keyboard want, const Decision& decision);
 // The worker: one thread per run, started once the guest's boot completed
 // (ready()). Every call but stop() returns at once (a lock held for no
 // I/O); stop() cancels a command in progress, which ends within
-// guest_shell()'s 50 ms slice, and joins.
+// guest_shell()'s 50 ms slice, and joins; cancel() does the same without
+// the join.
 class GuestKeyboard {
 public:
     // The command run by the guest's shell (guest_shell()): true with its
@@ -134,6 +135,10 @@ public:
     // The run ends: a command in progress is cancelled, the thread joined;
     // nothing runs after it
     void stop();
+    // The run could not stop (its device runtime stays): as stop(), but
+    // the thread, which ends within 50 ms, is joined only by a later stop()
+    // or the destructor
+    void cancel();
 
     // For the tests: nothing to apply and nothing in progress, within timeout
     bool idle_within(std::chrono::milliseconds timeout);

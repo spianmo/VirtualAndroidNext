@@ -191,7 +191,7 @@ void GuestKeyboard::ready()
     thread_ = o_.start_thread ? o_.start_thread(body) : std::thread(body);
 }
 
-void GuestKeyboard::stop()
+void GuestKeyboard::cancel()
 {
     {
         std::lock_guard lock(mu_);
@@ -199,6 +199,11 @@ void GuestKeyboard::stop()
         cancel_.store(true);
     }
     cv_.notify_all();
+}
+
+void GuestKeyboard::stop()
+{
+    cancel();
     if (thread_.joinable()) thread_.join();
 }
 

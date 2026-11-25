@@ -23,7 +23,8 @@
 // and an answer lost after the write are retried within their bounds
 // (each try decided anew) and logged, then given up until the next
 // change; a change during a retry's wait takes over at once; a stop in
-// the middle of a decision ends it within 1 s and nothing runs after it.
+// the middle of a decision ends it within 1 s and nothing runs after it,
+// and so does a cancel (a run that could not stop), which does not join.
 #include <fnmatch.h>
 
 #include <atomic>
@@ -830,6 +831,57 @@ TEST(stop_in_the_middle_of_a_decision)
     FakeGuest idle;
     GuestKeyboard s(options(idle, logs), Keyboard::guest);
     s.stop();
+    s.ready();
+    std::this_thread::sleep_for(50ms);
+    CHECK(idle.sent().empty());
+}
+
+// cancel() (a run that could not stop): it returns at once, the decision
+// in progress ends, nothing runs after it, and a later stop() joins at once
+TEST(cancel_in_the_middle_of_a_decision)
+{
+    FakeGuest guest;
+    Logs logs;
+    GuestKeyboard::Options o = options(guest, logs);
+    o.timeout = 60000ms;
+    GuestKeyboard w(std::move(o), Keyboard::guest);
+    {
+        std::lock_guard lock(guest.mu);
+        guest.script.push_back(FakeGuest::Reply{true, "", "", true});
+    }
+    w.ready();
+    REQUIRE(guest.wait_commands(1, 5000ms));
+    auto t0 = Clock::now();
+    w.cancel();
+    CHECK(Clock::now() - t0 < 100ms);
+    w.set(Keyboard::host);
+    std::this_thread::sleep_for(200ms);
+    CHECK_EQ(guest.sent().size(), size_t{1});
+    CHECK_EQ(w.counts().writes, 0u);
+    CHECK(!logs.has("not applied after"));
+    t0 = Clock::now();
+    w.stop();
+    CHECK(Clock::now() - t0 < 100ms);
+    CHECK_EQ(guest.now(), std::string("0 by android"));
+    // in a retry's wait: no next try
+    FakeGuest failing;
+    GuestKeyboard::Options f = options(failing, logs);
+    f.retry = 3000ms;
+    GuestKeyboard r(std::move(f), Keyboard::guest);
+    {
+        std::lock_guard lock(failing.mu);
+        failing.script.push_back(FakeGuest::Reply{false, "", "the guest did not accept vsock port 5555", false});
+    }
+    r.ready();
+    REQUIRE(failing.wait_commands(1, 5000ms));
+    r.cancel();
+    r.set(Keyboard::host);
+    std::this_thread::sleep_for(200ms);
+    CHECK_EQ(failing.sent().size(), size_t{1});
+    // before the boot completed: no thread at all
+    FakeGuest idle;
+    GuestKeyboard s(options(idle, logs), Keyboard::guest);
+    s.cancel();
     s.ready();
     std::this_thread::sleep_for(50ms);
     CHECK(idle.sent().empty());

@@ -886,7 +886,8 @@ battery).
   off, on the stopping thread, before the boot thread reports `STOPPED`,
   `FAILED` or `REBOOTING`; a run that cannot stop (a vCPU left in the
   kernel) keeps its device runtime, and the boot thread calls them off
-  (`stop_host_peripherals()`) before `FAILED`. That is each started
+  (`stop_host_peripherals()`, which also ends its keyboard worker's
+  work: Guest settings) before `FAILED`. That is each started
   camera's `camera_stop` (its buffer freed and its counts logged:
   `android: host camera <i> stopped at the run's end: N frames pushed (M
   dropped), K read (F new)`), `location_enable` with 0, `sensor_enable`
@@ -1071,8 +1072,8 @@ setting's row (nothing before the boot, never chosen reading nothing,
 the user's own 1 left by both keyboards, the shell's 1 undone on a row
 without a default, another writer's 1 right after a decision's command
 left, retries and give-ups logged, a lost answer decided anew, coalesced
-changes, a change during a retry's wait, a stop in the middle of a
-decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
+changes, a change during a retry's wait, a stop and a cancel in the
+middle of a decision within 1 s, changes from several threads); `runtime-android-init` (unit, a process of
 its own) extension inits that fail after and before they made the run's
 keyboard worker, with keyboard changes from two threads after each
 reaching no worker of a failed init (under AddressSanitizer on the build
@@ -1081,9 +1082,13 @@ limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
 (`HostAudioBackend`); `runtime-android` (unit) the extension with a
-host of two cameras through the guest's pipes, and its Bluetooth
-controller on the port (not where the option file gives the port a sink
-or the board has none) with its counts at the run's end; these three,
+host of two cameras through the guest's pipes, its Bluetooth controller
+on the port (not where the option file gives the port a sink or the
+board has none) with its counts at the run's end, a run that ends while
+its keyboard worker is in a decision (ending within 2 s, a change after
+it reaching no worker, the next run's init taking the latest keyboard)
+and a run that could not stop (its worker's decision ended, no change
+reaching it); these three,
 `runtime-guest-keyboard` and `runtime-android-init` also under
 ThreadSanitizer on the build server.
 
@@ -1156,8 +1161,10 @@ device runtime stops stops its worker the same way: a stop, a reboot,
 and the kernel's panic (the run then ends as a stop does: The
 freestanding kernel); the next run's worker applies the process's
 keyboard, the latest change, once its boot completed. A run that could
-not stop keeps its worker, as it keeps its device runtime; the worker
-ends its decision within its tries.
+not stop keeps its device runtime but not its worker's work: with its
+host peripherals (`stop_host_peripherals()`, before `FAILED`) no change
+reaches its worker any more and a command in progress is cancelled, as
+no push reaches the run.
 The keyboard is the process's: `van_vm_start()` gives it
 `van_vm_host.keyboard` (`VAN_VM_KEYBOARD_DEFAULT` without a host), and
 `van_vm_set_keyboard()` changes it for the run in progress and the later
@@ -1718,7 +1725,13 @@ ports gets none. The Bluetooth
 controller is the endpoint of `bluetooth` on API 37 and 33 boards (a
 second endpoint for the port refused) and logs its counts at the run's
 end; not with an option file sink for the port or on an API 30 board,
-which has no such port (the log says why).
+which has no such port (the log says why). A run that ends while its
+keyboard worker is in a decision (its boot completed through
+QemuMiscPipe's `bootcomplete`, no guest answering) ends within 2 s, a
+change after it reaches no worker, and the next run's init takes the
+latest keyboard; a run that could not stop (`stop_host_peripherals()`)
+ends its worker's decision, and a change after it starts no guest
+command.
 `runtime-scripts` (tooling) runs `run-android.sh` with a stand-in kernel:
 `--stdin` reaches the kernel, without it the kernel reads nothing, and a
 signal to the script stops the kernel and removes the scratch files.
