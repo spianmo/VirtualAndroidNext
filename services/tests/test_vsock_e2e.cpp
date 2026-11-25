@@ -250,7 +250,7 @@ TEST(api37_boot_sequence_over_vsock)
         CHECK(status.boot_completed);
         CHECK(rig.host.get(&RecordingHost::events) ==
               (std::vector<VanGuestEvent>{VAN_GUEST_EVENT_BOOT_PROPERTIES, VAN_GUEST_EVENT_HEARTBEAT,
-                                          VAN_GUEST_EVENT_BOOT_COMPLETED}));
+                                          VAN_GUEST_EVENT_CLIPBOARD_CONNECTED, VAN_GUEST_EVENT_BOOT_COMPLETED}));
 
         // Still open: misc 3001, sensors 3003, fingerprint 3005,
         // multidisplay 3006, clipboard 3007.

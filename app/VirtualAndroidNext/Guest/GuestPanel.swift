@@ -4,8 +4,9 @@
 // without views: open or collapsed into its edge handles (after a time
 // without an interaction, at a touch on the guest display, never by itself
 // while VoiceOver runs), its place on a vertical track at the screen's
-// trailing edge (0 at the top, 1 at the bottom, clamped to the room it has),
-// and the angle that keeps its icons upright while the device is turned
+// trailing edge (0 at the top, 1 at the bottom, clamped to the room it has:
+// the guest screen's safe area, GuestScreenRoom), and the angle that keeps
+// its icons upright while the device is turned
 // (the guest screen itself stays in portrait). Foundation and CoreGraphics
 // only, for the model tests.
 import CoreGraphics
@@ -104,6 +105,57 @@ struct GuestPanelTrack: Equatable, Sendable {
     func position(forCenter y: CGFloat) -> Double {
         guard travel > 0, y.isFinite else { return 0.5 }
         return Double(min(max((y - top - height / 2) / travel, 0), 1))
+    }
+}
+
+/// The guest screen's room, the whole window above the keyboard where the
+/// display is drawn edge to edge, and its safe area (the window's insets:
+/// the sensor housing, the home indicator), where the panel, the
+/// statistics and the composition go
+struct GuestScreenRoom: Equatable, Sendable {
+    var size: CGSize
+    var top: CGFloat = 0
+    var leading: CGFloat = 0
+    var bottom: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    init(size: CGSize, top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0) {
+        self.size = size
+        self.top = top
+        self.leading = leading
+        self.bottom = bottom
+        self.trailing = trailing
+    }
+
+    /// A room of `size` at `room` and the safe area at `safe`, both in one
+    /// coordinate space (the window's): the insets are how far the safe
+    /// area is inside the room (none where it reaches past it)
+    init(size: CGSize, room: CGRect, safe: CGRect) {
+        self.init(size: size, top: max(safe.minY - room.minY, 0), leading: max(safe.minX - room.minX, 0),
+                  bottom: max(room.maxY - safe.maxY, 0), trailing: max(room.maxX - safe.maxX, 0))
+    }
+
+    /// The safe area in the room's coordinates
+    var safe: CGRect {
+        let t = max(top, 0), l = max(leading, 0)
+        return CGRect(x: l, y: t, width: max(size.width - l - max(trailing, 0), 0),
+                      height: max(size.height - t - max(bottom, 0), 0))
+    }
+
+    /// The part of `rect` (the drawn display) in the safe area; the safe
+    /// area where they do not meet
+    func safePart(of rect: CGRect) -> CGRect {
+        let part = rect.intersection(safe)
+        return part.isNull || part.isEmpty ? safe : part
+    }
+
+    /// The guest screen's accessibility value with -VANSafeAreaValue (the
+    /// UI tests read it): the safe area in the room, "safe area x y width
+    /// height" in points
+    var safeAreaValue: String {
+        let r = safe
+        return "safe area " + [r.minX, r.minY, r.width, r.height].map { String(format: "%.1f", Double($0)) }
+            .joined(separator: " ")
     }
 }
 

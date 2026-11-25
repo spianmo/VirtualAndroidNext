@@ -10,7 +10,8 @@
 //                  (API 37 sends no echo of it; older monitors send it
 //                  back, which is not echoed to the host)
 //   guest -> host: the guest clipboard changed ("" when cleared)
-// A new connection gets the current host text, as the stock emulator does.
+// A new connection gets the current host text, as the stock emulator does,
+// and is the host's VAN_GUEST_EVENT_CLIPBOARD_CONNECTED.
 // The guest accepts up to 128 MiB; longer guest messages are dropped here.
 //
 // The service keeps what each side holds: the host's text (its last text,
@@ -65,6 +66,7 @@ PipeInstance* ClipboardService::open(void* hwpipe, const char*)
         guest_text_ = host_text_;
         guest_valid_ = true;
     }
+    ctx_.guest_event(VAN_GUEST_EVENT_CLIPBOARD_CONNECTED);
     return p;
 }
 

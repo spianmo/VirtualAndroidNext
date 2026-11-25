@@ -319,7 +319,8 @@ if [ "$rc" = 0 ] && [ -n "$image" ]; then
     # the Device tab's tests with the image (HomeUITests) ran too
     set -- --passed 'HomeUITests/testDeviceTab()' --passed 'HomeUITests/testWithoutAnImageStartIsDisabled()'
     for a in launcher "full screen" "panel open" "panel collapsed" "opened again" "after the tap on Phone" \
-        settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents volume \
+        settings "keyboard up" "typed into the dialer's search" composing "composition committed" recents \
+        "navigation bar" volume \
         statistics "stats overlay" landscape "back from the background"; do
         set -- "$@" --attached "$guest_test=$a"
     done

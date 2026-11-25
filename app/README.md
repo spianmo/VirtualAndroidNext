@@ -125,8 +125,9 @@ the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends),
 `GuestInputTests` (the key maps against the
-stock keys, the display geometry, the scroll, pinch and rotation fingers,
-the log bundle's zip, the touch tracker's finger ids, an input method's
+stock keys, the display geometry (aspect-fit, and the guest screen's
+fill within a point with its touches), the scroll, pinch and rotation
+fingers, the log bundle's zip, the touch tracker's finger ids, an input method's
 composition: what each edit commits, Return and Backspace with and
 without a composition, the hardware keys that go to the guest),
 `GuestBridgesTests` (the host bridges without a guest: the sensor ids
@@ -156,12 +157,18 @@ when it is stopped or failed; a failure drops it, a Stop meanwhile
 cancels it), a frame's surface in
 use until it was shown, frames held in
 the background and the last one shown on return) and `GuestScreenTests`
-(Fit this screen for five screens and their safe areas, the window's
-metrics, the iPhone's default display, an explicit one kept and the old
-default migrated; the panel's collapse by its timer, at a touch on the
-display, never under VoiceOver; its track clamped above the keyboard and
-the composition, its position kept; its icons' angle;
-`-VANPanelIdleSeconds`; the statistics: the CPU share of all cores, its
+(Fit this screen for five screens filling their whole windows less
+than a point short, the next width up not fitting, and a window no width
+fits within a point getting the closest; the window's metrics and their
+old form, the safe area alone, read from `settings.json`; the display
+cutout where the display reaches under a sensor housing's top inset, none
+for an iPad's or a home button's status bar inset, and the prepare's
+`props`; the guest screen's room and its safe area; the
+iPhone's default display, an explicit one kept and the old default
+migrated; the panel's collapse by its timer, at a touch on the display,
+never under VoiceOver; its track clamped above the keyboard and the
+composition, its position kept; its icons' angle;
+`-VANPanelIdleSeconds`, `-VANSafeAreaValue`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled); the model tests compile `Core`,
 `Model`, `Guest` and `GuestVM`.
@@ -371,11 +378,16 @@ guest), development-signed with both kernel entitlements (Signing).
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
   display stays on its edge. The screen edges' system gestures are
-  deferred. Touches on the guest screen's control panel and its handles
-  never reach the guest.
-  deferred. Below the display: Back, Home and Recents (the virtio keyboard's
-  KEY_BACK, KEY_HOME, KEY_APPSELECT), the fingerprint sensor (Host
-  bridges) and the keyboard button.
+  deferred. The display view takes them from a gesture recognizer of its
+  own that never recognizes (`GuestTouchRecognizer`: it cancels, delays
+  and prevents nothing), not from its own touch methods: the window's
+  home indicator gate holds back from the view the end of a touch near
+  the bottom edge's middle until it ruled out its own swipe (about 0.4 s
+  however short the tap, longer than Android's long press, whatever the
+  deferred edges and the home indicator's state), but not from a
+  recognizer, so a tap on Android's navigation bar there is a tap; a
+  touch the system takes for its own gesture lifts the finger. Touches on
+  the guest screen's control panel and its handles never reach the guest.
 - Orientation: the guest screen stays portrait whatever the device's
   orientation (the app's other screens rotate): the guest's display is
   the device's own, and Android rotates its content when its auto-rotate
@@ -548,11 +560,17 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   SELinux enforcing and 4 vCPUs (`getenforce`, `nproc`); the launcher
   with the input focus (no dialog over it) and its Phone icon laid out
   (uiautomator, every read from a dump written anew; a screenshot); the
-  display where the guest's size (`wm size`) fits aspect-fit in the
-  guest screen's room, within a point, the room edge to edge between the
-  window's top and bottom insets, and the default display filling it (a
-  screenshot); the panel's keys, 44 points high at least, at the trailing
-  edge (a screenshot), collapsed into its handles after its idle time
+  guest screen's room the whole window and the default display filling
+  it edge to edge, each edge within a point of the window's, the panel's
+  room the window's safe area (`-VANSafeAreaValue`); the guest's display cutout
+  (`dumpsys window displays`) and status bar (its `statusBars` frame) at
+  least as deep as the window's top inset, and its clock and Back and
+  Home keys (uiautomator, every window) on the screen, the clock clear
+  of the middle 40 % above the top inset (the sensor housing) and inside
+  a rounded corner of 62 points, give or take 3 for the clock view's
+  padded box (a screenshot); the panel's keys, 44
+  points high at least, at the trailing edge (a screenshot), collapsed
+  into its handles after its idle time
   (`-VANPanelIdleSeconds 10`; a screenshot), opened by a tap on them and
   collapsed at once by a touch on the display, moved 120 points by a
   vertical drag, closed by a swipe towards the edge (and still closed a
@@ -586,7 +604,11 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   recent key events, the launcher with the focus; Home held with the
   finger moving 4 points (as a real finger does): one KEYCODE_APP_SWITCH,
   no KEYCODE_HOME, the launcher's overview (Recents) shown (a
-  screenshot), Home and the overview gone; volume up
+  screenshot), Home and the overview gone; Phone again and one tap
+  through the display's touches on the middle of Android's own
+  navigation bar's Home key (uiautomator's bounds, over the home
+  indicator), the launcher with the focus, then Phone and the navigation
+  bar's Back key (up to three taps) likewise (a screenshot); volume up
   three times and the guest's music volume raised (`cmd media_session
   volume`; the first press shows Android's volume panel; a screenshot),
   volume down three times and it lowered; the settings sheet's CPU share,
@@ -801,8 +823,9 @@ to the run in progress.
   `persist.sys.timezone`.
 - Haptics (`HapticsBridge`, `GuestHaptics`): every plan offers
   `vibrate` (van_vm_host version 2), so the runtime sets the guest's
-  `vibrate_input_devices` to 1 once per instance (the only guest setting it
-  changes, approved by the user; runtime/README.md, Host bridges) and
+  `vibrate_input_devices` to 1 once per instance (approved by the user;
+  the guest settings it changes are that one and the display cutout's
+  overlays, Guest screen; runtime/README.md, Host bridges) and
   Android's vibrations reach the app. The call (the device models' event
   loop thread) hops to the main queue; there a vibration plays while the
   start's runs last (`GuestSession` opens the haptics at the boot and
@@ -946,19 +969,34 @@ delivers exactly the current ones:
 | SELinux permissive (bring-up) | Settings | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | Settings | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
+| (no setting) | | the display's cutout | `props`: `vendor.overlay.theme` = `com.android.internal.display.cutout.emulation.emu01;com.android.systemui.emulation.pixel_8_pro` when the display, drawn edge to edge, reaches under the window's top inset and that inset is a sensor housing's, deeper than 24 points (`GuestCutout`), else none |
 
 Fit this screen (`AppSettings.fitSkin`, `ScreenMetrics.fit`) is the
-display that fills the guest screen: as wide as the screen's portrait
-width in pixels, at most 1080, rounded down to a multiple of 8; as high as
-the portrait safe area's aspect makes it (without the status bar: the
-sensor housing and the home indicator stay black), rounded to a multiple
-of 8; at the standard density nearest to the one that makes Android as
-many dp wide as the safe area is points wide (an iPhone 17 Pro Max: 1080 ×
-2112 at 400 dpi; an iPhone 17 Pro: 1080 × 2088 at 420). The app measures
-its window in portrait (`ScreenMetricsReader`: the root view at launch,
-the guest screen) and keeps the metrics in `settings.json`; until then the
-fitted display is 720 × 1280 at 320 dpi. A display picked on the Device tab's Resolution sheet or
-in the guest screen's settings is kept (`displayChosen`); settings that
+display that fills the whole screen, edge to edge (under the sensor
+housing and the home indicator): the widest width of at most the screen's
+portrait width in pixels and 1080, a multiple of 8, whose height (a
+multiple of 8 next to the window's aspect) draws it aspect-fit less than a
+point short of the portrait window both ways; at the standard density
+nearest to the one that makes Android as many dp wide as the window is
+points wide (an iPhone 17 Pro Max: 1072 × 2328 at 400 dpi, 1080 wide
+would fall 1.04 points short; an iPhone 17 Pro: 1080 × 2352 at 420; an
+iPhone 16e: 1080 × 2336 at 440; an iPhone SE: 736 × 1312 at 320). A
+window no width fits within a point (none of the iPhones' or iPads'
+whole screens; a window such as 523 × 1043 points) gets the width that
+falls the least short, the widest of those, aspect-fit with a bar that
+thin. The app
+measures its window in portrait (`ScreenMetricsReader`: the root view at
+launch, the guest screen): its size, its safe-area insets and the screen's
+pixels across, kept in `settings.json` (`screen`: `pixelWidth`, `width`,
+`height`, `top`, `left`, `bottom`, `right`; settings that stored the safe
+area alone, `safeWidth` and `safeHeight`, read as a window of that size
+without insets until the next measurement, at launch); until then the
+fitted display is 720 × 1280 at 320 dpi. An instance prepared with the
+earlier fitted size gets the new one at its next start. The cutout (Guest
+screen) goes with the display: a display that reaches under a sensor
+housing's top inset has it, one drawn below the inset (such as 1080 ×
+1920 on an iPhone 17 Pro Max) has none. A display picked on the Device tab's Resolution sheet or in the
+guest screen's settings is kept (`displayChosen`); settings that
 never picked one get the platform's default, also when they stored 720 ×
 1280, the default before. Like every launch option it applies at the next
 start of the guest (prepare), also a start in the same process after a
@@ -1173,17 +1211,50 @@ removed source is left out). `test.sh` runs it on the Simulator build;
 The running guest (`UI/GuestScreen.swift`, a full-screen cover over the
 tabs), as on a phone whose whole screen is Android's:
 
-- Display: the guest's display fills the screen's safe area (in
-  portrait the full width between the sensor housing and the home
-  indicator, which stay black), drawn aspect-fit and centred, never
-  stretched; the default display on an iPhone, Fit this screen (Launch
-  options), has the safe area's aspect, so it fills it but for its
-  rounding (within 4 of its pixels). There is no bar above or below it;
-  the status bar is hidden and the home indicator and the screen edges'
-  gestures deferred. The display's accessibility frame
-  (`guest.display`) is the drawn rectangle; the room it is drawn in is
-  `guest.screen`. With the iOS keyboard shown the room ends above the
-  keyboard and the display shrinks into it.
+- Display: edge to edge. The guest screen's room (`guest.screen`) is
+  the whole window, under the sensor housing and the home indicator;
+  the display is drawn in it aspect-fit and centred, and fills it
+  instead where it falls less than a point short of it both ways
+  (`GuestDisplayGeometry.screenFill`: stretched by less than a point,
+  the touches mapped to the same rectangle): the default display on an
+  iPhone, Fit this screen (Launch options), so leaves no black row. There is no bar above or below it;
+  the status bar is hidden, the home indicator hidden
+  (`persistentSystemOverlays(.hidden)`) and the screen edges' gestures
+  deferred. The display's accessibility
+  frame (`guest.display`) is the drawn rectangle. With the iOS keyboard
+  shown the room ends above the keyboard and the display shrinks into
+  it. The panel, the statistics and the composition stay in the
+  window's safe area (`GuestScreenRoom`; with `-VANSafeAreaValue`,
+  `guest.screen`'s accessibility value is `safe area <x> <y> <width>
+  <height>` in its points, which the UI tests read).
+- Display cutout, as on a phone with one: a display that reaches under
+  the window's top inset where that is a sensor housing's (a Dynamic
+  Island, a notch: deeper than 24 points, the status bar's inset of an
+  iPad or an iPhone with a home button, which get none) is booted with two
+  of the image's emulation overlays named as Android's default overlays
+  (`GuestCutout`: the boot property `vendor.overlay.theme`, Launch
+  options): the framework's emulator cutout,
+  `com.android.internal.display.cutout.emulation.emu01`, a notch 171
+  pixels deep (70 points of a fitted iPhone 17 Pro Max, whose top inset
+  is 62) with a status bar as high, so the status bar's clock and icons
+  sit beside the island and apps' content starts below it; and SystemUI's
+  `com.android.systemui.emulation.pixel_8_pro`, whose status bar content
+  starts 16 dp from the screen's edge (4 dp without it), so the clock is
+  inside the screen's rounded corner (Android is not told of the corners
+  themselves: no overlay of the image has the iPhone's). Android's overlay
+  manager enables the first at the boot, the runtime the second, and the
+  guest keeps them enabled in its data; the runtime makes the boot lay
+  out with them, which on data already booted without them takes one
+  more boot of the guest early in the start (the first start after an
+  update from the earlier fit, or after another display), turns them
+  off early in a later boot whose display needs none, and after each boot
+  that keeps them, and each restart of the guest's framework in it,
+  checks that the window manager and the status bar have the cutout,
+  repairing a miss once without a reboot (runtime/README.md, Host
+  bridges). The navigation bar (three buttons, 120 pixels) is
+  drawn above the hidden home indicator's line, its keys on the screen;
+  a tap on them is a tap, also over the home indicator (Touch).
+  An image without an overlay boots without it.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by
@@ -1440,6 +1511,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
+| `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |

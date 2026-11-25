@@ -16,8 +16,9 @@
 #                               for libvan_vm (Apple hosts)
 #   van_runtime_android         the Android extension: pipe services, the
 #                               host renderer (with services/), the
-#                               Bluetooth controller's port endpoint and
-#                               the guest's files through its adbd
+#                               Bluetooth controller's port endpoint, the
+#                               guest's display cutout and the guest's
+#                               files through its adbd
 #   van_runtime_net_slirp       the slirp network (net.backend and
 #                               wifi.backend = slirp, src/net_slirp.*) on
 #                               van_slirp, libslirp of third_party/libslirp/
@@ -103,7 +104,7 @@ endif()
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/guest_adb.cpp android/guest_files.cpp)
+        android/guest_adb.cpp android/guest_cutout.cpp android/guest_files.cpp)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})

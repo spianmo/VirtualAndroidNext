@@ -70,7 +70,13 @@ typedef enum VanGuestEvent {
     /* qemu-props' QemuMiscPipe heartbeat (every 5 s, every 30 s after boot). */
     VAN_GUEST_EVENT_HEARTBEAT = 2,
     /* qemu-props-bootcomplete: dev.bootcomplete=1 (once per boot). */
-    VAN_GUEST_EVENT_BOOT_COMPLETED = 3
+    VAN_GUEST_EVENT_BOOT_COMPLETED = 3,
+    /*
+     * The guest's clipboard monitor connected (API 37: the system server's
+     * EmulatorClipboardMonitor, at each start of the guest's framework, and
+     * again after a failed read).
+     */
+    VAN_GUEST_EVENT_CLIPBOARD_CONNECTED = 4
 } VanGuestEvent;
 
 typedef struct VanLocation {

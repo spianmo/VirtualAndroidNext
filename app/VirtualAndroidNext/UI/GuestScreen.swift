@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The running guest, full screen (README.md, Guest screen): its display
-// (frames and touches, GuestDisplayUIView) fills the screen's safe area,
-// in portrait only (GuestOrientation), with the control panel floating at
-// the trailing edge (GuestControlPanel: settings, power, Back, Home and
+// (frames and touches, GuestDisplayUIView) fills the whole screen, edge to
+// edge (behind the sensor housing, which the guest knows of as its display
+// cutout, GuestCutout, and the home indicator), in portrait only
+// (GuestOrientation), with the control panel floating at the safe area's
+// trailing edge (GuestControlPanel: settings, power, Back, Home and
 // Recents, volume, the keyboard's toggle), the settings sheet behind its
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
-// statistics at the display's top leading corner (GuestStatsOverlay), and
-// a banner at the top when a computer connects with ADB over the network
-// (adbArrivalBanner). Text goes to the guest through the hidden
+// statistics at the top leading corner of the display's part in the safe
+// area (GuestStatsOverlay; GuestScreenRoom), and a banner at the top when a
+// computer connects with ADB over the network (adbArrivalBanner). Text goes
+// to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display until it is committed. While the guest starts, boots or has
 // failed, its state is shown over the display; a failure offers the log
@@ -34,39 +37,15 @@ struct GuestScreen: View {
     private static let compositionRoom: CGFloat = 64
 
     var body: some View {
-        GeometryReader { geo in
-            let drawn = GuestDisplayGeometry(guest: session.guestSize, view: geo.size).displayRect
-            ZStack(alignment: .topLeading) {
-                GuestDisplay(onTouch: { displayTouches += 1 })
-                    .background {
-                        GuestTextInput(active: $keyboard, composition: $composition)
-                            .frame(width: 1, height: 1)
-                            .opacity(0.01)
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                stateOverlay
-                    .frame(width: geo.size.width, height: geo.size.height)
-                compositionOverlay
-                    .frame(width: drawn.width, height: drawn.height, alignment: .bottom)
-                    .offset(x: drawn.minX, y: drawn.minY)
-                    .allowsHitTesting(false)
-                if model.settings.statsOverlay {
-                    // the display's top leading corner, under no control
-                    GuestStatsOverlay()
-                        .padding(8)
-                        .offset(x: drawn.minX, y: drawn.minY)
-                        .allowsHitTesting(false)
-                }
-                GuestControlPanel(position: $model.settings.panelPosition, container: geo.size,
-                                  reserved: composition.isEmpty ? 0 : Self.compositionRoom,
-                                  displayTouches: displayTouches, holding: settingsShown,
-                                  idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
-                                  iconAngle: iconAngle, accessories: accessories,
-                                  openSettings: { settingsShown = true }, power: power)
+        // the safe area (the outer reader, inside it; also above the
+        // keyboard) and the room (the inner one: the whole window above the
+        // keyboard, edge to edge)
+        GeometryReader { outer in
+            let safeFrame = outer.frame(in: .global)
+            GeometryReader { geo in
+                screen(geo, room: GuestScreenRoom(size: geo.size, room: geo.frame(in: .global), safe: safeFrame))
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("guest.screen")
+            .ignoresSafeArea(.container)
         }
         .background(Color.black.ignoresSafeArea())
         .background(ScreenMetricsReader { model.measured($0) })
@@ -92,6 +71,56 @@ struct GuestScreen: View {
             Button("OK", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    /// The guest screen in its room: the display edge to edge, the rest in
+    /// the safe area
+    private func screen(_ geo: GeometryProxy, room: GuestScreenRoom) -> some View {
+        Group {
+            let drawn = GuestDisplayGeometry(guest: session.guestSize, view: geo.size,
+                                             fill: GuestDisplayGeometry.screenFill).displayRect
+            let safe = room.safe
+            let shown = room.safePart(of: drawn)
+            ZStack(alignment: .topLeading) {
+                GuestDisplay(onTouch: { displayTouches += 1 })
+                    .background {
+                        GuestTextInput(active: $keyboard, composition: $composition)
+                            .frame(width: 1, height: 1)
+                            .opacity(0.01)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                stateOverlay
+                    .frame(width: safe.width, height: safe.height)
+                    .position(x: safe.midX, y: safe.midY)
+                compositionOverlay
+                    .frame(width: shown.width, height: shown.height, alignment: .bottom)
+                    .offset(x: shown.minX, y: shown.minY)
+                    .allowsHitTesting(false)
+                if model.settings.statsOverlay {
+                    // the display's top leading corner in the safe area,
+                    // under no control
+                    GuestStatsOverlay()
+                        .padding(8)
+                        .offset(x: shown.minX, y: shown.minY)
+                        .allowsHitTesting(false)
+                }
+                // the panel in the safe area: clear of the sensor housing,
+                // the screen's corners and the home indicator
+                GuestControlPanel(position: $model.settings.panelPosition, container: safe.size,
+                                  reserved: composition.isEmpty ? 0 : Self.compositionRoom,
+                                  displayTouches: displayTouches, holding: settingsShown,
+                                  idle: model.launchOptions.panelIdleSeconds ?? GuestPanelState.defaultIdle,
+                                  iconAngle: iconAngle, accessories: accessories,
+                                  openSettings: { settingsShown = true }, power: power)
+                    .frame(width: safe.width, height: safe.height)
+                    .position(x: safe.midX, y: safe.midY)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("guest.screen")
+            // the safe area in the room, for the UI tests (-VANSafeAreaValue)
+            .accessibilityValue(Text(verbatim: model.launchOptions.safeAreaValue ? room.safeAreaValue : ""))
         }
     }
 

@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`), the guest's files through it (`guest_files.*`: The guest's files) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd (`guest_adb.*`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -964,11 +964,114 @@ battery).
     stop), then the record `<instance>/guest-settings`
     (`vibrate_input_devices=1 userdata=<device>:<inode>` of boot.json's
     userdata disk, so a data reset sets it again); a run whose record is
-    this userdata's sets nothing. It is the only guest setting the runtime
-    changes, approved by the user; no image or init script is changed
+    this userdata's sets nothing. The guest settings the runtime changes
+    are this one and the emulation overlays a boot names (guest changes,
+    below); no image or init script is changed
     (a `qemu.settings.*` boot property does not reach Settings.System on
     this image). The runtime log has `android: guest setting
     vibrate_input_devices = 1 (once for this instance's data)`.
+  - the display cutout (`android/guest_cutout.h`): an embedder that
+    draws the display under a sensor housing names overlays of the image
+    in the boot's default overlays, boot.json's
+    `androidboot.vendor.overlay.theme` (`;`-separated package names; a
+    prepare `props` option; app/README.md, Guest screen: the framework's
+    emulator cutout, which Android's overlay manager enables at the boot
+    as a default overlay, and SystemUI's status bar padding, which has no
+    category and is not); the guest keeps an enabled overlay enabled in
+    its data. The window manager and SystemUI lay out with the overlays'
+    state at the boot's start, except that the data's first boot lays
+    out with the overlay manager's default overlays and SystemUI with what
+    was enabled before its process started: an overlay enabled later takes
+    effect at the next boot (disabling one early in a boot takes effect at
+    once). The extension keeps the boot's overlays in effect, by the
+    record `<instance>/guest-cutout` (the overlays in effect for the data:
+    `<overlay>;<overlay> userdata=<device>:<inode>`) and whether the
+    userdata disk was ever mounted (an ext4 superblock as prepare writes
+    it: its magic, no mount time or count): a boot whose overlays the
+    record has for this userdata changes nothing; another boot that names
+    overlays, from the run's start on a thread of its own, one try a
+    second (up to 30 minutes, cancelled by the run's stop) through the
+    guest's adbd (`guest_adb.h`), as soon as the guest's overlay service
+    answers (`cmd overlay list`): turns off the recorded overlays it does
+    not name, enables those it names that are off (`cmd overlay enable`,
+    noting whether SystemUI runs yet: `pidof`), writes the record of the
+    overlays then in effect (one the overlay service refused to enable
+    stays out of it and one it refused to turn off stays in, so the next
+    boot tries again; no record when none is in effect), and boots the
+    guest once more 3 s later (`svc power reboot`; the next
+    run's record has them) when one came too late for this boot: on the
+    data's first boot one enabled while SystemUI ran, on a later boot one
+    the overlay manager (its `Enabling default overlay '<overlay>'` in the
+    log) or the check enabled at this boot. A boot that names none turns
+    the recorded ones off in the same way and drops the record (keeps the
+    ones the service refused to turn off); a record of
+    another userdata (a data reset) goes at init. Only overlays a boot
+    named are changed, never Developer options' Display cutout choices
+    (another category); one the image lacks is logged and left alone. The
+    runtime log has `android: guest overlays <list>: ...` with the plan at
+    init, and `android: guest overlay <overlay>: on since the boot's
+    start`, `enabled at this boot by the overlay manager`, `enabled before
+    SystemUI started`, `enabled while SystemUI ran`, `turned off`, `off
+    already`, `not in this image` or `refused by the overlay service` with
+    the try's number.
+    After the boot (`cutout::Verify`; the window manager's display
+    listener may drop the late cutout's change, which leaves it without
+    one and SystemUI's status bar at its default height, under the
+    housing): a run whose boot names overlays and keeps them (no reboot
+    asked for; also a boot whose record has them, and the boot after the
+    extension's reboot), once the guest reports its boot completed
+    (QemuMiscPipe's `bootcomplete`, once per kernel boot), on the
+    overlays' thread checks through the guest's adbd (uid shell) the
+    built-in display's cutout (`dumpsys display`, its
+    `DisplayDeviceInfo`), and of display 0 the window manager's
+    (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
+    (`type=statusBars`) and the rotation (`mRotation`). A miss is a
+    display with a cutout and a window manager with none, or at rotation
+    0 a status bar laid out shorter than the cutout's top; it is checked
+    again 2 s later, then repaired once with `cmd activity update-appinfo
+    0 android` (the framework's overlays applied again, as an overlay
+    change applies them: the window manager's display and every
+    process's configuration, which no activity relaunches for; it
+    persists nothing; a command that did not run is tried once more a
+    second later) and checked every second, 15 times at most. A
+    status bar SystemUI has not laid out yet (none, or 0 high: until some
+    15 s after the boot completed) is waited for, a check every 2 s, 45
+    at most (before and after a repair); a display with no cutout is
+    checked 5 times 2 s apart, an output that does not say 3 times; then
+    the check ends. A restart of the guest's framework in the same boot
+    (its system server's crash or watchdog, `am restart`: the guest's
+    clipboard monitor connects again after the boot completed,
+    services/README.md; QemuMiscPipe sends no second `bootcomplete`) is checked in
+    the same way once its window manager enabled the screen (`dumpsys
+    window windows`: `mSystemBooted=true mDisplayEnabled=true`, polled
+    every 2 s, 10 minutes at most); a check under way when the framework
+    starts again ends at once, without a line. One repair per start of
+    the framework at most, never a reboot; cancelled by the run's stop.
+    The runtime log has one line at the end of each check, `android:
+    guest cutout: the window manager and the status bar have it`, `the
+    display has none`, `the window manager missed it, repaired`, `the
+    window manager missed it, not repaired`, `the window manager missed
+    it, the repair did not run`, `the status bar did not show` or `not
+    read`, with the last check's values, the checks and the seconds since
+    the boot completed (`the restarted framework enabled the screen`);
+    before a repair `android: guest cutout: the window manager missed it
+    (<values>): the framework's overlays applied again (<command>)`, and
+    `the repair did not run: <reason>` for a command that did not run;
+    at a restart `android: guest cutout: the guest's framework started
+    again (...): checked once its window manager enabled the screen`
+    (`the restarted framework did not enable the screen within 600 s, not
+    checked` when it does not).
+  - guest changes: what the runtime changes in the guest, all of it
+    (no other setting, property, package, file or overlay of the guest
+    is changed without the user's approval), the two changes that persist
+    approved by the user:
+
+    | Change | When | Undone |
+    |---|---|---|
+    | Settings.System `vibrate_input_devices` = 1 (persists in the data) | the host vibrates: once per instance's data, after its boot completed | not by the runtime (a data reset makes new data) |
+    | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) |
+    | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo |
+
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop; they must return at once and may call the pushes. The pushes take any thread and never wait for the
@@ -1131,7 +1234,14 @@ version 1 struct without `vibrate`), the battery mapping, the fix and
 sensor checks, the latest-frame buffer (also from two threads) and the
 `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
-(refused, silent and cancelled too); `runtime-audio-ring` (unit) the ring's units,
+(refused, silent and cancelled too), and the guest's default overlays'
+plan and command (`guest_cutout.h`), and the cutout's check after the boot
+(its command and lines as good and bad boots give them, what is a miss,
+the steps: one repair at most, every path bounded, a repair command that
+did not run never logged as a repair; the steps over a run, `run_verify`,
+with their commands and log lines, also over a scripted adbd; after a
+restart of the guest's framework the wait for its window manager); `runtime-audio-ring` (unit) the
+ring's units,
 limit, wrap and generations, an order-keeping producer and consumer, the
 streams' listener and balanced off, both sides on threads of their
 own while streams restart, and virtio-snd's backend on the rings
