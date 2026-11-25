@@ -11,7 +11,7 @@ enum DeviceFeatures {
     /// The card's rows, in order; the accessibility identifiers are
     /// device.peripheral.<rawValue>
     enum ID: String, CaseIterable, Sendable {
-        case camera, microphone, speaker, location, motion, network, vibration
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
     }
 
     /// The rows' switches; a row without one is always on. A row's switch
@@ -21,6 +21,7 @@ enum DeviceFeatures {
         .microphone: \.microphone,
         .location: \.location,
         .network: \.network,
+        .autoFingerprint: \.autoFingerprint,
     ]
 
     /// What a row's state line says

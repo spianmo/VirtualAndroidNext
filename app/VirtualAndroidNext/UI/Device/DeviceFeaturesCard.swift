@@ -7,7 +7,9 @@
 // Android runs, or off in iOS's Settings (with a link to them) when iOS
 // does not allow it, or asked at the next start. The features without a
 // switch say what they do; the motion sensors' row says when iOS keeps the
-// barometer from Android. DeviceFeatures.switches names the rows'
+// barometer from Android. Face ID automatically is named after the
+// device's biometrics (Touch ID's devices: Touch ID automatically) and is
+// off in iOS's Settings where they are not set up or not allowed. DeviceFeatures.switches names the rows'
 // switches: a feature whose switch the settings gain becomes one there.
 import CoreMotion
 import LocalAuthentication
@@ -19,6 +21,8 @@ struct DeviceFeature: Identifiable {
     /// What iOS has to allow
     enum Permission: Sendable {
         case camera, microphone, location
+        /// Face ID or Touch ID set up and allowed for the app
+        case biometrics
     }
 
     /// The row's accessibility identifiers: device.peripheral.<id>
@@ -34,10 +38,12 @@ struct DeviceFeature: Identifiable {
     /// feature is always on
     var key: (WritableKeyPath<GuestPeripheralSwitches, Bool> & Sendable)? { DeviceFeatures.switches[id] }
 
-    /// The rows, in order; `host` is the host device's model ("iPhone")
+    /// The rows, in order; `host` is the host device's model ("iPhone"),
+    /// `biometry` its biometrics' kind
     @MainActor
-    static func rows(host: String) -> [DeviceFeature] {
-        [
+    static func rows(host: String, biometry: LABiometryType = .faceID) -> [DeviceFeature] {
+        let touchID = biometry == .touchID
+        return [
             DeviceFeature(id: .camera, systemImage: "camera.fill", title: Text("Camera"),
                           footnote: Text("Android's camera apps see this \(host)'s back and front cameras. Off: Android shows its own test picture.",
                                          comment: "Device features; the host device's model"),
@@ -71,6 +77,22 @@ struct DeviceFeature: Identifiable {
                           footnote: Text("Android's vibrations play as this \(host)'s haptics.",
                                          comment: "Device features; the host device's model"),
                           inUse: { _ in true }),
+            DeviceFeature(id: .autoFingerprint, systemImage: touchID ? "touchid" : "faceid",
+                          title: touchID ? Text("Touch ID automatically") : Text("Face ID automatically"),
+                          footnote: touchID
+                              ? Text("""
+                                  When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) \
+                                  while its screen is open, Touch ID comes up by itself: a fingerprint that passes \
+                                  touches the sensor with your finger, one that does not with another. Off: only the \
+                                  screen's fingerprint button touches it.
+                                  """)
+                              : Text("""
+                                  When Android asks for a fingerprint (its lock screen, an app, Settings' enrolment) \
+                                  while its screen is open, Face ID comes up by itself: a face that passes touches \
+                                  the sensor with your finger, one that does not with another. Off: only the \
+                                  screen's fingerprint button touches it.
+                                  """),
+                          permission: .biometrics, inUse: { $0.fingerprintRequests }),
         ]
     }
 }
@@ -87,6 +109,8 @@ struct DeviceFeaturesCard: View {
     @State private var capabilities: GuestHostCapabilities?
     /// Motion & Fitness, which the barometer needs; nil: no barometer
     @State private var barometer: CMAuthorizationStatus?
+    /// The device's biometrics' kind (Face ID automatically's name)
+    @State private var biometryType = LABiometryType.faceID
 
     private var host: String { UIDevice.current.localizedModel }
 
@@ -94,7 +118,7 @@ struct DeviceFeaturesCard: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Device features")
             Card {
-                let rows = DeviceFeature.rows(host: host)
+                let rows = DeviceFeature.rows(host: host, biometry: biometryType)
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, feature in
                     if i > 0 { CardDivider() }
                     row(feature)
@@ -122,6 +146,7 @@ struct DeviceFeaturesCard: View {
         permissions = guest.bridges.permissions()
         capabilities = guest.bridges.capabilities
         barometer = CMAltimeter.isRelativeAltitudeAvailable() ? CMAltimeter.authorizationStatus() : nil
+        biometryType = GuestFingerprintAuto.biometrics().type == .touchID ? .touchID : .faceID
     }
 
     @ViewBuilder
@@ -198,6 +223,7 @@ struct DeviceFeaturesCard: View {
         case .microphone:
             return capabilities.hasMicrophone && !capabilities.microphoneSynthetic ? permissions.microphone : nil
         case .location: return capabilities.hasLocation ? permissions.location : nil
+        case .biometrics: return capabilities.biometrics ? nil : .denied
         }
     }
 

@@ -2,9 +2,10 @@
 //
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
-// (Camera, Microphone, Location, Network), the permissions settled before
-// the boot (the guest lists its cameras and sensors once per boot, so a
-// later answer could not reach it), and the plan they make. Also the
+// (Camera, Microphone, Location, Network, Face ID automatically), the
+// permissions settled before the boot (the guest lists its cameras and
+// sensors once per boot, so a later answer could not reach it), and the
+// plan they make. Also the
 // Swift types of the pushes and the sink they go to (GuestSession's, over
 // van/vm.h). Foundation only: the decisions are pure and unit-tested.
 import Foundation
@@ -134,6 +135,10 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     var location = true
     /// The guest's Wi-Fi to the host's network (van_vm_host.network)
     var network = true
+    /// Face ID (or Touch ID) comes up by itself when the guest asks for a
+    /// finger (van_vm_host.fingerprint_request; GuestFingerprintRequests);
+    /// off: only the guest screen's fingerprint button touches the sensor
+    var autoFingerprint = true
 
     init() {}
 
@@ -143,6 +148,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         microphone = (try? c.decodeIfPresent(Bool.self, forKey: .microphone)) ?? true
         location = (try? c.decodeIfPresent(Bool.self, forKey: .location)) ?? true
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
+        autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
     }
 }
 
@@ -169,6 +175,8 @@ struct GuestHostCapabilities: Equatable, Sendable {
     /// The microphone is a synthetic tone (the Simulator): no permission
     var microphoneSynthetic = false
     var hasLocation = true
+    /// Face ID or Touch ID is set up and allowed (a prompt can run)
+    var biometrics = false
 
     var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
 }
@@ -190,6 +198,9 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     var speaker = true
     var microphone = false
     var network = false
+    /// The guest's fingerprint requests answered with Face ID or Touch ID
+    /// (van_vm_host.fingerprint_request set)
+    var fingerprintRequests = false
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -204,6 +215,7 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         let n = GuestSensor.of(sensors).count
         parts.append(n == 0 ? "sensors at rest" : "\(n) sensors")
         parts.append(network ? "network" : "no network")
+        if fingerprintRequests { parts.append("fingerprint requests") }
         return parts.joined(separator: ", ")
     }
 }
@@ -230,6 +242,7 @@ enum GuestPeripheralDecision {
         var p = GuestPeripheralPlan()
         p.sensors = host.sensors
         p.network = switches.network
+        p.fingerprintRequests = switches.autoFingerprint && host.biometrics
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {
                 p.cameras = Array(host.cameras.prefix(2))
