@@ -2177,7 +2177,12 @@ takes a force-stop of the selected input method's package, its
 anew: it clears it and chooses a default input method and subtype;
 `am stop-app`, the haptics overlay's stop of LatinIME, ends the process
 without it; `repository-input-method-selection` checks every source;
-the bridges test's vibrate stage reads the settings' history), so an input
+the bridges test's vibrate stage reads the settings' history; on API 33
+the overlay's enable, like any change of the selected input method's
+package there, makes InputMethodManagerService record the selection,
+unchanged, as the first entry of `input_methods_subtype_history`: Android
+13 takes the subtype it parses anew for another one, an identity compare
+that 14 replaced with `equals`), so an input
 method the user installs and picks in Android stays theirs, and
 `show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
 

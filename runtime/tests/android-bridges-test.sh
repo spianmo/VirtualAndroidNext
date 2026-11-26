@@ -342,8 +342,10 @@
 # camera providers' instances are read from an <fqname> or, on 33 and 34,
 # an interface's <instance> (33's ranchu provider from the vendor's own
 # manifest.xml); before 35 the vibrate and offs stages run cmd
-# vibrator_manager as root (vibrator_cmd), and after the notifications
-# stage's off the helper's listener keeps its user-set record.
+# vibrator_manager as root (vibrator_cmd), on 33 the vibrate stage's
+# input method settings may have the selection recorded in their history
+# (keyboard_haptics), and after the notifications stage's off the
+# helper's listener keeps its user-set record.
 #
 # --bluetooth off: the synthetic host offers no LE central
 # (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
@@ -1031,7 +1033,12 @@ keyboard_haptics() {
 	# InputMethodManagerService writes them within a second of a
 	# force-stop of the selected input method's package: the secure
 	# settings 2 s after the runtime's line (overlay_snapshot); the
-	# history's times have no zone (bridges-check.py ime-writes)
+	# history's times have no zone (bridges-check.py ime-writes). On API
+	# 33 the overlay's enable, a change of LatinIME's package, makes
+	# InputMethodManagerService record the selection, unchanged, in the
+	# subtype history (--history-records-selection)
+	local records=()
+	[ "$sdk" -ne 33 ] || records=(--history-records-selection)
 	t=$(( $(date +%s) + 120 ))
 	until [ -f "$out/settings-overlay.done" ] || [ -f "$out/settings-overlay.err" ]; do
 		alive
@@ -1043,7 +1050,7 @@ keyboard_haptics() {
 	read -r now zone up <"$out/settings-overlay.at"
 	say "vibrate: the secure settings $(( now - since )) s after the overlay's install"
 	python3 -I -B "$check" ime-writes "$out/settings-overlay.txt" --since "$since" --now "$now" --uptime "$up" \
-		--zone "$zone" || fail "the overlay's install wrote Android's input method settings"
+		--zone "$zone" ${records[@]+"${records[@]}"} || fail "the overlay's install wrote Android's input method settings"
 	# LatinIME's exits, the latest first (the stop's: USER REQUESTED, STOP APP)
 	adb 'dumpsys activity exit-info com.android.inputmethod.latin' >"$out/exit-info-latin.txt"
 	grep -m 2 -o 'reason=[0-9]* ([A-Z_ ]*) subreason=[0-9]* ([A-Z_ ]*)' "$out/exit-info-latin.txt" |

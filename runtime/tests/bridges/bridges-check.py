@@ -253,6 +253,7 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         amplitude of 1..255; LatinIME's prebaked clicks (its key presses
         without the overlay) are counted and named
     bridges-check.py ime-writes <dumpsys settings> --since EPOCH --now EPOCH --uptime S --zone +HHMM
+                                [--history-records-selection]
         Android's input method settings (each Settings.Secure name with
         "input_method" in it: the default and the enabled input methods,
         the subtypes and their history) not written from --since on (the
@@ -265,7 +266,13 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         date +%z) is set later; they are taken in UTC or --zone, whichever
         puts every one of them between the boot (--now less --uptime, the
         guest's /proc/uptime) and --now, each within 120 s; where both do,
-        a write after --since in either fails
+        a write after --since in either fails. --history-records-selection
+        (API 33): updates of input_methods_subtype_history alone pass where
+        the history's first entry is the selection, "<default_input_method>;
+        <selected_input_method_subtype>" (Android 13's InputMethodManagerService
+        takes the subtype it parses anew at a change of the selected input
+        method's package for another one, an identity compare, and records
+        the selection, unchanged, in the history; 14 compares with equals)
     bridges-check.py notification <kernel.log> <kind> [--key K] [--field NAME=VALUE]... [--after N]
         the synthetic host's notification() calls (its lines "van-run-bridges:
         notification: <json>"), from the call after the first N on: one of
@@ -2154,9 +2161,28 @@ def naive_epoch(t: str) -> int:
         tzinfo=datetime.timezone.utc).timestamp())
 
 
-def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) -> int:
+SUBTYPE_HISTORY = "input_methods" + "_subtype_history"
+
+
+def history_records_selection(text: str) -> str | None:
+    """The selection ("<input method>;<subtype>") where the input method
+    subtype history's first entry is the selection, else None."""
+    values = []
+    for name in ("default" + "_input_method", "selected" + "_input_method_subtype", SUBTYPE_HISTORY):
+        f = secure_setting(text, name)
+        if f is None or not f.get("value"):
+            return None
+        values.append(f["value"])
+    ime, subtype, history = values
+    selection = f"{ime};{subtype}"
+    return selection if history.split(":")[0] == selection else None
+
+
+def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str,
+                     records_selection: bool = False) -> int:
     zone_s = zone_offset_s(zone)
-    history = secure_history(read_text(path))
+    text = read_text(path)
+    history = secure_history(text)
     if not history:
         say("FAIL: no historical operations of the secure settings")
         return 1
@@ -2181,6 +2207,12 @@ def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) 
         say(f"the secure settings' history in {name}: {len(history)} operations from {oldest - since:+d} s of "
             f"--since; input method writes before it: {len(before)} "
             f"({', '.join(sorted({h[3] for h in before})) or 'none'})")
+        selection = history_records_selection(text) if records_selection else None
+        if after and selection is not None and all(op == "update" and n == SUBTYPE_HISTORY for _, _, op, n in after):
+            for e, t, op, n in sorted(after):
+                say(f"{t} ({e - since:+d} s) {op} {n}: its first entry the selection {selection}, unchanged "
+                    "(API 33's record of the selection at a change of its package)")
+            after = []
         if after:
             for e, t, op, n in sorted(after):
                 say(f"FAIL: {t} ({e - since:+d} s) {op} {n}")
@@ -2491,6 +2523,7 @@ def main() -> int:
     p.add_argument("--now", type=int, required=True)
     p.add_argument("--uptime", type=float, required=True)
     p.add_argument("--zone", required=True)
+    p.add_argument("--history-records-selection", action="store_true")
     p = sub.add_parser("notification")
     p.add_argument("log")
     p.add_argument("kind")
@@ -2585,7 +2618,7 @@ def main() -> int:
         if a.op == "keyboard-haptics":
             return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
         if a.op == "ime-writes":
-            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone)
+            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone, a.history_records_selection)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1, a.sim)
         if a.op == "cellular-default":

@@ -531,10 +531,11 @@ Historical operations
 IMMS_NAMES = ["default" + "_input_method", "selected" + "_input_method_subtype", "input_methods" + "_subtype_history"]
 
 
-def settings_history(secure: list[str]) -> str:
+def settings_history(secure: list[str], values: str = "") -> str:
     """dumpsys settings of API 37.0 r6 with the secure table's historical
     operations (newest first), an input method's name in the global table's
-    and a line of the generations after the tables"""
+    and a line of the generations after the tables; values: more lines of
+    the secure table"""
     lines = "\n".join(secure)
     return f"""CONFIG SETTINGS (user 0)
 _id:1 name:a/b pkg:android value:1
@@ -551,7 +552,7 @@ Historical operations
 
 SECURE SETTINGS (user 0)
 _id:120 name:{IMMS_NAMES[0]} pkg:android value:com.android.inputmethod.latin/.LatinIME
-Historical operations
+{values}Historical operations
 {lines}
 
 
@@ -1074,6 +1075,36 @@ def main() -> int:
                                             "--uptime", "75", "--zone", "CST"])
         empty = write(d, "settings-history-empty.txt", settings_history([]))
         expect("ime-writes no secure history", 1, ["ime-writes", empty, *since], "no historical operations")
+        # API 33 r2: the overlay's enable (LatinIME's package changed) makes
+        # InputMethodManagerService record the selection in the history,
+        # whose first boot's entry was "<ime>;-1"
+        latin = "com.android.inputmethod.latin/.LatinIME"
+
+        def selection(history: str, subtype: str = "-921088104") -> str:
+            return (f"_id:105 name:{IMMS_NAMES[1]} pkg:android value:{subtype} default:{subtype} defaultSystemSet:true\n"
+                    f"_id:112 name:{IMMS_NAMES[2]} pkg:android value:{history} default:{history} "
+                    "defaultSystemSet:true\n")
+
+        recorded = ["2026-11-25 15:12:47 persist", f"2026-11-25 15:12:47 update {IMMS_NAMES[2]}"] + boot
+        api33 = write(d, "settings-history-33.txt", settings_history(recorded, selection(f"{latin};-921088104")))
+        expect("ime-writes API 33's record of the selection", 0,
+               ["ime-writes", api33, *since, "--history-records-selection"],
+               f"its first entry the selection {latin};-921088104, unchanged")
+        expect("ime-writes API 33's record without the option", 1, ["ime-writes", api33, *since],
+               f"(+1 s) update {IMMS_NAMES[2]}")
+        other = write(d, "settings-history-33-other.txt",
+                      settings_history(recorded, selection(f"com.example.ime/.Ime;7:{latin};-921088104")))
+        expect("ime-writes a history whose first entry is another", 1,
+               ["ime-writes", other, *since, "--history-records-selection"], "1 writes")
+        expect("ime-writes a selection rewritten, with the option", 1,
+               ["ime-writes", rewritten, *since, "--history-records-selection"], "6 writes")
+        unset = write(d, "settings-history-33-unset.txt", settings_history(recorded))
+        expect("ime-writes the option without the subtype's line", 1,
+               ["ime-writes", unset, *since, "--history-records-selection"], "1 writes")
+        old33 = write(d, "settings-history-33-late.txt",
+                      settings_history(recorded[:2], selection(f"{latin};-921088104")))
+        expect("ime-writes the option, a history after the install", 1,
+               ["ime-writes", old33, *since, "--history-records-selection"], "may have lost")
 
         gp = write(d, "getevent-p.txt", GETEVENT_P)
         expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")
