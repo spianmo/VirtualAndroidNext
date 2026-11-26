@@ -105,8 +105,11 @@ struct ApkInboxItem: Identifiable, Equatable, Sendable {
 @MainActor
 final class ApkInbox: ObservableObject {
     @Published private(set) var items: [ApkInboxItem] = []
-    /// The device the files go to (the app's glue)
-    var device: (any ApkInstallDevice)?
+    /// The device the files go to (the app's glue; a file opened at a cold
+    /// start may come before it is set: the question shows it once it is)
+    var device: (any ApkInstallDevice)? {
+        didSet { objectWillChange.send() }
+    }
     /// The app's copies, one folder per file
     let folder: URL
     /// Where iOS copies a file another app opens in this one (moved from

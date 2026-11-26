@@ -186,6 +186,11 @@ final class ApkInboxTests: XCTestCase {
         i.deviceChanged()
         XCTAssertEqual(changes, 1)
         XCTAssertEqual(i.deviceName, "Android 17 · API 37.0")
+        // the device set after a file came (a cold start's open-in)
+        i.device = nil
+        XCTAssertNil(i.deviceName)
+        i.device = InboxDevice()
+        XCTAssertEqual(changes, 3)
         watch.cancel()
     }
 
