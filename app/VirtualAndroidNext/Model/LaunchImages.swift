@@ -8,8 +8,10 @@
 // Images tab's Download) and makes it the Device tab's image, so that
 // -VANAutoStart boots it; -VANDeleteImage <package path> deletes every
 // installed image of that path with its device (AppModel.delete, as the
-// Images tab's Delete). With -VANDataRoot both act on that root alone.
-// Each step is a line of <logs>/launch-images.log; every wait is bounded.
+// Images tab's Delete). Both need -VANDataRoot and act on that root alone:
+// without it they are refused (a line of the log), so that a launch never
+// deletes or replaces the user's own devices. Each step is a line of
+// <logs>/launch-images.log; every wait is bounded.
 import Foundation
 
 extension AppModel {
@@ -18,10 +20,16 @@ extension AppModel {
     nonisolated static let launchInstallLimit: TimeInterval = 3 * 3600
 
     /// The deletion of -VANDeleteImage, then the install of
-    /// -VANInstallImage, once the store is listed; true when an install
-    /// ended with its image the Device tab's (the auto start may boot it)
+    /// -VANInstallImage, once the store is listed, only with -VANDataRoot
+    /// (refused without it); true when an install ended with its image the
+    /// Device tab's (the auto start may boot it)
     func runLaunchImages() async -> Bool {
         let o = arguments
+        guard o.hasLaunchImages else { return false }
+        guard o.dataRoot != nil else {
+            launchImagesLog("-VANDeleteImage/-VANInstallImage need -VANDataRoot: nothing deleted or installed")  // i18n-verbatim: the log
+            return false
+        }
         if let path = o.deleteImage {
             let doomed = installed.filter { $0.packagePath == path }
             launchImagesLog("delete \(path): \(doomed.count) installed")  // i18n-verbatim: the log

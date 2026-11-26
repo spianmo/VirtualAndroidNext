@@ -486,6 +486,17 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertTrue(ImageStore.licenseAccepted(store: m.paths.store, licenseID: image.licenseID, textSHA1: sha))
         XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("installed as \(installed.dir.lastPathComponent)"))
         try FileManager.default.createDirectory(at: m.paths.instance(for: installed), withIntermediateDirectories: true)
+        // without -VANDataRoot (the user's own data root): refused, nothing
+        // deleted, downloaded or chosen
+        let unrooted = await model { $0.dataRoot = nil; $0.deleteImage = Fixtures.defaultPath
+            $0.installImage = Fixtures.defaultPath; $0.licenseSHA1 = sha }
+        let unrootedResult = await unrooted.runLaunchImages()
+        XCTAssertFalse(unrootedResult)
+        XCTAssertEqual(unrooted.installed.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.dir.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrooted.paths.instance(for: installed).path))
+        XCTAssertTrue(unrooted.downloads.jobs.isEmpty)
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("need -VANDataRoot: nothing deleted or installed"))
         // the deletion: the image and its device
         let d = await model { $0.deleteImage = Fixtures.defaultPath }
         XCTAssertEqual(d.installed.count, 1)

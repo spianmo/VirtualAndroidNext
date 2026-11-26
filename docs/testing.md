@@ -158,7 +158,8 @@ the scratch root's only device (`launch-images.log`, its `session.log`;
 `adb exec-out screencap -p` of the launcher through the guest's adb
 forward), and a launch with the same `-VANDataRoot` and `-VANDeleteImage`
 of that path deletes the image and its device again; the user's own
-devices are not touched.
+devices are not touched (without `-VANDataRoot` the app refuses both
+arguments, `testLaunchImagesInstallAndDelete`).
 A device's snapshots are checked on the iPhone by hand, without the UI
 (app/README.md, Launch arguments): with Android stopped, a launch with
 `-VANSnapshotTake <name>` takes one (`snapshots.log`: its own bytes 0, the
