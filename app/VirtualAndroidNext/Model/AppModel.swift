@@ -463,8 +463,6 @@ final class AppModel: ObservableObject {
         settings.keyboard(for: instance) ?? .appDefault
     }
 
-    /// A choice of the instance's keyboard: kept in its device's settings,
-    /// and the running guest of that instance gets it at once
     /// The Device features card's Notifications switch: kept in the
     /// device's switches and applied at once to the device's running
     /// Android (GuestSession.setNotifications); `authorized` is iOS's answer
@@ -478,6 +476,8 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// A choice of the instance's keyboard: kept in its device's settings,
+    /// and the running guest of that instance gets it at once
     func setKeyboard(_ choice: GuestKeyboardChoice, for instance: String, session: GuestSession) {
         var d = settings.device(instance)
         d.keyboard = choice
