@@ -923,7 +923,10 @@ to the run in progress.
   Bluetooth LE with the Bluetooth permission (asked with the Bluetooth
   switch on where the device has Bluetooth: a central manager made then
   shows iOS's prompt; refused or unanswered, the guest's Bluetooth
-  controller has no radio; none in the Simulator).
+  controller has no radio; none in the Simulator), and Android's
+  notifications with iOS's notification permission (asked when the
+  switch is turned on, or here where it is on and unanswered; refused or
+  unanswered, the helper is removed: Notifications, below).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks
@@ -931,10 +934,12 @@ to the run in progress.
   why something is off.
 - Switches (`GuestPeripheralSwitches`, the device's
   `DeviceSettings.peripherals` in `settings.json`; the Device tab's
-  Device features card, Device screen), each on by default, also when
+  Device features card, Device screen), each on by default (but
+  `notifications`, below), also when
   `settings.json` has no value for it (a device saved before the switch
   existed, or the old per-instance `peripherals` key, which is read and
-  never written); a change takes effect at the next start. Off means:
+  never written); a change takes effect at the next start (but
+  `notifications`'s, at once). Off means:
   `camera` the guest lists no host camera (its own test scene),
   `microphone` it records silence, `speaker` `van_vm_host.audio` without
   the speaker, so the guest's sound card plays to paced silence and no
