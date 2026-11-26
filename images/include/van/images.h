@@ -31,7 +31,7 @@ extern "C" {
  *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE)
  * 7: snapshots of an instance's storage (van_img_snapshots_*, van_img_snapshot_*;
  *    VAN_IMG_ERR_OTHER_IMAGE)
- * 10: van_img_prepare_args.host_codecs */
+ * 10: van_img_prepare_args.host_codecs, van_img_profile_has_option */
 #define VAN_IMG_API_VERSION 10
 
 enum {
@@ -77,6 +77,10 @@ void van_img_profiles_free(van_img_profiles *profiles);
  * profile or the key is missing or the value is not an integer. */
 bool van_img_profile_default(const van_img_profiles *profiles, const char *profile_id, const char *key,
                              int64_t *out);
+/* Whether the launch option `option` ("host_codecs", "no_boot_animation")
+ * changes the boot inputs of the profile's images: the profile has its
+ * [options] entry with an effect. False for an unknown profile. */
+bool van_img_profile_has_option(const van_img_profiles *profiles, const char *profile_id, const char *option);
 
 /* ---- Catalog ------------------------------------------------------------- */
 

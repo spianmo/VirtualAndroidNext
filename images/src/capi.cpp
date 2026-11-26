@@ -265,6 +265,21 @@ bool van_img_profile_default(const van_img_profiles *profiles, const char *profi
     return true;
 }
 
+bool van_img_profile_has_option(const van_img_profiles *profiles, const char *profile_id, const char *option)
+{
+    if (!profiles || !profile_id || !option)
+        return false;
+    const Profile *p = profiles->set.by_id(profile_id);
+    std::string k = std::string("options.") + option;
+    if (!p || !p->has(k))
+        return false;
+    try {
+        return !parse_option_effects(p->get(k)).empty();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 van_img_catalog *van_img_catalog_new(void) { return new (std::nothrow) van_img_catalog(); }
 
 void van_img_catalog_free(van_img_catalog *cat) { delete cat; }

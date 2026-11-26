@@ -136,6 +136,13 @@ TEST(capi, catalog)
     CHECK(!van_img_profile_default(pr, "no-such-profile", "ram_mib", &v));
     CHECK(!van_img_profile_default(pr, "api37.0", "logcat", &v));   // not an integer
     CHECK(!van_img_profile_default(nullptr, "api37.0", "ram_mib", &v));
+    // the launch options a profile has: host_codecs on 37.0 only
+    CHECK(van_img_profile_has_option(pr, "api37.0", "host_codecs"));
+    CHECK(van_img_profile_has_option(pr, "api37.0", "no_boot_animation"));
+    CHECK(!van_img_profile_has_option(pr, "api36", "host_codecs"));
+    CHECK(!van_img_profile_has_option(pr, "api37.0", "no_such_option"));
+    CHECK(!van_img_profile_has_option(pr, "no-such-profile", "host_codecs"));
+    CHECK(!van_img_profile_has_option(nullptr, "api37.0", "host_codecs"));
     van_img_catalog_free(cat);
     van_img_profiles_free(pr);
 }
