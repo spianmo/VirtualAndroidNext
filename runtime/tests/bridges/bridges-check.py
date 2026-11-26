@@ -267,9 +267,9 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         puts every one of them between the boot (--now less --uptime, the
         guest's /proc/uptime) and --now, each within 120 s; where both do,
         a write after --since in either fails. --history-records-selection
-        (API 33): updates of input_methods_subtype_history alone pass where
-        the history's first entry is the selection, "<default_input_method>;
-        <selected_input_method_subtype>" (Android 13's InputMethodManagerService
+        (API 33): updates of the input method subtype history alone pass
+        where its first entry is the selection, "<the default input method>;
+        <its selected subtype>" (Android 13's InputMethodManagerService
         takes the subtype it parses anew at a change of the selected input
         method's package for another one, an identity compare, and records
         the selection, unchanged, in the history; 14 compares with equals)
