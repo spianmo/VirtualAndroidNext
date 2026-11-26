@@ -435,22 +435,40 @@ TEST(bad_requests_stay_in_the_block)
     g.param(31, 1, 8);  // over the parameters
     g.send(Codec::H264, Op::DecodeImage, 31);
     CHECK_EQ(g.ret<int32_t>(31, 8), -1);
-    // an image that does not fit after slot 31: not written
+    // an image that does not fit after slot 31: not written, no picture
+    // answered
     const uint64_t big = g.init(Codec::H264, 30, 100, 4096, 2048);
     REQUIRE(big != 0);
     g.decode(Codec::H264, 30, big, kIdr, 1);
     std::vector<uint8_t> before(g.block.end() - 4096, g.block.end());
-    g.get(Codec::H264, 30, big);
+    CHECK_EQ(g.get(Codec::H264, 30, big), kNoDecodedFrame);
     CHECK(std::equal(before.begin(), before.end(), g.block.end() - 4096));
+    // an image over the parameters: refused before its picture is taken
+    // (the results' other words untouched), which a GetImage with a good
+    // range then gets
+    const uint64_t small = g.init(Codec::H264, 1, 100, 16, 16);
+    REQUIRE(small != 0);
+    g.decode(Codec::H264, 1, small, kIdr, 5);
+    std::memset(g.at(1) + kResultOffset + 8, 0x5a, 56);
+    g.param(1, 0, small);
+    g.param(1, 1, 8);
+    g.param(1, 2, ~uint64_t{0});
+    g.send(Codec::H264, Op::GetImage, 1);
+    CHECK_EQ(g.ret<int32_t>(1, 0), kNoDecodedFrame);
+    CHECK_EQ(g.ret<uint32_t>(1, 8), 0x5a5a5a5au);
+    CHECK_EQ(g.ret<uint64_t>(1, 24), 0x5a5a5a5a5a5a5a5aull);
+    CHECK_EQ(g.get(Codec::H264, 1, small), static_cast<int32_t>(i420_size(16, 16)));
+    CHECK_EQ(g.ret<uint64_t>(1, 24), 5u);
+    CHECK(synthetic_image(g.at(1) + 4096, 16, 16, 5));
     // a slot past the block (a block smaller than the guest's)
     const uint64_t md = uint64_t{2} << 56 | uint64_t{31} << 8;
     rig.svc->ping(7, md, g.block.data(), 31 * kSlotSize);
     rig.svc->ping(7, uint64_t{2} << 56 | uint64_t{40} << 8, g.block.data(), g.block.size());
     rig.svc->ping(7, md, nullptr, 0);
     const ServiceStats s = rig.svc->stats();
-    CHECK(s.bad_requests >= 7u);
+    CHECK(s.bad_requests >= 9u);
     CHECK_EQ(s.contexts_refused, 3u);
-    CHECK_EQ(s.contexts_live, 2u);
+    CHECK_EQ(s.contexts_live, 3u);
 }
 
 TEST(limits)

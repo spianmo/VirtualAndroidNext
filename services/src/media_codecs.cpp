@@ -464,6 +464,15 @@ void MediaCodecService::get_image(Context& c, uint8_t* slot, uint64_t slot_offse
     const uint64_t offset = param(slot, 1);
     int32_t cb = -1;
     std::memcpy(&cb, slot + 16, sizeof(cb));  // the guest's colour buffer id (version 200), else -1
+    const uint32_t w = c.width, h = c.height;
+    const size_t bytes = i420_size(w, h);
+    const bool to_cb = c.version == 200 && cb > 0 && writer_;
+    if (!to_cb && (offset < kParamsEnd || offset > size - slot_offset || bytes > size - slot_offset - offset)) {
+        // checked before a picture is taken: it stays for a later GetImage
+        result<int32_t>(slot, 0, kNoDecodedFrame);
+        bad("image outside the block");
+        return;
+    }
     std::unique_ptr<Picture> pic;
     if (c.decoder) {
         pic = c.decoder->take();
@@ -475,23 +484,19 @@ void MediaCodecService::get_image(Context& c, uint8_t* slot, uint64_t slot_offse
         result<int32_t>(slot, 0, kNoDecodedFrame);
         return;
     }
-    const uint32_t w = c.width, h = c.height;
-    const size_t bytes = i420_size(w, h);
     const uint64_t pts = pic->pts;
     ColorAspects col = pic->color;
     bool written = false;
-    if (c.version == 200 && cb > 0 && writer_) {
+    if (to_cb) {
         written = writer_(static_cast<uint32_t>(cb), w, h, std::shared_ptr<const Picture>(std::move(pic)));
         if (written) {
             c.to_color_buffer++;
         } else {
             c.cb_failures++;
         }
-    } else if (offset >= kParamsEnd && offset <= size - slot_offset && bytes <= size - slot_offset - offset) {
+    } else {
         written = pic->write_i420(slot + offset, w, h);
         if (written) c.to_guest++;
-    } else {
-        bad("image outside the block");
     }
     // the picture's work finishes in the guest also when it was not written
     // (a colour buffer that went away): its time stamp, the stream's colour

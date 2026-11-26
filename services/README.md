@@ -126,7 +126,8 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   (primaries, range, transfer, matrix), or -1 without a picture; an
   unknown id answers -2. Every input and output range is checked against
   the block first: a bad request answers an error and is counted, its bytes
-  untouched.
+  untouched (a GetImage whose image would not fit answers -1 and leaves its
+  picture for the next one).
 - One picture per access unit that has a slice (parameter sets alone give
   none), in display order with its time stamp: a decoded one, else a black
   one (a broken unit, no parameter sets yet, waiting for a key frame after
