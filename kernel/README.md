@@ -745,7 +745,10 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   mac80211_hwsim among them), and runs: `k3binder` (binderfs, its
   control device and `BINDER_CTL_ADD`, a context manager and a client
   exchanging a transaction on several devices, and the misc devices only
-  with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
+  with `binder.misc_devices=1`: `--misc`/`--no-misc`; a oneway transaction
+  to a context manager frozen with `BINDER_FREEZE`: its sender reads
+  `BR_TRANSACTION_PENDING_FROZEN`, with `binder.pending_frozen=0`
+  `BR_TRANSACTION_COMPLETE`: `--pending-frozen`/`--no-pending-frozen`), `k3ashmem` (names,
   sizes, mmap limits, `/proc/self/maps`, sharing over `SCM_RIGHTS`,
   pin/unpin/purge, `PURGE_ALL_CACHES`, `SET_PROT_MASK`), `k3bpf` (JIT
   sysctls, maps, 8192 updates in a row of a hash map without
@@ -1072,7 +1075,14 @@ them is `arch/um/include/shared/um_engine.h`.
   mount binderfs; a misc device is a context of its own, separate from the
   binderfs device of the same name. Android 9 and 10 (API 28, 29) need
   it; later releases mount binderfs and link `/dev/binder` to it, so they
-  must boot without it.
+  must boot without it. A oneway transaction that reaches a frozen process
+  gives its sender `BR_TRANSACTION_PENDING_FROZEN` (Linux 6.7 on); the
+  read-only parameter `binder.pending_frozen=0` (default 1) gives
+  `BR_TRANSACTION_COMPLETE` instead, as earlier kernels did, for Android
+  13 (API 33), whose libbinder does not know the newer return and fails
+  the call ("BAD COMMAND"), which ends system_server once its cached app
+  freezer froze an app the framework then calls oneway (the images
+  library's profile of 33 passes it; 14 and later handle the return).
 - ashmem: the misc device `ashmem` with the ioctl ABI of the Android common
   kernel (`drivers/staging/android/uapi/ashmem.h`); ueventd copies it to
   `/dev/ashmem<boot_id>`.

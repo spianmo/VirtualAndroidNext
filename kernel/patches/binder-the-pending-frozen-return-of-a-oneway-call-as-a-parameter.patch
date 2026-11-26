@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Fri, 27 Nov 2026 12:00:00 +0000
+Subject: [PATCH] binder: the pending-frozen return of a oneway call as a
+ parameter
+
+
+Since Linux 6.7 the sender of a oneway transaction that reaches a frozen
+process reads BR_TRANSACTION_PENDING_FROZEN instead of
+BR_TRANSACTION_COMPLETE. Android 13's libbinder does not know that
+return: it logs "BAD COMMAND" and fails the call, which ends
+system_server once Android 13's cached app freezer has frozen an app it
+then calls oneway (its accessibility broadcasts to the app's client, for
+one).
+
+The read-only parameter binder.pending_frozen (default 1) keeps the
+newer return; binder.pending_frozen=0 reports such a transaction with
+BR_TRANSACTION_COMPLETE as the kernels before 6.7 did. The transaction
+still waits in the frozen process's queue either way.
+---
+ drivers/android/binder.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+index 558ac02ce467f800ca6f6988870e100f6a628ae5..3784a2335e62021b6eafd68f40ae8fca18689ca5 100644
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -127,6 +127,15 @@ module_param_named(devices, binder_devices_param, charp, 0444);
+ static bool binder_misc_devices = IS_ENABLED(CONFIG_ANDROID_BINDER_MISC_DEVICES);
+ module_param_named(misc_devices, binder_misc_devices, bool, 0444);
+ 
++/*
++ * A oneway transaction that reaches a frozen process: its sender reads
++ * BR_TRANSACTION_PENDING_FROZEN, or with binder.pending_frozen=0 the
++ * BR_TRANSACTION_COMPLETE of kernels before it, for userspace whose binder
++ * library does not know that return (Android 13's fails the call).
++ */
++static bool binder_pending_frozen = true;
++module_param_named(pending_frozen, binder_pending_frozen, bool, 0444);
++
+ static DECLARE_WAIT_QUEUE_HEAD(binder_user_error_wait);
+ static int binder_stop_on_user_error;
+ 
+@@ -4853,7 +4862,8 @@ static int binder_thread_read(struct binder_proc *proc,
+ 			if (proc->oneway_spam_detection_enabled &&
+ 				   w->type == BINDER_WORK_TRANSACTION_ONEWAY_SPAM_SUSPECT)
+ 				cmd = BR_ONEWAY_SPAM_SUSPECT;
+-			else if (w->type == BINDER_WORK_TRANSACTION_PENDING)
++			else if (w->type == BINDER_WORK_TRANSACTION_PENDING &&
++				 binder_pending_frozen)
+ 				cmd = BR_TRANSACTION_PENDING_FROZEN;
+ 			else
+ 				cmd = BR_TRANSACTION_COMPLETE;

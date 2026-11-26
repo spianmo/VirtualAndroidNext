@@ -6,7 +6,10 @@
 # functions. It checks the Android kernel features of android.fragment with
 # the programs of kernel/tests/k3/, then the image's bionic programs in
 # /android on them. With binder.misc_devices=1 on the kernel command line
-# the binder misc devices must exist, without it they must not.
+# the binder misc devices must exist, without it they must not; with
+# binder.pending_frozen=0 a oneway transaction to a frozen process
+# completes with BR_TRANSACTION_COMPLETE, without it with
+# BR_TRANSACTION_PENDING_FROZEN.
 
 check mount-cgroup2 mount -t cgroup2 none /sys/fs/cgroup
 mkdir -p /dev/binderfs
@@ -27,7 +30,10 @@ k3_config_ok() {
 check config k3_config_ok
 
 if grep -q 'binder.misc_devices=1' /proc/cmdline; then k3_misc=--misc; else k3_misc=--no-misc; fi
-check binder /bin/k3binder --binderfs /dev/binderfs $k3_misc
+# binder.pending_frozen=0 (Android 13's profile): a oneway call to a frozen
+# process completes as before Linux 6.7
+if grep -q 'binder.pending_frozen=0' /proc/cmdline; then k3_frozen=--no-pending-frozen; else k3_frozen=--pending-frozen; fi
+check binder /bin/k3binder --binderfs /dev/binderfs $k3_misc $k3_frozen
 check ashmem /bin/k3ashmem
 check bpf /bin/k3bpf --cgroup2 /sys/fs/cgroup
 # the objects netbpfload loads on this kernel, in its order, then the

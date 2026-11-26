@@ -5,9 +5,12 @@
  * and on each device a context manager and a client doing one transaction
  * with a reply through the binder protocol (BINDER_VERSION,
  * BINDER_SET_MAX_THREADS, mmap, BC_ENTER_LOOPER, BC_TRANSACTION, BR_REPLY,
- * BC_FREE_BUFFER).
+ * BC_FREE_BUFFER), and a oneway transaction to a context manager frozen
+ * with BINDER_FREEZE: its sender reads BR_TRANSACTION_PENDING_FROZEN, or
+ * with --no-pending-frozen (binder.pending_frozen=0) BR_TRANSACTION_COMPLETE.
  *
  *   k3binder --binderfs <mountpoint> [--misc | --no-misc]
+ *            [--pending-frozen | --no-pending-frozen]
  *
  * --misc: /dev/binder, /dev/hwbinder, /dev/vndbinder must be misc devices
  * that are binder contexts separate from the binderfs ones; --no-misc:
@@ -280,6 +283,109 @@ static void check_roundtrip(const char *name, const char *path, const char *tag)
 	      "%s: reply '%s' want '%s', %s, server status %d", path, reply, want, why, st);
 }
 
+/* A context manager that never reads: it holds what reaches it. */
+static pid_t start_holder(const char *path)
+{
+	int p[2];
+	char ch;
+	pid_t pid;
+
+	if (pipe(p) < 0)
+		return -1;
+	pid = fork();
+	if (pid == 0) {
+		struct conn c;
+		char why[200];
+		__s32 zero = 0;
+
+		close(p[0]);
+		alarm(TIMEOUT_S);
+		if (binder_open(path, &c, why, sizeof(why)) < 0 ||
+		    ioctl(c.fd, BINDER_SET_CONTEXT_MGR, &zero) < 0)
+			_exit(2);
+		if (write(p[1], "r", 1) != 1)
+			_exit(3);
+		for (;;)
+			pause();
+	}
+	close(p[1]);
+	alarm(TIMEOUT_S);
+	if (read(p[0], &ch, 1) != 1) {
+		close(p[0]);
+		k3_wait(pid, 5);
+		return -1;
+	}
+	alarm(0);
+	close(p[0]);
+	return pid;
+}
+
+/*
+ * A oneway transaction to a context manager after BINDER_FREEZE froze it:
+ * the first return the sender reads but BR_NOOP (0 on a failure, with
+ * why); the manager unfrozen and ended after.
+ */
+static __u32 oneway_to_frozen(const char *path, char *why, size_t wlen)
+{
+	struct conn c = { .fd = -1 };
+	uint8_t rbuf[512]; /* binder reads no work into less than a transaction's room */
+	size_t got = 0;
+	__u32 first = 0;
+	pid_t srv = start_holder(path);
+	struct {
+		__u32 cmd;
+		struct binder_transaction_data tr;
+	} __attribute__((packed)) out = { .cmd = BC_TRANSACTION };
+	static const char msg[] = "oneway";
+
+	if (srv <= 0)
+		return snprintf(why, wlen, "context manager did not start"), 0;
+	if (binder_open(path, &c, why, wlen) < 0)
+		goto end;
+	struct binder_freeze_info freeze = { .pid = (__u32)srv, .enable = 1, .timeout_ms = 1000 };
+	if (ioctl(c.fd, BINDER_FREEZE, &freeze) < 0) {
+		snprintf(why, wlen, "BINDER_FREEZE: %s", strerror(errno));
+		goto end;
+	}
+	out.tr.target.handle = 0;
+	out.tr.code = TX_CODE;
+	out.tr.flags = TF_ONE_WAY;
+	out.tr.data_size = sizeof(msg);
+	out.tr.data.ptr.buffer = (binder_uintptr_t)(uintptr_t)msg;
+	alarm(TIMEOUT_S);
+	if (write_read(c.fd, &out, sizeof(out), rbuf, sizeof(rbuf), &got) < 0) {
+		snprintf(why, wlen, "BC_TRANSACTION: %s", strerror(errno));
+		goto end;
+	}
+	for (int tries = 0; !first && tries < 40; tries++) {
+		for (size_t off = 0; off + 4 <= got && !first; off += 4) {
+			__u32 cmd;
+
+			memcpy(&cmd, rbuf + off, 4);
+			if (cmd != BR_NOOP)
+				first = cmd;
+		}
+		if (!first) {
+			usleep(50000);
+			if (write_read(c.fd, NULL, 0, rbuf, sizeof(rbuf), &got) < 0) {
+				snprintf(why, wlen, "read: %s", strerror(errno));
+				break;
+			}
+		}
+	}
+	if (!first && !*why)
+		snprintf(why, wlen, "no return within 2 s");
+	alarm(0);
+	freeze.enable = 0;
+	ioctl(c.fd, BINDER_FREEZE, &freeze);
+end:
+	kill(srv, SIGKILL);
+	k3_wait(srv, 5);
+	if (c.fd >= 0)
+		close(c.fd);
+	return first;
+}
+
 static int is_chr(const char *path, struct stat *st)
 {
 	return stat(path, st) == 0 && S_ISCHR(st->st_mode);
@@ -288,7 +394,7 @@ static int is_chr(const char *path, struct stat *st)
 int main(int argc, char **argv)
 {
 	const char *fs = NULL;
-	int misc = -1;
+	int misc = -1, pending_frozen = 1;
 	char path[256], buf[4096];
 	struct stat st;
 
@@ -301,9 +407,14 @@ int main(int argc, char **argv)
 			misc = 1;
 		else if (!strcmp(argv[i], "--no-misc"))
 			misc = 0;
+		else if (!strcmp(argv[i], "--pending-frozen"))
+			pending_frozen = 1;
+		else if (!strcmp(argv[i], "--no-pending-frozen"))
+			pending_frozen = 0;
 	}
 	if (!fs || misc < 0) {
-		fprintf(stderr, "usage: k3binder --binderfs <dir> --misc|--no-misc\n");
+		fprintf(stderr, "usage: k3binder --binderfs <dir> --misc|--no-misc "
+			"[--pending-frozen|--no-pending-frozen]\n");
 		return 2;
 	}
 
@@ -350,6 +461,18 @@ int main(int argc, char **argv)
 	check_roundtrip("transaction-binderfs-binder", path, "fsbinder");
 	snprintf(path, sizeof(path), "%s/hwbinder", fs);
 	check_roundtrip("transaction-binderfs-hwbinder", path, "fshw");
+
+	/* A oneway transaction to a frozen process (binder.pending_frozen) */
+	{
+		char why[200] = "";
+		__u32 want = pending_frozen ? BR_TRANSACTION_PENDING_FROZEN : BR_TRANSACTION_COMPLETE;
+		__u32 got;
+
+		snprintf(path, sizeof(path), "%s/k3binder", fs);
+		got = oneway_to_frozen(path, why, sizeof(why));
+		CHECK(pending_frozen ? "oneway-frozen-pending" : "oneway-frozen-complete", got == want,
+		      "%s: return 0x%x, want 0x%x %s", path, got, want, why);
+	}
 
 	/* A second context manager on the same device is refused. */
 	{
