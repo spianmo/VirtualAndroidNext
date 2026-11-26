@@ -21,6 +21,14 @@
 //   lock screen that keeps listening after a wrong finger does not loop).
 //   The guest's end of its request, or another request, invalidates the
 //   prompt showing.
+// - One prompt per intent: an authenticate that starts within
+//   rerequestGap seconds of the end of a request that finger 1 answered
+//   (a passed prompt's touch, an enrolment's touches) or that was itself
+//   such a re-request goes on without a prompt (a client that listens
+//   again at once after each identified touch gets one prompt, not one
+//   per touch); the guest's quiet for longer ends that, and so does the
+//   app or the guest screen going away: a re-request then, and any
+//   request that comes while they are away, is asked once they are back.
 // - Enrolment: one prompt, then touches paced like a real finger (down,
 //   lifted, the next) until the guest's enroll ends; an enroll that starts
 //   within enrollmentGap seconds of the last passed one's end goes on
@@ -69,6 +77,13 @@ struct GuestFingerprintRequests: Sendable {
     /// Seconds after a passed enrolment's end in which the next enroll goes
     /// on without a prompt
     static let enrollmentGap = 5.0
+    /// Seconds after the end of a request finger 1 answered (or of a
+    /// re-request) in which the guest's next authenticate, the app and the
+    /// guest screen there all the while, is a re-request: no prompt (a
+    /// client listening again at once does so within tens of milliseconds,
+    /// a third of a second on a busy guest; another client asks seconds
+    /// after the last one's end)
+    static let rerequestGap = 0.5
 
     /// The switch and the device's biometrics, for this start's runs
     private(set) var enabled = false
@@ -82,6 +97,12 @@ struct GuestFingerprintRequests: Sendable {
     // its prompt was interrupted: asked again once the app or the screen
     // was away and is back
     private var awaitingReturn = false
+    /// This request is a re-request: it goes on without a prompt
+    private(set) var rerequest = false
+    // finger 1 answered this request, or it is a re-request: its end opens
+    // the re-request window (not while away)
+    private var answered = false
+    private var rerequestUntil: Double?
     /// The guest screen is up with nothing over it
     private(set) var screen = false
     private var phase = GuestAppPhase.background
@@ -107,6 +128,9 @@ struct GuestFingerprintRequests: Sendable {
         asked = false
         awaitingReturn = false
         enrollGrantUntil = nil
+        rerequest = false
+        answered = false
+        rerequestUntil = nil
         return actions
     }
 
@@ -119,16 +143,28 @@ struct GuestFingerprintRequests: Sendable {
             actions.append(.enrollTouches(false))
             enrollGrantUntil = now + Self.enrollmentGap
         }
+        if request != .none {
+            rerequestUntil = answered && !away ? now + Self.rerequestGap : nil
+        }
         if r == .authenticate { enrollGrantUntil = nil }
         request = r
         asked = false
         awaitingReturn = false
+        rerequest = false
+        answered = false
         guard enabled, r != .none else { return actions }
         if r == .enroll, let until = enrollGrantUntil, now <= until {
             enrollGrantUntil = nil
             asked = true
             touching = true
+            answered = true
             return actions + [.enrollTouches(true)]
+        }
+        if r == .authenticate, let until = rerequestUntil, now <= until {
+            asked = true
+            rerequest = true
+            answered = true
+            return actions
         }
         return actions + ask()
     }
@@ -138,8 +174,18 @@ struct GuestFingerprintRequests: Sendable {
     mutating func presence(screen: Bool, phase: GuestAppPhase) -> [Action] {
         self.screen = screen
         self.phase = phase
-        if !screen || phase == .background { awaitingReturn = false }
-        if prompting != nil, !screen || phase == .background {
+        if away {
+            awaitingReturn = false
+            // the window ends: the next authenticate is no re-request, and
+            // one that went on without a prompt is asked on the return
+            rerequestUntil = nil
+            if rerequest {
+                rerequest = false
+                answered = false
+                asked = false
+            }
+        }
+        if prompting != nil, away {
             // left: asked again on the return
             asked = false
             return stop()
@@ -152,10 +198,13 @@ struct GuestFingerprintRequests: Sendable {
         guard token == prompting else { return [] }
         prompting = nil
         switch (request, outcome) {
-        case (.authenticate, .passed): return [.touch(1)]
+        case (.authenticate, .passed):
+            answered = true
+            return [.touch(1)]
         case (.authenticate, .failed): return [.touch(2)]
         case (.enroll, .passed):
             touching = true
+            answered = true
             return [.enrollTouches(true)]
         case (_, .interrupted):
             // asked again once the app or the screen was away and is back
@@ -166,6 +215,9 @@ struct GuestFingerprintRequests: Sendable {
         default: return []
         }
     }
+
+    /// The app in the background, or the guest screen closed or covered
+    private var away: Bool { !screen || phase == .background }
 
     private mutating func ask() -> [Action] {
         guard enabled, request != .none, !asked, !awaitingReturn, prompting == nil, screen, phase == .active else {

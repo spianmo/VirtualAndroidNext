@@ -160,22 +160,34 @@
 #            a later stage
 #   fingerprint
 #            the guest's fingerprint requests (van_vm_host.fingerprint_request:
-#            the runtime's one logcat of the HAL's and the power service's
-#            lines) and the synthetic host's answers to them, as the app
-#            answers after Face ID (no touch of the test's): a PIN set
-#            (locksettings), Settings' enrolment ends within 240 s with one
-#            print in dumpsys fingerprint, the host having heard "enroll" and
-#            its end ("none") and touched by itself (a keyguard over it, or
-#            the display asleep, is woken and dismissed with the PIN, the
-#            enrolment started again when it went; each of its screens is
-#            kept: out/fingerprint-enrol-<n>.xml); on the lock screen no
+#            the runtime's one logcat of the HAL's, the power service's and
+#            the framework's client lines) and the synthetic host's answers
+#            to them, as the app answers after Face ID, with its prompts (no
+#            touch of the test's but the panel key's): a PIN set
+#            (locksettings), Settings' fingerprint list
+#            (android.settings.FINGERPRINT_SETTINGS: its PIN check, then its
+#            enrolment) ends the enrolment within 240 s with one print in
+#            dumpsys fingerprint, the host having heard "enroll" and its end
+#            ("none") and touched by itself (a keyguard over it, or the
+#            display asleep, is woken and dismissed with the PIN, the list
+#            started again when it went; each of its screens is kept:
+#            out/fingerprint-enrol-<n>.xml); then 20 s on the list, which
+#            listens to identify a touch, with two touches of the panel's key
+#            (VAN_BRIDGES_TOUCH_FILE): both identified by the HAL, the
+#            runtime's identify lines (the list's and its two after the
+#            touches; the guest's lines of the HAL and of the framework's
+#            clients kept: out/fingerprint-list-logcat.txt), no request
+#            heard, no touch of the host's, and one
+#            prompt of the host's since the enrolment began, its own (its
+#            second enroll session without one); on the lock screen no
 #            request while the display sleeps, an "authenticate" once it is
 #            on, answered once (VAN_BRIDGES_FINGER_FILE 2, a stranger's:
 #            onAuthenticationFailed, the keyguard stays, no second touch);
 #            the display off ("none") and on ("authenticate"), answered with
-#            finger 1: unlocked within 15 s (onAuthenticationSucceeded), the
-#            request ended ("none"); the runtime's logcat runs once in the
-#            guest (its CPU time printed); then the PIN is cleared
+#            finger 1 after one prompt: unlocked within 15 s
+#            (onAuthenticationSucceeded), the request ended ("none"); the
+#            runtime's logcat runs once in the guest (its CPU time printed);
+#            then the PIN is cleared
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
@@ -317,15 +329,15 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
 stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold finger_file=$scratch/finger
-keyboard_file=$scratch/keyboard
-rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file"
+keyboard_file=$scratch/keyboard touch_file=$scratch/touch
+rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file" "$touch_file"
 # the host's battery steps (low, charging) end with the battery stage, or
 # never start without it: no low-battery or charging sound in the audio
 # stages
 has battery || : >"$battery_hold"
 start=$(date +%s)
 VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
-	VAN_BRIDGES_FINGER_FILE=$finger_file VAN_BRIDGES_KEYBOARD=$keyboard \
+	VAN_BRIDGES_FINGER_FILE=$finger_file VAN_BRIDGES_TOUCH_FILE=$touch_file VAN_BRIDGES_KEYBOARD=$keyboard \
 	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
@@ -1142,11 +1154,29 @@ await_request() {
 touches_since() {
 	tail -c +$(($1 + 1)) "$logs/kernel.log" | grep -a -c '^van-run-bridges: fingerprint: finger [0-9]* down$' || true
 }
+# The synthetic host's prompts since byte $1, as the app makes them
+# ("prompt for <kind>"), and the lines of the requests that went without
+# one
+prompts_since() {
+	tail -c +$(($1 + 1)) "$logs/kernel.log" | grep -a -c '^van-run-bridges: fingerprint: prompt for ' || true
+}
+unprompted_since() {
+	tail -c +$(($1 + 1)) "$logs/kernel.log" | grep -a -c '^van-run-bridges: fingerprint: [a-z]* without a prompt' || true
+}
+# The runtime's identifies of Settings' fingerprint list since byte $1 of
+# runtime.log
+identifies_since() {
+	tail -c +$(($1 + 1)) "$logs/runtime.log" |
+		grep -c "^van-rt: android: fingerprint requests: Settings' fingerprint list listens to identify a touch" || true
+}
+# Settings' fingerprint list in front
+fingerprint_list() { adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.settings/.*FingerprintSettings'; }
 keyguard() { adb 'dumpsys window' | grep -o 'isKeyguardShowing=[a-z]*' | head -n 1 | cut -d= -f2; }
 # The HAL's successes in the guest's log buffer (logged at debug level,
-# which the run's logcat leaves out)
+# which the run's logcat leaves out); its tag only: adbd logs each shell
+# command it runs, this one's words among them
 hal_successes() {
-	adb "logcat -d | grep -c 'fingerprint-service.ranchu: .*onAuthenticationSucceeded'; true" | tr -d '\r\n'
+	adb "logcat -d -s fingerprint-service.ranchu:V | grep -c onAuthenticationSucceeded; true" | tr -d '\r\n'
 }
 # The display off and on again: the keyguard shows
 lock_screen() {
@@ -1164,8 +1194,10 @@ lock_screen() {
 
 # Settings' enrolment in front again (with the PIN set): the guest woken,
 # a keyguard over it dismissed with the PIN on its bouncer, the enrolment
-# started again when it is no longer the top activity (3 times at most)
-enrol_restarts=0
+# started again from the fingerprint list when it is no longer the top
+# activity (3 times at most; the prompts count from the last start,
+# byte $k_enrol of kernel.log)
+enrol_restarts=0 k_enrol=0
 enrolment_front() {
 	local t
 	adb 'input keyevent KEYCODE_WAKEUP' >/dev/null
@@ -1185,15 +1217,17 @@ enrolment_front() {
 	enrol_restarts=$((enrol_restarts + 1))
 	[ "$enrol_restarts" -le 3 ] || fail "Settings' enrolment did not stay in front (started 4 times)"
 	say "fingerprint: Settings' enrolment is not in front: started again"
-	adb 'am start -a android.settings.FINGERPRINT_ENROLL' >/dev/null
+	k_enrol=$(wc -c <"$logs/kernel.log")
+	adb 'am start -a android.settings.FINGERPRINT_SETTINGS' >/dev/null
 	sleep 5
 }
 
 # The host hears the guest's requests and answers them as the app does
-# after Face ID (the synthetic host: tests/bridges/test_host.cpp): no
-# touch of the test's own
+# after Face ID, with the app's prompts (the synthetic host:
+# tests/bridges/test_host.cpp): no touch of the test's own but the panel
+# key's on Settings' fingerprint list
 stage_fingerprint() {
-	local t from k0 touches prints n0 heard lc n away
+	local t from k0 kl rl touches prints n0 heard lc n away p i
 	t=$(( $(date +%s) + 60 ))
 	until grep -q "^van-rt: android: fingerprint requests: the guest's log read " "$logs/runtime.log"; do
 		alive
@@ -1203,13 +1237,16 @@ stage_fingerprint() {
 	[ "$(adb 'locksettings set-pin 1111' | tr -d '\r')" = "Pin set to '1111'" ] || fail "no PIN set for the enrolment"
 	echo 1 >"$finger_file"
 	k0=$(wc -c <"$logs/kernel.log")
-	adb 'am start -a android.settings.FINGERPRINT_ENROLL' >/dev/null
+	rl=$(wc -c <"$logs/runtime.log")
+	k_enrol=$k0
+	adb 'am start -a android.settings.FINGERPRINT_SETTINGS' >/dev/null
 	sleep 5
-	# Settings' enrolment: its PIN check, its introduction (MORE until I
-	# AGREE), then it asks for touches, which the host gives by itself,
-	# until DONE. Another screen twice in a row (the keyguard: a PIN set
-	# while the first boot's keyguard still settles keeps it over Settings,
-	# and it sleeps after 10 s) brings it to the front again.
+	# Settings' fingerprint list, as a person enrols: its PIN check, then
+	# without a print its enrolment: its introduction (MORE until I AGREE),
+	# then it asks for touches, which the host gives by itself, until DONE,
+	# back to the list. Another screen twice in a row (the keyguard: a PIN
+	# set while the first boot's keyguard still settles keeps it over
+	# Settings, and it sleeps after 10 s) brings it to the front again.
 	t=$(( $(date +%s) + 240 ))
 	n=0 away=0
 	while :; do
@@ -1232,12 +1269,16 @@ stage_fingerprint() {
 				adb 'input text 1111; input keyevent 66' >/dev/null
 			elif tap DONE || tap Done; then
 				break
+			elif grep -q 'text="Finger 1"' "$out/ui.xml"; then
+				# the list with the print (DONE tapped before a restart)
+				break
 			elif ! grep -q -E 'text="(Touch the sensor|Lift, then touch again)"' "$out/ui.xml"; then
 				tap 'I AGREE' || tap 'I agree' || tap MORE || tap More || true
 			fi
 		fi
 		sleep 3
 	done
+	kl=$(wc -c <"$logs/kernel.log")
 	touches=$(touches_since "$k0")
 	heard=$(requests_since "$k0")
 	prints=$(adb 'dumpsys fingerprint' | grep -o '"count":[0-9]*' | head -n 1)
@@ -1245,6 +1286,44 @@ stage_fingerprint() {
 	[ "$prints" = '"count":1' ] || fail "dumpsys fingerprint has no print after the enrolment"
 	case " $heard " in *" enroll none "*) ;; *) fail "the host did not hear an enrolment start and end ($heard)" ;; esac
 	case " $heard " in *" authenticate "*) fail "an authenticate was heard during the enrolment ($heard)" ;; esac
+	# back on the list, which listens to show the print a touch matches,
+	# and again after each identified touch: no request, no prompt. 20 s
+	# on it with two touches of the panel's key (the touch file), then:
+	# one prompt in all, the enrolment's (its second enroll session
+	# without one)
+	n0=$(hal_successes)
+	t=$(( $(date +%s) + 30 ))
+	until fingerprint_list; do
+		alive
+		before "$t" || fail "Settings' fingerprint list is not in front after the enrolment"
+		sleep 1
+	done
+	t=$(( $(date +%s) + 20 ))
+	for i in 1 2; do
+		sleep 5
+		echo "1 $i" >"$touch_file"
+	done
+	while before "$t"; do
+		alive
+		sleep 1
+	done
+	fingerprint_list || fail "Settings' fingerprint list left the front during the 20 s"
+	# the guest's own lines of it: the HAL's and the framework's clients
+	adb 'logcat -d -v threadtime -s fingerprint-service.ranchu:V BiometricStateCallback:D' >"$out/fingerprint-list-logcat.txt"
+	heard=$(requests_since "$kl")
+	p=$(prompts_since "$k_enrol")
+	n=$(( $(hal_successes) - ${n0:-0} ))
+	say "fingerprint: the list for 20 s: heard '$heard'; identifies of the list read $(identifies_since "$rl"), the panel's touches identified $n, the host's touches $(touches_since "$kl"); prompts since the enrolment began $p, without a prompt $(unprompted_since "$k_enrol")"
+	[ "$p" -eq 1 ] || fail "$p prompts for the enrolment and the list, not 1"
+	[ -z "$heard" ] || fail "the host heard requests on Settings' fingerprint list ($heard)"
+	[ "$(touches_since "$kl")" -eq 0 ] || fail "the host touched on Settings' fingerprint list by itself"
+	[ "$n" -ge 2 ] || fail "the list did not identify the panel's two touches ($n)"
+	[ "$(identifies_since "$rl")" -ge 3 ] ||
+		fail "the runtime did not read the list's identify and its two after the touches ($(identifies_since "$rl"))"
+	tail -c +$((k_enrol + 1)) "$logs/kernel.log" | grep -a -q '^van-run-bridges: fingerprint: enroll without a prompt' ||
+		fail "Settings' second enroll session was prompted"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	sleep 2
 	# the lock screen: no request while the display sleeps; once awake, a
 	# stranger's finger (the file says 2, a failed Face ID's): rejected,
 	# the request still open, no second touch
@@ -1288,8 +1367,9 @@ stage_fingerprint() {
 	[ "$(hal_successes)" -gt "${n0:-0}" ] || fail "the HAL did not authenticate finger 1"
 	await_request "$k0" 'none' 10
 	heard=$(requests_since "$k0")
-	say "fingerprint: lock screen again: heard $heard, finger 1 unlocked it ($(touches_since "$k0") touch)"
+	say "fingerprint: lock screen again: heard $heard, finger 1 unlocked it ($(touches_since "$k0") touch, $(prompts_since "$k0") prompt)"
 	[ "$(touches_since "$k0")" -eq 1 ] || fail "the host touched $(touches_since "$k0") times for one request"
+	[ "$(prompts_since "$k0")" -eq 1 ] || fail "$(prompts_since "$k0") prompts for the lock screen after the display off and on"
 	# the runtime's one logcat in the guest, and its CPU time so far
 	# (the process itself, not a shell that runs it)
 	lc=$(adb 'ps -A -o TIME,ARGS' | tr -d '\r' |
@@ -1299,7 +1379,7 @@ stage_fingerprint() {
 	say "fingerprint: the runtime's logcat in the guest: CPU time $(printf '%s' "$lc" | awk '{print $1}') at $(adb 'cut -d. -f1 /proc/uptime' | tr -d '\r\n') s of uptime"
 	adb 'locksettings clear --old 1111' >/dev/null
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
-	rm -f "$finger_file"
+	rm -f "$finger_file" "$touch_file"
 	# Settings' enrolment took the front from Camera2: a later stage starts it again
 	camera_on=0
 	grep -h '^van-rt: android: fingerprint request' "$logs/runtime.log" | tail -n 8 | sed 's/^van-rt: /android-bridges-test: /'

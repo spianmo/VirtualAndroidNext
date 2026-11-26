@@ -94,11 +94,13 @@
 // end the run's runtime as a stop does).
 //
 // Fingerprint requests: with the host's fingerprint_request(), once the
-// guest's boot completed, one long-lived logcat of the fingerprint HAL's
-// and the power service's lines through the guest's adbd (guest_adb.h,
-// fingerprint_requests.h) on a thread of its own, again after a stream
-// that ended (5 s, doubling up to 60 s); each change of the guest's request
-// goes to the host, and a request still open is ended at the run's end.
+// guest's boot completed, one long-lived logcat of the fingerprint HAL's,
+// the power service's and the biometric framework's client lines through
+// the guest's adbd (guest_adb.h, fingerprint_requests.h) on a thread of
+// its own, again after a stream that ended (5 s, doubling up to 60 s);
+// each change of the guest's request goes to the host (Settings'
+// fingerprint list's identify is none), and a request still open is
+// ended at the run's end.
 // Once a stream's history is over the thread wakes for the guest's lines
 // and 4 times a second for the stop.
 //
@@ -655,6 +657,7 @@ void fingerprint_requests_job(Runtime* rt, State* s)
         return;
     }
     a::FingerprintRequestStream stream;
+    uint64_t identifies = 0;  // the list's identifies read and logged
     auto retry = kRequestsRetry;
     for (unsigned connection = 1; !s->requests_cancel.load(); connection++) {
         stream.connected(now_ms());
@@ -663,9 +666,15 @@ void fingerprint_requests_job(Runtime* rt, State* s)
             if (const std::optional<int32_t> kind = stream.report(now_ms())) report_request(rt, *kind);
             if (!told && !stream.in_history()) {
                 told = true;
+                identifies = stream.requests().identifies();  // the history's: not new
                 rt->log("android: fingerprint requests: the guest's log read (connection %u: request %s, %s)",
                         connection, request_name(stream.requests().request()),
                         stream.requests().awake() ? "awake" : "asleep");
+            }
+            if (!stream.in_history() && stream.requests().identifies() != identifies) {
+                identifies = stream.requests().identifies();
+                rt->log("android: fingerprint requests: Settings' fingerprint list listens to identify a touch: "
+                        "no request");
             }
         };
         a::ShellStream opts;

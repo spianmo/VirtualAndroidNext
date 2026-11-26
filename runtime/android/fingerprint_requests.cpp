@@ -46,6 +46,21 @@ std::optional<int32_t> effect(std::string_view message)
     return std::nullopt;
 }
 
+// BiometricStateCallback's line at a client's start, "State updated from
+// <a> to <b>, client {[<n>] <class>, proto=<p>, owner=<package>, ...}",
+// of Settings' fingerprint list: an authenticate (STATE_AUTH_OTHER, 4)
+// of com.android.settings
+bool list_identify(std::string_view message)
+{
+    constexpr std::string_view kUpdated = "State updated from ";
+    if (!message.starts_with(kUpdated)) return false;
+    const size_t to = message.find(" to ", kUpdated.size());
+    if (to == std::string_view::npos) return false;
+    const std::string_view rest = message.substr(to + 4);
+    return rest.starts_with("4, client {") && has(rest, ".FingerprintAuthenticationClient, ") &&
+           has(rest, ", owner=com.android.settings, ");
+}
+
 }  // namespace
 
 FingerprintRequests::Session* FingerprintRequests::session(std::string_view id)
@@ -73,9 +88,24 @@ void FingerprintRequests::hal_line(std::string_view message)
     const std::string_view id = end == std::string_view::npos ? std::string_view() : message.substr(0, end);
     Session* s = session(id);
     s->request = *to;
+    s->identify = *to == VAN_VM_FINGERPRINT_AUTHENTICATE && list_started_;
     s->changed = ++changes_;
+    if (*to == VAN_VM_FINGERPRINT_AUTHENTICATE) {
+        // the client started for this call
+        if (list_started_) identifies_++;
+        list_started_ = false;
+    }
     if (has(message, "Terminating session")) {
         std::erase_if(sessions_, [id](const Session& x) { return x.id == id; });
+    }
+}
+
+void FingerprintRequests::framework_line(std::string_view message)
+{
+    if (message.starts_with("State updated from ")) {
+        list_started_ = list_identify(message);
+    } else if (message.starts_with("Client finished")) {
+        list_started_ = false;
     }
 }
 
@@ -92,6 +122,8 @@ bool FingerprintRequests::line(std::string_view text)
     const int32_t before = request();
     if (tag == kHalTag) {
         hal_line(message);
+    } else if (tag == kFrameworkTag) {
+        framework_line(message);
     } else if (tag == kPowerTag) {
         if (message.starts_with("Waking up from ")) {
             awake_ = true;
@@ -107,7 +139,7 @@ int32_t FingerprintRequests::request() const
     if (!awake_) return VAN_VM_FINGERPRINT_NONE;
     const Session* last = nullptr;
     for (const auto& s : sessions_) {
-        if (s.request != VAN_VM_FINGERPRINT_NONE && (!last || s.changed > last->changed)) last = &s;
+        if (s.request != VAN_VM_FINGERPRINT_NONE && !s.identify && (!last || s.changed > last->changed)) last = &s;
     }
     return last ? last->request : VAN_VM_FINGERPRINT_NONE;
 }
