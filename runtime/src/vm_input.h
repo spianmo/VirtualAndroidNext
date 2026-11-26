@@ -46,9 +46,17 @@ struct KeyEvent {
 // without it. API 33 and 34 lay the board's virtio keyboard ("qwerty2")
 // out with their /vendor/usr/keylayout/qwerty.kl, which has no COPY,
 // PASTE, CUT, MOVE_HOME and MOVE_END; their TextView's own shortcuts do
-// the same: Ctrl+C, Ctrl+V, Ctrl+X, and Alt+Left and Alt+Right (a line's
+// the same: Ctrl+C, Ctrl+V, Ctrl+X (API 34; 33's layout has no Ctrl
+// either: none, shell_keycode), and Alt+Left and Alt+Right (a line's
 // start and end), the modifier down before the key and up after it.
 std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level);
+
+// The Android key code the guest's shell injects for a key its layout
+// cannot give (cmd input keyevent: Android's InputShellCommand, the
+// focused window's key as a TextView takes it), 0 for any other: on API
+// 33, whose qwerty.kl has no Ctrl, CUT, COPY and PASTE (KEYCODE_CUT 277,
+// KEYCODE_COPY 278, KEYCODE_PASTE 279)
+int shell_keycode(uint16_t code, int api_level);
 
 // The key of an ASCII character on the US layout the stock qwerty2.kl and
 // its character map give, when it has one ('\n' Enter, '\t' Tab)

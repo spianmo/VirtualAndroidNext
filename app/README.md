@@ -1405,9 +1405,11 @@ runtime's.
   (`GuestKeyboardChoice.levelNote`, `device.keyboard.note`,
   `guest.settings.keyboard.note`). On API 33 and 34 the virtio keyboard's
   key layout has no copy, paste, cut and caret keys: the runtime sends the
-  shortcuts of the same actions instead (runtime/README.md, The in-process
-  guest), so the iOS keyboard's Chinese text (a paste) and the clipboard
-  keys work there as on the later levels.
+  shortcuts of the same actions instead, on API 33, whose layout has no
+  Ctrl, copy, paste and cut through the guest's shell (runtime/README.md,
+  The in-process guest), so the iOS keyboard's Chinese text (a paste) and
+  the clipboard keys work there as on the later levels; a hardware
+  keyboard's Ctrl does nothing on API 33 (Ctrl+A types an a).
 - Android keyboard (the default): the image's input method (LatinIME on
   the stock images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches

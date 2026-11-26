@@ -237,6 +237,12 @@ bool push(const std::string& host, const std::string& guest, const Progress& pro
 // over it)
 bool pull(const std::string& guest, const std::string& host, const Progress& progress, std::string* why);
 
+// An Android key code injected into the focused window by the guest's
+// shell (cmd input keyevent: down and up, returning once dispatched), in
+// the quick lane: the keys a level's layout cannot give (vm_input.h,
+// shell_keycode)
+bool key(int keycode, std::string* why);
+
 // The install of an APK: the host's file, pushed to /data/local/tmp, or
 // the guest's file, copied there in the guest; pm install -r -t; the
 // copy removed either way

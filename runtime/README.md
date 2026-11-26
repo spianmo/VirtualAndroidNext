@@ -836,7 +836,11 @@ go on the kernel's command line quoted, as van-run's.
   `qwerty.kl` (no COPY, PASTE, CUT, MOVE_HOME, MOVE_END), those five as
   the shortcuts of the same actions in a TextView: Ctrl+C, Ctrl+V,
   Ctrl+X, Alt+Left and Alt+Right (`vm_input.h`, `layout_events`; the
-  paste key below too). Committed text (`van_vm_text()`, an input method's): ASCII characters of
+  paste key below too); API 33's `qwerty.kl` has no Ctrl either: there
+  COPY, PASTE and CUT go at their press through the guest's shell, `cmd
+  input keyevent` with Android's KEYCODE_COPY, KEYCODE_PASTE and
+  KEYCODE_CUT (`shell_keycode`, `files::key` in the files' quick lane: it
+  returns once the focused window's key was dispatched). Committed text (`van_vm_text()`, an input method's): ASCII characters of
   the US layout as key presses (Shift around the shifted ones; one stroke
   at a time, the next once the guest's driver passed the last one's events
   on to evdev and 16 ms later: a burst overruns evdev's buffer of 64

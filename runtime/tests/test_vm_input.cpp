@@ -5,7 +5,8 @@
 // against Android's own mapping back (TouchInputMapper: pixel = unit *
 // extent / (max + 1)); committed text to key strokes of the stock layout,
 // every one a key qwerty2.kl has, and everything else to paste; the keys
-// API 33 and 34's qwerty.kl lacks as their shortcuts; the
+// API 33 and 34's qwerty.kl lacks as their shortcuts (33's copy, paste and
+// cut as the shell's key codes); the
 // clip's turns (ClipGate): one change at a time, none sooner than the hold
 // after a paste key, from any thread.
 #include <chrono>
@@ -91,14 +92,23 @@ TEST(layout_events_of_the_older_layouts)
             CHECK((layout_events(code, true, api) == V{{code, true}}));
             CHECK((layout_events(code, false, api) == V{{code, false}}));
         }
-    // API 33 and 34 (their qwerty.kl): the shortcuts, modifier first down
-    // and last up
+    // API 34 (its qwerty.kl): the shortcuts, modifier first down and last
+    // up; API 33 (no Ctrl in its qwerty.kl): no event for copy, paste and
+    // cut, which its shell injects, and the caret's shortcuts
+    CHECK(layout_events(kKeyCopy, true, 34) == (V{{29, true}, {46, true}}));
+    CHECK(layout_events(kKeyCopy, false, 34) == (V{{46, false}, {29, false}}));
+    CHECK(layout_events(kKeyPaste, true, 34) == (V{{29, true}, {47, true}}));
+    CHECK(layout_events(kKeyPaste, false, 34) == (V{{47, false}, {29, false}}));
+    CHECK(layout_events(kKeyCut, true, 34) == (V{{29, true}, {45, true}}));
+    for (uint16_t code : {kKeyCopy, kKeyPaste, kKeyCut})
+        for (bool down : {true, false}) CHECK(layout_events(code, down, 33).empty());
+    CHECK(shell_keycode(kKeyCut, 33) == 277);
+    CHECK(shell_keycode(kKeyCopy, 33) == 278);
+    CHECK(shell_keycode(kKeyPaste, 33) == 279);
+    for (int api : {34, 35, 36, 37})
+        for (uint16_t code : {kKeyCopy, kKeyPaste, kKeyCut}) CHECK(shell_keycode(code, api) == 0);
+    for (uint16_t code : {kKeyMoveHome, kKeyMoveEnd, uint16_t{30}, uint16_t{29}}) CHECK(shell_keycode(code, 33) == 0);
     for (int api : {33, 34}) {
-        CHECK(layout_events(kKeyCopy, true, api) == (V{{29, true}, {46, true}}));
-        CHECK(layout_events(kKeyCopy, false, api) == (V{{46, false}, {29, false}}));
-        CHECK(layout_events(kKeyPaste, true, api) == (V{{29, true}, {47, true}}));
-        CHECK(layout_events(kKeyPaste, false, api) == (V{{47, false}, {29, false}}));
-        CHECK(layout_events(kKeyCut, true, api) == (V{{29, true}, {45, true}}));
         CHECK(layout_events(kKeyMoveHome, true, api) == (V{{56, true}, {105, true}}));
         CHECK(layout_events(kKeyMoveEnd, false, api) == (V{{106, false}, {56, false}}));
         CHECK((layout_events(30, true, api) == V{{30, true}}));
@@ -112,6 +122,12 @@ TEST(layout_events_of_the_older_layouts)
         for (bool down : {true, false})
             for (const KeyEvent& e : layout_events(code, down, 34))
                 if (!(code == 585 || code == 111)) CHECK(older.count(e.code));
+    // and of API 33's, which has no Ctrl (29, 97) either
+    for (uint16_t gone : {29, 97}) CHECK(older.erase(gone) == 1);
+    for (uint16_t code : stock_keys())
+        for (bool down : {true, false})
+            for (const KeyEvent& e : layout_events(code, down, 33))
+                if (!(code == 585 || code == 111 || code == 29 || code == 97)) CHECK(older.count(e.code));
 }
 
 TEST(ascii_keys_us_layout)

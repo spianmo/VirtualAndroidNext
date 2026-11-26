@@ -43,6 +43,7 @@
 
 #include "adb_network.h"
 #include "android_host.h"
+#include "guest_files.h"
 #include "host_audio.h"
 #include "instance.h"
 #include "van/devices/virtio/input.h"
@@ -295,16 +296,25 @@ int with_runtime(Fn&& fn)
 }
 
 // A key as the guest's level lays the keyboard out (vm_input.h,
-// layout_events: the stock key, or the shortcut of the same action)
+// layout_events: the stock key, or the shortcut of the same action; a key
+// the layout cannot give at all, shell_keycode, through the guest's shell
+// at its press, outside the runtime's lock: it returns once dispatched)
 int key_event(uint32_t code, bool down)
 {
-    return with_runtime([&](Runtime& rt) {
+    int api_level = 0;
+    const int rc = with_runtime([&](Runtime& rt) {
         auto* kb = rt.board().keyboard();
         if (code > UINT16_MAX || !kb) return -1;
-        for (const vmi::KeyEvent& e : vmi::layout_events(static_cast<uint16_t>(code), down, rt.config().api_level))
+        api_level = rt.config().api_level;
+        for (const vmi::KeyEvent& e : vmi::layout_events(static_cast<uint16_t>(code), down, api_level))
             if (!kb->key(e.code, e.down)) return -1;
         return 0;
     });
+    if (rc != 0) return rc;
+    const int keycode = vmi::shell_keycode(static_cast<uint16_t>(code), api_level);
+    if (!keycode || !down) return 0;
+    std::string why;
+    return android::files::key(keycode, &why) ? 0 : -1;
 }
 
 int key_press(const vmi::KeyStroke& k)

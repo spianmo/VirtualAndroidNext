@@ -114,6 +114,7 @@ std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level)
     // input-event-codes.h
     constexpr uint16_t kLeftCtrl = 29, kLeftAlt = 56, kC = 46, kV = 47, kX = 45, kLeft = 105, kRight = 106;
     if (api_level != 33 && api_level != 34) return {{code, down}};
+    if (shell_keycode(code, api_level)) return {};
     uint16_t modifier = 0, key = 0;
     switch (code) {
     case kKeyCopy: modifier = kLeftCtrl; key = kC; break;
@@ -125,6 +126,17 @@ std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level)
     }
     if (down) return {{modifier, true}, {key, true}};
     return {{key, false}, {modifier, false}};
+}
+
+int shell_keycode(uint16_t code, int api_level)
+{
+    if (api_level != 33) return 0;
+    switch (code) {
+    case kKeyCut: return 277;
+    case kKeyCopy: return 278;
+    case kKeyPaste: return 279;
+    default: return 0;
+    }
 }
 
 std::unique_lock<std::mutex> ClipGate::turn()

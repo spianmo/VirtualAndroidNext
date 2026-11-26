@@ -92,7 +92,8 @@ kernel's own `tools/bootconfig`.
   33 to 35 have no radio HAL on the modem port (no virtual SIM, no calls)
   and no UWB port, and show Android's keyboard beside a hardware keyboard
   by their own default; 33 and 34 lay the virtio keyboard out without the
-  copy, paste, cut and caret keys (the runtime sends their shortcuts) and
+  copy, paste, cut and caret keys (the runtime sends their shortcuts; 33
+  has no Ctrl either: its copy, paste and cut through its shell) and
   name the vendor's `ranchu` Vulkan driver themselves.
 
 ## Licences

@@ -1278,6 +1278,14 @@ bool make_dir(const std::string& path_in, std::string* why)
     return run(op, "mkdir -- " + quote(path), nullptr, why);
 }
 
+bool key(int keycode, std::string* why)
+{
+    if (keycode <= 0) return fail("not an Android key code", why);
+    Op op(Lane::Quick, nullptr, why);
+    if (!op.held()) return false;
+    return run(op, "cmd input keyevent " + std::to_string(keycode), nullptr, why);
+}
+
 bool rename(const std::string& from_in, const std::string& to_in, std::string* why)
 {
     std::string from, to;
