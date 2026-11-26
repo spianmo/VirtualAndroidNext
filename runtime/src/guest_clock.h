@@ -24,6 +24,15 @@
 // of the continuous clock less the monotonic one since start() is the
 // system's sleep, accounted in steps of at least kSleep. It is suspended
 // time the guest's monotonic clock already leaves out.
+//
+// A pause of the guest (van_kernel_host_pause(): every vCPU parked) is
+// suspended time too, as a device's suspend to RAM is: from pause() the
+// clock stands still (no gap is looked for, a reader gets the time of the
+// pause), and unpause() adds the host time since pause() to the gaps
+// (offset_), as one known suspension, so the kernel's boot and real-time
+// clocks gain it and its monotonic clock does not. A suspension of the
+// process during the pause is in that time, not counted again; the
+// system's sleep during it is the continuous clock's, as always.
 #pragma once
 
 #include <atomic>
@@ -80,9 +89,49 @@ public:
         last_.store(host_(), std::memory_order_release);
     }
 
+    // The guest's time stands still from now on (the guest is paused); a
+    // second call does nothing
+    void pause()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (paused_.load(std::memory_order_relaxed)) return;
+        const uint64_t h = host_();
+        paused_at_ = h;
+        // the time of the pause: what readers get until unpause()
+        const uint64_t g = h - offset_.load(std::memory_order_acquire);
+        uint64_t f = floor_.load(std::memory_order_relaxed);
+        while (g > f && !floor_.compare_exchange_weak(f, g, std::memory_order_relaxed)) {
+        }
+        paused_.store(true, std::memory_order_release);
+    }
+
+    // The pause is over: its host time is suspended time (the guest's
+    // clock goes on from the time of the pause); the ns added, 0 when not
+    // paused
+    uint64_t unpause()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!paused_.load(std::memory_order_relaxed)) return 0;
+        const uint64_t h = host_();
+        const uint64_t ns = h > paused_at_ ? h - paused_at_ : 0;
+        offset_.fetch_add(ns, std::memory_order_acq_rel);
+        pauses_.fetch_add(1, std::memory_order_relaxed);
+        paused_ns_.fetch_add(ns, std::memory_order_relaxed);
+        if (h > last_.load(std::memory_order_relaxed)) last_.store(h, std::memory_order_release);
+        paused_.store(false, std::memory_order_release);
+        return ns;
+    }
+
+    bool paused() const { return paused_.load(std::memory_order_acquire); }
+    // pauses that ended and their host time in all (in suspended())
+    uint64_t pauses() const { return pauses_.load(std::memory_order_relaxed); }
+    uint64_t paused_ns() const { return paused_ns_.load(std::memory_order_relaxed); }
+
     // The guest's time in ns (any thread)
     uint64_t now()
     {
+        // paused: the time of the pause (no gap is a suspension meanwhile)
+        if (paused_.load(std::memory_order_acquire)) return floor_.load(std::memory_order_relaxed);
         const uint64_t h = host_();
         uint64_t last = last_.load(std::memory_order_acquire);
         if (!started_.load(std::memory_order_acquire)) {
@@ -143,6 +192,8 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const uint64_t last = last_.load(std::memory_order_acquire);
+            // a pause began meanwhile: its unpause() accounts the time
+            if (paused_.load(std::memory_order_relaxed)) return;
             if (h > last && h - last > kGap) {
                 ns = h - last - kHeartbeat;
                 total = offset_.fetch_add(ns, std::memory_order_acq_rel) + ns + slept_.load(std::memory_order_relaxed);
@@ -177,6 +228,10 @@ private:
     std::atomic<uint64_t> floor_{0};   // the highest guest time returned
     std::atomic<uint64_t> suspensions_{0};
     std::atomic<bool> started_{false};
+    std::atomic<bool> paused_{false};  // pause() to unpause()
+    uint64_t paused_at_ = 0;           // the host time of pause() (mutex_)
+    std::atomic<uint64_t> pauses_{0};
+    std::atomic<uint64_t> paused_ns_{0};
     uint64_t sleep_base_ = 0;          // the system's sleep at start()
     std::atomic<uint64_t> slept_{0};   // the system's sleep accounted since
     std::atomic<uint64_t> sleeps_{0};
