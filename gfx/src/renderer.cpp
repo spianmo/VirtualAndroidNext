@@ -387,6 +387,25 @@ bool Renderer::read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint
     return true;
 }
 
+bool Renderer::update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420)
+{
+    // under the read lock, as a read: stop() waits for it before the
+    // renderer goes
+    std::lock_guard read_lock(read_mu_);
+    gfxstream::RendererPtr renderer;
+    {
+        std::lock_guard lock(mu_);
+        renderer = renderer_;
+    }
+    if (!renderer) return false;
+    const AndroidVirtioGpuOps* ops = renderer->getVirtioGpuOps();
+    // a YUV color buffer takes its framework format's bytes whatever the
+    // GL format says (the emulator's MediaHostRenderer passes RGBA too)
+    ops->update_color_buffer(handle, 0, 0, static_cast<int>(width), static_cast<int>(height), kGlRgba,
+                             kGlUnsignedByte, const_cast<uint8_t*>(i420));
+    return true;
+}
+
 int Renderer::read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
 {
     uint32_t w = width_.load(), h = height_.load();

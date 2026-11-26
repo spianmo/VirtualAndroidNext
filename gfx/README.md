@@ -285,6 +285,13 @@ Rules:
   (`present`, `van_gfx_read_screen()`); the surfaces follow the posted
   color buffers' size by themselves. The renderer, its threads and its
   surfaces stay.
+- `van_gfx_update_color_buffer(handle, width, height, i420, size)` (optional,
+  by `dlsym()`) writes a host video decoder's picture, tight I420, into the
+  guest's YUV_420_888 color buffer (the image's `c2.goldfish` decoders on
+  the host's decoders, services/README.md, Host media codecs) through
+  gfxstream's `update_color_buffer`, which converts it as the guest's own
+  YUV uploads; any thread but the library's callbacks, without the pipe
+  lock, serialised with the readbacks.
 - Environment: on Linux `van_gfx_init()` sets `ANDROID_EMU_HEADLESS=1`
   unless it is already 1, and `EGL_PLATFORM=surfaceless` unless
   `EGL_PLATFORM` is set. `setenv()` races `getenv()` on other threads: call
@@ -385,6 +392,7 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
+| `gfx-update-color-buffer-yuv` | integration | `van_gfx_update_color_buffer()` into a YUV_420_888 color buffer (`rcCreateColorBufferDMA` with framework format 2): `rcReadColorBuffer` reads white where Y was 235 and black where it was 16; a zero handle, no pixels, a short size, an oversized width and a stopped renderer are refused |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
 | `gfx-environment` | integration | with `ANDROID_EMU_HEADLESS` and `EGL_PLATFORM` already set, `van_gfx_init()` leaves the environment untouched |

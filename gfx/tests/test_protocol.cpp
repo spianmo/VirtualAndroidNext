@@ -65,6 +65,7 @@ struct Api {
     VanGfxTeardownFn teardown = nullptr;
     VanGfxWritePngFn write_png = nullptr;
     VanGfxSetDisplayFn set_display = nullptr;
+    VanGfxUpdateColorBufferFn update_color_buffer = nullptr;
 } g_api;
 
 bool load_api()
@@ -82,8 +83,10 @@ bool load_api()
     g_api.teardown = reinterpret_cast<VanGfxTeardownFn>(dlsym(h, "van_gfx_teardown"));
     g_api.write_png = reinterpret_cast<VanGfxWritePngFn>(dlsym(h, "van_gfx_write_png"));
     g_api.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(h, "van_gfx_set_display"));
+    g_api.update_color_buffer =
+        reinterpret_cast<VanGfxUpdateColorBufferFn>(dlsym(h, "van_gfx_update_color_buffer"));
     if (!g_api.init || !g_api.register_services || !g_api.get_info || !g_api.read_screen ||
-        !g_api.teardown || !g_api.write_png || !g_api.set_display) {
+        !g_api.teardown || !g_api.write_png || !g_api.set_display || !g_api.update_color_buffer) {
         return false;
     }
     // Nothing but the C API may be exported by libvan_gfx itself (dlsym also
@@ -501,6 +504,7 @@ enum : uint32_t {
     OP_rcDestroySyncKHR = 10032,
     OP_rcSetPuid = 10033,
     OP_rcUpdateColorBufferDMA = 10034,
+    OP_rcCreateColorBufferDMA = 10035,
     OP_rcReadColorBufferDMA = 10064,
     OP_glAttachShader = 2049,
     OP_glBindBuffer = 2051,
@@ -1264,6 +1268,51 @@ TEST(display)
     proc.close();
     CHECK(g_api.teardown(10000) == 0);
     CHECK(g_api.set_display(kW, kH, kDpi) == -1);  // no renderer
+}
+
+// A host video decoder's picture (van_gfx_update_color_buffer()) in the
+// guest's YUV_420_888 color buffer (gralloc's buffer for a decoder's
+// output): I420 converted to RGBA as the guest's own YUV uploads are.
+TEST(update_color_buffer_yuv)
+{
+    constexpr uint32_t kYw = 64, kYh = 32;
+    constexpr int kFrameworkYuv420888 = 2;
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, open_process(proc));
+    const uint32_t cb = gl.call(OP_rcCreateColorBufferDMA, {kYw, kYh, GL_RGBA, kFrameworkYuv420888}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    // left half white (Y 235), right half black (Y 16), neutral chroma
+    std::vector<uint8_t> i420(size_t{kYw} * kYh * 3 / 2, 128);
+    for (uint32_t y = 0; y < kYh; y++) {
+        for (uint32_t x = 0; x < kYw; x++) i420[size_t{y} * kYw + x] = x < kYw / 2 ? 235 : 16;
+    }
+    CHECK(g_api.update_color_buffer(cb, kYw, kYh, i420.data(), i420.size()) == 0);
+    const std::vector<uint8_t> rgba = gl.read_color_buffer(cb, kYw, kYh);
+    REQUIRE(rgba.size() == size_t{kYw} * kYh * 4);
+    const auto px = [&](uint32_t x, uint32_t y, int c) { return int(rgba[(size_t{y} * kYw + x) * 4 + c]); };
+    std::printf("update_color_buffer: left %d %d %d, right %d %d %d\n", px(8, 16, 0), px(8, 16, 1), px(8, 16, 2),
+                px(56, 16, 0), px(56, 16, 1), px(56, 16, 2));
+    for (int c = 0; c < 3; c++) {
+        CHECK(px(8, 16, c) >= 240);
+        CHECK(px(56, 16, c) <= 15);
+    }
+    // bad arguments: refused before the renderer
+    CHECK(g_api.update_color_buffer(0, kYw, kYh, i420.data(), i420.size()) == -1);
+    CHECK(g_api.update_color_buffer(cb, kYw, kYh, nullptr, i420.size()) == -1);
+    CHECK(g_api.update_color_buffer(cb, kYw, kYh, i420.data(), i420.size() - 1) == -1);
+    CHECK(g_api.update_color_buffer(cb, VAN_GFX_MAX_DISPLAY + 1, kYh, i420.data(), i420.size()) == -1);
+    ref.close();
+    (void)gl.renderer_version();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(10000) == 0);
+    CHECK(g_api.update_color_buffer(cb, kYw, kYh, i420.data(), i420.size()) == -1);  // no renderer
 }
 
 TEST(teardown_open)

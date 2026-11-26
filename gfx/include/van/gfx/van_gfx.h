@@ -227,6 +227,18 @@ int van_gfx_write_png(const char *path, const uint8_t *rgba, uint32_t width, uin
  * the pipe lock. */
 int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi);
 
+/* Writes a tight I420 image (width x height of Y, then width / 2 by
+ * height / 2 of U and of V: size at least that) into the color buffer
+ * `handle`, a guest YUV_420_888 buffer (a guest video decoder's output on the
+ * host's decoders), converted as the renderer converts the guest's own YUV
+ * uploads; returns once the color buffer holds it. width and height at most
+ * VAN_GFX_MAX_DISPLAY. 0 on success, -1 for a bad argument or without a
+ * renderer (an unknown handle is logged by the renderer, not reported).
+ * Optional: resolve it with dlsym(). Any thread except the library's
+ * callbacks, without the pipe lock. */
+int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t *i420,
+                                size_t size);
+
 typedef int (*VanGfxInitFn)(const VanGfxConfig *);
 typedef int (*VanGfxRegisterPipeServicesFn)(void);
 typedef int (*VanGfxGetInfoFn)(VanGfxInfo *);
@@ -234,6 +246,7 @@ typedef int (*VanGfxReadScreenFn)(uint8_t *, size_t, uint32_t *, uint32_t *);
 typedef int (*VanGfxTeardownFn)(uint32_t);
 typedef int (*VanGfxWritePngFn)(const char *, const uint8_t *, uint32_t, uint32_t, uint32_t);
 typedef int (*VanGfxSetDisplayFn)(uint32_t, uint32_t, uint32_t);
+typedef int (*VanGfxUpdateColorBufferFn)(uint32_t, uint32_t, uint32_t, const uint8_t *, size_t);
 
 #ifdef __cplusplus
 }
