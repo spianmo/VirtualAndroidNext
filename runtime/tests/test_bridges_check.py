@@ -289,6 +289,29 @@ BluetoothManagerService:
   mQuietEnable:false
 """
 
+# dumpsys bluetooth_manager and the adapter's states of API 33-36
+BT_STATUS_OLD = """Bluetooth Status
+  enabled: true
+  state: {state}
+  address: XX:XX:XX:XX:71:13
+  name: Android SDK built for arm64
+
+Bluetooth crashed {crashed} times
+
+0 BLE apps registered
+
+BluetoothManagerService:
+  mEnable:{enable}
+  mQuietEnable:false
+"""
+
+BT_LOG_OLD = """11-26 22:33:57.826  1032  1032 I AdapterState: OFF : entered 
+11-26 22:33:58.274  1032  1032 I AdapterState: BLE_TURNING_ON : entered 
+11-26 22:33:58.700  1032  1032 I AdapterState: BLE_ON : entered 
+11-26 22:33:58.710  1032  1032 I AdapterState: TURNING_ON : entered 
+11-26 22:33:59.020  1032  1032 I AdapterState: ON : entered 
+"""
+
 BT_LOG = """11-24 02:24:21.508  1181  1181 I BluetoothAdapterState: OFF : State entered
 11-24 02:24:23.438  1181  1181 I BluetoothAdapterState: BLE_TURNING_ON : State entered
 11-24 02:24:23.893  1181  1181 I BluetoothAdapterState: BLE_ON : State entered
@@ -786,10 +809,16 @@ def main() -> int:
         expect("bluetooth off", 1, ["bluetooth-on", bt("bt-off.txt", "OFF", "false")], "not on")
         expect("bluetooth crashed", 1, ["bluetooth-on", bt("bt-crashed.txt", crashed=1)], "crashed 1 times")
         expect("bluetooth: no status", 1, ["bluetooth-on", write(d, "bt-none.txt", "")])
+        expect("bluetooth on (API 33-36)", 0, ["bluetooth-on", write(d, "bt-on-old.txt", BT_STATUS_OLD.format(
+            state="ON", enable="true", crashed=0))], "State ON, mEnable true, crashed 0 times")
+        expect("bluetooth off (API 33-36)", 1, ["bluetooth-on", write(d, "bt-off-old.txt", BT_STATUS_OLD.format(
+            state="OFF", enable="true", crashed=0))], "State OFF")
         bt_log = write(d, "bt-log.txt", BT_LOG.format(on="24.432 ", scan_end="41.197"))
         no_mult = write(d, "props-nomult.txt", "[ro.build.version.sdk]: [37]\n")
         expect("bluetooth enable", 0, ["bluetooth-enable", bt_log, no_mult],
                "BLE 0.455 s, profiles 0.488 s; the stack's limit 4 s each, the least margin 3.512 s")
+        expect("bluetooth enable (API 33-36)", 0, ["bluetooth-enable", write(d, "bt-log-old.txt", BT_LOG_OLD), no_mult],
+               "BLE 0.426 s, profiles 0.310 s; the stack's limit 4 s each")
         slow = write(d, "bt-slow.txt", BT_LOG.format(on="32.610 ", scan_end="41.197"))
         expect("bluetooth enable over 4 s", 1, ["bluetooth-enable", slow, no_mult], "took 8.666 s, over the stack's 4 s")
         mult = write(d, "props-mult.txt", "[ro.hw_timeout_multiplier]: [20]\n")

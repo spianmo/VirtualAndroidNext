@@ -1182,9 +1182,11 @@ def bt_start_limit(props: str) -> float:
 
 
 def bt_status(text: str) -> tuple[str | None, str | None, int | None]:
-    """dumpsys bluetooth_manager: State, mEnable, crash count"""
-    status = text.split("Bluetooth Status:", 1)
-    state = re.search(r"^\s+State:\s+(\S+)", status[1], re.M) if len(status) == 2 else None
+    """dumpsys bluetooth_manager: State, mEnable, crash count (API 37's
+    "Bluetooth Status:" with "State:", or API 33-36's "Bluetooth Status"
+    with "state:")"""
+    status = re.split(r"^Bluetooth Status:?$", text, maxsplit=1, flags=re.M)
+    state = re.search(r"^\s+[Ss]tate:\s+(\S+)", status[1], re.M) if len(status) == 2 else None
     enable = re.search(r"^\s+mEnable:(\w+)", text, re.M)
     crashed = re.search(r"^Bluetooth crashed (\d+) times", text, re.M)
     return (state.group(1) if state else None, enable.group(1) if enable else None,
@@ -1205,9 +1207,11 @@ def check_bluetooth_enable(logcat: str, props: str) -> int:
     entered = []
     timeouts = []
     for line in read_text(logcat).splitlines():
-        if "BluetoothAdapterState" not in line:
+        # API 37: "BluetoothAdapterState: ON : State entered"; 33-36:
+        # "AdapterState: ON : entered"
+        if not re.search(r"\b(Bluetooth)?AdapterState\s*:", line):
             continue
-        m = re.search(r"BluetoothAdapterState: (\w+) : State entered", line)
+        m = re.search(r"\b(?:Bluetooth)?AdapterState\s*: (\w+) : (?:State )?entered", line)
         t = logcat_time(line)
         if m and t is not None:
             entered.append((t, m.group(1)))
