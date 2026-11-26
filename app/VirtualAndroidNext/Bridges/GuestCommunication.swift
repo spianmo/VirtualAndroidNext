@@ -2,25 +2,26 @@
 //
 // Android's conversations as iOS's communication notifications (README.md,
 // Host bridges, Notifications; Signing): a copy of a MessagingStyle
-// notification whose sender has an avatar (or whose group has an icon)
-// shows the sender's name and avatar on the left, a group's name and icon,
-// as a messages app's notification does, this app's icon a badge on it.
-// GuestCommunication (pure, unit tested) is that look of a copy: the
-// sender, the group's other senders, the group's name and icon, the
-// conversation's identifier, the title, subtitle and body, and a big
-// picture alone as the attachment (an icon that is the person's or the
-// app's is not repeated on the right); its intent() is the incoming
-// INSendMessageIntent (an INPerson for the sender with the avatar as
-// INImage(imageData:), the other senders as recipients, the group's name
-// as speakableGroupName with the group's icon set for it).
-// GuestCommunicationDelivery decides at run time: with the build's
-// capability (Info.plist VANCommunicationNotifications, from the build
-// setting VAN_COMMUNICATION_NOTIFICATIONS) the interaction is donated
+// notification whose sender has an avatar (or whose group has a title and
+// an icon) shows the sender's name and avatar on the left, a group's name
+// and icon, as a messages app's notification does, this app's icon a badge
+// on it. GuestCommunication (pure, unit tested) is that look of a copy: the
+// sender, a titled group's recipients (the user and its other senders),
+// the group's name and icon, the conversation's identifier, the title,
+// subtitle and body, and a big picture alone as the attachment (an icon
+// that is the person's or the app's is not repeated on the right); its
+// intent() is the incoming INSendMessageIntent (an INPerson for the sender
+// with the avatar as INImage(imageData:), the recipients, the group's name
+// as speakableGroupName with the group's icon set for it; never the
+// message). GuestCommunicationDelivery decides at run time: with the
+// build's capability (Info.plist VANCommunicationNotifications, from the
+// build setting VAN_COMMUNICATION_NOTIFICATIONS) the interaction is donated
 // (INInteraction, incoming) and the content updated from the intent
 // (UNNotificationContent.updating(from:)); the setting off, a copy without
 // the look, a failed donation or a refused update: the copy as the others
-// (today's content, its image attached). Its path, never a name or the
-// content, goes to the session log.
+// (today's content, its image attached). A removed copy's donations are
+// deleted, and all of the app's at its launch. Its path, never a name or
+// the content, goes to the session log.
 import Foundation
 #if canImport(Intents)
 import Intents
@@ -29,28 +30,33 @@ import Intents
 import UserNotifications
 #endif
 
-/// The communication look of one copy (built from a conversation with an avatar or a group's icon)
+/// The communication look of one copy (built from a conversation with an
+/// avatar or a titled group's icon: an image on the left)
 struct GuestCommunication: Equatable, Sendable {
-    /// One person of the conversation: the name, a stable handle, the avatar's bytes (PNG; nil: none)
+    /// One person of the conversation: the name, a stable handle, the
+    /// avatar's bytes (PNG; nil: none); the user (isMe) has no name
     struct Person: Equatable, Sendable {
         var name: String
         var handle: String
         var image: Data?
+        var isMe = false
     }
 
     var sender: Person
-    /// A group's other senders (never the user: iOS adds the user)
+    /// A titled group's recipients: the user, then its other senders (the
+    /// sender where there is no other: iOS takes an intent with two
+    /// recipients or more as a group's); none otherwise
     var recipients: [Person]
-    /// A group's name (nil: one-to-one, or a group without a title)
+    /// A group's name (nil: one-to-one, or a group without a title, which
+    /// goes as its sender's message)
     var groupName: String?
-    /// A group's icon (PNG; nil: none)
+    /// A titled group's icon (PNG; nil: none)
     var groupImage: Data?
+    /// Android's group flag
     var isGroup: Bool
     /// The same for each message of the conversation: the package and
     /// Android's id of it (its shortcut's), else its notification's key
     var conversationIdentifier: String
-    /// The message
-    var content: String
     var title: String
     var subtitle: String
     var body: String
@@ -58,29 +64,36 @@ struct GuestCommunication: Equatable, Sendable {
     var attachment: GuestNotificationImage?
 
     /// The look of a notification's copy: nil without a conversation, a
-    /// sender, or an avatar (a group's icon stands for it in a group)
+    /// sender, or an image for the left (the sender's avatar; a titled
+    /// group's icon stands for it)
     static func of(_ n: GuestNotification) -> GuestCommunication? {
-        guard let c = n.conversation, !c.sender.isEmpty, c.avatar != nil || (c.isGroup && c.groupIcon != nil)
-        else { return nil }
+        guard let c = n.conversation, !c.sender.isEmpty else { return nil }
+        let group = c.isGroup && !c.title.isEmpty ? c.title : nil
+        let groupImage = group == nil ? nil : c.groupIcon?.data
+        guard c.avatar != nil || groupImage != nil else { return nil }
         func person(_ name: String, _ image: Data? = nil) -> Person {
             Person(name: name, handle: n.package + "/" + name, image: image)
         }
+        let sender = person(c.sender, c.avatar?.data)
+        var recipients: [Person] = []
+        if group != nil {
+            // the user's handle has no "/": no sender's can be the same
+            let others = c.participants.filter { $0 != c.sender }.map { person($0) }
+            recipients = [Person(name: "", handle: n.package + "#me", isMe: true)] + (others.isEmpty ? [sender] : others)
+        }
         let app = n.app.isEmpty ? n.package : n.app
-        let group = c.isGroup && !c.title.isEmpty ? c.title : nil
-        return GuestCommunication(sender: person(c.sender, c.avatar?.data),
-                                  recipients: c.isGroup ? c.participants.filter { $0 != c.sender }.map { person($0) } : [],
-                                  groupName: group, groupImage: c.isGroup ? c.groupIcon?.data : nil, isGroup: c.isGroup,
+        return GuestCommunication(sender: sender, recipients: recipients, groupName: group, groupImage: groupImage,
+                                  isGroup: c.isGroup,
                                   conversationIdentifier: n.package + "/" + (c.id.isEmpty ? n.key : c.id),
-                                  content: n.text,
                                   // a group's name and the sender, else the sender and the Android app's name
-                                  title: group ?? c.sender, subtitle: c.isGroup ? c.sender : app, body: n.text,
+                                  title: group ?? c.sender, subtitle: group == nil ? app : c.sender, body: n.text,
                                   attachment: n.image?.kind == .picture ? n.image : nil)
     }
 
     /// The session log's word for it: its shape, never a name
     var logName: String {
-        (isGroup ? "a group" : "one-to-one") + (sender.image == nil ? "" : ", its avatar")
-            + (groupImage == nil ? "" : ", the group's icon")
+        (groupName != nil ? "a group" : isGroup ? "a group without a title" : "one-to-one")
+            + (sender.image == nil ? "" : ", its avatar") + (groupImage == nil ? "" : ", the group's icon")
     }
 }
 
@@ -88,21 +101,23 @@ struct GuestCommunication: Equatable, Sendable {
 extension GuestCommunication {
     private static func inPerson(_ p: Person) -> INPerson {
         INPerson(personHandle: INPersonHandle(value: p.handle, type: .unknown), nameComponents: nil,
-                 displayName: p.name, image: p.image.map { INImage(imageData: $0) }, contactIdentifier: nil,
-                 customIdentifier: p.handle)
+                 displayName: p.name.isEmpty ? nil : p.name, image: p.image.map { INImage(imageData: $0) },
+                 contactIdentifier: nil, customIdentifier: p.handle, isMe: p.isMe,
+                 suggestionType: INPersonSuggestionType.none)
     }
 
-    /// The incoming message as iOS's intent: the sender with the avatar,
-    /// a group's other senders and name (its icon set for the name on iOS,
-    /// before the donation)
+    /// The incoming message as iOS's intent: the sender with the avatar, a
+    /// titled group's recipients and name (its icon set for the name on
+    /// iOS, before the donation); no content (iOS shows the copy's body:
+    /// the donation keeps no message)
     func intent() -> INSendMessageIntent {
         let i = INSendMessageIntent(recipients: recipients.isEmpty ? nil : recipients.map(Self.inPerson),
-                                    outgoingMessageType: .outgoingMessageText, content: content,
+                                    outgoingMessageType: .outgoingMessageText, content: nil,
                                     speakableGroupName: groupName.map { INSpeakableString(spokenPhrase: $0) },
                                     conversationIdentifier: conversationIdentifier, serviceName: nil,
                                     sender: Self.inPerson(sender), attachments: nil)
 #if os(iOS)
-        if let groupImage, groupName != nil {
+        if let groupImage {
             i.setImage(INImage(imageData: groupImage), forParameterNamed: \.speakableGroupName)
         }
 #endif
@@ -122,6 +137,10 @@ struct GuestCommunicationDelivery: @unchecked Sendable {
     var donate: (INInteraction, @escaping @Sendable ((any Error)?) -> Void) -> Void
     /// The content updated from the intent (UNNotificationContent.updating(from:))
     var update: (UNNotificationContent, INSendMessageIntent) throws -> UNNotificationContent
+    /// The interactions donated with these identifiers deleted (INInteraction.delete(with:))
+    var forget: @Sendable ([String]) -> Void
+    /// Every interaction the app donated deleted (INInteraction.deleteAll)
+    var forgetAll: @Sendable () -> Void
 
     /// The path a copy took
     enum Path: Equatable, Sendable {
@@ -138,11 +157,13 @@ struct GuestCommunicationDelivery: @unchecked Sendable {
         }
     }
 
-    /// iOS's: the build's setting, INInteraction.donate, updating(from:)
+    /// iOS's: the build's setting, INInteraction.donate, updating(from:), the deletions
     static func system(bundle: Bundle = .main) -> GuestCommunicationDelivery {
         GuestCommunicationDelivery(enabled: buildSetting(bundle),
                                    donate: { interaction, done in interaction.donate(completion: done) },
-                                   update: { content, intent in try content.updating(from: intent) })
+                                   update: { content, intent in try content.updating(from: intent) },
+                                   forget: { ids in INInteraction.delete(with: ids, completion: nil) },
+                                   forgetAll: { INInteraction.deleteAll(completion: nil) })
     }
 
     /// The build's setting, read from the app's Info.plist
@@ -154,6 +175,13 @@ struct GuestCommunicationDelivery: @unchecked Sendable {
     static func describe(_ error: any Error) -> String {
         let e = error as NSError
         return "\(e.domain) \(e.code)"
+    }
+
+    /// The copies with these identifiers are gone (removed, or removed
+    /// before their content was ready): their donations deleted (a build
+    /// with the setting off donates none)
+    func removed(_ identifiers: [String]) {
+        if enabled, !identifiers.isEmpty { forget(identifiers) }
     }
 
     /// Values for the completion handlers (a struct of their own: a
@@ -170,8 +198,9 @@ struct GuestCommunicationDelivery: @unchecked Sendable {
     /// The content of the request's copy and its path: plain, the
     /// others' content (with its image attached); with the look, its
     /// title, subtitle and body and a big picture alone attached (plain's
-    /// attachment where that is it), donated, then updated from the intent.
-    /// done runs once, on the donation's queue (at once without one).
+    /// attachment where that is it), donated (the copy's identifier),
+    /// then updated from the intent. done runs once, on the donation's
+    /// queue (at once without one).
     func content(for r: GuestNotificationRequest, plain: UNMutableNotificationContent,
                  done: @escaping @Sendable (UNNotificationContent, Path) -> Void) {
         let today = Plain(content: plain)

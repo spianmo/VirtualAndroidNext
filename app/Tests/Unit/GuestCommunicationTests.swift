@@ -3,16 +3,21 @@
 // Android's conversations as iOS's communication notifications
 // (VirtualAndroidNext/Bridges/GuestCommunication.swift; README.md, Host
 // bridges, Notifications) without a guest or iOS's centre: the look of a
-// copy (one-to-one and a group: the sender with the avatar, the group's
-// name, icon and other senders, the title, subtitle and body, a big picture
-// alone attached; none without an avatar or a sender), the intent and its
-// persons built from it, the model's requests carrying it (its avatar part
+// copy (one-to-one and a group: the sender with the avatar, a titled
+// group's name, icon and recipients, the user and the other senders, at
+// least two; an untitled group as its sender's message; the title,
+// subtitle and body, a big picture alone attached; none without an image
+// for the left or a sender), the intent and its persons built from it,
+// without the message, the model's requests carrying it (its avatar part
 // of the content), van_vm_notification's conversation fields as events
-// (none without the struct's fields), and the delivery's paths: the build's
+// (none without the struct's fields), the delivery's paths: the build's
 // setting off, a copy without the look, a failed donation and a refused
 // update each give today's content; a donation and an update the
 // communication content, donated as incoming with the conversation's
-// identifier; the log's words without a name.
+// identifier; the log's words without a name; a removed copy's donations
+// deleted (with the setting on), and the centre's adds on their way
+// (GuestNotificationAdds: posted as the latest, dropped when superseded or
+// removed, the removed one's donations deleted).
 import Foundation
 import Intents
 import UserNotifications
@@ -59,7 +64,6 @@ final class GuestCommunicationTests: XCTestCase {
         XCTAssertEqual(look.title, "Ann")
         XCTAssertEqual(look.subtitle, "Chat")
         XCTAssertEqual(look.body, "Hi there")
-        XCTAssertEqual(look.content, "Hi there")
         // the large icon (a person's picture) is not repeated on the right
         XCTAssertNil(look.attachment)
         XCTAssertEqual(look.logName, "one-to-one, its avatar")
@@ -80,9 +84,11 @@ final class GuestCommunicationTests: XCTestCase {
         XCTAssertTrue(look.isGroup)
         XCTAssertEqual(look.sender.name, "Bob")
         XCTAssertEqual(look.sender.image, image("b1", kind: .sender).data)
-        // the other senders, the sender not among them, no images
-        XCTAssertEqual(look.recipients.map(\.name), ["Cara", "Dan"])
-        XCTAssertEqual(look.recipients.map(\.handle), ["com.example.chat/Cara", "com.example.chat/Dan"])
+        // the user, then the other senders, the sender not among them, no images
+        XCTAssertEqual(look.recipients.map(\.name), ["", "Cara", "Dan"])
+        XCTAssertEqual(look.recipients.map(\.isMe), [true, false, false])
+        XCTAssertEqual(look.recipients.map(\.handle),
+                       ["com.example.chat#me", "com.example.chat/Cara", "com.example.chat/Dan"])
         XCTAssertTrue(look.recipients.allSatisfy { $0.image == nil })
         XCTAssertEqual(look.groupName, "Team")
         XCTAssertEqual(look.groupImage, image("g1", kind: .large).data)
@@ -95,10 +101,15 @@ final class GuestCommunicationTests: XCTestCase {
         // the group's icon stands for a missing avatar
         XCTAssertNotNil(GuestCommunication.of(group(avatar: false)))
         XCTAssertNotNil(GuestCommunication.of(group(icon: false)))
-        // a group without a title: no group name, the sender the title
+        // a group without a title: its sender's message (no group name, no
+        // recipients, no group icon; the sender, then the app's name)
         let untitled = try XCTUnwrap(GuestCommunication.of(group(title: "")))
         XCTAssertNil(untitled.groupName)
+        XCTAssertNil(untitled.groupImage)
+        XCTAssertEqual(untitled.recipients, [])
         XCTAssertEqual(untitled.title, "Bob")
+        XCTAssertEqual(untitled.subtitle, "Chat")
+        XCTAssertEqual(untitled.logName, "a group without a title, its avatar")
     }
 
     func testNoLookWithoutASenderOrAnAvatar() {
@@ -120,11 +131,12 @@ final class GuestCommunicationTests: XCTestCase {
         XCTAssertEqual(i.sender?.personHandle?.type, .unknown)
         XCTAssertEqual(i.sender?.customIdentifier, "com.example.chat/Ann")
         XCTAssertNotNil(i.sender?.image)
-        // the user is never a recipient: iOS adds the user
+        // one-to-one: no recipients, no group
         XCTAssertNil(i.recipients)
         XCTAssertNil(i.speakableGroupName)
         XCTAssertEqual(i.conversationIdentifier, "com.example.chat/c-1")
-        XCTAssertEqual(i.content, "Hi there")
+        // the message is the copy's body, never the donation's
+        XCTAssertNil(i.content)
         XCTAssertEqual(i.outgoingMessageType, .outgoingMessageText)
         XCTAssertNil(i.serviceName)
     }
@@ -133,11 +145,61 @@ final class GuestCommunicationTests: XCTestCase {
         let i = try XCTUnwrap(GuestCommunication.of(group())).intent()
         XCTAssertEqual(i.sender?.displayName, "Bob")
         XCTAssertNotNil(i.sender?.image)
-        XCTAssertEqual(i.recipients?.map(\.displayName), ["Cara", "Dan"])
-        XCTAssertEqual(i.recipients?.map { $0.personHandle?.value }, ["com.example.chat/Cara", "com.example.chat/Dan"])
+        XCTAssertFalse(i.sender?.isMe ?? true)
+        // the user first (no name, a handle no sender has), then the other senders
+        XCTAssertEqual(i.recipients?.map(\.isMe), [true, false, false])
+        XCTAssertEqual(i.recipients?.map { $0.personHandle?.value },
+                       ["com.example.chat#me", "com.example.chat/Cara", "com.example.chat/Dan"])
+        XCTAssertEqual(i.recipients?.dropFirst().map(\.displayName), ["Cara", "Dan"])
         XCTAssertTrue(i.recipients?.allSatisfy { $0.image == nil } ?? false)
         XCTAssertEqual(i.speakableGroupName?.spokenPhrase, "Team")
-        XCTAssertEqual(i.content, "Yo")
+        XCTAssertNil(i.content)
+    }
+
+    // ---- an image on the left, a group as iOS takes one, no message in the donation ----
+
+    func testAnUntitledGroupWithOnlyItsIconGoesAsToday() {
+        // no group name to set the icon for and no avatar: the plain copy,
+        // its image (the icon) attached
+        XCTAssertNil(GuestCommunication.of(group(avatar: false, title: "")))
+        // every look shows an image on the left: the sender's avatar or a named group's icon
+        for avatar in [false, true] {
+            for icon in [false, true] {
+                for title in ["", "Team"] {
+                    guard let look = GuestCommunication.of(group(avatar: avatar, icon: icon, title: title)) else { continue }
+                    XCTAssertTrue(look.sender.image != nil || (look.groupName != nil && look.groupImage != nil),
+                                  "avatar \(avatar) icon \(icon) title '\(title)'")
+                }
+            }
+        }
+    }
+
+    func testAGroupsIntentHasTheUserAndTwoRecipientsOrMore() throws {
+        // iOS shows a group's name and icon only for two recipients or more
+        let i = try XCTUnwrap(GuestCommunication.of(group())).intent()
+        let all = try XCTUnwrap(i.recipients)
+        XCTAssertEqual(all.filter(\.isMe).count, 1)
+        XCTAssertEqual(all.filter { !$0.isMe }.map(\.displayName), ["Cara", "Dan"])
+        // only the sender spoke: the user and the sender
+        var only = group(avatar: false)
+        only.conversation?.participants = []
+        let j = try XCTUnwrap(GuestCommunication.of(only)).intent()
+        let two = try XCTUnwrap(j.recipients)
+        XCTAssertEqual(two.count, 2)
+        XCTAssertEqual(two.filter(\.isMe).count, 1)
+        XCTAssertEqual(two.filter { !$0.isMe }.map(\.displayName), ["Bob"])
+        XCTAssertEqual(j.speakableGroupName?.spokenPhrase, "Team")
+        // one other sender: the user and that one
+        only.conversation?.participants = ["Cara"]
+        XCTAssertEqual(try XCTUnwrap(GuestCommunication.of(only)).intent().recipients?.count, 2)
+        // one-to-one, and a group without a title (its sender's message): none
+        XCTAssertNil(try XCTUnwrap(GuestCommunication.of(oneToOne())).intent().recipients)
+        XCTAssertNil(try XCTUnwrap(GuestCommunication.of(group(title: ""))).intent().recipients)
+    }
+
+    func testTheDonationCarriesNoMessage() throws {
+        XCTAssertNil(try XCTUnwrap(GuestCommunication.of(oneToOne())).intent().content)
+        XCTAssertNil(try XCTUnwrap(GuestCommunication.of(group())).intent().content)
     }
 
     // ---- the model's requests ----
@@ -250,6 +312,8 @@ final class GuestCommunicationTests: XCTestCase {
     private final class Fake: @unchecked Sendable {
         var donated: [INInteraction] = []
         var updated: [UNNotificationContent] = []
+        var forgotten: [[String]] = []
+        var forgotAll = 0
         var donationError: (any Error)?
         var updateError: (any Error)?
 
@@ -261,6 +325,10 @@ final class GuestCommunicationTests: XCTestCase {
                 if let e = self.updateError { throw e }
                 self.updated.append(content)
                 return content
+            }, forget: { ids in
+                self.forgotten.append(ids)
+            }, forgetAll: {
+                self.forgotAll += 1
             })
         }
     }
@@ -346,7 +414,71 @@ final class GuestCommunicationTests: XCTestCase {
         let intent = try XCTUnwrap(i.intent as? INSendMessageIntent)
         XCTAssertEqual(intent.sender?.displayName, "Bob")
         XCTAssertEqual(intent.speakableGroupName?.spokenPhrase, "Team")
+        XCTAssertEqual(intent.recipients?.count, 3)
+        XCTAssertNil(intent.content)
         XCTAssertEqual(fake.updated.count, 1)
+        // nothing deleted while the copy is there
+        XCTAssertTrue(fake.forgotten.isEmpty)
+    }
+
+    func testAnUntitledGroupWithOnlyItsIconKeepsTodaysAttachment() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("van-comm-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let icon = image("g1", kind: .large)
+        let url = try icon.write(into: dir)
+        let attachment = try UNNotificationAttachment(identifier: GuestNotificationImage.attachmentIdentifier, url: url,
+                                                      options: [UNNotificationAttachmentOptionsTypeHintKey:
+                                                                icon.typeIdentifier])
+        let fake = Fake()
+        let (plain, out) = deliver(group(avatar: false, title: ""), fake.delivery(), attachments: [attachment])
+        XCTAssertEqual(out.path, .plain("not a conversation with an avatar"))
+        XCTAssertTrue(out.content === plain)
+        XCTAssertEqual(out.content?.attachments.count, 1)
+        XCTAssertTrue(fake.donated.isEmpty)
+    }
+
+    // ---- the donations' deletion ----
+
+    func testARemovedCopysDonationsAreDeleted() {
+        let fake = Fake()
+        let ids = [GuestNotificationModel.identifier("0|com.example.chat|1|null|10100")]
+        fake.delivery().removed(ids)
+        XCTAssertEqual(fake.forgotten, [ids])
+        // nothing to delete: no call
+        fake.delivery().removed([])
+        XCTAssertEqual(fake.forgotten.count, 1)
+        // a build with the setting off donates none
+        let off = Fake()
+        off.delivery(enabled: false).removed(ids)
+        XCTAssertTrue(off.forgotten.isEmpty)
+        XCTAssertEqual(off.forgotAll, 0)
+    }
+
+    func testTheCentresAddsOnTheirWay() {
+        var adds = GuestNotificationAdds()
+        let a = adds.add("van.notification.a")
+        XCTAssertEqual(adds.ready("van.notification.a", a), .post)
+        // a later add of the same copy: the earlier one superseded, posted or not
+        let b = adds.add("van.notification.a")
+        XCTAssertEqual(adds.ready("van.notification.a", a), .superseded)
+        XCTAssertEqual(adds.ready("van.notification.a", b), .post)
+        XCTAssertEqual(adds.ready("van.notification.a", b), .post)
+        // another copy is its own
+        let c = adds.add("van.notification.c")
+        XCTAssertEqual(adds.ready("van.notification.c", c), .post)
+        XCTAssertEqual(adds.count, 2)
+        // removed before its content was ready: removed (its donation deleted), the map bounded
+        adds.remove(["van.notification.a"])
+        XCTAssertEqual(adds.ready("van.notification.a", b), .removed)
+        XCTAssertEqual(adds.ready("van.notification.a", a), .removed)
+        XCTAssertEqual(adds.ready("van.notification.c", c), .post)
+        XCTAssertEqual(adds.count, 1)
+        // added again after its removal: the new add posts, the old ones superseded
+        let d = adds.add("van.notification.a")
+        XCTAssertEqual(adds.ready("van.notification.a", d), .post)
+        XCTAssertEqual(adds.ready("van.notification.a", b), .superseded)
+        adds.remove(["van.notification.a", "van.notification.c"])
+        XCTAssertEqual(adds.count, 0)
     }
 
     func testTheAttachmentOfACommunicationNotification() throws {

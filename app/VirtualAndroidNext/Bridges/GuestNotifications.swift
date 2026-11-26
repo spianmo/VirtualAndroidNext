@@ -21,9 +21,9 @@
 // goes as iOS's communication notification where the build has the
 // capability and iOS takes it (GuestCommunication.swift): the avatar on
 // the left, this app's icon a badge on it; else as the others, the left
-// icon this app's. GuestNotifications runs its actions on a notification
-// centre (iOS's, GuestSystemNotificationCenter, in the app; a fake in the
-// tests).
+// icon this app's; a removed copy's donations are deleted.
+// GuestNotifications runs its actions on a notification centre (iOS's,
+// GuestSystemNotificationCenter, in the app; a fake in the tests).
 import Foundation
 #if canImport(VanVM)
 import VanVM
@@ -443,6 +443,44 @@ struct GuestNotificationModel: Sendable {
     }
 }
 
+/// The copies on their way to iOS's centre (GuestSystemNotificationCenter,
+/// main queue), pure: each identifier's latest add until its removal. A
+/// copy whose content is ready goes to iOS only as its identifier's latest
+/// add; one a removal overtook (nothing of that identifier is in iOS's
+/// centre or on its way) is dropped and its donations deleted.
+struct GuestNotificationAdds: Sendable {
+    /// What becomes of an add whose content is ready
+    enum Ready: Equatable, Sendable {
+        case post
+        /// A later add of its identifier came (on its way or posted)
+        case superseded
+        /// Its identifier was removed meanwhile
+        case removed
+    }
+
+    private var latest: [String: UInt64] = [:]
+    private var adds: UInt64 = 0
+
+    /// An add of the identifier: its number
+    mutating func add(_ identifier: String) -> UInt64 {
+        adds += 1
+        latest[identifier] = adds
+        return adds
+    }
+
+    mutating func remove(_ identifiers: [String]) {
+        for id in identifiers { latest[id] = nil }
+    }
+
+    func ready(_ identifier: String, _ number: UInt64) -> Ready {
+        guard let l = latest[identifier] else { return .removed }
+        return l == number ? .post : .superseded
+    }
+
+    /// The identifiers added and not removed
+    var count: Int { latest.count }
+}
+
 /// Where the requests go (main queue): iOS's notification centre in the
 /// app (GuestSystemNotificationCenter); a fake in the tests
 protocol GuestNotificationCenter: AnyObject {
@@ -550,15 +588,15 @@ final class GuestNotifications: @unchecked Sendable {
 /// delivered list: the on-device check) and the path it took. A copy goes
 /// to iOS on the main queue once its content is ready (a donation is
 /// asynchronous), unless a later add or a removal of its identifier came
-/// meanwhile (main queue: the latest add of each identifier still on its way)
+/// meanwhile (GuestNotificationAdds); a removed copy's donations are
+/// deleted, also those of one removed before its content was ready
 final class GuestSystemNotificationCenter: GuestNotificationCenter, @unchecked Sendable {
     /// A line for the session log (main queue)
     var onLog: (@MainActor @Sendable (String) -> Void)?
-    /// The communication path: the build's setting, iOS's donation and update
+    /// The communication path: the build's setting, iOS's donation, update and deletions
     let communication: GuestCommunicationDelivery
-    // main queue: each identifier's add on its way, by its number
-    private var pending: [String: UInt64] = [:]
-    private var adds: UInt64 = 0
+    // main queue
+    private var adds = GuestNotificationAdds()
 
     init(communication: GuestCommunicationDelivery = .system()) {
         self.communication = communication
@@ -587,21 +625,20 @@ final class GuestSystemNotificationCenter: GuestNotificationCenter, @unchecked S
         let written = file
         let notAttached = unattached
         let look = r.communication?.logName
-        adds += 1
-        let number = adds
-        pending[id] = number
+        let number = adds.add(id)
         communication.content(for: r, plain: c) { content, path in
             let kind = base + (content.attachments.isEmpty ? "" : ", with its image")
                 + (look.map { ", \($0): \(path.logName)" } ?? "")
             let request = Self.Plain(request: UNNotificationRequest(identifier: id, content: content, trigger: nil))
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    // a later add or a removal of the identifier came meanwhile
-                    guard self.pending[id] == number else {
+                    let ready = self.adds.ready(id, number)
+                    guard ready == .post else {
+                        // a later add or a removal of the identifier came meanwhile
                         if let written { try? FileManager.default.removeItem(at: written) }
+                        if ready == .removed { self.communication.removed([id]) }
                         return
                     }
-                    self.pending[id] = nil
                     Self.post(request.request, kind: kind, thread: thread, written: written, notAttached: notAttached,
                               log: log)
                 }
@@ -668,16 +705,19 @@ final class GuestSystemNotificationCenter: GuestNotificationCenter, @unchecked S
     }
 
     func remove(_ identifiers: [String]) {
-        for id in identifiers { pending[id] = nil }
+        adds.remove(identifiers)
+        communication.removed(identifiers)
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 
     /// The copies a run before this process left (Android's notifications
-    /// went with that run), and its images' files
-    static func removeAll() {
+    /// went with that run), its images' files and every donation of the
+    /// app (the conversations' interactions; it donates no other)
+    static func removeAll(communication: GuestCommunicationDelivery = .system()) {
         GuestNotificationImage.removeFiles()
+        communication.forgetAll()
         UNUserNotificationCenter.current().getDeliveredNotifications { list in
             let ids = list.map(\.request.identifier).filter { GuestNotificationModel.key(of: $0) != nil }
             if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }

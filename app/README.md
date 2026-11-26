@@ -201,17 +201,23 @@ a fake centre from another thread, the switch off by default with its
 plan only with iOS's permission, the `van_vm_host` of a plan and the
 card's line), `GuestCommunicationTests` (Android's conversations as
 communication notifications without iOS's centre: the look of a copy,
-one-to-one and a group, the sender with the avatar, the group's name,
-icon and other senders, the title, subtitle and body, a big picture alone
-attached, none without a sender or an avatar; the `INSendMessageIntent`
-and its persons built from it; the model's requests carrying it, its
-avatar and participants part of the content; `van_vm_notification`'s
-conversation fields as events, none without the struct's fields; the
-delivery's paths with a fake donation and update: the build's setting
-off, a copy without the look, a failed donation and a refused update
-each today's content, else the communication content donated as
-incoming with the conversation's identifier; the log's words without a
-name or the error's text; the setting off without the Info.plist key),
+one-to-one and a group, the sender with the avatar, a titled group's
+name, icon and recipients (the user and the other senders, at least
+two), an untitled group as its sender's message, the title, subtitle and
+body, a big picture alone attached, none without a sender or an image
+for the left (an untitled group with only its icon keeps today's
+attachment); the `INSendMessageIntent` and its persons built from it,
+without the message; the model's requests carrying it, its avatar and
+participants part of the content; `van_vm_notification`'s conversation
+fields as events, none without the struct's fields; the delivery's paths
+with a fake donation and update: the build's setting off, a copy without
+the look, a failed donation and a refused update each today's content,
+else the communication content donated as incoming with the
+conversation's identifier; the log's words without a name or the error's
+text; the setting off without the Info.plist key; a removed copy's
+donations deleted, none with the setting off; the centre's adds on their
+way, `GuestNotificationAdds`: the latest posted, an earlier one dropped,
+one removed meanwhile dropped with its donations deleted),
 `GuestFingerprintTests` (Face ID automatically's state machine: one
 prompt per request, only with the guest screen up and the app active, a
 request from the background asked once on the return, passed finger 1,
@@ -1348,29 +1354,40 @@ to the run in progress.
   Android's conversations (`MessagingStyle`: `van_vm_notification`'s
   conversation fields, the sender of the last message from another
   person, its avatar, the conversation's title, the group flag and icon,
-  the other senders; runtime/README.md, Host bridges) whose sender has an
-  avatar, or whose group has an icon, go as iOS's communication
-  notifications where the build has the capability
+  the other senders; runtime/README.md, Host bridges; CallStyle's caller
+  and other notifications' people are not read) whose sender has an
+  avatar, or whose group has a title and an icon, go as iOS's
+  communication notifications where the build has the capability
   (`VAN_COMMUNICATION_NOTIFICATIONS` `YES`, Signing; Info.plist
   `VANCommunicationNotifications`) and iOS takes them
   (`GuestCommunicationDelivery`, checked for each copy): an incoming
   `INSendMessageIntent` (the sender an `INPerson` with the avatar as
-  `INImage(imageData:)` and a handle of the package and name, a group's
-  other senders as recipients and its title as `speakableGroupName` with
-  the group's icon set for it, the conversation's identifier the package
-  and Android's shortcut id, else the key) donated in an `INInteraction`
-  (incoming, the copy's identifier, the conversation's group identifier),
-  then the copy's content `updating(from:)` the intent: the avatar on the
-  left with this app's icon as its badge, the title the sender (a group's
-  title in a group), the subtitle the Android app's name (the sender in a
+  `INImage(imageData:)` and a handle of the package and name; a titled
+  group's recipients the user, an `INPerson` with `isMe` and no name, and
+  its other senders, or the sender where none other spoke, since iOS
+  shows a group's name and icon only for two recipients or more, its
+  title as `speakableGroupName` with the group's icon set for it; an
+  untitled group as its sender's message, without recipients; no content:
+  the message is the copy's body alone; the conversation's identifier the
+  package and Android's shortcut id, else the key) donated in an
+  `INInteraction` (incoming, the copy's identifier, the conversation's
+  group identifier), then the copy's content `updating(from:)` the
+  intent: the avatar on the left with this app's icon as its badge (a
+  titled group's icon in a group), the title the sender (a group's title
+  in a group), the subtitle the Android app's name (the sender in a
   group), the body the message, a big picture alone attached (the large
   icon or the app's icon is not repeated on the right). The setting off,
-  a conversation without an avatar, a failed donation or a refused update
-  (each copy tries again): the copy as above, its image attached, the
-  left icon this app's. A copy goes to iOS's centre once its content is
-  ready (the donation is asynchronous), not when Android removed it or
-  sent newer content for it meanwhile. The donations stay with iOS as it keeps them
-  (its Siri settings of the app decide what it learns from them). In the
+  a conversation without an image for the left (no avatar, and no titled
+  group's icon), a failed donation or a refused update (each copy tries
+  again): the copy as above, its image attached, the left icon this
+  app's. A copy goes to iOS's centre once its content is ready (the
+  donation is asynchronous), not when Android removed it or sent newer
+  content for it meanwhile. A donation holds the conversation's names,
+  images and identifier, never the message; a removed copy's donations
+  are deleted (`INInteraction.delete(with:)` of its identifier, also for
+  a copy removed before its content was ready), and the app's launch
+  deletes all of the app's (`INInteraction.deleteAll`, with an earlier
+  process's copies). In the
   foreground on another tab
   a copy shows as a banner (`GuestNotificationTaps`, the app's one
   notification delegate, installed in the app's `init`:

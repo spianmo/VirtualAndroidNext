@@ -18,7 +18,7 @@ struct VirtualAndroidNextApp: App {
 #endif
         // taps of Android's notifications (before the launch ends, so a tap
         // that launched the app reaches it); an earlier process's copies
-        // are stale (its Android is gone)
+        // and its conversations' donations are stale (its Android is gone)
         GuestNotificationTaps.install()
         GuestSystemNotificationCenter.removeAll()
     }
