@@ -700,6 +700,7 @@ TEST(helper_state_from_the_dump)
 TEST(helper_commands)
 {
     CHECK(helper_state_command() == Guest::state_command());
+    CHECK(notification_helper_apk_sha256().size() == 64u);
     CHECK(helper_open_command("0123456789abcdef") ==
           "input keyevent KEYCODE_WAKEUP; am start -n org.virtualandroidnext.notifications/.OpenActivity --es "
           "ticket 0123456789abcdef 2>&1");

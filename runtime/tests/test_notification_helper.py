@@ -3,14 +3,18 @@
 """runtime-notification-helper: the notification helper's embedded APK
 (runtime/android/helpers/notification_helper_apk.inc, guest_notifications.h).
 
-The .inc is the generator's output of the current sources (their digest),
-its size and base64 agree, the APK holds the manifest, classes.dex and the
+The .inc is the generator's output of the current sources and generator
+(their digest, which a changed byte of build-helper.py changes), it names
+the pinned toolchain it was made with (a JDK 21's javac, build-tools 36.0.0,
+platforms/android-36; runtime/README.md names them too), its size, base64
+and APK SHA-256 constant agree, the APK holds the manifest, classes.dex and the
 resource table, each stored (the generator's rule) and the table 4-byte
 aligned, its APK Signature Scheme v2 block verifies with one certificate,
 AOSP's test key "testkey" (the verifier of test_haptics_overlay.py), the
 source manifest requests no permission and has no activity with an
 intent filter (so neither a launcher icon nor the "app details" one
-Android makes for an app that requests a permission without one), the APK's
+Android makes for an app that requests a permission and whose manifest
+enables a launcher activity), the APK's
 manifest names no uses-permission either, its table has both labels
 ("VirtualAndroid notifications" and the zh-rCN "VirtualAndroid 通知同步"), and the
 sources and guest_notifications.h name the same package, listener, activity,
@@ -25,6 +29,7 @@ import io
 import re
 import struct
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -60,10 +65,29 @@ def main() -> int:
     apk = base64.b64decode("".join(re.findall(r'^\s+"([A-Za-z0-9+/=]+)"', inc, re.M)))
     recorded = re.search(r"sources SHA-256\n// ([0-9a-f]{64})\.", inc)
     check(bool(recorded) and recorded.group(1) == gen.sources_digest(),
-          "the .inc is the generator's output of the current sources (build-helper.py)")
+          "the .inc is the generator's output of the current sources and build-helper.py")
+    # the digest covers the generator: one changed byte of it changes the digest
+    with tempfile.TemporaryDirectory(prefix="van-helper-test-") as t:
+        changed_gen = Path(t) / "build-helper.py"
+        data = bytearray((HELPERS / "build-helper.py").read_bytes())
+        data[-2] ^= 1
+        changed_gen.write_bytes(bytes(data))
+        check(gen.sources_digest(generator=changed_gen) != gen.sources_digest(),
+              "a changed byte of build-helper.py changes the sources' digest")
+    made = re.search(r"^// Made with javac (\d+)[^,\s]*, build-tools (\S+) and platforms/(android-\d+)\.$",
+                     inc, re.M)
+    check(bool(made) and made.groups() == (str(gen.JAVAC_MAJOR), gen.BUILD_TOOLS, gen.PLATFORM),
+          f"the .inc names its toolchain, the pinned one (javac {gen.JAVAC_MAJOR}, build-tools {gen.BUILD_TOOLS}, "
+          f"{gen.PLATFORM}): {made.group(0) if made else 'no such line'}")
+    readme = (ROOT / "runtime/README.md").read_text(encoding="utf-8")
+    check(f"JDK {gen.JAVAC_MAJOR}" in readme and f"build-tools {gen.BUILD_TOOLS}" in readme and
+          f"platforms/{gen.PLATFORM}" in readme, "runtime/README.md names the pinned toolchain")
     check(len(apk) == size, f"the APK's {len(apk)} bytes are kNotificationHelperApkSize ({size})")
     digest = hashlib.sha256(apk).hexdigest()
     check(f"APK SHA-256 {digest[:32]}\n// {digest[32:]}" in inc, "the .inc names the APK's SHA-256")
+    constant = re.search(r'kNotificationHelperApkSha256\[\] = "([0-9a-f]{64})";', inc)
+    check(bool(constant) and constant.group(1) == digest,
+          "kNotificationHelperApkSha256 is the APK's SHA-256 (the runtime's check of the guest's helper)")
 
     z = zipfile.ZipFile(io.BytesIO(apk))
     names = sorted(z.namelist())

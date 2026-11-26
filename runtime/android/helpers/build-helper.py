@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The notification helper's APK (runtime/README.md, Guest settings).
 
-    build-helper.py [--sdk DIR] [--keys DIR] [--out FILE]
+    build-helper.py [--sdk DIR] [--keys DIR] [--out FILE] [--any-toolchain]
 
 Builds notifications/ (its manifest, its two labels and its Java sources)
-with a JDK's javac (--release 11, against the SDK's platforms/android-36 or
-later) and the Android SDK's build-tools (d8, aapt2, zipalign, apksigner; the
-newest that has all four): javac's classes checked against the platform's
+with the pinned toolchain: a JDK 21's javac (--release 11, against the SDK's
+platforms/android-36) and the Android SDK's build-tools 36.0.0 (d8, aapt2,
+zipalign, apksigner): javac's classes checked against the platform's
 data/api-versions.xml (api_problems(): every reference to an API of a level
 above the minimum, 28, sits in a method that compares Build.VERSION.SDK_INT
 with that level or a higher one; a lambda's also counts the methods that
@@ -21,10 +21,14 @@ any key would do for an app that is not an overlay), checked with apksigner,
 and written as notification_helper_apk.inc (its size and base64), which
 android/guest_notifications.cpp includes. The key's two files come from AOSP
 (or --keys DIR with testkey.pk8 and testkey.x509.pem), each checked against
-its pinned SHA-256 (curl, the environment's proxy). The same sources, JDK and
-build-tools give the same APK. Generated output: change this script or the
-sources, never the .inc. Every tool runs under a timeout; nothing reads
-stdin.
+its pinned SHA-256 (curl, the environment's proxy). The same sources and
+toolchain give the same APK (another JDK's javac, e.g. 17, or other
+build-tools give other bytes: the toolchain is a build input, named in the
+.inc; --any-toolchain takes the newest found instead, with a warning). The
+.inc records the digest of the sources and of this script
+(test_notification_helper.py checks it). Generated output: change this
+script or the sources, never the .inc. Every tool runs under a timeout;
+nothing reads stdin.
 """
 from __future__ import annotations
 
@@ -60,6 +64,12 @@ ENTRY_TIME = (1981, 1, 1, 1, 1, 2)
 TIMEOUT = 300
 LINE = 76
 TOKEN = re.compile(r"(?<![A-Za-z0-9_])[xw]18(?![A-Za-z0-9_])")
+# The toolchain the .inc is made with: javac of this JDK (its feature
+# release), these build-tools, this platform
+JAVAC_MAJOR = 21
+BUILD_TOOLS = "36.0.0"
+PLATFORM = f"android-{TARGET_SDK}"
+TOOLS = ("aapt2", "zipalign", "apksigner", "d8")
 
 
 class Failure(Exception):
@@ -89,31 +99,78 @@ def find_sdk(given: str | None) -> Path:
     raise Failure("no Android SDK (--sdk, ANDROID_HOME or ANDROID_SDK_ROOT)")
 
 
-def find_tools(sdk: Path) -> Path:
-    for d in sorted((sdk / "build-tools").iterdir(), key=lambda p: version_key(p.name), reverse=True):
-        if all((d / t).is_file() for t in ("aapt2", "zipalign", "apksigner", "d8")):
-            return d
-    raise Failure(f"no build-tools with aapt2, zipalign, apksigner and d8 in {sdk}")
+def warn(what: str) -> None:
+    print(f"build-helper: warning: {what}", file=sys.stderr)
 
 
-def find_platform(sdk: Path) -> Path:
-    best = None
-    for d in (sdk / "platforms").glob("android-*"):
-        m = re.fullmatch(r"android-(\d+)", d.name)
-        if m and int(m.group(1)) >= TARGET_SDK and (d / "android.jar").is_file():
-            if best is None or int(m.group(1)) > best[0]:
-                best = (int(m.group(1)), d / "android.jar")
-    if not best:
-        raise Failure(f"no platforms/android-{TARGET_SDK} or later in {sdk}")
-    return best[1]
+def find_tools(sdk: Path, any_toolchain: bool = False) -> Path:
+    pinned = sdk / "build-tools" / BUILD_TOOLS
+    if all((pinned / t).is_file() for t in TOOLS):
+        return pinned
+    if any_toolchain:
+        for d in sorted((sdk / "build-tools").iterdir(), key=lambda p: version_key(p.name), reverse=True):
+            if all((d / t).is_file() for t in TOOLS):
+                warn(f"build-tools {d.name}, not {BUILD_TOOLS}: the APK differs from the pinned toolchain's")
+                return d
+    raise Failure(f"no build-tools {BUILD_TOOLS} with {', '.join(TOOLS)} in {sdk} (the pinned toolchain; "
+                  "--any-toolchain takes the newest, whose APK differs)")
 
 
-def find_javac() -> Path:
+def find_platform(sdk: Path, any_toolchain: bool = False) -> Path:
+    pinned = sdk / "platforms" / PLATFORM / "android.jar"
+    if pinned.is_file():
+        return pinned
+    if any_toolchain:
+        best = None
+        for d in (sdk / "platforms").glob("android-*"):
+            m = re.fullmatch(r"android-(\d+)", d.name)
+            if m and int(m.group(1)) >= TARGET_SDK and (d / "android.jar").is_file():
+                if best is None or int(m.group(1)) > best[0]:
+                    best = (int(m.group(1)), d / "android.jar")
+        if best:
+            warn(f"{best[1].parent.name}, not {PLATFORM}: the APK may differ from the pinned toolchain's")
+            return best[1]
+    raise Failure(f"no platforms/{PLATFORM} in {sdk} (the pinned toolchain)")
+
+
+def javac_version(javac: Path) -> tuple[int, str]:
+    """javac's feature release and its whole version ("javac 21.0.11": 21, "21.0.11")"""
+    out = run([str(javac), "-version"]).strip()
+    m = re.search(r"javac (\d+)(\S*)", out)
+    if not m:
+        raise Failure(f"{javac} -version gave '{out[:80]}'")
+    return int(m.group(1)), m.group(1) + m.group(2)
+
+
+def find_javac(any_toolchain: bool = False) -> tuple[Path, str]:
+    """A JDK 21's javac (JAVA_HOME, PATH, then macOS's java_home -v 21) and its version"""
     home = os.environ.get("JAVA_HOME")
-    for c in ([Path(home) / "bin/javac"] if home else []) + [Path(p) for p in [shutil.which("javac")] if p]:
+    found: list[tuple[Path, int, str]] = []
+    candidates = ([Path(home) / "bin/javac"] if home else []) + [Path(p) for p in [shutil.which("javac")] if p]
+    for c in candidates:
         if c.is_file():
-            return c
-    raise Failure("no javac (JAVA_HOME or PATH): a JDK 11 or later")
+            try:
+                major, version = javac_version(c)
+            except Failure:
+                continue  # macOS's stub without a JDK
+            if major == JAVAC_MAJOR:
+                return c, version
+            found.append((c, major, version))
+    if Path("/usr/libexec/java_home").is_file():
+        try:
+            jdk = run(["/usr/libexec/java_home", "-v", str(JAVAC_MAJOR)]).strip().splitlines()[-1]
+            c = Path(jdk) / "bin/javac"
+            if c.is_file() and javac_version(c)[0] == JAVAC_MAJOR:
+                return c, javac_version(c)[1]
+        except (Failure, IndexError):
+            pass
+    if any_toolchain and found:
+        c, major, version = found[0]
+        warn(f"javac {version}, not a JDK {JAVAC_MAJOR}'s: the APK differs from the pinned toolchain's")
+        return c, version
+    raise Failure(f"no JDK {JAVAC_MAJOR}'s javac (JAVA_HOME or PATH; found: "
+                  f"{', '.join(sorted({v for _, _, v in found})) or 'none'}): the pinned toolchain; --any-toolchain "
+                  "takes another, whose APK differs")
 
 
 def get_keys(keys: str | None, into: Path) -> None:
@@ -448,12 +505,15 @@ def api_problems(classes: Path, api_versions: Path, min_sdk: int = MIN_SDK) -> l
     return sorted(set(problems))
 
 
-def sources_digest(root: Path = SOURCES) -> str:
-    """SHA-256 over the sources' relative paths and contents, in path order
-    (test_notification_helper.py checks the .inc against it)."""
+def sources_digest(root: Path = SOURCES, generator: Path = Path(__file__)) -> str:
+    """SHA-256 over this script (as "../build-helper.py") and the sources'
+    relative paths and contents, in path order (test_notification_helper.py
+    checks the .inc against it)"""
     h = hashlib.sha256()
-    for f in sorted(p for p in root.rglob("*") if p.is_file()):
-        rel = f.relative_to(root).as_posix().encode()
+    files = [("../build-helper.py", Path(generator))]
+    files += [(f.relative_to(root).as_posix(), f) for f in sorted(p for p in root.rglob("*") if p.is_file())]
+    for name, f in files:
+        rel = name.encode()
         data = f.read_bytes()
         h.update(len(rel).to_bytes(4, "little") + rel + len(data).to_bytes(4, "little") + data)
     return h.hexdigest()
@@ -476,7 +536,8 @@ def stored_apk(linked: Path, dex: Path, out: Path) -> None:
             z.writestr(info, entries[name])
 
 
-def write_inc(apk: bytes, out: Path) -> None:
+def write_inc(apk: bytes, out: Path, javac: str = f"{JAVAC_MAJOR}", tools: str = BUILD_TOOLS,
+              platform: str = PLATFORM) -> None:
     text = base64.b64encode(apk).decode("ascii")
     lines = [text[i:i + LINE] for i in range(0, len(text), LINE)]
     body = "\n".join(f'    "{x}"' for x in lines)
@@ -490,7 +551,10 @@ def write_inc(apk: bytes, out: Path) -> None:
 // {CERT_SHA256[32:]}; APK SHA-256 {digest[:32]}
 // {digest[32:]}; sources SHA-256
 // {sources_digest()}.
+// Made with javac {javac}, build-tools {tools} and platforms/{platform}.
 inline constexpr size_t kNotificationHelperApkSize = {len(apk)};
+// The APK's SHA-256: the guest's helper is this one when its file's is
+inline constexpr char kNotificationHelperApkSha256[] = "{digest}";
 inline constexpr char kNotificationHelperApkBase64[] =
 {body};
 """
@@ -505,13 +569,14 @@ def main() -> int:
     ap.add_argument("--sdk")
     ap.add_argument("--keys")
     ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--any-toolchain", action="store_true",
+                    help="build with the JDK and build-tools found when the pinned ones are not there")
     a = ap.parse_args()
     try:
         sdk = find_sdk(a.sdk)
-        tools = find_tools(sdk)
-        jar = find_platform(sdk)
-        javac = find_javac()
-        java_version = run([str(javac), "-version"]).strip()
+        tools = find_tools(sdk, a.any_toolchain)
+        jar = find_platform(sdk, a.any_toolchain)
+        javac, java_version = find_javac(a.any_toolchain)
         with tempfile.TemporaryDirectory(prefix="van-helper-") as t:
             w = Path(t)
             get_keys(a.keys, w)
@@ -545,12 +610,12 @@ def main() -> int:
                     "Verified using v2 scheme (APK Signature Scheme v2): true" not in verified:
                 raise Failure(f"apksigner verify:\n{verified}")
             apk = (w / "helper.apk").read_bytes()
-        write_inc(apk, a.out)
+        write_inc(apk, a.out, java_version, tools.name, jar.parent.name)
     except (Failure, OSError, ValueError, zipfile.BadZipFile) as e:
         print(f"build-helper: {e}", file=sys.stderr)
         return 1
-    print(f"build-helper: {a.out.name}: {len(apk)} bytes (build-tools {tools.name}, {jar.parent.name}, "
-          f"{java_version})")
+    print(f"build-helper: {a.out.name}: {len(apk)} bytes (javac {java_version}, build-tools {tools.name}, "
+          f"{jar.parent.name})")
     return 0
 
 

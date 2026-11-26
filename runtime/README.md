@@ -1730,9 +1730,12 @@ remove`, each try's failure and `not applied after 3 tries`.
 
 The helper's APK is generated output: `android/helpers/build-helper.py`
 builds `android/helpers/notifications/` (its manifest, its two labels in
-`res/values` and `res/values-zh-rCN`, its Java sources) with a JDK's
-javac (`--release 11` against the SDK's platform 36) and the Android SDK's
-build-tools (d8 `--release --min-api 28`, aapt2, zipalign, apksigner),
+`res/values` and `res/values-zh-rCN`, its Java sources) with the pinned
+toolchain, a JDK 21's javac (`--release 11` against the SDK's
+`platforms/android-36`) and the Android SDK's build-tools 36.0.0 (d8
+`--release --min-api 28`, aapt2, zipalign, apksigner; another JDK, such as
+17, or other build-tools give other bytes: without them the generator
+fails, `--any-toolchain` takes the newest found with a warning),
 javac's classes first checked against the platform's
 `data/api-versions.xml` (`api_problems()`: each reference to an API above
 API 28 sits in a method that compares `Build.VERSION.SDK_INT` with that
@@ -1741,9 +1744,11 @@ to a removed or non-public API), every entry stored at a fixed time, signs it wi
 alone with AOSP's public test key "testkey" (`build/target/product/security`,
 its two files pinned by SHA-256: one key every build machine fetches, so
 builds agree; an app that is not an overlay may have any key) and writes
-`notification_helper_apk.inc`, which `guest_notifications.cpp` includes;
-the same sources, JDK and build-tools give the same APK. A change of the
-sources is followed by the generator and, so that guests with the old
+`notification_helper_apk.inc` (its toolchain, the APK's SHA-256 as
+`kNotificationHelperApkSha256` and the digest of the sources and the
+generator in its header), which `guest_notifications.cpp` includes;
+the same sources and toolchain give the same APK. A change of the
+sources or the generator is followed by the generator and, so that guests with the old
 helper get the new one, by a higher versionCode and
 `kNotificationHelperVersion` (the Java side's `VERSION`).
 `runtime-notification-images` (tooling) compiles the helper's `Wire.java`,
@@ -1756,7 +1761,7 @@ drawn (one given as a URI only as `content:` of the system's provider)
 and the writer's queue (8 MiB or 4096 frames at most, in order); and that `kMaxImage` and `kImageCache` agree with the
 Java side; skipped without a JDK (the build server has none).
 `runtime-notification-helper-api` (tooling) compiles the helper's sources
-against the SDK's platform 36 or later and runs `api_problems()` on
+against the SDK's platform 36 (the pinned one, else the newest from 36 on) and runs `api_problems()` on
 them (none) and on probes it must fail (API 30's
 `getMessagesFromBundleArray` unchecked or checked against 29, a newer
 class, field, method reference and inherited method) or pass (checked,
@@ -1765,7 +1770,9 @@ in a lambda made under the check, API 28's), and checks that
 the platform (the build server has neither). The drawing and encoding are the bridges
 test's notifications stage's.
 `runtime-notification-helper` (tooling) checks that the `.inc` is the
-generator's output of the current sources, the APK's stored entries and
+generator's output of the current sources and generator (a changed byte
+of `build-helper.py` changes the digest), that it names the pinned
+toolchain (and this README names it), its APK SHA-256 constant, the APK's stored entries and
 aligned table, its v2 signature with the one pinned certificate, no
 permission requested and no activity with an intent filter in the
 manifest (no uses-permission in the APK's), both labels in its table, and

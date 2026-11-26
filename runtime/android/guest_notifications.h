@@ -79,9 +79,11 @@ inline constexpr uint32_t kFlagSilent = 1;     // Android shows it without alert
 inline constexpr uint32_t kFlagHistory = 2;    // it was there when the host connected
 inline constexpr uint32_t kFlagAlertOnce = 4;  // an update of it alerts once only
 
-// The helper's APK (helpers/notification_helper_apk.inc): its base64 and size
+// The helper's APK (helpers/notification_helper_apk.inc): its base64, size
+// and SHA-256 (64 hex digits)
 std::string_view notification_helper_apk_base64();
 size_t notification_helper_apk_size();
+std::string_view notification_helper_apk_sha256();
 
 // Where a post's image comes from (van/vm.h, enum van_vm_notification_image)
 enum class ImageKind : uint32_t { none = 0, large = 1, sender = 2, app = 3, picture = 4 };

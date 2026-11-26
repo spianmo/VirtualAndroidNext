@@ -6,8 +6,11 @@
 // public test key "testkey", certificate SHA-256 a40da80a59d170caa950cf15c18c454d
 // 47a39b26989d8b640ecd745ba71bf5dc; APK SHA-256 239bb99efd1572e28c26d69649c67d41
 // 1d0aa3bf2b66d902ce478c6c1641d3f8; sources SHA-256
-// b0f58f27f8928fd938dbb9866bf34260157243c6253b3dc9b5c1fb1347ba409c.
+// b4f5fae4e1b06c30565b597a15c29b45b973a81068648c8c654e081b053c80be.
+// Made with javac 21.0.11, build-tools 36.0.0 and platforms/android-36.
 inline constexpr size_t kNotificationHelperApkSize = 41164;
+// The APK's SHA-256: the guest's helper is this one when its file's is
+inline constexpr char kNotificationHelperApkSha256[] = "239bb99efd1572e28c26d69649c67d411d0aa3bf2b66d902ce478c6c1641d3f8";
 inline constexpr char kNotificationHelperApkBase64[] =
     "UEsDBBQAAAAAACEIIQIUbBo5mAsAAJgLAAATAAcAQW5kcm9pZE1hbmlmZXN0LnhtbDXZAwAEAAAD"
     "AAgAmAsAAAEAHAB8BgAAKgAAAAAAAAAAAAAAxAAAAAAAAAAAAAAADgAAABwAAAAoAAAAQAAAAFQA"

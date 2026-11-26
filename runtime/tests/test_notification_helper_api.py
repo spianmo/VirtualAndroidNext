@@ -157,7 +157,8 @@ def main() -> int:
     gen = load("build_helper", HELPERS / "build-helper.py")
     javac, java = tool("javac"), tool("java")
     try:
-        jar = gen.find_platform(gen.find_sdk(None))
+        # the pinned platform, else the newest from 36 on (the check's rules hold for each)
+        jar = gen.find_platform(gen.find_sdk(None), any_toolchain=True)
     except gen.Failure as e:
         jar = None
         print(f"no SDK platform: {e}")

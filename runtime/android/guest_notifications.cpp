@@ -160,6 +160,11 @@ std::string_view notification_helper_apk_base64()
 
 size_t notification_helper_apk_size() { return kNotificationHelperApkSize; }
 
+std::string_view notification_helper_apk_sha256()
+{
+    return {kNotificationHelperApkSha256, sizeof(kNotificationHelperApkSha256) - 1};
+}
+
 // ---- images ----
 
 std::optional<ImageKind> image_kind_from(std::string_view name)
