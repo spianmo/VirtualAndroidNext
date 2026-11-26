@@ -202,6 +202,11 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
                    f"no_boot_animation {want_anim}")
             expect(problems, pid, "cgroup_disable=pressure" in get("kernel.cmdline", "").split(),
                    "cgroup_disable=pressure (stock built-in command line)")
+        # 33 and 34: a -mainline release, so that their libvintf skips the
+        # kernel requirements (kernel/README.md); no other level changes it
+        suffix = [w for w in get("kernel.cmdline", "").split() if w.startswith("uts_release_suffix=")]
+        expect(problems, pid, suffix == (["uts_release_suffix=-mainline"] if major in (33, 34) else []),
+               f"uts_release_suffix {suffix}")
         want_pipe = "goldfish_pipe_dprctd" if major >= 34 else "goldfish_pipe"
         expect(problems, pid, get("transport.pipe_device") == want_pipe, f"pipe device {want_pipe}")
         want_userdata = "empty_data_disk" if major >= 35 else "seed"

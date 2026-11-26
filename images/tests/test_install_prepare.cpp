@@ -599,11 +599,12 @@ TEST(prepare, api30_cmdline_props)
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, r.boot.serial);
 }
 
-TEST(prepare, api33_pipe_device_and_boot_animation)
+TEST(prepare, api33_pipe_device_release_and_boot_animation)
 {
     // 33 opens /dev/goldfish_pipe: the kernel's pipe driver is named so on
-    // the command line; its composer needs the boot animation, which
-    // no_boot_animation therefore keeps (the profile's "none").
+    // the command line, as is the release suffix; its composer needs the
+    // boot animation, which no_boot_animation therefore keeps (the
+    // profile's "none").
     fs::path dir = vt::scratch("prepare33");
     InstallResult inst = do_install(make_zip(dir, vt::Layout::Api33, "a.zip"), dir / "store");
     CHECK_EQ(inst.manifest.tier, 1);
@@ -613,6 +614,8 @@ TEST(prepare, api33_pipe_device_and_boot_animation)
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
     CHECK_EQ(r.boot.profile, std::string("api33"));
     CHECK(has(r.boot.kernel_cmdline, "goldfish_pipe_dprctd.device_name=goldfish_pipe"));
+    // a -mainline release: libvintf skips the kernel requirements
+    CHECK(has(r.boot.kernel_cmdline, "uts_release_suffix=-mainline"));
     CHECK(r.boot.boot_animation);
     CHECK(!as_map(r.boot.androidboot).count("androidboot.debug.sf.nobootanimation"));
     json::Value boot = json::parse(io::read_file(r.boot_json));
@@ -623,6 +626,7 @@ TEST(prepare, api33_pipe_device_and_boot_animation)
     InstallResult i37 = do_install(make_zip(dir37, vt::Layout::Api37, "a.zip"), dir37 / "store");
     PrepareResult r37 = prepare(i37.dir, dir37 / "vm", profiles(), s);
     CHECK(r37.boot.kernel_cmdline.find("goldfish_pipe_dprctd.device_name") == std::string::npos);
+    CHECK(r37.boot.kernel_cmdline.find("uts_release_suffix") == std::string::npos);
     CHECK(!r37.boot.boot_animation);
     CHECK_EQ(as_map(r37.boot.androidboot).at("androidboot.debug.sf.nobootanimation"), std::string("1"));
 }

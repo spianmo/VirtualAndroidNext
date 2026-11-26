@@ -12,6 +12,11 @@ android = 14
 tier = 1
 
 [kernel]
+# The release ends in -mainline (kernel/README.md): this level's libvintf
+# then skips its kernel requirements, which list no 6.18, instead of
+# failing them (system_server's "internal problem with your device" dialog
+# at every boot).
+cmdline += uts_release_suffix=-mainline
 features += erofs_lz4 bpf_jit_sysctl cgroup1_memory virtio_snd
 
 [devices]

@@ -185,7 +185,7 @@ inherited entry is removed by setting it empty.
 |---|---|
 | `profile` | `id` (`api<level>`), `api`, `android`, `tier` (0-3), `abi`, `page_size`, `tags` (supported tag ids), `note` |
 | `boot` | `props` (`bootconfig` or `cmdline`), `initrd` (`ramdisk` or `none`), `root` (with `initrd = none`), `modules_overlay` (files the overlay creates empty), `dt_fstab` (`none` or `vendor`), `selinux` (`enforcing` or `permissive`), `debug_ramdisk` (`force_debuggable`: first-stage init honours `/force_debuggable`, needs an initrd; or `none`) |
-| `kernel` | `cmdline` (words before the generated ones), `features` (tokens below) |
+| `kernel` | `cmdline` (words before the generated ones; 33 and 34 add `uts_release_suffix=-mainline`, a release their libvintf takes as a mainline kernel's, whose kernel requirements it skips: kernel/README.md), `features` (tokens below) |
 | `props` | `androidboot.<key>` values |
 | `cmdline_props` | plain `key=value` command-line words (API 28-30 `qemu.*`) |
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
