@@ -982,8 +982,9 @@ int van_vm_files_pull(van_vm *vm, const char *guest_path, const char *host_path,
 		      void *opaque, char *error, size_t error_size);
 
 /* flags of van_vm_install_apk(): this install's dexopt with the verify
- * compiler filter (pm install --dexopt-compiler-filter verify; this
- * package's install only, the guest's defaults unchanged): an install
+ * compiler filter (pm install --dexopt-compiler-filter verify; before API
+ * 35, which has no such option, pm compile -m verify -f after the install;
+ * this package only, the guest's defaults unchanged): an install
  * whose dex2oat would not finish within installd's time limit on an
  * emulated CPU (runtime/README.md, The guest's files: big APKs) */
 #define VAN_VM_INSTALL_VERIFY 1u

@@ -1454,6 +1454,28 @@ bool pull(const std::string& guest_in, const std::string& host, const Progress& 
     return true;
 }
 
+namespace {
+
+// pm install's --dexopt-compiler-filter is Android 15's (API 35)
+constexpr int kFirstFilterOptionApi = 35;
+
+// The guest's API level (ro.build.version.sdk); 0 when it is not known
+int guest_api(Op& op)
+{
+    std::string out, why;
+    if (!run(op, "getprop ro.build.version.sdk", &out, &why)) return 0;
+    const std::string t = trimmed(out);
+    if (t.empty() || t.size() > 4) return 0;
+    int v = 0;
+    for (char ch : t) {
+        if (ch < '0' || ch > '9') return 0;
+        v = v * 10 + (ch - '0');
+    }
+    return v;
+}
+
+}  // namespace
+
 bool install(const std::string& host, const std::string& guest_in, uint32_t flags, const Progress& progress,
              InstallResult* result)
 {
@@ -1522,7 +1544,14 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     int status = 0;
     std::string out;
     const auto t1 = Clock::now();
-    const std::string filter = (flags & kInstallVerify) ? "--dexopt-compiler-filter verify " : "";
+    // the verify filter: pm install's option from API 35 on; before, the
+    // install takes the guest's own filter and the package is compiled with
+    // verify after it (pm compile -m verify -f; one package's, the guest's
+    // defaults unchanged)
+    const bool verify = (flags & kInstallVerify) != 0;
+    const int api = verify ? guest_api(op) : 0;
+    const bool verify_after = verify && api > 0 && api < kFirstFilterOptionApi;
+    const std::string filter = verify && !verify_after ? "--dexopt-compiler-filter verify " : "";
     ok = shell(op, "pm install -r -t " + filter + quote(tmp) + "; rc=$?; rm -f -- " + quote(tmp) + "; (exit $rc)",
                op.install, &status, &out, &why);
     const double installing = seconds_since(t1);
@@ -1553,6 +1582,14 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
         std::string dump;
         if (run(op, "dumpsys package " + quote(r.package) + " | grep -m 1 versionName=", &dump, &why))
             r.version = parse_version(dump);
+    }
+    if (verify_after && !r.package.empty()) {
+        const auto t2 = Clock::now();
+        std::string compiled;
+        const bool ok_compile = run(op, "pm compile -m verify -f " + quote(r.package), &compiled, &why, op.install);
+        if (op.rt)
+            op.rt->log("android: files: %s compiled with the verify filter after its install (API %d): %s in %.1f s",
+                       r.package.c_str(), api, ok_compile ? "Success" : "failed", seconds_since(t2));
     }
     if (!r.package.empty()) {
         // its dexopt status (run-from-apk: dex2oat did not finish, as

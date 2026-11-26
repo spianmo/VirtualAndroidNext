@@ -240,7 +240,9 @@ bool pull(const std::string& guest, const std::string& host, const Progress& pro
 // The install of an APK: the host's file, pushed to /data/local/tmp, or
 // the guest's file, copied there in the guest; pm install -r -t; the
 // copy removed either way
-inline constexpr uint32_t kInstallVerify = 1;  // --dexopt-compiler-filter verify (README: big APKs)
+// --dexopt-compiler-filter verify, before API 35 pm compile -m verify -f after
+// the install (README: big APKs)
+inline constexpr uint32_t kInstallVerify = 1;
 
 struct InstallResult {
     std::string package;  // the installed package, when found
