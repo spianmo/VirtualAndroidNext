@@ -1173,9 +1173,10 @@ identifies_since() {
 fingerprint_list() { adb 'dumpsys activity activities' | grep -q 'topResumedActivity=.*com.android.settings/.*FingerprintSettings'; }
 keyguard() { adb 'dumpsys window' | grep -o 'isKeyguardShowing=[a-z]*' | head -n 1 | cut -d= -f2; }
 # The HAL's successes in the guest's log buffer (logged at debug level,
-# which the run's logcat leaves out)
+# which the run's logcat leaves out); its tag only: adbd logs each shell
+# command it runs, this one's words among them
 hal_successes() {
-	adb "logcat -d | grep -c 'fingerprint-service.ranchu: .*onAuthenticationSucceeded'; true" | tr -d '\r\n'
+	adb "logcat -d -s fingerprint-service.ranchu:V | grep -c onAuthenticationSucceeded; true" | tr -d '\r\n'
 }
 # The display off and on again: the keyguard shows
 lock_screen() {
