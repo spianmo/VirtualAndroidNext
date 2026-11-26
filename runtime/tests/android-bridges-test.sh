@@ -210,7 +210,10 @@
 #            gets: a simulated outgoing call (am start CALL) dialling,
 #            alerting and active in the radio log's call lists, off-hook,
 #            ended by the end call key; the host's incoming call ringing
-#            (call state 1), answered by the call key, active, ended; an
+#            (call state 1; another of the host's meanwhile refused at
+#            once, van_vm_modem_incoming_call() -1 and the runtime's line,
+#            the ringing one going on), answered by the call key, active,
+#            ended; an
 #            unknown caller's (no number) ringing, rejected by the end call
 #            key; with
 #            the outgoing calls live to the host, a dial reaching the
@@ -1550,14 +1553,27 @@ stage_calls() {
 	host_line "call: incoming \+$call_incoming: sent" 10 || fail "calls: the host's incoming call was not sent"
 	await_call_state 1 30 || fail "calls: the incoming call does not ring"
 	await_radio_call INCOMING 5 || fail "calls: the radio log has no incoming call"
-	sleep 4
+	# another of the host's incoming calls while that one rings: refused at
+	# once (van_vm_modem_incoming_call() -1, where the modem would drop
+	# it), the ringing one goes on
+	call_cmd incoming
+	host_line "call: incoming: refused" 10 || fail "calls: a second incoming call was not refused while one rings"
+	t=$(( $(date +%s) + 10 ))
+	until grep -q "^van-rt: android: modem: the host's incoming call refused (a call rings or is being set up, or 7 calls)\$" \
+		"$logs/runtime.log"; do
+		alive
+		before "$t" || fail "calls: the runtime did not log the refused incoming call"
+		sleep 1
+	done
+	await_call_state 1 5 || fail "calls: the ringing call did not go on after the refused one"
+	sleep 2
 	adb 'input keyevent KEYCODE_CALL' >/dev/null
 	await_call_state 2 20 || fail "calls: the incoming call was not answered"
 	await_radio_call ACTIVE 10 || fail "calls: the answered call is not active"
 	sleep 3
 	end_call
 	await_call_state 0 20 || fail "calls: the incoming call did not end"
-	say "calls: a simulated incoming call rang, was answered and ended"
+	say "calls: a simulated incoming call rang (another meanwhile refused), was answered and ended"
 	# 2b. an unknown caller (no number), rejected by the guest (the end call
 	# key while it rings)
 	call_cmd incoming

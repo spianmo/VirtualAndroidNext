@@ -1494,7 +1494,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   number that only the host gets: a simulated outgoing call (`am start`
   of a CALL with the shell's CALL_PHONE) dialling, alerting and active in
   the radio log's call lists, off-hook, ended by the end call key; the
-  host's incoming call ringing (call state 1), answered by the call key,
+  host's incoming call ringing (call state 1; another of the host's
+  meanwhile refused at once: `van_vm_modem_incoming_call()` -1 and the
+  runtime's `the host's incoming call refused` line, the ringing one going
+  on), answered by the call key,
   active, ended; an unknown caller's (no number) ringing and rejected by
   the end call key; with the outgoing calls changed live to the host, a dial
   reaching `call_handoff` with its number and the host's cancel (iOS's
