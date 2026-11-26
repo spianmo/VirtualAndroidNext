@@ -216,6 +216,11 @@ struct van_kernel_host_stats {
 	uint64_t pauses;
 	uint64_t paused_ns;
 	uint64_t engine_runs;
+	/*
+	 * The vCPUs parked at their stop points for a pause now (every vCPU
+	 * in the kernel while paused)
+	 */
+	uint64_t pause_parked;
 };
 
 /*

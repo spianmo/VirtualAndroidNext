@@ -89,7 +89,11 @@
 // the resume adds the pause to the suspended time (time_suspended, which
 // the kernel adds to its boot and real-time clocks), and the vCPUs run
 // again (engine runs and CPU time grow); 20 quick pauses and resumes in a
-// row each hold; a pause while a stop is asked for is refused; a stop
+// row each hold; 200 pauses each right after the last one's resume (no
+// wait between) hold with every vCPU parked (the statistics'
+// pause_parked), the last of them for 300 ms with no engine run and next
+// to no CPU time, and no vCPU stays parked after its resume; a pause
+// while a stop is asked for is refused; a stop
 // request while paused ends the run with VAN_KERNEL_HOST_STOPPED within
 // 5 s, after which nothing is paused and a pause is refused.
 //
@@ -770,6 +774,37 @@ std::string pause_run(uint64_t vcpus, std::atomic<uint64_t>* asked)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     if (host_stats().pauses != after.pauses + 20) return "the quick pauses were not counted";
+    // pauses right after their resumes (the vCPUs of the last one may not
+    // have left their stop points yet): each holds with every vCPU parked
+    for (int i = 0; i < 200; i++) {
+        if (van_kernel_host_pause(1000, error, sizeof(error)) != 0)
+            return "back-to-back pause " + std::to_string(i) + ": " + error;
+        const uint64_t parked = host_stats().pause_parked;
+        if (parked != vcpus)
+            return "back-to-back pause " + std::to_string(i) + ": held with " + std::to_string(parked) + " of " +
+                   std::to_string(vcpus) + " vCPUs parked";
+        van_kernel_host_resume();
+    }
+    // and the last of them keeps the guest still
+    {
+        if (van_kernel_host_pause(1000, error, sizeof(error)) != 0)
+            return std::string("the back-to-back pause that stays: ") + error;
+        const uint64_t runs0 = host_stats().engine_runs, c0 = cpu_ns();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const uint64_t ms = (cpu_ns() - c0) / 1000000ull, runs1 = host_stats().engine_runs;
+        const uint64_t parked = host_stats().pause_parked;
+        van_kernel_host_resume();
+        std::fprintf(stderr,
+                     "pause on %llu vCPUs: 200 pauses right after their resumes held with every vCPU parked; the "
+                     "last one: 300 ms paused, %llu ms of CPU time, engine runs %llu -> %llu, %llu vCPUs parked\n",
+                     static_cast<unsigned long long>(vcpus), static_cast<unsigned long long>(ms),
+                     static_cast<unsigned long long>(runs0), static_cast<unsigned long long>(runs1),
+                     static_cast<unsigned long long>(parked));
+        if (runs1 != runs0 || ms > 60 || parked != vcpus) return "the back-to-back pause did not keep the guest still";
+    }
+    for (int i = 0; i < 1000 && host_stats().pause_parked != 0; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (host_stats().pause_parked != 0) return "vCPUs still parked 1 s after the resume";
     // a stop while paused ends the run
     if (van_kernel_host_pause(5000, error, sizeof(error)) != 0) return std::string("the last pause: ") + error;
     asked->store(now_ns());

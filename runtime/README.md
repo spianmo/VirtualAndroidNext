@@ -1984,8 +1984,10 @@ returns 0. The resume counts the time since the pause as suspended time
 the timer again and raises `VAN_BRIDGE_PENDING_RESUMED`. A stop request
 while paused ends the run as from running: the parked vCPUs take it at
 their stop points (`van-kernel: the run ended while paused, N ms after
-the pause`). `van_kernel_host_get_stats()` counts the pauses, their time
-and the vCPUs' engine runs of guest code.
+the pause`). A pause right after a resume holds as well: a vCPU that has
+not left its stop point since the resume is parked for it.
+`van_kernel_host_get_stats()` counts the pauses, their time, the vCPUs'
+engine runs of guest code and the vCPUs parked for a pause now.
 The kernel's fatal end (the bridge's `fatal()`, which a panic reaches:
 UML's panic notifier calls `os_dump_core()`) ends the run, not the
 process, when it comes on a vCPU outside an engine run: the host logs

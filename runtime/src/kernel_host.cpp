@@ -337,6 +337,8 @@ struct Host {
     // watchdog still (van_kernel_host_pause() to van_kernel_host_resume())
     std::atomic<bool> pause_requested{false};
     std::atomic<bool> paused{false};
+    // the vCPUs in pause_point() now (the statistics' pause_parked)
+    std::atomic<unsigned> pause_parked{0};
     // the platform timer stays disarmed while paused (timer_lock)
     bool timer_held = false;
 };
@@ -450,6 +452,9 @@ unsigned vcpus_in_kernel()
 // waited in vain goes back to the kernel and parks again at its next stop
 // point. The pause's caller waits at most its timeout for the hold and
 // otherwise takes the request back (the guest runs on). Under Stop::lock.
+// `parked` counts across requests: a vCPU of the last hold that has not
+// left its stop point since the resume is parked for a request that comes
+// meanwhile (it sees the new hold when it wakes, and stays).
 struct Pause {
     unsigned parked = 0;       // vCPUs parked at their stop points now
     unsigned parked_most = 0;  // the most at once since the request
@@ -485,6 +490,7 @@ void pause_point()
         g_host.stop_requested.load(std::memory_order_relaxed))
         return;
     g_pause.parked++;
+    g_host.pause_parked.fetch_add(1, std::memory_order_relaxed);
     g_pause.parked_most = std::max(g_pause.parked_most, g_pause.parked);
     hold_if_all_parked();
     if (!g_pause.held)
@@ -495,6 +501,7 @@ void pause_point()
     if (g_pause.held)
         g_stop.cv.wait(lk, [] { return !g_pause.held || g_host.stop_requested.load(std::memory_order_relaxed); });
     g_pause.parked--;
+    g_host.pause_parked.fetch_sub(1, std::memory_order_relaxed);
 }
 
 // Parks the calling vCPU; true when it is to leave the kernel
@@ -2618,9 +2625,14 @@ extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t er
             return -1;
         }
         if (g_host.paused.load(std::memory_order_acquire)) return 0;
-        g_pause = Pause{};
+        // a new request; the vCPUs still parked from the last one (right
+        // after its resume) count for it
+        g_pause.held = false;
+        g_pause.parked_most = g_pause.parked;
         g_pause.asked_at = plat::monotonic_ns();
+        g_pause.held_at = 0;
         g_host.pause_requested.store(true, std::memory_order_release);
+        hold_if_all_parked();
         // out of idle waits and engine runs, to their stop points
         for (unsigned i = 0; i < g_host.ncpus; i++) wake_vcpu(i);
         g_stop.cv.notify_all();
@@ -2721,5 +2733,6 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     uint64_t runs = 0;
     for (unsigned i = 0; i < g_host.ncpus; i++) runs += g_host.vcpus[i].runs.load(std::memory_order_relaxed);
     out->engine_runs = runs;
+    out->pause_parked = g_host.pause_parked.load(std::memory_order_relaxed);
     return 0;
 }
