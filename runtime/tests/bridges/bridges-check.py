@@ -78,10 +78,11 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
                            --crash <crash log> --props-before <getprop> --props <getprop>
                            --number <dialled number> --emergency <emergency number>
         the calls stage's six calls (runtime/README.md, Host bridges:
-        calls): Telecom's records after CallTC@N in order, a simulated
-        outgoing call dialling, active, disconnected; an incoming one
-        ringing, active, disconnected; an unknown caller's ringing and
-        disconnected, never active; a cancelled hand-off dialling and
+        calls): Telecom's records after CallTC@N in order (the dump's own,
+        not the earlier dumps Telecom saved after the emergency call; a
+        record's last copy), a simulated outgoing call dialling, active,
+        disconnected; an incoming one ringing, active, disconnected; an
+        unknown caller's ringing and disconnected, never active; a cancelled hand-off dialling and
         disconnected, never active; a connected hand-off dialling, active,
         disconnected; the emergency call disconnected, never active; the
         radio log's call lists with the outgoing call DIALING, ALERTING,
@@ -877,14 +878,31 @@ def check_cellular(a) -> int:
 def telecom_records(text: str) -> list[dict]:
     """dumpsys telecom's call records (Historical Events): each CallTC@<n>
     with its direction (MO, MT) and its events in order, a disconnect's
-    cause code"""
-    records: list[dict] = []
+    cause code; one per number (its last record: the dump's own list comes
+    after any copy), in the numbers' order. The earlier dumps Telecom keeps
+    after an emergency call (EmergencyCallDiagnosticLogger's "PERSISTED
+    DIAGNOSTIC DATA FROM DROP BOX", each with Historical Events of its own
+    that end where the saved copy was cut) are left out: the block ends at
+    its END OF line or at a line indented less than its header"""
+    records: dict[int, dict] = {}
     cur: dict | None = None
+    saved: int | None = None  # the saved dumps' header's indentation, in that block
     for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if saved is not None:
+            if line.strip() == "END OF PERSISTED DIAGNOSTIC DATA FROM DROP BOX":
+                saved = None
+                continue
+            if not line.strip() or indent >= saved:
+                continue
+            saved = None
+        if line.strip() == "PERSISTED DIAGNOSTIC DATA FROM DROP BOX":
+            saved, cur = indent, None
+            continue
         m = re.match(r"\s*CallTC@(\d+) \[[^]]*\]\((MO|MT) - ", line)
         if m:
             cur = {"n": int(m.group(1)), "dir": m.group(2), "events": [], "code": None}
-            records.append(cur)
+            records[cur["n"]] = cur
             continue
         if cur is None:
             continue
@@ -896,7 +914,7 @@ def telecom_records(text: str) -> list[dict]:
                 cur["code"] = c.group(1) if c else None
         elif re.match(r"\S", line):
             cur = None
-    return records
+    return sorted(records.values(), key=lambda r: r["n"])
 
 
 def radio_call_states(text: str) -> list[list[str]]:

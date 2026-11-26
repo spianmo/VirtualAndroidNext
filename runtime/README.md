@@ -1904,7 +1904,8 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   log's `EMERGENCY_DIAL` answered without an error and the modem's
   `dialling (the HAL's emergency dial)`) reaching the host as an
   emergency number, cancelled and ended; Telecom's records of
-  the six calls (`dumpsys telecom`: dialling or ringing, active or not,
+  the six calls (`dumpsys telecom`'s own list, not the earlier dumps it
+  saves after an emergency call: dialling or ringing, active or not,
   disconnected), no number in the runtime log, the radio HAL the same
   process, no tombstone, crash or ANR of it or of `com.android.phone` and
   no line the HAL could not parse;

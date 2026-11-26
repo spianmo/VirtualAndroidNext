@@ -53,7 +53,16 @@ cellular stage (and no SIM, another network, out of service, no address
 on eth0, the Wi-Fi the default, no cellular network, an unresolved name, a
 cut body, a failed external fetch, no refused dial, a call left, a failed
 ISms call, an SMS error, the radio HAL started again, the phone's ANR and
-crash, a radio HAL tombstone) and its default-network check;
+crash, a radio HAL tombstone) and its default-network check; the calls
+stage's six calls in Telecom's records, the radio log and at the
+synthetic host (and a call missing, one active that must not be, no
+alerting, an incoming call never active, 112 as a plain, refused or
+unanswered dial, no emergency form at the modem, one hand-off, one not
+cancelled, the guest's end not at the host, no incoming call or unknown
+caller, a number in the runtime log, no plan, the HAL started again or
+unable to parse a line, the phone's ANR, a radio HAL tombstone), Telecom's
+saved earlier dumps with their cut-off records left out (with and without
+their end line; and a call only there) and a record's last copy counted;
 the guest's keyboard: LatinIME's view shown or hidden on a field that asked
 for it (and a field that did not ask, the wrong expectation either way, no
 LatinIME), its "g" in its window's touchable region (and no input method
@@ -1344,6 +1353,33 @@ def main() -> int:
         expect("calls: the emergency call active", 1, calls_but("--telecom", write(d, "calls-telecom-e.txt", (
             "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]) +
             tc(7, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL")))), "the emergency call: Telecom's")
+
+        # Telecom's saved copy of an earlier dump (kept after the emergency
+        # call, printed under the CallsManager's section, indented), its
+        # own Historical Events cut off in the stage's first call: left out
+        def saved_dump(records: str, end: bool = True) -> str:
+            pad = "".join("        " + line if line else line for line in (
+                "------------BEGIN ENTRY (1795695890157)--------\n" +
+                "CallsManager: \n  mCalls: \nHistorical Events:\n" + records +
+                "--------- beginning of radio\n"
+                "11-26 11:45:12.669  1198  1483 D EmergencyNumberTracker: [0]country:us\n"
+                "--------END ENTRY--------\n").splitlines(keepends=True))
+            return ("CallsManager: \n  mCalls: \n  mEmergencyCallDiagnosticLogger:\n"
+                    "      PERSISTED DIAGNOSTIC DATA FROM DROP BOX\n" + pad +
+                    ("      END OF PERSISTED DIAGNOSTIC DATA FROM DROP BOX\n" if end else "") +
+                    "  mDefaultDialerCache:\n    User 0: com.android.dialer\n")
+        cut = tc(*telecom_calls[0]) + tc(2, "MO", ["SET_DIALING", "SET_ACTIVE"], "")
+        for name, dump in (("calls: Telecom's saved dump left out", saved_dump(cut)),
+                           ("calls: Telecom's saved dump without its end", saved_dump(cut, end=False)),
+                           ("calls: an earlier copy of a record, the last one counted",
+                            "Historical Events:\n" + cut + "\n")):
+            expect(name, 0, calls_but("--telecom", write(d, "calls-telecom-saved.txt", dump + telecom)),
+                   "calls: the simulated outgoing call: CallTC@2 MO SET_DIALING SET_ACTIVE SET_DISCONNECTED (LOCAL)")
+        for end in (True, False):
+            expect(f"calls: a call only in Telecom's saved dump{'' if end else ' without its end'}", 1, calls_but(
+                "--telecom", write(d, "calls-telecom-saved-6.txt", saved_dump(tc(*telecom_calls[6]), end) +
+                                   "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]))),
+                   "Telecom has 5 calls after CallTC@1, not 6")
         expect("calls: no alerting", 1, calls_but("--radio", write(d, "calls-radio-x.txt", calls_radio.replace(
             "ALERTING", "DIALING"))), "no outgoing DIALING/mo -> ALERTING/mo -> ACTIVE/mo")
         expect("calls: the incoming call never active", 1, calls_but("--radio", write(d, "calls-radio-i.txt", (
