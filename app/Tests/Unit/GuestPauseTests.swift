@@ -124,6 +124,7 @@ final class GuestPauseTests: XCTestCase {
             $0.hasPrefix("resume: Android resumed in ") && $0.contains("s paused")
                 && $0.contains("% of a core) in ") && $0.contains("s in the background")
         })
+        XCTAssertTrue(lines.all.contains { $0.hasPrefix("resume: the busiest threads in the background: ") })
         XCTAssertEqual(changes, [true, false])
         // a second stay pauses again
         c.phaseChanged(.background)
@@ -285,6 +286,33 @@ final class GuestPauseTests: XCTestCase {
         XCTAssertFalse(session.paused)
         XCTAssertEqual(tasks.begun, 0)
         session.scenePhase(.active)
+    }
+}
+
+/// The threads' CPU times: this thread's own grows with its work, and
+/// the busiest of a span are named with their time
+final class ThreadCPUTests: XCTestCase {
+    func testThreadCPUSecondsAndTheBusiest() {
+        let worker = Thread {
+            let end = Date().addingTimeInterval(2)
+            var x = 0.0
+            while Date() < end { x += sin(x) }
+            _ = x
+        }
+        worker.name = "van-test-busy"
+        let before = threadCPUSeconds()
+        XCTAssertFalse(before.isEmpty)
+        worker.start()
+        var after = before
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            after = threadCPUSeconds()
+            if let busy = after.first(where: { $0.value.name == "van-test-busy" }), busy.value.seconds > 0.2 { break }
+        }
+        let line = busiestThreads(from: before, to: after)
+        XCTAssertTrue(line.hasPrefix("van-test-busy "), line)
+        XCTAssertEqual(busiestThreads(from: after, to: after), "none")
     }
 }
 

@@ -11,7 +11,8 @@
 # the background, default 60, back), then copies the app's session.log of
 # that image and checks its lines: the app in the background, Android
 # paused within 3.5 s of it, the process's CPU time over the pause in the
-# background below 1% of a core, resumed on the return, no failure:
+# background below 1% of a core, resumed on the return, no failure; it
+# prints the busiest threads in the background (the resume's log line):
 #
 #   app/scripts/device-pause-test.sh <output dir> [--image <image directory name>]
 #       [--build-only | --prebuilt]
@@ -91,8 +92,9 @@ def at(line):
 bg = [l for l in lines if l.split(" ", 1)[-1] == "app background"]
 paused = [l for l in lines if " pause: Android paused after " in l]
 resumed = [l for l in lines if " resume: Android resumed in " in l]
+busy = [l for l in lines if " resume: the busiest threads in the background: " in l]
 bad = [l for l in lines if " pause: Android runs on" in l or "failed:" in l]
-for l in bg[-1:] + paused[-1:] + resumed[-1:] + bad:
+for l in bg[-1:] + paused[-1:] + resumed[-1:] + busy[-1:] + bad:
     print("device-pause-test: " + l)
 ok = True
 if not bg or not paused or not resumed:

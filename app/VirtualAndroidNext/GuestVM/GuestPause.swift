@@ -58,6 +58,61 @@ func processCPUSeconds() -> Double {
     return seconds(ru.ru_utime) + seconds(ru.ru_stime)
 }
 
+/// The CPU time so far (user and system, in s) of each thread of the
+/// process that runs now, by its id, with its name ("" without one); a
+/// thread that ended is not in it
+func threadCPUSeconds() -> [UInt64: (name: String, seconds: Double)] {
+    var list: thread_act_array_t?
+    var count: mach_msg_type_number_t = 0
+    guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return [:] }
+    defer {
+        for i in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[i]) }
+        vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)),
+                      vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride))
+    }
+    func seconds(_ t: time_value_t) -> Double { Double(t.seconds) + Double(t.microseconds) / 1e6 }
+    var out: [UInt64: (name: String, seconds: Double)] = [:]
+    for i in 0..<Int(count) {
+        let thread = list[i]
+        var basic = thread_basic_info()
+        var n = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &basic) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+                thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &n)
+            }
+        }
+        var ident = thread_identifier_info()
+        var m = mach_msg_type_number_t(MemoryLayout<thread_identifier_info>.size / MemoryLayout<natural_t>.size)
+        let kr2 = withUnsafeMutablePointer(to: &ident) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(m)) {
+                thread_info(thread, thread_flavor_t(THREAD_IDENTIFIER_INFO), $0, &m)
+            }
+        }
+        guard kr == KERN_SUCCESS, kr2 == KERN_SUCCESS else { continue }
+        var name = ""
+        if let p = pthread_from_mach_thread_np(thread) {
+            var buf = [CChar](repeating: 0, count: 64)
+            if pthread_getname_np(p, &buf, buf.count) == 0 {
+                name = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            }
+        }
+        out[ident.thread_id] = (name, seconds(basic.user_time) + seconds(basic.system_time))
+    }
+    return out
+}
+
+/// The threads that took the most CPU time from `from` to `to` (snapshots
+/// of threadCPUSeconds()): "name 0.123 s, ...", at most `top` of them, a
+/// thread without a name by its id
+func busiestThreads(from: [UInt64: (name: String, seconds: Double)],
+                    to: [UInt64: (name: String, seconds: Double)], top: Int = 6) -> String {
+    let used = to.map { id, t in (name: t.name.isEmpty ? "thread \(id)" : t.name, s: t.seconds - (from[id]?.seconds ?? 0)) }
+        .filter { $0.s >= 0.0005 }
+        .sorted { $0.s > $1.s }
+    let shown = used.prefix(top).map { String(format: "%@ %.3f s", $0.name, $0.s) }
+    return shown.isEmpty ? "none" : shown.joined(separator: ", ")
+}
+
 @MainActor
 final class GuestPauseController {
     /// The app in the background this long before the guest pauses (s)
@@ -90,6 +145,10 @@ final class GuestPauseController {
     private var backgroundSince: Date?
     private var pausedAt: Date?
     private var cpuAtPause = 0.0
+    // the threads' CPU time at the pause, and when the app left the
+    // background while paused (the resume's log names the busiest)
+    private var threadsAtPause: [UInt64: (name: String, seconds: Double)] = [:]
+    private var threadsLeft: [UInt64: (name: String, seconds: Double)]?
     // the app left the background while paused (inactive on its way back):
     // the pause's time and CPU time in the background end there
     private var leftBackground: (at: Date, cpu: Double)?
@@ -142,6 +201,7 @@ final class GuestPauseController {
             // the end of the pause's time in the background
             if background, paused, leftBackground == nil {
                 leftBackground = (Date(), processCPUSeconds())
+                threadsLeft = threadCPUSeconds()
             }
         }
     }
@@ -152,6 +212,7 @@ final class GuestPauseController {
         pending?.cancel()
         pending = nil
         leftBackground = nil
+        threadsLeft = nil
         if paused {
             onLog?("pause: the run ended while paused")
             setPaused(false)
@@ -217,6 +278,7 @@ final class GuestPauseController {
         case .paused:
             pausedAt = Date()
             cpuAtPause = processCPUSeconds()
+            threadsAtPause = threadCPUSeconds()
             onLog?(String(format: "pause: Android paused after %.1f s in the background, in %d ms; the process's CPU "
                           + "time %.2f s", inBackground, ms, cpuAtPause))
             setPaused(true)
@@ -246,7 +308,9 @@ final class GuestPauseController {
         let inBackground = pausedAt.map { (leftBackground?.at ?? now).timeIntervalSince($0) } ?? 0
         let cpuInBackground = (leftBackground?.cpu ?? cpuNow) - cpuAtPause
         let cpuPaused = cpuNow - cpuAtPause
+        let threads = wasPausedThreads()
         leftBackground = nil
+        threadsLeft = nil
         let wasPaused = paused
         let t0 = Date()
         queue.async {
@@ -260,6 +324,7 @@ final class GuestPauseController {
                                            + "%.1f s in the background, %.3f s to the resume", ms, pausedFor,
                                            cpuInBackground, inBackground > 0 ? 100 * cpuInBackground / inBackground : 0,
                                            inBackground, cpuPaused))
+                        if let threads { self.onLog?("resume: the busiest threads in the background: \(threads)") }
                     } else {
                         self.onLog?("resume: Android resumed in \(ms) ms (back while it paused)")
                     }
@@ -268,6 +333,13 @@ final class GuestPauseController {
             }
         }
         setPaused(false)
+    }
+
+    /// The busiest threads from the pause to the app's leaving the
+    /// background (else now), while paused; nil when not paused
+    private func wasPausedThreads() -> String? {
+        guard paused, pausedAt != nil else { return nil }
+        return busiestThreads(from: threadsAtPause, to: threadsLeft ?? threadCPUSeconds())
     }
 
     private func setPaused(_ on: Bool) {

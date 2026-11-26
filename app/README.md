@@ -429,9 +429,10 @@ guest), development-signed with both kernel entitlements (Signing).
   in N ms after N s paused; the process's CPU time over the pause N s
   (N% of a core) in N s in the background, N s to the resume`: the
   background's share up to the scene's leaving it, then the whole, with
-  the app's own drawing on the return), or why Android runs on. There is no setting to keep
-  Android running in the background (iOS suspends a background app
-  anyway).
+  the app's own drawing on the return; `resume: the busiest threads in
+  the background: <thread> N s, ...`, the threads by their names), or why
+  Android runs on. There is no setting to keep Android running in the
+  background (iOS suspends a background app anyway).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
@@ -565,10 +566,12 @@ app/scripts/device-pause-test.sh <output dir> [--image <name>] [--build-only | -
   guest's adb not answering within 10 s 20 s into the background, the app
   activated after 60 s (`VAN_UI_PAUSE_SECONDS`), the same boot id, adb
   answering, the guest's boot clock on by the time away (within 5 s) and,
-  where `su` runs, its monotonic clock by at most 10 s of it; then it
-  copies the app's `session.log` and checks the background, the pause
-  within 3.5 s of it, the process's CPU time over the pause in the
-  background below 1% of a core and the resume. `--build-only` and `--prebuilt` as for
+  where `su` runs, its monotonic clock by at most 10 s of it, then the
+  guest's Home key and new frames shown (the settings sheet's count);
+  then it copies the app's `session.log` and checks the background, the
+  pause within 3.5 s of it, the process's CPU time over the pause in the
+  background below 1% of a core and the resume, and prints the busiest
+  threads in the background. `--build-only` and `--prebuilt` as for
   `device-ui-test.sh`.
 - `device-adb-network-test.sh` checks ADB over the network with the Mac
   as the computer on the iPhone's Wi-Fi: `build` builds the app and its UI
