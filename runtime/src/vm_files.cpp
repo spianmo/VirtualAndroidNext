@@ -36,6 +36,11 @@ van_vm_file to_c(const files::Entry& e)
     return f;
 }
 
+// the phases pass as their values
+static_assert(static_cast<uint32_t>(files::Phase::Copy) == VAN_VM_FILES_COPY);
+static_assert(static_cast<uint32_t>(files::Phase::Install) == VAN_VM_FILES_INSTALL);
+static_assert(static_cast<uint32_t>(files::Phase::Queued) == VAN_VM_FILES_QUEUED);
+
 files::Progress progress_of(van_vm_files_progress fn, void* opaque)
 {
     if (!fn) return {};

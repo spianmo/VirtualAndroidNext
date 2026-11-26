@@ -86,8 +86,10 @@ extern "C" {
  * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
  * 5: adb on the network (van_vm_adb_network_*)
  * 6: the keyboard (van_vm_set_keyboard)
- * 7: the guest paused and resumed (van_vm_pause, van_vm_resume) */
-#define VAN_VM_ABI_VERSION 7u
+ * 7: the guest paused and resumed (van_vm_pause, van_vm_resume)
+ * 8: the guest's file lanes (quick operations beside a transfer, the
+ *    transfers' queue: VAN_VM_FILES_QUEUED) */
+#define VAN_VM_ABI_VERSION 8u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -520,18 +522,37 @@ int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
  *  - A run in progress only: from the Android extension's start (its adbd
  *    answers once the guest's init started it: before that an operation
  *    fails with "the guest's adbd is not listening yet") to its stop, which
- *    cancels the operation in progress and waits for its end (they see the
- *    cancel within 50 ms; one that does not end within 10 s ends the
- *    process); without a run: -1, "the guest is not running".
- *  - One operation at a time per process: another one waits up to 30 s for
- *    its turn, then fails ("another file operation of the guest is still
- *    running").
+ *    cancels the operations in progress and the queued ones and waits for
+ *    their end (they see the cancel within 50 ms; one that does not end
+ *    within 10 s ends the process); without a run: -1, "the guest is not
+ *    running" (a queued one then: "the guest stopped").
+ *  - Two lanes per process (runtime/README.md, The guest's files: lanes).
+ *    The quick operations (list, stat, space, mkdir, rename, the removal
+ *    of anything but a folder) run at once, each on adb connections of its
+ *    own, up to 4 at a time (another waits up to 30 s for a slot, then
+ *    fails: "too many file operations of the guest at once"), never behind
+ *    a transfer. The transfers (push, pull, install, the removal of a
+ *    folder) run one at a time in the order of their calls (a removal
+ *    takes its place at its call and gives it up once its lstat finds no
+ *    folder): a later one waits for the ones before it (each bounded by
+ *    its own waits), its progress called with VAN_VM_FILES_QUEUED while it
+ *    waits; its cancel takes it out of the queue before it reached the
+ *    guest. A transfer without progress (NULL, or a folder's removal) has
+ *    no cancel and no deadline of its own in the queue: it waits as long
+ *    as the ones ahead of it run, or until the run's stop.
+ *  - The lanes are not ordered with each other: the caller keeps its quick
+ *    operations off the paths of its running and queued transfers and the
+ *    folders they are in. A rename of a push's folder (or of one above
+ *    it) while it runs fails the push and leaves its hidden
+ *    .van-partial-* file in the moved folder; an entry made at a push's
+ *    target before its end is replaced by it (a folder there fails it).
  *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
  *    answer; a long removal reports its progress), 30 minutes for pm
  *    install and for an install's copy of a guest file.
  *  - Threads: any but the callbacks' (van_vm_callbacks, van_vm_host); the
  *    calls wait for the guest. progress is called on the calling thread at
- *    least every 250 ms while the operation runs and once at its end; it
+ *    least every 250 ms while the operation runs or waits in the
+ *    transfers' queue, and once at its end; it
  *    must return at once (never wait for a thread that stops the guest);
  *    nonzero cancels the operation (a push's partial file and a pull's are
  *    removed; a file a push would replace stays as it was). A cancel
@@ -560,6 +581,10 @@ typedef struct van_vm_file {
 enum van_vm_files_phase {
 	VAN_VM_FILES_COPY = 0,		/* bytes copied of total */
 	VAN_VM_FILES_INSTALL = 1,	/* pm install runs (no counts) */
+	/* (ABI 8) a transfer waits for its turn: done the transfers ahead of
+	 * it (the running one included), total 0; reported as soon as it has
+	 * to wait, at each new place and every 250 ms */
+	VAN_VM_FILES_QUEUED = 2,
 };
 
 /* Bytes done of total (0: unknown); nonzero cancels */
@@ -579,7 +604,8 @@ int van_vm_files_space(van_vm *vm, const char *path, uint64_t *available, uint64
 int van_vm_files_mkdir(van_vm *vm, const char *path, char *error, size_t error_size);
 /* Renames or moves; -1 when anything is at to */
 int van_vm_files_rename(van_vm *vm, const char *from, const char *to, char *error, size_t error_size);
-/* Removes a file, or a folder with everything in it */
+/* Removes a file, or a folder with everything in it (a folder: a
+ * transfer, in its turn) */
 int van_vm_files_remove(van_vm *vm, const char *path, char *error, size_t error_size);
 /* The host's file (host_path) to guest_path, created or replaced (its
  * folders made), with the host file's modification time: written to a

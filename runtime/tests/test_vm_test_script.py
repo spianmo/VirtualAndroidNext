@@ -30,7 +30,15 @@ on a stand-in probe and guest with a simulated clock:
   - a probe that ends (a process that aborts, as the app did when a
     kernel panic reached abort()): Probe.wait_state() and Guest.wait() fail
     within seconds with its exit status, not at their timeouts, and a state
-    among the probe's last lines still counts.
+    among the probe's last lines still counts;
+  - replies by sequence number (the probe's "bg" commands, as
+    check_lanes() runs a push beside listings): a later command's reply
+    that comes first is its own, the earlier one's is there once it came
+    and not before;
+  - lanes_verdict(): listings beside a push pass with a few slow ones of a
+    loaded host (2 of 62 at 1.6 s), fail behind the push (none ended
+    before it), with more than one in ten over a second, or with one of
+    3 s or more.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -375,8 +383,49 @@ def probe_ends() -> None:
     probe.close()
 
 
+def replies_by_sequence() -> None:
+    """A real Probe on a stand-in that answers a later command first (as
+    the probe answers a listing while its "bg" push runs)"""
+    scratch = os.environ.get("VAN_TEST_SCRATCH") or tempfile.mkdtemp()
+    os.makedirs(scratch, exist_ok=True)
+    err = os.path.join(scratch, "probe-replies.err")
+    later = ("import sys, time; print('ready', flush=True); a = sys.stdin.readline().split()[0]; "
+             "b = sys.stdin.readline().split()[0]; print(f'reply {b} ok ls', flush=True); time.sleep(0.5); "
+             "print(f'reply {a} ok push done=5', flush=True); sys.stdin.readline()")
+    probe = vt.Probe([sys.executable, "-I", "-c", later], err)
+    check(probe.replies.get(timeout=30) == "ready", "the stand-in started")
+    seq = probe.start("bg push 00 00")
+    check(probe.result(seq, 0) is None, "a background command's reply is not there before it came")
+    got = probe.call("ls 00", timeout=10)
+    check(got == "ok ls", f"a later command's reply that came first is its own ({got!r})")
+    got = probe.result(seq, 10)
+    check(got == "ok push done=5", f"the background command's reply once it came ({got!r})")
+    probe.close()
+
+
+def lanes_verdicts() -> None:
+    """lanes_verdict() on listings as runs saw them"""
+    loaded = [0.05] * 60 + [1.571, 1.598]
+    got = vt.lanes_verdict(loaded, [True] * 61 + [False])
+    check(got == "", f"a loaded host's two slow listings of 62 pass ({got!r})")
+    got = vt.lanes_verdict([6.8], [False])
+    check(got.startswith("0 of 1 listings ended while the push ran"), f"a listing behind the push fails ({got!r})")
+    got = vt.lanes_verdict([0.05, 0.05, 2.9, 0.05], [False, False, False, False])
+    check(got.startswith("0 of 4"), f"listings that all ended after the push fail ({got!r})")
+    got = vt.lanes_verdict([0.05] * 17 + [1.2] * 3, [True] * 20)
+    check(got.startswith("fewer than nine in ten"), f"3 of 20 over a second fail ({got!r})")
+    got = vt.lanes_verdict([0.05] * 18 + [1.2] * 2, [True] * 20)
+    check(got == "", f"2 of 20 over a second pass ({got!r})")
+    got = vt.lanes_verdict([0.05] * 40 + [3.2], [True] * 41)
+    check(got.startswith("a listing took 3.200 s"), f"one of 3 s or more fails ({got!r})")
+    got = vt.lanes_summary([0.3, 0.1, 0.2])
+    check(got == "3 listings: median 200 ms, 90% within 300 ms, at most 300 ms", f"the summary ({got!r})")
+
+
 def main() -> int:
     probe_ends()
+    replies_by_sequence()
+    lanes_verdicts()
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
     # which a world of steady rates never gives; the checks of the windows

@@ -14,7 +14,7 @@
 // text file, a 512 MiB file and the image's own BasicDreams.apk, read from
 // the guest's /system through adb); on an iPhone, whose app cannot read
 // the runner's files, the folder below the app's temporary directory that
-// scripts/device-ui-test.sh filled (VAN_UI_PICKER: the text file, a 64 MiB
+// scripts/device-ui-test.sh filled (VAN_UI_PICKER: the text file, a 100 MiB
 // file and, with --files-apk, the APK).
 //
 // The guest booted as a user starts it (GuestStart), the sheet (the panel's
@@ -23,10 +23,14 @@
 // folders (Download among them), its … menu has Select All and Sort By
 // (screenshots); the test's own folder in Download (van-uitest-<id>, made
 // through adb; the guest's other files are not touched), empty, then
-// Import copies the files in (the progress in the floating bar: a
-// screenshot when the big file's copy is caught), they are listed (a
-// screenshot) and adb sees them with their sizes; the big file deleted in
-// selection mode, as adb sees it; a tap on the APK offers its install,
+// Import copies the files in (the transfers' progress in the floating bar:
+// a screenshot when it is caught); while they are copied the browser goes
+// on: Back lists Download and the test's folder lists again with the APK
+// in (it comes first), each within 10 s (a screenshot; whether the copy
+// still ran then is noted); they are listed (a screenshot), the transfers'
+// list shows them done (a screenshot), and adb sees them with their sizes;
+// the big file deleted in selection mode, as adb sees it; a tap on the APK
+// offers its install,
 // which replaces the image's BasicDreams (pm path in /data/app; the
 // result's alert: a screenshot); back on the sheet, Install APK… installs
 // the picked APK again (the result row: a screenshot); last (a third-party
@@ -58,7 +62,7 @@ final class GuestFilesUITests: XCTestCase {
     /// The test's own folder in the guest's Download
     private let folderName = "van-uitest-" + String(UUID().uuidString.prefix(8)).lowercased()
     private var folder: String { "/sdcard/Download/" + folderName }
-    private var bigSize: UInt64 { staged == nil ? 512 << 20 : 64 << 20 }
+    private var bigSize: UInt64 { staged == nil ? 512 << 20 : 100 << 20 }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -110,8 +114,7 @@ final class GuestFilesUITests: XCTestCase {
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
-                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
+        let booted = storageMounted()
         XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
 
         // the image's own app as the APK (in the Simulator), the test's
@@ -119,8 +122,9 @@ final class GuestFilesUITests: XCTestCase {
         let bytes = try GuestAdb.shellData(port: port, "cat \(Self.systemApk)", timeout: 120)
         XCTAssertEqual(String(bytes.count), try sh("stat -c %s \(Self.systemApk)"), "the APK read whole")
         if let dir { try Data(bytes).write(to: dir.appendingPathComponent(Self.apk)) }
-        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder); "
+        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; "
                    + "pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
+        XCTAssertEqual(try sh("mkdir \(folder) && echo made"), "made", "the test's folder made")
         XCTAssertEqual(try sh("pm path \(Self.package)"), "package:\(Self.systemApk)")
         XCTAssertEqual(try sh("ls -a \(folder) | grep -vc '^\\.\\.\\?$'; true"), "0", "the test's folder, empty")
 
@@ -178,8 +182,22 @@ final class GuestFilesUITests: XCTestCase {
         pickerStays(app, "Import")
         XCTAssertTrue(importButton.waitForExistence(timeout: 10), "the browser after the picker")
         importButton.tap()
-        if element(app, "guest.files.progress").waitForExistence(timeout: 30) {
+        let progress = element(app, "guest.files.progress")
+        if progress.waitForExistence(timeout: 30) {
             attach(XCUIScreen.main.screenshot(), "import progress")
+            // the browser beside the copy: Download listed, the test's
+            // folder again, each within 10 s
+            element(app, "guest.files.back").tap()
+            XCTAssertTrue(ours.waitForExistence(timeout: 10), "Download listed during the import")
+            let during = progress.exists
+            attach(XCUIScreen.main.screenshot(), "Download during the import")
+            ours.tap()
+            // the APK comes first (the picked files by name) and is small:
+            // listed while the big file is copied
+            XCTAssertTrue(element(app, "guest.files.item." + Self.apk).waitForExistence(timeout: 10),
+                          "the test's folder listed again during the import")
+            note(during ? "Download was listed while the import ran"
+                 : "the import had ended before Download was listed")
         } else {
             note("the import's progress was not caught")
         }
@@ -187,10 +205,22 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(textRow.waitForExistence(timeout: 600), "the text file listed")
         let bigRow = element(app, "guest.files.item." + Self.big)
         let apkRow = element(app, "guest.files.item." + Self.apk)
-        XCTAssertTrue(bigRow.exists && apkRow.exists, "the big file and the APK listed")
-        let ended = gone(element(app, "guest.files.progress"), timeout: 60)
+        XCTAssertTrue(bigRow.waitForExistence(timeout: 600) && apkRow.waitForExistence(timeout: 600),
+                      "the big file and the APK listed")
+        let ended = gone(progress, timeout: 600)
         XCTAssertTrue(ended, "the import ended")
         attach(XCUIScreen.main.screenshot(), "folder")
+        // the transfers' list: the three imports done
+        let transfersButton = element(app, "guest.files.transfers")
+        XCTAssertTrue(transfersButton.waitForExistence(timeout: 10), "the transfers' button")
+        transfersButton.tap()
+        XCTAssertTrue(element(app, "guest.transfers.list").waitForExistence(timeout: 10), "the transfers' list")
+        for name in [Self.text, Self.big, Self.apk] {
+            XCTAssertTrue(element(app, "guest.transfers.item." + name).exists, "\(name) in the transfers' list")
+        }
+        attach(XCUIScreen.main.screenshot(), "transfers")
+        element(app, "guest.transfers.done").tap()
+        XCTAssertTrue(gone(element(app, "guest.transfers.list"), timeout: 10), "the transfers' list closed")
         let sizes = try sh("stat -c '%s %n' \(folder)/*")
         XCTAssertTrue(sizes.contains("\(bigSize) \(folder)/\(Self.big)"), sizes)
         XCTAssertTrue(sizes.contains("\(bytes.count) \(folder)/\(Self.apk)"), sizes)
@@ -312,12 +342,12 @@ final class GuestFilesUITests: XCTestCase {
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
-                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
+        let booted = storageMounted()
         XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
         // the test's folder in Download with a file (earlier runs' removed)
-        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder) && "
-                   + "echo 'VirtualAndroidNext files test' > \(folder)/\(Self.text)")
+        XCTAssertEqual(try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder) && "
+                              + "echo 'VirtualAndroidNext files test' > \(folder)/\(Self.text) && echo made"),
+                       "made", "the test's folder with its file")
 
         // the sheet, scrolled to its Apps and File browser
         openSettings(app)
@@ -446,6 +476,16 @@ final class GuestFilesUITests: XCTestCase {
     /// A shell command's output in the guest, trimmed
     private func sh(_ command: String) throws -> String {
         try GuestAdb.shell(port: port, command, timeout: 60).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Until the boot completed and the shared storage is mounted (a
+    /// folder of it there: the shell's stderr comes through adb, so an
+    /// error's text never passes), at most 10 minutes; Android mounts it
+    /// once the user is unlocked: a guest with a screen lock needs one
+    /// unlock after its boot
+    private func storageMounted() -> (ok: Bool, last: String) {
+        GuestAdb.poll(port: port, "getprop sys.boot_completed; test -d /sdcard/Download && echo storage-mounted",
+                      timeout: 600, interval: 3) { $0.hasPrefix("1\n") && $0.contains("storage-mounted") }
     }
 
     @MainActor

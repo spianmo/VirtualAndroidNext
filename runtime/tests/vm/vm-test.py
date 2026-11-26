@@ -79,7 +79,11 @@ the shared storage's standard folders listed (Download a folder); a
 folder made with a name of spaces, a quote and CJK; a file of random
 bytes pushed into it (progress to its size), listed with its size and
 the host file's time, its sha256sum in the guest the host file's, pulled
-back byte for byte; a push into folders that do not exist yet (made); a
+back byte for byte; the lanes: /sdcard listed every 200 ms while 200 MiB
+are pushed (the probe's "bg"), at least 3 listings ended before the push,
+nine in ten within a second and each within 3 s (lanes_verdict(): a
+listing behind the push waits for its end), the listings alone logged
+beside them; a push into folders that do not exist yet (made); a
 rename and its refusal over an existing name; a stat of a missing path;
 a folder the shell user cannot read ("no access"); the writes outside
 the storage refused; a push cancelled from its progress, after which the
@@ -163,10 +167,16 @@ class Probe:
         self.err = open(stderr_path, "w")
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True,
                                   bufsize=1)
+        # the lines that are no reply ("ready", "bye", "eof" at the end)
         self.replies: queue.Queue[str] = queue.Queue()
         self.lock = threading.Lock()
-        self.call_lock = threading.Lock()  # one command at a time
+        self.call_lock = threading.Lock()  # one command line at a time
         self.seq = 0
+        # the replies by sequence number, until taken ("bg" commands' come
+        # later, after other replies)
+        self.answers: dict[str, str] = {}
+        self.answered = threading.Condition()
+        self.eof = False
         self.states: list[tuple[float, int, int]] = []
         self.clips: list[str] = []
         # the state and host callback lines, in the order the probe wrote them
@@ -194,33 +204,50 @@ class Probe:
                 with self.lock:
                     self.clips.append(text)
                 log(f"probe: guest clipboard {text!r}")
+            elif line.startswith("reply "):
+                parts = line.split(" ", 2)
+                with self.answered:
+                    self.answers[parts[1]] = parts[2] if len(parts) == 3 else ""
+                    self.answered.notify_all()
             else:
                 self.replies.put(line)
+        with self.answered:
+            self.eof = True
+            self.answered.notify_all()
         self.replies.put("eof")
         self.ended.set()
 
-    def call(self, line: str, timeout: float = 60) -> str:
-        """The reply to line (\"ok ...\"); a stale reply of an earlier
-        command that timed out is dropped"""
+    def start(self, line: str) -> str:
+        """Sends line; its sequence number (result() takes its reply)"""
         assert self.p.stdin
         with self.call_lock:
             self.seq += 1
             seq = str(self.seq)
             self.p.stdin.write(f"{seq} {line}\n")
             self.p.stdin.flush()
-            deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    reply = self.replies.get(timeout=max(0.01, deadline - time.monotonic()))
-                except queue.Empty as e:
-                    raise Failure(f"probe: no answer to {line!r} in {timeout:.0f} s") from e
-                if reply == "eof":
-                    self.replies.put(reply)
-                    raise Failure(f"probe: ended before answering {line!r}")
-                parts = reply.split(" ", 2)
-                if len(parts) == 3 and parts[0] == "reply" and parts[1] == seq:
-                    reply = parts[2]
-                    break
+        return seq
+
+    def result(self, seq: str, timeout: float, line: str = "") -> str | None:
+        """The reply of seq's command, once it came within timeout (None
+        otherwise; a Failure when the probe ended first)"""
+        deadline = time.monotonic() + timeout
+        with self.answered:
+            while seq not in self.answers:
+                left = deadline - time.monotonic()
+                if self.eof:
+                    raise Failure(f"probe: ended before answering {line or seq!r}")
+                if left <= 0:
+                    return None
+                self.answered.wait(timeout=left)
+            return self.answers.pop(seq)
+
+    def call(self, line: str, timeout: float = 60) -> str:
+        """The reply to line (\"ok ...\"); the reply of an earlier command
+        that timed out stays unread"""
+        seq = self.start(line)
+        reply = self.result(seq, timeout, line)
+        if reply is None:
+            raise Failure(f"probe: no answer to {line!r} in {timeout:.0f} s")
         if not reply.startswith("ok"):
             raise Failure(f"probe: {line!r}: {reply}")
         return reply
@@ -1088,6 +1115,91 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
+LANES_MIB = 200      # the push beside the listings
+LANES_EVERY_S = 0.2  # a listing of /sdcard this often while it runs
+LANES_ALONE = 5      # listings before the push (their times only logged)
+LANES_BESIDE = 3     # at least this many end while the push still runs
+LANES_P90_S = 1.0    # nine in ten listings within this
+LANES_MAX_S = 3.0    # every one within this (behind the push: its whole time)
+
+
+def lanes_summary(times: list[float]) -> str:
+    """The listings' times: their number, median, 90th percentile and most"""
+    if not times:
+        return "no listing"
+    ordered = sorted(times)
+    p90 = ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
+    return (f"{len(ordered)} listings: median {ordered[len(ordered) // 2] * 1000:.0f} ms, 90% within "
+            f"{p90 * 1000:.0f} ms, at most {ordered[-1] * 1000:.0f} ms")
+
+
+def lanes_verdict(times: list[float], beside: list[bool]) -> str:
+    """'' when the listings during the push show the quick lane beside it,
+    else why: at least LANES_BESIDE ended while the push still ran (none
+    can behind a push that holds the guest's files), nine in ten within
+    LANES_P90_S and each within LANES_MAX_S (a loaded host slows a few;
+    one behind the push waits for its end)"""
+    ended = sum(beside)
+    if ended < LANES_BESIDE:
+        return f"{ended} of {len(times)} listings ended while the push ran (at least {LANES_BESIDE})"
+    ordered = sorted(times)
+    p90 = ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
+    if p90 >= LANES_P90_S:
+        return f"fewer than nine in ten listings within {LANES_P90_S:.0f} s"
+    if ordered[-1] >= LANES_MAX_S:
+        return f"a listing took {ordered[-1]:.3f} s ({LANES_MAX_S:.0f} s or more)"
+    return ""
+
+
+def check_lanes(probe: Probe, host: str, folder: str) -> None:
+    """The quick lane beside a transfer: /sdcard listed LANES_ALONE times,
+    then every 200 ms while 200 MiB are pushed (the probe's "bg"), judged
+    by lanes_verdict(); both sets' times logged"""
+    src = os.path.join(host, "lanes.bin")
+    with open(src, "wb") as f:
+        for _ in range(LANES_MIB):
+            f.write(os.urandom(1 << 20))
+    alone: list[float] = []
+    for _ in range(LANES_ALONE):
+        t = time.monotonic()
+        listing(probe, "/sdcard")
+        alone.append(time.monotonic() - t)
+    target = folder + "/lanes.bin"
+    line = f"bg push {hexs(src)} {hexs(target)}"
+    seq = probe.start(line)
+    t0 = time.monotonic()
+    times: list[float] = []
+    beside: list[bool] = []
+    reply = None
+    while reply is None:
+        t = time.monotonic()
+        entries = listing(probe, "/sdcard")
+        times.append(time.monotonic() - t)
+        # the push's reply not read yet: the listing ended first
+        reply = probe.result(seq, 0, line)
+        beside.append(reply is None)
+        if "Download" not in entries:
+            raise Failure(f"/sdcard beside the push lists {sorted(entries)}")
+        if reply is None:
+            reply = probe.result(seq, max(0.0, LANES_EVERY_S - (time.monotonic() - t)), line)
+        if reply is None and time.monotonic() - t0 > 1800:
+            raise Failure(f"the {LANES_MIB} MiB push did not end in 1800 s")
+    if not reply.startswith("ok"):
+        raise Failure(f"the push beside the listings: {reply}")
+    p = fields(reply)
+    if int(p["done"]) != LANES_MIB << 20:
+        raise Failure(f"the push beside the listings: {reply}")
+    summary = (f"alone {lanes_summary(alone)}; while {LANES_MIB} MiB were pushed in {p['ms']} ms "
+               f"{lanes_summary(times)}, {sum(beside)} ended before the push")
+    why = lanes_verdict(times, beside)
+    if why:
+        slow = [round(x, 3) for x in times if x >= LANES_P90_S]
+        raise Failure(f"lanes: {why}: {summary}; {LANES_P90_S:.0f} s or more: {slow}")
+    log(f"lanes: /sdcard {summary}")
+    probe.call(f"rm {hexs(target)}")
+    os.remove(src)
+
+
 def files_check(args, data: str) -> int:
     """runtime-vm-darwin-files: the guest's files of van/vm.h (module
     docstring)"""
@@ -1167,6 +1279,9 @@ def files_check(args, data: str) -> int:
         if os.path.exists(back + ".partial"):
             raise Failure("a .partial file was left")
         log(f"pushed, listed (size, time), checked in the guest and pulled back: {len(payload)} bytes ({p['ms']} ms)")
+
+        # listings beside a 200 MiB push
+        check_lanes(probe, host, folder)
 
         # a push into folders that do not exist yet
         probe.call(f"push {hexs(src)} {hexs(folder + '/a/b c/deep.bin')}", timeout=300)

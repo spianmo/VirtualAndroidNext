@@ -946,17 +946,48 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   image's 215 MiB WebView APK installs with it in 6.8 s (`verify`), its
   push takes 0.8 s and its pull 1.7 s (`runtime-vm-darwin-files`); not
   measured on an iPhone.
-- Bounds: one operation at a time per process (the next waits up to
-  30 s for its turn, then fails with `another file operation of the guest
-  is still running`: the app runs one at a time); every wait 30 s without progress (the guest's bytes,
-  credit or answer), `pm install` up to 30 minutes; the caller's progress
-  (at least every 250 ms, and at an operation's start and end) cancels it;
-  the extension's stop (`android_stop()`, before the board goes) refuses
-  new operations, cancels the one in progress and waits up to 10 s for
-  its end (they see it within 50 ms; one still running then aborts the
-  process, as it would use the freed vsock). Before the guest's init
-  started adbd an operation fails with `the guest's adbd is not listening
-  yet`; without a run, `the guest is not running`.
+- Lanes (`VAN_VM_ABI_VERSION` 8): two per process, sharing no lock with
+  each other or with the runtime's other guest shells (the fingerprint
+  requests' stream, the settings, the cutout check), each operation on adb
+  connections of its own (the guest's adbd takes every vsock connection
+  as a transport of its own; it sets no limit on their number).
+  - Quick operations: list, stat, space, mkdir, rename and the removal of
+    anything that is not a folder (its `lstat`: a link is no folder). Up
+    to 4 run at once (`kQuickMax`); another waits up to 30 s for a slot,
+    then fails with `too many file operations of the guest at once`.
+    They never wait for a transfer.
+  - Transfers: push, pull, install and the removal of a folder. One at a
+    time, in the order of their calls (a ticket queue): a later one waits
+    for the ones before it, each bounded by its own waits, and its
+    progress gets `VAN_VM_FILES_QUEUED` (done: the transfers ahead of it,
+    the running one included) once it has to wait, at each new place and
+    every 250 ms; its cancel takes it out of the queue before anything of
+    it reached the guest. A removal takes its place in the queue at its
+    call, before its `lstat` says whether it is a folder's (a push called
+    while that `lstat` runs comes after it), and gives the place up when
+    it is not. A transfer without progress (`NULL`, or a folder's removal,
+    which has none) has no cancel and no deadline of its own in the queue:
+    it waits as long as the ones ahead of it run, or until the run's stop.
+  - The lanes are not ordered with each other: a caller keeps its quick
+    operations off the paths of its running and queued transfers and the
+    folders they are in. A push writes a hidden `.van-partial-*` file in
+    its target's folder and renames it over the target at its end
+    (`mv -f`): a rename of that folder (or of one above it) while it runs
+    fails the push and leaves the partial file in the moved folder (a
+    folder's removal is a transfer and waits for it), and an entry
+    made at the target before its end is replaced (a folder there fails
+    the push). The application refuses such operations while its queue
+    holds the transfer (`app/README.md`, Guest screen: Transfers).
+- Bounds: every wait 30 s without progress (the guest's bytes, credit or
+  answer), `pm install` up to 30 minutes; the caller's progress (at least
+  every 250 ms, and at an operation's start and end) cancels it; the
+  extension's stop (`android_stop()`, before the board goes) refuses new
+  operations, cancels the ones in progress and the queued ones (`the
+  guest stopped`) and waits up to 10 s for their end (they see it within
+  50 ms; one still running then aborts the process, as it would use the
+  freed vsock). Before the guest's init started adbd an operation fails
+  with `the guest's adbd is not listening yet`; without a run, `the guest
+  is not running`.
 - Log lines (`runtime.log`): `android: files: pushed N MiB in S s`,
   `pulled`, `install of a N MiB APK (verify filter): copied in S s, pm
   install S s: Success`.
@@ -971,10 +1002,24 @@ written (an `if`'s tests, `mv` that refuses the storage's refused names,
 an unreadable folder, a FAIL, a refused name without a partial file left,
 a SEND over 1024 bytes, a removal longer than the bound kept going by its
 heartbeat, never two WRTEs in flight, a cancel, the run's stop, a silent
-guest, no run).
+guest, no run) and the lanes, the fake serving each connection on its
+own: every quick operation within a second while a 200 MiB push runs
+(before its end; 32 MiB under the sanitizers, whose build of the test has
+600 s), the transfers in the order of their calls with their
+places, a queued one's and a running one's cancel, a folder's removal in
+the order of its call (a push called while its `lstat` waits for the
+guest runs after it), a file's removal holding its place only until its
+`lstat`, the stop ending running and queued ones, at most 4 quick
+operations at once and one that waited past the bound refused; the order
+these cases check waits on the fake guest's events, never on time, and
+their bounds scale under the sanitizers (`host-asan`, ThreadSanitizer).
 `runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
 checks them on the booted image against the guest's own tools (module
-docstring).
+docstring), the lanes too: `/sdcard` listed 5 times alone, then every
+200 ms while 200 MiB are pushed: at least 3 listings end before the push
+does, nine in ten within a second and each within 3 s (a listing behind
+the push would wait for its end); the median, the 90th percentile and the
+most of both sets are logged.
 
 ## Host bridges (`van_vm_host`)
 

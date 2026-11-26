@@ -435,6 +435,17 @@
         }
       }
     },
+    "%lld in progress" : {
+      "comment" : "File browser: transfers: the count of those queued or running",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 项进行中"
+          }
+        }
+      }
+    },
     "%lld index problems" : {
       "comment" : "A count of problems in the indexes",
       "localizations" : {
@@ -790,6 +801,28 @@
         }
       }
     },
+    "A transfer is deleting or sharing this folder. Try again once it ends." : {
+      "comment" : "File browser: New Folder or Import in a folder whose delete or export is queued or runs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件夹正在被删除或共享。请在传输结束后再试。"
+          }
+        }
+      }
+    },
+    "A transfer is using this item. Try again once it ends." : {
+      "comment" : "File browser: an operation on an item a transfer works on",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此项目正在传输中。请在传输结束后再试。"
+          }
+        }
+      }
+    },
     "ABI" : {
       "localizations" : {
         "zh-Hans" : {
@@ -880,6 +913,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接受并下载"
+          }
+        }
+      }
+    },
+    "All done" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部完成"
           }
         }
       }
@@ -1266,13 +1310,13 @@
         }
       }
     },
-    "Android is busy with another copy. Try again once it ends." : {
+    "Android is busy. Try again in a moment." : {
       "comment" : "File browser",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 正在进行另一项复制。请在其完成后再试。"
+            "value" : "Android 正忙。请稍后再试。"
           }
         }
       }
@@ -1912,6 +1956,28 @@
         }
       }
     },
+    "Cancel “%@”" : {
+      "comment" : "File browser: transfers: a transfer's cancel (accessibility)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消“%@”"
+          }
+        }
+      }
+    },
+    "Cancelled" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消"
+          }
+        }
+      }
+    },
     "Cancelled." : {
       "comment" : "File browser",
       "localizations" : {
@@ -2156,6 +2222,17 @@
         }
       }
     },
+    "Clear" : {
+      "comment" : "File browser: transfers: removes the finished ones",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除"
+          }
+        }
+      }
+    },
     "Clear the catalog cache" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2226,6 +2303,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "接近运行时目前能提供的上限：Android 繁忙时可能使 App 接近 iOS 的内存限制，届时 iOS 会结束 App。"
+          }
+        }
+      }
+    },
+    "Closing ends the transfers in progress and the queued ones. An install Android has already begun may still finish there." : {
+      "comment" : "File browser",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭会结束正在进行和排队中的传输。Android 已经开始的安装仍可能在其中完成。"
           }
         }
       }
@@ -2491,6 +2579,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除“%@”？"
+          }
+        }
+      }
+    },
+    "Deleted" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已删除"
+          }
+        }
+      }
+    },
+    "Deleting in Android…" : {
+      "comment" : "File browser: transfers: a folder's delete",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在 Android 中删除…"
           }
         }
       }
@@ -2884,6 +2994,17 @@
         }
       }
     },
+    "Finished" : {
+      "comment" : "File browser: transfers: a section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已结束"
+          }
+        }
+      }
+    },
     "Fit this screen" : {
       "comment" : "Resolution sheet: the display that fills the guest screen",
       "localizations" : {
@@ -3172,6 +3293,17 @@
         }
       }
     },
+    "Imported" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已导入"
+          }
+        }
+      }
+    },
     "Importing %lld of %lld: %@" : {
       "comment" : "File browser: a count and a percentage",
       "localizations" : {
@@ -3190,6 +3322,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在导入：%@"
+          }
+        }
+      }
+    },
+    "In Progress" : {
+      "comment" : "File browser: transfers: a section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进行中"
           }
         }
       }
@@ -3378,17 +3521,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "键盘"
-          }
-        }
-      }
-    },
-    "Leaving ends the copy or install in progress. An install Android has already begun may still finish there." : {
-      "comment" : "File browser",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "离开会结束正在进行的复制或安装。Android 已经开始的安装仍可能在其中完成。"
           }
         }
       }
@@ -3717,6 +3849,17 @@
         }
       }
     },
+    "No transfers" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有传输"
+          }
+        }
+      }
+    },
     "None: the image's own properties apply." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3830,6 +3973,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂不支持：%@"
+          }
+        }
+      }
+    },
+    "Nothing was imported" : {
+      "comment" : "File browser: the title of an Import refused in a folder a transfer deletes or shares",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未导入任何文件"
           }
         }
       }
@@ -4338,6 +4492,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "阅读许可协议"
+          }
+        }
+      }
+    },
+    "Ready to share" : {
+      "comment" : "File browser: transfers: an export that ended",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已可分享"
           }
         }
       }
@@ -4935,6 +5100,17 @@
         }
       }
     },
+    "Some did not finish" : {
+      "comment" : "File browser: transfers: one of them failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分传输未完成"
+          }
+        }
+      }
+    },
     "Some of it could not be deleted." : {
       "comment" : "File browser",
       "localizations" : {
@@ -5139,13 +5315,13 @@
         }
       }
     },
-    "Stop the copy?" : {
-      "comment" : "File browser: leaving while a copy or an install runs",
+    "Stop the transfers?" : {
+      "comment" : "File browser: closing the sheet while transfers are queued or run",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要停止复制吗？"
+            "value" : "要停止传输吗？"
           }
         }
       }
@@ -5646,17 +5822,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取这台设备上的文件。"
-          }
-        }
-      }
-    },
-    "The files can be seen once the install ends." : {
-      "comment" : "File browser",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装结束后即可查看文件。"
           }
         }
       }
@@ -6372,6 +6537,17 @@
         }
       }
     },
+    "Transfers" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "传输"
+          }
+        }
+      }
+    },
     "Transport" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6644,6 +6820,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调高音量"
+          }
+        }
+      }
+    },
+    "Waiting for Android…" : {
+      "comment" : "File browser: transfers: the runtime's queue of the guest's transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待 Android…"
+          }
+        }
+      }
+    },
+    "Waiting for the transfers before it…" : {
+      "comment" : "File browser: transfers",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待前面的传输…"
           }
         }
       }

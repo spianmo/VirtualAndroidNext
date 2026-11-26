@@ -2,7 +2,8 @@
 //
 // The settings sheet's Apps and File browser sections (README.md, Guest
 // screen): Install APK… (an APK picked in Files, copied into Android and
-// installed, its progress and its outcome in the section), and Internal
+// installed as a transfer of the sheet's queue, behind the ones before it:
+// its wait, its progress and its outcome in the section), and Internal
 // storage, which pushes the file browser (GuestFilesView) in the sheet.
 // The document picker shows from the sheet's root (GuestSheetPresenter):
 // one hung on a row of the Form ends when the statistics reload the rows.
@@ -15,7 +16,7 @@ struct GuestAppsSection: View {
     @ObservedObject var presenter: GuestSheetPresenter
 
     init(service: any GuestFileService, presenter: GuestSheetPresenter) {
-        _installer = StateObject(wrappedValue: GuestApkInstaller(service: service))
+        _installer = StateObject(wrappedValue: GuestApkInstaller(service: service, transfers: presenter.transfers))
         self.presenter = presenter
     }
 
@@ -62,8 +63,6 @@ struct GuestAppsSection: View {
                 Text("Apps can be installed while Android runs.")
             }
         }
-        .onChange(of: installer.working, initial: true) { _, working in presenter.setBusy("apps", working) }
-        .onDisappear { presenter.setBusy("apps", false) }
     }
 
     private func pick() {
@@ -79,7 +78,7 @@ struct GuestAppsSection: View {
     }
 }
 
-/// An install's progress (with Cancel) or its outcome
+/// An install's wait or progress (with Cancel) or its outcome
 struct GuestInstallStatusRow: View {
     @ObservedObject var installer: GuestApkInstaller
 
@@ -91,6 +90,23 @@ struct GuestInstallStatusRow: View {
         switch installer.state {
         case .idle:
             EmptyView()
+        case .queued(let t):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(verbatim: t.name)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Cancel", role: .cancel) { installer.cancel() }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("guest.install.cancel")
+                }
+                Text(GuestTransferText.waiting)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("guest.install.queued")
         case .working(let t):
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -146,29 +162,6 @@ struct GuestInstallStatusRow: View {
     }
 }
 
-/// A transfer's state in words
-enum GuestTransferText {
-    static func status(_ t: GuestTransfer) -> String {
-        switch (t.kind, t.phase) {
-        case (.installing, .install):
-            return String(localized: "Installing in Android…")
-        case (.installing, .copy):
-            return t.total > 0 ? String(localized: "Copying into Android: \(percent(t))")
-                : String(localized: "Copying into Android…")
-        case (.importing, _):
-            return t.count > 1 ? String(localized: "Importing \(t.index) of \(t.count): \(percent(t))")
-                : String(localized: "Importing: \(percent(t))")
-        case (.exporting, _):
-            return t.count > 1 ? String(localized: "Preparing \(t.index) of \(t.count): \(percent(t))")
-                : String(localized: "Preparing: \(percent(t))")
-        }
-    }
-
-    static func percent(_ t: GuestTransfer) -> String {
-        (t.fraction ?? 0).formatted(.percent.precision(.fractionLength(0)))
-    }
-}
-
 struct GuestFilesSection: View {
     @EnvironmentObject private var session: GuestSession
     @ObservedObject var presenter: GuestSheetPresenter
@@ -176,9 +169,8 @@ struct GuestFilesSection: View {
     var done: () -> Void
 
     private var running: Bool { session.phase == .running }
-    /// Not while the Apps section's install runs: the guest's files take one
-    /// operation at a time
-    private var enabled: Bool { running && !presenter.busy }
+    /// Also while transfers run: the browser lists beside them
+    private var enabled: Bool { running }
 
     var body: some View {
         Section {
@@ -197,8 +189,6 @@ struct GuestFilesSection: View {
         } footer: {
             if !running {
                 Text("Android's files can be seen while it runs.")
-            } else if presenter.busy {
-                Text("The files can be seen once the install ends.")
             }
         }
     }

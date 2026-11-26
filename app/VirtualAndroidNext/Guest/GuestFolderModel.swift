@@ -3,15 +3,21 @@
 // The file browser's state (README.md, Guest screen: the file browser):
 // the folder shown, its entries in the chosen order, the storage's free
 // space, the selection, and the operations on them through a
-// GuestFileService, each on its own task (the main actor only waits):
-// listing, a new folder, rename, delete, the import of host files (the
-// names taken beside the folder's renamed "name (1).ext"), the export of
-// entries to host files for the share sheet (a folder as a zip archive),
-// and an APK's install (GuestApkInstaller). Every operation ends with its
-// owner: the listings and imports hold the model weakly, so its release
-// cancels them, and close() (the browser's disappearance) cancels every
-// one in progress, an export too. Foundation only, for the model tests and
-// the macOS viewer.
+// GuestFileService. The quick ones (listing, a new folder, rename, a
+// file's delete) run on tasks of their own (the main actor only waits);
+// the transfers go to the sheet's queue (GuestTransfers.swift), beside
+// which the browser stays usable: the import of host files (each under a
+// name the folder does not have when its copy begins, "name (1).ext"),
+// the export of entries to host files for the share sheet (a folder as a
+// zip archive), a folder's delete, and an APK's install
+// (GuestApkInstaller). An operation on an item a transfer works on (or on
+// a folder it is in) is refused, as are a rename or a new folder onto the
+// name an import copies to and anything made in a folder a transfer
+// deletes or exports (GuestTransferQueue.busy, covers). The listings hold
+// the model weakly, so its release cancels them, as close() (the
+// browser's disappearance) does; the transfers outlive the browser and
+// end with their queue.
+// Foundation only, for the model tests and the macOS viewer.
 import Foundation
 
 /// A listing's outcome as a value (its error too)
@@ -47,29 +53,29 @@ struct GuestNotice: Equatable, Sendable {
 /// Tasks that end with their owner (deinit, any thread)
 final class GuestTaskBag: @unchecked Sendable {
     private let lock = NSLock()
-    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var cancels: [UUID: @Sendable () -> Void] = [:]
 
     @discardableResult
-    func add(_ task: Task<Void, Never>) -> UUID {
+    func add<Success: Sendable, Failure: Error>(_ task: Task<Success, Failure>) -> UUID {
         let id = UUID()
         lock.lock()
-        tasks[id] = task
+        cancels[id] = { task.cancel() }
         lock.unlock()
         return id
     }
 
     func remove(_ id: UUID) {
         lock.lock()
-        tasks[id] = nil
+        cancels[id] = nil
         lock.unlock()
     }
 
     func cancelAll() {
         lock.lock()
-        let all = tasks.values
-        tasks.removeAll()
+        let all = cancels.values
+        cancels.removeAll()
         lock.unlock()
-        for t in all { t.cancel() }
+        for cancel in all { cancel() }
     }
 }
 
@@ -80,6 +86,9 @@ final class GuestFolderModel: ObservableObject {
     }
 
     let service: any GuestFileService
+    /// The transfers: the sheet's queue, which the Apps section shares (a
+    /// queue of its own without one)
+    let transfers: GuestTransferQueue
     @Published private(set) var folder: String
     /// The folder's entries as listed
     @Published private(set) var listed: [GuestFileEntry] = [] {
@@ -108,18 +117,17 @@ final class GuestFolderModel: ObservableObject {
         didSet { if !selecting { selection.removeAll() } }
     }
     @Published var selection: Set<String> = []
-    /// An import or an export in progress
-    @Published private(set) var transfer: GuestTransfer?
-    /// What to tell the user (an operation's failure)
+    /// What to tell the user (an operation's failure or refusal)
     @Published var notice: GuestNotice?
 
     private let defaults: UserDefaults
     private let bag = GuestTaskBag()
     private var loadID = 0
-    private var transferTask: Task<Void, Never>?
 
-    init(service: any GuestFileService, folder: String = GuestPath.storageRoot, defaults: UserDefaults = .standard) {
+    init(service: any GuestFileService, transfers: GuestTransferQueue? = nil, folder: String = GuestPath.storageRoot,
+         defaults: UserDefaults = .standard) {
         self.service = service
+        self.transfers = transfers ?? GuestTransferQueue()
         self.folder = folder
         self.defaults = defaults
         sort = GuestFileSort.load(defaults)
@@ -136,6 +144,18 @@ final class GuestFolderModel: ObservableObject {
 
     var crumbs: [GuestPath.Crumb] { GuestPath.crumbs(folder) }
     var atRoot: Bool { GuestPath.isRoot(folder) }
+
+    /// Whether a transfer works on the entry (or on something in it): a
+    /// second operation on it is refused until that ends
+    func busy(_ entry: GuestFileEntry) -> Bool { transfers.busy(entry.path) }
+
+    /// The refusal's words
+    static var busyText: String { String(localized: "A transfer is using this item. Try again once it ends.") }
+    /// The same for something made in a folder a transfer deletes or
+    /// exports
+    static var folderBusyText: String {
+        String(localized: "A transfer is deleting or sharing this folder. Try again once it ends.")
+    }
 
     // ---- navigation ----
 
@@ -170,7 +190,7 @@ final class GuestFolderModel: ObservableObject {
         }
     }
 
-    /// Ends every operation in progress (the browser went)
+    /// Ends the listings in progress (the browser went; the transfers go on)
     func close() {
         bag.cancelAll()
     }
@@ -206,6 +226,11 @@ final class GuestFolderModel: ObservableObject {
         }
     }
 
+    /// A transfer changed `folder`: listed again when it is the one shown
+    private func changed(_ folder: String) {
+        if folder == self.folder { load() }
+    }
+
     // ---- the operations ----
 
     /// Why a name cannot be used, nil when it can
@@ -227,7 +252,16 @@ final class GuestFolderModel: ObservableObject {
             notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform(title) { try await self.service.makeFolder(GuestPath.join(self.folder, name)) }
+        // not in a folder a transfer deletes or exports, nor the name an
+        // import copies to
+        let path = GuestPath.join(folder, name)
+        if transfers.covers(folder) || transfers.busy(path) {
+            notice = GuestNotice(title, transfers.covers(folder) ? Self.folderBusyText : Self.busyText)
+            return false
+        }
+        let ok = await perform(title) {
+            try await self.transfers.creating(path) { try await self.service.makeFolder(path) }
+        }
         await reload()
         return ok
     }
@@ -240,6 +274,10 @@ final class GuestFolderModel: ObservableObject {
             notice = GuestNotice(title, String(localized: "This name has characters the app cannot pass on."))
             return false
         }
+        if busy(entry) {
+            notice = GuestNotice(title, Self.busyText)
+            return false
+        }
         if let problem = nameProblem(name) {
             notice = GuestNotice(title, problem)
             return false
@@ -249,20 +287,52 @@ final class GuestFolderModel: ObservableObject {
             notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform(title) { try await self.service.rename(entry.path, to: GuestPath.join(entry.folder, name)) }
+        // not the name a running import copies to (its final rename would
+        // replace what is there)
+        let to = GuestPath.join(entry.folder, name)
+        if transfers.busy(to) {
+            notice = GuestNotice(title, Self.busyText)
+            return false
+        }
+        let ok = await perform(title) {
+            try await self.transfers.creating(to) { try await self.service.rename(entry.path, to: to) }
+        }
         await reload()
         return ok
     }
 
-    /// Removes the entries (folders with everything in them)
+    /// Removes the entries: a file (or a link) at once, a folder with
+    /// everything in it as a transfer in the queue; one a transfer works on
+    /// is refused (and the ones after it stay)
     func delete(_ entries: [GuestFileEntry]) async {
         for e in entries where e.exactName {
             let title = String(localized: "“\(e.name)” was not deleted")
-            if !(await perform(title, { try await self.service.remove(e.path) })) { break }
+            if busy(e) {
+                notice = GuestNotice(title, Self.busyText)
+                break
+            }
+            if e.kind == .folder && !e.isLink {
+                deleteFolder(e)
+            } else if !(await perform(title, { try await self.service.remove(e.path) })) {
+                break
+            }
         }
         selection.subtract(entries.map(\.id))
         if selection.isEmpty { selecting = false }
         await reload()
+    }
+
+    private func deleteFolder(_ e: GuestFileEntry) {
+        let service = service, path = e.path, folder = e.folder
+        transfers.add(.deleting, name: e.name, paths: [path], cancellableRunning: false, work: { _ in
+            try await service.remove(path)
+        }, observer: { [weak self] item in
+            guard item.ended, let self else { return }
+            if case .failed(let error) = item.state {
+                self.notice = GuestNotice(String(localized: "“\(item.progress.name)” was not deleted"), error)
+            }
+            self.changed(folder)
+        })
     }
 
     /// An operation's failure becomes the notice (under title)
@@ -279,45 +349,49 @@ final class GuestFolderModel: ObservableObject {
 
     // ---- import, export ----
 
-    /// Copies the host's files into this folder, each under a name the
-    /// folder does not have yet and the storage takes (its refused
-    /// characters as "_"), each listed once it is in; `scoped`:
-    /// security-scoped URLs (a document picker's), accessed while each is
-    /// copied. The copy holds the model weakly: its release cancels it.
+    /// Copies the host's files into this folder, each a transfer at the
+    /// queue's end (more of them join behind the ones queued), each under
+    /// a name the folder does not have when its copy begins (its listing
+    /// then: one that fails fails the import) and the storage takes (its
+    /// refused characters as "_"), listed once it is in; refused in a
+    /// folder a transfer deletes or exports; `scoped`: security-scoped
+    /// URLs (a document picker's), accessed while each is copied
     func importFiles(_ urls: [URL], scoped: Bool) {
-        guard transfer == nil, !urls.isEmpty else { return }
+        guard !urls.isEmpty else { return }
+        if transfers.covers(folder) {
+            notice = GuestNotice(String(localized: "Nothing was imported"), Self.folderBusyText)
+            return
+        }
         let folder = folder
         let service = service
-        let known = Set(listed.map(\.name))
-        transfer = GuestTransfer(kind: .importing, name: urls[0].lastPathComponent, index: 1, count: urls.count)
-        startTransfer { [weak self] in
-            var taken = known
-            if let fresh = try? await service.list(folder) { taken = Set(fresh.map(\.name)) }
-            for (i, url) in urls.enumerated() {
-                if Task.isCancelled { break }
-                let name = GuestFileNames.unique(GuestPath.storageName(url.lastPathComponent), taken: taken)
-                taken.insert(name)
-                guard let progress = self?.begin(GuestTransfer(kind: .importing, name: name, index: i + 1,
-                                                               count: urls.count)) else { break }
+        for (i, url) in urls.enumerated() {
+            let source = GuestPath.storageName(url.lastPathComponent)
+            // until its copy begins, the folder it copies into ("folder/":
+            // not its files, as its name is chosen then)
+            transfers.add(.importing, name: source, index: i + 1, count: urls.count,
+                          paths: [GuestPath.join(folder, "")], work: { [weak self] context in
+                // a name neither the folder has now nor a rename or a new
+                // folder in it creates meanwhile
+                let path = try await context.choose(source, in: folder, index: i + 1, count: urls.count) {
+                    try await service.list(folder)
+                }
                 let access = scoped && url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let path = GuestPath.join(folder, name)
-                do {
-                    try await GuestHostFiles.materialize(url)
-                    try await service.push(url, to: path, progress: progress)
-                } catch {
-                    let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-                    if e.kind != .cancelled {
-                        self?.notice = GuestNotice(String(localized: "“\(name)” was not imported"), e)
-                    }
-                    break
-                }
+                try await GuestHostFiles.materialize(url)
+                try await service.push(url, to: path, progress: context.progress())
                 // listed now (the rest still to come)
                 if let entry = try? await service.stat(path) { self?.arrived(entry, in: folder) }
-            }
-            guard let self else { return }
-            self.transfer = nil
-            await self.reload()
+            }, observer: { [weak self] item in
+                guard item.ended, let self else { return }
+                if case .failed(let error) = item.state {
+                    self.notice = GuestNotice(String(localized: "“\(item.progress.name)” was not imported"), error)
+                }
+                // listed again once the last import into it ended
+                let more = self.transfers.unfinished.contains {
+                    $0.progress.kind == .importing && $0.paths.contains { $0.hasPrefix(GuestPath.join(folder, "")) }
+                }
+                if !more { self.changed(folder) }
+            })
         }
     }
 
@@ -329,57 +403,54 @@ final class GuestFolderModel: ObservableObject {
         listed = entries
     }
 
-    /// The transfer's next file shown; its progress callback
-    private func begin(_ t: GuestTransfer) -> GuestFileProgress {
-        transfer = t
-        return progress()
-    }
-
     /// The entries as host files (a folder as a zip archive of it) for the
-    /// share sheet; nil when it failed (the notice says why) or was cancelled
-    func export(_ entries: [GuestFileEntry]) async -> [URL]? {
-        guard transfer == nil, !entries.isEmpty else { return nil }
-        let dir = GuestHostFiles.exportDirectory()
-        let result: [URL]? = await withCheckedContinuation { (c: CheckedContinuation<[URL]?, Never>) in
-            startTransfer {
-                var failed = ""
-                do {
-                    var urls: [URL] = []
-                    for (i, e) in entries.enumerated() {
-                        failed = e.name
-                        guard e.exactName else { throw GuestFileError(.other, String(localized: "This name has characters the app cannot pass on.")) }
-                        self.transfer = GuestTransfer(kind: .exporting, name: e.name, index: i + 1, count: entries.count)
-                        if e.kind == .folder {
-                            urls.append(try await self.exportFolder(e, into: dir))
-                        } else {
-                            guard GuestHostFiles.room(for: e.size) else {
-                                throw GuestFileError(.other, String(localized: "This device has not enough free space for a copy of it."))
-                            }
-                            let out = dir.appendingPathComponent(e.name)
-                            try await self.service.pull(e.path, to: out, progress: self.progress())
-                            urls.append(out)
-                        }
-                    }
-                    self.transfer = nil
-                    c.resume(returning: urls)
-                } catch {
-                    self.transfer = nil
-                    // nothing of a failed or cancelled export stays
-                    try? FileManager.default.removeItem(at: dir)
-                    let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-                    if e.kind != .cancelled {
-                        self.notice = GuestNotice(String(localized: "“\(failed)” cannot be shared"), e)
-                    }
-                    c.resume(returning: nil)
-                }
-            }
+    /// share sheet, a transfer at the queue's end: `share` gets them and
+    /// their folder (its copies, to remove once the share sheet closed);
+    /// a failure is the notice, a cancel leaves nothing
+    func export(_ entries: [GuestFileEntry], share: @escaping @MainActor (_ files: [URL], _ folder: URL) -> Void) {
+        guard !entries.isEmpty else { return }
+        if let e = entries.first(where: busy) {
+            notice = GuestNotice(String(localized: "“\(e.name)” cannot be shared"), Self.busyText)
+            return
         }
-        return result
+        let service = service
+        let name = entries.count == 1 ? entries[0].name : String(localized: "\(entries.count) items")
+        transfers.add(.exporting, name: name, count: entries.count, paths: entries.map(\.path), work: { context in
+            let dir = GuestHostFiles.exportDirectory()
+            do {
+                var urls: [URL] = []
+                for (i, e) in entries.enumerated() {
+                    context.show(e.name, index: i + 1, count: entries.count)
+                    guard e.exactName else {
+                        throw GuestFileError(.other, String(localized: "This name has characters the app cannot pass on."))
+                    }
+                    if e.kind == .folder {
+                        urls.append(try await Self.exportFolder(service, e, into: dir, context))
+                    } else {
+                        guard GuestHostFiles.room(for: e.size) else {
+                            throw GuestFileError(.other, String(localized: "This device has not enough free space for a copy of it."))
+                        }
+                        let out = dir.appendingPathComponent(e.name)
+                        try await service.pull(e.path, to: out, progress: context.progress())
+                        urls.append(out)
+                    }
+                }
+                share(urls, dir)
+            } catch {
+                // nothing of a failed or cancelled export stays
+                GuestHostFiles.removeExport(dir)
+                throw error
+            }
+        }, observer: { [weak self] item in
+            guard let self, case .failed(let error) = item.state else { return }
+            self.notice = GuestNotice(String(localized: "“\(item.progress.name)” cannot be shared"), error)
+        })
     }
 
     /// A folder's files pulled below `dir`, then zipped (the pulled tree
     /// removed either way)
-    private func exportFolder(_ entry: GuestFileEntry, into dir: URL) async throws -> URL {
+    private static func exportFolder(_ service: any GuestFileService, _ entry: GuestFileEntry, into dir: URL,
+                                     _ context: GuestTransferContext) async throws -> URL {
         let tree = dir.appendingPathComponent("tree", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tree) }
         let root = tree.appendingPathComponent(entry.name, isDirectory: true)
@@ -410,7 +481,7 @@ final class GuestFolderModel: ObservableObject {
         for f in files {
             if Task.isCancelled { throw GuestFileError(.cancelled) }
             let base = done
-            try await service.pull(f.guest, to: f.host, progress: progress(offset: base, total: bytes))
+            try await service.pull(f.guest, to: f.host, progress: context.progress(offset: base, total: bytes))
             done += f.size
         }
         let zip = dir.appendingPathComponent(entry.name + ".zip")
@@ -418,64 +489,38 @@ final class GuestFolderModel: ObservableObject {
         return zip
     }
 
-    /// Ends the import or export in progress
-    func cancelTransfer() {
-        transferTask?.cancel()
-    }
-
-    private func startTransfer(_ body: @escaping @MainActor () async -> Void) {
-        let task = Task { @MainActor in await body() }
-        transferTask = task
-        bag.add(task)
-    }
-
     /// A task of the model's, cancelled with it
     private func run(_ body: @escaping @MainActor () async -> Void) {
         bag.add(Task { @MainActor in await body() })
     }
-
-    /// The transfer's progress callback (offset: bytes of the files before
-    /// this one, of total) for its file now (a late report of the one
-    /// before is dropped)
-    private func progress(offset: UInt64 = 0, total: UInt64 = 0) -> GuestFileProgress {
-        let index = transfer?.index
-        let relay = GuestProgressRelay { [weak self] phase, done, t in
-            guard let self, var tr = self.transfer, tr.index == index else { return }
-            tr.phase = phase
-            tr.done = offset + done
-            tr.total = total > 0 ? total : t
-            self.transfer = tr
-        }
-        return relay.callback
-    }
 }
 
-/// The installs of APKs (the sheet's Apps and the browser's .apk files);
-/// an install holds the installer weakly: its release (the sheet's or the
-/// browser's end) cancels it
+/// The installs of APKs (the sheet's Apps and the browser's .apk files),
+/// each a transfer in the queue (behind the transfers before it): its
+/// state follows the queue's item; the installer's release leaves the
+/// install to the queue
 @MainActor
 final class GuestApkInstaller: ObservableObject {
     enum State: Equatable {
         case idle
+        /// waiting for its turn behind the transfers before it
+        case queued(GuestTransfer)
         case working(GuestTransfer)
         case done(GuestInstallResult)
         case failed(GuestFileError)
     }
 
     let service: any GuestFileService
+    let transfers: GuestTransferQueue
     @Published private(set) var state: State = .idle
-    private let bag = GuestTaskBag()
-    private var task: Task<Void, Never>?
+    private var itemID: UUID?
     /// An iPhone's or iPad's (ApkArchive.installVerified)
     private let device: Bool
 
-    init(service: any GuestFileService, device: Bool = GuestApkInstaller.onDevice) {
+    init(service: any GuestFileService, transfers: GuestTransferQueue? = nil, device: Bool = GuestApkInstaller.onDevice) {
         self.service = service
+        self.transfers = transfers ?? GuestTransferQueue()
         self.device = device
-    }
-
-    deinit {
-        bag.cancelAll()
     }
 
     nonisolated static var onDevice: Bool {
@@ -486,15 +531,18 @@ final class GuestApkInstaller: ObservableObject {
 #endif
     }
 
+    /// Queued or running
     var working: Bool {
-        if case .working = state { return true }
-        return false
+        switch state {
+        case .queued, .working: true
+        default: false
+        }
     }
 
     /// The host's APK (a document picker's: security-scoped when `scoped`)
     func install(host url: URL, scoped: Bool) {
         let service = service, device = device
-        start(name: url.lastPathComponent) { progress in
+        start(name: url.lastPathComponent, paths: []) { progress in
             let access = scoped && url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             try await GuestHostFiles.materialize(url)
@@ -509,14 +557,14 @@ final class GuestApkInstaller: ObservableObject {
     /// An APK in the guest's storage
     func install(guest entry: GuestFileEntry) {
         let service = service, device = device
-        start(name: entry.name) { progress in
+        start(name: entry.name, paths: [entry.path]) { progress in
             let verify = ApkArchive.installVerified(dexBytes: nil, apkBytes: entry.size, device: device)
             return try await service.install(host: nil, guest: entry.path, verify: verify, progress: progress)
         }
     }
 
     func cancel() {
-        task?.cancel()
+        if let itemID { transfers.cancel(itemID) }
     }
 
     /// Back to idle (the result read)
@@ -524,33 +572,31 @@ final class GuestApkInstaller: ObservableObject {
         if !working { state = .idle }
     }
 
-    private func start(name: String,
+    private func start(name: String, paths: [String],
                        _ body: @escaping @MainActor (@escaping GuestFileProgress) async throws -> GuestInstallResult) {
         guard !working else { return }
-        state = .working(GuestTransfer(kind: .installing, name: name))
-        let progress = self.progress()
-        let t = Task { @MainActor [weak self] in
-            do {
-                let r = try await body(progress)
-                self?.state = .done(r)
-            } catch {
-                let e = error as? GuestFileError ?? GuestFileError(.other, error.localizedDescription)
-                self?.state = e.kind == .cancelled ? .idle : .failed(e)
-            }
-        }
-        task = t
-        bag.add(t)
+        itemID = transfers.add(.installing, name: name, paths: paths, work: { context in
+            context.installed(try await body(context.progress()))
+        }, observer: { [weak self] item in self?.follow(item) })
     }
 
-    private func progress() -> GuestFileProgress {
-        let relay = GuestProgressRelay { [weak self] phase, done, total in
-            guard let self, case .working(var tr) = self.state else { return }
-            tr.phase = phase
-            tr.done = done
-            tr.total = total
-            self.state = .working(tr)
+    /// The state of its item in the queue
+    private func follow(_ item: GuestTransferQueue.Item) {
+        switch item.state {
+        case .queued:
+            state = .queued(item.progress)
+        case .running:
+            state = .working(item.progress)
+        case .done:
+            state = .done(item.install ?? GuestInstallResult(installed: true))
+            itemID = nil
+        case .failed(let e):
+            state = .failed(e)
+            itemID = nil
+        case .cancelled:
+            state = .idle
+            itemID = nil
         }
-        return relay.callback
     }
 }
 
@@ -594,16 +640,15 @@ enum GuestHostFiles {
         FileManager.default.temporaryDirectory.appendingPathComponent("GuestFiles", isDirectory: true)
     }
 
-    /// The exports' copies removed (the share sheet closed)
-    static func removeExports() {
-        try? FileManager.default.removeItem(at: exportBase)
+    /// An export's copies removed (its share sheet closed, or it failed)
+    static func removeExport(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir)
     }
 
-    /// A fresh folder for an export (the earlier exports' removed)
+    /// A fresh folder for an export (another export's share sheet may
+    /// still show its own)
     static func exportDirectory() -> URL {
-        let base = exportBase
-        try? FileManager.default.removeItem(at: base)
-        let dir = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dir = exportBase.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
