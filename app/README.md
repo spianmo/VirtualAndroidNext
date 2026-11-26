@@ -1934,7 +1934,12 @@ the scene phases to pauses and resumes, the delay, a brief background
 and Control Center not pausing, a return during the pause, the retries
 while the kernel loads, a timeout, a stop while paused, the background
 task's end and expiry; the pause itself on the Mac in
-`runtime-vm-darwin-pause`). The host bridges pass
+`runtime-vm-darwin-pause`; on an iPhone 17 Pro Max, iOS 27.2,
+`device-pause-test.sh` passes: paused 2.3 s into the background, the
+guest's adb silent there, the same boot after 60 s, its boot clock on by
+the time away and its monotonic clock not, 0.84% of a core in the
+background while paused; with the app XCUITest launched, which iOS does
+not suspend). The host bridges pass
 `GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
 `GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
 location, the accelerometer of the turned Simulator with the guest screen
