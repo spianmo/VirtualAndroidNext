@@ -1098,6 +1098,17 @@
         }
       }
     },
+    "Android has a virtual SIM, its mobile data through this %@'s connection. It makes no real calls and sends no SMS: a call ends at once, a message goes nowhere. Off: no SIM." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %@ 的网络连接。它不能拨打真实电话，也不能发送短信：通话会立即结束，信息不会发出。关闭后，没有 SIM 卡。"
+          }
+        }
+      }
+    },
     "Android has not enough free space for this app." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1805,16 +1816,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目录缓存"
-          }
-        }
-      }
-    },
-    "Cellular" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蜂窝网络"
           }
         }
       }
@@ -3240,16 +3241,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %@ 没有面容 ID 或触控 ID"
-          }
-        }
-      }
-    },
-    "No SIM: the modem answers, without a carrier" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
           }
         }
       }
@@ -5740,6 +5731,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "振动次数"
+          }
+        }
+      }
+    },
+    "Virtual SIM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟 SIM 卡"
           }
         }
       }

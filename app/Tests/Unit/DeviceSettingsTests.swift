@@ -602,6 +602,7 @@ final class DeviceSettingsTests: XCTestCase {
         device.peripherals.network = false
         device.peripherals.vibration = false
         device.peripherals.autoFingerprint = false
+        device.peripherals.cellular = false
         device.adbNetwork = AdbNetworkSettings(enabled: true)
         device.keyboard = .ios
         settings.devices["img"] = device
@@ -620,7 +621,7 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(Set(entry.keys), DeviceSettings.knownKeys)
         let switches = try XCTUnwrap(entry["peripherals"] as? [String: Any])
         XCTAssertEqual(Set(switches.keys), GuestPeripheralSwitches.knownKeys)
-        XCTAssertEqual(switches.count, 8)
+        XCTAssertEqual(switches.count, 9)
         // read back: no key of their own taken for an unknown one
         let read = try JSONDecoder().decode(AppSettings.self, from: written)
         XCTAssertEqual(read, settings)
@@ -653,7 +654,8 @@ final class DeviceSettingsTests: XCTestCase {
         let switchesAgain = try XCTUnwrap(again.devices["img"]?.peripherals)
         XCTAssertTrue(switchesAgain.camera && switchesAgain.speaker && switchesAgain.motion && switchesAgain.vibration
             && switchesAgain.autoFingerprint)
-        XCTAssertFalse(switchesAgain.microphone || switchesAgain.location || switchesAgain.network)
+        XCTAssertFalse(switchesAgain.microphone || switchesAgain.location || switchesAgain.network
+            || switchesAgain.cellular)
         XCTAssertEqual(switchesAgain.unknown.values["keyboardNext"], .bool(true))
         XCTAssertEqual(again.devices["img"]?.keyboard, .android)
     }

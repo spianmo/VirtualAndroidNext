@@ -77,6 +77,13 @@ struct DeviceFeature: Identifiable {
                               cannot be reached. Off: Android has no network.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
+            DeviceFeature(id: .cellular, systemImage: "antenna.radiowaves.left.and.right", title: Text("Virtual SIM"),
+                          footnote: Text("""
+                              Android has a virtual SIM, its mobile data through this \(host)'s connection. It \
+                              makes no real calls and sends no SMS: a call ends at once, a message goes nowhere. \
+                              Off: no SIM.
+                              """, comment: "Device features; the host device's model"),
+                          inUse: { $0.cellular }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
                           footnote: Text("""
                               Android's vibrations play as this \(host)'s haptics, its keyboard's key presses as \
@@ -267,8 +274,6 @@ struct DeviceFeaturesCard: View {
              Text("Android's copies reach iOS; the guest screen's settings paste iOS's text into Android")),
             ("timezone", "clock.fill", Text("Time zone"),
              Text("Follows this \(host)'s, set at each start", comment: "Device features; the host device's model")),
-            ("cellular", "antenna.radiowaves.left.and.right", Text("Cellular"),
-             Text("No SIM: the modem answers, without a carrier")),
             ("bluetooth", "dot.radiowaves.right", Text("Bluetooth"),
              Text("On, without a radio: Android's Bluetooth reaches no device")),
         ]

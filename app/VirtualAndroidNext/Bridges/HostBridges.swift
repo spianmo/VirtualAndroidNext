@@ -159,6 +159,8 @@ final class GuestBridges: @unchecked Sendable {
 
         h.audio = plan.audioBits
         h.network = plan.network ? 1 : 0
+        // van_vm_host version 6: the modem's virtual SIM
+        h.cellular = plan.cellular ? 1 : 0
         h.audio_stream = { opaque, dir, on, rate, channels in
             guard let d = AudioBridge.Direction(rawValue: dir) else { return }
             GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))
