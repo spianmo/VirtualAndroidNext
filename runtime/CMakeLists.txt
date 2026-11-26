@@ -130,6 +130,15 @@ if(TARGET van_services)
     endif()
     van_target_defaults(van_runtime_android NO_EXCEPTIONS)
     target_compile_options(van_runtime_android PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+
+    # van-apk-dm (hosts): the .dm the runtime's install makes of an APK's
+    # baseline profile, for a guest's API level (README.md, The guest's files)
+    if(NOT VAN_PLATFORM MATCHES "^ios")
+        add_executable(van-apk-dm src/van_apk_dm_main.cpp)
+        target_include_directories(van-apk-dm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android")
+        target_link_libraries(van-apk-dm PRIVATE van_runtime_android)
+        van_target_defaults(van-apk-dm)
+    endif()
 endif()
 
 add_library(van_runtime_test_extension STATIC tests/extension/test_extension.cpp)
@@ -308,15 +317,6 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
         target_link_libraries(van-run PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
     endif()
     van_target_defaults(van-run)
-
-    # van-apk-dm: the .dm the runtime's install makes of an APK's baseline
-    # profile, for a guest's API level (README.md, The guest's files)
-    if(TARGET van_runtime_android)
-        add_executable(van-apk-dm src/van_apk_dm_main.cpp)
-        target_include_directories(van-apk-dm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android")
-        target_link_libraries(van-apk-dm PRIVATE van_runtime_android)
-        van_target_defaults(van-apk-dm)
-    endif()
 
     # van-run-bridges: van-run with a synthetic host for the guest's
     # peripherals (tests/bridges/test_host.cpp: a camera, sensors, a fix,

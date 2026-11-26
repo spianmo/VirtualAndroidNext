@@ -1002,8 +1002,14 @@ typedef struct van_vm_install_result {
 /* Installs an APK, replacing an installed version of it (pm install -r
  * -t): the host's file (host_path; pushed to /data/local/tmp) or a file of
  * the guest's (guest_path; copied there in the guest), one of them NULL;
- * the copy is removed either way. 0 when it installed, -1 otherwise
- * (result->message says why, result->code is pm's code) */
+ * the copy is removed either way. A host file with a baseline profile
+ * that matches its code (assets/dexopt/baseline.prof) goes with the dex
+ * metadata (.dm) made of it, for the guest's ART version, in one install
+ * session, so the install's dexopt compiles its startup code
+ * (speed-profile; with VAN_VM_INSTALL_VERIFY the guest's later background
+ * dexopt does); a .dm the guest refuses is left out (runtime/README.md,
+ * The guest's files: baseline profiles). 0 when it installed, -1
+ * otherwise (result->message says why, result->code is pm's code) */
 int van_vm_install_apk(van_vm *vm, const char *host_path, const char *guest_path, uint32_t flags,
 		       van_vm_files_progress progress, void *opaque, van_vm_install_result *result);
 
