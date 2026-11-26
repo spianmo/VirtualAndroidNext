@@ -584,7 +584,7 @@ final class GuestSession: ObservableObject {
         }
         let ok = sink.incomingCall(n)
         log("calls: a simulated incoming call " + (ok ? "offered"
-            : "refused (no virtual SIM registered, a call rings or is being set up, or 7 calls)"))
+            : "refused (no virtual SIM registered, a call rings or is being set up, or 7 calls)"))  // i18n-verbatim: the session log
         return ok
     }
 
