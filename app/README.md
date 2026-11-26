@@ -127,7 +127,13 @@ without its snapshots, the log lines; the instance's lock refusing take,
 restore and the start's prepare, another revision refused, each in the
 app's words; Erase keeping them and a restore bringing the data back, the
 image's deletion taking them; the free-space rule; the launch arguments
-and their actions), `InstallPipelineTests`' device tests (a device's RAM in
+and their actions; with Android running, a stand-in session holding the
+instance's lock as the runtime does: take and restore stop it once and
+wait for the stop, a guest of another device is left alone, one that does
+not stop fails the take in the app's words, and too little free space,
+another revision and a damaged snapshot are refused before the stop, with
+Android still running; the listing's free space and the low-space
+warning), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends),
 `GuestInputTests` (the key maps against the
@@ -1299,7 +1305,9 @@ is cards (`UI/Device/`, one file each):
   Resolution with Change (the Resolution sheet), Storage (the userdata
   disk's written part of its size, as a bar; before the first start the
   size it will have), Snapshots with Manage (`SnapshotsRow`: None, or
-  how many and the newest one's date; the Snapshots sheet, below) and
+  how many and the newest one's date, and "Little free space: Android's
+  writes can fail" when little is left, below; the Snapshots sheet,
+  below) and
   Boot plan (below). Notes under it: an
   unsupported image's reason, a launch option prepare refuses, a failed
   start (the session's message under the app's line), and that changes
@@ -1402,12 +1410,15 @@ Snapshots: its userdata, cache and metadata disks and its serial number,
 as Android left them at a stop; restored, Android starts from them as
 after a stop):
 
-- Take asks for a name, the date and time by default; while Android runs
-  this device the question says it is stopped first, and Take stops it
-  (Stop's power cut) and waits for it, up to 60 s. Before it the free
+- Take asks for a name, the date and time by default. First the free
   space is checked: a volume that clones (APFS, every iPhone) needs 512
   MiB free beside the snapshot, which takes no space when taken; one that
-  copies needs the device's data besides. Its progress shows in the sheet.
+  copies needs the device's data besides. Then, while Android runs this
+  device, Take stops it and waits for it, up to 60 s: Stop's power cut,
+  which the question says (what apps have not saved yet is lost, from the
+  device and from the snapshot; to keep it, power Android off from its own
+  power menu first, Hold the power key). A refusal of the space leaves
+  Android running. Its progress shows in the sheet.
 - The list, newest first: each snapshot's name, date and size, the size
   of its files with the part only it holds (`van_img_snapshot_usage`:
   shares its space with the device while that part is none; it grows as
@@ -1415,7 +1426,9 @@ after a stop):
   Rename… and Delete….
 - Restore asks first (the device's current storage is replaced by the
   snapshot's, its apps and data as they are now are lost; Android is
-  stopped first when it runs; take a snapshot first to keep them), then
+  stopped first when it runs; take a snapshot first to keep them), checks
+  the snapshot (of this image and revision, not damaged:
+  `van_img_snapshot_check`; a refusal leaves Android running), then
   stops Android if it runs and restores (progress in the sheet); the
   next Start prepares and boots the restored storage. Rename takes a new
   name (not blank); Delete asks first. Rename and Delete work while
@@ -1429,7 +1442,12 @@ after a stop):
   with the images library's message.
 - The footnotes say what a snapshot holds (the storage at a stop, not
   what was running: open apps and memory), that it shares its space with
-  the device (on a volume that clones), and that snapshots are kept with
+  the device (on a volume that clones), what the snapshots hold of their
+  own and the free space, with what that means: the device's changes after
+  a snapshot need new space, and once the storage is full Android's writes
+  fail; in red, and the Snapshots row too, when less than 512 MiB is free
+  while a snapshot shares blocks with the device (its data can then be
+  damaged: delete a snapshot or other data), and that snapshots are kept with
   the device's data: Back up device data includes them (they are in its
   instance directory), Erase device keeps them, and deleting the Android
   image deletes them.
