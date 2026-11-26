@@ -24,12 +24,13 @@
 // (screenshots); the test's own folder in Download (van-uitest-<id>, made
 // through adb; the guest's other files are not touched), empty, then
 // Import copies the files in (the transfers' progress in the floating bar:
-// a screenshot when the big file's copy is caught); while they are copied
-// the browser goes on: Back lists Download and the test's folder opens
-// again, each within 10 s (a screenshot; whether the copy still ran then
-// is noted); they are listed (a screenshot), the transfers' list shows them
-// done (a screenshot), and adb sees them with their sizes; the big file deleted in
-// selection mode, as adb sees it; a tap on the APK offers its install,
+// a screenshot when it is caught); while they are copied the browser goes
+// on: Back lists Download and the test's folder lists again with the APK
+// in (it comes first), each within 10 s (a screenshot; whether the copy
+// still ran then is noted); they are listed (a screenshot), the transfers'
+// list shows them done (a screenshot), and adb sees them with their sizes;
+// the big file deleted in selection mode, as adb sees it; a tap on the APK
+// offers its install,
 // which replaces the image's BasicDreams (pm path in /data/app; the
 // result's alert: a screenshot); back on the sheet, Install APK… installs
 // the picked APK again (the result row: a screenshot); last (a third-party
@@ -191,7 +192,10 @@ final class GuestFilesUITests: XCTestCase {
             let during = progress.exists
             attach(XCUIScreen.main.screenshot(), "Download during the import")
             ours.tap()
-            XCTAssertTrue(importButton.waitForExistence(timeout: 10), "the test's folder again during the import")
+            // the APK comes first (the picked files by name) and is small:
+            // listed while the big file is copied
+            XCTAssertTrue(element(app, "guest.files.item." + Self.apk).waitForExistence(timeout: 10),
+                          "the test's folder listed again during the import")
             note(during ? "Download was listed while the import ran"
                  : "the import had ended before Download was listed")
         } else {
