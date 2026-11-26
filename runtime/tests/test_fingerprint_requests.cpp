@@ -6,7 +6,11 @@
 // enrolment (two enroll sessions: its find-sensor step cancels after the
 // first touch), the lock screen's authenticate that starts while the
 // display sleeps and counts once the guest woke, a wrong finger that keeps
-// it, a lockout and its detectInteraction, a success; a detectInteraction
+// it, a lockout and its detectInteraction, a success; Settings' fingerprint
+// list after an enrolment, which listens again after each identified
+// touch, no request (the framework's client lines), and the clients that
+// are requests (a BiometricPrompt, another package's, a face client, a
+// list client that finished first); a detectInteraction
 // and a sleep without "Going to sleep" ("Sleeping (uid") on their own; the
 // refusals of a call that never started, an enrolment that fails, two
 // sessions, lines of other tags; and the stream: lines across pieces, each
@@ -60,6 +64,23 @@ const std::string kWakeButton =
 const std::string kWakeBiometric =
     "I/PowerManagerService: Waking up from Asleep (uid=10121, reason=WAKE_REASON_BIOMETRIC, "
     "details=android.policy:BIOMETRIC)...";
+
+// The framework's client of the HAL's next call ("State updated from
+// <a> to <state>, client {...}"), and its end
+std::string client(int from, int state, const char* kind, const char* owner, int id)
+{
+    return "D/BiometricStateCallback: State updated from " + std::to_string(from) + " to " + std::to_string(state) +
+           ", client {[" + std::to_string(id + 8) + "] com.android.server.biometrics.sensors.fingerprint.aidl." + kind +
+           ", proto=3, owner=" + owner + ", cookie=0, requestId=" + std::to_string(id) + ", userId=0}";
+}
+std::string finished(const char* kind, const char* owner, int id)
+{
+    return "D/BiometricStateCallback: Client finished, state updated to 0, client {[" + std::to_string(id + 8) +
+           "] com.android.server.biometrics.sensors.fingerprint.aidl." + kind + ", proto=3, owner=" + owner +
+           ", cookie=0, requestId=" + std::to_string(id) + ", userId=0}";
+}
+constexpr const char* kAuthClient = "FingerprintAuthenticationClient";
+constexpr const char* kSettings = "com.android.settings";
 
 // The request after each line
 std::vector<int32_t> run(FingerprintRequests& r, const std::vector<std::string>& lines)
@@ -115,6 +136,90 @@ TEST(lock_screen_counts_while_awake)
     CHECK(run(r, {kAcquired, kSucceeded, kWakeBiometric}) == (std::vector<int32_t>{kAuth, kNone, kNone}));
     CHECK(run(r, {kAuthStart, hal("E", "onSensorEventOn:427", "onLockoutPermanent: fpHash=2")}) ==
           (std::vector<int32_t>{kAuth, kNone}));
+}
+
+// Settings' fingerprint list after an enrolment (a boot of the API 37
+// image, the host touching finger 1 for each authenticate): it listens to
+// show which print a touch matched and listens again 2-60 ms after each
+// identified touch; none of it is a request, the lock screen's is
+TEST(settings_fingerprint_list_is_no_request)
+{
+    FingerprintRequests r;
+    // the enrolment (its clients are enroll clients, state 1)
+    CHECK(!r.line("D/BiometricStateCallback: State updated from 0 to 1, client {[7] com.android.server.biometrics."
+                  "sensors.fingerprint.aidl.FingerprintEnrollClient, proto=2, owner=com.android.settings, cookie=0, "
+                  "requestId=1, userId=0}"));
+    CHECK(r.line(kEnrollStart));
+    CHECK(r.request() == kEnroll);
+    CHECK(run(r, {kCancelEnroll, kEnrollStart, kLeft1, kLeft0}) == (std::vector<int32_t>{kNone, kEnroll, kEnroll, kNone}));
+    // the list: its client, then the HAL's authenticate: no request
+    CHECK(!r.line(client(0, 4, kAuthClient, kSettings, 3)));
+    CHECK(!r.line(kAuthStart));
+    CHECK(r.request() == kNone && r.identifies() == 1);
+    // a touch identified, the client's end, the next one at once
+    for (int id = 4; id < 10; id++) {
+        CHECK(run(r, {kAcquired, kSucceeded, finished(kAuthClient, kSettings, id - 1), client(0, 4, kAuthClient, kSettings, id),
+                      kAuthStart}) == (std::vector<int32_t>{kNone, kNone, kNone, kNone, kNone}));
+    }
+    CHECK(r.identifies() == 7);
+    // a wrong finger keeps it, still none
+    CHECK(!r.line(kFailed));
+    // the display off: the list's cancelled, the lock screen's (state 2)
+    // starts while it sleeps and counts once awake
+    CHECK(run(r, {hal("D", "cancellAuthenticate:479", "onError(CANCELED, 0)"), finished(kAuthClient, kSettings, 9),
+                  kSleepButton, client(0, 2, kAuthClient, "com.android.systemui", 10), kAuthStart, kSleeping}) ==
+          (std::vector<int32_t>{kNone, kNone, kNone, kNone, kNone, kNone}));
+    CHECK(r.line(kWakeButton));
+    CHECK(r.request() == kAuth && r.identifies() == 7);
+    CHECK(r.line(kSucceeded));
+    CHECK(r.request() == kNone);
+}
+
+// Only the list's client makes an identify: a BiometricPrompt (state 3)
+// of Settings, another package's own authenticate (state 4), a face
+// client, a list client that finished before the HAL's call, an
+// authenticate without a client line, are requests
+TEST(other_clients_are_requests)
+{
+    FingerprintRequests r;
+    CHECK(!r.line(client(0, 3, kAuthClient, kSettings, 1)));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.request() == kAuth);
+    CHECK(r.line(kSucceeded));
+    CHECK(!r.line(client(0, 4, kAuthClient, "com.example.notes", 2)));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.line(kSucceeded));
+    CHECK(!r.line(client(0, 4, kAuthClient, "com.android.settings.extra", 3)));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.line(kSucceeded));
+    CHECK(!r.line("D/BiometricStateCallback: State updated from 0 to 4, client {[12] com.android.server.biometrics."
+                  "sensors.face.aidl.FaceAuthenticationClient, proto=3, owner=com.android.settings, cookie=0, "
+                  "requestId=4, userId=0}"));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.line(kSucceeded));
+    // the list's client ended before any call of the HAL's
+    CHECK(!r.line(client(0, 4, kAuthClient, kSettings, 5)));
+    CHECK(!r.line(finished(kAuthClient, kSettings, 5)));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.line(kSucceeded));
+    // another start after the list's: the last one counts
+    CHECK(!r.line(client(0, 4, kAuthClient, kSettings, 6)));
+    CHECK(!r.line(client(4, 2, kAuthClient, "com.android.systemui", 7)));
+    CHECK(r.line(kAuthStart));
+    CHECK(r.request() == kAuth);
+    // an identify is taken by one authenticate only
+    CHECK(r.line(kSucceeded));
+    CHECK(!r.line(client(0, 4, kAuthClient, kSettings, 8)));
+    CHECK(!r.line(kAuthStart));
+    CHECK(run(r, {kSucceeded, kAuthStart}) == (std::vector<int32_t>{kNone, kAuth}));
+    CHECK(r.identifies() == 1);
+    // the framework's other lines change nothing
+    for (const char* m : {"W/BiometricStateCallback: Other authentication client: x",
+                          "D/BiometricStateCallback: Enrollment state changed: true",
+                          "D/BiometricStateCallback: State updated from 0 to 4"}) {
+        CHECK(!r.line(m));
+    }
+    CHECK(r.request() == kAuth);
 }
 
 TEST(detect_interaction_and_a_lone_sleep_end_it)
@@ -187,6 +292,8 @@ TEST(other_lines)
              "DD/fingerprint-service.ranchu: 0x1:authenticate:229: AUTHENTICATING operationId=0",
              "I/PowerManagerService: onFlip(): Face up.",
              "I/ActivityManager: AUTHENTICATING operationId=0",
+             "D/BiometricStateCallbackX: State updated from 0 to 4, client {[1] x.FingerprintAuthenticationClient, "
+             "proto=3, owner=com.android.settings, cookie=0, requestId=1, userId=0}",
          }) {
         CHECK(!r.line(l));
     }

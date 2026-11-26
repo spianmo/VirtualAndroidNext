@@ -989,7 +989,8 @@ battery).
     rear sensor wakes it), so a request counts only while the guest is
     awake. From the guest's boot completion on, a thread of the
     extension's runs one long-lived `logcat -b main,system -v tag -s
-    fingerprint-service.ranchu:V PowerManagerService:I` through the
+    fingerprint-service.ranchu:V PowerManagerService:I
+    BiometricStateCallback:D` through the
     guest's adbd (`android/guest_adb.h`, `guest_shell_stream()`), again
     after a stream that ended (5 s, doubling up to 60 s), cancelled by
     the run's stop (seen within 250 ms: once a stream's history is over
@@ -1000,7 +1001,16 @@ battery).
     enrolment's last step (`left=0`), a lockout, `onError(...)` (but a
     refused call: `incorrect state`, `` `hat` is invalid ``),
     `DETECTING_INTERACTION`, a new or terminated session; a wrong finger
-    (`onAuthenticationFailed`) keeps it. The guest is awake from its boot
+    (`onAuthenticationFailed`) keeps it. The HAL's lines name no client:
+    Settings' fingerprint list authenticates only to show which print a
+    touch matched, and again within 0.1 s of each identified touch, so an
+    authenticate whose client the framework started just before it, not
+    finished, is the list's is its identify and no request: the
+    framework's `State updated from <a> to 4, client {...
+    .FingerprintAuthenticationClient, ..., owner=com.android.settings,
+    ...}` (4: neither the lock screen's 2 nor a BiometricPrompt's 3; a
+    later start or `Client finished` ends it, one authenticate takes it).
+    The guest is awake from its boot
     and from `Waking up from` to `Going to sleep due to` or `Sleeping
     (uid`. The host's request is the last changed session's while awake,
     else none; each connection's history (what the logs still hold) is
@@ -1011,8 +1021,11 @@ battery).
     enrolment is two enroll sessions (its find-sensor step cancels after
     the first touch; the enrolling step starts 0.2 s later), the stock
     HAL's enrolment two touches. The runtime log has `android: fingerprint
-    request <none|authenticate|enroll>` and `android: fingerprint requests:
-    the guest's log read (connection <n>: ...)`;
+    request <none|authenticate|enroll>`, `android: fingerprint requests:
+    the guest's log read (connection <n>: ...)` and, for each identify of
+    the list after a connection's history, `android: fingerprint
+    requests: Settings' fingerprint list listens to identify a touch: no
+    request`;
   - audio: `host.audio`'s directions to the process's rings
     (`src/host_audio.h`); network: 1 adds `wifi.backend = slirp` to the
     start's option file (The Wi-Fi: the access point on the slirp
@@ -1456,8 +1469,12 @@ as a repair; the steps over a run, `run_verify`, with their commands and
 log lines, also over a scripted adbd; after a restart of the guest's
 framework the wait for its window manager); `runtime-haptics-overlay` (tooling)
 the embedded APK (Guest settings); `runtime-fingerprint-requests` (unit)
-the requests from the HAL's and the power service's lines of a boot of
-the API 37 image (Settings' two enroll sessions, the lock screen's
+the requests from the HAL's, the power service's and the framework's
+client lines of a boot of the API 37 image (Settings' two enroll
+sessions, Settings' fingerprint list listening again after each
+identified touch without a request while the lock screen's authenticate
+is one, the clients that are requests: a BiometricPrompt, another
+package's, a face client, a list client that finished first; the lock screen's
 authenticate while asleep and awake, a wrong finger, a lockout, a
 detectInteraction on its own, a lone `Sleeping (uid`, refused calls,
 sessions, other tags) and the stream's history and reports (a line cut at

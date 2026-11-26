@@ -11,9 +11,13 @@
 // while the display sleeps as well (a rear sensor wakes and unlocks it;
 // the stock keyguard sleeps after 10 s), so a request counts only while
 // the guest is awake: PowerManagerService's "Waking up from ..." and
-// "Going to sleep due to ..." / "Sleeping (uid ...)" lines. One long-lived
-// logcat of those two tags (kRequestsCommand, through the guest's adbd:
-// guest_adb.h) carries both; FingerprintRequests reads the lines,
+// "Going to sleep due to ..." / "Sleeping (uid ...)" lines. The HAL's
+// lines name no client; the framework's BiometricStateCallback names the
+// one it starts just before its call to the HAL, and Settings'
+// fingerprint list authenticates only to show which print a touch
+// matched (again after each identified touch): no request. One long-lived
+// logcat of those three tags (kRequestsCommand, through the guest's adbd:
+// guest_adb.h) carries them; FingerprintRequests reads the lines,
 // FingerprintRequestStream the command's output, and says when the request
 // the host should hear changed. Pure: no I/O, no clock.
 #pragma once
@@ -29,13 +33,14 @@
 
 namespace van::runtime::android {
 
-// The guest command: the two tags' lines of the main and system logs
+// The guest command: the three tags' lines of the main and system logs
 // ("<priority>/<tag>: <message>"), what the buffers hold first (their
 // history), then each as it is written
 inline constexpr const char* kRequestsCommand =
-    "logcat -b main,system -v tag -s fingerprint-service.ranchu:V PowerManagerService:I";
+    "logcat -b main,system -v tag -s fingerprint-service.ranchu:V PowerManagerService:I BiometricStateCallback:D";
 inline constexpr std::string_view kHalTag = "fingerprint-service.ranchu";
 inline constexpr std::string_view kPowerTag = "PowerManagerService";
+inline constexpr std::string_view kFrameworkTag = "BiometricStateCallback";
 
 // The HAL's sessions (one per Android user) and the guest's wakefulness
 // from their lines. A session's state is IDLE until "AUTHENTICATING
@@ -47,8 +52,14 @@ inline constexpr std::string_view kPowerTag = "PowerManagerService";
 // detectInteraction (the lock screen's "use your PIN" detection, nothing
 // for the host), a new or a terminated session. A failed attempt
 // ("onAuthenticationFailed") keeps the authenticate: the guest still
-// listens. The guest is awake from the start (its boot) and from "Waking
-// up from" until "Going to sleep due to" or "Sleeping (uid".
+// listens. An authenticate is Settings' fingerprint list's identify, no
+// request, when the framework's last client start before it is the
+// list's and has not finished ("Client finished, ..."): "State updated
+// from <a> to 4, client {[<n>] <...>.FingerprintAuthenticationClient,
+// proto=3, owner=com.android.settings, ...}" (4 is STATE_AUTH_OTHER,
+// neither the lock screen's 2 nor a BiometricPrompt's 3); the
+// authenticate takes it. The guest is awake from the start (its boot) and
+// from "Waking up from" until "Going to sleep due to" or "Sleeping (uid".
 class FingerprintRequests {
 public:
     static constexpr size_t kMaxSessions = 8;
@@ -57,21 +68,27 @@ public:
     // true when request() changed
     bool line(std::string_view text);
     // While the guest is awake, the request of the session whose state
-    // changed last among those with one; VAN_VM_FINGERPRINT_NONE without
-    // any, or while the guest sleeps
+    // changed last among those with one (an identify has none);
+    // VAN_VM_FINGERPRINT_NONE without any, or while the guest sleeps
     int32_t request() const;
     bool awake() const { return awake_; }
+    // The authenticates taken as Settings' fingerprint list's identify
+    uint64_t identifies() const { return identifies_; }
 
 private:
     struct Session {
         std::string id;  // the HAL's session pointer
         int32_t request = VAN_VM_FINGERPRINT_NONE;
-        uint64_t changed = 0;  // the order of its last change
+        bool identify = false;  // its authenticate is the list's identify
+        uint64_t changed = 0;   // the order of its last change
     };
     void hal_line(std::string_view message);
+    void framework_line(std::string_view message);
     Session* session(std::string_view id);
     std::vector<Session> sessions_;
     uint64_t changes_ = 0;
+    uint64_t identifies_ = 0;
+    bool list_started_ = false;  // the framework started the list's identify
     bool awake_ = true;
 };
 
