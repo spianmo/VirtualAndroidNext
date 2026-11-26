@@ -172,7 +172,9 @@ the generators, never their output.
   it first drops every translation of the address spaces used least
   recently (selected or left by a vCPU; those no vCPU has selected first,
   the translating vCPU's own last) until the cache holds at most three
-  quarters of the budget (`cache_evictions` counts them).
+  quarters of the budget (`cache_evictions` counts them). A space no vCPU
+  has selected is unpublished whole and retired in one generation, its
+  blocks' links left as they are (they lead only to each other).
 
 ### Translation, chaining, threading
 

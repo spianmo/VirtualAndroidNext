@@ -808,6 +808,55 @@ TEST(translation_cache_evicts_least_recent_space) {
     van_aspace_destroy(as[2]);
 }
 
+TEST(eviction_of_an_unselected_space) {
+    // A space no vCPU has selected is evicted in one retire generation (its
+    // blocks are not killed one by one) and leaves no block in the indexes
+    // of the host pages: a later invalidation of the code, the space
+    // selected again and the others run as before.
+    Guest g;
+    const van_mmu_ops ops{&Guest::translate};
+    van_aspace* as[3] = {g.as, van_aspace_create(g.e, &ops, &g), van_aspace_create(g.e, &ops, &g)};
+    std::vector<uint32_t> c;
+    for (int i = 0; i < 16; ++i) {
+        c.push_back(addi(0, 0, 1));
+        c.push_back(b(1));
+    }
+    c.push_back(svc(0));
+    g.load(kCode, c);
+    auto run_in = [&](int i) {
+        van_cpu_set_aspace(g.c, as[i]);
+        g.st.x[0] = 0;
+        CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+        CHECK_EQ(g.st.x[0], 16);
+        return g.stats().blocks_translated + g.stats().blocks_cloned;
+    };
+    auto indexed = [&g] {  // blocks in the indexes of the host pages
+        size_t n = 0;
+        for (const auto& [page, v] : g.e->frames) n += v.size();
+        return n;
+    };
+    run_in(0);
+    g.e->cfg.cache_bytes = g.e->live_bytes * 5 / 2;
+    const uint64_t t1 = run_in(1);
+    const uint64_t gen = g.e->gen.load();
+    const uint64_t inval = van_engine_blocks_invalidated(g.e);
+    const uint64_t t2 = run_in(2);  // evicts space 0
+    CHECK_EQ(t2 - t1, 17);
+    CHECK_EQ(g.stats().cache_evictions, 1);
+    CHECK(g.e->gen.load() - gen <= 2);
+    CHECK_EQ(van_engine_blocks_invalidated(g.e) - inval, 17);
+    CHECK_EQ(as[0]->live_blocks, 0);
+    CHECK(as[0]->blocks.empty());
+    CHECK_EQ(indexed(), as[1]->live_blocks + as[2]->live_blocks);
+    van_engine_invalidate_code(g.e, g.host(kCode), VAN_GUEST_PAGE_SIZE);
+    CHECK_EQ(indexed(), 0);
+    CHECK_EQ(run_in(0), t2 + 17);
+    CHECK_EQ(run_in(1), t2 + 34);
+    van_cpu_set_aspace(g.c, g.as);
+    van_aspace_destroy(as[1]);
+    van_aspace_destroy(as[2]);
+}
+
 namespace {
 // An address space whose code page at kCode is another host page.
 struct OtherCode {

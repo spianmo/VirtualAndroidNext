@@ -249,6 +249,37 @@ void kill_all(van_engine* e, van_aspace* as) {
     retire_tables(e, as->blocks);
 }
 
+// Every block of an address space no vCPU has selected (mutex held), for
+// the cache budget. Its blocks link only to each other and no vCPU reaches
+// them but through the space's own block map and target table (a vCPU that
+// selects the space again clears its ring) or as a copy source, so they
+// are unpublished from those and the indexes of every space, then retired
+// together with one generation; their links and self links are left as
+// they are.
+void evict_space(van_engine* e, van_aspace* as) {
+    std::vector<Block*> v;
+    v.reserve(as->live_blocks);
+    as->blocks.clear([&](Block* b) {
+        if (b->tmpl) {
+            e->templates.erase(key_of_template(b));
+            b->tmpl = false;
+        }
+        erase_block(e->frames, b->host_page, b, &Block::frame_idx);
+        b->dead = true;
+        e->live_bytes -= b->bytes;
+        v.push_back(b);
+    });
+    as->pages.clear();
+    itab_clear(e, as->itab);
+    as->live_blocks = 0;
+    e->blocks_invalidated.fetch_add(v.size(), std::memory_order_relaxed);
+    const uint64_t g = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
+    for (Block* b : v) b->retire_gen = g;
+    e->dead.insert(e->dead.end(), v.begin(), v.end());
+    e->ndead.store(e->dead.size() + e->dead_tables.size(), std::memory_order_seq_cst);
+    retire_tables(e, as->blocks);
+}
+
 // Publishes c's new block (mutex held). A cache over its budget first drops
 // every translation of the address spaces used least recently, those no
 // vCPU has selected first and c's own last, until the cache with the new
@@ -270,7 +301,8 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
         for (van_aspace* s : order) {
             if (e->live_bytes + b->bytes <= target) break;
             if (!s->live_blocks) continue;
-            kill_all(e, s);
+            if (s != as && !selected(s)) evict_space(e, s);
+            else kill_all(e, s);
             c->stats.cache_evictions++;
         }
     }
