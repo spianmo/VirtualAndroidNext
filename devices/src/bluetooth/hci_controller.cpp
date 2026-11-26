@@ -24,9 +24,11 @@ using hci::opcode;
 constexpr uint16_t kInquiry = opcode(0x01, 0x001);
 constexpr uint16_t kInquiryCancel = opcode(0x01, 0x002);
 constexpr uint16_t kCreateConnection = opcode(0x01, 0x005);
+constexpr uint16_t kDisconnect = opcode(0x01, 0x006);
 constexpr uint16_t kCreateConnectionCancel = opcode(0x01, 0x008);
 constexpr uint16_t kRemoteNameRequest = opcode(0x01, 0x019);
 constexpr uint16_t kRemoteNameRequestCancel = opcode(0x01, 0x01a);
+constexpr uint16_t kReadRemoteVersion = opcode(0x01, 0x01d);
 constexpr uint16_t kReset = opcode(0x03, 0x003);
 constexpr uint16_t kWriteLocalName = opcode(0x03, 0x013);
 constexpr uint16_t kReadLocalName = opcode(0x03, 0x014);
@@ -50,14 +52,23 @@ constexpr uint16_t kReadLocalFeatures = opcode(0x04, 0x003);
 constexpr uint16_t kReadLocalExtFeatures = opcode(0x04, 0x004);
 constexpr uint16_t kReadBufferSize = opcode(0x04, 0x005);
 constexpr uint16_t kReadBdAddr = opcode(0x04, 0x009);
+constexpr uint16_t kReadRssi = opcode(0x05, 0x005);
 constexpr uint16_t kLeReadBufferSize = opcode(0x08, 0x002);
 constexpr uint16_t kLeReadLocalFeatures = opcode(0x08, 0x003);
+constexpr uint16_t kLeSetScanParameters = opcode(0x08, 0x00b);
 constexpr uint16_t kLeSetScanEnable = opcode(0x08, 0x00c);
 constexpr uint16_t kLeCreateConnection = opcode(0x08, 0x00d);
 constexpr uint16_t kLeCreateConnectionCancel = opcode(0x08, 0x00e);
 constexpr uint16_t kLeReadAcceptListSize = opcode(0x08, 0x00f);
+constexpr uint16_t kLeClearAcceptList = opcode(0x08, 0x010);
+constexpr uint16_t kLeAddToAcceptList = opcode(0x08, 0x011);
+constexpr uint16_t kLeRemoveFromAcceptList = opcode(0x08, 0x012);
+constexpr uint16_t kLeConnectionUpdate = opcode(0x08, 0x013);
+constexpr uint16_t kLeReadRemoteFeatures = opcode(0x08, 0x016);
+constexpr uint16_t kLeStartEncryption = opcode(0x08, 0x019);
 constexpr uint16_t kLeRand = opcode(0x08, 0x018);
 constexpr uint16_t kLeReadSupportedStates = opcode(0x08, 0x01c);
+constexpr uint16_t kLeSetDataLength = opcode(0x08, 0x022);
 constexpr uint16_t kLeReadDefaultDataLength = opcode(0x08, 0x023);
 constexpr uint16_t kLeReadResolvingListSize = opcode(0x08, 0x02a);
 constexpr uint16_t kLeReadMaxDataLength = opcode(0x08, 0x02f);
@@ -71,6 +82,14 @@ constexpr uint16_t kAclBuffers = 8;
 constexpr uint16_t kScoBuffers = 8;
 constexpr uint16_t kLeAclMtu = 251;
 constexpr uint8_t kLeAclBuffers = 8;
+constexpr size_t kAcceptListSize = 16;
+// L2CAP fixed channels of an LE link
+constexpr uint16_t kCidAtt = 0x0004;
+constexpr uint16_t kCidSignaling = 0x0005;
+constexpr uint16_t kCidSmp = 0x0006;
+// A connection's parameters when the command gave none: 30 ms, 5 s
+constexpr uint16_t kDefaultInterval = 0x0018;
+constexpr uint16_t kDefaultTimeout = 0x01f4;
 
 // LMP features page 0: 3/5-slot packets, encryption, slot offset, timing
 // accuracy, role switch, sniff; power control; EDR 2/3 Mb/s, enhanced and
@@ -176,7 +195,7 @@ void HciController::set_output(Output output)
 
 void HciController::transport_open(bool open)
 {
-    std::lock_guard lock(mu_);
+    std::unique_lock lock(mu_);
     if (stopped_) return;
     // a new H4 stream either way
     open_ = open;
@@ -190,6 +209,7 @@ void HciController::transport_open(bool open)
     } else {
         reset_state();
     }
+    flush(lock);  // the host's offs
 }
 
 void HciController::receive(const uint8_t* data, size_t len)
@@ -243,6 +263,8 @@ void HciController::stop()
     output_ = nullptr;
     out_.clear();
     in_.clear();
+    host_calls_.clear();
+    links_.clear();
 }
 
 HciController::Stats HciController::stats() const
@@ -255,6 +277,19 @@ size_t HciController::pending_output() const
 {
     std::lock_guard lock(mu_);
     return out_.size();
+}
+
+std::optional<Address> HciController::le_address(uint64_t peripheral) const
+{
+    std::lock_guard lock(mu_);
+    if (!addresses_.known(peripheral)) return std::nullopt;
+    return const_cast<AddressMap&>(addresses_).address(peripheral);
+}
+
+size_t HciController::le_links() const
+{
+    std::lock_guard lock(mu_);
+    return links_.size();
 }
 
 // ---- output (controller -> host) ----
@@ -309,7 +344,28 @@ void HciController::flush(std::unique_lock<std::mutex>& lock)
     if (flushing_) return;  // that call goes on until nothing is left
     flushing_ = true;
     std::vector<uint8_t> chunk;
-    while (!stopped_ && output_ && !out_.empty() && !blocked_) {
+    for (;;) {
+        if (stopped_) break;
+        if (!host_calls_.empty()) {
+            HostCall c = std::move(host_calls_.front());
+            host_calls_.pop_front();
+            LeHost* host = options_.le_host;
+            lock.unlock();
+            switch (c.kind) {
+            case HostCall::Kind::Scan:
+                host->scan(c.on, c.active);
+                break;
+            case HostCall::Kind::Connect:
+                host->connect(c.peripheral, c.on);
+                break;
+            case HostCall::Kind::Gatt:
+                host->gatt(c.gatt);
+                break;
+            }
+            lock.lock();
+            continue;
+        }
+        if (!output_ || out_.empty() || blocked_) break;
         chunk.assign(out_.begin(), out_.end());
         const uint64_t stream = stream_;
         const uint64_t writable = writable_;
@@ -332,6 +388,7 @@ uint64_t HciController::page_timeout_ns() const { return uint64_t{page_timeout_}
 
 void HciController::reset_state()
 {
+    le_reset();
     inquiry_timer_.disarm();
     page_timer_.disarm();
     name_timer_.disarm();
@@ -378,8 +435,10 @@ void HciController::handle_packet()
 {
     if (in_[0] == h4::kCommand) {
         handle_command(get16(&in_[1]), in_.data() + 4, in_[3]);
+    } else if (in_[0] == h4::kAcl) {
+        handle_acl(get16(&in_[1]), in_.data() + 5, get16(&in_[3]));
     } else {
-        stats_.data_packets++;  // ACL, SCO, ISO: no connection carries them
+        stats_.data_packets++;  // SCO, ISO: no connection carries them
     }
 }
 
@@ -397,6 +456,7 @@ void HciController::handle_command(uint16_t op, const uint8_t* p, uint8_t plen)
     }
     const uint64_t now = scheduler_ ? scheduler_->clock().now_ns() : 0;
     if (c->reply == HciReply::Status) {
+        if (handle_le_status(op, p, plen)) return;
         switch (op) {
         case kInquiry: {
             // LAP (3), length (1, in 1.28 s), number of responses (1)
@@ -431,8 +491,30 @@ void HciController::handle_command(uint16_t op, const uint8_t* p, uint8_t plen)
             break;
         }
         case kLeCreateConnection:
-            command_status(op, le_connecting_ ? hci::kCommandDisallowed : hci::kSuccess);
+            if (le_connecting_) {
+                command_status(op, hci::kCommandDisallowed);
+                break;
+            }
+            command_status(op, hci::kSuccess);
             le_connecting_ = true;
+            stats_.le_connects++;
+            create_ = Create{};
+            // scan interval, window, filter policy, peer type, peer, own
+            // type, interval min, max, latency, timeout, CE lengths
+            if (plen >= 25) {
+                create_.policy = p[4];
+                create_.peer_type = p[5];
+                std::memcpy(create_.peer.data(), p + 6, 6);
+                create_.interval = get16(p + 13);
+                create_.latency = get16(p + 17);
+                create_.timeout = get16(p + 19);
+            }
+            if (!create_.interval || !create_.timeout) {
+                create_.interval = kDefaultInterval;
+                create_.latency = 0;
+                create_.timeout = kDefaultTimeout;
+            }
+            le_candidates();
             break;
         default:
             // nearly all of them act on a connection, and there is none
@@ -573,15 +655,84 @@ void HciController::handle_command(uint16_t op, const uint8_t* p, uint8_t plen)
     case kLeReadLocalFeatures:
         std::memcpy(r + 1, kLeFeatures, 8);
         break;
-    case kLeSetScanEnable:
-        le_scanning_ = plen && p[0];  // it finds nothing
+    case kLeSetScanParameters:
+        // type, interval, window, own address type, filter policy
+        if (plen >= 7) {
+            scan_type_ = p[0];
+            scan_filter_ = p[6];
+        }
+        if (le_scanning_) host_scan();  // the type changed while on
         break;
+    case kLeSetScanEnable: {
+        // without the host's central it finds nothing
+        const bool on = plen && p[0];
+        if (on && !le_scanning_) seen_.clear();
+        filter_duplicates_ = plen >= 2 && p[1];
+        le_scanning_ = on;
+        host_scan();
+        break;
+    }
+    case kLeClearAcceptList:
+        accept_list_.clear();
+        le_candidates();
+        break;
+    case kLeAddToAcceptList:
+    case kLeRemoveFromAcceptList: {
+        if (plen < 7) {
+            r[0] = hci::kInvalidParameters;
+            break;
+        }
+        Address a{};
+        std::memcpy(a.data(), p + 1, 6);
+        const std::pair<uint8_t, Address> entry{p[0], a};
+        auto it = std::find(accept_list_.begin(), accept_list_.end(), entry);
+        if (op == kLeRemoveFromAcceptList) {
+            if (it != accept_list_.end()) accept_list_.erase(it);
+        } else if (it == accept_list_.end()) {
+            if (accept_list_.size() >= kAcceptListSize) {
+                r[0] = hci::kMemoryFull;
+                break;
+            }
+            accept_list_.push_back(entry);
+        }
+        le_candidates();
+        break;
+    }
+    case kLeSetDataLength: {
+        // handle, TX octets, TX time
+        const uint16_t h = plen >= 2 ? static_cast<uint16_t>(get16(p) & 0x0fff) : 0;
+        put16(r + 1, h);
+        if (plen < 6 || !link_at(h)) {
+            r[0] = hci::kUnknownConnection;
+            break;
+        }
+        command_complete(op, r, len);
+        uint8_t ev[11] = {hci::kLeDataLengthChange};
+        put16(ev + 1, h);
+        put16(ev + 3, std::clamp<uint16_t>(get16(p + 2), 27, kLeAclMtu));
+        put16(ev + 5, std::clamp<uint16_t>(get16(p + 4), 328, 2120));
+        put16(ev + 7, kLeAclMtu);
+        put16(ev + 9, 2120);
+        event(hci::kEvLeMeta, ev, sizeof(ev));
+        return;
+    }
+    case kReadRssi: {
+        const uint16_t h = plen >= 2 ? static_cast<uint16_t>(get16(p) & 0x0fff) : 0;
+        put16(r + 1, h);
+        const Link* l = link_at(h);
+        if (!l) {
+            r[0] = hci::kUnknownConnection;
+            break;
+        }
+        r[3] = static_cast<uint8_t>(peers_[l->peripheral].rssi);
+        break;
+    }
     case kLeCreateConnectionCancel: {
         if (!le_connecting_) {
             r[0] = hci::kCommandDisallowed;
             break;
         }
-        le_connecting_ = false;
+        le_create_end();
         command_complete(op, r, len);
         uint8_t ev[19] = {hci::kLeConnectionComplete, hci::kUnknownConnection};
         event(hci::kEvLeMeta, ev, sizeof(ev));
@@ -616,6 +767,477 @@ void HciController::handle_command(uint16_t op, const uint8_t* p, uint8_t plen)
         break;  // success, zeroed parameters
     }
     command_complete(op, r, len);
+}
+
+// ---- LE central (Options::le_host) ----
+
+HciController::Link* HciController::link_of(uint64_t peripheral)
+{
+    for (auto& [h, l] : links_) {
+        if (l.peripheral == peripheral) return &l;
+    }
+    return nullptr;
+}
+
+HciController::Link* HciController::link_at(uint16_t handle)
+{
+    auto it = links_.find(static_cast<uint16_t>(handle & 0x0fff));
+    return it == links_.end() ? nullptr : &it->second;
+}
+
+void HciController::host_scan()
+{
+    if (!options_.le_host) return;
+    const bool on = le_scanning_;
+    const bool active = scan_type_ == 1;
+    if (on == host_scanning_ && (!on || active == host_scan_active_)) return;
+    if (on && !host_scanning_) stats_.le_scans++;
+    host_scanning_ = on;
+    host_scan_active_ = active;
+    HostCall c;
+    c.kind = HostCall::Kind::Scan;
+    c.on = on;
+    c.active = active;
+    host_calls_.push_back(std::move(c));
+}
+
+void HciController::host_connect(uint64_t peripheral, bool on)
+{
+    if (!options_.le_host) return;
+    HostCall c;
+    c.kind = HostCall::Kind::Connect;
+    c.peripheral = peripheral;
+    c.on = on;
+    host_calls_.push_back(std::move(c));
+}
+
+void HciController::le_candidates()
+{
+    if (!le_connecting_ || !options_.le_host) return;
+    std::set<uint64_t> want;
+    auto consider = [&](uint8_t type, const Address& a) {
+        if (type != 0x01 && type != 0x03) return;  // the host's are random
+        const uint64_t id = addresses_.peripheral(a);
+        if (id && !link_of(id)) want.insert(id);
+    };
+    if (create_.policy == 0) {
+        consider(create_.peer_type, create_.peer);
+    } else {
+        for (const auto& [type, a] : accept_list_) consider(type, a);
+    }
+    for (auto it = create_.asked.begin(); it != create_.asked.end();) {
+        if (want.count(*it)) {
+            ++it;
+            continue;
+        }
+        host_connect(*it, false);
+        it = create_.asked.erase(it);
+    }
+    for (uint64_t id : want) {
+        if (create_.asked.insert(id).second) host_connect(id, true);
+    }
+}
+
+void HciController::le_create_end()
+{
+    for (uint64_t id : create_.asked) host_connect(id, false);
+    create_.asked.clear();
+    le_connecting_ = false;
+}
+
+void HciController::le_reset()
+{
+    for (auto& [h, l] : links_) host_connect(l.peripheral, false);
+    links_.clear();
+    le_create_end();
+    le_scanning_ = false;
+    host_scan();
+    accept_list_.clear();
+    seen_.clear();
+    scan_type_ = scan_filter_ = 0;
+    filter_duplicates_ = false;
+}
+
+void HciController::advertising_report(uint8_t type, const Address& address, const std::vector<uint8_t>& data,
+                                       int8_t rssi)
+{
+    // one report: event type, address type (random), address, data, RSSI
+    uint8_t ev[2 + 1 + 1 + 6 + 1 + ad::kMax + 1];
+    size_t n = 0;
+    const size_t len = std::min(data.size(), ad::kMax);
+    ev[n++] = hci::kLeAdvertisingReport;
+    ev[n++] = 1;
+    ev[n++] = type;
+    ev[n++] = 0x01;
+    std::memcpy(ev + n, address.data(), 6);
+    n += 6;
+    ev[n++] = static_cast<uint8_t>(len);
+    std::memcpy(ev + n, data.data(), len);
+    n += len;
+    ev[n++] = static_cast<uint8_t>(rssi);
+    event(hci::kEvLeMeta, ev, n);
+    stats_.le_reports++;
+}
+
+void HciController::le_connection_complete(uint8_t status, uint16_t handle, const Address& address,
+                                           uint16_t interval, uint16_t latency, uint16_t timeout)
+{
+    uint8_t ev[19] = {hci::kLeConnectionComplete, status};
+    put16(ev + 2, handle);
+    ev[4] = 0;     // central
+    ev[5] = 0x01;  // random
+    std::memcpy(ev + 6, address.data(), 6);
+    put16(ev + 12, interval);
+    put16(ev + 14, latency);
+    put16(ev + 16, timeout);
+    event(hci::kEvLeMeta, ev, sizeof(ev));
+}
+
+void HciController::disconnection_complete(uint16_t handle, uint8_t reason)
+{
+    uint8_t ev[4] = {hci::kSuccess};
+    put16(ev + 1, handle);
+    ev[3] = reason;
+    event(hci::kEvDisconnectionComplete, ev, sizeof(ev));
+    stats_.le_disconnections++;
+}
+
+bool HciController::handle_le_status(uint16_t op, const uint8_t* p, uint8_t plen)
+{
+    switch (op) {
+    case kDisconnect:
+    case kReadRemoteVersion:
+    case kLeReadRemoteFeatures:
+    case kLeConnectionUpdate:
+    case kLeStartEncryption:
+        break;
+    default:
+        return false;
+    }
+    Link* l = plen >= 2 ? link_at(get16(p)) : nullptr;
+    if (!l) {
+        command_status(op, hci::kUnknownConnection);  // no such connection
+        return true;
+    }
+    command_status(op, hci::kSuccess);
+    const uint16_t h = l->handle;
+    switch (op) {
+    case kDisconnect: {
+        const uint64_t peripheral = l->peripheral;
+        links_.erase(h);
+        host_connect(peripheral, false);
+        disconnection_complete(h, hci::kLocalTerminated);
+        break;
+    }
+    case kReadRemoteVersion: {
+        // status, handle, version, company, subversion
+        uint8_t ev[8] = {hci::kSuccess};
+        put16(ev + 1, h);
+        ev[3] = kVersion;
+        put16(ev + 4, 0xffff);
+        event(hci::kEvReadRemoteVersionComplete, ev, sizeof(ev));
+        break;
+    }
+    case kLeReadRemoteFeatures: {
+        uint8_t ev[12] = {hci::kLeReadRemoteFeaturesComplete, hci::kSuccess};
+        put16(ev + 2, h);
+        ev[4] = 0x01;  // LE encryption
+        event(hci::kEvLeMeta, ev, sizeof(ev));
+        break;
+    }
+    case kLeConnectionUpdate: {
+        // handle, interval min, max, latency, timeout, CE lengths
+        if (plen >= 10 && get16(p + 2) && get16(p + 8)) {
+            l->interval = get16(p + 2);
+            l->latency = get16(p + 6);
+            l->timeout = get16(p + 8);
+        }
+        uint8_t ev[10] = {hci::kLeConnectionUpdateComplete, hci::kSuccess};
+        put16(ev + 2, h);
+        put16(ev + 4, l->interval);
+        put16(ev + 6, l->latency);
+        put16(ev + 8, l->timeout);
+        event(hci::kEvLeMeta, ev, sizeof(ev));
+        break;
+    }
+    case kLeStartEncryption: {
+        // no bond, so no key: the peer refuses
+        uint8_t ev[4] = {hci::kKeyMissing};
+        put16(ev + 1, h);
+        event(hci::kEvEncryptionChange, ev, sizeof(ev));
+        break;
+    }
+    default:
+        break;
+    }
+    return true;
+}
+
+void HciController::send_l2cap(uint16_t handle, uint16_t cid, const std::vector<uint8_t>& payload)
+{
+    std::vector<uint8_t> frame;
+    frame.reserve(4 + payload.size());
+    frame.push_back(static_cast<uint8_t>(payload.size()));
+    frame.push_back(static_cast<uint8_t>(payload.size() >> 8));
+    frame.push_back(static_cast<uint8_t>(cid));
+    frame.push_back(static_cast<uint8_t>(cid >> 8));
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    const size_t fragments = (frame.size() + kLeAclMtu - 1) / kLeAclMtu;
+    if (!open_ || out_.size() + frame.size() + 5 * fragments > options_.output_limit) {
+        stats_.dropped_events++;
+        return;
+    }
+    for (size_t off = 0; off < frame.size(); off += kLeAclMtu) {
+        const size_t n = std::min<size_t>(kLeAclMtu, frame.size() - off);
+        // first automatically flushable, then continuing fragments
+        const uint16_t hf = static_cast<uint16_t>(handle | (off == 0 ? 0x2000 : 0x1000));
+        out_.push_back(h4::kAcl);
+        out_.push_back(static_cast<uint8_t>(hf));
+        out_.push_back(static_cast<uint8_t>(hf >> 8));
+        out_.push_back(static_cast<uint8_t>(n));
+        out_.push_back(static_cast<uint8_t>(n >> 8));
+        out_.insert(out_.end(), frame.begin() + static_cast<std::ptrdiff_t>(off),
+                    frame.begin() + static_cast<std::ptrdiff_t>(off + n));
+        stats_.acl_out++;
+    }
+}
+
+void HciController::apply(Link& link, AttServer::Out& out)
+{
+    for (const auto& pdu : out.pdus) {
+        if (pdu[0] == att::kErrorRsp) stats_.att_errors++;
+        if (pdu[0] == att::kNotification || pdu[0] == att::kIndication) stats_.notifications++;
+        send_l2cap(link.handle, kCidAtt, pdu);
+    }
+    for (auto& r : out.host) {
+        stats_.gatt_requests++;
+        HostCall c;
+        c.kind = HostCall::Kind::Gatt;
+        c.gatt = std::move(r);
+        host_calls_.push_back(std::move(c));
+    }
+}
+
+void HciController::handle_acl(uint16_t handle_flags, const uint8_t* data, size_t len)
+{
+    const uint16_t handle = handle_flags & 0x0fff;
+    const unsigned pb = (handle_flags >> 12) & 3;
+    Link* l = link_at(handle);
+    if (!l) {
+        stats_.data_packets++;  // no such connection
+        return;
+    }
+    stats_.acl_in++;
+    // the packet is through: its buffer is the host's again
+    uint8_t done[5] = {1};
+    put16(done + 1, handle);
+    put16(done + 3, 1);
+    event(hci::kEvNumberOfCompletedPackets, done, sizeof(done));
+    if (pb == 0 || pb == 2) {
+        l->rx.assign(data, data + len);
+    } else if (pb == 1 && !l->rx.empty()) {
+        // (not insert(): GCC 13 takes its range copy for an overflow)
+        const size_t old = l->rx.size();
+        l->rx.resize(old + len);
+        if (len) std::memcpy(l->rx.data() + old, data, len);
+    } else {
+        return;  // a continuation without its start, or the reserved flag
+    }
+    if (l->rx.size() < 4) return;
+    const size_t want = 4u + get16(l->rx.data());
+    if (want > kMaxL2cap) {
+        l->rx.clear();
+        return;
+    }
+    if (l->rx.size() < want) return;
+    std::vector<uint8_t> frame;
+    frame.swap(l->rx);
+    handle_l2cap(*l, get16(frame.data() + 2), frame.data() + 4, want - 4);
+}
+
+void HciController::handle_l2cap(Link& link, uint16_t cid, const uint8_t* p, size_t len)
+{
+    switch (cid) {
+    case kCidAtt: {
+        stats_.att_requests++;
+        AttServer::Out out;
+        link.att->guest_pdu(p, len, &out);
+        apply(link, out);
+        return;
+    }
+    case kCidSignaling: {
+        // code, identifier, length, data
+        if (len < 4) return;
+        const uint8_t code = p[0], id = p[1];
+        switch (code) {
+        case 0x01:  // Command Reject
+        case 0x13:  // Connection Parameter Update Response
+        case 0x15:  // LE Credit Based Connection Response
+        case 0x18:  // Credit Based Connection Response
+            return;
+        case 0x14:  // LE Credit Based Connection Request: SPSM not supported
+            send_l2cap(link.handle, kCidSignaling, {0x15, id, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0});
+            return;
+        default:  // Command Reject: not understood
+            send_l2cap(link.handle, kCidSignaling, {0x01, id, 2, 0, 0, 0});
+            return;
+        }
+    }
+    case kCidSmp:
+        if (len >= 1 && p[0] == 0x01) {  // Pairing Request: Pairing Failed, not supported
+            send_l2cap(link.handle, kCidSmp, {0x05, 0x05});
+            stats_.smp_refused++;
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+void HciController::le_advertisement(const Advertisement& a)
+{
+    std::unique_lock lock(mu_);
+    if (stopped_ || !options_.le_host || a.peripheral == 0) return;
+    Peer& peer = peers_[a.peripheral];
+    if (!a.name.empty()) {
+        peer.name = a.name;
+        if (Link* l = link_of(a.peripheral)) l->att->set_name(a.name);
+    }
+    if (a.rssi != 127) peer.rssi = a.rssi;
+    if (!le_scanning_) return;
+    if (!salted_) {
+        uint64_t salt = options_.address_salt;
+        if (!salt) {
+            virtio::EntropySource* source = options_.entropy ? options_.entropy : &system_entropy_;
+            uint8_t b[8] = {};
+            if (source->fill(b, sizeof(b))) std::memcpy(&salt, b, sizeof(salt));
+        }
+        addresses_ = AddressMap(salt ? salt : 0x5eedull);
+        salted_ = true;
+    }
+    const Address address = addresses_.address(a.peripheral);
+    if (scan_filter_ & 1) {  // accept list only
+        const bool listed = std::any_of(accept_list_.begin(), accept_list_.end(), [&](const auto& e) {
+            return (e.first == 0x01 || e.first == 0x03) && e.second == address;
+        });
+        if (!listed) return;
+    }
+    if (filter_duplicates_ && !seen_.insert(a.peripheral).second) return;
+    const bool active = scan_type_ == 1;
+    const AdvertisingData d = build_advertising_data(a, active);
+    std::vector<uint8_t> key = d.adv;
+    key.push_back(0xff);
+    key.insert(key.end(), d.scan_response.begin(), d.scan_response.end());
+    if (scheduler_) {
+        const uint64_t now = scheduler_->clock().now_ns();
+        if (peer.reported_once && key == peer.reported && now - peer.reported_ns < options_.report_coalesce_ns) {
+            return;
+        }
+        peer.reported_ns = now;
+    }
+    peer.reported = std::move(key);
+    peer.reported_once = true;
+    stats_.le_ad_dropped += d.dropped;
+    const uint8_t type = a.connectable            ? adv::kInd
+                         : d.scan_response.empty() ? adv::kNonconnInd
+                                                   : adv::kScanInd;
+    advertising_report(type, address, d.adv, a.rssi);
+    if (active && !d.scan_response.empty()) advertising_report(adv::kScanRsp, address, d.scan_response, a.rssi);
+    flush(lock);
+}
+
+void HciController::le_connected(uint64_t peripheral, const std::vector<GattAttribute>& database, uint16_t mtu)
+{
+    std::unique_lock lock(mu_);
+    if (stopped_ || !options_.le_host) return;
+    if (Link* l = link_of(peripheral)) {
+        // its database changed (refused: the old one stays)
+        AttServer::Out out;
+        l->att->set_database(database, &out);
+        apply(*l, out);
+        flush(lock);
+        return;
+    }
+    if (!le_connecting_ || !create_.asked.count(peripheral)) {
+        host_connect(peripheral, false);  // not wanted (any more)
+        flush(lock);
+        return;
+    }
+    create_.asked.erase(peripheral);
+    const Address address = addresses_.address(peripheral);
+    auto att = std::make_unique<AttServer>(peripheral, &next_request_, mtu);
+    AttServer::Out out;
+    if (!att->set_database(database, &out)) {
+        // a database the table cannot hold: the attempt failed
+        host_connect(peripheral, false);
+        stats_.le_failed++;
+        le_create_end();
+        le_connection_complete(hci::kFailedToEstablish, 0, address, 0, 0, 0);
+        flush(lock);
+        return;
+    }
+    att->set_name(peers_[peripheral].name);
+    uint16_t handle = next_handle_;
+    while (links_.count(handle)) handle = static_cast<uint16_t>(handle % 0x0eff + 1);
+    next_handle_ = static_cast<uint16_t>(handle % 0x0eff + 1);
+    Link& l = links_[handle];
+    l.handle = handle;
+    l.peripheral = peripheral;
+    l.address = address;
+    l.att = std::move(att);
+    l.interval = create_.interval;
+    l.latency = create_.latency;
+    l.timeout = create_.timeout;
+    le_create_end();
+    stats_.le_connections++;
+    le_connection_complete(hci::kSuccess, handle, address, l.interval, l.latency, l.timeout);
+    apply(l, out);
+    flush(lock);
+}
+
+void HciController::le_disconnected(uint64_t peripheral, LeReason reason)
+{
+    std::unique_lock lock(mu_);
+    if (stopped_ || !options_.le_host) return;
+    if (Link* l = link_of(peripheral)) {
+        const uint8_t code = reason == LeReason::Remote  ? hci::kRemoteTerminated
+                             : reason == LeReason::Local ? hci::kLocalTerminated
+                                                         : hci::kConnectionTimeout;
+        const uint16_t h = l->handle;
+        links_.erase(h);
+        disconnection_complete(h, code);
+    } else if (le_connecting_ && create_.asked.count(peripheral)) {
+        create_.asked.erase(peripheral);
+        stats_.le_failed++;
+        le_create_end();
+        le_connection_complete(hci::kFailedToEstablish, 0, addresses_.address(peripheral), 0, 0, 0);
+    }
+    flush(lock);
+}
+
+void HciController::le_gatt_result(uint64_t peripheral, uint64_t request, uint8_t att_error,
+                                   const std::vector<uint8_t>& value)
+{
+    std::unique_lock lock(mu_);
+    if (stopped_) return;
+    Link* l = link_of(peripheral);
+    if (!l) return;
+    AttServer::Out out;
+    l->att->host_result(request, att_error, value, &out);
+    apply(*l, out);
+    flush(lock);
+}
+
+void HciController::le_notification(uint64_t peripheral, uint32_t attribute, const std::vector<uint8_t>& value)
+{
+    std::unique_lock lock(mu_);
+    if (stopped_) return;
+    Link* l = link_of(peripheral);
+    if (!l) return;
+    AttServer::Out out;
+    l->att->host_notification(attribute, value, &out);
+    apply(*l, out);
+    flush(lock);
 }
 
 }  // namespace van::devices::bluetooth
