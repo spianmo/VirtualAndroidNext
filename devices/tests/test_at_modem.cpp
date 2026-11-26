@@ -430,6 +430,13 @@ TEST(sim_operator_selection)
     // manual to the virtual network (by any name), then automatic
     CHECK_BYTES(feed(m, "AT+COPS=1,2,\"310260\"\r"), "\rOK\r");
     CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,310260\rOK\r");
+    // the HAL's manual selection (with a radio access network), then its
+    // operator query: the mode in the first line only, the HAL's parser
+    // takes its other lines as "+COPS: 0,1,..." and "+COPS: 0,2,..."
+    CHECK_BYTES(feed(m, "AT+COPS=1,2,\"310260\",7\r"), "\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?\r"),
+                "\r+COPS: 1,0,Virtual Network\r+COPS: 0,1,Virtual\r+COPS: 0,2,310260\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,310260\rOK\r");
     CHECK_BYTES(feed(m, "AT+COPS=1,0,\"Virtual Network\",7\r"), "\rOK\r");
     CHECK_BYTES(feed(m, "AT+COPS=1,2,\"00101\"\r"), "\r+CME ERROR: 30\r");
     CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,310260\rOK\r");

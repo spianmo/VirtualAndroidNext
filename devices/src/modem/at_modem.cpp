@@ -265,6 +265,7 @@ void AtModem::answer(std::string_view raw, std::string& out)
         // a basic command line (ATE0Q0V1, ATD...;, ATH) as one; extended
         // commands joined by ';' in order, one final result
         cops_format_ = 2;
+        cops_format_set_ = false;
         if (c[0] != '+' && c[0] != '%' && c[0] != '^') {
             with_sim(c, r);
         } else {
@@ -623,7 +624,10 @@ void AtModem::with_sim(std::string_view c, Reply& r)
             const std::string_view oper = cops_format_ == 0   ? kOperatorLong
                                           : cops_format_ == 1 ? kOperatorShort
                                                               : kOperatorNumeric;
-            return value("+COPS: " + std::to_string(cops_mode_) + "," + std::to_string(cops_format_) + "," +
+            // the HAL's operator query reads the mode in its first line
+            // (format 0) and takes its other lines only with mode 0
+            const int mode = cops_format_set_ && cops_format_ != 0 ? 0 : cops_mode_;
+            return value("+COPS: " + std::to_string(mode) + "," + std::to_string(cops_format_) + "," +
                          std::string(oper));
         }
         if (test) {
@@ -637,6 +641,7 @@ void AtModem::with_sim(std::string_view c, Reply& r)
         if (v == 3) {
             if (f.size() < 2) return fail(kCmeBadParameters);
             cops_format_ = format;
+            cops_format_set_ = true;
             return ok();
         }
         if (v == 1 || v == 4) {

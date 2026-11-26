@@ -383,9 +383,10 @@ memory the device does not own); the device calls it with its lock held.
     `\r` + CR-terminated lines (a bare CR: the HAL finds a value's end by
     `\rOK\r`), no echo; every command the HAL sends gets its whole reply
     at once (the HAL waits 3 s for each, then reopens the port), and every
-    `+...` line is one the HAL's reader knows (an unknown one makes it
-    reopen the port). `+CME ERROR: 4` (plain `ERROR` before `AT+CMEE=1`)
-    for a command it does not know and for garbage; a line over 1024 bytes
+    `+...` line of a reply to a command the HAL sends is one its reader
+    knows (an unknown one makes it reopen the port). `+CME ERROR: 4`
+    (plain `ERROR` before `AT+CMEE=1`) for a command it does not know and
+    for garbage; a line over 1024 bytes
     is answered with an error at its CR. State: radio power (AT+CFUN, off
     at start, a change reports the registration state unsolicited), CMEE
     and the registration report modes. Two cards (`AtModem::Options`):
@@ -414,7 +415,10 @@ memory the device does not own); the device calls it with its lock held.
       on "Virtual Network" ("Virtual", 310260) over E-UTRAN (TAC 0001, cell
       00000001); the operator in the three forms of the HAL's joined
       query (`;`-joined commands run in order, one final result), names
-      unquoted (the HAL keeps quotes), `AT+COPS?` alone numeric; the
+      unquoted (the HAL keeps quotes), the selection mode in the query's
+      first line only (its other lines say 0, as the HAL's parser takes
+      them; `AT+COPS=1` to the virtual network is kept), `AT+COPS?` alone
+      numeric with the mode; the
       registration and the signal (+CSQ: LTE RSSI 25, RSRP -85 dBm, RSRQ
       -7 dB, SNR 15 dB, CQI 15) pushed after AT+CFUN=1 and after every
       AT+CFUN? (the last command of the HAL's init: the HAL asks neither
@@ -597,9 +601,9 @@ garbage, over-long lines and restarts (the modem with each card: the
 virtual SIM's conversation of the HAL's init, SIM status and files,
 radio, operator query, a data call, a dial and an SMS PDU, every reply's
 `+...` lines among those the HAL's reader knows; registration and signal
-following the radio, operator selection, the SIM's commands, data
-contexts, calls and SMS, the trace's redactions; no SIM as the default and
-the switch's off). `devices-sim_card` checks the virtual SIM's encodings
+following the radio, operator selection (the HAL's operator query after
+a manual one), the SIM's commands, data contexts, calls and SMS, the
+trace's redactions; no SIM as the default and the switch's off). `devices-sim_card` checks the virtual SIM's encodings
 (ICCID, IMSI, dialling number) and each command's answer and status word
 byte for byte.
 The vsock, pipe-over-vsock, net, hwsim, console and virtio-snd tests also run

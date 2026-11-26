@@ -27,7 +27,8 @@
 //    the end of a plain value by "\rOK\r". Unsolicited result codes follow
 //    the final result, each line ending in "\r". The HAL's reader knows a
 //    fixed set of "+..." lines (a line it does not know makes it reopen
-//    the port): every line the modem sends is one of them.
+//    the port): every line of a reply to a command the HAL sends is one
+//    of them.
 //  - No echo (ATE is accepted and ignored); results are always verbose.
 //  - State: the radio's power (AT+CFUN; off at start), the CMEE mode, the
 //    registration report modes (AT+CREG, AT+CGREG, AT+CEREG), the mute
@@ -64,9 +65,11 @@
 //    kTac, cell kCell, E-UTRAN) on every report (AT+CREG?, AT+CGREG?,
 //    AT+CEREG? and the unsolicited lines), the operator in the three forms
 //    of the HAL's query AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?
-//    (names unquoted: the HAL's parser keeps quotes) and AT+COPS? alone
-//    numeric, the only single-line form the HAL reads (the format is a
-//    command line's: AT+COPS=3,<f> holds for the rest of its line);
+//    (names unquoted: the HAL's parser keeps quotes; the selection mode
+//    in its first line only, its other lines say 0, the only form the
+//    HAL's parser takes) and AT+COPS? alone numeric, the only single-line
+//    form the HAL reads (the format is a command line's: AT+COPS=3,<f>
+//    holds for the rest of its line);
 //    automatic selection (AT+COPS=1 to the virtual network kept, to another
 //    +CME ERROR: 30). The HAL never asks the registration or the signal
 //    (it keeps what it was told), so with the radio on the modem pushes
@@ -204,6 +207,7 @@ private:
     bool mute_ = false;
     int cops_mode_ = 0;    // AT+COPS: 0 automatic, 1 manual
     int cops_format_ = 2;  // AT+COPS=3,<f> within a command line
+    bool cops_format_set_ = false;  // the line set it (the HAL's operator query)
     bool attached_ = true;
     Context contexts_[kMaxContexts + 1];
     uint64_t commands_ = 0;
