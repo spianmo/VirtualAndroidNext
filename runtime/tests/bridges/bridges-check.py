@@ -253,7 +253,7 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         amplitude of 1..255; LatinIME's prebaked clicks (its key presses
         without the overlay) are counted and named
     bridges-check.py ime-writes <dumpsys settings> --since EPOCH --now EPOCH --uptime S --zone +HHMM
-                                [--history-records-selection]
+                                [--history-records-selection [--history-before VALUE]]
         Android's input method settings (each Settings.Secure name with
         "input_method" in it: the default and the enabled input methods,
         the subtypes and their history) not written from --since on (the
@@ -268,11 +268,14 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         guest's /proc/uptime) and --now, each within 120 s; where both do,
         a write after --since in either fails. --history-records-selection
         (API 33): updates of the input method subtype history alone pass
-        where its first entry is the selection, "<the default input method>;
-        <its selected subtype>" (Android 13's InputMethodManagerService
-        takes the subtype it parses anew at a change of the selected input
-        method's package for another one, an identity compare, and records
-        the selection, unchanged, in the history; 14 compares with equals)
+        where the history is the value before --since (--history-before,
+        read before the overlay's APK was written; without it the fresh
+        data's "<the default input method>;-1") or that fresh value became
+        the selection alone, "<the default input method>;<its selected
+        subtype>" (Android 13's InputMethodManagerService records the
+        selection, unchanged, in the history at any package change, an
+        identity compare of the subtype it parses anew; 14 compares with
+        equals); any other history fails
     bridges-check.py notification <kernel.log> <kind> [--key K] [--field NAME=VALUE]... [--after N]
         the synthetic host's notification() calls (its lines "van-run-bridges:
         notification: <json>"), from the call after the first N on: one of
@@ -2164,9 +2167,12 @@ def naive_epoch(t: str) -> int:
 SUBTYPE_HISTORY = "input_methods" + "_subtype_history"
 
 
-def history_records_selection(text: str) -> str | None:
-    """The selection ("<input method>;<subtype>") where the input method
-    subtype history's first entry is the selection, else None."""
+def history_records_selection(text: str, before: str | None = None) -> str | None:
+    """Where the input method subtype history is Android 13's record of the
+    selection: the value before (before; unknown: the fresh data's
+    "<input method>;-1", no subtype recorded) unchanged, or that fresh
+    value become the selection ("<input method>;<subtype>") alone; the
+    change in words, else None."""
     values = []
     for name in ("default" + "_input_method", "selected" + "_input_method_subtype", SUBTYPE_HISTORY):
         f = secure_setting(text, name)
@@ -2174,12 +2180,18 @@ def history_records_selection(text: str) -> str | None:
             return None
         values.append(f["value"])
     ime, subtype, history = values
-    selection = f"{ime};{subtype}"
-    return selection if history.split(":")[0] == selection else None
+    fresh = f"{ime};-1"
+    was = before or fresh
+    known = "" if before else " (the fresh data's)"
+    if history == was:
+        return f"{history}, as before{known}"
+    if was == fresh and history == f"{ime};{subtype}":
+        return f"{fresh}{known} -> {history}, the selection"
+    return None
 
 
 def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str,
-                     records_selection: bool = False) -> int:
+                     records_selection: bool = False, history_before: str | None = None) -> int:
     zone_s = zone_offset_s(zone)
     text = read_text(path)
     history = secure_history(text)
@@ -2207,12 +2219,17 @@ def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str,
         say(f"the secure settings' history in {name}: {len(history)} operations from {oldest - since:+d} s of "
             f"--since; input method writes before it: {len(before)} "
             f"({', '.join(sorted({h[3] for h in before})) or 'none'})")
-        selection = history_records_selection(text) if records_selection else None
-        if after and selection is not None and all(op == "update" and n == SUBTYPE_HISTORY for _, _, op, n in after):
-            for e, t, op, n in sorted(after):
-                say(f"{t} ({e - since:+d} s) {op} {n}: its first entry the selection {selection}, unchanged "
-                    "(API 33's record of the selection at a change of its package)")
-            after = []
+        recorded = history_records_selection(text, history_before) if records_selection else None
+        if after and records_selection and all(op == "update" and n == SUBTYPE_HISTORY for _, _, op, n in after):
+            if recorded is not None:
+                for e, t, op, n in sorted(after):
+                    say(f"{t} ({e - since:+d} s) {op} {n}: {recorded} "
+                        "(API 33's record of the selection at a package change)")
+                after = []
+            else:
+                f = secure_setting(text, SUBTYPE_HISTORY)
+                say(f"FAIL: the subtype history is {f.get('value') if f else None!r}: neither "
+                    f"{history_before or 'the fresh data' + chr(39) + 's <input method>;-1'} nor the selection alone")
         if after:
             for e, t, op, n in sorted(after):
                 say(f"FAIL: {t} ({e - since:+d} s) {op} {n}")
@@ -2524,6 +2541,7 @@ def main() -> int:
     p.add_argument("--uptime", type=float, required=True)
     p.add_argument("--zone", required=True)
     p.add_argument("--history-records-selection", action="store_true")
+    p.add_argument("--history-before")
     p = sub.add_parser("notification")
     p.add_argument("log")
     p.add_argument("kind")
@@ -2618,7 +2636,8 @@ def main() -> int:
         if a.op == "keyboard-haptics":
             return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
         if a.op == "ime-writes":
-            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone, a.history_records_selection)
+            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone, a.history_records_selection,
+                                    a.history_before)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1, a.sim)
         if a.op == "cellular-default":

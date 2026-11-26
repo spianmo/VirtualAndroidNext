@@ -1075,9 +1075,10 @@ def main() -> int:
                                             "--uptime", "75", "--zone", "CST"])
         empty = write(d, "settings-history-empty.txt", settings_history([]))
         expect("ime-writes no secure history", 1, ["ime-writes", empty, *since], "no historical operations")
-        # API 33 r2: the overlay's enable (LatinIME's package changed) makes
-        # InputMethodManagerService record the selection in the history,
-        # whose first boot's entry was "<ime>;-1"
+        # API 33 r2: a package change (the overlay's install and enable, any
+        # app's) makes InputMethodManagerService record the selection in the
+        # history, whose fresh data's entry is "<ime>;-1": that change, or
+        # the value before unchanged, and nothing else
         latin = "com.android.inputmethod.latin/.LatinIME"
 
         def selection(history: str, subtype: str = "-921088104") -> str:
@@ -1089,7 +1090,20 @@ def main() -> int:
         api33 = write(d, "settings-history-33.txt", settings_history(recorded, selection(f"{latin};-921088104")))
         expect("ime-writes API 33's record of the selection", 0,
                ["ime-writes", api33, *since, "--history-records-selection"],
-               f"its first entry the selection {latin};-921088104, unchanged")
+               f"{latin};-1 (the fresh data's) -> {latin};-921088104, the selection")
+        expect("ime-writes API 33's record, the value before read", 0,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before", f"{latin};-1"],
+               f"{latin};-1 -> {latin};-921088104, the selection")
+        expect("ime-writes API 33's record, recorded before", 0,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before",
+                f"{latin};-921088104"], f"{latin};-921088104, as before")
+        expect("ime-writes API 33's history changed from another value", 1,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before", f"{latin};-5"],
+               "nor the selection alone")
+        longer = write(d, "settings-history-33-longer.txt",
+                       settings_history(recorded, selection(f"{latin};-921088104:com.example.ime/.Ime;7")))
+        expect("ime-writes a history with the selection first and another entry", 1,
+               ["ime-writes", longer, *since, "--history-records-selection"], "1 writes")
         expect("ime-writes API 33's record without the option", 1, ["ime-writes", api33, *since],
                f"(+1 s) update {IMMS_NAMES[2]}")
         other = write(d, "settings-history-33-other.txt",
