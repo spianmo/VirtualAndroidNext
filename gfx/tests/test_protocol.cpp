@@ -13,6 +13,8 @@
 //                              [--out <dir>] <case>
 // Each case runs in its own process (one renderer per process).
 #include <dlfcn.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurfaceRef.h>
@@ -1270,13 +1272,42 @@ TEST(display)
     CHECK(g_api.set_display(kW, kH, kDpi) == -1);  // no renderer
 }
 
+// Host memory whose last byte is followed by an inaccessible page: a read
+// past the end faults
+class GuardedBytes {
+public:
+    explicit GuardedBytes(size_t size)
+    {
+        const size_t page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+        len_ = (size + page - 1) / page * page + page;
+        base_ = static_cast<uint8_t*>(::mmap(nullptr, len_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+        REQUIRE(base_ != MAP_FAILED);
+        REQUIRE(::mprotect(base_ + len_ - page, page, PROT_NONE) == 0);
+        data_ = base_ + len_ - page - size;
+    }
+    ~GuardedBytes() { ::munmap(base_, len_); }
+    GuardedBytes(const GuardedBytes&) = delete;
+    GuardedBytes& operator=(const GuardedBytes&) = delete;
+    uint8_t* data() { return data_; }
+
+private:
+    uint8_t* base_ = nullptr;
+    uint8_t* data_ = nullptr;
+    size_t len_ = 0;
+};
+
+size_t i420_bytes(uint32_t w, uint32_t h) { return size_t{w} * h + 2 * (size_t{w / 2} * (h / 2)); }
+
 // A host video decoder's picture (van_gfx_update_color_buffer()) in the
 // guest's YUV_420_888 color buffer (gralloc's buffer for a decoder's
-// output): I420 converted to RGBA as the guest's own YUV uploads are.
+// output): I420 converted to RGBA as the guest's own YUV uploads are, its
+// planes in I420's order (Y, U, V); a color buffer whose format needs more
+// bytes than the picture has (RGBA, YV12 with padded strides) is refused
+// with nothing read past the picture.
 TEST(update_color_buffer_yuv)
 {
     constexpr uint32_t kYw = 64, kYh = 32;
-    constexpr int kFrameworkYuv420888 = 2;
+    constexpr int kFrameworkYv12 = 1, kFrameworkYuv420888 = 2;
     REQUIRE(start_renderer() == 0);
     GuestPipe proc;
     GuestPipe pipe;
@@ -1302,11 +1333,71 @@ TEST(update_color_buffer_yuv)
         CHECK(px(8, 16, c) >= 240);
         CHECK(px(56, 16, c) <= 15);
     }
+    // saturated colour (BT.601, limited range): left half red (Y 81, U 90,
+    // V 240), right half blue (Y 41, U 240, V 110); U and V swapped, or read
+    // in YV12's order (V first), would turn each into the other
+    {
+        const size_t ys = size_t{kYw} * kYh, cs = size_t{kYw / 2} * (kYh / 2);
+        std::vector<uint8_t> colour(ys + 2 * cs);
+        for (uint32_t y = 0; y < kYh; y++) {
+            for (uint32_t x = 0; x < kYw; x++) colour[size_t{y} * kYw + x] = x < kYw / 2 ? 81 : 41;
+        }
+        for (uint32_t y = 0; y < kYh / 2; y++) {
+            for (uint32_t x = 0; x < kYw / 2; x++) {
+                const bool left = x < kYw / 4;
+                colour[ys + size_t{y} * (kYw / 2) + x] = left ? 90 : 240;       // U
+                colour[ys + cs + size_t{y} * (kYw / 2) + x] = left ? 240 : 110;  // V
+            }
+        }
+        CHECK(g_api.update_color_buffer(cb, kYw, kYh, colour.data(), colour.size()) == 0);
+        const std::vector<uint8_t> c = gl.read_color_buffer(cb, kYw, kYh);
+        REQUIRE(c.size() == size_t{kYw} * kYh * 4);
+        const auto at = [&](uint32_t x, uint32_t y, int ch) { return int(c[(size_t{y} * kYw + x) * 4 + ch]); };
+        std::printf("update_color_buffer: red %d %d %d, blue %d %d %d\n", at(8, 16, 0), at(8, 16, 1), at(8, 16, 2),
+                    at(56, 16, 0), at(56, 16, 1), at(56, 16, 2));
+        CHECK(at(8, 16, 0) >= 200 && at(8, 16, 1) <= 60 && at(8, 16, 2) <= 60);
+        CHECK(at(56, 16, 0) <= 60 && at(56, 16, 1) <= 60 && at(56, 16, 2) >= 200);
+    }
     // bad arguments: refused before the renderer
     CHECK(g_api.update_color_buffer(0, kYw, kYh, i420.data(), i420.size()) == -1);
     CHECK(g_api.update_color_buffer(cb, kYw, kYh, nullptr, i420.size()) == -1);
     CHECK(g_api.update_color_buffer(cb, kYw, kYh, i420.data(), i420.size() - 1) == -1);
     CHECK(g_api.update_color_buffer(cb, VAN_GFX_MAX_DISPLAY + 1, kYh, i420.data(), i420.size()) == -1);
+    // an unknown color buffer is refused by the renderer
+    CHECK(g_api.update_color_buffer(cb + 1000, kYw, kYh, i420.data(), i420.size()) == -1);
+    // color buffers whose format needs more than the picture's bytes: an
+    // RGBA one (width x height x 4) and a YV12 one of a width whose chroma
+    // stride is padded (48: 24 to 32), each with the picture right before
+    // an inaccessible page; refused, nothing read, the content kept
+    {
+        constexpr uint32_t kRw = 64, kRh = 64;
+        const uint32_t rgba_cb = gl.call(OP_rcCreateColorBuffer, {kRw, kRh, GL_RGBA}, true);
+        REQUIRE(rgba_cb);
+        GuestPipe rgba_ref;
+        REQUIRE(rgba_ref.connect("refcount"));
+        REQUIRE(rgba_ref.write_all(&rgba_cb, 4));
+        const std::vector<uint8_t> pattern = gradient(kRw, kRh);
+        CHECK(gl.update_color_buffer(rgba_cb, kRw, kRh, pattern) == 0);
+        const size_t n = i420_bytes(kRw, kRh);
+        GuardedBytes pic(n);
+        std::memset(pic.data(), 0xAB, n);
+        CHECK(g_api.update_color_buffer(rgba_cb, kRw, kRh, pic.data(), n) == -1);
+        CHECK(gl.read_color_buffer(rgba_cb, kRw, kRh) == pattern);
+        rgba_ref.close();
+
+        constexpr uint32_t kVw = 48, kVh = 32;
+        const uint32_t yv12_cb =
+            gl.call(OP_rcCreateColorBufferDMA, {kVw, kVh, GL_RGBA, static_cast<uint32_t>(kFrameworkYv12)}, true);
+        REQUIRE(yv12_cb);
+        GuestPipe yv12_ref;
+        REQUIRE(yv12_ref.connect("refcount"));
+        REQUIRE(yv12_ref.write_all(&yv12_cb, 4));
+        const size_t m = i420_bytes(kVw, kVh);
+        GuardedBytes vpic(m);
+        std::memset(vpic.data(), 0xAB, m);
+        CHECK(g_api.update_color_buffer(yv12_cb, kVw, kVh, vpic.data(), m) == -1);
+        yv12_ref.close();
+    }
     ref.close();
     (void)gl.renderer_version();
     pipe.close();

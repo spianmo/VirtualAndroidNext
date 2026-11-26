@@ -171,7 +171,7 @@ VAN_GFX_EXPORT int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, 
         if (g.phase != Phase::Running) return -1;
         r = g.renderer;
     }
-    return r->update_color_buffer(handle, width, height, i420) ? 0 : -1;
+    return r->update_color_buffer(handle, width, height, i420, size) ? 0 : -1;
 }
 
 VAN_GFX_EXPORT int van_gfx_teardown(uint32_t timeout_ms)

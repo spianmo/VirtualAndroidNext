@@ -231,11 +231,14 @@ int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi);
  * height / 2 of U and of V: size at least that) into the color buffer
  * `handle`, a guest YUV_420_888 buffer (a guest video decoder's output on the
  * host's decoders), converted as the renderer converts the guest's own YUV
- * uploads; returns once the color buffer holds it. width and height at most
- * VAN_GFX_MAX_DISPLAY. 0 on success, -1 for a bad argument or without a
- * renderer (an unknown handle is logged by the renderer, not reported).
- * Optional: resolve it with dlsym(). Any thread except the library's
- * callbacks, without the pipe lock. */
+ * uploads; returns once the color buffer holds it. No more than size bytes
+ * of i420 are read: a color buffer whose format needs more for width x
+ * height (any RGB format, YV12 with padded strides, P010) is refused with
+ * nothing read, as the guest's own bounded upload (rcUpdateColorBufferDMA)
+ * would be. width and height at most VAN_GFX_MAX_DISPLAY. 0 on success, -1
+ * for a bad argument, an unknown handle, a refused color buffer or without
+ * a renderer. Optional: resolve it with dlsym(). Any thread except the
+ * library's callbacks, without the pipe lock. */
 int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t *i420,
                                 size_t size);
 
