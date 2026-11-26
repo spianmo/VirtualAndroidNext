@@ -1183,7 +1183,7 @@ battery).
     notification has of: a big-picture notification's picture (a JPEG of
     at most 480 px a side, else 320, quality 85; kind `picture`), its
     large icon (`large`), the avatar of the sender of a conversation's last
-    message (MessagingStyle; `sender`), the posting app's icon (`app`:
+    message (MessagingStyle, API 30 on; `sender`), the posting app's icon (`app`:
     from the ApplicationInfo Android puts into the notification's
     extras, so no visibility of the app is needed, an adaptive icon drawn
     with its mask; kept per app until the configuration changes), each an

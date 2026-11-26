@@ -3,10 +3,10 @@
 // A notification's image for the host (guest_notifications.h, the
 // protocol's "image"; the sizes and the bound: ImageRules): a big-picture
 // notification's picture (JPEG), else its large icon, else the sender's
-// avatar of a conversation's last message (MessagingStyle), else the
-// posting app's icon (an adaptive one drawn with its mask), each drawn into
-// a bitmap of at most ImageRules' size and encoded (PNG for the icons); the
-// small icon (a status bar glyph) never. The app's icon comes from the
+// avatar of a conversation's last message (MessagingStyle, API 30 on),
+// else the posting app's icon (an adaptive one drawn with its mask), each
+// drawn into a bitmap of at most ImageRules' size and encoded (PNG for the
+// icons); the small icon (a status bar glyph) never. The app's icon comes from the
 // ApplicationInfo Android puts into each notification's extras (so it needs
 // no visibility of the app), else from the package; it is kept per package
 // until the configuration changes. Anything that cannot be drawn or does
@@ -111,9 +111,10 @@ final class Images {
         return s;
     }
 
-    /** The avatar of the last message's sender (null for the user's own) */
+    /** The avatar of the last message's sender (null for the user's own;
+     *  none before API 30, which has no public reader of the messages) */
     private Source sender(Bundle x) {
-        if (x == null) return null;
+        if (x == null || Build.VERSION.SDK_INT < 30) return null;
         Parcelable[] messages = parcelables(x, Notification.EXTRA_MESSAGES);
         if (messages == null || messages.length == 0) return null;
         List<Notification.MessagingStyle.Message> list =
