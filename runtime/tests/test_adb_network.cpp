@@ -32,7 +32,8 @@
 //    asked and let in; a second of one address refused); the computers in
 //    (connections(): how each got in, its fingerprint and name) and the
 //    user's disconnect(); stop() ending a question; an adbd that stops
-//    reading (the relay's bound, no spinning once the computer hung up); an
+//    reading (the computer held back, the relay's bound against the
+//    sockets' measured buffers, no spinning once the computer hung up); an
 //    adb forward that does not take the connection (a full accept queue:
 //    the listener serves others meanwhile, the connection ends at the
 //    handshake's timeout); the next free port and start()'s failures by
@@ -47,6 +48,7 @@
 #include <poll.h>
 #include <string>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
 #include <thread>
 #include <vector>
 
@@ -876,15 +878,44 @@ TEST(listener_refusals)
     }
 }
 
-// An adbd that takes the connection and never reads: the computer's
-// bytes fill the relay's buffer, the computer then hangs up, and the
-// listener waits without spinning (its CPU time over a second) until the
-// connection ends at the listener's stop
+// The bytes waiting in a socket's receive (SO_NREAD) or send (SO_NWRITE) buffer
+size_t queued(int fd, int which)
+{
+    int n = 0;
+    socklen_t len = sizeof(n);
+    return ::getsockopt(fd, SOL_SOCKET, which, &n, &len) == 0 && n > 0 ? static_cast<size_t>(n) : 0;
+}
+
+uint16_t port_of(int fd, bool peer)
+{
+    sockaddr_in a{};
+    socklen_t len = sizeof(a);
+    const int r = peer ? ::getpeername(fd, reinterpret_cast<sockaddr*>(&a), &len)
+                       : ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+    return r == 0 && a.sin_family == AF_INET ? ntohs(a.sin_port) : 0;
+}
+
+// This process's connected socket from local to peer (the listener's own
+// sockets, found by their ports); -1: none
+int socket_between(uint16_t local, uint16_t peer)
+{
+    const int max = std::min(::getdtablesize(), 1 << 16);
+    for (int fd = 0; fd < max; fd++) {
+        if (port_of(fd, false) == local && port_of(fd, true) == peer) return fd;
+    }
+    return -1;
+}
+
+// An adbd that takes the connection and never reads: the computer is held
+// back (less goes than the four sockets' buffers on the way, each at most
+// kern.ipc.maxsockbuf, and the relay's can hold), and of what went, what
+// those sockets' buffers do not hold (measured: autotuning grows them to
+// megabytes) is in the relay's buffer, at most relay_buffer. The computer
+// then hangs up, and the listener waits without spinning (its CPU time
+// over a second) until the connection ends at the listener's stop
 TEST(listener_stalled_adbd)
 {
     const int up = ::socket(AF_INET, SOCK_STREAM, 0);
-    const int small = 4096;
-    ::setsockopt(up, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
     sockaddr_in sa{};
     sa.sin_family = AF_INET;
     sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -910,22 +941,50 @@ TEST(listener_stalled_adbd)
     REQUIRE(c.read(t) == 1);
     REQUIRE(c.send(signature(key, t)));
     REQUIRE(eventually([&] { return l->info().connections == 1; }));
-    // fill it: the computer's sends block once every buffer is full
-    const int fd = c.fd;
-    std::atomic<size_t> sent{0};
-    std::thread flood([fd, &sent] {
-        const std::string chunk(16384, 'x');
-        for (int i = 0; i < 256; i++) {
-            const ssize_t n = ::send(fd, chunk.data(), chunk.size(), 0);
-            if (n <= 0) break;
+    pollfd p{up, POLLIN, 0};
+    REQUIRE(::poll(&p, 1, 3000) == 1);
+    const int adbd = ::accept(up, nullptr, nullptr);
+    REQUIRE(adbd >= 0);
+    const int from_computer = socket_between(l->info().port, port_of(c.fd, false));
+    const int to_adbd = socket_between(port_of(adbd, true), up_port);
+    REQUIRE(from_computer >= 0 && to_adbd >= 0);
+
+    // fill it for 500 ms with sends that do not wait (the socket's own
+    // O_NONBLOCK: Darwin's send() waits with MSG_DONTWAIT), up to more than
+    // the four sockets' buffers and the relay's can hold
+    uint32_t maxsockbuf = 0;
+    size_t size = sizeof(maxsockbuf);
+    REQUIRE(::sysctlbyname("kern.ipc.maxsockbuf", &maxsockbuf, &size, nullptr, 0) == 0 && maxsockbuf > 0);
+    const size_t limit = 4 * size_t{maxsockbuf} + o.relay_buffer;
+    ::fcntl(c.fd, F_SETFL, ::fcntl(c.fd, F_GETFL) | O_NONBLOCK);
+    const std::string chunk(16384, 'x');
+    size_t sent = 0;
+    const auto end = Clock::now() + 500ms;
+    while (sent < limit && Clock::now() < end) {
+        const ssize_t n = ::send(c.fd, chunk.data(), std::min(chunk.size(), limit - sent), 0);
+        if (n > 0) {
             sent += static_cast<size_t>(n);
+            continue;
         }
-    });
-    std::this_thread::sleep_for(500ms);
-    ::shutdown(fd, SHUT_RDWR);
-    flood.join();
-    CHECK(sent.load() > o.relay_buffer);
-    CHECK(sent.load() < 256u * 16384u);  // held back: not all of it went
+        REQUIRE(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR));
+        pollfd w{c.fd, POLLOUT, 0};
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - Clock::now()).count();
+        ::poll(&w, 1, static_cast<int>(std::clamp<long long>(left + 1, 1, 500)));
+    }
+    // the sockets' buffers read in the bytes' direction: a byte moving on
+    // meanwhile is counted twice at most, one counted in none was in the
+    // relay's buffer when the listener's receive buffer was read
+    size_t kernel = queued(c.fd, SO_NWRITE);
+    kernel += queued(from_computer, SO_NREAD);
+    kernel += queued(to_adbd, SO_NWRITE);
+    kernel += queued(adbd, SO_NREAD);
+    const size_t forwarded = an::encode(cnxn()).size() + sent;  // its CNXN replayed, then the flood
+    std::fprintf(stderr, "  sent %zu, in the sockets' buffers %zu, in the relay's at most %zu\n", sent, kernel,
+                 forwarded > kernel ? forwarded - kernel : 0);
+    CHECK(sent > o.relay_buffer);
+    CHECK(sent < limit);  // held back: not all of it went
+    CHECK(forwarded <= kernel + o.relay_buffer);
+    ::shutdown(c.fd, SHUT_RDWR);
     auto cpu = [] {
         rusage u{};
         ::getrusage(RUSAGE_SELF, &u);
@@ -938,6 +997,7 @@ TEST(listener_stalled_adbd)
     CHECK(used < 0.3);
     l->stop();
     CHECK_EQ(l->info().connections, 0u);
+    ::close(adbd);
     ::close(up);
 }
 
