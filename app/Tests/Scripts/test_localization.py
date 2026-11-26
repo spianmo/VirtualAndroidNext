@@ -18,8 +18,9 @@ among them): a state's English text set in GuestSession.swift, an alert's
 English assigned in the guest screen's file, a verbatim text with an
 interpolation and English words, a verbatim accessibility label,
 String(describing:) in a Text, a literal of a String property of the
-guest screen's. A literal on a line marked i18n-verbatim, one to an app
-function that takes a LocalizedStringKey, one to a struct's memberwise
+guest screen's, an enum's natural-language raw value. A literal on a
+line marked i18n-verbatim, one to an app function that takes a
+LocalizedStringKey, one to a struct's memberwise
 initialiser of a LocalizedStringKey property, a localized function's or
 property's case arms, the words a text is matched against (hasPrefix,
 contains, ==, a case pattern), an error's english: words, a verbatim text
@@ -251,6 +252,9 @@ def main():
     check("String(describing:) in a Text fails", *problems(
         "describing", "String(describing:) shows a value's English description",
         extra_swift='func d(_ e: Error) -> Text { Text(verbatim: String(describing: e)) }\n'))
+    check("an enum's natural-language raw value fails (not a case pattern)", *problems(
+        "raw-value", "UI/SettingsView.swift:2: 'Home screen of the device' is not localized",
+        files={"UI/SettingsView.swift": 'enum Probe: String {\n    case home = "Home screen of the device"\n}\n'}))
     check("a literal of a String property of the guest screen's file fails", *problems(
         "guest-title", "UI/GuestScreen.swift:1: 'Rebooting in this process' is not localized",
         files={"UI/GuestScreen.swift": 'enum S { static var title: String { "Rebooting in this process" } }\n'}))

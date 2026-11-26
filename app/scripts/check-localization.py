@@ -32,7 +32,8 @@ swift     no Swift file of the app outside the host bridges', the guest's
           ternary or passed as `verbatim:` does not. Never shown, so left
           alone: a log call's, the words a text is matched against
           (hasPrefix, contains, the app's `has` and `starts`, a comparison,
-          a case pattern) and an error's `english:` words. In the files
+          a case pattern, not an enum's raw value) and an error's
+          `english:` words. In the files
           the user sees (UI/, App/, GuestVM/GuestSession.swift,
           GuestVM/GuestStatus.swift) a `verbatim:` literal fails as soon as
           it has an English word outside VERBATIM_WORDS (units, symbols and
@@ -124,7 +125,11 @@ SKIP_CALLEES = {"fatalError", "precondition", "preconditionFailure", "assert", "
                 "debugPrint", "NSLog", "log", "accessibilityIdentifier", "url", "appendingPathComponent",
                 "NSPredicate", "DispatchQueue", "Image", "Color", "hasPrefix", "hasSuffix", "contains", "starts",
                 "has", "range", "firstRange"}
-COMPARED = re.compile(r"(?:[=!]=\s*$)|(?:^|\n)\s*case\b[^:\n]*$")
+# a comparison's operand (before or after it) and a case pattern's literal:
+# `case` with no `=` before it (an enum's raw value, `case x = "..."`, is
+# not a pattern) and a `:` or a `,` after it
+COMPARED = re.compile(r"[=!]=\s*$")
+CASE_PATTERN = re.compile(r"(?:^|\n)\s*case\b[^:=\n]*$")
 LOCALIZED_TYPE = r"(?:LocalizedStringKey|LocalizedStringResource|String\.LocalizationValue)\??"
 DECL = re.compile(r"\b(?:struct|class|enum|extension)\s+(\w+)|\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\(|"
                   r"\binit\s*(?:<[^>]*>)?\s*\(")
@@ -463,6 +468,8 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
                 continue
             line_start = masked.rfind("\n", 0, start) + 1
             if COMPARED.search(masked[line_start:start]) or re.match(r"\s*[=!]=", masked[end:end + 8]):
+                continue
+            if CASE_PATTERN.search(masked[line_start:start]) and re.match(r"\s*[:,]", masked[end:end + 8]):
                 continue
             if shown and label == "verbatim":
                 words = english_words(content)
