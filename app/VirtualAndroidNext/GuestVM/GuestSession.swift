@@ -17,7 +17,9 @@
 // is in the background (GuestPause.swift); the guest's calls (where its
 // outgoing calls go, at the start and live: van_vm_modem_set_outgoing_calls();
 // a simulated incoming call; the hand-offs to the iPhone and their in-call
-// state line: GuestCallBridge).
+// state line: GuestCallBridge); Android's notifications in iOS's
+// Notification Centre while Android's screen does not show, their taps
+// back to Android (GuestNotifications).
 // The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -253,6 +255,10 @@ final class GuestSession: ObservableObject {
     @Published private(set) var soundSeconds: Double = 0
     private var soundBase: Double = 0
     private var soundWatch: Task<Void, Never>?
+    /// The notification helper's state in the running Android (its
+    /// van_vm_notification STATE), .none without one
+    @Published private(set) var notificationsLink = GuestNotificationsLink.none
+    @Published private(set) var notificationsDetail = ""
     /// The host's peripherals (README.md, Host bridges)
     let bridges: GuestBridges
     /// The guest's files (GuestStorage.swift): the guest's while it is made
@@ -289,6 +295,13 @@ final class GuestSession: ObservableObject {
     // what the guest screen reported last (guestScreen(shown:phase:))
     private var screenShown = false
     private var screenPhase = GuestAppPhase.background
+    // the guest screen is up (whatever is over it): Android's screen shows
+    // while it is and the app is active (no notification copies then)
+    private var screenUp = false
+    // a tap of one of Android's notifications not passed yet (its channel
+    // not up yet): retried until it is, for a while
+    private var pendingOpen: (key: String, until: Date)?
+    private var openRetry: Task<Void, Never>?
     private var startedAt: Date?
     private var framesShown = 0
     // frames reach the display only in the foreground. The last frame that
@@ -334,6 +347,17 @@ final class GuestSession: ObservableObject {
         bridges.calls.onStatus = { [weak self] status in self?.callStatus = status }
         adbNetwork.onLog = { [weak self] line in self?.log(line) }
         adbNetwork.onQuestion = { [weak self] _ in self?.reportPresence() }
+        bridges.notifications.onLog = { [weak self] line in self?.log(line) }
+        bridges.notifications.onLink = { [weak self] link, detail in
+            self?.notificationsLink = link
+            self?.notificationsDetail = detail
+            if link == .connected { self?.retryOpen() }
+        }
+#if os(iOS)
+        let center = GuestSystemNotificationCenter()
+        center.onLog = { [weak self] line in self?.log(line) }
+        bridges.notifications.center = center
+#endif
     }
 
     // ---- lifecycle ----
@@ -509,6 +533,8 @@ final class GuestSession: ObservableObject {
         bridges.begin(plan)
         bridges.haptics.begin(playing: plan.vibration)
         bridges.fingerprint.begin(enabled: plan.fingerprintRequests)
+        // the plan has them only with iOS's permission (settle())
+        bridges.notifications.setAuthorized(plan.notifications)
         // the keyboard as it is now (a change while the instance was
         // prepared included)
         var host = bridges.makeHost(plan, keyboard: keyboard, outgoingCalls: outgoingCalls)
@@ -788,6 +814,10 @@ final class GuestSession: ObservableObject {
         bridges.haptics.end()
         bridges.fingerprint.end()
         bridges.calls.end()
+        bridges.notifications.endRun()
+        openRetry?.cancel()
+        openRetry = nil
+        pendingOpen = nil
     }
 
     /// The guest screen is up with no sheet or alert of its own over it
@@ -797,6 +827,71 @@ final class GuestSession: ObservableObject {
         screenShown = screen
         screenPhase = phase
         reportPresence()
+        reportVisible()
+    }
+
+    /// The guest screen appeared (true) or went away: Android's screen
+    /// shows while it is up and the app is active, whatever sheet is over it
+    func guestScreen(up: Bool) {
+        screenUp = up
+        reportVisible()
+    }
+
+    private func reportVisible() {
+        bridges.notifications.setVisible(screenUp && screenPhase == .active)
+    }
+
+    /// Android's notifications to iOS from now on (the Device features
+    /// switch, applied at once; iOS's permission asked by the caller): the
+    /// running Android installs and allows its helper, or removes it
+    func setNotifications(_ on: Bool, authorized: Bool) {
+        bridges.notifications.setAuthorized(authorized)
+        guard isActive, var plan = peripheralPlan else { return }
+        let want = on && authorized && GuestBridges.notificationsOffered
+        guard plan.notifications != want else { return }
+        plan.notifications = want
+        peripheralPlan = plan
+        log("notifications: \(want ? "on" : "off") (the switch, at once)")
+        bridges.sink?.notifications(want)
+    }
+
+    /// A tap of the copy of Android's notification key in iOS's
+    /// Notification Centre (the app's delegate, GuestNotificationTaps): to
+    /// the running Android, which fires its content intent; retried for
+    /// 30 s while the helper's channel comes up (Android resuming)
+    func openNotification(_ key: String) {
+        guard isActive else {
+            log("notifications: a tap without Android running: nothing to open")
+            return
+        }
+        pendingOpen = (key, Date().addingTimeInterval(30))
+        retryOpen()
+    }
+
+    private func retryOpen() {
+        guard let p = pendingOpen else { return }
+        if bridges.sink?.notificationOpen(p.key) == true {
+            log("notifications: tap passed to Android")
+            pendingOpen = nil
+            openRetry?.cancel()
+            openRetry = nil
+            return
+        }
+        if Date() >= p.until {
+            log("notifications: the tap did not reach Android within 30 s")
+            pendingOpen = nil
+            return
+        }
+        guard openRetry == nil else { return }
+        openRetry = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.pendingOpen != nil else { return }
+                self.openRetry = nil
+                self.retryOpen()
+                return
+            }
+        }
     }
 
     /// The screen counts as covered while ADB over the network asks too:
@@ -1235,6 +1330,17 @@ final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
 
     func handoffState(id: UInt32, _ state: GuestHandoffState) {
         with { _ = van_vm_modem_handoff_state($0, id, state.rawValue) }
+    }
+
+    func notifications(_ on: Bool) {
+        let mode = on ? VAN_VM_NOTIFICATIONS_ON : VAN_VM_NOTIFICATIONS_OFF
+        with { _ = van_vm_set_notifications($0, UInt32(mode.rawValue)) }
+    }
+
+    func notificationOpen(_ key: String) -> Bool {
+        var ok = false
+        with { vm in ok = key.withCString { van_vm_notification_open(vm, $0) } == 0 }
+        return ok
     }
 
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int {

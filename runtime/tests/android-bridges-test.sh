@@ -179,6 +179,45 @@
 #            start with the default or the host's checks it, guest, host;
 #            one with the guest's guest, host. Camera2 is started again by
 #            a later stage
+#   notifications
+#            the guest's notifications to the host (van_vm_host.notifications
+#            on, the synthetic host's VAN_BRIDGES_NOTIFICATIONS; a run with
+#            this stage only): the runtime installed the notification helper
+#            (pm: its version) and allowed its listener (the notification
+#            service's allowed and user-set lines; Settings.Secure
+#            enabled_notification_listeners), the host's state connected
+#            and Android's keyboard notification at the host
+#            ("qwerty2 configured"); no launcher icon of it (no
+#            MAIN/LAUNCHER activity, and the launcher's app list, scrolled
+#            through, without its label); a shell post (cmd notification
+#            post, a title and text with Chinese in it) at the host with
+#            its package, app, title, text and flags 0 and the app's icon
+#            as its image (a PNG of 48 to 144 px a side), sent once on the
+#            channel (a second post names its id alone: one "image" line
+#            in the runtime log); a large icon (a 200 x 100 PNG) as a PNG
+#            of 144 x 72, one given as a file: URI (Icon's TYPE_URI, never
+#            read) with the app's icon, a big picture (800 x 400; a URI of
+#            the system's bitmap offload provider on API 37) as a JPEG of
+#            480 x 240,
+#            a conversation whose sender has no avatar with the app's
+#            icon; the first post's removal
+#            (snoozed: reason 18) too; a tap of the keyboard notification
+#            (van_vm_notification_open(), the host's open file) fires its
+#            content intent: Settings' physical keyboard page in front
+#            within 30 s, the host's "opened ... sent", its removal (the
+#            listener's cancel of an auto-cancel one: reason 10), the
+#            helper's activity not in Recents; a tap of a key that is gone
+#            "gone"; no key in the runtime log or the helper's logcat
+#            (a key's package and hash instead); a tap on a guest locked
+#            with a PIN (set and cleared here) unlocked 40 s later:
+#            answered only after the unlock ("no-intent"); the user's
+#            turn-off (disallow_listener, as Settings' toggle): revoked,
+#            never allowed or connected again over 65 s, then turned on
+#            by hand: connected; the switch off (a live change): the
+#            helper uninstalled (no user-set record left), the host's
+#            state none; on again: installed and allowed anew, connected;
+#            no crash or ANR of the helper. Before the fingerprint stage,
+#            which sets a PIN of its own
 #   fingerprint
 #            the guest's fingerprint requests (van_vm_host.fingerprint_request:
 #            the runtime's one logcat of the HAL's, the power service's and
@@ -313,7 +352,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest] [--bluetooth on|off] [--sim on|off]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth bluetooth-le camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem cellular calls uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth bluetooth-le camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard notifications fingerprint modem cellular calls uwb health offs"
 stages_given=0
 keyboard=default bluetooth=on sim=on
 while [ $# -gt 0 ]; do
@@ -354,7 +393,7 @@ if [ "$bluetooth" = off ]; then
 	fi
 fi
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|bluetooth-le|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|cellular|calls|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|bluetooth-le|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|notifications|fingerprint|modem|cellular|calls|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -424,10 +463,16 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
 [ "$sim" = off ] || args+=(--option net.backend=slirp --ext android.sim=on)
 stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold finger_file=$scratch/finger
 keyboard_file=$scratch/keyboard touch_file=$scratch/touch call_file=$scratch/calls
+notifications_file=$scratch/notifications notification_open=$scratch/notification-open
 # the calls stage's numbers: fictional (NANP 202-555-01XX), and an
 # emergency number (only the synthetic host gets it; nothing is called)
 call_number=2025550123 call_incoming=12025550142 call_emergency=112
-rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file" "$touch_file" "$call_file"
+rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file" "$touch_file" "$call_file" "$notifications_file" \
+	"$notification_open"
+# the guest's notifications only with their stage (else never chosen: the
+# runtime leaves the guest's helper alone)
+notifications=default
+has notifications && notifications=on
 # the host's battery steps (low, charging) end with the battery stage, or
 # never start without it: no low-battery or charging sound in the audio
 # stages
@@ -436,7 +481,9 @@ start=$(date +%s)
 VAN_BRIDGES_BLUETOOTH=$bluetooth \
 VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
 	VAN_BRIDGES_FINGER_FILE=$finger_file VAN_BRIDGES_TOUCH_FILE=$touch_file VAN_BRIDGES_KEYBOARD=$keyboard \
-	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file VAN_BRIDGES_CALL_FILE=$call_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file VAN_BRIDGES_CALL_FILE=$call_file VAN_BRIDGES_NOTIFICATIONS=$notifications \
+	VAN_BRIDGES_NOTIFICATIONS_FILE=$notifications_file VAN_BRIDGES_NOTIFICATION_OPEN_FILE=$notification_open \
+	__EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -2105,6 +2152,229 @@ stage_offs() {
 	grep -h '^van-rt: sound: ' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	grep -m 1 '^van-rt: wifi: [0-9]* frames from the radio' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /' || true
 	say "offs: PASS"
+}
+
+# ---- notifications ----
+
+helper=org.virtualandroidnext.notifications
+kbd_key='-1|android|19|null|1000'
+# The host's notification() call of this kind (bridges-check.py
+# notification's arguments) after call $2 (notification-count), within $3 s
+await_notification() { # <after> <seconds> <kind> [check args]
+	local after=$1 wait=$2 t
+	shift 2
+	t=$(( $(date +%s) + wait ))
+	until python3 -I -B "$check" notification "$logs/kernel.log" "$@" --after "$after" >"$out/notification.txt"; do
+		alive
+		before "$t" || { cat "$out/notification.txt"; fail "notifications: no $1 at the host within $wait s ($*)"; }
+		sleep 1
+	done
+	sed 's/^bridges-check: /android-bridges-test: notifications: /' "$out/notification.txt"
+}
+notification_calls() { python3 -I -B "$check" notification-count "$logs/kernel.log"; }
+listener_lines() {
+	adb "dumpsys notification p $helper 2>&1 | sed -n '/^    Allowed notification listeners:/,/^    All notification listeners/p'" \
+		>"$out/notification-listeners-$1.txt"
+	cp "$out/notification-listeners-$1.txt" "$out/notification-listeners.txt"
+}
+# The runtime's notifications line matching $1 after line $2 of its log, within $3 s
+notifications_logged() {
+	local t
+	t=$(( $(date +%s) + $3 ))
+	until tail -n +"$(( $2 + 1 ))" "$logs/runtime.log" | grep -E -q "^van-rt: android: notifications: $1"; do
+		alive
+		before "$t" || fail "notifications: no '$1' in the runtime log within $3 s"
+		sleep 1
+	done
+	tail -n +"$(( $2 + 1 ))" "$logs/runtime.log" | grep -E -m 1 "^van-rt: android: notifications: $1" |
+		sed 's/^van-rt: /android-bridges-test: /'
+}
+
+stage_notifications() {
+	local n0 r0 i top
+	# installed and allowed once the boot completed
+	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
+	await_notification 0 120 state --field state=1
+	adb "pm list packages --show-versioncode $helper" >"$out/notification-helper-pm.txt"
+	grep -q "^package:$helper versionCode:5" "$out/notification-helper-pm.txt" ||
+		fail "notifications: the helper is not installed ($(tr '\n' ' ' <"$out/notification-helper-pm.txt"))"
+	listener_lines on
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed yes --user-set yes ||
+		fail "notifications: the helper's listener is not allowed"
+	adb 'settings get secure enabled_notification_listeners' | grep -q "$helper/" ||
+		fail "notifications: enabled_notification_listeners lacks the helper"
+	# the history at the connection: Android's keyboard notification, silent
+	await_notification 0 30 posted "--key=$kbd_key" --field package=android
+	# no launcher icon: no MAIN/LAUNCHER activity, and not in the launcher's app list
+	adb "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER" \
+		>"$out/launcher-activities.txt"
+	grep -q "$helper" "$out/launcher-activities.txt" && fail "notifications: the helper has a launcher activity"
+	grep -q 'com.android.settings/' "$out/launcher-activities.txt" ||
+		fail "notifications: the launcher activities' list is not one ($(head -c 200 "$out/launcher-activities.txt"))"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	sleep 2
+	adb 'input swipe 360 1100 360 200 300' >/dev/null
+	sleep 3
+	for i in 1 2 3 4; do
+		ui
+		cp "$out/ui.xml" "$out/launcher-apps-$i.xml"
+		adb 'input swipe 360 1000 360 300 300' >/dev/null
+		sleep 2
+	done
+	python3 -I -B "$check" launcher "$out"/launcher-apps-*.xml --present Settings --absent "VirtualAndroid notifications" ||
+		fail "notifications: the launcher's app list"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	camera_on=0
+	# a post, with Chinese in it, then its removal
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN title 通知' van_bridges 'VAN text 中文'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_bridges|2000' --field package=com.android.shell \
+		--field 'title=VAN title 通知' --field 'text=VAN text 中文' --field flags=0 \
+		--field image_kind=3 --field image_format=png --field 'image_width>=48' --field 'image_width<=144' \
+		--field 'image_height>=48' --field 'image_height<=144' --field 'image_size<=65535'
+	# its image: the app's icon (Shell has no large icon), sent once on the
+	# channel; a second post of the app names it alone
+	app_icon=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted \
+		--key '0|com.android.shell|2020|van_bridges|2000' --name image_id) || fail "notifications: no image id"
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN again' van_again 'VAN again'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_again|2000' --field "image_id=$app_icon" \
+		--field image_kind=3
+	i=$(grep -c "^van-rt: android: notifications: image $app_icon: PNG " "$logs/runtime.log")
+	[ "$i" -eq 1 ] || fail "notifications: the app's icon reached the runtime $i times on one channel"
+	grep -m 1 "^van-rt: android: notifications: image $app_icon: " "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /'
+	# a large icon (a 200 x 100 PNG): 144 x 72, its shape kept
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN icon' -I 'data:base64,$(python3 -I -B "$check" png 200 100)' van_icon 'VAN large icon'" \
+		>/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_icon|2000' --field image_kind=1 \
+		--field image_format=png --field image_width=144 --field image_height=72 --field 'image_size<=65535'
+	# a large icon given as a URI (a file the helper could read, as another
+	# app's content: would be): never read (Icon reads it on the listener's
+	# thread), the app's icon instead
+	adb "echo '$(python3 -I -B "$check" png 200 100)' | base64 -d >/data/local/tmp/van-uri-icon.png && chmod 644 /data/local/tmp/van-uri-icon.png" >/dev/null
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN uri' -I file:///data/local/tmp/van-uri-icon.png van_uri 'VAN URI icon'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_uri|2000' --field image_kind=3 \
+		--field "image_id=$app_icon"
+	adb 'rm -f /data/local/tmp/van-uri-icon.png' >/dev/null
+	# a big picture (800 x 400): a JPEG of 480 x 240 (API 37 hands it over
+	# as content://com.android.bitmapoffload/..., the system's provider)
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN picture' -S bigpicture --picture 'data:base64,$(python3 -I -B "$check" png 800 400)' van_picture 'VAN big picture'" \
+		>/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_picture|2000' --field image_kind=4 \
+		--field image_format=jpeg --field image_width=480 --field image_height=240 --field 'image_size<=65535'
+	say "notifications: the picture as Android has it: $(adb 'dumpsys notification --noredact' |
+		grep -a -A40 'tag=van_picture ' | grep -a -m 1 -E 'android\.picture(Icon)?=[^n]' | sed 's/^ *//')"
+	# a conversation (MessagingStyle, its sender without an avatar): the app's icon
+	n0=$(notification_calls)
+	adb "cmd notification post -S messaging --conversation 'VAN chat' --message 'Ann:VAN hello' van_chat 'VAN chat'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_chat|2000' --field image_kind=3 \
+		--field "image_id=$app_icon"
+	for i in van_again van_icon van_uri van_picture van_chat; do
+		adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|$i|2000'" >/dev/null
+	done
+	n0=$(notification_calls)
+	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_bridges|2000'" >/dev/null
+	await_notification "$n0" 30 removed --key '0|com.android.shell|2020|van_bridges|2000' --field reason=18
+	# a tap of the keyboard notification: its content intent, Settings' page
+	n0=$(notification_calls)
+	printf '%s\n' "$kbd_key" >"$notification_open"
+	await_notification "$n0" 30 opened "--key=$kbd_key" --field detail=sent
+	await_notification "$n0" 30 removed "--key=$kbd_key" --field reason=10
+	t=$(( $(date +%s) + 30 ))
+	until top=$(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=') && case $top in *com.android.settings/*) true ;; *) false ;; esac; do
+		alive
+		before "$t" || fail "notifications: the tap did not bring Settings to the front ($top)"
+		sleep 1
+	done
+	say "notifications: after the tap: ${top# *}"
+	# Recents as the launcher lists them: the helper's task (excludeFromRecents) not among them
+	adb 'dumpsys activity recents' >"$out/notification-recents.txt"
+	python3 -I -B "$check" recents "$out/notification-recents.txt" --absent "$helper" ||
+		fail "notifications: the helper's activity is in Recents"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	# a key that is gone
+	n0=$(notification_calls)
+	printf '%s\n' '0|com.example.none|1|null|10999' >"$notification_open"
+	await_notification "$n0" 30 opened --key '0|com.example.none|1|null|10999' --field detail=gone
+	# the logs name a tapped key's package and hash, never the key (its tag is the app's string)
+	grep -a -q -F -e "$kbd_key" -e '|com.example.none|' "$logs/runtime.log" &&
+		fail "notifications: the runtime log has a notification's key"
+	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$kbd_key" -e '|com.example.none|' &&
+		fail "notifications: the helper's log has a notification's key"
+	grep -a -E -m 1 '^van-rt: android: notifications: open android #[0-9a-f]{8}: sent$' "$logs/runtime.log" |
+		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no 'open android #<hash>: sent' line"
+	# a tap on a locked guest (a PIN) whose unlock comes 40 s later, past
+	# the 30 s in which the helper's activity claims its ticket: no answer
+	# before the unlock, then the notification's (a shell post has no
+	# content intent: no-intent)
+	screen_off=$(adb 'settings get system screen_off_timeout' | tr -d '\r')
+	adb 'settings put system screen_off_timeout 600000' >/dev/null
+	adb 'locksettings set-pin 1234' | grep -q -i 'set to' || fail "notifications: locksettings set-pin"
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN locked' van_locked 'VAN locked'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_locked|2000'
+	adb 'input keyevent KEYCODE_SLEEP' >/dev/null
+	sleep 8
+	n0=$(notification_calls)
+	printf '%s\n' '0|com.android.shell|2020|van_locked|2000' >"$notification_open"
+	sleep 40
+	if python3 -I -B "$check" notification "$logs/kernel.log" opened --key '0|com.android.shell|2020|van_locked|2000' \
+		--after "$n0" >"$out/notification.txt"; then
+		cat "$out/notification.txt"
+		fail "notifications: the locked tap was answered before the unlock"
+	fi
+	adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=' | sed 's/^ */android-bridges-test: notifications: locked: /'
+	adb 'input text 1234' >/dev/null
+	adb 'input keyevent KEYCODE_ENTER' >/dev/null
+	await_notification "$n0" 60 opened --key '0|com.android.shell|2020|van_locked|2000' --field detail=no-intent
+	adb 'locksettings clear --old 1234' >/dev/null
+	case $screen_off in ''|*[!0-9]*) screen_off=60000 ;; esac
+	adb "settings put system screen_off_timeout $screen_off" >/dev/null
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_locked|2000'" >/dev/null
+	# the user's turn-off in Android's Settings (Settings' toggle and the
+	# shell's disallow_listener record it alike): revoked, never allowed
+	# again across the reconnections; turned on again by hand: connected
+	n0=$(notification_calls)
+	r0=$(wc -l <"$logs/runtime.log")
+	adb "cmd notification disallow_listener $helper/.NotificationsListener 0" >/dev/null
+	await_notification "$n0" 90 state --field state=3
+	sleep 65
+	listener_lines revoked
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set yes ||
+		fail "notifications: the user's turn-off was undone"
+	python3 -I -B "$check" notification "$logs/kernel.log" state --field state=1 --after "$n0" >/dev/null &&
+		fail "notifications: connected again after the user's turn-off"
+	tail -n +"$(( r0 + 1 ))" "$logs/runtime.log" | grep -E -q '^van-rt: android: notifications: helper .*allowed' &&
+		fail "notifications: the helper was allowed again after the user's turn-off"
+	say "notifications: the user's turn-off kept over $(tail -n +"$(( r0 + 1 ))" "$logs/runtime.log" | grep -c 'turned off in Android' ) state line(s)"
+	n0=$(notification_calls)
+	adb "cmd notification allow_listener $helper/.NotificationsListener 0" >/dev/null
+	await_notification "$n0" 90 state --field state=1
+	# off: uninstalled, Android's record of its access gone with it
+	n0=$(notification_calls)
+	r0=$(wc -l <"$logs/runtime.log")
+	echo off >"$notifications_file"
+	notifications_logged 'helper version 5 uninstalled \(Android.s record of its access with it\)' "$r0" 120
+	await_notification "$n0" 30 state --field state=0
+	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
+	listener_lines off
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set no ||
+		fail "notifications: off left a record of the listener"
+	# on again: installed and allowed anew
+	n0=$(notification_calls)
+	r0=$(wc -l <"$logs/runtime.log")
+	echo on >"$notifications_file"
+	notifications_logged 'helper installed and allowed' "$r0" 120
+	await_notification "$n0" 60 state --field state=1
+	# no crash or ANR of the helper
+	adb 'logcat -b crash -d' >"$out/notification-crash.txt"
+	grep -q "$helper" "$out/notification-crash.txt" && fail "notifications: the helper crashed"
+	grep -a -q "ANR in $helper" "$logs/logcat.log" && fail "notifications: the helper's ANR"
+	say "notifications: PASS ($(grep -c 'van-run-bridges: notification: ' "$logs/kernel.log") host calls)"
 }
 
 for s in $stages; do

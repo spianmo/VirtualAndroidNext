@@ -266,15 +266,45 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         puts every one of them between the boot (--now less --uptime, the
         guest's /proc/uptime) and --now, each within 120 s; where both do,
         a write after --since in either fails
+    bridges-check.py notification <kernel.log> <kind> [--key K] [--field NAME=VALUE]... [--after N]
+        the synthetic host's notification() calls (its lines "van-run-bridges:
+        notification: <json>"), from the call after the first N on: one of
+        that kind (posted, removed, synced, opened, state) with that key
+        and each field at that value (NAME<=N and NAME>=N: a number at
+        most or at least N); prints it
+    bridges-check.py notification-value <kernel.log> <kind> --key K --name NAME
+        the field NAME of the host's last call of that kind and key
+        (nothing printed, and a failure, without one)
+    bridges-check.py notification-count <kernel.log>
+        how many notification() calls the host had (for a later --after)
+    bridges-check.py png <width> <height>
+        a PNG of that size (opaque 32-pixel blocks) as base64 on one line, for
+        cmd notification post's data:base64, icons
+    bridges-check.py listener <dumpsys notification lines> --allowed yes|no --user-set yes|no
+        the notification helper's listener among the notification
+        service's allowed listeners of user 0 (the primary list, ':' apart;
+        the full or the short form of the component), and among user 0's
+        user-set ones, as asked; a dump without the listeners' lines fails
+    bridges-check.py recents <dumpsys activity recents> --absent PACKAGE
+        Recents as the launcher lists them (its "Visible recent tasks"
+        block, not the raw list, which has the excluded tasks too): no task
+        of PACKAGE among them
+    bridges-check.py launcher <uiautomator.xml>... --present LABEL --absent LABEL
+        the launcher's screens: --present (a launcher icon's label) on one
+        of them at least, so they are the app list, and --absent on none
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import importlib.util
+import json
 import math
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -2123,6 +2153,172 @@ def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) 
     return rc
 
 
+# ---- notifications ----
+
+LISTENER = "org.virtualandroidnext.notifications/org.virtualandroidnext.notifications.NotificationsListener"
+LISTENER_SHORT = "org.virtualandroidnext.notifications/.NotificationsListener"
+
+
+def host_notifications(path: str) -> list[dict]:
+    out = []
+    mark = "van-run-bridges: notification: "
+    for line in read_text(path).splitlines():
+        i = line.find(mark + "{")
+        if i < 0:
+            continue
+        try:
+            out.append(json.loads(line[i + len(mark):]))
+        except ValueError:
+            continue
+    return out
+
+
+FIELD = re.compile(r"^(\w+)(<=|>=|=)(.*)$", re.S)
+
+
+def field_matches(n: dict, name: str, op: str, value: str) -> bool:
+    if op == "=":
+        return str(n.get(name)) == value
+    got = n.get(name)
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        return False
+    return got <= float(value) if op == "<=" else got >= float(value)
+
+
+def check_notification(path: str, kind: str, key: str | None, fields: list[str], after: int) -> int:
+    want = []
+    for f in fields:
+        m = FIELD.match(f)
+        if not m:
+            raise Usage(f"--field {f}: not NAME=VALUE, NAME<=N or NAME>=N")
+        if m.group(2) != "=":
+            try:
+                float(m.group(3))
+            except ValueError as e:
+                raise Usage(f"--field {f}: {m.group(3)!r} is no number") from e
+        want.append((m.group(1), m.group(2), m.group(3)))
+    got = host_notifications(path)[after:]
+    for n in got:
+        if n.get("kind") != kind or (key is not None and n.get("key") != key):
+            continue
+        if all(field_matches(n, name, op, v) for name, op, v in want):
+            say(f"the host got {json.dumps(n, ensure_ascii=False)}")
+            return 0
+    kinds = sorted({n.get("kind", "?") for n in got})
+    asked = ", ".join(name + op + v for name, op, v in want)
+    say(f"FAIL: no {kind}{' of ' + key if key else ''}{' with ' + asked if want else ''} among the host's "
+        f"{len(got)} notification calls after the first {after} ({', '.join(kinds) or 'none'})")
+    return 1
+
+
+def notification_value(path: str, kind: str, key: str, name: str) -> int:
+    for n in reversed(host_notifications(path)):
+        if n.get("kind") == kind and n.get("key") == key and name in n:
+            print(n[name])
+            return 0
+    return 1
+
+
+def png(width: int, height: int) -> bytes:
+    """An opaque RGB pattern of that size (32-pixel blocks, so it compresses) as a PNG"""
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise Usage(f"png {width} {height}: sides of 1 to 4096")
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # no filter
+        for x in range(width):
+            rows += bytes(((x // 32) * 37 % 256, (y // 32) * 59 % 256, 128))
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data) & 0xffffffff)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+
+
+def listener_state(text: str) -> tuple[bool, bool] | None:
+    """(allowed, user set) of the helper's listener for user 0; None without the lines."""
+    allowed = user_set = False
+    at = None
+    header = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "Allowed notification listeners:":
+            at, header = "allowed", True
+            continue
+        if line == "Has user set:":
+            at = "user_set"
+            continue
+        if line.startswith(("Approved uids", "All notification listeners")):
+            at = None
+            continue
+        if at == "allowed":
+            m = re.fullmatch(r"(.*) \(user: (\d+) isPrimary: (true|false)\)", line)
+            if m and m.group(2) == "0" and m.group(3) == "true":
+                if {LISTENER, LISTENER_SHORT} & {c.strip() for c in m.group(1).split(":")}:
+                    allowed = True
+        elif at == "user_set":
+            m = re.fullmatch(r"userId=0 value=\{(.*)\}", line)
+            if m and {LISTENER, LISTENER_SHORT} & {c.strip() for c in m.group(1).split(",")}:
+                user_set = True
+    return (allowed, user_set) if header else None
+
+
+def check_listener(path: str, allowed: str, user_set: str) -> int:
+    st = listener_state(read_text(path))
+    if st is None:
+        say("FAIL: no listeners' lines of the notification service")
+        return 1
+    want = (allowed == "yes", user_set == "yes")
+    say(f"the helper's listener: allowed {'yes' if st[0] else 'no'}, user set {'yes' if st[1] else 'no'}")
+    if st != want:
+        say(f"FAIL: wanted allowed {allowed}, user set {user_set}")
+        return 1
+    return 0
+
+
+def check_recents(path: str, absent: str) -> int:
+    visible = []
+    inside = False
+    for line in read_text(path).splitlines():
+        if line.strip().startswith("Visible recent tasks"):
+            inside = True
+            continue
+        if inside:
+            if line and not line.startswith("  "):
+                break
+            visible.append(line)
+    tasks = [l for l in visible if l.strip().startswith("* RecentTaskInfo #")]
+    found = [l.strip() for l in visible if absent in l]
+    say(f"Recents: {len(tasks)} visible tasks")
+    if found:
+        say(f"FAIL: {absent} among them: {found[0][:200]}")
+        return 1
+    return 0
+
+
+def check_launcher(paths: list[str], present: str, absent: str) -> int:
+    seen_present = 0
+    rc = 0
+    for path in paths:
+        try:
+            root = ElementTree.fromstring(read_text(path))
+        except ElementTree.ParseError as e:
+            say(f"{path}: not a screen ({e})")
+            continue
+        labels = {n.get("text", "") for n in root.iter("node")} | {n.get("content-desc", "") for n in root.iter("node")}
+        if present in labels:
+            seen_present += 1
+        if any(absent in label for label in labels):
+            say(f"FAIL: {absent} on the launcher ({path})")
+            rc = 1
+    say(f"the launcher's screens: {len(paths)}, {present} on {seen_present} of them")
+    if not seen_present:
+        say(f"FAIL: {present} on none of the launcher's screens: they are not its app list")
+        rc = 1
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="op", required=True)
@@ -2256,6 +2452,33 @@ def main() -> int:
     p.add_argument("--now", type=int, required=True)
     p.add_argument("--uptime", type=float, required=True)
     p.add_argument("--zone", required=True)
+    p = sub.add_parser("notification")
+    p.add_argument("log")
+    p.add_argument("kind")
+    p.add_argument("--key")
+    p.add_argument("--field", action="append", default=[])
+    p.add_argument("--after", type=int, default=0)
+    p = sub.add_parser("notification-count")
+    p.add_argument("log")
+    p = sub.add_parser("notification-value")
+    p.add_argument("log")
+    p.add_argument("kind")
+    p.add_argument("--key", required=True)
+    p.add_argument("--name", required=True)
+    p = sub.add_parser("png")
+    p.add_argument("width", type=int)
+    p.add_argument("height", type=int)
+    p = sub.add_parser("listener")
+    p.add_argument("dumpsys")
+    p.add_argument("--allowed", choices=["yes", "no"], required=True)
+    p.add_argument("--user-set", choices=["yes", "no"], required=True)
+    p = sub.add_parser("recents")
+    p.add_argument("dumpsys")
+    p.add_argument("--absent", required=True)
+    p = sub.add_parser("launcher")
+    p.add_argument("xmls", nargs="+")
+    p.add_argument("--present", required=True)
+    p.add_argument("--absent", required=True)
     p = sub.add_parser("bluetooth-on")
     p.add_argument("dumpsys")
     p = sub.add_parser("bluetooth-enable")
@@ -2334,6 +2557,22 @@ def main() -> int:
             return check_calls(a)
         if a.op == "uwb":
             return check_uwb(a.logcat, a.crash, a.props)
+        if a.op == "notification":
+            return check_notification(a.log, a.kind, a.key, a.field, a.after)
+        if a.op == "notification-count":
+            print(len(host_notifications(a.log)))
+            return 0
+        if a.op == "notification-value":
+            return notification_value(a.log, a.kind, a.key, a.name)
+        if a.op == "png":
+            print(base64.b64encode(png(a.width, a.height)).decode("ascii"))
+            return 0
+        if a.op == "listener":
+            return check_listener(a.dumpsys, a.allowed, a.user_set)
+        if a.op == "recents":
+            return check_recents(a.dumpsys, a.absent)
+        if a.op == "launcher":
+            return check_launcher(a.xmls, a.present, a.absent)
         if a.op == "bluetooth-on":
             return check_bluetooth_on(a.dumpsys)
         if a.op == "bluetooth-enable":

@@ -450,13 +450,13 @@ final class HomeUITests: XCTestCase {
         let skin = otherID.dropFirst("resolution.".count).split(separator: "x")
         XCTAssertTrue(skin.allSatisfy { resolution.label.contains($0) }, "\(resolution.label): \(otherID)")
 
-        // Device features: the host peripherals' ten switches (every
+        // Device features: the host peripherals' eleven switches (every
         // DeviceFeatures.ID, in the card's order), the features without one
         let camera = app.switches["device.peripheral.camera"]
         scrollTo(app, camera)
         XCTAssertTrue(app.staticTexts[labels.deviceFeatures].exists, "the Device features header")
         let switchRows = ["camera", "microphone", "speaker", "location", "motion", "network", "cellular", "vibration",
-                          "autoFingerprint", "bluetooth"]
+                          "autoFingerprint", "bluetooth", "notifications"]
         var above = -CGFloat.infinity
         for name in switchRows {
             let row = app.switches["device.peripheral.\(name)"]

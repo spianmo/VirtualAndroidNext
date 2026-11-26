@@ -119,6 +119,23 @@
 //              are answered), "handoff-end" (the host's calls end), each a
 //              line "call: <command>: <outcome>"; watched for
 //              VAN_BRIDGES_STOP_WAIT seconds
+//   notifications
+//              VAN_BRIDGES_NOTIFICATIONS (default, off or on; unset:
+//              default) is van_vm_host.notifications, given to the
+//              extension at the start as van_vm_start() gives it
+//              (android_host.h, set_notifications()); with
+//              VAN_BRIDGES_NOTIFICATIONS_FILE set, each new content of that
+//              file (default, off or on) is a live change, as
+//              van_vm_set_notifications() makes it ("notifications <m>
+//              (live)"); with VAN_BRIDGES_NOTIFICATION_OPEN_FILE set, each
+//              new content (a key) a tap, as van_vm_notification_open()
+//              asks ("notification open <key>: passed|refused"); both
+//              watched for VAN_BRIDGES_STOP_WAIT seconds. Every
+//              notification() call a line "notification: <json>" with its
+//              kind (posted, removed, synced, opened, state) and fields,
+//              a post's image as its size, id, kind (vm.h's number) and
+//              format and sides (guest_notifications.h, image_info():
+//              png, jpeg, or "bad" with 0 x 0)
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -144,6 +161,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -152,6 +170,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "guest_notifications.h"
 #include "host_audio.h"
 #include "van/kernel_host.h"
 #include "van/runtime/runtime.h"
@@ -250,7 +269,8 @@ void write_lines()
         std::lock_guard lock(state().mu);
         lines.swap(state().lines);
     }
-    for (const auto& l : lines) say("%s", l.c_str());
+    // whole (a notification's line is longer than say()'s)
+    for (const auto& l : lines) std::fprintf(stderr, "van-run-bridges: %s\n", l.c_str());
 }
 
 // ---- the camera's frames ----
@@ -951,6 +971,62 @@ void watch_keyboard_file(std::string path, std::chrono::seconds wait)
     say("the keyboard file is not watched any longer");
 }
 
+// A notifications mode's name (default, off, on) as van/vm.h's value;
+// UINT32_MAX for another
+uint32_t notifications_value(const std::string& m)
+{
+    if (m == "default") return VAN_VM_NOTIFICATIONS_DEFAULT;
+    if (m == "off") return VAN_VM_NOTIFICATIONS_OFF;
+    if (m == "on") return VAN_VM_NOTIFICATIONS_ON;
+    return UINT32_MAX;
+}
+
+// VAN_BRIDGES_NOTIFICATIONS: the start's (unset or another value: default)
+uint32_t start_notifications()
+{
+    const char* m = std::getenv("VAN_BRIDGES_NOTIFICATIONS");
+    const uint32_t v = notifications_value(m ? m : "default");
+    return v == UINT32_MAX ? uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT} : v;
+}
+
+// A file's whole content, its trailing line ending dropped
+std::string file_text(const std::string& path)
+{
+    std::ifstream f(path);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    return text;
+}
+
+// VAN_BRIDGES_NOTIFICATIONS_FILE: each new content a live change;
+// VAN_BRIDGES_NOTIFICATION_OPEN_FILE: each new content a tap of that key
+void watch_notification_files(std::string modes, std::string opens, std::chrono::seconds wait)
+{
+    const auto deadline = Clock::now() + wait;
+    std::string last_mode, last_open;
+    while (Clock::now() < deadline) {
+        if (!modes.empty()) {
+            const std::string m = file_text(modes);
+            if (!m.empty() && m != last_mode && notifications_value(m) != UINT32_MAX) {
+                last_mode = m;
+                const bool ok = android::set_notifications(notifications_value(m));
+                say("notifications %s (live)%s", m.c_str(), ok ? "" : ": refused");
+            }
+        }
+        if (!opens.empty()) {
+            const std::string k = file_text(opens);
+            if (!k.empty() && k != last_open) {
+                last_open = k;
+                const bool ok = android::notification_open(k);
+                std::fprintf(stderr, "van-run-bridges: notification open %s: %s\n", k.c_str(),
+                             ok ? "passed" : "refused");
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    say("the notification files are not watched any longer");
+}
+
 void start_feeder()
 {
     static std::once_flag once;
@@ -974,6 +1050,13 @@ void start_feeder()
         van::runtime::start_host_thread([path = std::string(calls ? calls : ""), wait] {
             watch_calls(path, std::chrono::seconds(wait));
         }).detach();
+        const char* modes = std::getenv("VAN_BRIDGES_NOTIFICATIONS_FILE");
+        const char* opens = std::getenv("VAN_BRIDGES_NOTIFICATION_OPEN_FILE");
+        if ((modes && *modes) || (opens && *opens)) {
+            van::runtime::start_host_thread([m = std::string(modes ? modes : ""), o = std::string(opens ? opens : ""),
+                                             wait] { watch_notification_files(m, o, std::chrono::seconds(wait)); })
+                .detach();
+        }
     });
 }
 
@@ -1137,6 +1220,69 @@ uint32_t start_outgoing()
     return o && std::string(o) == "host" ? uint32_t{VAN_VM_OUTGOING_HOST} : uint32_t{VAN_VM_OUTGOING_SIMULATED};
 }
 
+// A string as JSON's
+std::string json(const char* s)
+{
+    std::string out = "\"";
+    for (const char* p = s ? s : ""; *p; p++) {
+        const auto c = static_cast<unsigned char>(*p);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += static_cast<char>(c);
+        } else if (c < 0x20) {
+            char u[8];
+            std::snprintf(u, sizeof(u), "\\u%04x", c);
+            out += u;
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out + "\"";
+}
+
+const char* notification_kind(int32_t kind)
+{
+    switch (kind) {
+    case VAN_VM_NOTIFICATION_POSTED: return "posted";
+    case VAN_VM_NOTIFICATION_REMOVED: return "removed";
+    case VAN_VM_NOTIFICATION_SYNCED: return "synced";
+    case VAN_VM_NOTIFICATION_OPENED: return "opened";
+    case VAN_VM_NOTIFICATION_STATE: return "state";
+    default: return "unknown";
+    }
+}
+
+// On the runtime's thread that reads the helper's channel: recorded only
+void notification(void*, const van_vm_notification* n)
+{
+    std::string line = std::string("notification: {\"kind\":\"") + notification_kind(n->kind) + "\",\"key\":" +
+                       json(n->key) + ",\"package\":" + json(n->package) + ",\"app\":" + json(n->app) +
+                       ",\"title\":" + json(n->title) + ",\"text\":" + json(n->text) + ",\"detail\":" +
+                       json(n->detail) + ",\"flags\":" + std::to_string(n->flags) + ",\"reason\":" +
+                       std::to_string(n->reason) + ",\"count\":" + std::to_string(n->count) + ",\"state\":" +
+                       std::to_string(n->state) + ",\"time\":" + std::to_string(n->post_time_ms) + ",\"size\":" +
+                       std::to_string(n->size);
+    std::string format = "none";
+    uint32_t w = 0, h = 0;
+    if (n->image && n->image_size) {
+        const auto info = android::image_info(
+            std::string_view(reinterpret_cast<const char*>(n->image), static_cast<size_t>(n->image_size)));
+        format = !info ? "bad" : info->format == android::ImageInfo::Format::png ? "png" : "jpeg";
+        if (info) {
+            w = info->width;
+            h = info->height;
+        }
+    }
+    line += ",\"image_size\":" + std::to_string(n->image ? n->image_size : 0) + ",\"image_id\":" +
+            json(n->image_id) + ",\"image_kind\":" + std::to_string(n->image_kind) + ",\"image_format\":\"" +
+            format + "\",\"image_width\":" + std::to_string(w) + ",\"image_height\":" + std::to_string(h) + "}";
+    {
+        std::lock_guard lock(state().mu);
+        state().lines.push_back(std::move(line));
+    }
+    start_feeder();
+}
+
 void boot_completed(void*)
 {
     {
@@ -1184,6 +1330,8 @@ van_vm_host make_host()
     }
     h.outgoing_calls = start_outgoing();
     h.call_handoff = call_handoff;
+    h.notifications = start_notifications();
+    h.notification = notification;
     return h;
 }
 
@@ -1208,6 +1356,8 @@ struct Install {
         // the start's keyboard and outgoing calls, as van_vm_start() gives them
         android::set_keyboard(g_host.keyboard);
         android::set_outgoing_calls(g_host.outgoing_calls);
+        // and its notifications, as van_vm_start() gives van_vm_host.notifications
+        android::set_notifications(g_host.notifications);
     }
 } g_install;
 

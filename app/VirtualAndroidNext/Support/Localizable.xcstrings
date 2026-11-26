@@ -1691,6 +1691,17 @@
         }
       }
     },
+    "Android's notifications appear in this %@'s Notification Centre while Android's screen is not open, grouped by app; tapping one opens it in Android. For this, a helper app, VirtualAndroid notifications, is installed in Android and allowed to read its notifications: it has no icon on Android's home screen, but Android's Settings list it under Apps and Notification access. They arrive only while Android runs: iOS suspends this app in the background, and Android pauses soon after you leave it. Off: the helper is removed. Applies at once." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的通知在 Android 屏幕未打开时出现在这台 %@ 的通知中心，按应用分组；轻点一条即在 Android 中打开它。为此会在 Android 中安装并授权一个辅助应用“VirtualAndroid 通知同步”读取通知：它在 Android 主屏幕上没有图标，但 Android 设置的“应用”和“通知使用权”中会列出它。只有 Android 运行时才会收到通知：iOS 会在后台挂起本应用，离开后 Android 也会很快暂停。关闭：移除该辅助应用。立即生效。"
+          }
+        }
+      }
+    },
     "Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard from the panel, or install an input method with Install APK… and choose it in Android's settings." : {
       "comment" : "The guest settings sheet's Keyboard section's footer",
       "localizations" : {
@@ -4273,6 +4284,16 @@
         }
       }
     },
+    "Not available in this Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Android 中不可用"
+          }
+        }
+      }
+    },
     "Not enough free storage on this device." : {
       "comment" : "Images library error; its own words follow",
       "localizations" : {
@@ -4407,6 +4428,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "内置软件的声明"
+          }
+        }
+      }
+    },
+    "Notifications to %@" : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知转到 %@"
           }
         }
       }
@@ -7255,6 +7287,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下次启动时重试"
+          }
+        }
+      }
+    },
+    "Turned off in Android Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在 Android 设置中关闭"
           }
         }
       }

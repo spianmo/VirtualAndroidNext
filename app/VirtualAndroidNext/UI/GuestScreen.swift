@@ -23,7 +23,9 @@
 // bundle. Closing leaves a running guest running; the Device tab opens it
 // again. While it is up with no sheet, alert or ADB approval prompt over it
 // and the app is active, the guest's fingerprint requests may bring up
-// Face ID (GuestFingerprintAuto).
+// Face ID (GuestFingerprintAuto); while it is up and the app is active,
+// Android's notifications get no copies in iOS's Notification Centre
+// (GuestNotifications).
 import SwiftUI
 import UIKit
 
@@ -73,9 +75,13 @@ struct GuestScreen: View {
         .environmentObject(stats)
         .onAppear {
             stats.session = session
+            session.guestScreen(up: true)
             presence()
         }
-        .onDisappear { session.guestScreen(shown: false, phase: Self.phase(scenePhase)) }
+        .onDisappear {
+            session.guestScreen(shown: false, phase: Self.phase(scenePhase))
+            session.guestScreen(up: false)
+        }
         .onChange(of: scenePhase) { _, _ in presence() }
         .onChange(of: settingsShown) { _, _ in presence() }
         .onChange(of: shared == nil) { _, _ in presence() }

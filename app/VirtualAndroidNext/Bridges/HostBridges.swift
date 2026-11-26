@@ -11,7 +11,9 @@
 // GuestFingerprintAuto; the start's keyboard is host version 4's
 // (keyboard); the host's Bluetooth LE central (bluetooth, host version 5)
 // is BluetoothBridge's; the calls handed to the host (call_handoff, host
-// version 7) go to GuestCallBridge.
+// version 7) go to GuestCallBridge; Android's notifications
+// (notifications and notification, host version 8) go to
+// GuestNotifications.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -41,6 +43,7 @@ final class GuestBridges: @unchecked Sendable {
     let bluetooth: BluetoothBridge
     /// The calls handed to the iPhone (van_vm_host version 7)
     let calls: GuestCallBridge
+    let notifications = GuestNotifications()
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -67,7 +70,8 @@ final class GuestBridges: @unchecked Sendable {
                               pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true,
                               biometrics: GuestFingerprintAuto.biometrics().state,
-                              hasBluetooth: BluetoothBridge.available)
+                              hasBluetooth: BluetoothBridge.available,
+                              notifications: Self.notificationsOffered)
     }
 
     /// The plan of the runs of the next start (before van_vm_start())
@@ -111,6 +115,27 @@ final class GuestBridges: @unchecked Sendable {
         let cam = c.active.map { "camera \($0.index) \($0.width)x\($0.height) frames=\(c.pushed)" } ?? "camera idle"
         return [motion.status, location.status, battery.status, cam, audio.status, bluetooth.status]
     }
+
+    /// Android's notifications can reach this host's notification centre:
+    /// the iOS app (the macOS viewer has none)
+    static var notificationsOffered: Bool {
+#if os(iOS)
+        true
+#else
+        false
+#endif
+    }
+
+#if canImport(VanVM) || canImport(VanVMTypes)
+    /// van_vm_host.notifications of a plan: on a host that offers them ON
+    /// where the plan has them, else OFF, which removes the helper a start
+    /// with them made; a host without a notification centre (the macOS
+    /// viewer) chooses nothing (DEFAULT: the guest's helper left as it is)
+    static func notificationsMode(_ plan: GuestPeripheralPlan, offered: Bool) -> UInt32 {
+        guard offered else { return UInt32(VAN_VM_NOTIFICATIONS_DEFAULT.rawValue) }
+        return plan.notifications ? UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue) : UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue)
+    }
+#endif
 
     static func from(_ opaque: UnsafeMutableRawPointer?) -> GuestBridges {
         Unmanaged<GuestBridges>.fromOpaque(opaque!).takeUnretainedValue()
@@ -212,6 +237,16 @@ final class GuestBridges: @unchecked Sendable {
                 let value = r.value.map { Data(bytes: $0, count: Int(r.len)) } ?? Data()
                 GuestBridges.from(opaque).bluetooth.guestGatt(peripheral: r.peripheral, request: r.request, op: r.op,
                                                               attribute: r.attribute, value: value)
+            }
+        }
+        // Android's notifications (notificationsMode); the callback is there
+        // whenever this host offers them (van_vm_set_notifications() turns
+        // them on later in the run)
+        h.notifications = Self.notificationsMode(plan, offered: Self.notificationsOffered)
+        if Self.notificationsOffered {
+            h.notification = { opaque, n in
+                guard let n, let e = GuestNotificationEvent.from(n.pointee) else { return }
+                GuestBridges.from(opaque).notifications.guestNotified(e)
             }
         }
         return h

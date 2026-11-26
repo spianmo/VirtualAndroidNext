@@ -3,7 +3,9 @@
 // The permissions a start needs, settled before the boot (README.md, Host
 // bridges): the guest lists its cameras and sensors once per boot, so the
 // camera, the microphone, the location, the barometer's Motion & Fitness
-// and Bluetooth are decided first. What the switches have on (the barometer:
+// and Bluetooth are decided first (and iOS's notification permission,
+// which Android's notifications need, where the user switched them on but
+// did not answer when turning the switch on). What the switches have on (the barometer:
 // with Motion) and the user has not answered is asked (each system prompt
 // bounded in time); then GuestPeripheralDecision makes the plan. While the
 // guest runs nothing asks but iOS's local network prompt, which iOS shows
@@ -62,6 +64,13 @@ extension GuestBridges {
         if ask.contains(.bluetooth) {
             p.bluetooth = await bluetooth.requestPermission(seconds: seconds)
         }
+#if os(iOS)
+        if switches.notifications {
+            p.notifications = ask.contains(.notifications)
+                ? await GuestNotificationPermission.request(seconds: seconds)
+                : await GuestNotificationPermission.current()
+        }
+#endif
         return GuestPeripheralDecision.plan(switches, p, host)
     }
 }

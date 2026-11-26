@@ -108,6 +108,19 @@ bool modem_handoff_state(uint32_t id, int32_t state);
 // without a run
 bool modem_remote_hangup();
 
+// The guest's notifications (van/vm.h, enum van_vm_notifications) for the
+// run in progress, at once (or once its boot completed), and for every
+// later run until the next call: the run's worker (guest_notifications.h)
+// installs, allows or removes the notification helper, and with ON passes
+// its notifications to the run's host's notification(). Any thread, the
+// host's callbacks included; never waits for the guest. False for another
+// value. The process starts with VAN_VM_NOTIFICATIONS_DEFAULT.
+bool set_notifications(uint32_t notifications);
+uint32_t notifications();
+// A tap of the host's copy of the guest's notification key: to the run's
+// helper channel; false without a run or a channel up
+bool notification_open(std::string_view key);
+
 // Pushes of the host's peripherals to the run in progress (van/vm.h): any
 // thread, the host's callbacks included; never wait for the guest. False
 // (dropped) without a run or for a bad value (vm_host.h's checks).

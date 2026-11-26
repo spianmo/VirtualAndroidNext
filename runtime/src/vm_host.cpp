@@ -83,6 +83,12 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     if (h.bluetooth && (!h.bluetooth_scan || !h.bluetooth_connect || !h.bluetooth_gatt)) {
         return fail(why, "bluetooth 1 needs bluetooth_scan, bluetooth_connect and bluetooth_gatt");
     }
+    if (h.notifications > VAN_VM_NOTIFICATIONS_ON) {
+        return fail(why, "notifications is VAN_VM_NOTIFICATIONS_DEFAULT (0), _OFF (1) or _ON (2)");
+    }
+    if (h.notifications == VAN_VM_NOTIFICATIONS_ON && !h.notification) {
+        return fail(why, "notifications VAN_VM_NOTIFICATIONS_ON without notification");
+    }
     h.size = sizeof(h);
     *out = h;
     return true;

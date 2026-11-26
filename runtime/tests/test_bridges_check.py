@@ -70,6 +70,7 @@ directory).
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import os
 import struct
@@ -490,6 +491,113 @@ Historical operations
 
   setting: {IMMS_NAMES[0]} generation:5
 """
+
+
+FULL = "org.virtualandroidnext.notifications/org.virtualandroidnext.notifications.NotificationsListener"
+
+
+def listeners(allowed: str, user_set: str) -> str:
+    """The notification service's listener lines as API 37.0 r6 prints them."""
+    return ("    Allowed notification listeners:\n"
+            f"      {allowed} (user: 0 isPrimary: true)\n"
+            "    Approved uids for user 0: [10156]\n"
+            "    Has user set:\n"
+            f"      userId=0 value={{{user_set}}}\n"
+            "    All notification listeners (1) enabled for current profiles:\n")
+
+
+def launcher_screen(*labels: str) -> str:
+    nodes = "".join(f'<node text="{t}" content-desc="{t}" bounds="[0,0][10,10]"/>' for t in labels)
+    return f"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">{nodes}</hierarchy>"
+
+
+def notifications(d: Path) -> None:
+    lines = "\n".join([
+        "van-run-bridges: boot",
+        'van-run-bridges: notification: {"kind":"state","key":"","package":"","app":"","title":"","text":"",'
+        '"detail":"","flags":0,"reason":0,"count":0,"state":2,"time":0,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"-1|android|19|null|1000","package":"android",'
+        '"app":"Android System","title":"qwerty2 configured","text":"Keyboard layout set","detail":"","flags":3,'
+        '"reason":0,"count":0,"state":0,"time":1795663502615,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|com.android.shell|2020|t|2000",'
+        '"package":"com.android.shell","app":"Shell","title":"VAN \\"t\\"","text":"通知","detail":"","flags":0,'
+        '"reason":0,"count":0,"state":0,"time":1,"size":88}',
+        "van-run-bridges: notification: {broken",
+        'van-run-bridges: notification: {"kind":"opened","key":"-1|android|19|null|1000","package":"","app":"",'
+        '"title":"","text":"","detail":"sent","flags":0,"reason":0,"count":0,"state":0,"time":0,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|com.android.shell|2020|i|2000",'
+        '"package":"com.android.shell","app":"Shell","title":"I","text":"i","detail":"","flags":0,'
+        '"reason":0,"count":0,"state":0,"time":1,"size":120,"image_size":4021,'
+        '"image_id":"0123456789abcdef0123456789abcdef","image_kind":1,"image_format":"png","image_width":144,'
+        '"image_height":72}',
+    ])
+    log = write(d, "kernel.log", lines + "\n")
+    expect("notification posted", 0, ["notification", log, "posted", "--key", "0|com.android.shell|2020|t|2000",
+                                      "--field", "app=Shell", "--field", "text=通知", "--field", 'title=VAN "t"',
+                                      "--field", "flags=0"], '"text": "通知"')
+    expect("notification of another field", 1, ["notification", log, "posted", "--key",
+                                                 "0|com.android.shell|2020|t|2000", "--field", "flags=2"],
+           "no posted")
+    expect("notification after its call", 1, ["notification", log, "posted", "--key=-1|android|19|null|1000",
+                                              "--after", "2"])
+    expect("notification opened", 0, ["notification", log, "opened", "--field", "detail=sent"])
+    expect("notification state", 0, ["notification", log, "state", "--field", "state=2"])
+    expect("notification bad field", 2, ["notification", log, "state", "--field", "state"])
+    expect("notification count", 0, ["notification-count", log], "5")
+    image = ["notification", log, "posted", "--key", "0|com.android.shell|2020|i|2000"]
+    expect("notification image", 0, image + ["--field", "image_kind=1", "--field", "image_format=png",
+                                             "--field", "image_width=144", "--field", "image_height=72",
+                                             "--field", "image_size<=65535", "--field", "image_size>=1"])
+    expect("notification image too wide", 1, image + ["--field", "image_width<=96"], "image_width<=96")
+    expect("notification image not big enough", 1, image + ["--field", "image_size>=5000"])
+    expect("notification image no number", 2, image + ["--field", "image_size<=many"])
+    expect("notification range of a text", 1, image + ["--field", "title>=1"])
+    expect("notification value", 0, ["notification-value", log, "posted", "--key", "0|com.android.shell|2020|i|2000",
+                                      "--name", "image_id"], "0123456789abcdef0123456789abcdef")
+    expect("notification value absent", 1, ["notification-value", log, "posted", "--key",
+                                             "0|com.android.shell|2020|t|2000", "--name", "image_id"])
+    # the test's PNG: its signature, IHDR (200 x 100, its CRC), pixels and end
+    global failures
+    rc, out = run("png", "200", "100")
+    data = base64.b64decode(out.strip()) if rc == 0 else b""
+    ok = (data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (200, 100) and
+          zlib.crc32(data[12:29]) & 0xffffffff == struct.unpack(">I", data[29:33])[0] and
+          len(zlib.decompress(data[41:41 + struct.unpack(">I", data[33:37])[0]])) == 100 * (1 + 200 * 3) and
+          data.endswith(b"IEND\xaeB`\x82"))
+    print(("ok   " if ok else "FAIL ") + "png 200 x 100")
+    failures += 0 if ok else 1
+    expect("png too large", 2, ["png", "5000", "1"])
+    allowed = write(d, "allowed.txt", listeners(FULL + ":com.example/com.example.L", FULL))
+    expect("listener allowed", 0, ["listener", allowed, "--allowed", "yes", "--user-set", "yes"])
+    expect("listener allowed, not wanted", 1, ["listener", allowed, "--allowed", "no", "--user-set", "yes"])
+    revoked = write(d, "revoked.txt", "    Allowed notification listeners:\n       (user: 0 isPrimary: true)\n"
+                                      "    Has user set:\n      userId=0 value={" + FULL + "}\n")
+    expect("listener turned off", 0, ["listener", revoked, "--allowed", "no", "--user-set", "yes"])
+    gone = write(d, "gone.txt", listeners("", ""))
+    expect("listener gone", 0, ["listener", gone, "--allowed", "no", "--user-set", "no"])
+    other = write(d, "other.txt", listeners(FULL, "").replace("user: 0 isPrimary: true", "user: 10 isPrimary: true"))
+    expect("listener of another user", 0, ["listener", other, "--allowed", "no", "--user-set", "no"])
+    expect("listener without the lines", 1, ["listener", write(d, "none.txt", "Can't find service\n"), "--allowed",
+                                             "no", "--user-set", "no"], "no listeners' lines")
+    recents = ("ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)\nmRecentsUid=10077\n  Recent tasks:\n"
+               "  * Recent #0: Task{1 #14 type=standard I=org.virtualandroidnext.notifications/.OpenActivity}\n"
+               "  * Recent #1: Task{2 #10 type=standard A=1000:com.android.settings}\n\n"
+               "  Visible recent tasks (most recent first):\n  * RecentTaskInfo #0: \n    id=10 userId=0\n"
+               "    baseIntent=Intent { cmp=com.android.settings/.SubSettings }\n")
+    expect("recents without the helper", 0, ["recents", write(d, "recents.txt", recents), "--absent",
+                                             "org.virtualandroidnext.notifications"], "1 visible tasks")
+    shown = recents + "  * RecentTaskInfo #1: \n    baseIntent=Intent { cmp=org.virtualandroidnext.notifications/.OpenActivity }\n"
+    expect("recents with the helper", 1, ["recents", write(d, "recents-2.txt", shown), "--absent",
+                                          "org.virtualandroidnext.notifications"], "among them")
+    a = write(d, "apps-1.xml", launcher_screen("Camera", "Clock", "Settings"))
+    b = write(d, "apps-2.xml", launcher_screen("WebView Shell"))
+    bad = write(d, "apps-3.xml", launcher_screen("App info", "VirtualAndroid notifications"))
+    expect("launcher without the helper", 0, ["launcher", a, b, "--present", "Settings", "--absent",
+                                              "VirtualAndroid notifications"])
+    expect("launcher with the helper", 1, ["launcher", a, bad, "--present", "Settings", "--absent",
+                                           "VirtualAndroid notifications"], "on the launcher")
+    expect("launcher not the app list", 1, ["launcher", b, "--present", "Settings", "--absent",
+                                            "VirtualAndroid notifications"], "not its app list")
 
 
 def main() -> int:
@@ -1322,6 +1430,8 @@ def main() -> int:
                    "not the fix")
             expect("photo without a position", 1, ["photo", str(full), "--lat", "51.477928", "--lon", "-0.001545"],
                    "no position in its EXIF")
+    with tempfile.TemporaryDirectory(dir=scratch or None) as tmp:
+        notifications(Path(tmp))
     print(f"{failures} failures")
     return 1 if failures else 0
 

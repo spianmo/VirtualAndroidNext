@@ -5,12 +5,15 @@
 // extra bytes not read; a version 1 caller's struct, which ends before
 // vibrate, gives vibrate as 0, a version 2 caller's fingerprint_request,
 // a caller's of the version before the keyboard's (kHostKeyboardVersion),
-// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT, and of the version
-// before the cellular's no virtual SIM), refused for a version outside 1
-// to this runtime's, a size below its version's, a sensor the guest's HAL
-// lacks and each bad value (a keyboard past the guest's, a cellular past
-// 1 and an outgoing_calls past 1 or of the host without call_handoff among
-// them; the calls' version before it: simulated, no hand-off); the host sensor of each guest sensor (the
+// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT, of the version
+// before the cellular's no virtual SIM, of the version before the calls'
+// simulated calls without a hand-off, and of the version before the
+// notifications' VAN_VM_NOTIFICATIONS_DEFAULT without a callback), refused
+// for a version outside 1 to this runtime's, a size below its version's, a
+// sensor the guest's HAL lacks and each bad value (a keyboard past the
+// guest's, a cellular past 1, an outgoing_calls past 1 or of the host
+// without call_handoff, notifications past ON or ON without the callback
+// among them); the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -209,6 +212,45 @@ TEST(host_copied_by_size)
     calls.outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
     REQUIRE(copy_host(calls, &out, &why));
     CHECK(out.call_handoff == nullptr);
+    // the struct of the version before the notifications' (the calls')
+    // ends before notifications: the default without a callback, the
+    // calls' fields read; the notifications' version needs its whole
+    // struct; notifications is DEFAULT, OFF or ON, ON only with
+    // notification
+    constexpr uint32_t nv = kHostNotificationsVersion;
+    static_assert(kHostSizes[nv - 1] == offsetof(van_vm_host, call_handoff) + sizeof(void*));
+    van_vm_host pre = calls;
+    pre.keyboard = VAN_VM_KEYBOARD_HOST;
+    pre.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    pre.call_handoff = [](void*, int32_t, uint32_t, const char*, int32_t) {};
+    pre.version = nv - 1;
+    pre.size = kHostSizes[nv - 1];
+    pre.notifications = VAN_VM_NOTIFICATIONS_ON;
+    pre.notification = [](void*, const van_vm_notification*) {};
+    REQUIRE(copy_host(pre, &out, &why));
+    CHECK_EQ(out.notifications, uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
+    CHECK(out.notification == nullptr);
+    CHECK_EQ(out.keyboard, uint32_t{VAN_VM_KEYBOARD_HOST});
+    CHECK_EQ(out.outgoing_calls, uint32_t{VAN_VM_OUTGOING_HOST});
+    CHECK(out.call_handoff == pre.call_handoff);
+    van_vm_host n8 = pre;
+    n8.version = nv;
+    CHECK(refused(n8, ("smaller than version " + std::to_string(nv) + "'s").c_str()));
+    n8.size = kHostSizes[nv];
+    for (const uint32_t m : {VAN_VM_NOTIFICATIONS_DEFAULT, VAN_VM_NOTIFICATIONS_OFF, VAN_VM_NOTIFICATIONS_ON}) {
+        n8.notifications = m;
+        REQUIRE(copy_host(n8, &out, &why));
+        CHECK_EQ(out.notifications, m);
+        CHECK(out.notification == n8.notification);
+    }
+    n8.notifications = 3;
+    CHECK(refused(n8, "notifications is"));
+    // on needs the callback; off and the default do not
+    n8.notifications = VAN_VM_NOTIFICATIONS_ON;
+    n8.notification = nullptr;
+    CHECK(refused(n8, "without notification"));
+    n8.notifications = VAN_VM_NOTIFICATIONS_OFF;
+    CHECK(copy_host(n8, &out, &why));
 }
 
 TEST(vibrator_calls)
