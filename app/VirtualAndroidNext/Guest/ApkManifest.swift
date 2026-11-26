@@ -28,7 +28,9 @@ struct ApkManifest: Equatable, Sendable {
         return parse(data)
     }
 
-    /// The binary XML's manifest and application elements
+    /// The binary XML's manifest and application elements; nil, never a
+    /// trap, for a damaged one (each chunk's header within the chunk, each
+    /// read within the chunk it belongs to)
     static func parse(_ data: Data) -> ApkManifest? {
         let b = [UInt8](data)
         guard b.count >= 8, le16(b, 0) == 0x0003 else { return nil }
@@ -39,13 +41,14 @@ struct ApkManifest: Equatable, Sendable {
         var at = Int(le16(b, 2))
         while at + 8 <= b.count {
             let type = le16(b, at), header = Int(le16(b, at + 2)), size = Int(le32(b, at + 4))
-            guard size >= 8, header >= 8, at + size <= b.count else { break }
+            guard size >= 8, header >= 8, header <= size, at + size <= b.count else { break }
             switch type {
             case 0x0001:
                 strings = stringPool(b, at, header, size) ?? []
             case 0x0180:
                 ids = stride(from: at + header, to: at + size - 3, by: 4).map { le32(b, $0) }
-            case 0x0102 where header >= 16 && size >= 36:
+            // the node's header (16 bytes), then the element's 20
+            case 0x0102 where header >= 16 && header + 20 <= size:
                 let ext = at + header
                 let name = string(strings, le32(b, ext + 4))
                 let attrStart = Int(le16(b, ext + 8)), attrSize = Int(le16(b, ext + 10)), count = Int(le16(b, ext + 12))
@@ -76,7 +79,8 @@ struct ApkManifest: Equatable, Sendable {
     }
 
     private static func stringPool(_ b: [UInt8], _ at: Int, _ header: Int, _ size: Int) -> [String]? {
-        guard header >= 28 else { return nil }
+        // the pool's header: 28 bytes, within the chunk
+        guard header >= 28, header <= size else { return nil }
         let count = Int(le32(b, at + 8)), utf8 = le32(b, at + 16) & 0x100 != 0, start = Int(le32(b, at + 20))
         guard count < 1 << 20, at + header + count * 4 <= at + size else { return nil }
         var out: [String] = []
@@ -120,9 +124,14 @@ struct ApkManifest: Equatable, Sendable {
         Int(index) < strings.count ? strings[Int(index)] : ""
     }
 
-    fileprivate static func le16(_ b: [UInt8], _ i: Int) -> UInt16 { UInt16(b[i]) | UInt16(b[i + 1]) << 8 }
+    // 0 past the end: a check missed above reads nothing, it does not trap
+    fileprivate static func le16(_ b: [UInt8], _ i: Int) -> UInt16 {
+        guard i >= 0, i <= b.count - 2 else { return 0 }
+        return UInt16(b[i]) | UInt16(b[i + 1]) << 8
+    }
     fileprivate static func le32(_ b: [UInt8], _ i: Int) -> UInt32 {
-        UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24
+        guard i >= 0, i <= b.count - 4 else { return 0 }
+        return UInt32(b[i]) | UInt32(b[i + 1]) << 8 | UInt32(b[i + 2]) << 16 | UInt32(b[i + 3]) << 24
     }
 }
 

@@ -548,8 +548,9 @@ final class GuestApkInstaller: ObservableObject {
             try await GuestHostFiles.materialize(url)
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64($0) } ?? 0
             // the APK's directory read off the main actor
-            let dex = await Task.detached(priority: .userInitiated) { ApkArchive.dexBytes(url) }.value
-            let verify = ApkArchive.installVerified(dexBytes: dex, apkBytes: size, device: device)
+            let contents = await Task.detached(priority: .userInitiated) { ApkArchive.contents(url) }.value
+            let verify = ApkArchive.installVerified(dexBytes: contents?.dexBytes, apkBytes: size,
+                                                    baselineProfile: contents?.baselineProfile ?? false, device: device)
             return try await service.install(host: url, guest: nil, verify: verify, progress: progress)
         }
     }

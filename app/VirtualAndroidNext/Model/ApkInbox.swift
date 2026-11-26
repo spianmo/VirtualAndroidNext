@@ -3,8 +3,9 @@
 // APK files opened from other apps (README.md, Open in): Files, Safari's
 // downloads, Mail, WeChat's "Open in another app", the share sheet's
 // "Open in" and "Copy to". Each file is made the app's own at once (iOS's
-// copy in Documents/Inbox moved, any other URL copied: the sender's file
-// may go), then asked about ("Install <name> on <device>?"); Install
+// copy, in Documents/Inbox or tmp/<bundle id>-Inbox, moved and removed
+// also when that fails; any other URL copied: the sender's file may go),
+// then asked about ("Install <name> on <device>?"); Install
 // starts Android on that device when it is not running and waits for it
 // (bounded), then installs through the guest's files (van_vm_install_apk:
 // GuestApkInstaller, with its verify rule for big APKs on an iPhone),
@@ -113,23 +114,30 @@ final class ApkInbox: ObservableObject {
     /// The app's copies, one folder per file
     let folder: URL
     /// Where iOS copies a file another app opens in this one (moved from
-    /// there)
+    /// there): Documents/Inbox, and the `*-Inbox` folders of `temporary`
+    /// (tmp/<bundle id>-Inbox)
     let systemInbox: URL?
+    let temporary: URL?
     /// Android's start: at most this long
     var startTimeout: TimeInterval
     var pollInterval: Duration
     private let transfers = GuestTransferQueue()
     private var installers: [UUID: GuestApkInstaller] = [:]
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// The files being made the app's own (their paths): not swept
+    private var receiving: Set<String> = []
 
     /// The folder's leftovers of an earlier process go (it never holds a
-    /// file across launches)
+    /// file across launches); iOS's copies are not touched here, as a cold
+    /// start's file is there before its URL comes (sweepSystemInbox)
     init(folder: URL = FileManager.default.temporaryDirectory.appendingPathComponent("ApkInbox", isDirectory: true),
          systemInbox: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
              .appendingPathComponent("Inbox", isDirectory: true),
+         temporary: URL? = FileManager.default.temporaryDirectory,
          startTimeout: TimeInterval = 600, pollInterval: Duration = .seconds(1)) {
         self.folder = folder
         self.systemInbox = systemInbox
+        self.temporary = temporary
         self.startTimeout = startTimeout
         self.pollInterval = pollInterval
         try? FileManager.default.removeItem(at: folder)
@@ -161,11 +169,13 @@ final class ApkInbox: ObservableObject {
         items.append(ApkInboxItem(id: id, name: url.lastPathComponent))
         let dir = folder.appendingPathComponent(id.uuidString, isDirectory: true)
         let target = dir.appendingPathComponent(url.lastPathComponent.isEmpty ? "app.apk" : url.lastPathComponent)
-        let inbox = systemInbox
+        let inbox = systemInbox, temporary = temporary
+        let source = url.resolvingSymlinksInPath().path
+        receiving.insert(source)
         tasks[id] = Task { [weak self] in
             let outcome = await Task.detached(priority: .userInitiated) { () -> Result<(UInt64, ApkManifest?), Error> in
                 do {
-                    try Self.take(url, to: target, inbox: inbox)
+                    try Self.take(url, to: target, inbox: inbox, temporary: temporary)
                     let size = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64($0) } ?? 0
                     return .success((size, ApkManifest.read(target)))
                 } catch {
@@ -174,6 +184,7 @@ final class ApkInbox: ObservableObject {
             }.value
             guard let self else { return }
             self.tasks[id] = nil
+            self.receiving.remove(source)
             switch outcome {
             case .success(let (size, manifest)):
                 // cancelled meanwhile: its copy goes
@@ -189,20 +200,24 @@ final class ApkInbox: ObservableObject {
         return id
     }
 
-    /// The sender's file at `target`: iOS's copy in `inbox` moved (the
-    /// folder removed once empty), any other file copied (a cloud file
-    /// downloaded first; security-scoped where the URL is)
-    nonisolated static func take(_ url: URL, to target: URL, inbox: URL?) throws {
+    /// The sender's file at `target`: iOS's copy (systemFolder) moved, and
+    /// removed when it cannot be (the app's container keeps no copy of
+    /// it), its folder removed once empty; any other file copied (a cloud
+    /// file downloaded first; security-scoped where the URL is)
+    nonisolated static func take(_ url: URL, to target: URL, inbox: URL?, temporary: URL?) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let path = url.resolvingSymlinksInPath().path
-        if let inbox, path.hasPrefix(inbox.resolvingSymlinksInPath().path + "/") {
-            try fm.moveItem(at: url, to: target)
-            if let left = try? fm.contentsOfDirectory(atPath: inbox.path), left.isEmpty {
-                try? fm.removeItem(at: inbox)
+        if let system = systemFolder(of: url, inbox: inbox, temporary: temporary) {
+            defer { removeIfEmpty(system) }
+            do {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: url, to: target)
+            } catch {
+                try? fm.removeItem(at: url)
+                throw error
             }
             return
         }
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var coordinated: NSError?
@@ -215,6 +230,48 @@ final class ApkInbox: ObservableObject {
             }
         }
         if let error = coordinated ?? failure { throw error }
+    }
+
+    /// The folder of iOS's copy that holds `url`: `inbox` (Documents/Inbox)
+    /// or a `*-Inbox` folder of `temporary`; nil for any other URL (the
+    /// sender's own file)
+    nonisolated static func systemFolder(of url: URL, inbox: URL?, temporary: URL?) -> URL? {
+        let path = url.resolvingSymlinksInPath().path
+        if let inbox, path.hasPrefix(inbox.resolvingSymlinksInPath().path + "/") { return inbox }
+        guard let temporary else { return nil }
+        let tmp = temporary.resolvingSymlinksInPath().path + "/"
+        guard path.hasPrefix(tmp) else { return nil }
+        let rest = path.dropFirst(tmp.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard rest.count >= 2, let first = rest.first, first.hasSuffix("-Inbox"), first.count > 6 else { return nil }
+        return temporary.appendingPathComponent(String(first), isDirectory: true)
+    }
+
+    /// The folder removed when it is empty, never its contents (rmdir(2):
+    /// a file iOS puts there meanwhile stays)
+    @discardableResult
+    nonisolated static func removeIfEmpty(_ folder: URL) -> Bool {
+        rmdir(folder.path) == 0
+    }
+
+    /// iOS's copies of APKs left in Documents/Inbox (a launch that ended
+    /// before its file was taken) deleted, but for the files being taken
+    /// and `keeping`; the Inbox removed once empty. Called when the app
+    /// goes to the background, when no open-in waits to be handed over
+    /// (Documents/Inbox is in the device's backup; tmp's copies are left
+    /// to iOS, which empties tmp, and to the app's own pickers)
+    func sweepSystemInbox(keeping: [URL] = []) {
+        guard let inbox = systemInbox else { return }
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: inbox.path) else { return }
+        let kept = Set(keeping.map { $0.resolvingSymlinksInPath().path }).union(receiving)
+        for name in names where name.lowercased().hasSuffix(".apk") {
+            let url = inbox.appendingPathComponent(name)
+            var isFolder: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue,
+                  !kept.contains(url.resolvingSymlinksInPath().path) else { continue }
+            try? fm.removeItem(at: url)
+        }
+        Self.removeIfEmpty(inbox)
     }
 
     // MARK: Answers

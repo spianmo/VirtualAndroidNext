@@ -108,7 +108,11 @@ struct RootView: View {
             switch phase {
             case .active: guest.scenePhase(.active)
             case .inactive: guest.scenePhase(.inactive)
-            default: guest.scenePhase(.background)
+            default:
+                guest.scenePhase(.background)
+                // iOS's copies of APKs no launch took (Open in); the debug
+                // launch's file may still wait for the images' list
+                inbox.sweepSystemInbox(keeping: model.launchOptions.openURL.map { [$0] } ?? [])
             }
         }
         // the "Fit this screen" display's size, before the first start

@@ -301,6 +301,16 @@ final class GuestFilesTests: XCTestCase {
             ("lib/arm64-v8a/classes.dex", 50), ("assets/classes9.dex.txt", 7),
         ]).write(to: apk)
         XCTAssertEqual(ApkArchive.dexBytes(apk), 1234)
+        XCTAssertEqual(ApkArchive.contents(apk), ApkArchive.Contents(dexBytes: 1234, baselineProfile: false))
+        // the Android Gradle plugin's baseline profile (the .dm's source),
+        // not another file of that name
+        let profiled = dir.appendingPathComponent("profiled.apk")
+        try Self.storedZip([
+            ("classes.dex", 1000), ("assets/dexopt/baseline.prof", 64), ("assets/dexopt/baseline.profm", 8),
+        ]).write(to: profiled)
+        XCTAssertEqual(ApkArchive.contents(profiled), ApkArchive.Contents(dexBytes: 1000, baselineProfile: true))
+        try Self.storedZip([("classes.dex", 1000), ("assets/baseline.prof", 64), ("baseline.prof", 64)]).write(to: profiled)
+        XCTAssertEqual(ApkArchive.contents(profiled)?.baselineProfile, false)
         let text = dir.appendingPathComponent("not.apk")
         try Data("not a zip archive".utf8).write(to: text)
         XCTAssertNil(ApkArchive.dexBytes(text))
@@ -323,6 +333,11 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertFalse(ApkArchive.installVerified(dexBytes: 1 << 30, apkBytes: 1 << 30, device: false))
         XCTAssertTrue(ApkArchive.installVerified(dexBytes: nil, apkBytes: 64 << 20, device: true))
         XCTAssertFalse(ApkArchive.installVerified(dexBytes: nil, apkBytes: (64 << 20) - 1, device: true))
+        // a baseline profile on an iPhone: verify at any size (the .dm's
+        // speed-profile compile is not measured there); on a Mac as before
+        XCTAssertTrue(ApkArchive.installVerified(dexBytes: 1 << 20, apkBytes: 2 << 20, baselineProfile: true, device: true))
+        XCTAssertFalse(ApkArchive.installVerified(dexBytes: 1 << 20, apkBytes: 2 << 20, baselineProfile: false, device: true))
+        XCTAssertFalse(ApkArchive.installVerified(dexBytes: 1 << 20, apkBytes: 2 << 20, baselineProfile: true, device: false))
     }
 
     /// A zip archive of stored entries of the given sizes (zero bytes);

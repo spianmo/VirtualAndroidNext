@@ -2,13 +2,18 @@
 //
 // APK files opened from other apps (Model/ApkInbox.swift, README.md Open
 // in), without a guest: a file made the app's own at once (copied, the
-// sender's kept; iOS's copy in its Inbox moved and the empty Inbox
-// removed), its manifest's package and version read from a deflated
-// AndroidManifest.xml of Android's binary XML (Guest/ApkManifest.swift),
-// asked about; Install starting Android once on a stand-in device and
-// waiting for it to run, the installs in the order answered with the
-// app's copies, each copy deleted at its end; a second file installed
-// without another start; Cancel of a question and of a running install;
+// sender's kept; iOS's copy in Documents/Inbox or tmp/<bundle id>-Inbox
+// moved and the empty folder removed, never a file put there meanwhile;
+// iOS's copy removed when it cannot be taken; the Inbox's leftovers swept
+// but for the files being taken), its manifest's package and version read
+// from a deflated AndroidManifest.xml of Android's binary XML
+// (Guest/ApkManifest.swift), damaged binary XML read as none, without a
+// trap; asked about; Install starting Android once on a stand-in device and
+// waiting for it to run, the installs one at a time in the order answered
+// with the app's copies (the second waiting as queued), each copy deleted
+// at its end; a second file installed without another start; the verify
+// filter on an iPhone for an APK with a baseline profile only; Cancel of a
+// question and of a running install;
 // no device, a start refused, a start that fails, Android that stops, a
 // start past the bound; the installer's refusal in its words; the question,
 // the details, the states and the failures in English and Chinese from
@@ -28,6 +33,7 @@ final class InboxFiles: GuestFileService, @unchecked Sendable {
     private var _result = GuestInstallResult(installed: true, package: "org.example.app", version: "2.1",
                                              message: "Success", dexopt: "speed-profile")
     private var _delayMs: UInt64 = 0
+    private var _active = 0, _maxActive = 0
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -44,6 +50,8 @@ final class InboxFiles: GuestFileService, @unchecked Sendable {
         get { locked { _delayMs } }
         set { locked { _delayMs = newValue } }
     }
+    /// The most installs that ran at the same time
+    var maxActive: Int { locked { _maxActive } }
 
     private func fail<T>() throws -> T { throw GuestFileError(.guest, "not used") }
     func list(_ folder: String) async throws -> [GuestFileEntry] { try fail() }
@@ -57,7 +65,12 @@ final class InboxFiles: GuestFileService, @unchecked Sendable {
     func install(host: URL?, guest: String?, verify: Bool, progress: @escaping GuestFileProgress) async throws
         -> GuestInstallResult {
         let url = try XCTUnwrap(host)
-        locked { _installed.append((url.lastPathComponent, FileManager.default.fileExists(atPath: url.path), verify)) }
+        locked {
+            _installed.append((url.lastPathComponent, FileManager.default.fileExists(atPath: url.path), verify))
+            _active += 1
+            _maxActive = max(_maxActive, _active)
+        }
+        defer { locked { _active -= 1 } }
         _ = progress(.copy, 50, 100)
         let end = Date().addingTimeInterval(Double(delayMs) / 1000)
         // ends at its task's cancel (the transfer queue's), as the runtime's does
@@ -94,7 +107,7 @@ final class InboxDevice: ApkInstallDevice {
     }
 
     var files: any GuestFileService { service }
-    var onDevice: Bool { false }
+    var onDevice = false
 }
 
 @MainActor
@@ -114,7 +127,7 @@ final class ApkInboxTests: XCTestCase {
 
     private func inbox(_ device: InboxDevice?, timeout: TimeInterval = 30) -> ApkInbox {
         let i = ApkInbox(folder: scratch.appendingPathComponent("copies"), systemInbox: scratch.appendingPathComponent("Inbox"),
-                         startTimeout: timeout, pollInterval: .milliseconds(20))
+                         temporary: scratch, startTimeout: timeout, pollInterval: .milliseconds(20))
         i.device = device
         return i
     }
@@ -173,6 +186,80 @@ final class ApkInboxTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(i.items.first?.file).path))
     }
 
+    func testFileInATemporaryInboxIsMoved() async throws {
+        // iOS's copy in tmp/<bundle id>-Inbox (Files, import pickers)
+        let i = inbox(InboxDevice())
+        let src = try file("app.apk", in: "dev.virtualandroid.next-Inbox")
+        let id = i.receive(src)
+        await until("asked") { state(i, id) == .asking }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.path), "iOS's copy is moved, not copied")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.deletingLastPathComponent().path),
+                       "the empty folder goes")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(i.items.first?.file).path))
+        // only a `*-Inbox` folder of tmp is iOS's; a file directly in tmp
+        // or in another folder there is the sender's
+        let temporary = URL(fileURLWithPath: "/t")
+        XCTAssertEqual(ApkInbox.systemFolder(of: URL(fileURLWithPath: "/t/a-Inbox/x.apk"), inbox: nil,
+                                             temporary: temporary)?.path, "/t/a-Inbox")
+        XCTAssertEqual(ApkInbox.systemFolder(of: URL(fileURLWithPath: "/t/a-Inbox/sub/x.apk"), inbox: nil,
+                                             temporary: temporary)?.path, "/t/a-Inbox")
+        for path in ["/t/x.apk", "/t/-Inbox/x.apk", "/t/ApkInbox/x.apk", "/u/a-Inbox/x.apk", "/t/a-Inbox"] {
+            XCTAssertNil(ApkInbox.systemFolder(of: URL(fileURLWithPath: path), inbox: nil, temporary: temporary), path)
+        }
+        XCTAssertEqual(ApkInbox.systemFolder(of: URL(fileURLWithPath: "/d/Inbox/x.apk"),
+                                             inbox: URL(fileURLWithPath: "/d/Inbox"), temporary: nil)?.path, "/d/Inbox")
+    }
+
+    func testSystemCopyThatCannotBeTakenIsRemoved() async throws {
+        let i = inbox(InboxDevice())
+        // the app's folder is a file: no copy can be made there
+        try Data("x".utf8).write(to: i.folder)
+        let src = try file("app.apk", in: "Inbox")
+        let id = i.receive(src)
+        await until("failed") { if case .failed(.receive) = state(i, id) { true } else { false } }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.path), "iOS's copy does not stay behind")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.appendingPathComponent("Inbox").path))
+        // the sender's own file stays when its copy fails
+        let own = try file("own.apk")
+        let other = i.receive(own)
+        await until("failed") { if case .failed(.receive) = state(i, other) { true } else { false } }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: own.path))
+    }
+
+    func testEmptyFolderRemovalKeepsWhatIsInIt() throws {
+        // the Inbox's removal after a move: a file iOS put there meanwhile
+        // (another open-in) stays, with its folder
+        let full = scratch.appendingPathComponent("Inbox")
+        let late = try file("late.apk", in: "Inbox")
+        XCTAssertFalse(ApkInbox.removeIfEmpty(full))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: late.path))
+        try FileManager.default.removeItem(at: late)
+        XCTAssertTrue(ApkInbox.removeIfEmpty(full))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: full.path))
+        XCTAssertFalse(ApkInbox.removeIfEmpty(full), "nothing to remove")
+    }
+
+    func testSweepOfTheSystemInbox() async throws {
+        let i = inbox(InboxDevice())
+        let left = try file("left.apk", in: "Inbox"), upper = try file("UPPER.APK", in: "Inbox")
+        let other = try file("notes.txt", in: "Inbox"), launch = try file("launch.apk", in: "Inbox")
+        i.sweepSystemInbox(keeping: [launch])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: upper.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path), "only APKs")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: launch.path), "the launch's file waits")
+        try FileManager.default.removeItem(at: other)
+        // a file being taken is not swept; the Inbox goes once empty
+        let id = i.receive(launch)
+        i.sweepSystemInbox()
+        await until("asked") { state(i, id) == .asking }
+        XCTAssertNotNil(i.items.first { $0.id == id }?.file)
+        i.sweepSystemInbox()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.appendingPathComponent("Inbox").path))
+        // no Inbox: nothing to do
+        i.sweepSystemInbox()
+    }
+
     func testOpenURLLaunchArgument() {
         let docs = URL(fileURLWithPath: "/data/Documents")
         XCTAssertEqual(LaunchOptions.openURL("Inbox/k9.apk", documents: docs).path, "/data/Documents/Inbox/k9.apk")
@@ -209,7 +296,7 @@ final class ApkInboxTests: XCTestCase {
         let a = i.receive(try file("a.apk")), b = i.receive(try file("b.apk"))
         await until("both asked") { i.asking.count == 2 }
         let copyA = try XCTUnwrap(i.items[0].file)
-        device.service.delayMs = 200
+        device.service.delayMs = 600
         i.install(a)
         XCTAssertEqual(state(i, a), .startingAndroid)
         await until("started") { device.starts == 1 }
@@ -219,13 +306,19 @@ final class ApkInboxTests: XCTestCase {
             default: false
             }
         }
-        // b answered while a installs: no second start, after a
+        // b answered while a installs: no second start, after a (it waits
+        // as queued while a runs)
         i.install(b)
+        await until("b queued") { state(i, b) == .queued }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(i.items[0].ended, "a still installs")
+        XCTAssertEqual(state(i, b), .queued, "b waits for a")
         await until("both installed", timeout: 20) {
             if case .installed = state(i, b), case .installed = state(i, a) { true } else { false }
         }
         XCTAssertEqual(device.starts, 1)
         XCTAssertEqual(device.service.installed.map(\.name), ["a.apk", "b.apk"])
+        XCTAssertEqual(device.service.maxActive, 1, "one install at a time")
         XCTAssertTrue(device.service.installed.allSatisfy(\.existed), "the app's copies were installed")
         XCTAssertFalse(device.service.installed.contains { $0.verify })
         XCTAssertFalse(FileManager.default.fileExists(atPath: copyA.path), "the copy goes at the end")
@@ -242,6 +335,26 @@ final class ApkInboxTests: XCTestCase {
         let id = i.receive(try file("a.apk"), install: true)
         await until("installed") { if case .installed = state(i, id) { true } else { false } }
         XCTAssertEqual(device.starts, 0)
+    }
+
+    func testVerifyFilterOnADeviceForABaselineProfile() async throws {
+        // an iPhone's install of an APK with a baseline profile: verify,
+        // as its .dm's speed-profile compile is not measured there; one
+        // without a profile as before (its dex is small); a Mac never
+        let device = InboxDevice()
+        device.android = .running
+        device.onDevice = true
+        let i = inbox(device)
+        let profiled = Self.zip(["classes.dex": Data(count: 300), "assets/dexopt/baseline.prof": Data(count: 40)])
+        let a = i.receive(try file("a.apk", profiled), install: true)
+        await until("a installed") { if case .installed = state(i, a) { true } else { false } }
+        let b = i.receive(try file("b.apk", Self.zip(["classes.dex": Data(count: 300)])), install: true)
+        await until("b installed") { if case .installed = state(i, b) { true } else { false } }
+        device.onDevice = false
+        let c = i.receive(try file("c.apk", profiled), install: true)
+        await until("c installed") { if case .installed = state(i, c) { true } else { false } }
+        XCTAssertEqual(device.service.installed.map(\.name), ["a.apk", "b.apk", "c.apk"])
+        XCTAssertEqual(device.service.installed.map(\.verify), [true, false, false])
     }
 
     func testCancel() async throws {
@@ -361,6 +474,57 @@ final class ApkInboxTests: XCTestCase {
         XCTAssertNil(ApkManifest.read(try file("text.apk", Data("not a zip archive at all, plain text".utf8))))
         XCTAssertNil(ApkManifest.read(try file("nomanifest.apk", Self.zip(["classes.dex": Data(count: 30)]))))
         XCTAssertNil(ApkManifest.parse(Data([1, 2, 3, 4, 5, 6, 7, 8])))
+    }
+
+    func testDamagedManifestsAreNoneNotATrap() async throws {
+        func u16(_ v: Int) -> [UInt8] { [UInt8(v & 0xff), UInt8(v >> 8 & 0xff)] }
+        func u32(_ v: Int) -> [UInt8] { u16(v & 0xffff) + u16(v >> 16 & 0xffff) }
+        func xml(_ parts: [[UInt8]]) -> Data {
+            let chunks = Array(parts.joined())
+            let file: [[UInt8]] = [u16(0x0003), u16(8), u32(8 + chunks.count), chunks]
+            return Data(file.joined())
+        }
+        let zeros = [UInt8](repeating: 0, count: 28)
+        let none = 0xffff_ffff
+        let damaged: [(String, Data)] = [
+            // an element whose header (4096) is past its chunk (36)
+            ("header past the chunk", xml([u16(0x0102), u16(0x1000), u32(36), zeros])),
+            // the last chunk: an element's header of its whole size
+            ("header of the chunk's size", xml([u16(0x0102), u16(36), u32(36), zeros])),
+            // a string pool shorter than its header
+            ("pool shorter than its header", xml([u16(0x0001), u16(28), u32(8)])),
+            // a pool's string count past the chunk
+            ("pool count past the chunk", xml([u16(0x0001), u16(28), u32(32), u32(1000), u32(0), u32(0x100), u32(32),
+                                               u32(0), u32(0)])),
+            // an element's attribute count past the chunk
+            ("attributes past the chunk", xml([u16(0x0102), u16(16), u32(36), u32(1), u32(none), u32(none), u32(3),
+                                               u16(20), u16(20), u16(1000), u16(0), u16(0), u16(0)])),
+        ]
+        for (what, data) in damaged {
+            XCTAssertNil(ApkManifest.parse(data), what)
+        }
+        // through the inbox: the file asked about without a manifest, the
+        // app alive
+        let i = inbox(InboxDevice())
+        let apk = try file("damaged.apk", Self.zip(["classes.dex": Data(count: 30), "AndroidManifest.xml": damaged[0].1]))
+        XCTAssertNil(ApkManifest.read(apk))
+        let id = i.receive(apk)
+        await until("asked") { state(i, id) == .asking }
+        XCTAssertNil(i.items.first?.manifest)
+        // a real manifest cut at every length, and with each byte set to
+        // values that make sizes and offsets wrong: never a trap
+        let good = [UInt8](Self.binaryManifest(package: "org.example.app", version: "3.2.1", label: "Example 例"))
+        for n in 0..<good.count {
+            _ = ApkManifest.parse(Data(good[0..<n]))
+        }
+        for at in 0..<good.count {
+            for v: UInt8 in [0x00, 0x01, 0x08, 0x10, 0x14, 0x1c, 0x24, 0x7f, 0x80, 0xff] {
+                var b = good
+                b[at] = v
+                _ = ApkManifest.parse(Data(b))
+            }
+        }
+        XCTAssertEqual(ApkManifest.parse(Data(good))?.package, "org.example.app")
     }
 
     /// Android's binary XML (AOSP ResourceTypes.h layouts): a UTF-8 string
