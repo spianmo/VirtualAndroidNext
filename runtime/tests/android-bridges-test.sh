@@ -1474,7 +1474,7 @@ stage_fingerprint() {
 	kl=$(wc -c <"$logs/kernel.log")
 	touches=$(touches_since "$k0")
 	heard=$(requests_since "$k0")
-	prints=$(adb 'dumpsys fingerprint' | grep -o '"count":[0-9]*' | head -n 1)
+	prints=$(adb 'dumpsys fingerprint' | { grep -o '"count":[0-9]*' || true; } | head -n 1)
 	say "fingerprint: enrolled by the host's own touches: $touches touches, requests heard: $heard ($prints)"
 	[ "$prints" = '"count":1' ] || fail "dumpsys fingerprint has no print after the enrolment"
 	case " $heard " in *" enroll none "*) ;; *) fail "the host did not hear an enrolment start and end ($heard)" ;; esac
@@ -1748,7 +1748,7 @@ stage_calls() {
 	await_call_state 0 30 || fail "calls: a call is in progress before the stage"
 	adb 'su 0 getprop' >"$out/calls-props-0.txt"
 	# the calls before the stage's (Telecom's call records, CallTC@<n>)
-	tc0=$(adb 'dumpsys telecom' | grep -o 'CallTC@[0-9]*' | cut -d@ -f2 | sort -n | tail -n 1)
+	tc0=$(adb 'dumpsys telecom' | { grep -o 'CallTC@[0-9]*' || true; } | cut -d@ -f2 | sort -n | tail -n 1)
 	tc0=${tc0:-0}
 	# 1. a simulated outgoing call: dialling, alerting, active; ended by the guest
 	adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/calls-dial-1.txt"
