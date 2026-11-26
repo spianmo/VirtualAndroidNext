@@ -2110,7 +2110,11 @@ tabs), as on a phone whose whole screen is Android's:
   bridges). The navigation bar (three buttons, 120 pixels) is
   drawn above the hidden home indicator's line, its keys on the screen;
   a tap on them is a tap, also over the home indicator (Touch).
-  An image without an overlay boots without it.
+  An image without an overlay boots without it: Android 13's (API 33)
+  has the framework's emulator cutout but no `pixel_8_pro` overlay of
+  SystemUI (its newest is `pixel_7_pro`), so there the status bar's
+  content starts 4 dp from the screen's edge (the runtime's log: "not in
+  this image"); Android 14 to 16 (API 34 to 36) have both.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by
