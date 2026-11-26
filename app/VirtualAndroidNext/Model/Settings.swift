@@ -568,6 +568,10 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// settings); nil: never chosen, the app's default (the Android
     /// keyboard: GuestKeyboardChoice.appDefault). Written only once chosen.
     var keyboard: GuestKeyboardChoice?
+    /// Where the device's guest's outgoing calls go (GuestOutgoingCalls; the
+    /// Device features card's Calls row and the guest screen's settings);
+    /// nil: never chosen, simulated. Written only once chosen.
+    var outgoingCalls: GuestOutgoingCalls?
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -575,7 +579,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The entry's keys, each a field above (`unknown` holds the others);
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard
+        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard, outgoingCalls
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -600,6 +604,8 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         // an unknown keyboard (an edited file): never chosen; the entry's
         // other keys are kept
         keyboard = try? c.decodeIfPresent(GuestKeyboardChoice.self, forKey: .keyboard)
+        // an unknown choice (an edited file, a later build's): never chosen
+        outgoingCalls = try? c.decodeIfPresent(GuestOutgoingCalls.self, forKey: .outgoingCalls)
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -611,6 +617,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         try c.encode(peripherals, forKey: .peripherals)
         try c.encode(adbNetwork, forKey: .adbNetwork)
         try c.encodeIfPresent(keyboard, forKey: .keyboard)
+        try c.encodeIfPresent(outgoingCalls, forKey: .outgoingCalls)
         try unknown.encode(to: encoder)
     }
 }
@@ -676,6 +683,9 @@ enum LaunchOptionNotes {
 ///                              (GuestScreenRoom.safeAreaValue, which the UI tests read)
 ///   -VANForgetKeyboards YES    every instance's keyboard choice dropped at launch
 ///                              (never chosen again; settings.json saved)
+///   -VANIncomingCall <number>  a simulated incoming call from <number> ("unknown":
+///                              no number) once Android of a start runs, after
+///                              -VANIncomingCallDelay S seconds (default 60)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -689,6 +699,10 @@ struct LaunchOptions: Equatable, Sendable {
     var adbThisHost = false
     var safeAreaValue = false
     var forgetKeyboards = false
+    /// A simulated incoming call's number once Android runs ("" no number);
+    /// nil: none
+    var incomingCall: String?
+    var incomingCallDelay: Double = 60
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -717,6 +731,12 @@ struct LaunchOptions: Equatable, Sendable {
         o.adbThisHost = defaults.bool(forKey: "VANAdbThisHost")
         o.safeAreaValue = defaults.bool(forKey: "VANSafeAreaValue")
         o.forgetKeyboards = defaults.bool(forKey: "VANForgetKeyboards")
+        if let n = defaults.string(forKey: "VANIncomingCall") {
+            o.incomingCall = n == "unknown" ? "" : n
+        }
+        if defaults.object(forKey: "VANIncomingCallDelay") != nil {
+            o.incomingCallDelay = min(max(defaults.double(forKey: "VANIncomingCallDelay"), 0), 3600)
+        }
         return o
 #else
         return LaunchOptions()

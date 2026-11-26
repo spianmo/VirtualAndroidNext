@@ -12,7 +12,9 @@
 // state line says when iOS's Settings refuse them to the app, when they
 // are not set up and when the device has none. Under the switches the
 // Keyboard row (DeviceFeatures.keyboard): the iOS keyboard or Android's
-// own (the default), taken at once (AppModel.setKeyboard). The features
+// own (the default), taken at once (AppModel.setKeyboard); then the Calls
+// row (DeviceCallsRow: simulated or with the iPhone, taken at once,
+// AppModel.setOutgoingCalls; the in-call state line). The features
 // without a switch are the rows of the card under it (statusRows).
 import CoreMotion
 import LocalAuthentication
@@ -79,9 +81,9 @@ struct DeviceFeature: Identifiable {
                           inUse: { $0.network }),
             DeviceFeature(id: .cellular, systemImage: "antenna.radiowaves.left.and.right", title: Text("Virtual SIM"),
                           footnote: Text("""
-                              Android has a virtual SIM, its mobile data through this \(host)'s connection. It \
-                              makes no real calls and sends no SMS: a call ends at once, a message goes nowhere. \
-                              Off: no SIM.
+                              Android has a virtual SIM, its mobile data through this \(host)'s connection. Its \
+                              calls are simulated or made with this \(host) (Calls, below); it sends no SMS: a \
+                              message goes nowhere. Off: no SIM.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.cellular }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
@@ -147,6 +149,13 @@ struct DeviceFeaturesCard: View {
                 KeyboardRow(host: host, selection: Binding(
                     get: { DeviceFeatures.keyboard(model.device(for: image)) },
                     set: { model.setKeyboard($0, for: image.dir.lastPathComponent, session: guest) }))
+            }
+            .padding(.top, 6)
+            Card {
+                // the calls (UI/GuestCallsViews.swift)
+                DeviceCallsRow(host: host, selection: Binding(
+                    get: { model.outgoingCalls(for: image.dir.lastPathComponent) },
+                    set: { model.setOutgoingCalls($0, for: image.dir.lastPathComponent, session: guest) }))
             }
             .padding(.top, 6)
             Card {

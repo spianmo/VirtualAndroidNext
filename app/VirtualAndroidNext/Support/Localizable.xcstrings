@@ -993,6 +993,16 @@
         }
       }
     },
+    "Android cannot take the call now: it needs to run with Virtual SIM on and its network shown, the number up to 20 digits." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 现在无法接听来电：它需要在打开虚拟 SIM 卡并显示网络的情况下运行，号码最多 20 位数字。"
+          }
+        }
+      }
+    },
     "Android could not compile it in time: it starts slowly until Android compiles it later." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1077,6 +1087,17 @@
         }
       }
     },
+    "Android ended the call; the iPhone's call goes on: end it in the Phone app" : {
+      "comment" : "In-call state line",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 已结束通话；iPhone 上的通话仍在继续：请在“电话”App 中挂断"
+          }
+        }
+      }
+    },
     "Android enrols a fingerprint" : {
       "comment" : "Face ID or Touch ID's reason when Android's Settings enrol a fingerprint",
       "localizations" : {
@@ -1098,13 +1119,13 @@
         }
       }
     },
-    "Android has a virtual SIM, its mobile data through this %@'s connection. It makes no real calls and sends no SMS: a call ends at once, a message goes nowhere. Off: no SIM." : {
+    "Android has a virtual SIM, its mobile data through this %@'s connection. Its calls are simulated or made with this %@ (Calls, below); it sends no SMS: a message goes nowhere. Off: no SIM." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %@ 的网络连接。它不能拨打真实电话，也不能发送短信：通话会立即结束，信息不会发出。关闭后，没有 SIM 卡。"
+            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %1$@ 的网络连接。它的通话为模拟通话或由此 %2$@ 拨打（见下方“通话”）；它不能发送短信：信息不会发出。关闭后，没有 SIM 卡。"
           }
         }
       }
@@ -1239,6 +1260,17 @@
         }
       }
     },
+    "Android's calls on the virtual SIM: simulated ones ring and connect, the other side silent; with the %@, iOS asks, then this %@ calls the number, and hanging up in Android does not end that call. Emergency numbers always go to this %@. A change applies at once, while Android runs too." : {
+      "comment" : "Device features: the Calls row; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 在虚拟 SIM 卡上的通话：模拟通话会响铃并接通，对方没有声音；用 %1$@ 拨打时，iOS 会先询问，然后由此 %2$@ 拨打该号码，在 Android 中挂断不会结束那通电话。紧急号码始终由此 %3$@ 拨打。更改会立即生效，Android 运行时也是如此。"
+          }
+        }
+      }
+    },
     "Android's camera apps see this %@'s back and front cameras. Off: Android shows its own test picture." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -1278,6 +1310,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 自带的键盘只能输入英文（拉丁字母）。要输入中文，请用面板中的 iOS 键盘，或用“安装 APK…”安装输入法，并在 Android 的设置中选择它。"
+          }
+        }
+      }
+    },
+    "Android's phone rings." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的电话正在响铃。"
           }
         }
       }
@@ -1635,6 +1677,60 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPU 和内存"
+          }
+        }
+      }
+    },
+    "Call with the iPhone" : {
+      "comment" : "The outgoing calls' choice: handed to the iPhone's Phone app",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用 iPhone 拨打"
+          }
+        }
+      }
+    },
+    "Caller's number (empty: unknown)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来电号码（留空：未知号码）"
+          }
+        }
+      }
+    },
+    "Calling %@ with the iPhone" : {
+      "comment" : "In-call state line; the number Android dialled",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在用 iPhone 拨打 %@"
+          }
+        }
+      }
+    },
+    "Calling %@ with the iPhone: confirm in iOS's prompt" : {
+      "comment" : "In-call state line; the number Android dialled",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在用 iPhone 拨打 %@：请在 iOS 的提示中确认"
+          }
+        }
+      }
+    },
+    "Calls" : {
+      "comment" : "The Device features card's Calls row and the guest settings sheet's section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通话"
           }
         }
       }
@@ -2415,6 +2511,17 @@
         }
       }
     },
+    "Emergency call %@ with the iPhone: confirm in iOS's prompt" : {
+      "comment" : "In-call state line; the emergency number Android dialled",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用 iPhone 拨打紧急电话 %@：请在 iOS 的提示中确认"
+          }
+        }
+      }
+    },
     "Enter an https URL with the layout of Google's repository." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2720,6 +2827,17 @@
         }
       }
     },
+    "Hanging up in Android does not end the iPhone's call." : {
+      "comment" : "In-call state line",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android 中挂断不会结束 iPhone 上的通话。"
+          }
+        }
+      }
+    },
     "Hardware" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2864,6 +2982,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在导入：%@"
+          }
+        }
+      }
+    },
+    "In a call with %@ on the iPhone" : {
+      "comment" : "In-call state line; the number Android dialled",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在 iPhone 上与 %@ 通话"
           }
         }
       }
@@ -3616,6 +3745,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他服务"
+          }
+        }
+      }
+    },
+    "Outgoing calls" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拨出电话"
           }
         }
       }
@@ -4429,6 +4568,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示不支持的镜像"
+          }
+        }
+      }
+    },
+    "Simulate incoming call" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模拟来电"
+          }
+        }
+      }
+    },
+    "Simulated" : {
+      "comment" : "The outgoing calls' choice: simulated on the virtual SIM's network",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模拟"
+          }
+        }
+      }
+    },
+    "Simulated calls ring and connect on the virtual SIM's network; the other side is silent. With the iPhone, iOS asks before it calls, the call's sound stays on the iPhone, and hanging up in Android does not end it. Emergency numbers always go to the iPhone." : {
+      "comment" : "The guest settings sheet's Calls section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模拟通话在虚拟 SIM 卡的网络上响铃并接通；对方没有声音。用 iPhone 拨打时，iOS 会先询问再拨打，通话声音留在 iPhone 上，在 Android 中挂断不会结束该通话。紧急号码始终由 iPhone 拨打。"
           }
         }
       }

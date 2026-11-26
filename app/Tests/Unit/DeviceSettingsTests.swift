@@ -605,6 +605,7 @@ final class DeviceSettingsTests: XCTestCase {
         device.peripherals.cellular = false
         device.adbNetwork = AdbNetworkSettings(enabled: true)
         device.keyboard = .ios
+        device.outgoingCalls = .iPhone
         settings.devices["img"] = device
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -644,6 +645,7 @@ final class DeviceSettingsTests: XCTestCase {
         changed.devices["img"]?.vcpus = 4
         changed.devices["img"]?.adbNetwork.enabled = false
         changed.devices["img"]?.keyboard = .android
+        changed.devices["img"]?.outgoingCalls = .simulated
         changed.statsOverlay = false
         let rewritten = try encoder.encode(changed)
         for keys in objectKeys(rewritten) {
@@ -658,6 +660,7 @@ final class DeviceSettingsTests: XCTestCase {
             || switchesAgain.cellular)
         XCTAssertEqual(switchesAgain.unknown.values["keyboardNext"], .bool(true))
         XCTAssertEqual(again.devices["img"]?.keyboard, .android)
+        XCTAssertEqual(again.devices["img"]?.outgoingCalls, .simulated)
     }
 
     /// The keys of each object of a JSON text, in the order written

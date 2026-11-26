@@ -13,7 +13,10 @@
 // image's own, at the start and live: van_vm_set_keyboard()), the restart
 // (stop, then the caller's start once stopped), the renderer's readback,
 // a session log and the log bundle; ADB over the network while Android
-// runs in the foreground (GuestAdbNetwork).
+// runs in the foreground (GuestAdbNetwork); the guest's calls (where its
+// outgoing calls go, at the start and live: van_vm_modem_set_outgoing_calls();
+// a simulated incoming call; the hand-offs to the iPhone and their in-call
+// state line: GuestCallBridge).
 // The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -139,6 +142,9 @@ struct GuestConfiguration: Equatable, Sendable {
     /// AppModel.keyboard(for:); nil: none, van/vm.h's
     /// VAN_VM_KEYBOARD_DEFAULT, the guest's setting left as it is)
     var keyboard: GuestKeyboardChoice?
+    /// Where the guest's outgoing calls go at the start (the app gives the
+    /// instance's, AppModel.outgoingCalls(for:))
+    var outgoingCalls = GuestOutgoingCalls.appDefault
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -201,6 +207,12 @@ final class GuestSession: ObservableObject {
     /// nil for a start without one (the macOS viewer's: the runtime leaves
     /// the guest's setting alone); the app's starts always give one
     @Published private(set) var keyboard: GuestKeyboardChoice?
+    /// Where the guest's outgoing calls go: the start's, then each change
+    /// (setOutgoingCalls())
+    @Published private(set) var outgoingCalls = GuestOutgoingCalls.appDefault
+    /// The call handed to the iPhone, as the in-call state line shows it
+    /// (GuestCallBridge); nil without one
+    @Published private(set) var callStatus: GuestCallStatus?
     /// Seconds of the guest's sound the speaker played since the last
     /// start (its frames that were not silent; updated each second while
     /// the guest runs)
@@ -274,6 +286,8 @@ final class GuestSession: ObservableObject {
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
         bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
+        bridges.calls.onLog = { [weak self] line in self?.log(line) }
+        bridges.calls.onStatus = { [weak self] status in self?.callStatus = status }
         adbNetwork.onLog = { [weak self] line in self?.log(line) }
         adbNetwork.onQuestion = { [weak self] _ in self?.reportPresence() }
     }
@@ -302,6 +316,7 @@ final class GuestSession: ObservableObject {
         guard !isActive else { return }
         configuration = config
         keyboard = config.keyboard
+        outgoingCalls = config.outgoingCalls
         bootSeconds = nil
         vibrations = 0
         soundBase = bridges.audio.soundSeconds
@@ -413,7 +428,7 @@ final class GuestSession: ObservableObject {
         bridges.fingerprint.begin(enabled: plan.fingerprintRequests)
         // the keyboard as it is now (a change while the instance was
         // prepared included)
-        var host = bridges.makeHost(plan, keyboard: keyboard)
+        var host = bridges.makeHost(plan, keyboard: keyboard, outgoingCalls: outgoingCalls)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail("The host's peripherals: \(Self.text(error))")
             return
@@ -427,6 +442,7 @@ final class GuestSession: ObservableObject {
         peripheralPlan = plan
         log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
         log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))
+        log("calls: outgoing \(outgoingCalls.logName); emergency numbers with the iPhone")
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(Self.text(error))
@@ -443,6 +459,7 @@ final class GuestSession: ObservableObject {
         var c = config
         c.peripherals = GuestPeripheralSwitches()
         c.keyboard = nil
+        c.outgoingCalls = .appDefault
         return c
     }
 
@@ -459,6 +476,43 @@ final class GuestSession: ObservableObject {
         bridges.sink?.keyboard(choice)
     }
 
+    /// Where the guest's outgoing calls go from now on: the guest made gets
+    /// it through the bridges' sink (van_vm_modem_set_outgoing_calls(): its
+    /// run in progress at once, and the later runs of its start); before
+    /// the boot, the boot takes it
+    func setOutgoingCalls(_ choice: GuestOutgoingCalls) {
+        guard choice != outgoingCalls else { return }
+        outgoingCalls = choice
+        log("calls: outgoing \(choice.logName)")
+        bridges.sink?.outgoingCalls(choice)
+    }
+
+    /// A simulated incoming call from `number` ("": an unknown caller; else
+    /// '+' and up to 20 digits, spaces and dashes left out): false when the
+    /// run's modem cannot take it (Android does not run, the virtual SIM is
+    /// off or not registered, a bad number)
+    @discardableResult
+    func simulateIncomingCall(_ number: String) -> Bool {
+        let n = GuestSession.dialable(number)
+        guard phase == .running, let n, let sink = bridges.sink else {
+            log("calls: a simulated incoming call not made (Android not running, or a bad number)")
+            return false
+        }
+        let ok = sink.incomingCall(n)
+        log("calls: a simulated incoming call " + (ok ? "offered" : "refused (no virtual SIM registered)"))
+        return ok
+    }
+
+    /// A number as the modem takes it: spaces, dashes, dots and brackets
+    /// left out; '+' first and up to 20 digits, or empty; nil otherwise
+    nonisolated static func dialable(_ number: String) -> String? {
+        let kept = number.filter { !" -.()\u{00A0}".contains($0) }
+        let digits = kept.hasPrefix("+") ? kept.dropFirst() : Substring(kept)
+        if kept.hasPrefix("+"), digits.isEmpty { return nil }
+        guard digits.count <= 20, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return kept
+    }
+
 #if canImport(VanVM)
     /// Frees the guest: the bridges' pushes end and their audio stops first
     private func destroyGuest() {
@@ -467,6 +521,7 @@ final class GuestSession: ObservableObject {
         bridges.stopAll()
         bridges.haptics.end()
         bridges.fingerprint.end()
+        bridges.calls.end()
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
@@ -634,6 +689,7 @@ final class GuestSession: ObservableObject {
         bridges.stopAll()
         bridges.haptics.end()
         bridges.fingerprint.end()
+        bridges.calls.end()
     }
 
     /// The guest screen is up with no sheet or alert of its own over it
@@ -1059,6 +1115,20 @@ final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
 
     func keyboard(_ choice: GuestKeyboardChoice) {
         with { _ = van_vm_set_keyboard($0, choice.vmValue) }
+    }
+
+    func outgoingCalls(_ choice: GuestOutgoingCalls) {
+        with { _ = van_vm_modem_set_outgoing_calls($0, choice.vmValue) }
+    }
+
+    func incomingCall(_ number: String) -> Bool {
+        var ok = false
+        with { vm in ok = number.withCString { van_vm_modem_incoming_call(vm, $0) } == 0 }
+        return ok
+    }
+
+    func handoffState(id: UInt32, _ state: GuestHandoffState) {
+        with { _ = van_vm_modem_handoff_state($0, id, state.rawValue) }
     }
 
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int {

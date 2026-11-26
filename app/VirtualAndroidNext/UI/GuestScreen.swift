@@ -10,7 +10,9 @@
 // gear (GuestSettingsSheet) and, when the settings turn it on, the
 // statistics at the top leading corner of the display's part in the safe
 // area (GuestStatsOverlay; GuestScreenRoom), and a banner at the top when a
-// computer connects with ADB over the network (adbArrivalBanner). Text goes
+// computer connects with ADB over the network (adbArrivalBanner), and the
+// in-call state line while a call is handed to the iPhone
+// (guestCallBanner). Text goes
 // to the guest through the hidden
 // GuestTextInput; the input method's composition is shown at the bottom of
 // the display's part in the safe area until it is committed, or at its top
@@ -82,6 +84,8 @@ struct GuestScreen: View {
             if phase != .running { keyboard = false }
         }
         .adbArrivalBanner(session.adbNetwork) { bannerHeight = $0 }
+        // a call handed to the iPhone: its in-call state line (UI/GuestCallsViews.swift)
+        .guestCallBanner(session.callStatus)
         .sheet(isPresented: $settingsShown) {
             GuestSettingsSheet(power: power)
                 .environmentObject(session)
@@ -357,7 +361,24 @@ extension AppModel {
         config.readbackPeriod = launchOptions.readbackPeriod
         config.peripherals = peripherals(for: image)
         config.keyboard = keyboard(for: image.dir.lastPathComponent)
+        config.outgoingCalls = outgoingCalls(for: image.dir.lastPathComponent)
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
+        if let number = launchOptions.incomingCall {
+            // -VANIncomingCall (Debug builds): once Android runs (an hour
+            // at most), after the delay
+            let delay = launchOptions.incomingCallDelay
+            Task { @MainActor [weak session] in
+                for _ in 0..<3600 {
+                    guard let s = session, s.isActive else { return }
+                    if s.phase == .running {
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        s.simulateIncomingCall(number)
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
         session.start(config) { [weak self] in
             guard let self else { throw GuestError("The application is closing") }
             try await self.prepareForGuest(image, resetData: resetData)

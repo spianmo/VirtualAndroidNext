@@ -139,7 +139,8 @@ finger and its button's check by the device's biometrics: at once only
 without Face ID or Touch ID set up, the passcode after a lockout, no
 touch where iOS Settings refuse them; Speaker, Motion, Vibration and the
 virtual SIM off), the
-`van_vm_host` of a plan (`cellular` version 6's) and its callbacks reaching the bridges with
+`van_vm_host` of a plan (`cellular` version 6's; `outgoing_calls` and
+`call_handoff` version 7's, the hand-offs taken by every plan) and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions (a vibration under 30
 ms a transient, a longer one continuous, the intensity the amplitude's),
@@ -165,6 +166,16 @@ errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
 refused or none not), the card's state line, the `van_vm_host` of a plan
 with `fingerprint_request` only when the plan answers requests),
+`GuestCallsTests` (the hand-off's state machine without a guest or a
+phone: iOS's prompt cancelled by its answer and by the return with no
+call, a call iOS connected and ended as its observer reports it, the
+return's grace and a check made stale by leaving again, the return
+deciding alone without the observer, Android's end while iOS's call or
+its prompt goes on, another dial, an uncallable number and a dial in the
+background ended at once, an emergency number a hand-off like any other;
+the bridge opening `tel:` and pushing the states; the choice in
+`settings.json` (written only once chosen, an unknown value never
+chosen) and in `van_vm_host`; a simulated incoming call's numbers),
 `AdbNetworkTests` (ADB over the network without a guest: the switch off
 by default and kept per device, the computers allowed always (a broken one
 dropped alone, a settings.json from before them), set, remembered and
@@ -920,10 +931,53 @@ to the run in progress.
   made-up ICCID and a number of a fiction range), registered at
   home over LTE with full bars, and mobile data on the guest's eth0
   through a slirp network of its own, so Android has the iPhone's
-  connection as cellular data too (also with its Wi-Fi off); no real
-  calls or SMS: a call ends at once, an SMS is taken and dropped (Android
-  shows it sent). Off, no SIM card: "No service", as without the
-  modem's SIM.
+  connection as cellular data too (also with its Wi-Fi off); its calls
+  as Calls (below) has them; no SMS: an SMS is taken and dropped
+  (Android shows it sent). Off, no SIM card: "No service", as without
+  the modem's SIM (an emergency number's call still goes to the
+  iPhone).
+- Calls (`van_vm_host` version 7; runtime/README.md, Host bridges:
+  calls): the instance's choice of its outgoing calls
+  (`DeviceSettings.outgoingCalls`, `GuestOutgoingCalls`: Simulated, the
+  default, or Call with the iPhone; the Device features card's Calls row
+  and the guest screen's settings; taken at once, during a run too, as
+  `van_vm_host.outgoing_calls` at each start and
+  `van_vm_modem_set_outgoing_calls()` at a change). Simulated calls are
+  the modem's on the virtual SIM's network: an outgoing one dials, the
+  other side rings, then answers; the guest settings' Simulate incoming
+  call rings Android (`van_vm_modem_incoming_call()`, from the number
+  typed there, '+' and up to 20 digits with spaces and dashes left out,
+  or none for an unknown caller) until it is answered, rejected or 30 s
+  pass; the other side is silent (they are for testing apps). With Call
+  with the iPhone every outgoing call, and an emergency number's always
+  (110 119 120 122 112 911 999 000 08 118, and every number Android
+  dials as one; whatever the choice, with the virtual SIM or without; it
+  is never simulated), reaches `call_handoff` (`GuestCallBridge`; the
+  state machine `GuestCallHandoff`): the app opens `tel:<number>` with
+  `UIApplication.open`, for which iOS shows its own confirmation, and
+  the call runs in iOS's Phone with the iPhone's SIM; nothing places a
+  call without that confirmation, and Android's call is never active
+  unless iOS reported the call connected. Android's call follows
+  (`van_vm_modem_handoff_state()`): dialling until iOS's call connects,
+  active while it lasts, ended when it ends, as CallKit's
+  `CXCallObserver` reports iOS's calls (made at the first hand-off; it
+  needs no entitlement; the first outgoing call iOS lists after the
+  prompt is the hand-off's); ended when iOS does not take the URL or the
+  app is active again for 2 s with no call of iOS's (the prompt
+  cancelled: Android shows a normal end, its radio HAL reports no busy).
+  Without the observer the return alone decides (ended). CallKit's
+  observer works on devices in China; App Review rejects App Store apps
+  with CallKit functionality, an observer alone included, on the China
+  storefront (since 2018): an App Store build for China would leave it
+  out, and the return would then decide alone. One hand-off at a time
+  (another dial meanwhile ends at once); a number with `*`, `#` or
+  letters (a supplementary service code), which iOS does not call for an
+  app, and a dial while the app is in the background end at once. No API
+  ends a phone call of iOS's: hanging up in Android ends only Android's
+  side, and the in-call state line (over the guest screen, in the guest
+  settings' Calls section and in the Calls row) says so while a hand-off
+  runs; the call's sound stays on the iPhone. `session.log` has each
+  hand-off's steps without its number (`calls: call hand-off <id>: ...`).
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
   the guest's sensor (`van_vm_fingerprint_touch()`, half a second), as
@@ -1314,8 +1368,9 @@ is cards (`UI/Device/`, one file each):
   off, so the Wi-Fi validates and stays connected also where Google
   cannot be reached: runtime/README.md, Guest settings), Virtual SIM
   (with the note that it is a virtual SIM whose mobile data goes
-  through this iPhone's connection, and that it makes no real calls
-  and sends no SMS: Virtual SIM, above), Vibration
+  through this iPhone's connection, that its calls are simulated or made
+  with this iPhone (Calls, below the switches), and that it sends no
+  SMS: Virtual SIM, above), Vibration
   (with the note that the guest's keyboard's key presses play as taps:
   Host bridges, Haptics and Switches) and Face ID automatically (below);
   each with a state line: off in iOS's Settings with an Open Settings link when iOS refused the
@@ -1337,7 +1392,14 @@ is cards (`UI/Device/`, one file each):
   `DeviceSettings.keyboard`): the iOS keyboard or the Android keyboard,
   a segmented choice shown as the Android keyboard, the app's default,
   while none was made, that applies at once, to the running Android too
-  (Keyboard).
+  (Keyboard). Under it, Calls (`DeviceCallsRow`, `device.calls`, the
+  device's `DeviceSettings.outgoingCalls`): Simulated (the default) or
+  Call with the iPhone, at once, to the running Android too; its
+  footnote says simulated calls ring and connect with a silent other
+  side, that with the iPhone iOS asks and then the iPhone calls, that
+  hanging up in Android does not end that call, and that emergency
+  numbers always go to the iPhone; while a call is handed to the iPhone
+  its in-call state line (`device.calls.state`; Host bridges, Calls).
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
@@ -1624,7 +1686,15 @@ tabs), as on a phone whose whole screen is Android's:
   again); Keyboard: the instance's keyboard, at once
   (`guest.settings.keyboard`; Keyboard); Clipboard: Paste the clipboard;
   Diagnostics: Export log bundle, Save screenshot; the host bridges'
-  sections join there (`hostSections`, none yet); then Restart, Stop
+  sections join there (`hostSections`): Calls (`UI/GuestCallsViews.swift`,
+  `GuestCallsSection`: the outgoing calls' choice, at once
+  (`guest.settings.calls.outgoing`), the in-call state line while a call
+  is handed to the iPhone (`guest.settings.calls.state`), the caller's
+  number (`guest.settings.calls.number`, the phone pad; empty: an unknown
+  caller) and Simulate incoming call (`guest.settings.calls.incoming`,
+  while Android runs; its result under it, `guest.settings.calls.result`:
+  Android's phone rings, or what it needs: the virtual SIM registered, a
+  number of up to 20 digits); Host bridges, Calls); then Restart, Stop
   (confirmed) and Close. Developer (below) follows Statistics.
 - Developer (`UI/GuestAdbNetworkViews.swift`, `GuestVM/GuestAdbNetwork.swift`;
   the runtime's adb on the network, `runtime/README.md`): ADB over the
@@ -1665,6 +1735,11 @@ tabs), as on a phone whose whole screen is Android's:
   dot beside the collapsed handles), and a banner at the top for a few
   seconds when a computer comes in (`guest.adb.arrival`, `<name> connected
   with ADB`, also announced to VoiceOver).
+- In-call state line (`guestCallBanner`, `guest.call.state`): while a call
+  is handed to the iPhone, at the guest screen's top, what it is
+  (confirm in iOS's prompt, calling, in a call, or that Android ended the
+  call while the iPhone's goes on) with the note that hanging up in
+  Android does not end the iPhone's call (Host bridges, Calls).
 - ADB approval prompt (`AdbPromptPresenter`, `guest.adb.prompt`): a
   computer whose key the device does not trust brings up a card presented
   over whatever is on screen (the tabs, the guest screen, its settings
@@ -1815,6 +1890,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
 | `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
+| `-VANIncomingCall <number>` | a simulated incoming call from `<number>` (`unknown`: no number) once Android of a start from the app runs (waited for an hour at most), after `-VANIncomingCallDelay` seconds (default 60; Host bridges, Calls) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
