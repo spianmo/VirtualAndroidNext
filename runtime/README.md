@@ -450,9 +450,10 @@ Google the network stays unvalidated (`PARTIAL_CONNECTIVITY` when only
 the HTTP probe answers), and a network that never validated is disabled
 for good (`NETWORK_SELECTION_DISABLED_NO_INTERNET_PERMANENT`), so Android
 no longer joins it from the next boot on. With the uplink the Android
-extension therefore turns validation off (`captive_portal_mode` 0) and
-joins a network left disabled that way again where that changes
-nothing else of it (Guest settings). The
+extension therefore turns validation off (`captive_portal_mode` 0, as
+it does for the virtual SIM's mobile data) and joins a network left
+disabled that way again where that changes nothing else of it (Guest
+settings). The
 in-process guest sets `wifi.backend = slirp`
 for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
 own `net.backend`, none by default: this image's eth0 is the radio's data
@@ -1254,10 +1255,9 @@ battery).
     emulator's network code, 310 260, the one whose data APN the image
     has), registered at home over LTE with four bars; its data calls
     take eth0, virtio-net, on a slirp network of its own, the host's
-    network as the Wi-Fi's, also with `network` 0 (the captive portal
-    mode then is not written: Guest settings, so where the guest's data
-    never had it Android validates the mobile data with Google's
-    probes); its calls as below; an SMS is taken and dropped, shown
+    network as the Wi-Fi's, also with `network` 0 (the guest's
+    `captive_portal_mode` 0 as with `network` 1: Guest settings); its
+    calls as below; an SMS is taken and dropped, shown
     sent; devices/README.md, `AtModem`), 0 no SIM card ("No service");
     `van_vm_set_host()` refuses 1 in a build without libslirp;
   - calls (version 7; devices/README.md, `AtModem` and `Calls`): on the
@@ -1624,7 +1624,8 @@ exists), a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
-`wifi.backend = slirp`, which the boot test passes as libvan_vm does), the
+`wifi.backend = slirp`, which the boot test passes with `--wifi on`, its
+default, as libvan_vm does for `van_vm_host.network = 1`), the
 virtual SIM (`ext.android.sim = on` with `net.backend = slirp`, which the
 boot test passes with `--sim on`, its default, as libvan_vm does for
 `van_vm_host.cellular = 1`),
@@ -1744,7 +1745,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its microphone tone: the capture is the tone (RMS of at least 1000, at
   least 1 s of it in 20 ms windows), an input thread on the built-in
   microphone is out of standby, and no HAL fallback;
-- wifi: the guest's Wi-Fi joins the access point (`wifi: station ...
+- wifi (with `--wifi on`, the default; `--wifi off` boots without the
+  access point's uplink, as the app's Wi-Fi network switch off, and
+  leaves this stage and webview-net out of the default stages): the
+  guest's Wi-Fi joins the access point (`wifi: station ...
   joined the access point`), `wlan0` has 10.0.2.16/24 and `cmd wifi
   status` the connection to "AndroidWifi"; `localhost.` (absolute, so
   not the guest's hosts file) resolves through 10.0.2.3 to 10.0.2.2 (the
@@ -1920,11 +1924,19 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   the SIM loaded (310260; its operator name the carrier configuration's,
   T-Mobile US's, which overrides the SIM's) on "Virtual Network" 310260
   over LTE, voice and data in service (`dumpsys telephony.registry`);
-  the guest's Wi-Fi off (`svc wifi disable`): within 90 s a cellular
-  network the default with 10.0.2.15/24 on eth0, `localhost.` through its
-  DNS the host's 10.0.2.2, 100 KiB over HTTP from the host's loopback
-  through 10.0.2.2 whole, example.com by name when the host reaches it;
-  the Wi-Fi on again and joined; a dial (`am start` of a CALL) answered by
+  the guest's Wi-Fi off (`svc wifi disable`; with `--wifi off` it finds
+  no network and is left on): within 90 s a cellular network the default
+  with 10.0.2.15/24 on eth0, `localhost.` through its DNS the host's
+  10.0.2.2, 100 KiB over HTTP from the host's loopback through 10.0.2.2
+  whole, example.com by name when the host reaches it;
+  cellular-validated: the runtime wrote the guest's `captive_portal_mode`
+  0 on the fresh data (Guest settings: for the Wi-Fi's uplink, or for
+  the virtual SIM's mobile data alone with `--wifi off`), the guest's
+  mode is 0 and the cellular network `VALIDATED` (within 30 s) whether
+  or not the host reaches Google (the stage reports the host's answers
+  from Google's probe addresses, the runtime's setting line and
+  NetworkMonitor's validation lines); with `--wifi on` the Wi-Fi on again
+  and joined; a dial (`am start` of a CALL) answered by
   the modem (a simulated call) and, after the end call key, no call left
   (`mCallState=0`), an SMS (ISms through the shell) taken (SEND_SMS
   with error code 0); the radio HAL the same pid as at the stage's start,
@@ -1949,7 +1961,8 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   log's `EMERGENCY_DIAL` answered without an error and the modem's
   `dialling (the HAL's emergency dial)`) reaching the host as an
   emergency number, cancelled and ended; Telecom's records of
-  the six calls (`dumpsys telecom`: dialling or ringing, active or not,
+  the six calls (`dumpsys telecom`'s own list, not the earlier dumps it
+  saves after an emergency call: dialling or ringing, active or not,
   disconnected), no number in the runtime log, the radio HAL the same
   process, no tombstone, crash or ANR of it or of `com.android.phone` and
   no line the HAL could not parse;
@@ -2045,7 +2058,9 @@ of the setting; the BLE probe's: too few devices, none connectable, a
 failed step, a step not reached, no result; the host's side: a write not
 whole, a refused database, no runtime lines; the LE counts: too few
 notifications, none; a Bluetooth connection left on at the run's end;
-the cellular stage's: a dial refused or not answered; the calls': a
+the cellular stage's: a dial refused or not answered, a cellular network
+not or only partially validated, a captive portal mode other than 0, no
+runtime write of it on the fresh data; the calls': a
 call missing, a rejected call, a cancelled hand-off or the emergency
 call active, no alerting or no answer in the radio log, a hand-off
 missing, an emergency number as an ordinary one, 112 as a plain DIAL,
@@ -2077,7 +2092,9 @@ and a shell command over a guest's vsock driver with a scripted adbd
 maximum payload refused), a streamed command's pieces as they come, its
 ticks until it wants no more (then its cancel within its idle slice), its
 end at a cancel and at an open timeout, the guest settings' table (which
-a run keeps, in which order, their commands, which values differ), each
+a run keeps, in which order: the captive portal mode with the Wi-Fi's
+uplink, the virtual SIM's mobile data or both, not with eth0's network
+or the SIM alone; their commands, which values differ), each
 setting against a model of the guest's settings across boots
 (`vibrate_input_devices`: fresh data set, the next boot and a user's 0
 kept, reset data set again; `captive_portal_mode` the same with a user's
@@ -2189,8 +2206,8 @@ and its data APN is the image's own (the stock emulator's network).
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
-| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the Wi-Fi's access point has an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch); written only where the guest's data never had it | kept, also in runs without the uplink; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user, 2026-11-25, for the Wi-Fi where Google is unreachable | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
-| the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
+| Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the host gives the guest a network: through the Wi-Fi, its access point with an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch), or through the virtual SIM, its mobile data on eth0 (`ext.android.sim = on` with a `net.backend`; `van_vm_host.cellular`, the app's Virtual SIM switch), also without the Wi-Fi's uplink; written only where the guest's data never had it (once per instance's data, whichever of the two networks the run has); a network Android joined before the write validates with the old mode, from its next join on with 0 | kept, also in runs without either network; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user: 2026-11-25 for the Wi-Fi where Google is unreachable; 2026-11-26 ("也关掉", off too) for the virtual SIM's mobile data without the Wi-Fi's uplink | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
+| the Wi-Fi's saved network "AndroidWifi" joined again | with the Wi-Fi's uplink (not for the virtual SIM's mobile data alone) and `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
 | the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew |
 | the notification helper `org.virtualandroidnext.notifications` ("VirtualAndroid notifications", zh-CN "VirtualAndroid 通知同步"; `android/helpers/notifications/`, ours): an app installed into the guest's /data as the shell user, no root, whose listener (`.NotificationsListener`) is allowed as a notification listener (`cmd notification allow_listener <component> 0`, which Android records as the user's choice), so that Android's notifications reach the host (Host bridges, notifications) | `van_vm_host.notifications` `ON` (the app's Notifications to iPhone switch, off by default), at each boot and at once on a change (`van_vm_set_notifications()`): installed where the guest's data has none or another APK than the runtime's (the package's files' SHA-256 against the embedded APK's: a newer versionCode, other bytes or a split are replaced too, so no other app of that name is ever allowed; `pm install -r`; another signer's or a newer versionCode is uninstalled first: the helper keeps no data), allowed where the user never set its access | undone by `VAN_VM_NOTIFICATIONS_OFF` (the switch off; also a start without the switch): `pm uninstall`, which drops Android's record of its access too (one that fails leaves the access as it was); a user's turn-off in Android's Settings (Notification access) is kept and never undone (the state revoked: the app's state line), also over a replacement that uninstalls; a user's uninstall, like a data reset, leaves the data without it, installed and allowed again at the next boot with `ON`; `VAN_VM_NOTIFICATIONS_DEFAULT` (never chosen, the macOS viewer) changes nothing | by the user, 2026-11-26: a helper app with a notification listener, installed and allowed automatically, without a launcher icon, the user's own turn-off respected | Android's Settings list it under Apps and on the Notification access page (hiding it there would need a system app, an image change); no launcher icon: it requests no permission and has no launcher activity (Android 10 on shows an "app details" icon only for an app that requests a permission and whose manifest enables a launcher activity by default, one hidden at run time: `LauncherAppsService.shouldShowSyntheticActivity`; the helper meets neither condition); its process runs while Android binds the listener (Android's own lifecycle for listeners); a tap of the host's copy starts its transparent activity for a moment (not in Recents) |
@@ -2318,8 +2335,9 @@ order, each command waiting up to 60 s, each setting and the overlay
 with up to 3 tries 5 s apart, the Wi-Fi's reads too, its join sent once
 (a join whose answer was lost may have run, and a second one would save
 the network anew while the first connects), all cancelled by the run's
-stop (so on the boot that writes the captive portal mode, the Wi-Fi's
-45 s recheck below comes before the overlay).
+stop (so on the boot that writes the captive portal mode with the
+Wi-Fi's uplink, the Wi-Fi's 45 s recheck below comes before the
+overlay).
 The guest's fingerprint requests are read on a thread of their own
 beside it (Host bridges). `show_ime_with_hard_keyboard` has a worker of
 its own per run (`android/guest_keyboard.h`, below), which decides at the
@@ -2340,9 +2358,10 @@ does one read of each.
   `captive_portal_mode` comes first: NetworkMonitor reads the mode when
   Android joins a network, so a network joined before the write
   validates with the old mode.
-- with the guest's `captive_portal_mode` 0 (written or kept; another
-  mode, set since, logs `android: guest Wi-Fi: captive_portal_mode is
-  <mode>, not 0: AndroidWifi left as it is`), the saved network
+- with the Wi-Fi's uplink and the guest's `captive_portal_mode` 0
+  (written or kept; another mode, set since, logs `android: guest Wi-Fi:
+  captive_portal_mode is <mode>, not 0: AndroidWifi left as it is`), the
+  saved network
   (`rejoin_wifi_if_disabled()`): the Wi-Fi's state and Android's
   configured networks (`dumpsys wifi`: `Wi-Fi is <state>`,
   WifiConfigManager's block) read; where "AndroidWifi" has

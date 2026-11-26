@@ -1393,13 +1393,13 @@
         }
       }
     },
-    "Android has a virtual SIM, its mobile data through this %@'s connection. Its calls are simulated or made with this %@ (Calls, below); it sends no SMS: a message goes nowhere. Off: no SIM." : {
+    "Android has a virtual SIM, its mobile data through this %@'s connection, validated also where Google cannot be reached (captive portal detection off, as with the Wi-Fi network). Its calls are simulated or made with this %@ (Calls, below); it sends no SMS: a message goes nowhere. Off: no SIM." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %1$@ 的网络连接。它的通话为模拟通话或由此 %2$@ 拨打（见下方“通话”）；它不能发送短信：信息不会发出。关闭后，没有 SIM 卡。"
+            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %1$@ 的网络连接，在无法访问 Google 的地方也能通过验证（强制门户检测已关闭，与 Wi-Fi 网络相同）。它的通话为模拟通话或由此 %2$@ 拨打（见下方“通话”）；它不能发送短信：信息不会发出。关闭后，没有 SIM 卡。"
           }
         }
       }

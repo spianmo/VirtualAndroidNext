@@ -197,7 +197,9 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     var bluetooth = true
     /// The guest's modem has the virtual SIM (van_vm_host.cellular: a SIM
     /// of a virtual network, mobile data through the host's network, no
-    /// real calls or SMS); off: no SIM card ("No service")
+    /// real calls or SMS; with it, also without the Wi-Fi's network, the
+    /// runtime turns the guest's captive portal detection off:
+    /// runtime/README.md, Guest settings); off: no SIM card ("No service")
     var cellular = true
     /// Android's notifications in the iPhone's Notification Centre
     /// (van_vm_host.notifications; GuestNotifications): on, the runtime

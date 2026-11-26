@@ -90,9 +90,10 @@ struct DeviceFeature: Identifiable {
                           inUse: { $0.network }),
             DeviceFeature(id: .cellular, systemImage: "antenna.radiowaves.left.and.right", title: Text("Virtual SIM"),
                           footnote: Text("""
-                              Android has a virtual SIM, its mobile data through this \(host)'s connection. Its \
-                              calls are simulated or made with this \(host) (Calls, below); it sends no SMS: a \
-                              message goes nowhere. Off: no SIM.
+                              Android has a virtual SIM, its mobile data through this \(host)'s connection, \
+                              validated also where Google cannot be reached (captive portal detection off, as with \
+                              the Wi-Fi network). Its calls are simulated or made with this \(host) (Calls, below); \
+                              it sends no SMS: a message goes nowhere. Off: no SIM.
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.cellular }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),

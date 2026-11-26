@@ -44,8 +44,10 @@ struct Embedder {
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
     // the guest's vibrate_input_devices where its data never had it and
     // installs the keyboard haptics overlay; with the Wi-Fi's uplink
-    // (network), it sets captive_portal_mode 0 and joins the Wi-Fi again
-    // where that had disabled it (runtime/README.md, Guest settings). Its
+    // (network) or the virtual SIM's mobile data (cellular), it sets
+    // captive_portal_mode 0, and with the Wi-Fi's uplink it joins the
+    // Wi-Fi again where that had disabled it (runtime/README.md, Guest
+    // settings). Its
     // keyboard is not read here: the embedder gives it to set_keyboard()
     // at its start.
     const van_vm_host* host = nullptr;

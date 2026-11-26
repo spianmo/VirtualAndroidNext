@@ -46,8 +46,10 @@
 //              once from the call (the guest's sensor client sees the
 //              host's call in the guest's own clock: the guest's realtime
 //              is not the host's to the millisecond)
-//   network    1 (the Wi-Fi's uplink is the runtime's option wifi.backend,
-//              which the bridges boot test sets, as libvan_vm does for it)
+//   network    1, or 0 with VAN_BRIDGES_WIFI=off (as the app's Wi-Fi
+//              network switch gives it; recorded only: the Wi-Fi's uplink
+//              is the runtime's option wifi.backend, which the bridges boot
+//              test sets with --wifi on, as libvan_vm does for 1)
 //   keyboard   VAN_BRIDGES_KEYBOARD (default, host or guest; unset:
 //              default) is van_vm_host.keyboard, given to the extension at
 //              the start as van_vm_start() gives it (android_host.h,
@@ -1336,10 +1338,11 @@ van_vm_host make_host()
     h.audio_stream = audio_stream;
     h.vibrate = vibrate;
     h.fingerprint_request = fingerprint_request;
-    // the network (recorded: the embedder level has no option file of its
-    // own, so the bridges boot test passes wifi.backend = slirp itself, as
-    // libvan_vm does for this value)
-    h.network = 1;
+    // the network, unless VAN_BRIDGES_WIFI=off (recorded: the embedder
+    // level has no option file of its own, so the bridges boot test passes
+    // wifi.backend = slirp itself, as libvan_vm does for 1)
+    const char* wifi = std::getenv("VAN_BRIDGES_WIFI");
+    h.network = wifi && std::string(wifi) == "off" ? 0 : 1;
     h.keyboard = start_keyboard();
     // the host's LE central, unless VAN_BRIDGES_BLUETOOTH=off (the app's
     // Bluetooth switch off)

@@ -53,7 +53,18 @@ cellular stage (and no SIM, another network, out of service, no address
 on eth0, the Wi-Fi the default, no cellular network, an unresolved name, a
 cut body, a failed external fetch, no refused dial, a call left, a failed
 ISms call, an SMS error, the radio HAL started again, the phone's ANR and
-crash, a radio HAL tombstone) and its default-network check;
+crash, a radio HAL tombstone), cellular-validated (and a cellular network
+only partially validated, none, a captive portal mode not 0, no runtime
+write of it on the fresh data) and its default-network and validated
+checks; the calls stage's six calls in Telecom's records, the radio log
+and at the synthetic host (and a call missing, one active that must not
+be, no alerting, an incoming call never active, 112 as a plain, refused or
+unanswered dial, no emergency form at the modem, one hand-off, one not
+cancelled, the guest's end not at the host, no incoming call or unknown
+caller, a number in the runtime log, no plan, the HAL started again or
+unable to parse a line, the phone's ANR, a radio HAL tombstone), Telecom's
+saved earlier dumps with their cut-off records left out (with and without
+their end line; and a call only there) and a record's last copy counted;
 the guest's keyboard: LatinIME's view shown or hidden on a field that asked
 for it (and a field that did not ask, the wrong expectation either way, no
 LatinIME), its "g" in its window's touchable region (and no input method
@@ -1357,6 +1368,33 @@ def main() -> int:
         expect("calls: the emergency call active", 1, calls_but("--telecom", write(d, "calls-telecom-e.txt", (
             "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]) +
             tc(7, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL")))), "the emergency call: Telecom's")
+
+        # Telecom's saved copy of an earlier dump (kept after the emergency
+        # call, printed under the CallsManager's section, indented), its
+        # own Historical Events cut off in the stage's first call: left out
+        def saved_dump(records: str, end: bool = True) -> str:
+            pad = "".join("        " + line if line else line for line in (
+                "------------BEGIN ENTRY (1795695890157)--------\n" +
+                "CallsManager: \n  mCalls: \nHistorical Events:\n" + records +
+                "--------- beginning of radio\n"
+                "11-26 11:45:12.669  1198  1483 D EmergencyNumberTracker: [0]country:us\n"
+                "--------END ENTRY--------\n").splitlines(keepends=True))
+            return ("CallsManager: \n  mCalls: \n  mEmergencyCallDiagnosticLogger:\n"
+                    "      PERSISTED DIAGNOSTIC DATA FROM DROP BOX\n" + pad +
+                    ("      END OF PERSISTED DIAGNOSTIC DATA FROM DROP BOX\n" if end else "") +
+                    "  mDefaultDialerCache:\n    User 0: com.android.dialer\n")
+        cut = tc(*telecom_calls[0]) + tc(2, "MO", ["SET_DIALING", "SET_ACTIVE"], "")
+        for name, dump in (("calls: Telecom's saved dump left out", saved_dump(cut)),
+                           ("calls: Telecom's saved dump without its end", saved_dump(cut, end=False)),
+                           ("calls: an earlier copy of a record, the last one counted",
+                            "Historical Events:\n" + cut + "\n")):
+            expect(name, 0, calls_but("--telecom", write(d, "calls-telecom-saved.txt", dump + telecom)),
+                   "calls: the simulated outgoing call: CallTC@2 MO SET_DIALING SET_ACTIVE SET_DISCONNECTED (LOCAL)")
+        for end in (True, False):
+            expect(f"calls: a call only in Telecom's saved dump{'' if end else ' without its end'}", 1, calls_but(
+                "--telecom", write(d, "calls-telecom-saved-6.txt", saved_dump(tc(*telecom_calls[6]), end) +
+                                   "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]))),
+                   "Telecom has 5 calls after CallTC@1, not 6")
         expect("calls: no alerting", 1, calls_but("--radio", write(d, "calls-radio-x.txt", calls_radio.replace(
             "ALERTING", "DIALING"))), "no outgoing DIALING/mo -> ALERTING/mo -> ACTIVE/mo")
         expect("calls: the incoming call never active", 1, calls_but("--radio", write(d, "calls-radio-i.txt", (
@@ -1416,6 +1454,36 @@ def main() -> int:
         expect("cellular: a radio HAL tombstone", 1, cell_but("--crash", write(d, "cell-tomb.txt", (
             "11-26 10:46:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
                "tombstones of the radio HAL x1")
+        # cellular-validated: the cellular network VALIDATED, the guest's
+        # captive portal mode 0, the runtime's write of it on fresh data
+        # (also with the Wi-Fi's network off: the virtual SIM's alone)
+        cell_line = cell_conn.rstrip("\n").replace("}}", "}} nc{[ Transports: CELLULAR Capabilities: "
+                                                     "INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&{caps}NOT_ROAMING ]}", 1)
+        cell_v = write(d, "cell-conn-v.txt", cell_line.replace("{caps}", "VALIDATED&") + "\n")
+        cell_p = write(d, "cell-conn-p.txt", cell_line.replace("{caps}", "PARTIAL_CONNECTIVITY&") + "\n")
+        written = write(d, "cell-runtime.log", "van-rt: android: modem: virtual SIM on network 310260\n"
+                        "van-rt: android: guest setting captive_portal_mode = 0 (the guest's data had none)\n")
+        valid = ["--validated", cell_v, "--captive-mode", mode0, "--runtime", written]
+        expect("cellular-validated", 0, cell + valid, "cellular-validated: the cellular network VALIDATED")
+        expect("cellular-validated: the runtime's write", 0, cell + valid, "wrote captive_portal_mode 0")
+        expect("cellular-validated: partial", 1, cell_but("--connectivity", conn_c) + [
+               "--validated", cell_p, "--captive-mode", mode0, "--runtime", written],
+               "the cellular network is not VALIDATED (PARTIAL_CONNECTIVITY)")
+        expect("cellular-validated: no cellular network", 1, cell + ["--validated", validated],
+               "cellular-validated: no connected cellular network")
+        for name, text in (("null", "null\n"), ("prompt", "1\n"), ("none", "")):
+            expect(f"cellular-validated: captive_portal_mode {name}", 1,
+                   cell + ["--validated", cell_v, "--captive-mode", write(d, f"cell-captive-{name}.txt", text)],
+                   "captive_portal_mode is")
+        for name, text in (("none", "van-rt: android: modem: virtual SIM on network 310260\n"),
+                           ("kept", "van-rt: android: guest setting captive_portal_mode: the guest's data has 0, kept\n")):
+            expect(f"cellular-validated: the runtime's write {name}", 1,
+                   cell + ["--validated", cell_v, "--runtime", write(d, f"cell-runtime-{name}.log", text)],
+                   "did not write captive_portal_mode 0 on the fresh data")
+        expect("validated --cellular", 0, ["validated", "--cellular", cell_v])
+        expect("validated --cellular: partial", 1, ["validated", "--cellular", cell_p])
+        expect("validated --cellular: the Wi-Fi's", 1, ["validated", "--cellular", validated])
+        expect("validated: the cellular's is not the Wi-Fi's", 1, ["validated", cell_v])
 
         try:
             from PIL import Image

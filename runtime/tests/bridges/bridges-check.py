@@ -59,12 +59,15 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
                               [--external <HTTP reply>] --dial <dumpsys telephony.registry>
                               --radio <logcat -b radio> --sms <service call output>
                               --logcat <logcat> --crash <crash log> --props-before <getprop>
+                              [--validated <dumpsys connectivity>] [--captive-mode <settings get output>]
+                              [--runtime <runtime.log>]
         the virtual SIM (runtime/README.md, Host bridges): gsm.sim.state
         LOADED (or READY), the SIM's operator 310260 (its name printed:
         the carrier configuration's where it overrides the SIM's), the
         network "Virtual Network" 310260, LTE; telephony.registry's
-        service state voice and data IN_SERVICE on "Virtual Network"; with
-        the guest's Wi-Fi off a connected cellular network the default,
+        service state voice and data IN_SERVICE on "Virtual Network";
+        without a Wi-Fi network (the guest's Wi-Fi off, or without the
+        access point's uplink) a connected cellular network the default,
         eth0 with 10.0.2.15/24, the name resolved to 10.0.2.2, the host's
         blob whole through 10.0.2.2 (and, with --external, example.com); a
         dial answered by the modem (the radio log's DIAL without an error:
@@ -72,16 +75,22 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         SMS taken
         (the ISms call without an exception, SEND_SMS answered with error
         code 0); the radio HAL the same pid as --props-before and running,
-        no tombstone, crash or ANR of it or of com.android.phone
+        no tombstone, crash or ANR of it or of com.android.phone;
+        cellular-validated: with --validated, the connected cellular
+        network VALIDATED (not PARTIAL_CONNECTIVITY) there; with
+        --captive-mode the guest's captive_portal_mode 0; with --runtime,
+        the runtime's write of it on the fresh data ("android: guest
+        setting captive_portal_mode = 0 (the guest's data had none)")
     bridges-check.py calls --telecom <dumpsys telecom> --after N --radio <logcat -b radio>
                            --host <kernel.log> --runtime <runtime.log> --logcat <logcat>
                            --crash <crash log> --props-before <getprop> --props <getprop>
                            --number <dialled number> --emergency <emergency number>
         the calls stage's six calls (runtime/README.md, Host bridges:
-        calls): Telecom's records after CallTC@N in order, a simulated
-        outgoing call dialling, active, disconnected; an incoming one
-        ringing, active, disconnected; an unknown caller's ringing and
-        disconnected, never active; a cancelled hand-off dialling and
+        calls): Telecom's records after CallTC@N in order (the dump's own,
+        not the earlier dumps Telecom saved after the emergency call; a
+        record's last copy), a simulated outgoing call dialling, active,
+        disconnected; an incoming one ringing, active, disconnected; an
+        unknown caller's ringing and disconnected, never active; a cancelled hand-off dialling and
         disconnected, never active; a connected hand-off dialling, active,
         disconnected; the emergency call disconnected, never active; the
         radio log's call lists with the outgoing call DIALING, ALERTING,
@@ -191,9 +200,9 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         whether Android validated the network (VALIDATED), checked with
         --want-validated (wifi-validated), and with --captive-mode the
         guest's captive_portal_mode 0 (wifi-validated)
-    bridges-check.py validated <dumpsys connectivity>
-        exit status 0 when a connected Wi-Fi network has VALIDATED, else 1
-        (quiet: the boot test's wait)
+    bridges-check.py validated [--cellular] <dumpsys connectivity>
+        exit status 0 when a connected Wi-Fi network (with --cellular, a
+        cellular one) has VALIDATED, else 1 (quiet: the boot test's wait)
     bridges-check.py offs <runtime.log> [--at-end <what>]...
         the first run ended (its runtime's "stopped"), every host camera,
         location and sensor it turned on was off by then (by the guest, or
@@ -794,7 +803,7 @@ def check_cellular(a) -> int:
     elif default != nid:
         problems.append(f"the default network is {default}, not the cellular {nid}")
     else:
-        found.append(f"the cellular network {nid} the default (the guest's Wi-Fi off)")
+        found.append(f"the cellular network {nid} the default (no Wi-Fi network)")
     ping = read_text(a.dns)
     m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
     if not m or m.group(2) != "10.0.2.2":
@@ -865,6 +874,31 @@ def check_cellular(a) -> int:
             problems.append(f"{proc}: died x{dead}, ANR x{anrs}")
     if re.search(r"Process: com\.android\.phone\b", crash):
         problems.append("the crash log has a crash of com.android.phone")
+    # cellular-validated: Android's validation off (the runtime's
+    # captive_portal_mode 0 for the host's network), so the mobile data
+    # validates whether or not Google answers
+    if a.validated:
+        nets = [n for n in cellular_networks(read_text(a.validated))[1] if "CONNECTED" in n]
+        if not nets:
+            problems.append("cellular-validated: no connected cellular network")
+        elif "VALIDATED" in capabilities(nets[0]):
+            found.append("cellular-validated: the cellular network VALIDATED")
+        else:
+            caps = capabilities(nets[0])
+            extra = " (PARTIAL_CONNECTIVITY)" if "PARTIAL_CONNECTIVITY" in caps else ""
+            problems.append(f"cellular-validated: the cellular network is not VALIDATED{extra}")
+    if a.captive_mode:
+        mode = read_text(a.captive_mode).strip()
+        if mode == "0":
+            found.append("cellular-validated: the guest's captive_portal_mode is 0")
+        else:
+            problems.append(f"cellular-validated: the guest's captive_portal_mode is {mode[:40]!r}, not 0")
+    if a.runtime:
+        line = "android: guest setting captive_portal_mode = 0 (the guest's data had none)"
+        if re.search(r"^van-rt: " + re.escape(line) + "$", read_text(a.runtime), re.M):
+            found.append("cellular-validated: the runtime wrote captive_portal_mode 0 (the guest's data had none)")
+        else:
+            problems.append("cellular-validated: the runtime did not write captive_portal_mode 0 on the fresh data")
     for p in problems:
         say(f"FAIL: {p}")
     if problems:
@@ -878,14 +912,31 @@ def check_cellular(a) -> int:
 def telecom_records(text: str) -> list[dict]:
     """dumpsys telecom's call records (Historical Events): each CallTC@<n>
     with its direction (MO, MT) and its events in order, a disconnect's
-    cause code"""
-    records: list[dict] = []
+    cause code; one per number (its last record: the dump's own list comes
+    after any copy), in the numbers' order. The earlier dumps Telecom keeps
+    after an emergency call (EmergencyCallDiagnosticLogger's "PERSISTED
+    DIAGNOSTIC DATA FROM DROP BOX", each with Historical Events of its own
+    that end where the saved copy was cut) are left out: the block ends at
+    its END OF line or at a line indented less than its header"""
+    records: dict[int, dict] = {}
     cur: dict | None = None
+    saved: int | None = None  # the saved dumps' header's indentation, in that block
     for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if saved is not None:
+            if line.strip() == "END OF PERSISTED DIAGNOSTIC DATA FROM DROP BOX":
+                saved = None
+                continue
+            if not line.strip() or indent >= saved:
+                continue
+            saved = None
+        if line.strip() == "PERSISTED DIAGNOSTIC DATA FROM DROP BOX":
+            saved, cur = indent, None
+            continue
         m = re.match(r"\s*CallTC@(\d+) \[[^]]*\]\((MO|MT) - ", line)
         if m:
             cur = {"n": int(m.group(1)), "dir": m.group(2), "events": [], "code": None}
-            records.append(cur)
+            records[cur["n"]] = cur
             continue
         if cur is None:
             continue
@@ -897,7 +948,7 @@ def telecom_records(text: str) -> list[dict]:
                 cur["code"] = c.group(1) if c else None
         elif re.match(r"\S", line):
             cur = None
-    return records
+    return sorted(records.values(), key=lambda r: r["n"])
 
 
 def radio_call_states(text: str) -> list[list[str]]:
@@ -1712,8 +1763,8 @@ def check_wifi(a) -> int:
     return rc
 
 
-def check_validated(path: str) -> int:
-    _, nets = wifi_network(read_text(path))
+def check_validated(path: str, cellular: bool = False) -> int:
+    _, nets = (cellular_networks if cellular else wifi_network)(read_text(path))
     return 0 if any("CONNECTED" in n and "VALIDATED" in capabilities(n) for n in nets) else 1
 
 
@@ -2368,6 +2419,9 @@ def main() -> int:
                  "--radio", "--sms", "--logcat", "--crash", "--props-before"):
         p.add_argument(name, required=True)
     p.add_argument("--external")
+    p.add_argument("--validated")
+    p.add_argument("--captive-mode")
+    p.add_argument("--runtime")
     p = sub.add_parser("calls")
     for name in ("--telecom", "--radio", "--host", "--runtime", "--logcat", "--crash", "--props-before", "--props",
                  "--number", "--emergency"):
@@ -2406,6 +2460,7 @@ def main() -> int:
     p.add_argument("--captive-mode")
     p = sub.add_parser("validated")
     p.add_argument("dumpsys")
+    p.add_argument("--cellular", action="store_true")
     p = sub.add_parser("offs")
     p.add_argument("runtime_log")
     p.add_argument("--at-end", action="append", default=[])
@@ -2595,7 +2650,7 @@ def main() -> int:
         if a.op == "wifi":
             return check_wifi(a)
         if a.op == "validated":
-            return check_validated(a.dumpsys)
+            return check_validated(a.dumpsys, a.cellular)
         return check_health(a.logcat, a.crash, a.windows, a.props, a.busy)
     except Usage as e:
         print(f"bridges-check: {e}", file=sys.stderr)
