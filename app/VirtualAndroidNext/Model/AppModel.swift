@@ -50,7 +50,11 @@ final class AppModel: ObservableObject {
 
     let paths: AppPaths
     let profiles: ProfileSet?
+    /// Why the profiles were not loaded, in the user's language (the
+    /// images library's words on a line of their own); nil when they were
     let profilesError: String?
+    /// The same in English (the session log)
+    let profilesReason: String?
     /// The launch arguments of this run (Debug builds)
     let arguments: LaunchOptions
     let downloads: DownloadManager
@@ -73,18 +77,22 @@ final class AppModel: ObservableObject {
         self.arguments = launchOptions
         var profiles: ProfileSet?
         var profilesError: String?
+        var profilesReason: String?
         if let dir = profilesDirectory {
             do {
                 profiles = try ProfileSet(directory: dir)
             } catch {
                 profilesError = error.localizedDescription
+                profilesReason = Self.englishReason(error)
             }
         } else {
             profilesError = String(localized: "the app bundle has no profiles directory",
                                    comment: "Why the profiles are missing")
+            profilesReason = "the app bundle has no profiles directory"  // i18n-verbatim: the session log
         }
         self.profiles = profiles
         self.profilesError = profilesError
+        self.profilesReason = profilesReason
         var createError: String?
         do {
             try paths.create()
@@ -398,7 +406,24 @@ final class AppModel: ObservableObject {
         if bootPlanImage != image.id {
             bootPlanImage = image.id
             bootPlan = preparing.contains(image.id) ? .preparing(0) : .none
+            bootPlanReason = nil
         }
+    }
+
+    /// A failure's words in English, for the session log: the images
+    /// library's own, boot.json's format, else the error's domain, code,
+    /// file and debug description (its localizedDescription is in the
+    /// user's language)
+    nonisolated static func englishReason(_ error: Error) -> String {
+        if let e = error as? ImagesError { return e.message }
+        if let e = error as? BootPlan.FormatError {
+            return "boot.json format \(e.format) is not supported (expected \(BootPlan.supportedFormat))"  // i18n-verbatim: the session log
+        }
+        let e = error as NSError
+        var words = "\(e.domain) error \(e.code)"  // i18n-verbatim: the session log
+        if let path = e.userInfo[NSFilePathErrorKey] as? String { words += " (\(path))" }
+        if let debug = e.userInfo[NSDebugDescriptionErrorKey] as? String, !debug.isEmpty { words += ": " + debug }
+        return words
     }
 
     /// Writes the boot inputs of the image's instance (images `prepare`) and
@@ -409,12 +434,14 @@ final class AppModel: ObservableObject {
             let reason = profilesError ?? String(localized: "unknown error", comment: "An error without a reason")
             bootPlan = .failed(String(localized: "No profiles: \(reason)",
                                       comment: "Prepare error; the reason"))
-            bootPlanReason = "no profiles: \(profilesError ?? "unknown error")"  // i18n-verbatim: the session log
+            bootPlanReason = "no profiles: \(profilesReason ?? "unknown error")"  // i18n-verbatim: the session log
             return
         }
         let id = image.id
         bootPlanImage = id
         if preparing.contains(id) {
+            // that run's words once it ends, none of an earlier one's
+            bootPlanReason = nil
             if case .preparing = bootPlan {} else { bootPlan = .preparing(0) }
             return
         }
@@ -454,7 +481,7 @@ final class AppModel: ObservableObject {
         case .success(let (plan, json)):
             bootPlan = .ready(plan, bootJSON: json)
         case .failure(let error):
-            bootPlanReason = (error as? ImagesError)?.message ?? error.localizedDescription
+            bootPlanReason = Self.englishReason(error)
             bootPlan = .failed(LaunchOptionNotes.failure(error.localizedDescription, settings: current,
                                                          apiMajor: image.apiMajor))
         }

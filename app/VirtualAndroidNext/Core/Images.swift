@@ -28,7 +28,8 @@ struct ImagesError: Error, LocalizedError, Equatable {
             String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
         if message.isEmpty {
-            message = String(localized: "images library error \(err.code)", comment: "Error without a message; its code")
+            // the library's words are English (the title says it in the user's language)
+            message = "images library error \(err.code)"  // i18n-verbatim: the library's words
         }
     }
 }

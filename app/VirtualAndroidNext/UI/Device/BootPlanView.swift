@@ -243,11 +243,18 @@ struct BootPlanSections: View {
         n > 0 ? Text("\(n) bytes", comment: "Boot plan: a length in bytes") : Text("none")
     }
 
+    /// A console port: the kernel's console or a port, by its name (the
+    /// device's, data) when it has one
     static func describe(_ port: BootPlan.ConsolePort) -> String {
         switch (port.console, port.name.isEmpty) {
-        case (true, true): return "console"
-        case (true, false): return "console \(port.name)"
-        case (false, _): return port.name.isEmpty ? "port" : port.name
+        case (true, true):
+            return String(localized: "console", comment: "Boot plan: the console port of the kernel's console")
+        case (true, false):
+            return String(localized: "console \(port.name)",
+                          comment: "Boot plan: the console port of the kernel's console; the port's name")
+        case (false, _):
+            return port.name.isEmpty ? String(localized: "port", comment: "Boot plan: a console port without a name")
+                : port.name
         }
     }
 

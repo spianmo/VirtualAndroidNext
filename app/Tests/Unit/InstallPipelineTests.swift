@@ -367,6 +367,46 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertNil(again.androidboot["androidboot.verifiedbootstate"])
     }
 
+    /// A prepare without profiles: the message the Device tab shows in the
+    /// user's language (the kind's title, the library's words on their own
+    /// line), the reason in the session log the images library's English
+    /// alone (GuestPrepareError.english)
+    func testAPrepareWithoutProfilesKeepsTheLibrarysEnglish() async throws {
+        let s = try await setup()
+        let installed = try installDirect(s)
+        let missing = s.root.appendingPathComponent("no-profiles", isDirectory: true)
+        let model = AppModel(paths: s.model.paths, profilesDirectory: missing,
+                             launchOptions: LaunchOptions(dataRoot: s.root))
+        XCTAssertNil(model.profiles)
+        let reason = try XCTUnwrap(model.profilesReason)
+        XCTAssertTrue(reason.hasPrefix("profile directory ") && reason.hasSuffix(" does not exist"), reason)
+        XCTAssertEqual(model.profilesError?.components(separatedBy: "\n"),
+                       ["The app's profile for this image is missing or not valid.", reason])
+        await model.prepareBootPlan(for: installed)
+        guard case .failed = model.bootPlan else { return XCTFail("boot plan: \(model.bootPlan)") }
+        XCTAssertEqual(model.bootPlanReason, "no profiles: " + reason)
+
+        let none = AppModel(paths: s.model.paths, profilesDirectory: nil, launchOptions: LaunchOptions(dataRoot: s.root))
+        await none.prepareBootPlan(for: installed)
+        XCTAssertEqual(none.bootPlanReason, "no profiles: the app bundle has no profiles directory")
+    }
+
+    /// A failure's English for the session log: the images library's
+    /// words, boot.json's format, another error's domain, code, file and
+    /// debug description
+    func testTheEnglishReasonsOfAPreparesFailures() throws {
+        XCTAssertEqual(AppModel.englishReason(ImagesError(code: 1, message: "skin 'large' is not WxH")),
+                       "skin 'large' is not WxH")
+        XCTAssertEqual(AppModel.englishReason(BootPlan.FormatError(format: 3)),
+                       "boot.json format 3 is not supported (expected \(BootPlan.supportedFormat))")
+        XCTAssertEqual(AppModel.englishReason(CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: "/i/boot.json"])),
+                       "NSCocoaErrorDomain error 260 (/i/boot.json)")
+        XCTAssertThrowsError(try BootPlan.decode(Data("{".utf8))) { error in
+            let words = AppModel.englishReason(error)
+            XCTAssertTrue(words.contains(" error ") && words.contains("not valid JSON"), words)
+        }
+    }
+
     /// Only format 2 is read; another format fails with FormatError before
     /// its keys are looked at, a missing key with a decoding error.
     func testBootPlanReadsOnlyFormat2() async throws {

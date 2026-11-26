@@ -41,33 +41,24 @@ extension ImagesError {
         let m = message
         func has(_ words: String...) -> Bool { words.contains { m.contains($0) } }
         func starts(_ prefixes: String...) -> Bool { prefixes.contains { m.hasPrefix($0) } }
-        // i18n-verbatim: the library's words, matched
         if has("No space left on device", "Disk quota exceeded") { return .noSpace }
-        // i18n-verbatim: the library's words, matched
         if has("out of memory") { return .memory }
-        // i18n-verbatim: the library's words, matched
         if starts("the image is not supported") { return .unsupported }
-        // i18n-verbatim: the library's words, matched
-        if has(": SHA-1 ", "CRC-32 mismatch", "size mismatch", "truncated", "corrupt", ": size ", "inflate failed",
-               "more data than the declared size") { return .damaged }
-        // i18n-verbatim: the library's words, matched
+        if has(": SHA-1 ", "CRC-32 mismatch", "checksum mismatch", "size mismatch", "truncated", "corrupt", ": size ",
+               "inflate failed", "more data than the declared size") { return .damaged }
         if has("not a zip file", "zip files are not supported", "zip64", "central directory", "encrypted entry",
                "unsupported compression method", "no source.properties", "has no system.img",
                "unsafe path in archive", "symbolic link in archive") { return .notArchive }
-        // i18n-verbatim: the library's words, matched
         if m.hasSuffix(" is already installed") { return .installed }
-        // i18n-verbatim: the library's words, matched
+        // the profiles' before a missing file's ("profile directory <dir> does not exist")
+        if starts("profile ") || m == "no profiles loaded" { return .profile }
         if m.hasSuffix(" does not exist") || m == "no such image" || has("is not an installed image") {
             return .missing
         }
-        // i18n-verbatim: the library's words, matched
-        if starts("profile ") || m == "no profiles loaded" { return .profile }
-        // i18n-verbatim: the library's words, matched
         if starts("skin '", "LCD density must", "RAM must be at least", "vsync must be", "serial number must",
                   "SELinux mode '", "hw_timeout_multiplier must", "debug property '", "kernel command line") {
             return .settings
         }
-        // i18n-verbatim: the library's words, matched
         if starts("cannot open", "cannot stat", "cannot read", "cannot write", "cannot create", "cannot resize",
                   "cannot sync", "cannot close") { return .files }
         return .other

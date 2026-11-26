@@ -92,7 +92,7 @@ struct ImageDetailView: View {
             }
             Section("Licence") {
                 row("Licence", image.licenseID, mono: true)
-                if let warning = Images.licenseWarning(image.licenseID) {
+                if let warning = LicenseWarning.text(image.licenseID) {
                     Text(verbatim: warning).font(.footnote).foregroundStyle(Theme.warning)
                 }
                 Button("Read the licence") { showLicense = true }
@@ -121,8 +121,15 @@ struct ImageDetailView: View {
         }
     }
 
+    /// The SDK repository's channel (0 stable .. 3 canary) in the user's language
     private func channelName(_ i: Int) -> String {
-        ["stable", "beta", "dev", "canary"].indices.contains(i) ? ["stable", "beta", "dev", "canary"][i] : "?"
+        switch i {
+        case 0: String(localized: "stable", comment: "The SDK repository's channel 0")
+        case 1: String(localized: "beta", comment: "The SDK repository's channel 1")
+        case 2: String(localized: "dev", comment: "The SDK repository's channel 2")
+        case 3: String(localized: "canary", comment: "The SDK repository's channel 3")
+        default: "?"
+        }
     }
 }
 

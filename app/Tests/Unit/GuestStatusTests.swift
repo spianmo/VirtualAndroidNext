@@ -10,7 +10,7 @@
 // (each kind's title in both languages, the reason as the detail line, a
 // reason of no known kind under the general title), the app's own kinds
 // without a detail, the session log's English; the images library's
-// errors likewise.
+// errors likewise, and the licences' warnings.
 import Foundation
 import XCTest
 
@@ -175,6 +175,8 @@ final class GuestStatusTests: XCTestCase {
             (argument, "no such image", .missing),
             (argument, "/store/y is not an installed image", .missing),
             (failed, "profile api37 is not in /profiles", .profile),
+            (failed, "profile directory /app/profiles does not exist", .profile),
+            (failed, "bootconfig: checksum mismatch", .damaged),
             (failed, "LCD density must be 72..1280 dpi", .settings),
             (failed, "skin '1080' is not WxH", .settings),
             (failed, "cannot open /store/x: Permission denied", .files),
@@ -203,5 +205,34 @@ final class GuestStatusTests: XCTestCase {
         XCTAssertEqual(cancelled.kind, .cancelled)
         XCTAssertNil(cancelled.detail)
         XCTAssertEqual(cancelled.text(bundle: zhB, locale: zh), "已取消。")
+    }
+
+    /// The licences' warnings in the app's words, in the kinds the images
+    /// library tells apart (its English the library's own words)
+    func testTheLicenceWarningsInTheirKinds() throws {
+        let enB = try lproj("en"), zhB = try lproj("zh-Hans")
+        XCTAssertNil(LicenseWarning.kind("android-sdk-license"), "the plain SDK licence: no warning")
+        XCTAssertNil(LicenseWarning.text("android-sdk-license", bundle: zhB, locale: zh))
+        let cases: [(String, LicenseWarning.Kind)] = [
+            ("android-sdk-arm-dbt-license", .armDBT),
+            ("android-sdk-preview-license", .preview),
+            ("intel-android-extra-license", .other),
+        ]
+        var texts: Set<String> = []
+        for (id, kind) in cases {
+            XCTAssertNotNil(Images.licenseWarning(id), "the library warns of \(id)")
+            XCTAssertEqual(LicenseWarning.kind(id), kind, id)
+            let english = try XCTUnwrap(LicenseWarning.text(id, bundle: enB, locale: en))
+            let chinese = try XCTUnwrap(LicenseWarning.text(id, bundle: zhB, locale: zh))
+            XCTAssertFalse(isChinese(english), english)
+            XCTAssertTrue(isChinese(chinese), chinese)
+            texts.insert(english)
+        }
+        XCTAssertEqual(texts.count, cases.count, "a warning of its own for each kind")
+        for id in ["android-sdk-arm-dbt-license", "android-sdk-preview-license"] {
+            XCTAssertEqual(LicenseWarning.text(id, bundle: enB, locale: en), Images.licenseWarning(id))
+        }
+        XCTAssertTrue(try XCTUnwrap(LicenseWarning.text("intel-android-extra-license", bundle: zhB, locale: zh))
+            .contains("intel-android-extra-license"), "another licence's warning names it")
     }
 }

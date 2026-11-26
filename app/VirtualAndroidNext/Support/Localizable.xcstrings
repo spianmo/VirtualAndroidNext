@@ -3829,6 +3829,17 @@
         }
       }
     },
+    "Packages the images library skipped:" : {
+      "comment" : "Catalog problems; the library's reasons follow, one per package",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像库跳过的软件包："
+          }
+        }
+      }
+    },
     "Paste the clipboard" : {
       "comment" : "Types this device's copied text into Android",
       "extractionState" : "manual",
@@ -4077,13 +4088,13 @@
         }
       }
     },
-    "Profiles not loaded (%@); support tiers are unknown." : {
-      "comment" : "The reason the profiles were not loaded",
+    "Profiles not loaded; support tiers are unknown." : {
+      "comment" : "The profiles' failure; its reason follows",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未载入配置（%@）；支持等级未知。"
+            "value" : "未载入配置；支持等级未知。"
           }
         }
       }
@@ -5803,6 +5814,17 @@
         }
       }
     },
+    "This image is licensed under the Android SDK licence with clause 4.7 (Arm dynamic binary translation): ARM code may be run only for application development and debugging on x86 desktops, laptops, on-premise servers and cloud environments. Running it on a phone or tablet may fall outside these terms. The default-tag images use the plain SDK licence." : {
+      "comment" : "Licence warning of the arm-dbt licence",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此镜像采用含第 4.7 条（Arm 动态二进制翻译）的 Android SDK 许可协议：ARM 代码仅可在 x86 台式机、笔记本电脑、本地服务器和云环境中用于应用开发和调试。在手机或平板电脑上运行它可能超出这些条款。default 标签的镜像使用普通的 SDK 许可协议。"
+          }
+        }
+      }
+    },
     "This image is not supported yet." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5820,6 +5842,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不支持此镜像。"
+          }
+        }
+      }
+    },
+    "This image uses the licence %@, not the plain Android SDK licence. Read it before you accept it." : {
+      "comment" : "Licence warning; the licence's id",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此镜像使用许可协议 %@，而非普通的 Android SDK 许可协议。请在接受前阅读。"
           }
         }
       }
@@ -5852,6 +5885,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这是 Android 的预览版本，可能会变更或撤回，其许可协议也可能与正式版不同。"
+          }
+        }
+      }
+    },
+    "This is a preview image: its licence forbids loading the preview onto a mobile handset or any hardware device other than a personal computer." : {
+      "comment" : "Licence warning of a preview licence",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这是预览版镜像：其许可协议禁止将预览版加载到移动手持设备或个人电脑以外的任何硬件设备上。"
           }
         }
       }
@@ -6343,6 +6387,17 @@
         }
       }
     },
+    "beta" : {
+      "comment" : "The SDK repository's channel 1",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试版"
+          }
+        }
+      }
+    },
     "boot.json" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6381,6 +6436,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "缓存的 %1$@：%2$@"
+          }
+        }
+      }
+    },
+    "canary" : {
+      "comment" : "The SDK repository's channel 3",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canary 版"
+          }
+        }
+      }
+    },
+    "console" : {
+      "comment" : "Boot plan: the console port of the kernel's console",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制台"
+          }
+        }
+      }
+    },
+    "console %@" : {
+      "comment" : "Boot plan: the console port of the kernel's console; the port's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制台 %@"
+          }
+        }
+      }
+    },
+    "dev" : {
+      "comment" : "The SDK repository's channel 2",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开发版"
           }
         }
       }
@@ -6455,17 +6554,6 @@
         }
       }
     },
-    "images library error %d" : {
-      "comment" : "Error without a message; its code",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "镜像库错误 %d"
-          }
-        }
-      }
-    },
     "interpreter default" : {
       "comment" : "A display choice's note",
       "localizations" : {
@@ -6519,6 +6607,17 @@
         }
       }
     },
+    "port" : {
+      "comment" : "Boot plan: a console port without a name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "端口"
+          }
+        }
+      }
+    },
     "read-only" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6557,6 +6656,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已跳过站点：%@"
+          }
+        }
+      }
+    },
+    "stable" : {
+      "comment" : "The SDK repository's channel 0",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "稳定版"
           }
         }
       }

@@ -108,8 +108,17 @@ struct CatalogStatusSection: View {
                         }
                         if problems > 0 {
                             DisclosureGroup {
-                                ForEach(Array((snapshot.warnings + snapshot.skipped).enumerated()), id: \.offset) {
+                                ForEach(Array(snapshot.warnings.enumerated()), id: \.offset) {
                                     Text(verbatim: $0.element).font(.caption2)
+                                }
+                                if !snapshot.skipped.isEmpty {
+                                    // the images library's reasons (English) under the app's line
+                                    Text("Packages the images library skipped:",
+                                         comment: "Catalog problems; the library's reasons follow, one per package")
+                                        .font(.caption)
+                                    ForEach(Array(snapshot.skipped.enumerated()), id: \.offset) {
+                                        Text(verbatim: $0.element).font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
                             } label: {
                                 Text("\(problems) index problems", comment: "A count of problems in the indexes")
@@ -117,10 +126,14 @@ struct CatalogStatusSection: View {
                             .font(.footnote)
                         }
                         if let e = model.profilesError {
-                            Text("Profiles not loaded (\(e)); support tiers are unknown.",
-                                 comment: "The reason the profiles were not loaded")
-                                .font(.footnote)
-                                .foregroundStyle(Theme.danger)
+                            // the reason on its own lines (a title and the library's words)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Profiles not loaded; support tiers are unknown.",
+                                     comment: "The profiles' failure; its reason follows")
+                                    .font(.footnote)
+                                Text(verbatim: e).font(.caption2)
+                            }
+                            .foregroundStyle(Theme.danger)
                         }
                     }
                 }

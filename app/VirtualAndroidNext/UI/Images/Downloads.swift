@@ -118,7 +118,7 @@ struct JobProgressView: View {
 
 /// The licence of an image, in full, before its download. Licences that
 /// restrict where ARM code may run (arm-dbt) or forbid devices (preview)
-/// get the library's extra warning.
+/// get an extra warning (LicenseWarning: the app's words for the library's).
 struct LicenseSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -139,9 +139,8 @@ struct LicenseSheet: View {
                             .font(.footnote.monospaced())
                             .accessibilityIdentifier("license.id")
                     }
-                    if let warning = Images.licenseWarning(image.licenseID) {
+                    if let warning = LicenseWarning.text(image.licenseID) {
                         Label {
-                            // the images library's text (English)
                             Text(verbatim: warning).font(.callout)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill")
