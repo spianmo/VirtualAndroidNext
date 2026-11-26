@@ -341,11 +341,24 @@ final class DeviceSnapshotsTests: XCTestCase {
                        "Android is using the device's storage. Stop Android, wait until it has stopped and try again.")
         snapshots.problem = nil
         guest.end()
+        snapshots.stopWait = 60
+        guest.stopsItself = true
+        XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.map(\.name), ["Other running", "While running"])
+
+        // the launch actions with the session (-VANSnapshotWhileRunning):
+        // the take stops Android, the restore and the delete follow
+        XCTAssertTrue(guest.start())
+        await snapshots.runLaunchActions(take: "Launch", restore: "Launch", delete: "Launch", image: s.image,
+                                         session: guest)
+        XCTAssertEqual(guest.stops, 4)
+        XCTAssertFalse(guest.isActive)
         XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.map(\.name), ["Other running", "While running"])
 
         let log = try String(contentsOf: s.model.paths.logs(for: s.image).appendingPathComponent("snapshots.log"),
                              encoding: .utf8)
         XCTAssertTrue(log.contains("stopping Android first"), log)
+        XCTAssertTrue(log.contains("launch arguments while Android runs"), log)
+        XCTAssertTrue(log.contains("launch argument: restore \"Launch\""), log)
     }
 
     /// The refusals come before Android is stopped: too little free space
@@ -465,6 +478,9 @@ final class DeviceSnapshotsTests: XCTestCase {
         XCTAssertNil(o.snapshotRestore, "blank: none")
         XCTAssertEqual(o.snapshotDelete, "old")
         XCTAssertTrue(o.hasSnapshotActions)
+        XCTAssertFalse(o.snapshotsWhileRunning)
+        defaults.set(true, forKey: "VANSnapshotWhileRunning")
+        XCTAssertTrue(LaunchOptions.fromArguments(defaults).snapshotsWhileRunning)
     }
 
     /// The launch actions in their order: take, restore the newest of the

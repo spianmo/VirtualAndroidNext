@@ -1881,6 +1881,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
 | `-VANSnapshotTake <name>`, `-VANSnapshotRestore <name>`, `-VANSnapshotDelete <name>` | at launch, before `-VANAutoStart`'s start, on the Device tab's device, in this order: a snapshot taken with that name, the newest snapshot of that name restored, every snapshot of that name deleted (`DeviceSnapshots.runLaunchActions`; their lines in `snapshots.log`) |
+| `-VANSnapshotWhileRunning YES` | the snapshot actions once Android runs after `-VANAutoStart`'s start (up to 10 minutes), with the session: take and restore stop Android first, as the Snapshots sheet's do (a power cut) |
 | `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |

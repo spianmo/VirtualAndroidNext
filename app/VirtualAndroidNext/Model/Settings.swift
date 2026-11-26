@@ -695,6 +695,10 @@ struct LaunchOptions: Equatable, Sendable {
     var snapshotTake: String?
     var snapshotRestore: String?
     var snapshotDelete: String?
+    /// -VANSnapshotWhileRunning YES: the snapshot actions once Android runs
+    /// after -VANAutoStart's start instead (take and restore stop it, as the
+    /// Snapshots sheet's do)
+    var snapshotsWhileRunning = false
 
     var hasSnapshotActions: Bool { snapshotTake != nil || snapshotRestore != nil || snapshotDelete != nil }
 
@@ -733,6 +737,7 @@ struct LaunchOptions: Equatable, Sendable {
         o.snapshotTake = named("VANSnapshotTake")
         o.snapshotRestore = named("VANSnapshotRestore")
         o.snapshotDelete = named("VANSnapshotDelete")
+        o.snapshotsWhileRunning = defaults.bool(forKey: "VANSnapshotWhileRunning")
         return o
 #else
         return LaunchOptions()

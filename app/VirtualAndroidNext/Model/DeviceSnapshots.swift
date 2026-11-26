@@ -396,19 +396,23 @@ final class DeviceSnapshots: ObservableObject {
     }
 
     /// The launch arguments' snapshot actions (Debug builds; README.md,
-    /// Launch arguments), before the device's start: take a snapshot named
-    /// `take`, restore the newest named `restore`, delete every one named
-    /// `delete`, in this order
-    func runLaunchActions(take: String?, restore: String?, delete: String?, image: InstalledImage) async {
+    /// Launch arguments), before the device's start or, with a session,
+    /// while Android runs: take a snapshot named `take`, restore the newest
+    /// named `restore`, delete every one named `delete`, in this order
+    func runLaunchActions(take: String?, restore: String?, delete: String?, image: InstalledImage,
+                          session: (any SnapshotGuest)? = nil) async {
         let logs = paths.logs(for: image)
+        if let session {
+            Self.log("launch arguments while Android \(session.isActive ? "runs" : "is stopped")", logs: logs)
+        }
         if let take {
             Self.log("launch argument: take \"\(take)\"", logs: logs)
-            await self.take(image, name: take, session: nil)
+            await self.take(image, name: take, session: session)
         }
         if let restore {
             if let s = await reload(image).snapshots.first(where: { $0.name == restore }) {
                 Self.log("launch argument: restore \"\(restore)\" (\(s.id))", logs: logs)
-                await self.restore(image, id: s.id, session: nil)
+                await self.restore(image, id: s.id, session: session)
             } else {
                 Self.log("launch argument: no snapshot named \"\(restore)\" to restore", logs: logs)
             }

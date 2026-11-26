@@ -109,8 +109,23 @@ struct RootView: View {
             tab = .device
         }
         // -VANSnapshotTake/-Restore/-Delete (Debug): snapshot actions on the
-        // Device tab's device first, then -VANAutoStart's start
+        // Device tab's device first, then -VANAutoStart's start; with
+        // -VANSnapshotWhileRunning once Android runs after that start (up to
+        // 10 minutes), with the session (take and restore stop it)
         let o = model.launchOptions
+        if o.hasSnapshotActions, let image = model.vmImage, o.snapshotsWhileRunning {
+            tab = .device
+            autoStart()
+            Task {
+                let deadline = Date().addingTimeInterval(600)
+                while guest.phase != .running, Date() < deadline {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                await model.snapshots.runLaunchActions(take: o.snapshotTake, restore: o.snapshotRestore,
+                                                       delete: o.snapshotDelete, image: image, session: guest)
+            }
+            return
+        }
         if o.hasSnapshotActions, let image = model.vmImage {
             tab = .device
             Task {
