@@ -955,9 +955,10 @@ to the run in progress.
   engine starts, `location` no fix, `motion` `van_vm_host.sensors` 0, so
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point (and
-  the runtime does not join the Wi-Fi's saved network again; the
-  virtual SIM's mobile data stays while `cellular` is on, and with it
-  the captive portal mode: runtime/README.md, Guest settings),
+  the runtime does not join the Wi-Fi's saved network again; with
+  `cellular` on, the virtual SIM's mobile data stays, and the runtime
+  still writes the captive portal mode where the guest's data never had
+  one: runtime/README.md, Guest settings),
   `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
   "No service", the runtime's modem without a SIM),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
