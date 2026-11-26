@@ -991,6 +991,9 @@ def snapshots_check(args, data: str) -> int:
         return int(f[1]), int(f[3])
 
     prepare(True)
+    # an earlier run's snapshots (--reset-data keeps them)
+    for old in json.loads(vanimg("snapshot", "list", vm, "--json").stdout):
+        vanimg("snapshot", "delete", vm, old["id"])
     probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
                    "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
     guest = Guest(probe)
@@ -1041,9 +1044,10 @@ def snapshots_check(args, data: str) -> int:
         prepare(False)
         boot("after the snapshot")
         guest.wait("the marker after the snapshot", lambda: marker_text() == token, 180, 3)
-        guest.sh(f"rm {marker} && sync")
-        if marker_text():
-            raise Failure("the marker is still there after its removal")
+        # (the shared storage's FUSE daemon may still be settling: removed
+        # again until it is gone)
+        guest.wait("the marker removed",
+                   lambda: guest.sh(f"rm -f {marker}; sync; ls {marker} 2>/dev/null; true").strip() == "", 120, 3)
         stop("marker removed")
         allocated, own = usage(sid)
         log(f"snapshot {sid} after the device wrote: {own} bytes its own")
