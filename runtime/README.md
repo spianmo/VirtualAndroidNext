@@ -1728,7 +1728,11 @@ builds `android/helpers/notifications/` (its manifest, its two labels in
 `res/values` and `res/values-zh-rCN`, its Java sources) with a JDK's
 javac (`--release 11` against the SDK's platform 36) and the Android SDK's
 build-tools (d8 `--release --min-api 28`, aapt2, zipalign, apksigner),
-every entry stored at a fixed time, signs it with APK Signature Scheme v2
+javac's classes first checked against the platform's
+`data/api-versions.xml` (`api_problems()`: each reference to an API above
+API 28 sits in a method that compares `Build.VERSION.SDK_INT` with that
+level or a higher one, a lambda's also in a method that makes it; none
+to a removed or non-public API), every entry stored at a fixed time, signs it with APK Signature Scheme v2
 alone with AOSP's public test key "testkey" (`build/target/product/security`,
 its two files pinned by SHA-256: one key every build machine fetches, so
 builds agree; an app that is not an overlay may have any key) and writes
@@ -1745,7 +1749,15 @@ against Python's SHA-256, the ids sent against a model of the worker's
 cache of 32 (each id a post names is there), an image's frame, the icons
 drawn (none given as a URI) and the writer's queue (8 MiB or 4096 frames
 at most, in order); and that `kMaxImage` and `kImageCache` agree with the
-Java side; skipped without a JDK (the build server has none). The drawing and encoding are the bridges
+Java side; skipped without a JDK (the build server has none).
+`runtime-notification-helper-api` (tooling) compiles the helper's sources
+against the SDK's platform 36 or later and runs `api_problems()` on
+them (none) and on probes it must fail (API 30's
+`getMessagesFromBundleArray` unchecked or checked against 29, a newer
+class, field, method reference and inherited method) or pass (checked,
+in a lambda made under the check, API 28's), and checks that
+`ImageRules`' Icon types are `android.jar`'s; skipped without a JDK or
+the platform (the build server has neither). The drawing and encoding are the bridges
 test's notifications stage's.
 `runtime-notification-helper` (tooling) checks that the `.inc` is the
 generator's output of the current sources, the APK's stored entries and

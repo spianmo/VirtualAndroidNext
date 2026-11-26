@@ -778,6 +778,12 @@ van_add_python_test(NAME runtime-notification-helper SUITE tooling TIMEOUT 60
 van_add_python_test(NAME runtime-notification-images SUITE tooling TIMEOUT 120
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notification_images.py" SKIP_RETURN_CODE 77)
 
+# The helper's API levels (build-helper.py's api_problems(): each API above
+# its minimum, 28, behind an SDK_INT check) on its sources and on probes that
+# fail it; skipped without a JDK or the Android SDK's platform 36 or later
+van_add_python_test(NAME runtime-notification-helper-api SUITE tooling TIMEOUT 300
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notification_helper_api.py" SKIP_RETURN_CODE 77)
+
 # The bridges boot test's checks (tests/bridges/bridges-check.py) on
 # synthetic captures of the guest's tools, each also failing
 van_add_python_test(NAME runtime-bridges-check SUITE tooling TIMEOUT 120
