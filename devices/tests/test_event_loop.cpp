@@ -141,6 +141,44 @@ TEST(timer_without_scheduler_is_inert)
     t.cancel();
 }
 
+TEST(pause_holds_tasks_and_timers_until_resume)
+{
+    ManualClock clock;
+    EventLoop loop(clock);
+    std::atomic<int> ran{0};
+    std::atomic<bool> fired{false};
+    // a task that runs while the pause is asked for completes
+    std::atomic<bool> in_task{false}, release{false};
+    loop.post([&] {
+        in_task = true;
+        while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ran++;
+    });
+    CHECK(eventually([&] { return in_task.load(); }));
+    loop.pause();
+    CHECK(loop.paused());
+    loop.pause();  // idempotent
+    release = true;
+    CHECK(eventually([&] { return ran.load() == 1; }));
+    // held: posts and a due timer wait
+    for (int i = 0; i < 10; i++) loop.post([&] { ran++; });
+    loop.schedule_at(5, [&] { fired = true; });
+    clock.now = 1000;
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    CHECK(ran.load() == 1);
+    CHECK(!fired.load());
+    // the resume runs what was kept, the due timer included
+    loop.resume();
+    CHECK(!loop.paused());
+    CHECK(eventually([&] { return ran.load() == 11 && fired.load(); }));
+    // a held loop still stops (its work is dropped)
+    loop.pause();
+    std::atomic<bool> late{false};
+    loop.post([&] { late = true; });
+    loop.stop();
+    CHECK(!late.load());
+}
+
 TEST(stop_drops_pending_work)
 {
     HostClock clock;

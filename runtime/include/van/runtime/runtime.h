@@ -135,6 +135,18 @@ public:
     // The adb forward's port (option adb.forward), 0 without one
     uint16_t adb_port() const;
 
+    // The guest is paused (its kernel's vCPUs parked: van_vm_pause()):
+    // the device loops hold (the queues' work, the models' timers, the
+    // pipe services' timers, the sound card's pacing), keeping what is
+    // posted and armed for the resume, and their threads wait without
+    // waking up. The host's ends that are not loops (the adb forward, the
+    // network backends, the console sinks) go on: what reaches the guest
+    // meanwhile waits in its queues. No-op before start() and after
+    // stop(); idempotent. Any thread (under current_lock(), shared).
+    void pause();
+    void resume();
+    bool paused() const { return paused_.load(std::memory_order_acquire); }
+
     const Config& config() const { return config_; }
     UserMode mode() const { return mode_; }
     devices::GuestMemory& memory() { return memory_; }
@@ -231,6 +243,7 @@ private:
     std::unique_ptr<WorkingSet> working_set_;
     bool started_ = false;
     bool stopped_ = false;
+    std::atomic<bool> paused_{false};
 };
 
 // The signal mask of a host thread (start_host_thread(), the loops, the

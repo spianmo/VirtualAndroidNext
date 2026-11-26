@@ -339,6 +339,38 @@ TEST(adb_forward_on_a_free_port_logs_it)
     rt->stop();
 }
 
+TEST(pause_holds_the_device_loops)
+{
+    // the guest paused: the models' loop runs nothing until the resume,
+    // keeps what was posted, and a held runtime still stops
+    FakeRam ram;
+    std::string err;
+    auto rt = Runtime::create(test_config(), RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    rt->pause();  // before start(): nothing to hold
+    CHECK(!rt->paused());
+    REQUIRE(rt->start(&err));
+    std::atomic<int> ran{0};
+    rt->loop().post([&] { ran++; });
+    for (int i = 0; i < 500 && ran.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(ran.load(), 1);
+    rt->pause();
+    CHECK(rt->paused());
+    rt->loop().post([&] { ran++; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_EQ(ran.load(), 1);
+    rt->resume();
+    CHECK(!rt->paused());
+    for (int i = 0; i < 500 && ran.load() == 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(ran.load(), 2);
+    rt->pause();
+    rt->loop().post([&] { ran++; });
+    rt->stop();
+    CHECK_EQ(ran.load(), 2);
+    rt->resume();
+}
+
 TEST(board_on_fake_ram)
 {
     FakeRam ram;

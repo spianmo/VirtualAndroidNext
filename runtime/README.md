@@ -144,6 +144,15 @@ frames).
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
   `stop`, forwards, the network backends, the loops, then the board (and
   the Wi-Fi radio after it, which logs its counts), then disk flushes.
+- `Runtime::pause()` and `resume()` (the in-process guest's pause, with
+  its kernel's vCPUs parked): the three device loops (`van-virtio`,
+  `van-devices` with the pipe services' timers, the sound card's) hold,
+  keeping what is posted and armed for the resume, and their threads
+  wait without waking up (`runtime: paused: the device loops hold`); the
+  host's ends that are no loops (the adb forward, the network backends,
+  the console sinks, the stdin pump) go on, and what they pass to the
+  guest meanwhile waits in its queues. A held runtime stops as one that
+  runs.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`

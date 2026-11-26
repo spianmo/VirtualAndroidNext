@@ -37,6 +37,27 @@ bool EventLoop::started() const
 
 EventLoop::~EventLoop() { stop(); }
 
+void EventLoop::pause()
+{
+    std::lock_guard lock(mutex_);
+    paused_ = true;
+}
+
+void EventLoop::resume()
+{
+    {
+        std::lock_guard lock(mutex_);
+        paused_ = false;
+    }
+    wake_.notify_all();
+}
+
+bool EventLoop::paused() const
+{
+    std::lock_guard lock(mutex_);
+    return paused_;
+}
+
 void EventLoop::post(std::function<void()> task)
 {
     {
@@ -81,6 +102,11 @@ void EventLoop::run()
 {
     std::unique_lock lock(mutex_);
     while (!stopping_) {
+        if (paused_) {
+            // held: no wake-up until the resume or the stop
+            wake_.wait(lock, [this] { return stopping_ || !paused_; });
+            continue;
+        }
         if (!tasks_.empty()) {
             auto task = std::move(tasks_.front());
             tasks_.pop_front();

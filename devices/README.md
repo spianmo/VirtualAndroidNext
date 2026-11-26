@@ -482,6 +482,12 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
   example `EventLoop::stop()`) before destroying the board is allowed.
 - `Timer::arm*`/`disarm` never wait; `Timer::cancel()` and destruction wait
   for a running callback, so never call them with a lock the callback takes.
+- `EventLoop::pause()` holds a loop (the embedder's guest is paused): after
+  the task or callback that runs, none runs until `resume()` and its
+  thread waits without waking up; what is posted and armed meanwhile is
+  kept, and a deadline that passed runs at the resume, as after a
+  suspension of the process, which the models take (the sound card's
+  pacing starts again without a burst). `stop()` stops a held loop.
 - Waits in destructors are bounded: a timer callback, transport task or
   host call still running after 10 s aborts the process (as
   `EventLoop::stop()` does) rather than letting it run on freed memory.
