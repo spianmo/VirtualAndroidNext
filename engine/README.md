@@ -84,8 +84,9 @@ the generators, never their output.
   accesses, blocks invalidated, cache evictions, blocks copied from another
   address space (`blocks_cloned`), links patched at publication, unresolved
   links taken, address space switches, indirect misses whose target was
-  translated already, address space selections without a TLB bank and
-  precompiled translations; profiling
+  translated already, address space selections without a TLB bank,
+  dispatcher lookups that found a published block without the engine mutex
+  (`blocks_found_unlocked`) and precompiled translations; profiling
   engines also count the time spent translating (`translate_ns`). A vCPU
   counts the blocks invalidated in the address space it has selected, so
   a block of a space several vCPUs have selected counts on each;
@@ -171,7 +172,9 @@ the generators, never their output.
   it first drops every translation of the address spaces used least
   recently (selected or left by a vCPU; those no vCPU has selected first,
   the translating vCPU's own last) until the cache holds at most three
-  quarters of the budget (`cache_evictions` counts them).
+  quarters of the budget (`cache_evictions` counts them). A space no vCPU
+  has selected is unpublished whole and retired in one generation, its
+  blocks' links left as they are (they lead only to each other).
 
 ### Translation, chaining, threading
 
@@ -205,12 +208,19 @@ the generators, never their output.
 - The fault PC comes from a per-block map from instruction to stream word,
   so fused and multi-word entries need no special cases.
 - Threading: a vCPU runs on one thread at a time; several vCPUs may run the
-  same address space at once. Block lookup, publication and link patching
-  hold the engine mutex (a run's first block found in the target table
-  excepted); translation, provider calls and freeing retired blocks run
-  without it; a link that several vCPUs resolve is patched once. A
-  contended engine mutex spins a bounded while (128 tries) before its
-  thread sleeps.
+  same address space at once. Publication, kills and link patching hold the
+  engine mutex; the dispatcher looks a block up without it (the block maps
+  are open-addressing tables of atomic pointers that changes under the
+  mutex keep readable: a lookup may miss a block a concurrent deletion
+  moves, never returns one unpublished before its last quiescent point, and
+  a replaced table is retired like a block). A published live block found
+  that way is entered at once; the link that led there is patched and the
+  target table entered only if the mutex is free (a later pass does it
+  otherwise). A new block takes the mutex once, to be published or copied
+  (the copy source is looked up without it first). Translation, provider
+  calls and freeing retired blocks run without it; a link that several
+  vCPUs resolve is patched once. A contended engine mutex spins a bounded
+  while (128 tries) before its thread sleeps.
   - IC IVAU on any vCPU and `van_engine_invalidate_code()` from any thread
     may run while vCPUs run; those stop using the dropped translations at
     their next block transition (an ISB always ends a block).
@@ -234,22 +244,26 @@ the generators, never their output.
     a bank of (device memory unmapped without a page table change), while
     it is not inside `van_run` (its own thread between runs). The count of
     full flushes, which other threads make too, is atomic.
-- Reclamation: a killed block is retired and freed once every vCPU inside
-  `van_run` has passed a quiescent point since; a vCPU passes one (under
-  the mutex) whenever it selects a block to enter, and then clears its own
-  return ring if anything was retired. A run that starts at a block of the
-  target table passes one without the mutex: it marks itself running, then
-  reads the retire generation (both sequentially consistent, so a
-  concurrent free either saw it running or freed only what it can no
-  longer reach) and clears its ring if the generation moved. Only the
-  owner writes a vCPU's ring.
+- Reclamation: a killed block is retired (after it is unpublished from
+  every structure a vCPU reads without the mutex) and freed once every vCPU
+  inside `van_run` has passed a quiescent point since; a vCPU passes one
+  whenever it selects a block to enter, and then clears its own return ring
+  if anything was retired. Without the mutex (a run's first block, a block
+  found without it) it marks itself running, then reads the retire
+  generation (both sequentially consistent, so a concurrent free either saw
+  it running or freed only what it can no longer reach), checks again that
+  the block it enters is live, and clears its ring if the generation
+  moved. Only the owner writes a vCPU's ring. The blocks of a destroyed
+  address space are freed the same way.
   A vCPU that runs chained blocks without returning to the dispatcher
   delays freeing, not correctness. At the end of a run a vCPU frees what it
   held back only if the mutex is free (else the next quiescent point of
   any vCPU does).
 - Interleaving points (`VAN_TEST_POINT` in `src/internal.h`): around a
-  translation's read of the code and its publication, and around IC IVAU's
-  kill. Only `van_engine_hooked`, a test library built from the same sources
+  translation's read of the code and its publication, around IC IVAU's
+  kill, and in the dispatcher's lookup without the mutex (between its read
+  of the block table and the probe, and between a block found live and the
+  read of the retire generation). Only `van_engine_hooked`, a test library built from the same sources
   with `VAN_ENGINE_TEST_HOOKS`, calls a hook there; `engine-code-race` and
   `engine-code-stress-jitter` link it.
 
@@ -509,7 +523,7 @@ Benchmarks: configure with `--preset host-release -B .build/engine-rel`, then
 | `engine-atomic-stress` | unit | 8 threads, one vCPU each, on one address space with random interrupts: LDADDAL, the fused CAS loop, LDXR/STXR, a SWPA/STLR spinlock, CASP and LDXP/STXP counters must come out exact |
 | `engine-code-stress` | unit | code invalidation while vCPUs of one address space run (ART JIT pattern): runners loop over chained blocks, BL/RET and BLR into a function a writer vCPU keeps rewriting, completing each version with DC CVAU/DSB/IC IVAU/DSB/ISB and then publishing its number, while synchronized runners read that number, execute ISB behind a control dependency and call the function through the table (BLR) and a direct link (BL), another vCPU loops on IC IVAU and a host thread calls `van_engine_invalidate_code()`; counts must be exact, a runner never runs a version older than the newest it ran minus one (calls that ran the previous version are counted, not failed), a synchronized runner never one older than the number it read, and the last version is seen at the end (run it, the jitter variant and `engine-code-race` under ASan and ThreadSanitizer too, see below) |
 | `engine-code-stress-jitter` | unit | `engine-code-stress` on `van_engine_hooked` with random busy-wait delays by role at the interleaving points; a runner runs the previous version after a newer one (allowed, counted) in roughly one run in seven |
-| `engine-code-race` | unit | fixed orderings of translation, a writer's store and IC IVAU, and unrelated invalidations on vCPUs paused at the interleaving points: the CoFF outcome of a raced translation, no code older than a completed IC IVAU after a newer version, raced translations never cached, the new version on `van_run` entry after IC IVAU completed and, inside one `van_run`, after a flag plus ISB through a patched BL link and through the indirect table. Each case keeps three kinds of checks apart: the architecture's rules (`CHECK_EQ`, `ALLOWED` with every permitted outcome), that its ordering was reached (`REACHED`), and, where the architecture allows several outcomes, the one this engine produces (`ENGINE`, e.g. version 1 after 2 in the CoFF case); an engine with stronger fetch changes only the last |
+| `engine-code-race` | unit | fixed orderings of translation, a writer's store and IC IVAU, and unrelated invalidations on vCPUs paused at the interleaving points: the CoFF outcome of a raced translation, no code older than a completed IC IVAU after a newer version, raced translations never cached, the new version on `van_run` entry after IC IVAU completed and, inside one `van_run`, after a flag plus ISB through a patched BL link and through the indirect table; and the two orderings that keep the dispatcher's lookup without the mutex memory-safe: a block killed between the lookup and the vCPU's quiescent point is not entered (the vCPU translates the new code), and a block table replaced while a vCPU probes it is retired, not freed, until that vCPU's next quiescent point. Each case keeps three kinds of checks apart: the architecture's rules (`CHECK_EQ`, `ALLOWED` with every permitted outcome), that its ordering was reached (`REACHED`), and, where the architecture allows several outcomes, the one this engine produces (`ENGINE`, e.g. version 1 after 2 in the CoFF case); an engine with stronger fetch changes only the last |
 | `engine-aspace-churn` | unit | address spaces destroyed as the kernel host destroys them: 4 vCPU threads run the processes of 6 address spaces (one shared code page, translations copied between the spaces; a data page each) under a small translation budget, sometimes wait idle with their space still selected and drop their TLBs; an ended process's space is destroyed by the vCPU thread that dropped its last reference or by another thread, while other vCPUs may still have it selected and select or run other spaces (a vCPU selects a space only when it differs from its last selection, a word the destroying thread clears first); every run must end at its SVC with its calls and its data word exact, at least 100 spaces destroyed and 10 deselected on another vCPU, and no ThreadSanitizer report |
 | `engine-tsan-scope` | unit | ThreadSanitizer builds only: the built-in suppressions hide races on guest memory and nothing else. Two vCPUs race on the same guest bytes through every slow-path copy (GPR and vector accesses across a page, structure accesses through the bounce buffer, DC ZVA): no report may remain; two vCPUs miss the TLB on fresh pages whose provider bumps a plain counter: that race must be reported |
 | `engine-bench` | unit, perf | ns per guest instruction for an ADD chain, a load-add-store loop, a branchy loop, a SIMD FMLA loop, a NEON copy, the CAS loop fused and unfused, a LDADDAL loop; ns per SVC round trip; checks its own results (`--profile`: the same with block counters) |

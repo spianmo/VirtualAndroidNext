@@ -9,7 +9,7 @@
 // hex-encoded.
 //
 //   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N] [--host]
-//                [--keyboard default|host|guest]
+//                [--keyboard default|host|guest] [--option <key>=<value>]...
 //
 // --host gives the guest a synthetic van_vm_host (van_vm_set_host()): a
 // back camera (640x480, 320x240) fed with red frames while the guest has it
@@ -18,7 +18,8 @@
 // the guest's GNSS HAL runs), the network (the Wi-Fi's access point on
 // the slirp network); each callback is an event line "host <what> ...".
 // --keyboard sets its keyboard (van_vm_host.keyboard; the default without
-// it).
+// it). Each --option is a line of the runtime's option file
+// (van_vm_options.options), such as engine_stats=true for measurements.
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
@@ -435,6 +436,7 @@ void feed()
 int main(int argc, char** argv)
 {
     std::string kernel, instance, logs, gfx;
+    std::vector<std::string> options;
     uint64_t vcpus = 0;
     bool with_host = false;
     uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
@@ -450,6 +452,7 @@ int main(int argc, char** argv)
         else if (a == "--logs") logs = argv[++i];
         else if (a == "--gfx") gfx = argv[++i];
         else if (a == "--vcpus") vcpus = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--option") options.emplace_back(argv[++i]);
         else if (a == "--keyboard") {
             const std::string k = argv[++i];
             keyboard = k == "guest" ? VAN_VM_KEYBOARD_GUEST : k == "host" ? VAN_VM_KEYBOARD_HOST : VAN_VM_KEYBOARD_DEFAULT;
@@ -457,7 +460,7 @@ int main(int argc, char** argv)
     }
     if (kernel.empty() || instance.empty() || logs.empty()) {
         std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>] "
-                     "[--vcpus N] [--host] [--keyboard default|host|guest]\n");
+                     "[--vcpus N] [--host] [--keyboard default|host|guest] [--option <key>=<value>]...\n");
         return 2;
     }
     van_vm_options o{};
@@ -468,6 +471,10 @@ int main(int argc, char** argv)
     o.gfx = gfx.empty() ? nullptr : gfx.c_str();
     o.working_set = "none";
     o.vcpus = vcpus;  // 0: the default
+    std::vector<const char*> option_lines;
+    for (const std::string& line : options) option_lines.push_back(line.c_str());
+    option_lines.push_back(nullptr);
+    o.options = options.empty() ? nullptr : option_lines.data();
     van_vm_callbacks cb{};
     cb.size = sizeof(cb);
     cb.state = on_state;

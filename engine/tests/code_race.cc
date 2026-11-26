@@ -29,6 +29,10 @@
 //                     cached; a published translation wins over a vCPU's
 //                     own). An engine with stronger fetch would change these,
 //                     and only these.
+// The last cases pin the two orderings that keep the dispatcher's lookup
+// without the engine mutex memory-safe (engine/README.md, Reclamation): a
+// block killed between the lookup and the vCPU's quiescent point, and a
+// block table replaced while a vCPU probes it.
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
@@ -53,6 +57,7 @@ using van::TestPoint;
 namespace {
 
 constexpr uint64_t kPageA = 0x400000;  // callers
+constexpr uint64_t kPageB = 0x401000;  // svc 0 in every word: one-instruction blocks to publish
 constexpr uint64_t kPageC = 0x402000;  // f: movz x0, #version; ret (RWX)
 constexpr uint64_t kPageW = 0x403000;  // writer: store, cache maintenance, flag
 constexpr uint64_t kPageI = 0x404000;  // another vCPU's IC IVAU of page C
@@ -65,10 +70,14 @@ constexpr uint64_t kCacheSync = kPageW + 0x100;
 constexpr uint64_t kPublish = kPageW + 0x200;
 constexpr auto kWait = std::chrono::seconds(10);
 
-[[noreturn]] void give_up(const char* what) {
-    std::fprintf(stderr, "code_race: %s (bounded wait expired)\n", what);
+[[noreturn]] void stop_now(const char* what) {
+    std::fprintf(stderr, "code_race: %s\n", what);
     std::fflush(stderr);
     std::_Exit(1);  // threads may be parked in hooks: no orderly teardown
+}
+[[noreturn]] void give_up(const char* what) {
+    std::fprintf(stderr, "code_race: bounded wait expired: ");
+    stop_now(what);
 }
 
 void expect(const char* file, int line, const char* kind, const char* what, uint64_t got,
@@ -180,6 +189,7 @@ struct Rig {
                 {ldr_u(3, 11, 14, 0), cbz(11, 1), isb(), call, mov(6, 0), addi(16, 16, 1),
                  str_u(3, 16, 15, 0), cbz(11, -7), svc(0)});
         }
+        put(map(kPageB, rx), 0, std::vector<uint32_t>(VAN_GUEST_PAGE_SIZE / 4, svc(0)));
         put(map(kPageC, rx | VAN_PROT_WRITE), 0, {movz(0, 1), ret()});
         uint8_t* w8 = map(kPageW, rx);
         put(w8, kStore - kPageW, {str_u(2, 11, 13, 0), svc(0)});
@@ -393,5 +403,80 @@ static void flag_and_isb(uint64_t loop) {
 
 TEST(flag_and_isb_then_bl) { flag_and_isb(kSyncBl); }
 TEST(flag_and_isb_then_blr) { flag_and_isb(kSyncBlr); }
+
+// ---- the lookup without the engine mutex ------------------------------------------
+
+namespace {
+van_stats stats_of(van_cpu* c) {
+    van_stats s;
+    van_cpu_get_stats(c, &s);
+    return s;
+}
+}  // namespace
+
+// R finds block A live without the mutex (which another thread holds, so R
+// cannot take it) and, before R reads the retire generation, A's code is
+// replaced and A killed. R checks A's self link again after that read and
+// translates the new code: entering A would run a block that a free after
+// R's quiescent point (R's generation already covering A's retirement)
+// could release while R runs it.
+TEST(block_killed_between_lookup_and_quiescent_point) {
+    Rig g;
+    CHECK_EQ(g.call(g.r, g.st_r), 1);  // A translated, not in the table: the next run looks it up
+    const van_stats s0 = stats_of(g.r);
+    arm(0, g.r, TestPoint::kFoundUnlocked, kPageA);
+    g.e->mu.lock();
+    uint64_t r_first = 0;
+    std::thread t1([&] { r_first = g.call(g.r, g.st_r); });
+    wait_arrived(0);  // R found A live, could not take the mutex, has not read the generation
+    g.e->mu.unlock();
+    uint8_t* page_a = g.pages.at(kPageA).first;
+    Rig::put(page_a, kCall - kPageA, {movz(0, 7), svc(0)});
+    van_engine_invalidate_code(g.e, page_a, VAN_GUEST_PAGE_SIZE);
+    release(0);
+    t1.join();
+    ALLOWED(r_first, 1, 7);  // R's run began before the invalidation completed
+    ENGINE(r_first, 7);      // the killed A is not entered
+    const van_stats s1 = stats_of(g.r);
+    ENGINE(s1.blocks_translated, s0.blocks_translated + 1);  // the new A
+    ENGINE(s1.blocks_found_unlocked, s0.blocks_found_unlocked);
+    CHECK_EQ(g.call(g.r, g.st_r), 7);
+}
+
+// R reads its space's block table for A and, before R probes it, W
+// publishes blocks of the same space until the map grows into a new table.
+// The replaced table must be retired, not freed, while R may still probe
+// it: the case checks that before it lets R probe (a free it missed would
+// be a use-after-free in R's probe under AddressSanitizer). R finds A in
+// the replaced table and runs it.
+TEST(block_table_replaced_while_a_vcpu_probes_it) {
+    Rig g;
+    CHECK_EQ(g.call(g.r, g.st_r), 1);  // A, f and the return block published; A not in the table
+    const van::BlockTable* t0 = g.as->blocks.table_unlocked();
+    arm(0, g.r, TestPoint::kBlockTableRead, kPageA);
+    uint64_t r_first = 0;
+    std::thread t1([&] { r_first = g.call(g.r, g.st_r); });
+    wait_arrived(0);  // R has read the table t0, not probed it
+    uint64_t pc = kPageB;
+    while (g.as->blocks.table_unlocked() == t0 && pc < kPageB + VAN_GUEST_PAGE_SIZE) {
+        CHECK_EQ(g.run(g.w, g.st_w, pc), VAN_EXIT_SYSCALL);
+        pc += 4;
+    }
+    REACHED(uint64_t(g.as->blocks.table_unlocked() != t0), 1);  // the map grew
+    bool retired = false;
+    {
+        std::lock_guard<van::EngineMutex> lk(g.e->mu);
+        for (const auto& [gen, t] : g.e->dead_tables) retired |= t == t0;
+    }
+    CHECK(retired);  // kept for R, which has not passed a quiescent point since
+    // R, still paused, would probe freed memory: stop before releasing it
+    if (!retired) stop_now("the replaced table was freed while a vCPU may probe it");
+    release(0);
+    t1.join();
+    CHECK_EQ(r_first, 1);
+    const van_stats s = stats_of(g.r);
+    ENGINE(s.blocks_translated, 3);  // A was found in t0, not translated again
+    CHECK(s.blocks_found_unlocked > 0);
+}
 
 int main(int argc, char** argv) { return check::run_all(argc, argv); }

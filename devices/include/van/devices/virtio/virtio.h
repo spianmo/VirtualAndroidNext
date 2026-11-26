@@ -122,6 +122,15 @@ public:
     virtual void activate(VirtioTransport& transport) { (void)transport; }
     // The driver notified queue `index` (it is ready).
     virtual void queue_notify(VirtioTransport& transport, unsigned index) = 0;
+    // With an executor (the transport runs queue_notify there): called
+    // first on the notifying thread, under the transport lock, for work the
+    // driver waits for spinning, such as returning buffers; queue_notify
+    // follows on the executor as without it. It must not block.
+    virtual void queue_notify_inline(VirtioTransport& transport, unsigned index)
+    {
+        (void)transport;
+        (void)index;
+    }
     // Device reset (status written 0); queues are already gone.
     virtual void reset() {}
     // The transport attaches itself at construction and detaches (nullptr)

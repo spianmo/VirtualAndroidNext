@@ -252,86 +252,163 @@ struct Block {
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
 };
 
-// A map from a 64-bit key to a block: open addressing with linear probing
-// in a power-of-two table at most half full, deletion by backward shift
-// (no tombstones), no allocation per entry. Under the engine mutex.
+// The keys of the block maps: a space's blocks by cache key, the copy
+// sources by cache key and host code page.
+inline uint64_t template_key(uint64_t key, uintptr_t host_page) {
+    return key ^ (uint64_t(host_page) * 0x9e3779b97f4a7c15ull);
+}
+inline uint64_t key_of_block(const Block* b) { return b->key; }
+inline uint64_t key_of_template(const Block* b) { return template_key(b->key, b->host_page); }
+
+// A block map's slots: one atomic pointer each (null: empty), a power of two.
+struct BlockTable {
+    size_t mask = 0;
+    unsigned bits = 0;
+    std::atomic<Block*>* slots = nullptr;
+    static BlockTable* make(size_t cap) {
+        auto* t = new BlockTable;
+        t->mask = cap - 1;
+        while ((size_t(1) << t->bits) < cap) t->bits++;
+        t->slots = new std::atomic<Block*>[cap]();
+        return t;
+    }
+    static void destroy(BlockTable* t) {
+        if (!t) return;
+        delete[] t->slots;
+        delete t;
+    }
+    size_t home(uint64_t key) const { return size_t((key * 0x9e3779b97f4a7c15ull) >> (64 - bits)) & mask; }
+};
+
+// A map from a key to a block whose key is KeyOf(block): open addressing
+// with linear probing in a power-of-two table at most half full, deletion
+// by backward shift (no tombstones), no allocation per entry. Changes hold
+// the engine mutex. find_unlocked() runs beside them on a vCPU between its
+// quiescent points: it returns only a block that was in the map during its
+// probe, and may miss one that a concurrent deletion moves. A table the map
+// replaces (growth, clear) stays allocated until take_retired() hands it to
+// the caller, who frees it once no reader can still probe it.
+template <uint64_t (*KeyOf)(const Block*)>
 class BlockMap {
 public:
+    BlockMap() = default;
+    BlockMap(const BlockMap&) = delete;
+    BlockMap& operator=(const BlockMap&) = delete;
+    ~BlockMap() {
+        BlockTable::destroy(t_.load(std::memory_order_relaxed));
+        for (BlockTable* t : retired_) BlockTable::destroy(t);
+    }
+    // Engine mutex held: exact.
     Block* find(uint64_t key) const {
-        if (slots_.empty()) return nullptr;
-        for (size_t i = home(key);; i = (i + 1) & mask()) {
-            const Slot& s = slots_[i];
-            if (!s.b) return nullptr;
-            if (s.key == key) return s.b;
+        const BlockTable* t = t_.load(std::memory_order_relaxed);
+        if (!t) return nullptr;
+        for (size_t i = t->home(key);; i = (i + 1) & t->mask) {
+            Block* b = t->slots[i].load(std::memory_order_relaxed);
+            if (!b) return nullptr;
+            if (KeyOf(b) == key) return b;
         }
     }
-    // Adds key -> b unless key is there; returns whether it added it.
-    bool insert(uint64_t key, Block* b) {
-        if (2 * (n_ + 1) > slots_.size()) grow();
-        size_t i = home(key);
-        for (; slots_[i].b; i = (i + 1) & mask())
-            if (slots_[i].key == key) return false;
-        slots_[i] = {key, b};
+    // Without the mutex (see above). A block it returns is allocated while
+    // the reader is between quiescent points; whether it is live, the
+    // reader learns from the block's self link.
+    Block* find_unlocked(uint64_t key) const { return probe_unlocked(table_unlocked(), key); }
+    // find_unlocked() in its two steps, for an interleaving point between
+    // them: the table, then a probe of it (the table stays allocated while
+    // the reader is between quiescent points, also once it is replaced).
+    const BlockTable* table_unlocked() const { return t_.load(std::memory_order_acquire); }
+    static Block* probe_unlocked(const BlockTable* t, uint64_t key) {
+        if (!t) return nullptr;
+        size_t i = t->home(key);
+        for (size_t n = 0; n <= t->mask; ++n, i = (i + 1) & t->mask) {
+            Block* b = t->slots[i].load(std::memory_order_acquire);
+            if (!b) return nullptr;
+            if (KeyOf(b) == key) return b;
+        }
+        return nullptr;
+    }
+    // Adds b under KeyOf(b) unless that key is there; returns whether it did.
+    bool insert(Block* b) {
+        const uint64_t key = KeyOf(b);
+        BlockTable* t = t_.load(std::memory_order_relaxed);
+        if (!t || 2 * (n_ + 1) > t->mask + 1) t = grow(t);
+        size_t i = t->home(key);
+        for (Block* x; (x = t->slots[i].load(std::memory_order_relaxed)); i = (i + 1) & t->mask)
+            if (KeyOf(x) == key) return false;
+        t->slots[i].store(b, std::memory_order_release);
         n_++;
         return true;
     }
     bool erase(uint64_t key) {
-        if (slots_.empty()) return false;
-        size_t i = home(key);
-        for (;; i = (i + 1) & mask()) {
-            if (!slots_[i].b) return false;
-            if (slots_[i].key == key) break;
+        BlockTable* t = t_.load(std::memory_order_relaxed);
+        if (!t) return false;
+        size_t i = t->home(key);
+        for (;; i = (i + 1) & t->mask) {
+            Block* x = t->slots[i].load(std::memory_order_relaxed);
+            if (!x) return false;
+            if (KeyOf(x) == key) break;
         }
         // backward shift: move up every later entry of the run whose home
         // is not cyclically in (i, j]
         for (size_t j = i;;) {
-            j = (j + 1) & mask();
-            if (!slots_[j].b) break;
-            const size_t k = home(slots_[j].key);
+            j = (j + 1) & t->mask;
+            Block* x = t->slots[j].load(std::memory_order_relaxed);
+            if (!x) break;
+            const size_t k = t->home(KeyOf(x));
             if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
-            slots_[i] = slots_[j];
+            t->slots[i].store(x, std::memory_order_release);
             i = j;
         }
-        slots_[i] = {};
+        t->slots[i].store(nullptr, std::memory_order_release);
         n_--;
         return true;
     }
-    // Empties the map and releases its table.
-    void clear() {
-        std::vector<Slot>().swap(slots_);
+    // Empties the map: its table is unpublished first, then f sees every
+    // block it held; the table is retired.
+    template <class F>
+    void clear(F&& f) {
+        BlockTable* t = t_.exchange(nullptr, std::memory_order_acq_rel);
         n_ = 0;
+        if (!t) return;
+        for (size_t i = 0; i <= t->mask; ++i)
+            if (Block* b = t->slots[i].load(std::memory_order_relaxed)) f(b);
+        retired_.push_back(t);
+    }
+    void clear() {
+        clear([](Block*) {});
     }
     size_t size() const { return n_; }
     bool empty() const { return n_ == 0; }
     template <class F>
     void for_each(F&& f) const {
-        for (const Slot& s : slots_)
-            if (s.b) f(s.key, s.b);
+        const BlockTable* t = t_.load(std::memory_order_relaxed);
+        if (!t) return;
+        for (size_t i = 0; i <= t->mask; ++i)
+            if (Block* b = t->slots[i].load(std::memory_order_relaxed)) f(KeyOf(b), b);
     }
+    // The tables replaced since the last call, for the caller to free.
+    void take_retired(std::vector<BlockTable*>* out) {
+        out->insert(out->end(), retired_.begin(), retired_.end());
+        retired_.clear();
+    }
+    bool has_retired() const { return !retired_.empty(); }
 
 private:
-    struct Slot {
-        uint64_t key = 0;
-        Block* b = nullptr;  // null: empty
-    };
-    size_t mask() const { return slots_.size() - 1; }
-    size_t home(uint64_t key) const {
-        return size_t((key * 0x9e3779b97f4a7c15ull) >> (64 - bits_)) & mask();
+    BlockTable* grow(BlockTable* old) {
+        BlockTable* t = BlockTable::make(old ? 2 * (old->mask + 1) : 64);
+        if (old)
+            for (size_t i = 0; i <= old->mask; ++i)
+                if (Block* b = old->slots[i].load(std::memory_order_relaxed)) {
+                    size_t j = t->home(KeyOf(b));
+                    while (t->slots[j].load(std::memory_order_relaxed)) j = (j + 1) & t->mask;
+                    t->slots[j].store(b, std::memory_order_relaxed);
+                }
+        t_.store(t, std::memory_order_release);
+        if (old) retired_.push_back(old);
+        return t;
     }
-    void grow() {
-        std::vector<Slot> old;
-        old.swap(slots_);
-        const size_t cap = old.empty() ? 64 : 2 * old.size();
-        slots_.assign(cap, Slot{});
-        bits_ = 0;
-        while ((size_t(1) << bits_) < cap) bits_++;
-        n_ = 0;
-        for (const Slot& s : old)
-            if (s.b) insert(s.key, s.b);
-    }
-    std::vector<Slot> slots_;
+    std::atomic<BlockTable*> t_{nullptr};
     size_t n_ = 0;
-    unsigned bits_ = 0;
+    std::vector<BlockTable*> retired_;
 };
 
 inline Block* block_of_stream(const uint64_t* stream) {
@@ -492,11 +569,25 @@ Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_g
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
-// The engine mutex. Its critical sections are short (a lookup, a link, a
-// publication) and taken several times per block transition through the
-// dispatcher, so a contended lock first spins a bounded while (reading a
-// hint of whether it is held, then trying it) before it sleeps in the
-// std::mutex underneath: a sleep and its wake-up cost more than most holds.
+// Retired blocks and block map tables a vCPU frees after it drops the mutex.
+struct Freeable {
+    std::vector<Block*> blocks;
+    std::vector<BlockTable*> tables;
+    bool empty() const { return blocks.empty() && tables.empty(); }
+    void free_all() {
+        for (Block* b : blocks) free_block(b);
+        for (BlockTable* t : tables) BlockTable::destroy(t);
+        blocks.clear();
+        tables.clear();
+    }
+};
+
+// The engine mutex. Its critical sections are short (a publication, a kill,
+// a link patch): the dispatcher holds it once per new block, and only tries
+// it (try_lock, never waiting) to patch the link to a block it found without
+// it. A contended lock first spins a bounded while (reading a hint of
+// whether it is held, then trying it) before it sleeps in the std::mutex
+// underneath: a sleep and its wake-up cost more than most holds.
 class EngineMutex {
 public:
     void lock() {
@@ -538,6 +629,9 @@ enum class TestPoint : uint32_t {
     kTranslated,   // acquire: a translation is made and not yet published or discarded
     kIcIvau,       // IC IVAU: its page is translated, its translations not yet killed
     kIcIvauDone,   // IC IVAU: its translations are killed, the instruction not yet retired
+    kBlockTableRead,  // select_block: the space's block table is read without the mutex, not yet probed
+    kFoundUnlocked,   // enter_found: a live block found without the mutex, which it could not
+                      // take, before the retire generation is read (the quiescent point)
 };
 using TestHook = void (*)(TestPoint point, van_cpu* c, uint64_t va);
 extern std::atomic<TestHook> test_hook;
@@ -582,17 +676,23 @@ inline void monitor_clear(van_cpu_state* st) { monitor(st)->size = 0; }
 
 // ---- objects behind the C API ---------------------------------------------------------
 //
-// Reclamation: a killed block is retired with generation ++gen and freed once
-// every vCPU inside van_run has passed a quiescent point since (qgen >= its
-// retire_gen). A vCPU passes one, with the mutex held, each time it selects a
-// block to enter; at that point it refers only to live blocks and clears its
-// own return ring if anything was retired since its previous one. A run that
-// enters its first block through the indirect table passes one without the
-// mutex: it marks itself running, then reads gen (both sequentially
-// consistent, so a concurrent free either saw it running with its old qgen
-// or retired nothing it can still reach) and clears its ring if gen moved.
-// Only the owner writes a vCPU's ring; a vCPU outside van_run refers to
-// nothing (its ring is cleared before it runs again).
+// Reclamation: a killed block is retired with generation ++gen, after it is
+// unpublished from everything a vCPU reads without the mutex (the block maps,
+// the indirect table, links and its self link), and freed once every vCPU
+// inside van_run has passed a quiescent point since (qgen >= its
+// retire_gen); a block map table the map replaced is retired the same way.
+// A vCPU passes one each time it selects a block to enter; at that point it
+// refers only to live blocks (or ones retired after it) and clears its own
+// return ring if anything was retired since its previous one. Without the
+// mutex (a run's first block, a published block found without it) it marks
+// itself running, then reads gen (both sequentially consistent, so a
+// concurrent free either saw it running with its old qgen or retired
+// nothing it can still reach), checks that the block it enters is still
+// live, and clears its ring if gen moved. Between its quiescent points a
+// vCPU may read the block maps without the mutex: what it finds there was
+// retired, if at all, after its last one. Only the owner writes a vCPU's
+// ring; a vCPU outside van_run refers to nothing (its ring is cleared before
+// it runs again).
 struct van_engine {
     van_engine_config cfg{};
     van::EngineMutex mu;  // translation caches, links, lists, generations
@@ -604,7 +704,7 @@ struct van_engine {
     uint64_t use_clock = 0;                // stamps of address spaces selected or left
     std::atomic<uint64_t> gen{0};          // retire generation (written under the mutex)
     std::vector<van::Block*> dead;         // retired, in retire order, not yet freed
-    std::atomic<size_t> ndead{0};          // dead.size(), readable without the mutex
+    std::atomic<size_t> ndead{0};          // dead and dead_tables entries, readable without the mutex
     size_t live_bytes = 0;                 // translation cache (all address spaces)
     // blocks killed in spaces that stay (van_engine_blocks_invalidated();
     // written under the mutex, read on any thread)
@@ -613,7 +713,10 @@ struct van_engine {
     // One live block per (cache key, host code page), which another address
     // space mapping that page at that PC copies instead of translating
     // (clone_block); the first one published stays until it is killed.
-    van::BlockMap templates;
+    van::BlockMap<van::key_of_template> templates;
+    // block map tables replaced, in retire order, not yet freed (each with
+    // the generation it was retired with)
+    std::vector<std::pair<uint64_t, van::BlockTable*>> dead_tables;
 
     // Profile, precompiled registrations and the address spaces' file maps.
     // Translation reads them without mu; lock order mu before aux_mu.
@@ -634,7 +737,7 @@ struct van_aspace {
     van_mmu_ops ops{};
     void* ctx = nullptr;
     uint64_t asid = 0;
-    van::BlockMap blocks;  // key: pc | mode
+    van::BlockMap<van::key_of_block> blocks;  // key: pc | mode
     std::unordered_map<uint64_t, std::vector<van::Block*>> pages;  // untagged guest page -> blocks
     van::PcLink* itab = nullptr;                      // VAN_ITAB_ENTRIES
     std::atomic<uint64_t> map_gen{0};                 // bumped by every TLB flush or invalidation
@@ -664,7 +767,7 @@ struct van_cpu {
     std::atomic<uint64_t> tlb_flushes{0};         // written by whoever empties a bank of it
     std::atomic<bool> running{false};  // inside van_run past its first quiescent point
     std::atomic<uint64_t> qgen{0};     // engine gen at the last quiescent point (written by the owner)
-    std::vector<van::Block*> freeable;  // retired blocks this vCPU frees after it drops the mutex
+    van::Freeable freeable;  // what this vCPU frees after it drops the mutex
     // TLB banks: the read and write TLBs of the address spaces this vCPU
     // selected last (the selected one's are a.rtlb/a.wtlb); written under
     // the engine mutex, the filled indices by the owner.
@@ -703,9 +806,10 @@ bool kill_block(van_engine* e, Block* b, bool whole_space = false);
 // Kills every block read from host pages overlapping [host, host+len) and
 // bumps their code generations (mutex held).
 void kill_code_host(van_engine* e, uintptr_t host, size_t len);
-// Frees the retired blocks no running vCPU can still refer to (mutex held),
-// or moves them to *out for the caller to free after it drops the mutex.
-void free_dead(van_engine* e, std::vector<Block*>* out = nullptr);
+// Frees the retired blocks and tables no running vCPU can still refer to
+// (mutex held), or moves them to *out for the caller to free after it
+// drops the mutex.
+void free_dead(van_engine* e, Freeable* out = nullptr);
 void ring_clear(van_engine* e, VcpuAsm* a);  // the owner's ring, or one that is not running
 void itab_clear(van_engine* e, PcLink* itab);
 // Drops the translations whose PC is in the untagged [va, va+len) and makes

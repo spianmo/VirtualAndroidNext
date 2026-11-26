@@ -6,8 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,8 +53,8 @@ struct Rig {
     VirtioConsole console;
     VirtioMmioTransport transport;
     GuestConsole g;
-    explicit Rig(VirtioConsole::Options o)
-        : console(std::move(o)), transport(guest.memory, IrqLine(&irqs, 97), &console),
+    explicit Rig(VirtioConsole::Options o, VirtioMmioTransport::Options t = {})
+        : console(std::move(o)), transport(guest.memory, IrqLine(&irqs, 97), &console, t),
           g(transport, guest, options_max(console))
     {
     }
@@ -250,6 +252,81 @@ TEST(console_ports_return_guest_buffers_at_once)
     rig.console.port(1)->resume_read();
     CHECK_STR(logcat->data_.substr(14), "0123456789ABCDEF");
     CHECK_EQ(rig.console.port(1)->dropped_guest_bytes(), 4u);
+}
+
+namespace {
+
+// Keeps the tasks posted to it until run_all().
+class HeldExecutor final : public Executor {
+public:
+    void post(std::function<void()> task) override
+    {
+        std::lock_guard lock(mutex_);
+        tasks_.push_back(std::move(task));
+    }
+    void run_all()
+    {
+        for (;;) {
+            std::vector<std::function<void()>> run;
+            {
+                std::lock_guard lock(mutex_);
+                run.swap(tasks_);
+            }
+            if (run.empty()) return;
+            for (auto& t : run) t();
+        }
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::function<void()>> tasks_;
+};
+
+}  // namespace
+
+TEST(console_ports_return_guest_buffers_before_the_executor_runs)
+{
+    // With an executor the notifying vCPU returns a console port's buffers
+    // (the hvc driver spins for them) and the handler gets the bytes on the
+    // executor, in order; below half of the host buffer's room the executor
+    // returns them, after delivering. Generic ports wait for the executor.
+    HeldExecutor executor;
+    VirtioMmioTransport::Options t;
+    t.executor = &executor;
+    VirtioConsole::Options o = stock(33);
+    o.port_buffer = 16;
+    Rig rig(o, t);
+    auto logcat = std::make_shared<PortRecorder>();
+    auto bt = std::make_shared<PortRecorder>();
+    rig.console.port(1)->set_handler(logcat);
+    rig.console.port(2)->set_handler(bt);
+    REQUIRE(rig.g.probe());
+    for (int i = 0; i < 8; i++) {
+        executor.run_all();
+        rig.g.run_control();
+    }
+    REQUIRE(rig.console.port(1)->guest_open());
+    rig.g.write_port(1, "abcd");
+    CHECK_EQ(rig.g.reclaim(1), 1u);  // before the executor ran
+    rig.g.write_port(1, "efgh");
+    CHECK_EQ(rig.g.reclaim(1), 1u);
+    rig.g.write_port(1, "ij");  // 8 of 16 bytes held: half the room left
+    CHECK_EQ(rig.g.reclaim(1), 1u);
+    rig.g.write_port(1, "KLMN");  // less than half left: the executor returns it
+    CHECK_EQ(rig.g.reclaim(1), 0u);
+    CHECK_STR(logcat->data_, "");
+    executor.run_all();
+    CHECK_STR(logcat->data_, "abcdefghijKLMN");
+    CHECK_EQ(rig.g.reclaim(1), 1u);
+    CHECK_EQ(rig.console.port(1)->dropped_guest_bytes(), 0u);
+    rig.g.open_port(2, true);
+    executor.run_all();
+    rig.g.run_control();
+    rig.g.write_port(2, "hci0");
+    CHECK_EQ(rig.g.reclaim(2), 0u);
+    executor.run_all();
+    CHECK_STR(bt->data_, "hci0");
+    CHECK_EQ(rig.g.reclaim(2), 1u);
 }
 
 namespace {

@@ -20,7 +20,10 @@
 //    the guest's writes block. A console port returns every buffer at once,
 //    as QEMU does (Linux's hvc put_chars() busy-waits for it with interrupts
 //    off), and keeps the rest in a host buffer of Options::port_buffer
-//    bytes; guest output beyond that is dropped.
+//    bytes; guest output beyond that is dropped. With an executor, a
+//    console port's buffers are returned on the notifying vCPU while the
+//    host buffer has at least half of its room (queue_notify_inline());
+//    the handler gets their bytes on the executor.
 //  - Hotplug: add_port() / remove_port() after DEVICE_READY send PORT_ADD /
 //    PORT_REMOVE.
 //
@@ -192,6 +195,7 @@ public:
     bool accept_features(uint64_t features) override;
     void activate(VirtioTransport& transport) override;
     void queue_notify(VirtioTransport& transport, unsigned index) override;
+    void queue_notify_inline(VirtioTransport& transport, unsigned index) override;
     void reset() override;
     void bind(VirtioHost* host) override { link_.bind(host); }
 
@@ -220,6 +224,7 @@ private:
     void flush_control(VirtioTransport& t);
     void flush_in(VirtioTransport& t, ConsolePort& p);
     void drain_out(VirtioTransport& t, ConsolePort& p);
+    void take_console_out(VirtioTransport& t, ConsolePort& p);
     void deliver_held(VirtioTransport& t, ConsolePort& p);
     void buffer_console(ConsolePort& p, std::vector<uint8_t> data);
     bool multiport() const { return multiport_; }
