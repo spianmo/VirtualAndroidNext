@@ -1040,6 +1040,40 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   image's 215 MiB WebView APK installs with it in 6.8 s (`verify`), its
   push takes 0.8 s and its pull 1.7 s (`runtime-vm-darwin-files`); not
   measured on an iPhone.
+- Baseline profiles (`android/apk_profile.*`): a host APK built by the
+  Android Gradle plugin carries the profile of its startup code as
+  `assets/dexopt/baseline.prof` (ART's profile version 010; its
+  `baseline.profm` is not read: the type ids 015 needs come from the dex
+  headers). Before the push the runtime reads the guest's API level
+  (`getprop ro.build.version.sdk`), checks the profile against the APK's
+  own `classes*.dex` (each profile dex matched by its checksum, the zip
+  entry's CRC-32, and its method ids, as profman matches them; classes and
+  methods within the dex's ids), writes it in the version that ART reads
+  (010 on API 28-30, 015 from API 31; no dex metadata before 28) as the one
+  stored entry `primary.prof` of a zip, and pushes that `.dm` beside the
+  APK. The two go in one install session: `pm install-create -r -t`
+  (with `--dexopt-compiler-filter verify` under `VAN_VM_INSTALL_VERIFY`),
+  `pm install-write -S <size> <session> base.apk <copy>` and `base.dm`,
+  `pm install-commit`. The package manager keeps `base.dm` beside the
+  installed APK and the install's dexopt makes it the package's reference
+  profile: `pm art dump` says `[status=speed-profile] [reason=install-dm]`
+  (without a `.dm`: `[status=verify] [reason=install]`, as the profile
+  exists only after the app's own runs). Under `VAN_VM_INSTALL_VERIFY`
+  that install stays `verify`; the guest's later background dexopt
+  (`speed-profile`) takes the `.dm`'s profile as it would a profile of the
+  app's runs, and a compile that installd ends keeps the `verify`
+  artifacts. A session that fails before its commit, or a commit that
+  refuses the `.dm` (`INSTALL_FAILED_BAD_DEX_METADATA`), installs again
+  without it. No `.dm` for a guest file, an APK without a profile, one
+  whose profile matches none of its code or cannot be read, or an unknown
+  API level. The log says which, with the profile's counts and the
+  result's dexopt status: `android: files: install of a 10.7 MiB APK with
+  a .dm of its baseline profile (profile 015: 1 dex files, 10018 hot,
+  10858 startup, 10859 post-startup methods, 2937 classes): copied in
+  1.1 s, pm install 8.4 s: Success` and `android: files: installed
+  com.fsck.k9 25.0: dexopt speed-profile` (else `without a .dm (<why>)`).
+  `van-apk-dm <apk> <api level> [<out.dm>]` (host tool) prints what an APK's
+  gets. Measured: docs/optimization-history.md.
 - Lanes (`VAN_VM_ABI_VERSION` 8): two per process, sharing no lock with
   each other or with the runtime's other guest shells (the fingerprint
   requests' stream, the settings, the cutout check), each operation on adb
@@ -2123,7 +2157,8 @@ their one list. No image, partition or init script is changed (a
 API 37), and nothing else is written. What the user does in the guest
 through the runtime is the user's, not in the list: the files and
 packages the embedder writes, moves, removes or installs on the user's
-request (`van_vm_files_*`, `van_vm_install_apk`: The guest's files), and
+request (`van_vm_files_*`, `van_vm_install_apk` with the `.dm` of an
+APK's baseline profile, which the package keeps: The guest's files), and
 what a computer the user allowed does through the guest's adbd (adb on
 the network). Each change stays in the guest's data (which a data reset
 clears, after which the next boot makes it again); the runtime undoes

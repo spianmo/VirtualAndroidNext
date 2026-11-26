@@ -978,6 +978,21 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --files
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # an install with the .dm of an APK's baseline profile
+    # (android/apk_profile.h): an APK built by the Android Gradle plugin
+    # with assets/dexopt/baseline.prof, whose licence allows the test's use
+    set(VAN_TEST_PROFILE_APK "" CACHE FILEPATH
+        "An APK with a baseline profile for runtime-vm-darwin-files-profile")
+    if(VAN_TEST_PROFILE_APK)
+        van_add_python_test(NAME runtime-vm-darwin-files-profile SUITE integration TIMEOUT 3600
+            SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+            ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+                --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --profile-apk "${VAN_TEST_PROFILE_APK}"
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json" "${VAN_TEST_PROFILE_APK}")
+    else()
+        message(STATUS "runtime-vm-darwin-files-profile: skipped, VAN_TEST_PROFILE_APK is not set")
+    endif()
     # the userdata disk grown by vanimg grow between two starts: the
     # runtime grows /data online after the boot, the data kept
     van_add_python_test(NAME runtime-vm-darwin-grow SUITE integration TIMEOUT 3600

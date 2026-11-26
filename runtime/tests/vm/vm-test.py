@@ -102,6 +102,17 @@ temporary copy left in /data/local/tmp, the image's own version restored
 logged); after a stop every operation fails with "the guest is not
 running".
 
+runtime-vm-darwin-files-profile (--profile-apk <apk>, an APK with a
+baseline profile: VAN_TEST_PROFILE_APK) checks van_vm_install_apk's .dm
+(runtime/README.md, The guest's files: baseline profiles): the host's APK
+installed with dexopt speed-profile, `pm art dump` [status=speed-profile]
+[reason=install-dm], base.dm kept beside the installed APK and the
+runtime's line "with a .dm of its baseline profile (profile 015: ...";
+with the verify filter verify install-dm, and after `pm compile -m
+speed-profile` (the filter of the guest's background dexopt)
+speed-profile; the same APK as a guest file without a .dm (the runtime's
+line says why), verify install, still verify after that compile.
+
 runtime-vm-darwin-grow (--grow) checks the growth of the userdata disk
 (images/README.md, runtime/README.md): a fresh instance with a 2 GiB
 userdata disk boots and a marker is written to /data; vanimg grow to
@@ -1569,6 +1580,99 @@ def files_check(args, data: str) -> int:
     finally:
         probe.close()
 
+
+def art_dump(guest: Guest, package: str) -> str:
+    """pm art dump's first `[status=...] [reason=...]` of the package"""
+    m = re.search(r"\[status=([^\]]*)\] \[reason=([^\]]*)\]", guest.sh(f"pm art dump {shq(package)}"))
+    return f"{m.group(1)} {m.group(2)}" if m else ""
+
+
+def profile_check(args, data: str) -> int:
+    """runtime-vm-darwin-files-profile: an APK's install with the .dm of
+    its baseline profile (module docstring)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    apk = args.profile_apk
+    copy = "/storage/emulated/0/Download/van-profile-test.apk"
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        guest.boot(600)
+        log(f"booted in {time.monotonic() - t0:.0f} s")
+
+        # from the host: with the .dm, dexopt speed-profile at the install
+        reply = probe.call(f"install {hexs(apk)} - 0", timeout=1800)
+        r = fields(reply)
+        package = text_of(r.get("package", ""))
+        log(f"install from the host: {text_of(r['message'])}, {package} {text_of(r['version'])}, "
+            f"dexopt {text_of(r['dexopt'])}, {r['ms']} ms")
+        if text_of(r["message"]) != "Success" or not package:
+            raise Failure(f"install: {reply}")
+        if text_of(r["dexopt"]) != "speed-profile" or art_dump(guest, package) != "speed-profile install-dm":
+            raise Failure(f"with the .dm: dexopt {text_of(r['dexopt'])}, pm art dump {art_dump(guest, package)!r}")
+        lines = [x for x in runtime_log_lines(logs) if "android: files: install of a" in x]
+        if not lines or "with a .dm of its baseline profile (profile 015:" not in lines[-1]:
+            raise Failure(f"the runtime's line: {lines[-1:]}")
+        code = guest.sh(f"pm path {shq(package)}").strip().splitlines()[0].split(":", 1)[-1]
+        if "base.dm" not in guest.sh(f"ls {shq(os.path.dirname(code))}").split():
+            raise Failure(f"no base.dm beside {code}")
+        log(f"with the .dm: speed-profile install-dm, base.dm kept beside the APK; {lines[-1].split('files: ')[-1]}")
+        guest.sh(f"pm uninstall {shq(package)}")
+
+        # with the verify filter: the .dm goes, the install stays verify, a
+        # later speed-profile compile (the guest's background dexopt's
+        # filter) takes the .dm's profile
+        reply = probe.call(f"install {hexs(apk)} - 1", timeout=1800)
+        r = fields(reply)
+        if text_of(r["message"]) != "Success" or art_dump(guest, package) != "verify install-dm":
+            raise Failure(f"with the .dm and verify: {reply}, pm art dump {art_dump(guest, package)!r}")
+        guest.sh(f"pm compile -m speed-profile {shq(package)}", timeout=1800)
+        if art_dump(guest, package) != "speed-profile cmdline":
+            raise Failure(f"the later compile: pm art dump {art_dump(guest, package)!r}")
+        log("with the .dm and the verify filter: verify install-dm, then speed-profile after pm compile")
+        guest.sh(f"pm uninstall {shq(package)}")
+
+        # a guest file: no .dm, verify at the install; the same compile then
+        # has no profile
+        probe.call(f"push {hexs(apk)} {hexs(copy)}", timeout=600)
+        reply = probe.call(f"install - {hexs(copy)} 0", timeout=1800)
+        r = fields(reply)
+        if text_of(r["message"]) != "Success" or art_dump(guest, package) != "verify install":
+            raise Failure(f"a guest file: {reply}, pm art dump {art_dump(guest, package)!r}")
+        lines = [x for x in runtime_log_lines(logs) if "android: files: install of a" in x]
+        if not lines or "without a .dm (the APK is the guest's file)" not in lines[-1]:
+            raise Failure(f"the runtime's line: {lines[-1:]}")
+        guest.sh(f"pm compile -m speed-profile {shq(package)}", timeout=1800)
+        if art_dump(guest, package) != "verify install":
+            raise Failure(f"no profile, yet: pm art dump {art_dump(guest, package)!r}")
+        log("a guest file: without a .dm, verify install, and verify after pm compile -m speed-profile")
+        guest.sh(f"pm uninstall {shq(package)}; rm -f {shq(copy)}")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        if probe.p.poll() is not None:
+            log(f"the probe ended with status {probe.p.returncode}")
+        path = os.path.join(logs, "runtime.log")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                log("runtime.log ends:\n" + "".join(f.readlines()[-15:]))
+        return 1
+    finally:
+        probe.close()
+
 # the guest's clocks: /proc/uptime's boot time, and the monotonic clock of
 # /proc/timer_list's "now at" (root: adbd's root: service, a userdebug image)
 TIMER_NOW = re.compile(r"^now at (\d+) nsecs", re.M)
@@ -1745,6 +1849,7 @@ def main() -> int:
     ap.add_argument("--display-change", action="store_true", help="runtime-vm-darwin-display's checks")
     ap.add_argument("--files", action="store_true", help="runtime-vm-darwin-files' checks")
     ap.add_argument("--grow", action="store_true", help="runtime-vm-darwin-grow's checks")
+    ap.add_argument("--profile-apk", default="", help="runtime-vm-darwin-files-profile's checks with this APK")
     ap.add_argument("--pause", type=float, default=0, help="runtime-vm-darwin-pause's checks, paused this long (s)")
     ap.add_argument("--snapshots", action="store_true", help="runtime-vm-darwin-snapshots' checks")
     args = ap.parse_args()
@@ -1760,6 +1865,8 @@ def main() -> int:
         return display_change(args, data)
     if args.files:
         return files_check(args, data)
+    if args.profile_apk:
+        return profile_check(args, data)
     if args.grow:
         return grow_check(args, data)
     if args.pause:
