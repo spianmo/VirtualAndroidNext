@@ -794,6 +794,10 @@ van_add_python_test(NAME runtime-boot-test-script SUITE tooling TIMEOUT 300 SKIP
 van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_suspension_check.py")
 
+# the plan of the older levels' boot tests (tests/tier-images.cmake): one
+# image per level, 33 and 34 only with the guest Vulkan probe
+van_add_test(NAME runtime-tier-images SUITE tooling TIMEOUT 60
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tier_images.cmake")
 # runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
 # guest: the frame windows (a static screen, the display off), the search
 # field's text from the window hierarchy, the retry after a recreated
@@ -998,19 +1002,22 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
 endif()
 # The same boot test of the older supported levels (images/README.md,
 # Support: API 33-36): VAN_ANDROID_TIER_IMAGES lists installed images of
-# them (vanimg store directories, android-<level>_<tag>_arm64-v8a-r<n>);
-# each gets runtime-android-boot-api<level> (the freestanding kernel of
-# VAN_KERNEL_WORK, an aarch64 Linux host) and runtime-android-boot-darwin-
-# api<level> (VAN_KERNEL_IMAGE's package, macOS), on 4 vCPUs with SELinux
-# enforcing, as API 37.0's -smp tests.
+# them (vanimg store directories, android-<level>_<tag>_arm64-v8a-r<n>; one
+# per level, tests/tier-images.cmake: a second one of a level is left out,
+# and API 33 and 34, whose vendor names its own Vulkan driver, without
+# VAN_TEST_VKPROBE); each gets runtime-android-boot-api<level> (the
+# freestanding kernel of VAN_KERNEL_WORK, an aarch64 Linux host) and
+# runtime-android-boot-darwin-api<level> (VAN_KERNEL_IMAGE's package,
+# macOS), on 4 vCPUs with SELinux enforcing, as API 37.0's -smp tests.
 set(VAN_ANDROID_TIER_IMAGES "" CACHE STRING
-    "Installed images of the older supported levels for their boot tests (a list)")
-foreach(tier_image IN LISTS VAN_ANDROID_TIER_IMAGES)
-    get_filename_component(tier_dir "${tier_image}" NAME)
-    if(NOT tier_dir MATCHES "^android-([0-9]+(\\.[0-9]+)?)_")
-        message(FATAL_ERROR "VAN_ANDROID_TIER_IMAGES: ${tier_image} is not a store directory android-<level>_...")
-    endif()
-    set(tier_level "${CMAKE_MATCH_1}")
+    "Installed images of the older supported levels for their boot tests (a list, one per level)")
+include("${CMAKE_CURRENT_SOURCE_DIR}/tests/tier-images.cmake")
+van_tier_image_plan(tier IMAGES "${VAN_ANDROID_TIER_IMAGES}" VKPROBE "${VAN_TEST_VKPROBE}")
+foreach(line IN LISTS tier_SKIPPED)
+    message(STATUS "${line}")
+endforeach()
+foreach(tier_level IN LISTS tier_LEVELS)
+    set(tier_image "${tier_IMAGE_${tier_level}}")
     if(VAN_KERNEL_WORK AND TARGET vanimg AND TARGET van_gfx AND TARGET van_runtime_android
        AND VAN_PLATFORM STREQUAL "linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
         van_add_test(NAME runtime-android-boot-api${tier_level} SUITE integration TIMEOUT 3600
