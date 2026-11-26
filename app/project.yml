@@ -197,6 +197,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: VirtualAndroidNext Viewer
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Android's apps can record from this Mac's microphone while Android runs in the viewer."
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: "Android's Bluetooth finds and connects to Bluetooth Low Energy devices near this Mac while Android runs in the viewer."
         INFOPLIST_KEY_NSLocationUsageDescription: "Android's location (GPS) follows this Mac's location while Android runs in the viewer."
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Android's location (GPS) follows this Mac's location while Android runs in the viewer."
         CODE_SIGN_IDENTITY: "-"

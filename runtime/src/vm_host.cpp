@@ -72,8 +72,88 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     if (h.keyboard > VAN_VM_KEYBOARD_GUEST) {
         return fail(why, "keyboard is VAN_VM_KEYBOARD_DEFAULT (0), _HOST (1) or _GUEST (2)");
     }
+    if (h.bluetooth > 1) return fail(why, "bluetooth is 0 or 1");
+    if (h.bluetooth && (!h.bluetooth_scan || !h.bluetooth_connect || !h.bluetooth_gatt)) {
+        return fail(why, "bluetooth 1 needs bluetooth_scan, bluetooth_connect and bluetooth_gatt");
+    }
     h.size = sizeof(h);
     *out = h;
+    return true;
+}
+
+namespace {
+
+bool to_uuid(const van_vm_bt_uuid& in, devices::bluetooth::Uuid* out)
+{
+    if (in.size != 2 && in.size != 4 && in.size != 16) return false;
+    *out = devices::bluetooth::Uuid::of(in.bytes, in.size);
+    return true;
+}
+
+bool to_uuids(const van_vm_bt_uuid* in, uint32_t n, std::vector<devices::bluetooth::Uuid>* out)
+{
+    if (n && !in) return false;
+    out->clear();
+    for (uint32_t i = 0; i < n; i++) {
+        devices::bluetooth::Uuid u;
+        if (!to_uuid(in[i], &u)) return false;
+        out->push_back(u);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool to_advertisement(const van_vm_bt_advertisement& in, devices::bluetooth::Advertisement* out)
+{
+    if (in.size < kBtAdvertisementSizeV1 || in.peripheral == 0) return false;
+    if (in.rssi < -128 || in.rssi > 127 || in.tx_power < -128 || in.tx_power > 127) return false;
+    if ((in.name_len && !in.name) || (in.service_data_count && !in.service_data)) return false;
+    devices::bluetooth::Advertisement a;
+    a.peripheral = in.peripheral;
+    a.rssi = static_cast<int8_t>(in.rssi);
+    a.connectable = in.connectable != 0;
+    if (in.name) a.name.assign(in.name, std::min<uint32_t>(in.name_len, 248));
+    if (in.tx_power != 127) a.tx_power = static_cast<int8_t>(in.tx_power);
+    if (!to_uuids(in.services, in.service_count, &a.services)) return false;
+    if (!to_uuids(in.solicited, in.solicited_count, &a.solicited)) return false;
+    if (in.manufacturer) a.manufacturer = std::vector<uint8_t>(in.manufacturer, in.manufacturer + in.manufacturer_len);
+    for (uint32_t i = 0; i < in.service_data_count; i++) {
+        const van_vm_bt_service_data& sd = in.service_data[i];
+        devices::bluetooth::ServiceData d;
+        if (!to_uuid(sd.uuid, &d.uuid) || (sd.len && !sd.data)) return false;
+        if (sd.len) d.data.assign(sd.data, sd.data + sd.len);
+        a.service_data.push_back(std::move(d));
+    }
+    *out = std::move(a);
+    return true;
+}
+
+bool to_database(const van_vm_bt_attribute* attributes, uint32_t count,
+                 std::vector<devices::bluetooth::GattAttribute>* out)
+{
+    if (count > kMaxBtAttributes || (count && !attributes)) return false;
+    std::vector<devices::bluetooth::GattAttribute> db;
+    db.reserve(count);
+    for (uint32_t i = 0; i < count; i++) {
+        const van_vm_bt_attribute& a = attributes[i];
+        if (a.kind > VAN_VM_BT_DESCRIPTOR) return false;
+        devices::bluetooth::GattAttribute g;
+        g.kind = static_cast<devices::bluetooth::GattKind>(a.kind);
+        g.id = a.id;
+        g.properties = a.properties;
+        g.include = a.include;
+        if (a.kind != VAN_VM_BT_INCLUDE && !to_uuid(a.uuid, &g.uuid)) return false;
+        db.push_back(g);
+    }
+    *out = std::move(db);
+    return true;
+}
+
+bool to_reason(int32_t reason, devices::bluetooth::LeReason* out)
+{
+    if (reason < VAN_VM_BT_LOCAL || reason > VAN_VM_BT_FAILED) return false;
+    *out = static_cast<devices::bluetooth::LeReason>(reason);
     return true;
 }
 

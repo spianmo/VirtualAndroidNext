@@ -10,7 +10,8 @@
 // barometer from Android. Face ID automatically is named after the
 // device's biometrics (Touch ID's devices: Touch ID automatically); its
 // state line says when iOS's Settings refuse them to the app, when they
-// are not set up and when the device has none. Under the switches the
+// are not set up and when the device has none. Bluetooth (LE devices
+// only, through the host's central) is the last switch. Under the switches the
 // Keyboard row (DeviceFeatures.keyboard): the iOS keyboard or Android's
 // own (the default), taken at once (AppModel.setKeyboard). The features
 // without a switch are the rows of the card under it (statusRows).
@@ -26,6 +27,7 @@ struct DeviceFeature: Identifiable {
         case camera, microphone, location
         /// Face ID or Touch ID set up and allowed for the app
         case biometrics
+        case bluetooth
     }
 
     /// The row's accessibility identifiers: device.peripheral.<id>
@@ -99,6 +101,15 @@ struct DeviceFeature: Identifiable {
                                   screen's fingerprint button touches it.
                                   """),
                           permission: .biometrics, inUse: { $0.fingerprintRequests }),
+            DeviceFeature(id: .bluetooth, systemImage: "dot.radiowaves.right", title: Text("Bluetooth"),
+                          footnote: Text("""
+                              Android's Bluetooth finds and connects to Bluetooth Low Energy devices near this \
+                              \(host) through its Bluetooth: heart rate sensors, tags, thermometers. LE devices only: \
+                              no classic Bluetooth (headphones, speakers, cars, file transfer), and this \(host) stays \
+                              the one that connects, so other devices cannot find or connect to Android. Off: Android's \
+                              Bluetooth is on and finds nothing.
+                              """, comment: "Device features; the host device's model"),
+                          permission: .bluetooth, inUse: { $0.bluetooth }),
         ]
     }
 }
@@ -252,6 +263,7 @@ struct DeviceFeaturesCard: View {
         case .microphone:
             return capabilities.hasMicrophone && !capabilities.microphoneSynthetic ? permissions.microphone : nil
         case .location: return capabilities.hasLocation ? permissions.location : nil
+        case .bluetooth: return capabilities.hasBluetooth ? permissions.bluetooth : nil
         // the device's biometrics' own states (DeviceFeatures.state(on:biometrics:inUse:))
         case .biometrics: return nil
         }
@@ -269,8 +281,6 @@ struct DeviceFeaturesCard: View {
              Text("Follows this \(host)'s, set at each start", comment: "Device features; the host device's model")),
             ("cellular", "antenna.radiowaves.left.and.right", Text("Cellular"),
              Text("No SIM: the modem answers, without a carrier")),
-            ("bluetooth", "dot.radiowaves.right", Text("Bluetooth"),
-             Text("On, without a radio: Android's Bluetooth reaches no device")),
         ]
     }
 

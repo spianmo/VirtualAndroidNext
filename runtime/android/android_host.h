@@ -4,7 +4,7 @@
 // van/vm.h) gets from it beyond the option file: the frames, the guest's
 // clipboard and its boot, the host side of the clipboard and the screen,
 // and the host's peripherals (van_vm_host: sensors, location, cameras,
-// audio, battery, fingerprint and its requests). The extension keeps the renderer for the
+// audio, battery, fingerprint and its requests, Bluetooth LE). The extension keeps the renderer for the
 // life of the process (gfx/: one renderer per process), across guest
 // reboots and boots in the same process, each run's display given to it
 // before the run's guest runs; the rest is per run (runtime/README.md,
@@ -37,7 +37,8 @@ struct Embedder {
     // Their callbacks follow vm.h's rules: on the pipe services' thread with
     // the pipe lock held (the pushes below are allowed from them), vibrate
     // on the device models' event loop, fingerprint_request on the thread
-    // that reads the guest's requests, each one still on called off when
+    // that reads the guest's requests, the bluetooth_* callbacks on the
+    // device models' event loop (bluetooth.h), each one still on called off when
     // the run stops, before its stop returns (unless the pipe lock stays
     // held 2 s: stop_host_peripherals()). With vibrate, the extension sets
     // the guest's vibrate_input_devices where its data never had it and
@@ -107,6 +108,15 @@ struct CameraCounts {
 };
 CameraCounts camera_counts(uint32_t index);
 bool fingerprint_touch(int32_t finger_id);
+// The host's Bluetooth LE (van_vm_host.bluetooth; bluetooth.h): to the run's
+// controller on the device models' event loop, copied (vm_host.h's
+// to_advertisement(), to_database(), to_reason()); false without a run that
+// has the host's Bluetooth, or for a bad value
+bool bluetooth_advertisement(const van_vm_bt_advertisement& advertisement);
+bool bluetooth_connected(uint64_t peripheral, const van_vm_bt_attribute* attributes, uint32_t count, uint32_t mtu);
+bool bluetooth_disconnected(uint64_t peripheral, int32_t reason);
+bool bluetooth_gatt_result(uint64_t peripheral, uint64_t request, int32_t att_error, const uint8_t* value, size_t len);
+bool bluetooth_notification(uint64_t peripheral, uint32_t attribute, const uint8_t* value, size_t len);
 // The host's battery (a checked van_vm_battery): to the run in progress
 // and to every later run's board (after boot.json's)
 void battery_set(const van_vm_battery& battery);

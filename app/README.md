@@ -24,7 +24,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md), `BluetoothBridge.swift` (the host's Bluetooth LE central: Core Bluetooth; its pushes' types, the advertisement's and the database's conversions); `GuestVM/VMBluetoothSink.swift` the Bluetooth pushes over `van/vm.h` |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestTransfers.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the transfers' queue (`GuestTransfers`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers, share sheets and queue (`GuestSheetPresenter`), the browser, its transfers' list and the document picker (`UI/GuestFiles/`) |
@@ -878,7 +878,11 @@ to the run in progress.
   sensors as switched and among them the barometer with Motion & Fitness
   (asked with Motion on where the device has an altimeter; else the
   guest's barometer stays at rest), the speaker, the network and the
-  vibration as switched (they need no permission).
+  vibration as switched (they need no permission), Bluetooth LE with the
+  Bluetooth permission (asked with the Bluetooth switch on where the
+  device has Bluetooth: a central manager made then shows iOS's prompt;
+  refused or unanswered, the guest's Bluetooth controller has no radio;
+  none in the Simulator).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks
@@ -903,7 +907,9 @@ to the run in progress.
   guest's haptics changes, `vibrate_input_devices` and the keyboard
   haptics overlay: runtime/README.md, Guest settings),
   `autoFingerprint` no Face ID automatically (below: the guest's
-  requests are not read; the panel's key still touches the sensor). The card
+  requests are not read; the panel's key still touches the sensor),
+  `bluetooth` no host Bluetooth (`van_vm_host.bluetooth` 0: Android's
+  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera and front camera,
@@ -1112,9 +1118,53 @@ to the run in progress.
 - Keyboard: the instance's keyboard reaches the guest as
   `van_vm_host.keyboard` at each start and through
   `van_vm_set_keyboard()` at each change (Keyboard, below).
+- Bluetooth (`BluetoothBridge`; runtime/README.md, Bluetooth): a plan
+  with Bluetooth offers `van_vm_host.bluetooth` (version 5), so the
+  guest's Bluetooth controller has this device's LE central behind it:
+  Bluetooth Low Energy only, the guest the central and a GATT client (iOS
+  gives an application no classic Bluetooth and no way for the guest to
+  advertise or be connected to). One `CBCentralManager` on the bridge's
+  own queue, foreground only (no restore identifier, no Bluetooth
+  background mode: in the background iOS stops its scans and may end its
+  connections), its power alert off. The guest's LE scan (Android's
+  scanners, Settings' pairing page) scans for every peripheral with
+  duplicates; each advertisement goes to the guest as it comes
+  (`van_vm_bluetooth_advertisement()`: the local name, else the
+  peripheral's own name, the service, overflow and solicited UUIDs,
+  manufacturer and service data, TX power, connectable; the runtime
+  rebuilds the guest's reports and coalesces a peripheral's identical
+  ones). A connection the guest asks for connects that peripheral, reads
+  its whole database (the primary services, the secondary services their
+  includes name, the includes, characteristics, descriptors; at most
+  512 services and 20 s, else the attempt fails) and gives it with the
+  ATT MTU (`maximumWriteValueLength(.withoutResponse)` + 3). Each of Core
+  Bluetooth's connection answers is matched with the connect or cancel it
+  answers (`GuestBluetoothConnections`): a connection the guest asks again
+  while the cancel of its last one is unanswered (the peripheral still
+  disconnecting) is made once that cancel is answered, and that answer
+  ends nothing the guest asked after it; a cancel unanswered for 10 s is
+  settled by the peripheral's state (disconnected), else after 30 s. The
+  guest's
+  GATT requests are Core Bluetooth's reads, writes with and without a
+  response (those waiting for the peripheral queued, at most 64) and
+  notify switches, each result with the ATT error Core Bluetooth gives
+  (else Unlikely Error); an update no read waits for is a notification or
+  indication; a peripheral that changes its services is read again and
+  given again (the guest gets Service Changed); a peripheral that
+  disconnects, or Bluetooth turned off on this device, ends the guest's
+  link. Pairing: iOS pairs with a peripheral by itself (its own alert)
+  when a characteristic needs it; Android's own pairing is refused. The
+  peripherals' ids are the process's (one per Core Bluetooth identifier);
+  the bridge holds the peripherals seen in the last 5 minutes or in use
+  (a connection asked for one let go retrieves it by its identifier),
+  and the runtime keeps at most 1024 (devices/README.md); the guest sees
+  random addresses of the runtime's, new at each boot, and never a name
+  or address of this device. `session.log` has the bridge's counts at the
+  end of a run.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
-  on, and no vibration plays; when a run ends (the guest stops, fails or
+  on, and no vibration plays (Bluetooth's scan and links are iOS's to
+  pause); when a run ends (the guest stops, fails or
   reboots) every bridge is off (the runtime's balanced offs, and the
   session's own for what they missed: at a reboot inside the state
   callback, on the runtime's thread before the next run starts, at a stop
@@ -1398,7 +1448,7 @@ is cards (`UI/Device/`, one file each):
   off, so the Wi-Fi validates and stays connected also where Google
   cannot be reached: runtime/README.md, Guest settings), Vibration
   (with the note that the guest's keyboard's key presses play as taps:
-  Host bridges, Haptics and Switches) and Face ID automatically (below);
+  Host bridges, Haptics and Switches), Face ID automatically and Bluetooth (below);
   each with a state line: off in iOS's Settings with an Open Settings link when iOS refused the
   permission (not in the Simulator, whose camera and microphone are
   synthetic), in use while Android runs and has it (the start's plan),
@@ -1408,12 +1458,17 @@ is cards (`UI/Device/`, one file each):
   `GuestPeripheralSwitches` field of the row's name. At accessibility
   text sizes a row's switch goes under its title.
   Face ID automatically (Touch ID automatically on an iPhone with Touch
-  ID; Host bridges), last, with Face ID's or Touch ID's symbol: while on,
+  ID; Host bridges), with Face ID's or Touch ID's symbol: while on,
   its state line says it is off in iOS's Settings where they are refused
   to the app (with Open Settings), that Face ID (Touch ID) is not set up
   on this iPhone, or that it has neither (`DeviceFeatures.state(on:
   biometrics:inUse:)`; a lockout says nothing of its own), else as the
-  other switches'.
+  other switches'. Then Bluetooth (Host bridges: LE devices only through
+  this iPhone's Bluetooth, no classic Bluetooth, the iPhone stays the one
+  that connects, so other devices cannot find or connect to Android;
+  off, Android's Bluetooth is on and finds nothing), its state line as the
+  other permissions' (off in iOS's Settings with Open Settings when iOS
+  refused Bluetooth, asked at the next start while unanswered).
   Under the switches, Keyboard (`DeviceFeatures.keyboard`, the device's
   `DeviceSettings.keyboard`): the iOS keyboard or the Android keyboard,
   a segmented choice shown as the Android keyboard, the app's default,
@@ -1423,9 +1478,10 @@ is cards (`UI/Device/`, one file each):
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
   screen's settings paste iOS's text), Time zone (the iPhone's, set at
-  each start), Cellular (no SIM: the modem answers, no carrier) and
-  Bluetooth (on, without a radio; no switch: without its controller
-  Android's Bluetooth HAL aborts again and again).
+  each start) and Cellular (no SIM: the modem answers, no carrier).
+  Android's Bluetooth is always on (without its controller Android's
+  Bluetooth HAL aborts again and again); the Bluetooth switch only gives
+  it this iPhone's LE central or not.
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew
@@ -1524,11 +1580,11 @@ Storage sheet: `storage.size`, `storage.slider`, `storage.usage`,
 `storage.growing`, `storage.noRoot`, `storage.noSpace`, `storage.error`),
 `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
-network, vibration, autoFingerprint>` (the switches; `.state` their state lines,
+network, vibration, autoFingerprint, bluetooth>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its
 choices in GuestKeyboardChoice's order: the iOS keyboard, the Android
 keyboard), `device.feature.<battery, fingerprint, clipboard,
-timezone, cellular, bluetooth>`,
+timezone, cellular>`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,
 `device.engineUnavailable`; the sheets' `system.*`, `resolution.<skin>`,

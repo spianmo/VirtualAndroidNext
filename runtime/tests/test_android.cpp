@@ -26,7 +26,11 @@
 // logged at the run's stop; a port the option file gives a sink keeps it;
 // none on a board without the ports. The Bluetooth controller is the
 // endpoint of the console port "bluetooth" where the board has one and the
-// option file gives it no sink, and logs its counts at the run's end. A
+// option file gives it no sink, and logs its counts at the run's end;
+// with a host's Bluetooth LE (van_vm_host.bluetooth) it is the host's
+// central: the host's pushes reach the run from its init to its end, bad
+// values refused, the LE counts and the host's calls logged at the end, a
+// host without the three callbacks refused. A
 // run that ends while its keyboard worker is in a decision (its boot
 // completed, no guest answering) ends within 2 s, and the next run's init
 // takes the process's keyboard, the latest change; a run that could not
@@ -798,5 +802,112 @@ TEST(a_run_that_could_not_stop_in_a_keyboard_decision)
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
     CHECK_EQ(log_count(log, "show_ime_with_hard_keyboard: try "), tries);
     CHECK(android::set_keyboard(VAN_VM_KEYBOARD_DEFAULT));
+    ::munmap(ram, kRamSize);
+}
+
+namespace {
+
+void on_bt_scan(void*, int32_t on, int32_t active)
+{
+    g_calls.add("bt scan " + std::to_string(on) + " " + std::to_string(active));
+}
+void on_bt_connect(void*, uint64_t peripheral, int32_t on)
+{
+    g_calls.add("bt connect " + std::to_string(peripheral) + " " + std::to_string(on));
+}
+void on_bt_gatt(void*, const van_vm_bt_gatt_request* r) { g_calls.add("bt gatt " + std::to_string(r->op)); }
+
+}  // namespace
+
+// The host's Bluetooth LE (van_vm_host.bluetooth): the controller's LE
+// central is the host's for the run (its log line), the host's pushes
+// reach the run (true) from its init to its end and are refused with a bad
+// value or after it, the run's end logs the LE counts and the host's calls,
+// and a host with bluetooth 1 but not all three callbacks is refused
+TEST(bluetooth_with_the_hosts_central)
+{
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    const std::string log = scratch_path("van-rt-bluetooth-le.log");
+    ::unlink(log.c_str());
+    van_vm_host host = bridges_host();
+    host.bluetooth = 1;
+    host.bluetooth_scan = on_bt_scan;
+    host.bluetooth_connect = on_bt_connect;
+    host.bluetooth_gatt = on_bt_gatt;
+    android::Embedder e;
+    e.host = &host;
+    e.keep_renderer = false;
+    android::set_embedder(&e);
+    g_calls.take();
+    van_vm_bt_advertisement a{};
+    a.size = sizeof(a);
+    a.peripheral = 3;
+    a.rssi = -50;
+    a.connectable = 1;
+    a.tx_power = 127;
+    CHECK(!android::bluetooth_advertisement(a));  // no run
+    std::string err;
+    auto rt = Runtime::create(keyboard_run_config(log), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    CHECK(log_has(log, "android: bluetooth: controller on console port bluetooth (Bluetooth 4.2, the host's LE "
+                       "central)"));
+    CHECK(log_has(log, "android: host peripherals: ") && log_has(log, ", bluetooth 1"));
+    REQUIRE(rt->start(&err));
+    CHECK(android::bluetooth_advertisement(a));
+    van_vm_bt_attribute svc{};
+    svc.kind = VAN_VM_BT_PRIMARY_SERVICE;
+    svc.id = 1;
+    svc.uuid.bytes[0] = 0x18;
+    svc.uuid.bytes[1] = 0x0d;
+    svc.uuid.size = 2;
+    CHECK(android::bluetooth_connected(3, &svc, 1, 185));
+    CHECK(android::bluetooth_gatt_result(3, 1, 0, nullptr, 0));
+    const uint8_t v[] = {1, 2};
+    CHECK(android::bluetooth_notification(3, 1, v, sizeof(v)));
+    CHECK(android::bluetooth_disconnected(3, VAN_VM_BT_REMOTE));
+    // bad values
+    a.peripheral = 0;
+    CHECK(!android::bluetooth_advertisement(a));
+    a.peripheral = 3;
+    CHECK(!android::bluetooth_connected(0, &svc, 1, 185));
+    CHECK(!android::bluetooth_connected(3, nullptr, 1, 185));
+    CHECK(!android::bluetooth_disconnected(3, 9));
+    CHECK(!android::bluetooth_gatt_result(3, 1, 300, nullptr, 0));
+    CHECK(!android::bluetooth_gatt_result(3, 1, 0, nullptr, 4));
+    CHECK(!android::bluetooth_notification(3, 1, nullptr, 2));
+    // a peripheral connected that the guest did not ask for: the host's
+    // connect off, on the device models' event loop
+    std::vector<std::string> calls;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (calls.empty() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        calls = g_calls.take();
+    }
+    CHECK(calls == std::vector<std::string>{"bt connect 3 0"});
+    rt->stop();
+    // nothing the guest turned on, so no off; the counts and the calls logged
+    CHECK(g_calls.take().empty());
+    CHECK(log_has(log, "android: bluetooth: LE: 0 scans, 0 reports"));
+    CHECK(log_has(log, "android: host bluetooth calls this run: 0 scans, 0 connects, 0 GATT requests"));
+    CHECK(!android::bluetooth_advertisement(a));  // the run ended
+    CHECK(!android::bluetooth_disconnected(3, VAN_VM_BT_REMOTE));
+    rt.reset();
+    // without its callbacks: refused at init
+    host.bluetooth_gatt = nullptr;
+    CHECK(!Runtime::create(keyboard_run_config(log), RamInfo{ram, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("bluetooth 1 needs") != std::string::npos);
+    // without the host's Bluetooth: no radio, pushes refused
+    host.bluetooth = 0;
+    ::unlink(log.c_str());
+    rt = Runtime::create(keyboard_run_config(log), RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    CHECK(log_has(log, "(Bluetooth 4.2, no radio)"));
+    REQUIRE(rt->start(&err));
+    CHECK(!android::bluetooth_advertisement(a));
+    rt->stop();
+    CHECK(!log_has(log, "android: bluetooth: LE: "));
+    rt.reset();
+    android::set_embedder(nullptr);
     ::munmap(ram, kRamSize);
 }

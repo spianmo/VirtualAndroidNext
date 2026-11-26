@@ -30,6 +30,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Android's Bluetooth finds and connects to Bluetooth Low Energy devices near you while Android runs in the app.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Android's camera apps see this camera while Android runs in the app.</string>
 	<key>NSFaceIDUsageDescription</key>

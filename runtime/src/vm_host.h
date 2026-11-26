@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "van/devices/bluetooth/le.h"
 #include "van/devices/goldfish/battery.h"
 #include "van/devices/virtio/input.h"
 #include "van/vm.h"
@@ -26,18 +27,26 @@ namespace van::runtime::vm {
 // The least size a caller of each version may pass (index: the version):
 // each version's struct ends before the field the next one adds (version
 // 1's before vibrate, version 2's before fingerprint_request,
-// kHostKeyboardVersion - 1's before keyboard), the last one's is this
-// runtime's
+// kHostKeyboardVersion - 1's before keyboard, version 4's before
+// bluetooth), the last one's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
 inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
-inline constexpr uint64_t kHostSizeV4 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4};
+inline constexpr uint64_t kHostSizeV4 = offsetof(van_vm_host, bluetooth);
+inline constexpr uint64_t kHostSizeV5 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4, kHostSizeV5};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
 inline constexpr uint32_t kHostKeyboardVersion = 4;
 static_assert(kHostSizes[kHostKeyboardVersion - 1] == offsetof(van_vm_host, keyboard));
+// The version whose struct adds bluetooth: a caller of the version before
+// reads as 0 (no Bluetooth LE, the controller without a radio)
+inline constexpr uint32_t kHostBluetoothVersion = 5;
+static_assert(kHostSizes[kHostBluetoothVersion - 1] == offsetof(van_vm_host, bluetooth));
+inline constexpr uint64_t kBtAdvertisementSizeV1 = sizeof(van_vm_bt_advertisement);
+// A GATT database's attributes, at most (each takes a handle at least)
+inline constexpr uint32_t kMaxBtAttributes = 0xffff;
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
 inline constexpr uint32_t kMaxSensorValues = 4;
@@ -59,8 +68,24 @@ inline constexpr uint64_t kHostSensors =
 // with a facing other than 0 or 1, an orientation other than 0, 90, 180
 // or 270, no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM
 // on a side, audio bits past the microphone's, a network other than 0
-// or 1 or a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST.
+// or 1, a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST, or
+// a bluetooth other than 0 or 1 (1 without all three of its callbacks).
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why);
+
+// The host's Bluetooth LE pushes as the controller's (devices/bluetooth/
+// le.h), copied: false (nothing written) for a size below version 1's, a
+// peripheral id of 0, an RSSI or TX power outside -128..127, a name, UUID
+// list, manufacturer or service data with a length but no bytes, or a UUID
+// of a size other than 2, 4 or 16 (the name's bytes are taken as they are,
+// at most 248)
+bool to_advertisement(const van_vm_bt_advertisement& in, devices::bluetooth::Advertisement* out);
+// false for more than kMaxBtAttributes, attributes but no array, a kind past
+// VAN_VM_BT_DESCRIPTOR or a UUID of another size (not for an include); the
+// database's order and ids are the controller's to check
+bool to_database(const van_vm_bt_attribute* attributes, uint32_t count,
+                 std::vector<devices::bluetooth::GattAttribute>* out);
+// A reason as the controller's; false for another value
+bool to_reason(int32_t reason, devices::bluetooth::LeReason* out);
 
 // The host sensor that serves the guest's sensor id: the id itself when
 // host_sensors (van_vm_host.sensors) has it, else, for an uncalibrated

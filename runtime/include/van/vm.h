@@ -24,24 +24,26 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network, vibration, keyboard); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration, keyboard, Bluetooth LE); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
  *  - The van_vm_host callbacks run on the guest's threads: the pipe
  *    services' thread, which holds the services' pipe lock, the sound
- *    device's, (vibrate) the device models' event loop thread, or
- *    (fingerprint_request) the runtime's thread that reads the guest's
- *    fingerprint requests. They must return at once: no I/O, no wait for
+ *    device's, (vibrate, bluetooth_*) the device models' event loop
+ *    thread, or (fingerprint_request) the runtime's thread that reads the
+ *    guest's fingerprint requests. They must return at once: no I/O, no wait for
  *    another thread, no AVFoundation, Core Motion, Core Location or
- *    LocalAuthentication call inline (hop to a queue of the
- *    application's). They may call the pushes; they must not call
+ *    LocalAuthentication or Core Bluetooth call inline (hop to a queue of
+ *    the application's). They may call the pushes; they must not call
  *    van_vm_set_host(), van_vm_stop() or van_vm_destroy().
  *  - On and off are balanced: when a run ends (a stop, a failure, a guest
  *    reboot between two runs) every callback still on is called off
  *    (sensor_enable, location_enable and audio_stream with on = 0,
  *    camera_stop, vibrate(0, 0) for a vibration not yet at its end,
- *    fingerprint_request(VAN_VM_FINGERPRINT_NONE) for a request) on a
+ *    fingerprint_request(VAN_VM_FINGERPRINT_NONE) for a request,
+ *    bluetooth_scan with on = 0 for a scan, bluetooth_connect with on = 0
+ *    for every peripheral asked for) on a
  *    runtime thread, before the state callback reports
  *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
  *    is a guest call into a callback that does not return (the services'
@@ -69,8 +71,9 @@
  *    size its sizeof: the runtime takes every version from 1 to its own,
  *    each with at least that version's size, reads the fields a smaller
  *    version's struct lacks as 0 and does not read bytes past its own
- *    struct; a later version only appends fields. van_vm_battery has a
- *    size only, at least version 1's.
+ *    struct; a later version only appends fields. van_vm_battery,
+ *    van_vm_bt_advertisement and van_vm_bt_gatt_request have a size only,
+ *    at least their first version's.
  */
 #ifndef VAN_VM_H
 #define VAN_VM_H
@@ -88,8 +91,9 @@ extern "C" {
  * 6: the keyboard (van_vm_set_keyboard)
  * 7: the guest paused and resumed (van_vm_pause, van_vm_resume)
  * 8: the guest's file lanes (quick operations beside a transfer, the
- *    transfers' queue: VAN_VM_FILES_QUEUED) */
-#define VAN_VM_ABI_VERSION 8u
+ *    transfers' queue: VAN_VM_FILES_QUEUED)
+ * 9: Bluetooth LE (van_vm_bluetooth_*) */
+#define VAN_VM_ABI_VERSION 9u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -266,9 +270,9 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 4: keyboard (each version's struct is the next one's up to the fields
- * that version adds; 3: fingerprint_request; 2: vibrate) */
-#define VAN_VM_HOST_VERSION 4u
+/* 5: bluetooth (each version's struct is the next one's up to the fields
+ * that version adds; 4: keyboard; 3: fingerprint_request; 2: vibrate) */
+#define VAN_VM_HOST_VERSION 5u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -356,6 +360,104 @@ typedef struct van_vm_camera {
 	 * each side 2..VAN_VM_CAMERA_MAX_DIM */
 	van_vm_camera_size sizes[16];
 } van_vm_camera;
+
+/* Bluetooth LE (van_vm_host version 5; runtime/README.md, Bluetooth): the
+ * host's LE central (Core Bluetooth's CBCentralManager on Apple hosts)
+ * behind the guest's Bluetooth controller. The host names each peripheral
+ * with an id of its own (nonzero, the same peripheral the same id for the
+ * start; never an address: the runtime gives each a random static address
+ * of its own) and its GATT attributes with ids of their own. Only LE and
+ * only the central role: the guest scans, connects and is a GATT client;
+ * classic Bluetooth (BR/EDR) and the guest as a peripheral find nothing. */
+
+/* A UUID as written (Core Bluetooth's CBUUID.data: big-endian): the first
+ * size bytes, size 2, 4 or 16 */
+typedef struct van_vm_bt_uuid {
+	uint8_t bytes[16];
+	uint32_t size;
+} van_vm_bt_uuid;
+
+typedef struct van_vm_bt_service_data {
+	van_vm_bt_uuid uuid;
+	const uint8_t *data;
+	uint32_t len;
+	uint32_t reserved;
+} van_vm_bt_service_data;
+
+/* An advertisement the host's scan received (advertisementData: Core
+ * Bluetooth merges an advertisement and its scan response); the runtime
+ * rebuilds the guest's advertising reports from it */
+typedef struct van_vm_bt_advertisement {
+	uint64_t size;			/* sizeof(struct van_vm_bt_advertisement) */
+	uint64_t peripheral;		/* the host's id */
+	int32_t rssi;			/* dBm; 127: unknown */
+	int32_t connectable;		/* 1: connectable */
+	const char *name;		/* the local name, UTF-8, name_len bytes; NULL: none */
+	uint32_t name_len;
+	int32_t tx_power;		/* dBm; 127: none */
+	const van_vm_bt_uuid *services;	/* the advertised services */
+	uint32_t service_count;
+	uint32_t reserved1;
+	const van_vm_bt_uuid *solicited;	/* the solicited services */
+	uint32_t solicited_count;
+	uint32_t reserved2;
+	const uint8_t *manufacturer;	/* manufacturer data, company id first; NULL: none */
+	uint32_t manufacturer_len;
+	uint32_t reserved3;
+	const van_vm_bt_service_data *service_data;
+	uint32_t service_data_count;
+	uint32_t reserved4;
+} van_vm_bt_advertisement;
+
+/* A GATT database's attributes, in the host's order: a service, its
+ * includes, then each of its characteristics followed by that
+ * characteristic's descriptors; then the next service */
+enum van_vm_bt_kind {
+	VAN_VM_BT_PRIMARY_SERVICE = 0,
+	VAN_VM_BT_SECONDARY_SERVICE = 1,
+	VAN_VM_BT_INCLUDE = 2,
+	VAN_VM_BT_CHARACTERISTIC = 3,
+	VAN_VM_BT_DESCRIPTOR = 4,
+};
+
+typedef struct van_vm_bt_attribute {
+	uint32_t kind;		/* enum van_vm_bt_kind */
+	/* the host's id, nonzero and unique in the database: of a
+	 * characteristic or descriptor the requests name; of a service the
+	 * includes name (0: none includes it) */
+	uint32_t id;
+	van_vm_bt_uuid uuid;	/* not for an include */
+	uint32_t properties;	/* a characteristic's: CBCharacteristicProperties (the low 8 bits the Core's) */
+	uint32_t include;	/* an include: the id of the service it includes */
+} van_vm_bt_attribute;
+
+/* What the guest's GATT client asks of the host's */
+enum van_vm_bt_op {
+	VAN_VM_BT_READ = 0,		/* a characteristic's or a descriptor's value (whole: a long value too) */
+	VAN_VM_BT_WRITE = 1,		/* with a response (a long value whole) */
+	VAN_VM_BT_WRITE_NO_RESPONSE = 2,	/* a characteristic's, without one: no result */
+	VAN_VM_BT_NOTIFY_ON = 3,	/* a characteristic's notifications or indications on */
+	VAN_VM_BT_NOTIFY_OFF = 4,
+};
+
+typedef struct van_vm_bt_gatt_request {
+	uint64_t size;			/* sizeof(struct van_vm_bt_gatt_request) */
+	uint64_t peripheral;
+	uint64_t request;		/* van_vm_bluetooth_gatt_result()'s */
+	uint32_t op;			/* enum van_vm_bt_op */
+	uint32_t attribute;		/* van_vm_bt_attribute.id */
+	const uint8_t *value;		/* a write's bytes, valid during the call */
+	uint32_t len;
+	uint32_t reserved;
+} van_vm_bt_gatt_request;
+
+/* Why a peripheral is not connected (van_vm_bluetooth_disconnected()) */
+enum van_vm_bt_reason {
+	VAN_VM_BT_LOCAL = 0,		/* the host ended it (asked to) */
+	VAN_VM_BT_REMOTE = 1,		/* the peripheral ended it */
+	VAN_VM_BT_TIMEOUT = 2,		/* the link was lost */
+	VAN_VM_BT_FAILED = 3,		/* it could not be connected, or its database not read */
+};
 
 typedef struct van_vm_host {
 	uint64_t size;			/* sizeof(struct van_vm_host) */
@@ -445,6 +547,32 @@ typedef struct van_vm_host {
 	 * start, until van_vm_set_keyboard(). */
 	uint32_t keyboard;
 	uint32_t reserved4;
+
+	/* Version 5. Bluetooth LE: 1, the host's LE central behind the guest's
+	 * Bluetooth controller (the three callbacks, all of them); 0, the
+	 * controller has no radio (Android's Bluetooth on, finding nothing).
+	 * Called on the device models' event loop thread, one at a time, in
+	 * order:
+	 *  - bluetooth_scan: the guest's LE scan on (active: it takes scan
+	 *    responses) or off; push each advertisement received with
+	 *    van_vm_bluetooth_advertisement() while it is on.
+	 *  - bluetooth_connect: connect the peripheral (on 1), then read its
+	 *    whole GATT database and push it with van_vm_bluetooth_connected();
+	 *    van_vm_bluetooth_disconnected() when it could not be; on 0: the
+	 *    attempt cancelled or the link ended by the guest (disconnect it;
+	 *    no push is needed). A peripheral that disconnects later is pushed
+	 *    with van_vm_bluetooth_disconnected(); one whose database changes,
+	 *    with van_vm_bluetooth_connected() again.
+	 *  - bluetooth_gatt: a GATT operation on a connected peripheral (the
+	 *    request valid during the call); push its result with
+	 *    van_vm_bluetooth_gatt_result() (not for a write without response).
+	 *    A peripheral's notifications and indications (while notify is on)
+	 *    are pushed with van_vm_bluetooth_notification(). */
+	uint32_t bluetooth;
+	uint32_t reserved5;
+	void (*bluetooth_scan)(void *opaque, int32_t on, int32_t active);
+	void (*bluetooth_connect)(void *opaque, uint64_t peripheral, int32_t on);
+	void (*bluetooth_gatt)(void *opaque, const van_vm_bt_gatt_request *request);
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
@@ -504,6 +632,30 @@ int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
  * the end of a run that could not stop, FAILED with a vCPU left in the
  * kernel, which takes no change after it). 0, or -1 for another value */
 int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
+
+/* Bluetooth LE pushes (van_vm_host.bluetooth; ABI 9): any thread, copied,
+ * never waiting for the guest; 0, or -1 without a run that has the host's
+ * Bluetooth, or for a bad value. An advertisement of the scan (a size at
+ * least this struct's; at most 31 bytes of name, UUIDs and data reach a
+ * report and 31 its scan response: runtime/README.md, Bluetooth) */
+int van_vm_bluetooth_advertisement(van_vm *vm, const van_vm_bt_advertisement *advertisement);
+/* The peripheral connected (after bluetooth_connect on) with its whole GATT
+ * database (count attributes, at most 65535) and its ATT MTU
+ * (maximumWriteValueLength(.withoutResponse) + 3; 23..517); or, while
+ * connected, its database changed */
+int van_vm_bluetooth_connected(van_vm *vm, uint64_t peripheral, const van_vm_bt_attribute *attributes,
+			       uint32_t count, uint32_t mtu);
+/* The peripheral could not be connected, or its link ended (reason: enum
+ * van_vm_bt_reason) */
+int van_vm_bluetooth_disconnected(van_vm *vm, uint64_t peripheral, int32_t reason);
+/* A GATT request's result: att_error 0, or the ATT error code (Core
+ * Bluetooth's CBATTError codes; 0x0e, Unlikely Error, for any other
+ * failure); a read's value (at most 512 bytes reach the guest) */
+int van_vm_bluetooth_gatt_result(van_vm *vm, uint64_t peripheral, uint64_t request, int32_t att_error,
+				 const uint8_t *value, size_t len);
+/* A characteristic's notification or indication (the host confirmed it) */
+int van_vm_bluetooth_notification(van_vm *vm, uint64_t peripheral, uint32_t attribute, const uint8_t *value,
+				  size_t len);
 
 /* ---- The guest's files (runtime/README.md, The guest's files) ----
  *

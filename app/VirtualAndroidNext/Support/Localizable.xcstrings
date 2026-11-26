@@ -1439,6 +1439,17 @@
         }
       }
     },
+    "Android's Bluetooth finds and connects to Bluetooth Low Energy devices near this %@ through its Bluetooth: heart rate sensors, tags, thermometers. LE devices only: no classic Bluetooth (headphones, speakers, cars, file transfer), and this %@ stays the one that connects, so other devices cannot find or connect to Android. Off: Android's Bluetooth is on and finds nothing." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的蓝牙通过此 %@ 的蓝牙查找并连接附近的低功耗蓝牙设备，如心率传感器、防丢标签和温度计。仅限低功耗蓝牙（LE）设备：不支持经典蓝牙（耳机、音箱、车载、文件传输），并且始终由此 %@ 发起连接，因此其他设备无法发现或连接 Android。关闭后，Android 的蓝牙保持开启，但找不到任何设备。"
+          }
+        }
+      }
+    },
     "Android's GPS follows this %@'s location. Off: Android gets no fix." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -4098,16 +4109,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已在网络上监听："
-          }
-        }
-      }
-    },
-    "On, without a radio: Android's Bluetooth reaches no device" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已开启，但没有射频：Android 的蓝牙连不到任何设备"
           }
         }
       }

@@ -37,6 +37,24 @@
         }
       }
     },
+    "NSBluetoothAlwaysUsageDescription" : {
+      "comment" : "Why the app uses Bluetooth",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android's Bluetooth finds and connects to Bluetooth Low Energy devices near you while Android runs in the app."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 在此 App 中运行时，Android 的蓝牙可以查找并连接你附近的低功耗蓝牙设备。"
+          }
+        }
+      }
+    },
     "NSCameraUsageDescription" : {
       "comment" : "Why the app uses the camera",
       "extractionState" : "manual",

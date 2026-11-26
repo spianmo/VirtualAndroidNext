@@ -30,6 +30,7 @@ set(VAN_DEVICES_TESTS
     at_modem
     uci_controller
     bt_hci
+    bt_le
 )
 foreach(name IN LISTS VAN_DEVICES_TESTS)
     add_executable(van-devices-test-${name} test_${name}.cpp)

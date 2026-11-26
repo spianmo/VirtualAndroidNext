@@ -77,11 +77,36 @@
 //              0: none, a cancelled Face ID), and none more for that request
 //              ("fingerprint: answer finger N for authenticate"); an enroll
 //              touched with finger 1 (half a second down, a second up) until
+<<<<<<< HEAD
 //              it ends ("fingerprint: answer enroll"). With
 //              VAN_BRIDGES_TOUCH_FILE set, each new content of that file (a
 //              finger id; looked at 4 times a second) is one touch of half a
 //              second, as the guest screen's fingerprint key gives it
 //              ("fingerprint: the panel's key: finger N down")
+=======
+//              it ends ("fingerprint: answer enroll")
+//   bluetooth  the host's LE central (van_vm_host.bluetooth 1; with
+//              VAN_BRIDGES_BLUETOOTH=off none: the controller without a
+//              radio, as the app's Bluetooth switch off gives it): while the
+//              guest scans, every 200 ms the advertisements of two
+//              peripherals: "VAN Pulse" (connectable; the Heart Rate service
+//              0x180d and the test service 7f1e0001-5642-4c45-9b3a-
+//              56414e544553, TX power -4, manufacturer data of company
+//              0xffff, so its name and that data spill into the scan
+//              response) and a beacon (not connectable, manufacturer data
+//              only); a connection to VAN Pulse 300 ms after the guest asked,
+//              with its database (Heart Rate Measurement 0x2a37 notifying
+//              with its CCCD, Body Sensor Location 0x2a38 readable: 1, Heart
+//              Rate Control Point 0x2a39 writable: 1 accepted, anything else
+//              the service's error 0x80; the test service's characteristic
+//              7f1e0002-... readable and writable, 100 bytes (i * 7 + 3) at
+//              first, then what the guest wrote, with a User Description
+//              "VAN test value"), every GATT request answered by the feeder
+//              ("bluetooth: answered <op> <attribute>: ..."), a heart rate
+//              measurement notified every second while notifications are on
+//              ("bluetooth: notification <n>"); a connection to the beacon
+//              fails (van_vm_bluetooth_disconnected(..., FAILED))
+>>>>>>> br-blue
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -105,6 +130,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -167,6 +193,19 @@ struct State {
     uint32_t vibrations = 0;  // the vibrate calls: the light sensor's marker
     int32_t fp_request = VAN_VM_FINGERPRINT_NONE;  // the guest's last request
     uint64_t fp_generation = 0;                    // its changes
+    // Bluetooth LE: the guest's scan, its wish to connect VAN Pulse, the
+    // GATT requests and refused connections for the feeder to answer
+    bool bt_scan = false;
+    bool bt_want = false;
+    uint64_t bt_want_generation = 0;
+    struct BtRequest {
+        uint64_t request;
+        uint32_t op;
+        uint32_t attribute;
+        std::vector<uint8_t> value;
+    };
+    std::vector<BtRequest> bt_requests;
+    std::vector<uint64_t> bt_refused;
     std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
 };
 
@@ -238,6 +277,96 @@ void draw_frame(std::vector<uint8_t>& nv21, uint32_t w, uint32_t h, uint64_t n)
     }
 }
 
+// ---- Bluetooth LE: the synthetic peripherals ----
+
+constexpr uint64_t kPulse = 0x50756c7365ull;   // "Pulse"
+constexpr uint64_t kBeacon = 0x426561636eull;  // "Beacn"
+
+van_vm_bt_uuid uuid16(uint16_t v)
+{
+    van_vm_bt_uuid u{};
+    u.bytes[0] = static_cast<uint8_t>(v >> 8);
+    u.bytes[1] = static_cast<uint8_t>(v);
+    u.size = 2;
+    return u;
+}
+
+// 7f1e00xx-5642-4c45-9b3a-56414e544553
+van_vm_bt_uuid test_uuid(uint8_t xx)
+{
+    const uint8_t b[16] = {0x7f, 0x1e, 0x00, xx, 0x56, 0x42, 0x4c, 0x45, 0x9b, 0x3a, 0x56, 0x41, 0x4e, 0x54, 0x45, 0x53};
+    van_vm_bt_uuid u{};
+    std::memcpy(u.bytes, b, 16);
+    u.size = 16;
+    return u;
+}
+
+van_vm_bt_attribute attribute(uint32_t kind, uint32_t id, van_vm_bt_uuid uuid, uint32_t properties = 0)
+{
+    van_vm_bt_attribute a{};
+    a.kind = kind;
+    a.id = id;
+    a.uuid = uuid;
+    a.properties = properties;
+    return a;
+}
+
+// VAN Pulse's database: Heart Rate, then the test service
+std::vector<van_vm_bt_attribute> pulse_database()
+{
+    return {
+        attribute(VAN_VM_BT_PRIMARY_SERVICE, 100, uuid16(0x180d)),
+        attribute(VAN_VM_BT_CHARACTERISTIC, 1, uuid16(0x2a37), 0x10),  // notify
+        attribute(VAN_VM_BT_DESCRIPTOR, 2, uuid16(0x2902)),
+        attribute(VAN_VM_BT_CHARACTERISTIC, 3, uuid16(0x2a38), 0x02),  // read
+        attribute(VAN_VM_BT_CHARACTERISTIC, 4, uuid16(0x2a39), 0x08),  // write
+        attribute(VAN_VM_BT_PRIMARY_SERVICE, 200, test_uuid(0x01)),
+        attribute(VAN_VM_BT_CHARACTERISTIC, 5, test_uuid(0x02), 0x0e),  // read, write, write without response
+        attribute(VAN_VM_BT_DESCRIPTOR, 6, uuid16(0x2901)),
+    };
+}
+
+void push_advertisements(uint64_t n)
+{
+    const van_vm_bt_uuid services[2] = {uuid16(0x180d), test_uuid(0x01)};
+    const uint8_t company[] = {0xff, 0xff, 'V', 'A', 'N'};
+    van_vm_bt_advertisement a{};
+    a.size = sizeof(a);
+    a.peripheral = kPulse;
+    a.rssi = -55 - static_cast<int32_t>(n % 4);
+    a.connectable = 1;
+    a.name = "VAN Pulse";
+    a.name_len = 9;
+    a.tx_power = -4;
+    a.services = services;
+    a.service_count = 2;
+    a.manufacturer = company;
+    a.manufacturer_len = sizeof(company);
+    android::bluetooth_advertisement(a);
+    uint8_t beacon[25] = {0xff, 0xff, 0x02, 0x15};
+    for (size_t i = 4; i < sizeof(beacon); i++) beacon[i] = static_cast<uint8_t>(i);
+    van_vm_bt_advertisement b{};
+    b.size = sizeof(b);
+    b.peripheral = kBeacon;
+    b.rssi = -72;
+    b.tx_power = 127;
+    b.manufacturer = beacon;
+    b.manufacturer_len = sizeof(beacon);
+    android::bluetooth_advertisement(b);
+}
+
+const char* bt_op_name(uint32_t op)
+{
+    switch (op) {
+    case VAN_VM_BT_READ: return "read";
+    case VAN_VM_BT_WRITE: return "write";
+    case VAN_VM_BT_WRITE_NO_RESPONSE: return "write-no-response";
+    case VAN_VM_BT_NOTIFY_ON: return "notify-on";
+    case VAN_VM_BT_NOTIFY_OFF: return "notify-off";
+    default: return "unknown";
+    }
+}
+
 // ---- the feeder: one host thread for every source ----
 
 void feed()
@@ -290,6 +419,16 @@ void feed()
     Clock::time_point mic_since{};
     uint64_t mic_written = 0;
     auto next_counts = t0;
+    // Bluetooth LE: the advertisements, VAN Pulse's link and values
+    auto next_advertisement = t0;
+    uint64_t advertisements = 0;
+    uint64_t bt_generation = 0;
+    bool bt_connecting = false, bt_connected = false, bt_notify = false;
+    Clock::time_point bt_connect_at{}, next_beat{};
+    uint32_t beats = 0;
+    std::vector<uint8_t> test_value(100);
+    for (size_t i = 0; i < test_value.size(); i++) test_value[i] = static_cast<uint8_t>(i * 7 + 3);
+    const std::vector<van_vm_bt_attribute> database = pulse_database();
     for (;;) {
         write_lines();
         const auto now = Clock::now();
@@ -297,10 +436,19 @@ void feed()
         uint32_t w, h, periods[VAN_VM_SENSOR_COUNT], audio_rate[2], audio_ch[2], marker;
         uint64_t gen, fp_generation;
         int32_t fp_request;
+        bool bt_scan, bt_want;
+        uint64_t bt_want_generation;
+        std::vector<State::BtRequest> bt_requests;
+        std::vector<uint64_t> bt_refused;
         {
             std::lock_guard lock(s.mu);
             fp_request = s.fp_request;
             fp_generation = s.fp_generation;
+            bt_scan = s.bt_scan;
+            bt_want = s.bt_want;
+            bt_want_generation = s.bt_want_generation;
+            bt_requests.swap(s.bt_requests);
+            bt_refused.swap(s.bt_refused);
             camera = s.camera_on;
             w = s.width;
             h = s.height;
@@ -314,6 +462,90 @@ void feed()
                 audio_rate[d] = s.audio_rate[d];
                 audio_ch[d] = s.audio_channels[d];
             }
+        }
+        // Bluetooth LE
+        if (bt_scan && now >= next_advertisement) {
+            push_advertisements(advertisements++);
+            next_advertisement = now + std::chrono::milliseconds(200);
+            if (advertisements % 100 == 1) {
+                say("bluetooth: %llu advertisements pushed", static_cast<unsigned long long>(advertisements) * 2);
+            }
+        }
+        if (bt_want_generation != bt_generation) {
+            bt_generation = bt_want_generation;
+            if (bt_want && !bt_connected) {
+                bt_connecting = true;
+                bt_connect_at = now + std::chrono::milliseconds(300);
+            } else if (!bt_want) {
+                bt_connecting = false;
+                if (bt_connected) say("bluetooth: VAN Pulse disconnected by the guest after %u notifications", beats);
+                bt_connected = bt_notify = false;
+            }
+        }
+        if (bt_connecting && now >= bt_connect_at) {
+            bt_connecting = false;
+            const bool ok = android::bluetooth_connected(kPulse, database.data(), static_cast<uint32_t>(database.size()),
+                                                         247);
+            bt_connected = ok;
+            say("bluetooth: VAN Pulse connected, its database pushed (%zu attributes)%s", database.size(),
+                ok ? "" : ": refused");
+        }
+        for (uint64_t p : bt_refused) {
+            android::bluetooth_disconnected(p, VAN_VM_BT_FAILED);
+            say("bluetooth: connection to %s failed", p == kBeacon ? "the beacon" : "another peripheral");
+        }
+        for (const auto& r : bt_requests) {
+            uint8_t error = 0;
+            std::vector<uint8_t> value;
+            switch (r.op) {
+            case VAN_VM_BT_READ:
+                if (r.attribute == 3) {
+                    value = {0x01};  // chest
+                } else if (r.attribute == 5) {
+                    value = test_value;
+                } else if (r.attribute == 6) {
+                    const char d[] = "VAN test value";
+                    value.assign(d, d + sizeof(d) - 1);
+                } else {
+                    error = 0x02;  // read not permitted
+                }
+                break;
+            case VAN_VM_BT_WRITE:
+            case VAN_VM_BT_WRITE_NO_RESPONSE:
+                if (r.attribute == 4) {
+                    error = r.value == std::vector<uint8_t>{0x01} ? 0 : 0x80;  // Control Point Not Supported
+                } else if (r.attribute == 5) {
+                    test_value = r.value;
+                } else {
+                    error = 0x03;  // write not permitted
+                }
+                break;
+            case VAN_VM_BT_NOTIFY_ON:
+            case VAN_VM_BT_NOTIFY_OFF:
+                if (r.attribute == 1) {
+                    bt_notify = r.op == VAN_VM_BT_NOTIFY_ON;
+                    next_beat = now;
+                } else {
+                    error = 0x06;
+                }
+                break;
+            default:
+                error = 0x0e;
+                break;
+            }
+            if (r.op != VAN_VM_BT_WRITE_NO_RESPONSE) {
+                android::bluetooth_gatt_result(kPulse, r.request, error, value.empty() ? nullptr : value.data(),
+                                               value.size());
+            }
+            say("bluetooth: answered %s %u (%zu bytes): error 0x%02x, %zu bytes", bt_op_name(r.op), r.attribute,
+                r.value.size(), error, value.size());
+        }
+        if (bt_connected && bt_notify && now >= next_beat) {
+            const uint8_t beat[2] = {0x00, static_cast<uint8_t>(60 + beats % 40)};
+            android::bluetooth_notification(kPulse, 1, beat, sizeof(beat));
+            beats++;
+            next_beat = now + std::chrono::seconds(1);
+            if (beats <= 5 || beats % 30 == 0) say("bluetooth: notification %u", beats);
         }
         // camera 0
         if (camera && gen != generation) {
@@ -749,6 +981,49 @@ void fingerprint_request(void*, int32_t kind)
     start_feeder();
 }
 
+void bt_scan(void*, int32_t on, int32_t active)
+{
+    {
+        std::lock_guard lock(state().mu);
+        state().bt_scan = on != 0;
+        note("bluetooth: scan %s", on ? (active ? "on (active)" : "on (passive)") : "off");
+    }
+    start_feeder();
+}
+
+void bt_connect(void*, uint64_t peripheral, int32_t on)
+{
+    {
+        std::lock_guard lock(state().mu);
+        State& s = state();
+        note("bluetooth: connect %s %s",
+             peripheral == kPulse ? "VAN Pulse" : peripheral == kBeacon ? "the beacon" : "another peripheral",
+             on ? "on" : "off");
+        if (peripheral == kPulse) {
+            s.bt_want = on != 0;
+            s.bt_want_generation++;
+        } else if (on) {
+            s.bt_refused.push_back(peripheral);
+        }
+    }
+    start_feeder();
+}
+
+void bt_gatt(void*, const van_vm_bt_gatt_request* r)
+{
+    {
+        std::lock_guard lock(state().mu);
+        State::BtRequest q;
+        q.request = r->request;
+        q.op = r->op;
+        q.attribute = r->attribute;
+        if (r->value && r->len) q.value.assign(r->value, r->value + r->len);
+        state().bt_requests.push_back(std::move(q));
+        note("bluetooth: gatt %s %u (%u bytes)", bt_op_name(r->op), r->attribute, r->len);
+    }
+    start_feeder();
+}
+
 void boot_completed(void*)
 {
     {
@@ -785,6 +1060,15 @@ van_vm_host make_host()
     // libvan_vm does for this value)
     h.network = 1;
     h.keyboard = start_keyboard();
+    // the host's LE central, unless VAN_BRIDGES_BLUETOOTH=off (the app's
+    // Bluetooth switch off)
+    const char* bt = std::getenv("VAN_BRIDGES_BLUETOOTH");
+    if (!bt || std::string(bt) != "off") {
+        h.bluetooth = 1;
+        h.bluetooth_scan = bt_scan;
+        h.bluetooth_connect = bt_connect;
+        h.bluetooth_gatt = bt_gatt;
+    }
     return h;
 }
 

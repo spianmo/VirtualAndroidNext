@@ -1450,9 +1450,10 @@ bool take_host(Runtime& rt, std::string* error)
     }
     b.have = true;
     rt.log("android: host peripherals: sensors 0x%llx, location %u, %u cameras, audio 0x%x, network %u, vibrate %s, "
-           "fingerprint requests %s",
+           "fingerprint requests %s, bluetooth %u",
            static_cast<unsigned long long>(b.host.sensors), b.host.location, b.host.camera_count, b.host.audio,
-           b.host.network, b.host.vibrate ? "yes" : "no", b.host.fingerprint_request ? "yes" : "no");
+           b.host.network, b.host.vibrate ? "yes" : "no", b.host.fingerprint_request ? "yes" : "no",
+           b.host.bluetooth);
     return true;
 }
 
@@ -1512,6 +1513,9 @@ bool balanced_off(Runtime& rt)
         rt.log("android: the host's vibrate() did not return for %lld s: its vibration is not stopped",
                static_cast<long long>(kOffWait.count()));
     }
+    // Bluetooth LE: no push reaches the run; the scan and every connection
+    // asked for off
+    van::runtime::android::bluetooth_off(rt);
     // the guest's fingerprint requests: nothing more forwarded; one still
     // open ended
     if (p.fp_mu.try_lock_for(kOffWait)) {
@@ -2013,8 +2017,9 @@ bool android_init(Runtime& rt, std::string* error)
     }
     p.pushes_open.store(true);
     add_port_models(rt);
-    // the Bluetooth controller on the console port "bluetooth"
-    van::runtime::android::add_bluetooth(rt);
+    // the Bluetooth controller on the console port "bluetooth", with the
+    // host's LE central where the host has one
+    van::runtime::android::add_bluetooth(rt, p.bridges.have ? &p.bridges.host : nullptr);
     if (!g->gfx_path.empty() && !p.gfx.up) {
         // The renderer's environment, before any thread reads it (gfx/README.md).
         setenv("ANDROID_EMU_HEADLESS", "1", 0);
