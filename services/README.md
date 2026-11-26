@@ -15,6 +15,7 @@ to `gfx`.
 | `include/van/services/host.h` | the host interface (C): `VanServicesHost` callbacks and the `van_services_*` pushes |
 | `include/van/services/services.h` | `Services` (registry, configuration, pushes), `Config`, service lists |
 | `include/van/services/protocol.h` | wire formats as pure functions (qemud framing, le32 messages, multidisplay, sensor reports, NMEA, camera replies) |
+| `include/van/services/media_codecs.h` | the host media codecs: `MediaCodecService` (goldfish_address_space's media sub-device host), `Decoder`, the synthetic and VideoToolbox decoders |
 | `src/` | the services; `internal.h` is the shared plumbing |
 | `tests/` | unit tests per protocol and the end-to-end test over virtio-vsock |
 
@@ -103,6 +104,55 @@ Behaviour that the stock image depends on:
   restarts forever (boot itself completes). `Config::primary_display` is
   display 0 as announced on `QUERY` (the guest ignores id 0).
 
+## Host media codecs
+
+The image's `c2.goldfish.{h264,hevc}.decoder`
+(`android.hardware.media.c2-service-goldfish`, registered when
+`ro.boot.qemu.hwcodec.<avcdec|hevcdec>` is `2`) decode on the host through
+goldfish_address_space's media sub-device (devices/README.md): one handle
+and one media block per codec process, every operation a ping whose
+metadata is `type << 56 | slot << 8 | op` (types H.264 2, HEVC 3; ops
+InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
+5, SendMetadata 6). `MediaCodecService` is that sub-device's host:
+
+- A slot is 1 MiB of the block (32 at most); parameters are u64 words at
+  slot + 8n, results at slot + 256. InitContext (version 100: images to
+  guest memory, 200: to host colour buffers; width, height at most 8192)
+  answers a decoder id, 0 when refused (bad parameters, 16 decoders live in
+  all, 32 in the handle). DecodeImage (id, input offset, size, time stamp)
+  always answers the whole input consumed (the guest sends the rest again
+  otherwise) and 0 or -1; GetImage (id, output offset, colour buffer id)
+  answers the image's size, width, height, time stamp and colour
+  (primaries, range, transfer, matrix), or -1 without a picture; an
+  unknown id answers -2. Every input and output range is checked against
+  the block first: a bad request answers an error and is counted, its bytes
+  untouched.
+- One picture per access unit that has a slice (parameter sets alone give
+  none), in display order with its time stamp: a decoded one, else a black
+  one (a broken unit, no parameter sets yet, waiting for a key frame after
+  a pause), so each of the guest's works finishes. Pictures are tight I420
+  of the decoder's announced size (cropped or padded with black). A
+  version 200 GetImage that names a colour buffer goes through the
+  `ColorBufferWriter` (the runtime's renderer), else into guest memory.
+- `close(handle)` (the codec process's handle or block went), `close_all()`
+  (the run's end) and the destructor drop the decoders; `suspend()` (the
+  guest paused) makes each decoder release its host session and turn held
+  pictures black; it decodes again from the next key frame.
+- Decoders: VideoToolbox on Apple hosts (`make_videotoolbox_factory()`; a
+  `VTDecompressionSession` per decoder from the stream's in-band parameter
+  sets, made again when they change or iOS invalidates it, synchronous
+  decode to NV12, a reorder queue of the SPS's depth, at most 8);
+  `videotoolbox_hardware()` says whether the host decodes a codec in
+  hardware. The synthetic decoder (`make_synthetic_factory()`, the
+  protocol's tests and boots on hosts without a decoder) gives each access
+  unit with a slice a picture of the announced size whose byte i is
+  `synthetic_byte(pts, i)`. VP8 and VP9 (another parameter layout) are not
+  served.
+
+Requests run on the pinging vCPU with the device's lock released; one
+decoder's requests are serialised by its own lock, decoders of a handle and
+of several handles run at once.
+
 ## Threading
 
 All state of one `Services` is guarded by its core's pipe lock (re-entrant).
@@ -146,6 +196,15 @@ cmake --preset host -B .build/services -DVAN_ENABLE="devices;services;tests"
 cmake --build .build/services
 ctest --test-dir .build/services -R '^services-' --output-on-failure
 ```
+
+`services-media_codecs` runs the guest decoders' protocol on the synthetic
+decoder (bounds, several decoders and handles, 100 decoders made and
+destroyed, threads); `services-media_videotoolbox` (Apple hosts) encodes
+H.264 and HEVC streams with B pictures itself and checks that every
+picture comes out in display order with the bytes of a reference decode
+straight through VideoToolbox, to guest memory and to colour buffers, that
+no session or memory stays after 100 decoders and a handle's close, and
+the pause's black pictures until the next key frame.
 
 Unit tests drive each service through the devices' `PipeConnection` with a
 fake transport (`tests/support/fake_pipe.h`) and a test-driven scheduler;

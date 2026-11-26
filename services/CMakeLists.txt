@@ -17,6 +17,8 @@ add_library(van_services STATIC
     src/fingerprint.cpp
     src/gps.cpp
     src/hw_control.cpp
+    src/media_bitstream.cpp
+    src/media_codecs.cpp
     src/misc_pipe.cpp
     src/multidisplay.cpp
     src/pipe.cpp
@@ -25,6 +27,12 @@ add_library(van_services STATIC
     src/sensors.cpp
     src/services.cpp
 )
+if(APPLE)
+    # the host media codecs' VideoToolbox decoders (media_codecs.h)
+    target_sources(van_services PRIVATE src/media_videotoolbox.cpp)
+    target_link_libraries(van_services PUBLIC
+        "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework CoreFoundation")
+endif()
 add_library(van::services ALIAS van_services)
 target_include_directories(van_services PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(van_services PUBLIC van::devices)
