@@ -341,29 +341,57 @@ TEST(adb_forward_on_a_free_port_logs_it)
 
 TEST(pause_holds_the_device_loops)
 {
-    // the guest paused: the models' loop runs nothing until the resume,
-    // keeps what was posted, and a held runtime still stops
+    // the guest paused: the virtio queues' loop, the models' and the sound
+    // card's run nothing until the resume (no task, no due timer, their
+    // runs still), keep what was posted and armed, and a held runtime
+    // still stops; the log names the loops held
     FakeRam ram;
     std::string err;
-    auto rt = Runtime::create(test_config(), RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    const std::string log_path = scratch() + "/van-rt-pause.log";
+    ::unlink(log_path.c_str());
+    Config c = test_config();
+    c.sound = true;
+    c.log = Sink{Sink::Kind::File, log_path};
+    auto rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
     if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
     REQUIRE(rt);
+    REQUIRE(rt->sound_loop());
     rt->pause();  // before start(): nothing to hold
     CHECK(!rt->paused());
     REQUIRE(rt->start(&err));
-    std::atomic<int> ran{0};
-    rt->loop().post([&] { ran++; });
-    for (int i = 0; i < 500 && ran.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK_EQ(ran.load(), 1);
+    dev::EventLoop* loops[] = {&rt->virtio_loop(), &rt->loop(), rt->sound_loop()};
+    std::atomic<int> ran{0}, fired{0};
+    for (auto* l : loops) l->post([&] { ran++; });
+    for (int i = 0; i < 500 && ran.load() < 3; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(ran.load(), 3);
     rt->pause();
     CHECK(rt->paused());
-    rt->loop().post([&] { ran++; });
+    const uint64_t runs0 = rt->loop_runs();
+    // a task and a timer due in 20 ms on each loop
+    for (auto* l : loops) {
+        l->post([&] { ran++; });
+        l->schedule_at(l->clock().now_ns() + 20'000'000ull, [&] { fired++; });
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    CHECK_EQ(ran.load(), 1);
+    CHECK_EQ(ran.load(), 3);
+    CHECK_EQ(fired.load(), 0);
+    CHECK_EQ(rt->loop_runs(), runs0);
     rt->resume();
     CHECK(!rt->paused());
-    for (int i = 0; i < 500 && ran.load() == 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    CHECK_EQ(ran.load(), 2);
+    for (int i = 0; i < 500 && (ran.load() < 6 || fired.load() < 3); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(ran.load(), 6);
+    CHECK_EQ(fired.load(), 3);
+    CHECK(rt->loop_runs() >= runs0 + 6);
+    {
+        std::ifstream in(log_path);
+        std::string line;
+        bool named = false;
+        while (std::getline(in, line))
+            named = named || line.find("runtime: paused: 3 device loops hold (virtio, devices, sound)") !=
+                                 std::string::npos;
+        CHECK(named);
+    }
     // a held runtime stops (its loops run again first)
     rt->pause();
     rt->stop();

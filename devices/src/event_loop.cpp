@@ -58,6 +58,12 @@ bool EventLoop::paused() const
     return paused_;
 }
 
+uint64_t EventLoop::runs() const
+{
+    std::lock_guard lock(mutex_);
+    return runs_;
+}
+
 void EventLoop::post(std::function<void()> task)
 {
     {
@@ -110,6 +116,7 @@ void EventLoop::run()
         if (!tasks_.empty()) {
             auto task = std::move(tasks_.front());
             tasks_.pop_front();
+            runs_++;
             lock.unlock();
             task();
             task = nullptr;  // captures are destroyed without the loop lock
@@ -120,6 +127,7 @@ void EventLoop::run()
         if (!timers_.empty() && timers_.begin()->first.first <= now) {
             auto node = timers_.extract(timers_.begin());
             timer_deadline_.erase(node.key().second);
+            runs_++;
             lock.unlock();
             node.mapped()();
             node.mapped() = nullptr;

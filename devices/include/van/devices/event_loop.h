@@ -72,6 +72,9 @@ public:
     void pause();
     void resume();
     bool paused() const;
+    // Tasks and timer callbacks run so far (it does not move while held).
+    // Any thread.
+    uint64_t runs() const;
 
     bool on_loop_thread() const { return std::this_thread::get_id() == thread_id_; }
 
@@ -87,6 +90,7 @@ private:
     std::map<std::pair<uint64_t, uint64_t>, TimerCallback> timers_;  // (deadline, id)
     std::unordered_map<uint64_t, uint64_t> timer_deadline_;          // id -> deadline
     uint64_t next_id_ = 1;
+    uint64_t runs_ = 0;
     bool stopping_ = false;
     bool paused_ = false;
     bool exited_ = false;

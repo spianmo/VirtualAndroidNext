@@ -1201,7 +1201,9 @@ def files_check(args, data: str) -> int:
 TIMER_NOW = re.compile(r"^now at (\d+) nsecs", re.M)
 GAINED = re.compile(r"^\[ *(\d+\.\d+)\].*host suspended for (\d+\.\d+) s: the boot and real-time clocks gained it",
                     re.M)
-PAUSE_CPU_S = 1.0  # the most CPU time of the process over the pause (all its threads)
+# the most CPU time of the process over the pause (all its threads): about
+# 0.03 s over 30 s on an M2 Max
+PAUSE_CPU_S = 0.3
 
 
 def guest_clocks(guest: Guest) -> tuple[float, float, float]:
@@ -1264,7 +1266,8 @@ def pause_check(args, data: str) -> int:
         if info["paused"] != "1" or info["state"] != "3":
             raise Failure(f"not paused: {info}")
         runs0 = int(info["engine_runs"])
-        log(f"pause: {reply}; engine runs {runs0}")
+        loops0 = int(info["loop_runs"])
+        log(f"pause: {reply}; engine runs {runs0}, the device loops' runs {loops0}")
         # a second pause answers at once
         t = time.monotonic()
         probe.call("pause 10000")
@@ -1278,9 +1281,11 @@ def pause_check(args, data: str) -> int:
         paused_cpu = (cpu2 - cpu1) / 1e9
         log(f"paused {args.pause} s: {paused_cpu:.3f} s of the process's CPU time "
             f"({100 * paused_cpu / args.pause:.2f}% of a core), engine runs {runs0} -> {info['engine_runs']}, "
-            f"frames {frames0} -> {frames1}")
+            f"the device loops' runs {loops0} -> {info['loop_runs']}, frames {frames0} -> {frames1}")
         if int(info["engine_runs"]) != runs0:
             raise Failure("an engine run while paused")
+        if loops0 == 0 or int(info["loop_runs"]) != loops0:
+            raise Failure("the device loops ran while paused")
         if frames1 != frames0:
             raise Failure("frames while paused")
         if paused_cpu > PAUSE_CPU_S:
@@ -1312,8 +1317,11 @@ def pause_check(args, data: str) -> int:
         if abs(float(m.group(2)) - paused_s) > 3:
             raise Failure(f"the kernel gained {m.group(2)} s for {paused_s:.1f} s paused")
         rt = "".join(runtime_log_lines(logs))
-        if "runtime: paused: the device loops hold" not in rt or "runtime: resumed: the device loops run" not in rt:
-            raise Failure("runtime.log: no pause and resume of the device loops")
+        if ("runtime: paused: 3 device loops hold (virtio, devices, sound)" not in rt
+                or "runtime: resumed: the device loops run" not in rt):
+            raise Failure("runtime.log: no pause of the three device loops and their resume")
+        if int(probe.info()["loop_runs"]) <= loops0:
+            raise Failure("the device loops did not run after the resume")
         # frames again after a tap, and the CPU time of the running guest
         frames_before, _ = probe.frames()
         probe.call(f"tap {EMPTY[0]} {EMPTY[1]}")

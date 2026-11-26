@@ -593,6 +593,7 @@ VAN_VM_EXPORT int van_vm_get_info(van_vm* vm, van_vm_info* info)
     std::snprintf(info->renderer, sizeof(info->renderer), "%s", android::renderer_name().c_str());
     with_runtime([&](Runtime& rt) {
         info->adb_port = rt.adb_port();
+        info->loop_runs = rt.loop_runs();
         return 0;
     });
     return 0;

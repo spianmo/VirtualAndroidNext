@@ -148,7 +148,9 @@ frames).
   its kernel's vCPUs parked): the three device loops (`van-virtio`,
   `van-devices` with the pipe services' timers, the sound card's) hold,
   keeping what is posted and armed for the resume, and their threads
-  wait without waking up (`runtime: paused: the device loops hold`); the
+  wait without waking up (`runtime: paused: 3 device loops hold
+  (virtio, devices, sound)`, the loops held; `Runtime::loop_runs()`, the
+  loops' tasks and timer callbacks run, does not move meanwhile); the
   host's ends that are no loops (the adb forward, the network backends,
   the console sinks, the stdin pump) go on, and what they pass to the
   guest meanwhile waits in its queues. `stop()` of a held runtime lets
@@ -698,7 +700,8 @@ go on the kernel's command line quoted, as van-run's.
   (the guest's log: `host suspended for N s: the boot and real-time
   clocks gained it`). The state stays the run's (`BOOTING`, `RUNNING`);
   `van_vm_info` says `paused`, counts the pauses since the start, their
-  time and the vCPUs' engine runs (which do not move while paused). The
+  time, the vCPUs' engine runs and the device loops' runs (neither moves
+  while paused). The
   host peripherals' pushes (sensors, location, camera frames) are
   dropped while paused; the audio rings stay as they are. The adb
   forward and adb on the network keep listening; what they pass to the
@@ -837,14 +840,17 @@ earlier run), and the probe lives through all three.
 pauses a booted guest for 30 s: a pause before the start refused as
 `NOT_RUNNING`; the pause holds (`van_vm_info` paused, state `RUNNING`), a
 second one answers at once; over the 30 s the probe's process takes at
-most 1 s of CPU time (`getrusage`, every thread; about 0.03 s on an M2
-Max, against about half a core running), no engine run starts and no
-frame comes; after the resume the pause is counted (one, its time), adb
+most 0.3 s of CPU time (`getrusage`, every thread; about 0.03 s on an M2
+Max, against about half a core running), no engine run starts, the
+device loops run nothing (`van_vm_info`'s `loop_runs`) and no frame
+comes; after the resume the pause is counted (one, its time), adb
 answers, the guest's boot clock (`/proc/uptime`) gained the host's time
 within 3 s and its monotonic clock (`/proc/timer_list`, adbd as root)
 left the pause out within 3 s, `kernel.log` has the host's pause and
 resume and the kernel's `host suspended for N s` with N the time paused,
-`runtime.log` the device loops' hold and run; a tap brings a frame; a
+`runtime.log` the hold of the three device loops (`3 device loops hold
+(virtio, devices, sound)`) and their run, and they run again; a tap
+brings a frame; a
 stop while paused stops the guest, and a pause after it is refused.
 `runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
 `tests/vm/test_vm_image.cpp`) check the same API on the kernel host's

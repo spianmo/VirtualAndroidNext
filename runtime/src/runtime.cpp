@@ -365,9 +365,25 @@ void Runtime::pause()
 {
     if (!started_ || stopped_ || paused_.exchange(true, std::memory_order_acq_rel)) return;
     // (stop() resumes them first: its work runs as from a running guest)
+    std::string held;
+    unsigned n = 0;
+    for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()}) {
+        if (!loop) continue;
+        loop->pause();
+        if (!loop->paused()) continue;
+        held += std::string(held.empty() ? "" : ", ") +
+                (loop == virtio_loop_.get() ? "virtio" : loop == device_loop_.get() ? "devices" : "sound");
+        n++;
+    }
+    log("runtime: paused: %u device loops hold (%s)", n, held.c_str());
+}
+
+uint64_t Runtime::loop_runs() const
+{
+    uint64_t n = 0;
     for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
-        if (loop) loop->pause();
-    log("runtime: paused: the device loops hold");
+        if (loop) n += loop->runs();
+    return n;
 }
 
 void Runtime::resume()

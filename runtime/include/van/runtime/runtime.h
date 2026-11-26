@@ -147,6 +147,10 @@ public:
     void pause();
     void resume();
     bool paused() const { return paused_.load(std::memory_order_acquire); }
+    // The device loops' tasks and timer callbacks run so far (the virtio
+    // queues', the models', the sound card's): it does not move while
+    // paused. Any thread (under current_lock(), shared).
+    uint64_t loop_runs() const;
 
     const Config& config() const { return config_; }
     UserMode mode() const { return mode_; }
@@ -163,6 +167,10 @@ public:
     // timers that the guest's reply may need run on this thread; use a
     // thread of the extension's own (start_host_thread()).
     devices::EventLoop& loop() { return *device_loop_; }
+    // The virtio queues' loop and the sound card's (null without the
+    // sound device), for the pause's tests; extensions post to loop()
+    devices::EventLoop& virtio_loop() { return *virtio_loop_; }
+    devices::EventLoop* sound_loop() { return sound_loop_.get(); }
     const std::vector<uint8_t>& dtb() const { return dtb_; }
 
     // The endpoint for the console port of this name (on either console),

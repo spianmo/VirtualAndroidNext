@@ -160,6 +160,7 @@ TEST(pause_holds_tasks_and_timers_until_resume)
     loop.pause();  // idempotent
     release = true;
     CHECK(eventually([&] { return ran.load() == 1; }));
+    CHECK(loop.runs() == 1);
     // held: posts and a due timer wait
     for (int i = 0; i < 10; i++) loop.post([&] { ran++; });
     loop.schedule_at(5, [&] { fired = true; });
@@ -167,10 +168,12 @@ TEST(pause_holds_tasks_and_timers_until_resume)
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     CHECK(ran.load() == 1);
     CHECK(!fired.load());
+    CHECK(loop.runs() == 1);
     // the resume runs what was kept, the due timer included
     loop.resume();
     CHECK(!loop.paused());
     CHECK(eventually([&] { return ran.load() == 11 && fired.load(); }));
+    CHECK(eventually([&] { return loop.runs() == 12; }));
     // a held loop still stops (its work is dropped)
     loop.pause();
     std::atomic<bool> late{false};

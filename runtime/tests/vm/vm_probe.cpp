@@ -508,6 +508,7 @@ int main(int argc, char** argv)
                 " started=" + std::to_string(info.vcpus_started) + " paused=" + std::to_string(info.paused) +
                 " pauses=" + std::to_string(info.pauses) + " paused_ms=" + std::to_string(info.paused_ms) +
                 " engine_runs=" + std::to_string(info.engine_runs) +
+                " loop_runs=" + std::to_string(info.loop_runs) +
                 " renderer=" + hex(info.renderer, std::strlen(info.renderer)) +
                 " error=" + hex(info.error, std::strlen(info.error)));
         } else if (cmd == "frames") {

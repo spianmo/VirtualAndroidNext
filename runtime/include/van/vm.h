@@ -175,6 +175,9 @@ typedef struct van_vm_info {
 	/* the vCPUs' engine runs of guest code in the run in progress (or the
 	 * last): it does not move while paused */
 	uint64_t engine_runs;
+	/* the device loops' tasks and timer callbacks run in the run in
+	 * progress (0 without one): it does not move while paused */
+	uint64_t loop_runs;
 } van_vm_info;
 
 /* One finger: id 0..9; x, y in display pixels (0..width, 0..height);
