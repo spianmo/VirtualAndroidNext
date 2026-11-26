@@ -103,8 +103,8 @@ endif()
 # here). Linked whole into the kernel's host bundle by
 # kernel/scripts/build.sh --android-extension.
 if(TARGET van_services)
-    add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
-        android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
+    add_library(van_runtime_android STATIC android/android_extension.cpp android/apk_profile.cpp
+        android/bluetooth.cpp android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
         android/guest_files.cpp android/guest_keyboard.cpp android/guest_notifications.cpp
         android/userdata_grow.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
@@ -117,6 +117,17 @@ if(TARGET van_services)
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
+    # zlib (an APK's baseline profile and its .dm: android/apk_profile.h):
+    # the platform's, as the images library takes it
+    if(APPLE)
+        target_link_libraries(van_runtime_android PUBLIC z)
+    else()
+        if(VAN_ZLIB_ROOT)
+            set(ZLIB_ROOT "${VAN_ZLIB_ROOT}")
+        endif()
+        find_package(ZLIB REQUIRED)
+        target_link_libraries(van_runtime_android PUBLIC ZLIB::ZLIB)
+    endif()
     van_target_defaults(van_runtime_android NO_EXCEPTIONS)
     target_compile_options(van_runtime_android PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 endif()
@@ -297,6 +308,15 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
         target_link_libraries(van-run PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_net_slirp>")
     endif()
     van_target_defaults(van-run)
+
+    # van-apk-dm: the .dm the runtime's install makes of an APK's baseline
+    # profile, for a guest's API level (README.md, The guest's files)
+    if(TARGET van_runtime_android)
+        add_executable(van-apk-dm src/van_apk_dm_main.cpp)
+        target_include_directories(van-apk-dm PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android")
+        target_link_libraries(van-apk-dm PRIVATE van_runtime_android)
+        van_target_defaults(van-apk-dm)
+    endif()
 
     # van-run-bridges: van-run with a synthetic host for the guest's
     # peripherals (tests/bridges/test_host.cpp: a camera, sensors, a fix,
@@ -732,6 +752,16 @@ if(TARGET van_runtime_android)
     endif()
     van_add_test(NAME runtime-guest-files SUITE unit TIMEOUT ${guest_files_timeout}
         COMMAND van-runtime-test-guest-files)
+
+    # An APK's baseline profile as its install's .dm (android/apk_profile.h):
+    # zip archives, ART's profile versions 010 and 015 against layouts
+    # written out by hand, the checks against the APK's dex files
+    add_executable(van-runtime-test-apk-profile tests/test_apk_profile.cpp)
+    target_link_libraries(van-runtime-test-apk-profile PRIVATE van_runtime_android)
+    target_include_directories(van-runtime-test-apk-profile PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-apk-profile)
+    van_add_test(NAME runtime-apk-profile SUITE unit COMMAND van-runtime-test-apk-profile)
 
     # The guest's keyboard (android/guest_keyboard.h): its decision on the
     # setting's value and writer, the commands and their read-back, and the
