@@ -560,20 +560,21 @@ TEST(sim_calls_and_sms)
     CHECK_BYTES(feed(m, "AT+CMGS=20\r" + pdu.substr(0, 4) + "\x1b"), "\r> \r\rOK\r");
     CHECK_BYTES(feed(m, "AT+CMGS=20\rZZ\x1a"), "\r> \r\r+CMS ERROR: 304\r");
     CHECK_BYTES(feed(m, "AT+CMGS=0\r"), "\r+CMS ERROR: 304\r");
-    // the HAL's own AT+CMGW (its format string's literal %d)
-    CHECK_BYTES(feed(m, "AT+CMGW=%d,%d\r"), "\r+CMS ERROR: 304\r");
+    // the HAL's own AT+CMGW (its format string's literal %d) and a proper one
+    CHECK_BYTES(feed(m, "AT+CMGW=%d,%d\r" + pdu + "\x1a"), "\r> \r\r+CMGW: 1\rOK\r");
     CHECK_BYTES(feed(m, "AT+CMGW=20,1\r" + pdu + "\x1a"), "\r> \r\r+CMGW: 1\rOK\r");
+    CHECK_BYTES(feed(m, "AT+CMGW\r"), "\r+CMS ERROR: 304\r");
     CHECK_BYTES(feed(m, "AT+CMGD=1\r"), "\rOK\r");
     CHECK_BYTES(feed(m, "AT+CMGL=4\r"), "\rOK\r");
     CHECK_BYTES(feed(m, "AT+CMGR=1\r"), "\r+CMS ERROR: 321\r");
     CHECK_BYTES(feed(m, "AT+CNMA=1\r"), "\rOK\r");
     CHECK_BYTES(feed(m, "AT+CSCA=\"+15555550199\",145\r"), "\rOK\r");
-    CHECK_EQ(m.sms(), uint64_t{3});
+    CHECK_EQ(m.sms(), uint64_t{4});
     // a restart mid-PDU: back to commands
     CHECK_BYTES(feed(m, "AT+CMGS=20\r00"), "\r> \r");
     m.restart_framing();
     CHECK_BYTES(feed(m, "AT\r"), "\rOK\r");
-    CHECK_EQ(m.sms(), uint64_t{3});
+    CHECK_EQ(m.sms(), uint64_t{4});
     // 256 refs wrap
     for (int i = 0; i < 254; i++) feed(m, "AT+CMGS=20\r" + pdu + "\x1a");
     CHECK_BYTES(feed(m, "AT+CMGS=20\r" + pdu + "\x1a"), "\r> \r\r+CMGS: 0\rOK\r");

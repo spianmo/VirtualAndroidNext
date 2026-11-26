@@ -425,7 +425,8 @@ memory the device does not own); the device calls it with its lock held.
       the HAL sets on eth0; AT+CGACT, AT+CGATT, AT+CGPADDR as TS 27.007
       has them, no PPP, no +CGEV. Calls: a dial `+CME ERROR: 30` at once,
       no call ever listed (Android ends the call it placed: a normal
-      clearing). SMS: AT+CMGS and AT+CMGW give the prompt, the PDU after
+      clearing). SMS: AT+CMGS and AT+CMGW (any parameters: the HAL sends
+      its format string's `%d,%d`) give the prompt, the PDU after
       it (to Ctrl-Z; ESC cancels) is taken and dropped (`+CMGS: <ref>`,
       `+CMGW: 1`), the one answer the HAL takes without its timeout, so
       Android shows the message sent; none arrives. Counts: data calls,

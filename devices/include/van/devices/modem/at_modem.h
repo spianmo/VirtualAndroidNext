@@ -88,9 +88,10 @@
 //    at once and no call is ever listed (AT+CLCC OK), so Android ends the
 //    call it placed (its call poll finds none: a normal clearing); ATA
 //    +CME ERROR: 3, ATH OK.
-//  - SMS: AT+CMGS and AT+CMGW give the "> " prompt; the PDU after it
-//    (ending in Ctrl-Z; ESC cancels: OK) is taken and dropped: +CMGS:
-//    <ref> (0..255, counting) or +CMGW: 1, then OK. The HAL takes only
+//  - SMS: AT+CMGS (with a length) and AT+CMGW (with any parameters: the
+//    HAL sends its format string's "%d,%d") give the "> " prompt; the PDU
+//    after it (ending in Ctrl-Z; ESC cancels: OK) is taken and dropped:
+//    +CMGS: <ref> (0..255, counting) or +CMGW: 1, then OK. The HAL takes only
 //    that answer (an error waits for its 3 s timeout and reopens the
 //    port), so Android shows the message sent although nothing leaves
 //    the device. No SMS ever arrives. AT+CSCA? an empty centre.

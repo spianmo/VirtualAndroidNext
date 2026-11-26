@@ -661,7 +661,9 @@ void AtModem::with_sim(std::string_view c, Reply& r)
         return unsupported();
     }
     if (name == "+CMGS" || name == "+CMGW") {
-        if (!set || f.empty() || !to_int(f[0], v) || v < 1 || v > 255) {
+        // (the HAL's AT+CMGW sends its format string's "%d,%d" as they
+        // are: a write takes any parameters)
+        if (!set || (name == "+CMGS" && (f.empty() || !to_int(f[0], v) || v < 1 || v > 255))) {
             r.final = std::string(kCmsInvalidPdu);
             return;
         }
