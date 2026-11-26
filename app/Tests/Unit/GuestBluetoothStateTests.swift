@@ -120,17 +120,18 @@ final class GuestBluetoothStateTests: XCTestCase {
         let nested = FakeService(0xa1)     // included by the secondary one
         let batteryAgain = FakeService(0x0f)  // Core Bluetooth's own object of an included primary
         let gatt = FakeService(0x01)
-        hr.includes = [battery, gatt]
+        let gap = FakeService(0x00)  // listed (Core Bluetooth hides it), never included
+        hr.includes = [battery, gatt, gap]
         hid.includes = [batteryAgain, secondary]
         secondary.includes = [nested, secondary, hid]
-        let entries = GuestGattServices.gather([hr, battery, hid], uuid: { $0.uuid }, includes: { $0.includes })
-        XCTAssertEqual(entries.map(\.service.uuid), [hr, battery, hid, secondary, nested].map(\.uuid))
-        guard entries.count == 5 else { return XCTFail("the secondary services listed") }
-        XCTAssertEqual(entries.map(\.primary), [true, true, true, false, false])
+        let entries = GuestGattServices.gather([hr, battery, hid, gap], uuid: { $0.uuid }, includes: { $0.includes })
+        XCTAssertEqual(entries.map(\.service.uuid), [hr, battery, hid, gap, secondary, nested].map(\.uuid))
+        guard entries.count == 6 else { return XCTFail("the secondary services listed") }
+        XCTAssertEqual(entries.map(\.primary), [true, true, true, true, false, false])
         XCTAssertEqual(entries[0].includes, [1])
-        XCTAssertEqual(entries[2].includes, [1, 3], "the included primary by its UUID, the secondary appended")
-        XCTAssertEqual(entries[3].includes, [4, 3, 2])
-        XCTAssertTrue(entries[4].includes.isEmpty)
+        XCTAssertEqual(entries[2].includes, [1, 4], "the included primary by its UUID, the secondary appended")
+        XCTAssertEqual(entries[4].includes, [5, 4, 2])
+        XCTAssertTrue(entries[5].includes.isEmpty)
         XCTAssertTrue(entries[1].includes.isEmpty)
         XCTAssertTrue(GuestGattServices.gather([FakeService](), uuid: { $0.uuid }, includes: { $0.includes }).isEmpty)
         // at most `limit` services

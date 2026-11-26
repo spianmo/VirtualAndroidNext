@@ -174,12 +174,12 @@ enum GuestGattServices {
         while i < out.count {
             var named: [Int] = []
             for inc in includes(out[i].service) {
+                let u = uuid(inc)
+                if hidden.contains(u) { continue }
                 if let at = index[ObjectIdentifier(inc)] {
                     named.append(at)
                     continue
                 }
-                let u = uuid(inc)
-                if hidden.contains(u) { continue }
                 if let at = out.prefix(primaryCount).firstIndex(where: { uuid($0.service) == u }) {
                     index[ObjectIdentifier(inc)] = at
                     named.append(at)
