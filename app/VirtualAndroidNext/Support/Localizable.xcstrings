@@ -4349,6 +4349,17 @@
         }
       }
     },
+    "Not available on Android %@: its fingerprint service does not tell the app when it asks for a fingerprint." : {
+      "comment" : "Device features: Face ID or Touch ID automatically on Android 13; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上不可用：它的指纹服务不会告诉 App 何时需要指纹。"
+          }
+        }
+      }
+    },
     "Not available on Android %@: its phone service needs the modem the app gives Android 16 and later, so Android has no SIM and makes no calls." : {
       "comment" : "Device features: the Virtual SIM and Calls rows on Android 13 to 15; the Android version",
       "localizations" : {

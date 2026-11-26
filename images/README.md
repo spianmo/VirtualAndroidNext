@@ -89,7 +89,9 @@ kernel's own `tools/bootconfig`.
   kernel (tiers 2 and 3 are unused). A minor level without its own profile
   (36.1) uses the same major's profile. What the older tier-1 levels lack
   of 37's guest features (runtime/README.md and app/README.md say each):
-  33 to 35 have no radio HAL on the modem port (no virtual SIM, no calls)
+  33 to 35 have no radio HAL on the modem port (no virtual SIM, no calls),
+  33's fingerprint HAL tells the runtime nothing of its requests (no Face
+  ID automatically)
   and no UWB port, and show Android's keyboard beside a hardware keyboard
   by their own default; 33 and 34 lay the virtio keyboard out without the
   copy, paste, cut, caret and forward delete keys (the runtime sends their

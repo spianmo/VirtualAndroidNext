@@ -728,8 +728,20 @@ final class DeviceSettingsTests: XCTestCase {
         for api in [36, 37] {
             XCTAssertNil(DeviceFeatures.unavailableReason(.cellular, apiMajor: api, android: "16"), "API \(api)")
         }
-        for id in DeviceFeatures.ID.allCases where id != .cellular {
+        for id in DeviceFeatures.ID.allCases where id != .cellular && id != .autoFingerprint {
             XCTAssertNil(DeviceFeatures.unavailableReason(id, apiMajor: 33, android: "13"), "\(id)")
+        }
+    }
+
+    /// Face ID automatically on Android 13, whose HIDL fingerprint HAL logs
+    /// no sessions: unavailable, in the app's words; from API 34 on there
+    func testAutoFingerprintUnavailableOnAndroid13() {
+        XCTAssertEqual(String(localized: DeviceFeatures.unavailableReason(.autoFingerprint, apiMajor: 33,
+                                                                            android: "13")!),
+                       "Not available on Android 13: its fingerprint service does not tell the app when it asks "
+                       + "for a fingerprint.")
+        for api in [34, 35, 36, 37] {
+            XCTAssertNil(DeviceFeatures.unavailableReason(.autoFingerprint, apiMajor: api, android: "14"), "API \(api)")
         }
     }
 }

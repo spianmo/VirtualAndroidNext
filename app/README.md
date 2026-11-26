@@ -1142,7 +1142,9 @@ to the run in progress.
   comes back or Android starts or stops, not at each redraw). It stays
   when Face ID comes up by itself.
 - Face ID automatically (the switch, `GuestPeripheralSwitches.autoFingerprint`,
-  on by default): when the guest asks for a finger (its fingerprint HAL
+  on by default; not available on Android 13, whose fingerprint HAL
+  tells the runtime nothing: its row says so,
+  `DeviceFeatures.unavailableReason`): when the guest asks for a finger (its fingerprint HAL
   started an authenticate: the lock screen, an app's BiometricPrompt; or
   an enroll: Settings' enrolment), Face ID or Touch ID comes up by itself.
   A start whose switch is on, where Face ID or Touch ID is set up and

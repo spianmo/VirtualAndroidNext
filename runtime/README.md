@@ -1229,7 +1229,11 @@ battery).
     host's touches), but logs each step at debug level under its tag;
     and the lock screen authenticates while the display sleeps as well (a
     rear sensor wakes it), so a request counts only while the guest is
-    awake. From the guest's boot completion on, a thread of the
+    awake. Android 13 (API 33) has a HIDL HAL instead
+    (`android.hardware.biometrics.fingerprint@2.1-service`), which logs
+    no session's steps: there the host hears no request (the app's Face
+    ID automatically says it is not available). From the guest's boot
+    completion on, a thread of the
     extension's runs one long-lived `logcat -b main,system -v tag -s
     fingerprint-service.ranchu:V PowerManagerService:I
     BiometricStateCallback:D` through the
@@ -1674,7 +1678,7 @@ the iPhone's low window with the app's defaults (no hardware timeout
 multiplier) and SELinux enforcing, and checks with the guest's tools
 (`tests/bridges/bridges-check.py`; on API 33 to 35 the stages those
 levels have, which `--stages` names: no modem, cellular, calls, uwb and
-keyboard stages, on 33 no bluetooth stage either: the script's header):
+keyboard stages, on 33 no bluetooth and fingerprint stages either: the script's header):
 
 - bluetooth (first, by default): the controller (Bluetooth, above) turned
   on by the stack's own enable at boot (`dumpsys bluetooth_manager`:

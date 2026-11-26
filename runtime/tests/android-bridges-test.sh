@@ -345,7 +345,9 @@
 # cellular and calls stages) and no UWB port (no uwb), and their image's
 # show_ime_with_hard_keyboard is 1 (no keyboard stage: runtime-vm-darwin's
 # checks cover their keyboard); API 33's Bluetooth logs no discovery state
-# (no bluetooth stage); a caller names the others with --stages. The
+# (no bluetooth stage), and its HIDL fingerprint HAL logs no session (no
+# fingerprint stage: the runtime hears no request); a caller names the
+# others with --stages. The
 # camera providers' instances are read from an <fqname> or, on 33 and 34,
 # an interface's <instance> (33's ranchu provider from the vendor's own
 # manifest.xml); before 35 the vibrate and offs stages run cmd
