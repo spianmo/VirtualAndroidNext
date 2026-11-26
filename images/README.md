@@ -452,7 +452,7 @@ allocated when taken, the disks being sparse).
   (a file with the journal's identity is in place). Then the journal and
   the staging with the old files are removed. The snapshot stays.
 - Delete renames `<id>` to `.deleting-<id>-<n>` and removes it.
-- The next create or restore removes what interrupted operations left
+- The next prepare, create or restore removes what interrupted operations left
   (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal).
 
 ## vanimg
