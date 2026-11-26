@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 #include "host_audio.h"
@@ -61,6 +62,21 @@ void device_log_sink(dev::LogLevel level, const char* device, const char* messag
 bool fail(std::string* error, std::string what)
 {
     if (error) *error = std::move(what);
+    return false;
+}
+
+// An exclusive flock() on a read-write disk without waiting: another run
+// (or a grow of the disk, images/README.md) holds it otherwise. The lock
+// goes with the disk's descriptor.
+bool lock_disk(int fd, std::string* why)
+{
+    int rc;
+    do {
+        rc = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    if (rc == 0) return true;
+    *why = errno == EWOULDBLOCK ? std::string("in use: another run or a grow of the disk holds its lock")
+                                : std::string("cannot lock: ") + std::strerror(errno);
     return false;
 }
 
@@ -408,6 +424,11 @@ bool Runtime::open_disks(std::string* error)
         }
         const int fd = backend->fd();
         const uint64_t size = backend->size_bytes();
+        // a read-write disk is this run's alone while it holds it open: the
+        // lock the images library's grow of the disk takes as well
+        if (!d.read_only && !lock_disk(fd, &why)) {
+            return fail(error, std::string("disk vd") + static_cast<char>('a' + i) + ": " + d.path + ": " + why);
+        }
         debug("disk vd%c: %s (%s, %llu bytes)", 'a' + i, d.path.c_str(), d.read_only ? "read-only" : "read-write",
               static_cast<unsigned long long>(size));
         if (d.read_only && ks && size) {

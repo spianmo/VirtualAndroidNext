@@ -340,4 +340,68 @@ bool parse(std::string_view text, Value& out, std::string* error)
     return true;
 }
 
+namespace {
+
+void write_string(std::string& out, const std::string& s)
+{
+    static const char kHex[] = "0123456789abcdef";
+    out += '"';
+    for (const char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                out += "\\u00";
+                out += kHex[c >> 4];
+                out += kHex[c & 15];
+            } else {
+                out += ch;
+            }
+        }
+    }
+    out += '"';
+}
+
+void write_value(std::string& out, const Value& v)
+{
+    switch (v.kind()) {
+    case Value::Kind::Null: out += "null"; break;
+    case Value::Kind::Bool: out += v.as_bool() ? "true" : "false"; break;
+    case Value::Kind::Int: out += std::to_string(v.as_int()); break;
+    case Value::Kind::String: write_string(out, v.as_string()); break;
+    case Value::Kind::Array:
+        out += '[';
+        for (size_t i = 0; i < v.items().size(); i++) {
+            if (i) out += ',';
+            write_value(out, v.items()[i]);
+        }
+        out += ']';
+        break;
+    case Value::Kind::Object:
+        out += '{';
+        for (size_t i = 0; i < v.members().size(); i++) {
+            if (i) out += ',';
+            write_string(out, v.members()[i].first);
+            out += ':';
+            write_value(out, v.members()[i].second);
+        }
+        out += '}';
+        break;
+    }
+}
+
+}  // namespace
+
+std::string write(const Value& v)
+{
+    std::string out;
+    write_value(out, v);
+    return out;
+}
+
 }  // namespace van::runtime::json

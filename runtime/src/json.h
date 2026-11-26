@@ -60,4 +60,9 @@ private:
 // fit in 64 bits, nesting deeper than 64 or trailing data.
 bool parse(std::string_view text, Value& out, std::string* error);
 
+// The value as a document parse() reads back: objects in their key order,
+// strings with the standard escapes (control characters as \u00XX), no
+// whitespace.
+std::string write(const Value& v);
+
 }  // namespace van::runtime::json

@@ -58,7 +58,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
-               [--display-change | --files]
+               [--display-change | --files | --grow]
 
 runtime-vm-darwin-display (--display-change) checks instead the display
 across starts of one process: the instance prepared at 720x1280 boots
@@ -98,6 +98,15 @@ temporary copy left in /data/local/tmp, the image's own version restored
 logged); after a stop every operation fails with "the guest is not
 running".
 
+runtime-vm-darwin-grow (--grow) checks the growth of the userdata disk
+(images/README.md, runtime/README.md): a fresh instance with a 2 GiB
+userdata disk boots and a marker is written to /data; vanimg grow to
+4 GiB is refused while the run holds the disk ("running"); after a stop
+it grows the disk (the record and the clone kept); the start after it
+in the same process boots, the runtime logs "/data grew" (no failed
+try), df /data is larger than before and at least 90% of 4 GiB, the
+marker reads back, and the record and the clone are gone.
+
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
 """
@@ -107,6 +116,7 @@ import argparse
 import functools
 import hashlib
 import http.server
+import json
 import os
 import queue
 import re
@@ -901,6 +911,129 @@ def display_change(args, data: str) -> int:
         probe.close()
 
 
+def df_kib(guest: Guest) -> int:
+    """df -k /data's size in KiB"""
+    lines = guest.sh("df -k /data").strip().splitlines()
+    try:
+        return int(lines[-1].split()[1])
+    except (IndexError, ValueError) as e:
+        raise Failure(f"df -k /data: {lines}") from e
+
+
+def userdata_json(args, vm: str) -> dict:
+    out = subprocess.run([args.vanimg, "userdata", vm, "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, timeout=60)
+    if out.returncode:
+        raise Failure(f"vanimg userdata: {out.stdout}")
+    return json.loads(out.stdout)
+
+
+def grow_check(args, data: str) -> int:
+    """runtime-vm-darwin-grow: the userdata disk grown between two starts
+    (module docstring)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--selinux", "enforcing", "--userdata-size", "2", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    disk = os.path.join(vm, "userdata.img")
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    marker = hashlib.sha256(os.urandom(16)).hexdigest()
+    path = "/data/local/tmp/grow-marker"
+
+    def grow(size: str) -> subprocess.CompletedProcess:
+        return subprocess.run([args.vanimg, "grow", vm, size], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=120)
+
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        guest.boot(600)
+        log(f"booted in {time.monotonic() - t0:.0f} s")
+        if guest.sh(f"echo {marker} > {path} && sync && cat {path}").strip() != marker:
+            raise Failure("the marker was not written")
+        before = df_kib(guest)
+        log(f"df /data {before} KiB on the 2 GiB disk; marker written")
+        # the run holds the disk: no grow
+        r = grow("4G")
+        if r.returncode != 1 or "running" not in r.stdout or os.path.getsize(disk) != 2 << 30:
+            raise Failure(f"a grow while the run holds the disk: {r.returncode} {r.stdout!r}")
+        log(f"grow while running refused: {r.stdout.strip()}")
+        reply = probe.call("stop 60000", timeout=90)
+        if probe.info()["state"] != "0":
+            raise Failure(f"not stopped: {reply}")
+        r = grow("4G")
+        if r.returncode or os.path.getsize(disk) != 4 << 30:
+            raise Failure(f"the grow after the stop: {r.returncode} {r.stdout!r}")
+        u = userdata_json(args, vm)
+        g = u.get("grow") or {}
+        if g.get("from_bytes") != 2 << 30 or g.get("to_bytes") != 4 << 30 or not u.get("backup"):
+            raise Failure(f"the grow's record: {u}")
+        log(f"grown to 4 GiB while stopped: {r.stdout.strip()}; record and clone kept")
+
+        t1 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t1)
+        guest.boot(600)
+        log(f"booted again in {time.monotonic() - t1:.0f} s")
+
+        # the runtime's lines of the grow: done, or failed at once
+        deadline = time.monotonic() + 300
+        line = ""
+        while not line:
+            probe.alive()
+            lines = [ln for ln in runtime_log_lines(logs) if "android: userdata grow:" in ln]
+            failed = [ln for ln in lines if "failed" in ln]
+            if failed:
+                raise Failure(f"the runtime's grow failed: {failed[-1]}")
+            done = [ln for ln in lines if "/data grew" in ln]
+            line = done[-1] if done else ""
+            if not line and time.monotonic() > deadline:
+                raise Failure(f"no grow in the runtime's log within 300 s: {lines}")
+            if not line:
+                time.sleep(2)
+        log(f"runtime: {line}")
+        after = df_kib(guest)
+        if after <= before or after * 1024 < 0.9 * (4 << 30):
+            raise Failure(f"df /data {after} KiB after the grow, {before} KiB before")
+        got = guest.sh(f"cat {path}").strip()
+        if got != marker:
+            raise Failure(f"the marker reads {got!r}")
+        u = userdata_json(args, vm)
+        if u.get("grow") is not None or u.get("size") != 4 << 30 or u.get("backup"):
+            raise Failure(f"after the grow: {u}")
+        for name in ("userdata-grow.json", "userdata.img.before-grow"):
+            if os.path.exists(os.path.join(vm, name)):
+                raise Failure(f"{name} is still there")
+        log(f"df /data {before} -> {after} KiB; the marker intact; the record and the clone deleted")
+        reply = probe.call("stop 60000", timeout=90)
+        if probe.info()["state"] != "0":
+            raise Failure(f"not stopped: {reply}")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        if probe.p.poll() is not None:
+            log(f"the probe ended with status {probe.p.returncode}")
+        for name in ("runtime.log", "kernel.log"):
+            p = os.path.join(logs, name)
+            if os.path.exists(p):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def shq(text: str) -> str:
     """for the guest's sh: single-quoted"""
     return "'" + text.replace("'", "'\\''") + "'"
@@ -1209,6 +1342,7 @@ def main() -> int:
     ap.add_argument("--vcpus", type=int, default=0, help="0: the runtime's default")
     ap.add_argument("--display-change", action="store_true", help="runtime-vm-darwin-display's checks")
     ap.add_argument("--files", action="store_true", help="runtime-vm-darwin-files' checks")
+    ap.add_argument("--grow", action="store_true", help="runtime-vm-darwin-grow's checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -1222,6 +1356,8 @@ def main() -> int:
         return display_change(args, data)
     if args.files:
         return files_check(args, data)
+    if args.grow:
+        return grow_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
