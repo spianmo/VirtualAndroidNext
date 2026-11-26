@@ -9,3 +9,12 @@ DEVELOPMENT_TEAM = YOUR_TEAM_ID
 // A bundle id registered to your team, with the "Increased Memory Limit"
 // and "Extended Virtual Addressing" capabilities enabled on its App ID.
 VAN_BUNDLE_ID = com.example.virtualandroidnext
+
+// Communication notifications (README.md, Signing; Host bridges,
+// Notifications): YES shows Android's conversations with the sender's
+// avatar on the left. It needs the "Communication Notifications" capability
+// on the App ID and a provisioning profile that carries it (Xcode makes one
+// with -allowProvisioningUpdates when the team's account is signed in,
+// Xcode > Settings > Accounts); without them a YES build fails to sign.
+// Default NO.
+VAN_COMMUNICATION_NOTIFICATIONS = NO

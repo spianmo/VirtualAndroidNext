@@ -18,17 +18,17 @@ Simplified Chinese and follows the system's language (Localization).
 |---|---|
 | `project.yml` | XcodeGen manifest; `VirtualAndroidNext.xcodeproj` is generated from it and not tracked |
 | `CMakeLists.txt` | registers `scripts/test.sh` with CTest (macOS hosts only); the app is not built by CMake |
-| `Config/Signing.xcconfig` | bundle id and team defaults; includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
+| `Config/Signing.xcconfig` | bundle id and team defaults, communication notifications off (`VAN_COMMUNICATION_NOTIFICATIONS`, Signing); includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
 | `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage and the Storage sheet's model (`StorageResize`); Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `GuestNotifications.swift` (Android's notifications in iOS's Notification Centre: the decisions, pure, `GuestNotificationModel`; the bridge; iOS's centre, its permission and the taps' delegate), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md), `BluetoothBridge.swift` (the host's Bluetooth LE central: Core Bluetooth; its pushes' types, the advertisement's and the database's conversions); `GuestVM/VMBluetoothSink.swift` the Bluetooth pushes over `van/vm.h` |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `GuestNotifications.swift` (Android's notifications in iOS's Notification Centre: the decisions, pure, `GuestNotificationModel`; the bridge; iOS's centre, its permission and the taps' delegate), `GuestCommunication.swift` (Android's conversations as iOS's communication notifications: the look of a copy, pure, `GuestCommunication`, its `INSendMessageIntent`, and the run-time path, `GuestCommunicationDelivery`), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md), `BluetoothBridge.swift` (the host's Bluetooth LE central: Core Bluetooth; its pushes' types, the advertisement's and the database's conversions); `GuestVM/VMBluetoothSink.swift` the Bluetooth pushes over `van/vm.h` |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestTransfers.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the transfers' queue (`GuestTransfers`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers, share sheets and queue (`GuestSheetPresenter`), the browser, its transfers' list and the document picker (`UI/GuestFiles/`) |
-| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
+| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements (`VirtualAndroidNext.entitlements`; `VirtualAndroidNextCommunication.entitlements` with Communication Notifications, Signing), `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestPauseDeviceUITests.swift` the iPhone's side of `scripts/device-pause-test.sh` (Android paused in the background); `GuestStart.swift` the start they make, the permission prompts allowed |
@@ -199,7 +199,20 @@ its image and its id part of the content, `van_vm_notification`'s fields
 with the image copied (none past the bound or without the fields), the bridge to
 a fake centre from another thread, the switch off by default with its
 plan only with iOS's permission, the `van_vm_host` of a plan and the
-card's line), `GuestFingerprintTests` (Face ID automatically's state machine: one
+card's line), `GuestCommunicationTests` (Android's conversations as
+communication notifications without iOS's centre: the look of a copy,
+one-to-one and a group, the sender with the avatar, the group's name,
+icon and other senders, the title, subtitle and body, a big picture alone
+attached, none without a sender or an avatar; the `INSendMessageIntent`
+and its persons built from it; the model's requests carrying it, its
+avatar and participants part of the content; `van_vm_notification`'s
+conversation fields as events, none without the struct's fields; the
+delivery's paths with a fake donation and update: the build's setting
+off, a copy without the look, a failed donation and a refused update
+each today's content, else the communication content donated as
+incoming with the conversation's identifier; the log's words without a
+name or the error's text; the setting off without the Info.plist key),
+`GuestFingerprintTests` (Face ID automatically's state machine: one
 prompt per request, only with the guest screen up and the app active, a
 request from the background asked once on the return, passed finger 1,
 not matched finger 2, else none, the guest's end of its request and
@@ -1331,10 +1344,34 @@ to the run in progress.
   removes the copy; the helper's list at a (re)connection removes the
   copies of notifications no longer in it; the helper off or turned off
   in Android's Settings, the run's end and the app's launch (an earlier
-  process's copies, and the images' files left) remove every copy. iOS's
-  communication notifications (the sender's avatar on the left) are not
-  used: they need the Communication Notifications capability in the
-  team's provisioning profile. In the foreground on another tab
+  process's copies, and the images' files left) remove every copy.
+  Android's conversations (`MessagingStyle`: `van_vm_notification`'s
+  conversation fields, the sender of the last message from another
+  person, its avatar, the conversation's title, the group flag and icon,
+  the other senders; runtime/README.md, Host bridges) whose sender has an
+  avatar, or whose group has an icon, go as iOS's communication
+  notifications where the build has the capability
+  (`VAN_COMMUNICATION_NOTIFICATIONS` `YES`, Signing; Info.plist
+  `VANCommunicationNotifications`) and iOS takes them
+  (`GuestCommunicationDelivery`, checked for each copy): an incoming
+  `INSendMessageIntent` (the sender an `INPerson` with the avatar as
+  `INImage(imageData:)` and a handle of the package and name, a group's
+  other senders as recipients and its title as `speakableGroupName` with
+  the group's icon set for it, the conversation's identifier the package
+  and Android's shortcut id, else the key) donated in an `INInteraction`
+  (incoming, the copy's identifier, the conversation's group identifier),
+  then the copy's content `updating(from:)` the intent: the avatar on the
+  left with this app's icon as its badge, the title the sender (a group's
+  title in a group), the subtitle the Android app's name (the sender in a
+  group), the body the message, a big picture alone attached (the large
+  icon or the app's icon is not repeated on the right). The setting off,
+  a conversation without an avatar, a failed donation or a refused update
+  (each copy tries again): the copy as above, its image attached, the
+  left icon this app's. A copy goes to iOS's centre once its content is
+  ready (the donation is asynchronous), not when Android removed it or
+  sent newer content for it meanwhile. The donations stay with iOS as it keeps them
+  (its Siri settings of the app decide what it learns from them). In the
+  foreground on another tab
   a copy shows as a banner (`GuestNotificationTaps`, the app's one
   notification delegate, installed in the app's `init`:
   `GuestNotificationModel.foreground` decides, Android's copies as above,
@@ -1352,8 +1389,12 @@ to the run in progress.
   turns it back on) or Android cannot take the helper (`Not available in
   this Android`); the session log has the helper's state, each of the
   first 10 notifications (package, flags and its image's kind, format and
-  size, no content), the count in
-  iOS's centre after each copy (its delivered list), taps and their
+  size, a conversation's shape: one-to-one or a group, with an avatar or a
+  group icon; no content and no name), the count in
+  iOS's centre after each copy (its delivered list) with a conversation's
+  path (`a communication notification`, or `plain` and why: the setting
+  off, the donation failed or iOS refused the update, with the error's
+  domain and code), taps and their
   outcomes (a key as its package and the 8 hex digits of its FNV-1a,
   `GuestNotificationModel.logLabel`, as the runtime logs it: never the
   key, whose tag is the posting app's own string). Notifications arrive
@@ -1462,6 +1503,24 @@ runtime's.
   with `-allowProvisioningUpdates` when it has the team's account in
   Settings > Accounts; without an account only existing profiles are
   used). No Team ID or signing identity goes into a tracked file.
+- Communication notifications (Host bridges, Notifications): off by
+  default; `VAN_COMMUNICATION_NOTIFICATIONS = YES` in
+  `Config/Signing.local.xcconfig` (`Config/Signing.xcconfig` has `NO`; any
+  other value fails the build) signs device builds with
+  `Support/VirtualAndroidNextCommunication.entitlements` (the two kernel
+  keys and `com.apple.developer.usernotifications.communication`) and
+  sets Info.plist's `VANCommunicationNotifications`, which the app reads
+  at run time. YES needs the Communication Notifications capability on
+  the App ID and a provisioning profile that carries it: with the team's
+  account in Xcode's Settings > Accounts, `-allowProvisioningUpdates`
+  adds both; without an account the signing fails ("the profile does not
+  include the entitlement"), and NO builds as before. Info.plist always
+  declares `INSendMessageIntent` in `NSUserActivityTypes` (the
+  capability's requirement; the app donates only with YES). App Review:
+  Apple documents communication notifications for apps whose users
+  communicate person to person (messages, calls); this app relays
+  another system's messages, so a store build with YES risks a
+  rejection (keep NO for a store submission unless Apple agrees).
 
 ## Contracts
 

@@ -44,6 +44,10 @@
 	<string>Android's apps can record from this microphone while Android runs in the app.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Android's barometer follows this device's while Android runs in the app.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -68,5 +72,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>VANCommunicationNotifications</key>
+	<string>$(VAN_COMMUNICATION_NOTIFICATIONS)</string>
 </dict>
 </plist>

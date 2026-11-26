@@ -15,10 +15,15 @@
 // avatar or app's icon: van_vm_notification.image) goes as the local
 // notification's attachment (GuestNotificationImage: a file in the app's
 // temporary directory, which iOS moves into its store; iOS shows it on
-// the right and larger when expanded; the left icon is always the app's);
-// a missing, oversized or unreadable one leaves the notification without.
-// GuestNotifications runs its actions on a notification centre (iOS's,
-// GuestSystemNotificationCenter, in the app; a fake in the tests).
+// the right and larger when expanded); a missing, oversized or unreadable
+// one leaves the notification without. A conversation with the sender's
+// avatar (van_vm_notification's conversation fields: GuestConversation)
+// goes as iOS's communication notification where the build has the
+// capability and iOS takes it (GuestCommunication.swift): the avatar on
+// the left, this app's icon a badge on it; else as the others, the left
+// icon this app's. GuestNotifications runs its actions on a notification
+// centre (iOS's, GuestSystemNotificationCenter, in the app; a fake in the
+// tests).
 import Foundation
 #if canImport(VanVM)
 import VanVM
@@ -108,6 +113,23 @@ struct GuestNotificationImage: Equatable, Sendable {
     }
 }
 
+/// A conversation's fields of one of Android's notifications (Android's
+/// MessagingStyle: van_vm_notification's conversation fields, POSTED)
+struct GuestConversation: Equatable, Sendable {
+    /// The name of the sender of its last message from another person
+    var sender: String
+    /// The conversation's title ("" none)
+    var title: String = ""
+    /// Android's id of the conversation (its shortcut's; "" none)
+    var id: String = ""
+    /// The other senders' names
+    var participants: [String] = []
+    var isGroup = false
+    /// The sender's avatar and the group's icon (PNG icons; nil: none)
+    var avatar: GuestNotificationImage?
+    var groupIcon: GuestNotificationImage?
+}
+
 /// One of Android's notifications as the runtime passes it (van_vm_notification, POSTED)
 struct GuestNotification: Equatable, Sendable {
     var key: String
@@ -122,6 +144,8 @@ struct GuestNotification: Equatable, Sendable {
     var flags: UInt32 = 0
     /// Its image (nil: none, or one that was not a PNG or JPEG within the bound)
     var image: GuestNotificationImage?
+    /// Its conversation (nil: not a conversation's, or one without a sender)
+    var conversation: GuestConversation?
 
     var silent: Bool { flags & 1 != 0 }
     var history: Bool { flags & 2 != 0 }
@@ -171,7 +195,7 @@ enum GuestNotificationEvent: Equatable, Sendable {
         case Int32(VAN_VM_NOTIFICATION_POSTED.rawValue):
             return .posted(GuestNotification(key: s(n.key), package: s(n.package), app: s(n.app), title: s(n.title),
                                              text: s(n.text), postTimeMs: n.post_time_ms, flags: n.flags,
-                                             image: image(n)))
+                                             image: image(n), conversation: conversation(n)))
         case Int32(VAN_VM_NOTIFICATION_REMOVED.rawValue):
             return .removed(key: s(n.key), reason: n.reason)
         case Int32(VAN_VM_NOTIFICATION_SYNCED.rawValue):
@@ -185,12 +209,42 @@ enum GuestNotificationEvent: Equatable, Sendable {
         }
     }
 
+    /// The struct reaches the field (van_vm_notification.size: a later
+    /// runtime's fields are appended)
+    static func reaches(_ n: van_vm_notification, _ field: PartialKeyPath<van_vm_notification>, _ bytes: Int) -> Bool {
+        guard let at = MemoryLayout<van_vm_notification>.offset(of: field) else { return false }
+        return n.size >= UInt64(at + bytes)
+    }
+
     /// The post's image, copied (nil: none, a struct without the fields, too large, not an image)
     static func image(_ n: van_vm_notification) -> GuestNotificationImage? {
-        guard n.size >= UInt64(MemoryLayout<van_vm_notification>.size), let p = n.image, n.image_size > 0,
-              n.image_size <= UInt64(GuestNotificationImage.maxBytes) else { return nil }
-        let id = n.image_id.map { String(cString: $0) } ?? ""
-        return GuestNotificationImage(data: Data(bytes: p, count: Int(n.image_size)), id: id, kind: n.image_kind)
+        guard reaches(n, \.reserved2, MemoryLayout<UInt32>.size) else { return nil }
+        return icon(n.image, n.image_size, n.image_id, kind: n.image_kind)
+    }
+
+    /// An image's bytes, copied, checked (nil: none, too large, not an image)
+    private static func icon(_ p: UnsafePointer<UInt8>?, _ size: UInt64, _ id: UnsafePointer<CChar>?,
+                             kind: UInt32) -> GuestNotificationImage? {
+        guard let p, size > 0, size <= UInt64(GuestNotificationImage.maxBytes) else { return nil }
+        return GuestNotificationImage(data: Data(bytes: p, count: Int(size)), id: id.map { String(cString: $0) } ?? "",
+                                      kind: kind)
+    }
+
+    /// The post's conversation, copied (nil: none, without a sender, a struct without the fields)
+    static func conversation(_ n: van_vm_notification) -> GuestConversation? {
+        guard reaches(n, \.reserved3, MemoryLayout<UInt32>.size) else { return nil }
+        func s(_ p: UnsafePointer<CChar>?) -> String { p.map { String(cString: $0) } ?? "" }
+        let sender = s(n.sender)
+        guard !sender.isEmpty else { return nil }
+        let names = s(n.participants).split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        // the avatar and the group's icon as their kinds of images: a sender's, a large icon
+        return GuestConversation(sender: sender, title: s(n.conversation), id: s(n.conversation_id),
+                                 participants: names,
+                                 isGroup: n.conversation_flags & VAN_VM_NOTIFICATION_GROUP != 0,
+                                 avatar: icon(n.avatar, n.avatar_size, n.avatar_id,
+                                              kind: VAN_VM_NOTIFICATION_IMAGE_SENDER.rawValue),
+                                 groupIcon: icon(n.group_icon, n.group_icon_size, n.group_icon_id,
+                                                 kind: VAN_VM_NOTIFICATION_IMAGE_LARGE.rawValue))
     }
 #endif
 }
@@ -212,6 +266,8 @@ struct GuestNotificationRequest: Equatable, Sendable {
     var package: String
     /// Android's image: the attachment (nil: none)
     var image: GuestNotificationImage?
+    /// Its communication look (a conversation with the sender's avatar; nil: none)
+    var communication: GuestCommunication?
 }
 
 enum GuestNotificationAction: Equatable, Sendable {
@@ -229,8 +285,10 @@ enum GuestNotificationAction: Equatable, Sendable {
 ///   content is not delivered later; a copy delivered before with other
 ///   content is updated (quietly) where it was a history one.
 /// - The same key with the same content (app, title, text, its image's
-///   id) is delivered once; new content replaces the copy (the same
-///   identifier). The image goes with every delivery as its attachment.
+///   id, its conversation's sender, title, group flag, avatar's and group
+///   icon's ids) is delivered once; new content replaces the copy (the
+///   same identifier). The image goes with every delivery as its
+///   attachment, a conversation's look (GuestCommunication.of) with it.
 /// - Per Android app and rolling minute: at most alertsPerMinute
 ///   deliveries alert (a banner and a sound), the rest of that minute's go
 ///   quietly into the list (passive), as do Android's silent ones and an
@@ -344,7 +402,10 @@ struct GuestNotificationModel: Sendable {
 
     private mutating func posted(_ n: GuestNotification, now: Date) -> [GuestNotificationAction] {
         if n.history { historyKeys.insert(n.key) }
-        let content = [n.app, n.title, n.text, n.image?.id ?? ""].joined(separator: "\n")
+        let c = n.conversation
+        let content = [n.app, n.title, n.text, n.image?.id ?? "", c?.sender ?? "", c?.title ?? "",
+                       c.map { $0.isGroup ? "group" : "one" } ?? "", c?.avatar?.id ?? "", c?.groupIcon?.id ?? "",
+                       c?.participants.joined(separator: ",") ?? ""].joined(separator: "\n")
         let before = seen[n.key]
         if before?.content == content { return [] }
         let wasDelivered = before?.delivered ?? false
@@ -377,7 +438,8 @@ struct GuestNotificationModel: Sendable {
         // a notification with a text alone: the text is the notification
         GuestNotificationRequest(identifier: Self.identifier(n.key), thread: n.package,
                                  title: n.app.isEmpty ? n.package : n.app, subtitle: n.title, body: n.text,
-                                 passive: passive, key: n.key, package: n.package, image: n.image)
+                                 passive: passive, key: n.key, package: n.package, image: n.image,
+                                 communication: GuestCommunication.of(n))
     }
 }
 
@@ -415,7 +477,13 @@ final class GuestNotifications: @unchecked Sendable {
             if n.image != nil { counts.images += 1 }
             if counts.posted <= 10 || counts.posted % 100 == 0 {
                 let image = n.image.map { ", \($0.kind.logName) \($0.fileExtension) \($0.data.count) bytes" } ?? ""
-                onLog?("notifications: posted \(n.package) (flags \(n.flags)\(n.history ? ", there before" : "")\(image))")
+                // a conversation's shape, never its names
+                let chat = n.conversation.map {
+                    ", a \($0.isGroup ? "group" : "one-to-one") conversation\($0.avatar == nil ? "" : " with an avatar")"
+                        + "\($0.groupIcon == nil ? "" : " and a group icon")"
+                } ?? ""
+                onLog?("notifications: posted \(n.package) (flags \(n.flags)\(n.history ? ", there before" : "")"
+                       + "\(image)\(chat))")
             }
         case .removed(let key, let reason):
             if model.delivered.contains(key) { onLog?("notifications: removed in Android (reason \(reason))") }
@@ -476,11 +544,25 @@ final class GuestNotifications: @unchecked Sendable {
 
 #if canImport(UserNotifications) && os(iOS)
 /// iOS's notification centre: each request as a local notification of the
-/// app, delivered at once; after each the session log has how many of
-/// Android's iOS shows (its delivered list: the on-device check)
-final class GuestSystemNotificationCenter: GuestNotificationCenter {
+/// app, delivered at once, a conversation's as a communication
+/// notification where the build and iOS allow it (GuestCommunicationDelivery);
+/// after each the session log has how many of Android's iOS shows (its
+/// delivered list: the on-device check) and the path it took. A copy goes
+/// to iOS on the main queue once its content is ready (a donation is
+/// asynchronous), unless a later add or a removal of its identifier came
+/// meanwhile (main queue: the latest add of each identifier still on its way)
+final class GuestSystemNotificationCenter: GuestNotificationCenter, @unchecked Sendable {
     /// A line for the session log (main queue)
     var onLog: (@MainActor @Sendable (String) -> Void)?
+    /// The communication path: the build's setting, iOS's donation and update
+    let communication: GuestCommunicationDelivery
+    // main queue: each identifier's add on its way, by its number
+    private var pending: [String: UInt64] = [:]
+    private var adds: UInt64 = 0
+
+    init(communication: GuestCommunicationDelivery = .system()) {
+        self.communication = communication
+    }
 
     func add(_ r: GuestNotificationRequest) {
         let c = UNMutableNotificationContent()
@@ -499,14 +581,39 @@ final class GuestSystemNotificationCenter: GuestNotificationCenter {
         } catch {
             unattached = "notifications: an image not attached: \(error.localizedDescription)"
         }
-        let request = UNNotificationRequest(identifier: r.identifier, content: c, trigger: nil)
-        let kind = (r.passive ? "quiet" : "alerting") + (c.attachments.isEmpty ? "" : ", with its image")
+        let id = r.identifier
+        let base = (r.passive ? "quiet" : "alerting")
         let thread = r.thread
         let written = file
         let notAttached = unattached
-        // iOS schedules nothing of a request whose attachment it refuses:
-        // that one goes again without its image
-        let plain = c.attachments.isEmpty ? nil : Self.Plain(request: Self.withoutImage(request))
+        let look = r.communication?.logName
+        adds += 1
+        let number = adds
+        pending[id] = number
+        communication.content(for: r, plain: c) { content, path in
+            let kind = base + (content.attachments.isEmpty ? "" : ", with its image")
+                + (look.map { ", \($0): \(path.logName)" } ?? "")
+            let request = Self.Plain(request: UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // a later add or a removal of the identifier came meanwhile
+                    guard self.pending[id] == number else {
+                        if let written { try? FileManager.default.removeItem(at: written) }
+                        return
+                    }
+                    self.pending[id] = nil
+                    Self.post(request.request, kind: kind, thread: thread, written: written, notAttached: notAttached,
+                              log: log)
+                }
+            }
+        }
+    }
+
+    /// The request to iOS's centre; one whose attachment iOS refuses goes
+    /// again without it (iOS schedules nothing of it)
+    private static func post(_ request: UNNotificationRequest, kind: String, thread: String, written: URL?,
+                             notAttached: String?, log: (@MainActor @Sendable (String) -> Void)?) {
+        let plain = request.content.attachments.isEmpty ? nil : Self.Plain(request: Self.withoutImage(request))
         UNUserNotificationCenter.current().add(request) { error in
             // iOS moved the file into its store when it took the request; a refused one's is left
             if let written { try? FileManager.default.removeItem(at: written) }
@@ -561,6 +668,7 @@ final class GuestSystemNotificationCenter: GuestNotificationCenter {
     }
 
     func remove(_ identifiers: [String]) {
+        for id in identifiers { pending[id] = nil }
         let center = UNUserNotificationCenter.current()
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         center.removePendingNotificationRequests(withIdentifiers: identifiers)

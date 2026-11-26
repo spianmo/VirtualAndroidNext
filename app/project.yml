@@ -117,10 +117,12 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
-        # Device builds only; the Simulator needs no entitlement.
-        # (scripts/install-device.sh --no-entitlements generates a project
-        # without this line)
-        CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: VirtualAndroidNext/Support/VirtualAndroidNext.entitlements
+        # Device builds only; the Simulator needs no entitlement. The file
+        # by VAN_COMMUNICATION_NOTIFICATIONS (Config/Signing.xcconfig: NO
+        # VirtualAndroidNext.entitlements, YES with Communication
+        # Notifications). (scripts/install-device.sh --no-entitlements
+        # generates a project without this line)
+        CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]: $(VAN_ENTITLEMENTS_$(VAN_COMMUNICATION_NOTIFICATIONS))
         # The guest (module VanVM) for builds whose core has it for the SDK
         # (scripts/build-core.sh --runtime stages VanVM.framework there; the
         # directories always exist); GuestVM compiles without it elsewhere
@@ -135,6 +137,14 @@ targets:
     # SDK's frameworks skip this. Swift links VanVM (GuestVM's
     # `import VanVM`); the kernel package and the renderer are loaded at run
     # time.
+    preBuildScripts:
+      - name: Communication notifications setting
+        basedOnDependencyAnalysis: false
+        script: |
+          case "${VAN_COMMUNICATION_NOTIFICATIONS:-}" in
+            YES|NO) ;;
+            *) echo "error: VAN_COMMUNICATION_NOTIFICATIONS is '${VAN_COMMUNICATION_NOTIFICATIONS:-}', not YES or NO (Config/Signing.local.xcconfig)"; exit 1 ;;
+          esac
     postBuildScripts:
       - name: Embed the guest's frameworks
         basedOnDependencyAnalysis: false
