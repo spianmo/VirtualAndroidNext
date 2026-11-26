@@ -45,7 +45,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     /** The protocol's version (guest_notifications.h, kNotificationProtocol) */
     static final String PROTOCOL = "1";
     /** The manifest's versionCode (guest_notifications.h, kNotificationHelperVersion) */
-    static final int VERSION = 3;
+    static final int VERSION = 4;
     static final int MAX_TITLE = 256;
     static final int MAX_TEXT = 2048;
     static final int MAX_LABEL = 128;

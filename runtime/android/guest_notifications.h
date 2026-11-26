@@ -66,7 +66,7 @@ inline constexpr const char* kNotificationOpenActivity = "org.virtualandroidnext
 inline constexpr const char* kNotificationSocket = "virtualandroidnext.notifications";
 // The helper's versionCode (its manifest's): a guest with an older one
 // gets this one; a newer one is kept
-inline constexpr unsigned kNotificationHelperVersion = 3;
+inline constexpr unsigned kNotificationHelperVersion = 4;
 inline constexpr const char* kNotificationProtocol = "1";
 inline constexpr size_t kMaxFrame = 262144;
 inline constexpr size_t kMaxField = 65535;

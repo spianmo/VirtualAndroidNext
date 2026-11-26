@@ -7,7 +7,8 @@
 // else the posting app's icon (an adaptive one drawn with its mask), each
 // drawn into a bitmap of at most ImageRules' size and encoded (PNG for the
 // icons); the small icon (a status bar glyph) never, nor an Icon given as a
-// URI (ImageRules.draws: the next source instead). The app's icon comes from the
+// URI but by the system's provider (ImageRules.draws: the next source
+// instead). The app's icon comes from the
 // ApplicationInfo Android puts into each notification's extras (so it needs
 // no visibility of the app), else from the package; it is kept per package
 // until the configuration changes. Anything that cannot be drawn or does
@@ -19,6 +20,7 @@ import android.app.Person;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -26,6 +28,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
@@ -141,13 +144,30 @@ final class Images {
     }
 
     private Source icon(Icon icon) {
-        if (icon == null || !ImageRules.draws(icon.getType())) return null;
+        if (icon == null) return null;
         try {
+            int type = icon.getType();
+            String scheme = null;
+            int uid = -1;
+            if (type == ImageRules.ICON_URI || type == ImageRules.ICON_URI_ADAPTIVE) {
+                Uri uri = icon.getUri();
+                scheme = uri == null ? null : uri.getScheme();
+                uid = providerUid(uri);
+            }
+            if (!ImageRules.draws(type, scheme, uid)) return null;
             return drawable(icon.loadDrawable(context));
         } catch (RuntimeException e) {
-            // another app's resource that cannot be read
+            // another app's resource or URI that cannot be read
             return null;
         }
+    }
+
+    /** The uid of the content: URI's provider (package manager's, no call
+     *  of the provider), -1 for none found */
+    private int providerUid(Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null) return -1;
+        ProviderInfo p = context.getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
+        return p == null || p.applicationInfo == null ? -1 : p.applicationInfo.uid;
     }
 
     private static Source drawable(Drawable d) {

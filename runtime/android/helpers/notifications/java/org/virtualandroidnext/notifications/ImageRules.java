@@ -7,7 +7,8 @@
 // picture's PICTURE_PX, then SMALL_PICTURE_PX, as JPEG; never enlarged),
 // the bound (one field: MAX_BYTES), the image's id (its bytes' SHA-256),
 // the ids a connection sent (the host keeps more of them: an image is sent
-// once while the host still has it) and the icons drawn (never a URI's).
+// once while the host still has it) and the icons drawn (a URI's only from
+// the system's own provider).
 package org.virtualandroidnext.notifications;
 
 import java.nio.charset.StandardCharsets;
@@ -38,15 +39,22 @@ final class ImageRules {
      *  URI: TYPE_URI and TYPE_URI_ADAPTIVE_BITMAP */
     static final int ICON_URI = 4;
     static final int ICON_URI_ADAPTIVE = 6;
+    /** The system's uid (android.os.Process.SYSTEM_UID): system_server's */
+    static final int SYSTEM_UID = 1000;
 
     private ImageRules() {}
 
-    /** An Icon of the type is drawn (a bitmap, its bytes, a resource), never
-     *  one given as a URI (content: or file:): Icon.loadDrawable opens and
-     *  decodes that on the calling thread, the listener's main one, from the
-     *  posting app's provider, with no deadline and at its full size */
-    static boolean draws(int iconType) {
-        return iconType != ICON_URI && iconType != ICON_URI_ADAPTIVE;
+    /** An Icon of the type is drawn: a bitmap, its bytes or a resource
+     *  always; one given as a URI only as content: of a provider that
+     *  runs as the system (providerUid: the uid of the URI's provider, -1
+     *  none found), as Android 17's offload of a big picture's bitmap
+     *  (content://com.android.bitmapoffload/, the "android" package's).
+     *  Icon.loadDrawable opens and decodes a URI on the calling thread, the
+     *  listener's main one, with no deadline: another app's provider (or a
+     *  file:) could stall the helper, so it gives no image */
+    static boolean draws(int iconType, String scheme, int providerUid) {
+        if (iconType != ICON_URI && iconType != ICON_URI_ADAPTIVE) return true;
+        return "content".equals(scheme) && providerUid == SYSTEM_UID;
     }
 
     /** The longer sides to try for an image of the kind, in order */

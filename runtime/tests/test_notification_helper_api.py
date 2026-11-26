@@ -12,10 +12,11 @@ getMessagesFromBundleArray (API 30) unchecked, as the helper once called it,
 or checked against 29; a newer class made, a newer field read, a newer
 method as a method reference and one inherited from the listener's
 service, each unchecked; and passes the checked call, the call in a lambda
-made under the check, and API 28's. ImageRules' Icon types are
-android.jar's (TYPE_URI, TYPE_URI_ADAPTIVE_BITMAP: constants javac
-inlines, run on the host's JVM). Skipped (77) without a JDK or the SDK's
-platform (the build server has neither).
+made under the check, and API 28's. ImageRules' Icon types and system
+uid are android.jar's (TYPE_URI, TYPE_URI_ADAPTIVE_BITMAP,
+Process.SYSTEM_UID: constants javac inlines, run on the host's JVM).
+Skipped (77) without a JDK or the SDK's platform (the build server has
+neither).
 """
 from __future__ import annotations
 
@@ -203,15 +204,17 @@ def main() -> int:
         (d / "IconTypes.java").write_text(
             "final class IconTypes { public static void main(String[] a) { System.out.println("
             "android.graphics.drawable.Icon.TYPE_URI + \" \" + "
-            "android.graphics.drawable.Icon.TYPE_URI_ADAPTIVE_BITMAP); } }\n", encoding="utf-8")
+            "android.graphics.drawable.Icon.TYPE_URI_ADAPTIVE_BITMAP + \" \" + "
+            "android.os.Process.SYSTEM_UID); } }\n", encoding="utf-8")
         c = run([javac, "--release", str(gen.JAVA_RELEASE), "-classpath", str(jar), "-d", str(d),
                  str(d / "IconTypes.java")])
         r = run([java, "-cp", str(d), "IconTypes"]) if c.returncode == 0 else c
         rules = (JAVA / "ImageRules.java").read_text(encoding="utf-8")
-        mine = [re.search(rf"\b{n} = (\d+);", rules) for n in ("ICON_URI", "ICON_URI_ADAPTIVE")]
+        mine = [re.search(rf"\b{n} = (\d+);", rules) for n in ("ICON_URI", "ICON_URI_ADAPTIVE", "SYSTEM_UID")]
         mine_text = " ".join(m.group(1) if m else "?" for m in mine)
         check(r.returncode == 0 and r.stdout.strip() == mine_text,
-              f"ImageRules' Icon types ({mine_text}) are android.jar's ({r.stdout.strip() or r.stderr.strip()})")
+              f"ImageRules' Icon types and system uid ({mine_text}) are android.jar's "
+              f"({r.stdout.strip() or r.stderr.strip()})")
     print(f"{len(failures)} failures")
     return 1 if failures else 0
 

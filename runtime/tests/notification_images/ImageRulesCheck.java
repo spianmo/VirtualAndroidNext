@@ -9,9 +9,9 @@
 // ids a connection sent (least recently used dropped first) against a
 // model of the host's cache of 32 (each id a post names is there), an
 // image's frame (its bytes as one field, a field past 65535 bytes
-// refused), the icons drawn (never one given as a URI) and the writer's
-// queue (its bounds of count and bytes: 8 MiB of image frames at most,
-// the frames in order, the end after them).
+// refused), the icons drawn (one given as a URI only from the system's
+// provider) and the writer's queue (its bounds of count and bytes: 8 MiB
+// of image frames at most, the frames in order, the end after them).
 package org.virtualandroidnext.notifications;
 
 import java.util.Arrays;
@@ -117,12 +117,20 @@ public final class ImageRulesCheck {
         check(Arrays.equals(Wire.frame("removed", "k", "18"),
                 Wire.frame(ImageRules.ascii("removed"), ImageRules.ascii("k"), ImageRules.ascii("18"))),
                 "text fields frame as their bytes");
-        // the icons drawn: a bitmap, its bytes, a resource; never a URI's
-        // (Icon.TYPE_BITMAP 1, TYPE_RESOURCE 2, TYPE_DATA 3, TYPE_URI 4,
-        // TYPE_ADAPTIVE_BITMAP 5, TYPE_URI_ADAPTIVE_BITMAP 6)
-        check(ImageRules.draws(1) && ImageRules.draws(2) && ImageRules.draws(3) && ImageRules.draws(5),
-                "a bitmap's, a resource's and data's icon drawn");
-        check(!ImageRules.draws(4) && !ImageRules.draws(6), "an icon given as a URI never drawn (read on the main thread)");
+        // the icons drawn: a bitmap, its bytes, a resource; a URI's only
+        // as content: of the system's provider (Icon.TYPE_BITMAP 1,
+        // TYPE_RESOURCE 2, TYPE_DATA 3, TYPE_URI 4, TYPE_ADAPTIVE_BITMAP 5,
+        // TYPE_URI_ADAPTIVE_BITMAP 6)
+        check(ImageRules.draws(1, null, -1) && ImageRules.draws(2, null, -1) && ImageRules.draws(3, null, -1)
+                && ImageRules.draws(5, null, -1), "a bitmap's, a resource's and data's icon drawn");
+        check(ImageRules.draws(4, "content", 1000) && ImageRules.draws(6, "content", 1000),
+                "a content: URI of the system's provider drawn (Android 17's offloaded big picture)");
+        check(!ImageRules.draws(4, "content", 10123) && !ImageRules.draws(6, "content", 10123)
+                && !ImageRules.draws(4, "content", 2000),
+                "another app's content: URI never drawn (read on the main thread)");
+        check(!ImageRules.draws(4, "content", -1), "a content: URI without a provider found never drawn");
+        check(!ImageRules.draws(4, "file", 1000) && !ImageRules.draws(4, null, 1000)
+                && !ImageRules.draws(6, "file", -1), "a file: URI, or one without a scheme, never drawn");
         // the writer's queue: an image frame of 65582 bytes, with the host reading nothing
         Outbox out = new Outbox();
         int queued = 0;
