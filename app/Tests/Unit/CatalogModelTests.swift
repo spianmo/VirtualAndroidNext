@@ -28,6 +28,16 @@ final class CatalogModelTests: XCTestCase {
         }
         XCTAssertTrue(unsupported.contains { SupportReason.kind($0.supportReason) == .pageSize }, "a 16 KiB image")
         XCTAssertTrue(unsupported.contains { SupportReason.kind($0.supportReason) == .belowAPI28 }, "below API 28")
+        // 28-32: their profiles' notes, each in the app's words
+        let byAPI = Dictionary(grouping: unsupported.filter { $0.tag == "default" }, by: \.apiMajor)
+        for (api, kind) in [(28, SupportReason.Kind.selinuxPolicy), (29, .selinuxPolicy), (30, .ionAndPipeAdb),
+                            (31, .multipleVcpus), (32, .multipleVcpus)] {
+            let image = try XCTUnwrap(byAPI[api]?.first, "API \(api) default is unsupported")
+            XCTAssertEqual(SupportReason.kind(image.supportReason), kind, "API \(api)")
+            XCTAssertNotEqual(image.localizedSupportReason, image.supportReason, "API \(api): the app's words")
+        }
+        XCTAssertTrue(snap.images.filter { $0.apiMajor >= 33 && $0.pageSize == 4096 && $0.tag == "default" }
+            .allSatisfy(\.supported), "33-37 supported")
         let supported = try XCTUnwrap(snap.images.first { $0.supported })
         XCTAssertNil(SupportReason.kind(supported.supportReason), "a tier: shown as the Status")
         XCTAssertEqual(supported.localizedSupportReason, supported.supportReason)
@@ -46,6 +56,18 @@ final class CatalogModelTests: XCTestCase {
         XCTAssertEqual(text("form factor 'android-wear' has no profile (phone images only)"),
                        "No profile for the form factor android-wear: phone images only")
         XCTAssertEqual(text("profile marks API 29 unsupported"), "The profile of API 29 marks it unsupported")
+        func note(_ reason: String, android: String) -> String {
+            SupportReason.text(reason, abi: "arm64-v8a", apiMajor: 0, android: android)
+        }
+        XCTAssertEqual(note("Android 12 and 12L run corrupted on more than one vCPU (ART and system_server crash); "
+                            + "not supported until that is fixed", android: "12L"),
+                       "Android 12L crashes on more than one vCPU; not supported until that is fixed")
+        XCTAssertEqual(note("Android 11 needs the ION allocator and adb over the goldfish pipe, which the kernel and "
+                            + "the runtime do not have", android: "11"),
+                       "Android 11 needs the ION memory allocator and adb over the goldfish pipe, which the app's "
+                       + "kernel and runtime do not have")
+        XCTAssertEqual(note("Android 10's SELinux policy cannot run enforcing on this kernel", android: "10"),
+                       "The SELinux policy of Android 10 cannot run in enforcing mode on the app's kernel")
         XCTAssertEqual(text("a profile's own note"), "a profile's own note", "another kind: as it is")
         XCTAssertEqual(text("tier 1 (profile api37.0)"), "tier 1 (profile api37.0)")
     }

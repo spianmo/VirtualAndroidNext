@@ -1172,6 +1172,28 @@
         }
       }
     },
+    "Android %@ crashes on more than one vCPU; not supported until that is fixed" : {
+      "comment" : "Unsupported image; its Android version (12 or 12L)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 在多个 vCPU 上运行会崩溃，修复之前暂不支持"
+          }
+        }
+      }
+    },
+    "Android %@ needs the ION memory allocator and adb over the goldfish pipe, which the app's kernel and runtime do not have" : {
+      "comment" : "Unsupported image; its Android version (11)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 需要 ION 内存分配器和经 goldfish 管道的 adb，应用的内核和运行时尚不具备"
+          }
+        }
+      }
+    },
     "Android app" : {
       "comment" : "File browser: a row's kind (VoiceOver)",
       "localizations" : {
@@ -6136,6 +6158,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 内核因错误而停止。"
+          }
+        }
+      }
+    },
+    "The SELinux policy of Android %@ cannot run in enforcing mode on the app's kernel" : {
+      "comment" : "Unsupported image; its Android version (9 or 10)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 的 SELinux 策略无法在应用的内核上以强制模式运行"
           }
         }
       }
