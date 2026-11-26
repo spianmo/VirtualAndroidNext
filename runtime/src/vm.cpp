@@ -619,13 +619,14 @@ VAN_VM_EXPORT int van_vm_pause(van_vm* vm, uint32_t timeout_ms, char* error, siz
         }
     }
     char why[256] = {};
-    if (van_kernel_host_pause(timeout_ms, why, sizeof(why)) != 0) {
-        // between two runs (a reboot), stopping, or vCPUs that did not park
-        const std::string reason = why;
-        set_error(error, error_size, reason);
-        if (reason == "no kernel runs" || reason == "the kernel has not started") return VAN_VM_PAUSE_E_LOADING;
-        if (reason == "the kernel is stopping") return VAN_VM_PAUSE_E_NOT_RUNNING;
-        return VAN_VM_PAUSE_E_TIMEOUT;
+    const int kernel = van_kernel_host_pause(timeout_ms, why, sizeof(why));
+    if (kernel != 0) {
+        set_error(error, error_size, why);
+        if (kernel == VAN_KERNEL_HOST_PAUSE_E_TIMEOUT) return VAN_VM_PAUSE_E_TIMEOUT;
+        // the run ends or has not begun: a stop's (nothing to pause), else
+        // a run's own end (a reboot; a halt or a failure is the state the
+        // next ask finds) or the time between two runs or before one
+        return vm->stop_requested.load() ? VAN_VM_PAUSE_E_NOT_RUNNING : VAN_VM_PAUSE_E_LOADING;
     }
     // no kernel code runs: the device loops hold too (a runtime that
     // stopped meanwhile holds nothing)

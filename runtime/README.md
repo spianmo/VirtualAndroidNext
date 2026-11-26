@@ -705,9 +705,11 @@ go on the kernel's command line quoted, as van-run's.
   guest waits in its queues (a connection may wait for the resume, or
   time out on the computer's side). A pause refused changes nothing:
   `VAN_VM_PAUSE_E_NOT_RUNNING` (stopped, failed, stopping),
-  `VAN_VM_PAUSE_E_LOADING` (starting, or between the runs of a reboot:
-  the caller may ask again), `VAN_VM_PAUSE_E_TIMEOUT` (not every vCPU
-  parked at once in time: the guest runs on); a second pause returns 0.
+  `VAN_VM_PAUSE_E_LOADING` (starting, a run's own end or between the runs
+  of a reboot: the caller may ask again; a run that ended for good, a
+  halt or a failure, is `NOT_RUNNING` at the next ask),
+  `VAN_VM_PAUSE_E_TIMEOUT` (not every vCPU parked at once in time: the
+  guest runs on); a second pause returns 0.
   A stop while paused ends the run as from running, and the run's end
   ends the pause. Nothing of the guest's settings or data changes.
 - Displays: each start's display is its instance's (boot.json's skin
@@ -850,7 +852,9 @@ stand-in image: refused before a start, `LOADING` or held right after
 it, held during the boot (`BOOTING`) with no engine run and no CPU time,
 resumed and counted, stopped while paused; a pause of vCPUs that never
 reach a stop point fails with `VAN_VM_PAUSE_E_TIMEOUT` and its reason,
-the guest running on.
+the guest running on; `-pause-end`: a pause while a run ends by itself
+(the image's end mode, which asks for a reboot) is `LOADING` with `the
+run ends by itself`, as is every ask over the reboots that follow.
 `runtime-android-renderer` (unit) checks the extension's side with the
 stand-in renderer: the display given to the kept renderer once per change,
 `renderer_serves()`, a refused display failing the run's start, a display
@@ -1976,11 +1980,15 @@ device runtime is the caller's (the in-process guest pauses its loops:
 The in-process guest). The pause waits at most `timeout_ms` for the hold;
 otherwise it takes the request back, the vCPUs run on and it fails with
 `N of M vCPUs parked at once within T ms` (`van-kernel: no pause: ...;
-the kernel runs on`); it also fails, changing nothing, with no kernel
-running, before the kernel's entry (`the kernel has not started`) and
-once a stop was asked for (`the kernel is stopping`); a second pause
-returns 0. The resume counts the time since the pause as suspended time
-(`van-kernel: resumed after N ms paused (M ms suspended in all)`), arms
+the kernel runs on`; `VAN_KERNEL_HOST_PAUSE_E_TIMEOUT`); it also fails,
+changing nothing, with no kernel running (`_NO_RUN`), before the
+kernel's entry (`_STARTING`, `the kernel has not started`), once a stop
+was asked for (`_STOPPING`, `the kernel is stopping`: a request or the
+kernel's fatal end) and when the run ends by itself, its vCPUs gone from
+the kernel before they parked (`_ENDING`, `the run ends by itself`: a
+halt, a reboot); a second pause returns 0. The resume counts the time
+since the pause as suspended time (`van-kernel: resumed after N ms
+paused (M ms suspended in all)`), arms
 the timer again and raises `VAN_BRIDGE_PENDING_RESUMED`. A stop request
 while paused ends the run as from running: the parked vCPUs take it at
 their stop points (`van-kernel: the run ended while paused, N ms after

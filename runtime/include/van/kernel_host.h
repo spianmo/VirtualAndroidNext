@@ -117,6 +117,13 @@ int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
  */
 int van_kernel_host_request_stop(void);
 
+/* van_kernel_host_pause()'s failures; the kernel runs on as before */
+#define VAN_KERNEL_HOST_PAUSE_E_NO_RUN (-1)	/* no kernel runs (before a run, between two, after) */
+#define VAN_KERNEL_HOST_PAUSE_E_STARTING (-2)	/* the run's kernel has not been entered yet */
+#define VAN_KERNEL_HOST_PAUSE_E_STOPPING (-3)	/* a stop was asked for (a request, the kernel's fatal end) */
+#define VAN_KERNEL_HOST_PAUSE_E_ENDING (-4)	/* the run ends by itself: its vCPUs left (a halt, a reboot) */
+#define VAN_KERNEL_HOST_PAUSE_E_TIMEOUT (-5)	/* not every vCPU parked at once within timeout_ms */
+
 /*
  * Pauses the running kernel (any thread): every vCPU parks at its next idle
  * wait, engine run or timer change, as for a stop, and once all of them are
@@ -125,13 +132,14 @@ int van_kernel_host_request_stop(void);
  * meanwhile the guest's monotonic clock stands still, the platform timer is
  * disarmed and the heartbeat and the stall watchdog wait. Waits at most
  * timeout_ms for every vCPU to park: 0 once paused (also when it was
- * already); -1 with the reason in error when no kernel runs, it has not
- * started (loading), it is stopping, or not every vCPU parked at once in
- * time ("N of M vCPUs parked at once within T ms"), and then the kernel
- * runs on as before. The device runtime is not paused (its caller's: the
- * in-process guest pauses its loops). A stop request while paused ends the
- * run as from running (the vCPUs leave at their stop points). One call at
- * a time with van_kernel_host_resume() (they serialize).
+ * already); else a VAN_KERNEL_HOST_PAUSE_E_* code with the reason in error
+ * ("no kernel runs", "the kernel has not started", "the kernel is
+ * stopping", "the run ends by itself", "N of M vCPUs parked at once within
+ * T ms"), and the kernel runs on as before. The device runtime is not
+ * paused (its caller's: the in-process guest pauses its loops). A stop
+ * request while paused ends the run as from running (the vCPUs leave at
+ * their stop points). One call at a time with van_kernel_host_resume()
+ * (they serialize).
  */
 int van_kernel_host_pause(uint64_t timeout_ms, char *error, size_t error_size);
 

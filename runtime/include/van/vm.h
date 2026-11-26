@@ -204,7 +204,7 @@ int van_vm_get_info(van_vm *vm, van_vm_info *info);
 
 /* van_vm_pause()'s failures; the guest runs on as before */
 #define VAN_VM_PAUSE_E_NOT_RUNNING (-2)	/* stopped, failed or stopping: no run to pause */
-#define VAN_VM_PAUSE_E_LOADING (-3)	/* starting or between two runs (a reboot): ask again once it boots */
+#define VAN_VM_PAUSE_E_LOADING (-3)	/* starting, a run's own end or between two runs (a reboot): ask again */
 #define VAN_VM_PAUSE_E_TIMEOUT (-4)	/* not every vCPU parked at once within timeout_ms */
 
 /*

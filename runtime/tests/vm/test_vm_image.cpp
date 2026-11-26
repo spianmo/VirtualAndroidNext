@@ -35,8 +35,15 @@
 //          500 ms fails with VAN_VM_PAUSE_E_TIMEOUT and its reason, nothing
 //          paused, the vCPUs running on; the process ends without its exit
 //          handlers
+//   pause-end  a run of the image's end mode with "reboot" on 2 vCPUs
+//          (they leave 1 s after the start with no stop point on the way;
+//          each run asks for a reboot): a pause asked once both started
+//          fails, when they leave, with VAN_VM_PAUSE_E_LOADING and "the run
+//          ends by itself", not paused; every pause asked over the next
+//          3 s of reboots is LOADING too, and the guest booted at least 3
+//          times; then stopped (STOPPED), and a pause then NOT_RUNNING
 //
-//   van-runtime-test-vm-image <kernel package> mask|stuck|fatal|pause|pause-stuck
+//   van-runtime-test-vm-image <kernel package> mask|stuck|fatal|pause|pause-stuck|pause-end
 //
 // The instance and its logs go below VAN_TEST_SCRATCH (else a temporary
 // directory).
@@ -459,6 +466,66 @@ int pause_test(const std::string& package)
     _exit(rc);
 }
 
+// A pause while the run ends by itself (the image's end mode: its vCPUs
+// leave 1 s after the start with no stop point on the way, and the run
+// asks for a reboot): LOADING with the kernel's reason, as are the asks
+// over the reboots that follow; then a stop, after which a pause is
+// NOT_RUNNING
+int pause_end_test(const std::string& package)
+{
+    const std::string dir = scratch_dir("pause-end");
+    if (dir.empty()) return 1;
+    van_vm* vm = create(package, dir, "end reboot", 2);
+    if (!vm) return 1;
+    for (int i = 0; i < 10000 && vm_info(vm).vcpus_started != 2; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    char error[512] = {};
+    auto t0 = Clock::now();
+    int p = van_vm_pause(vm, 5000, error, sizeof(error));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    van_vm_info info = vm_info(vm);
+    std::fprintf(stderr, "pause-end: %d after %lld ms (%s); paused %u, boots %u\n", p, static_cast<long long>(ms),
+                 error, info.paused, info.boots);
+    if (p != VAN_VM_PAUSE_E_LOADING || !std::strstr(error, "the run ends by itself") || ms > 3000 || info.paused) {
+        std::fprintf(stderr, "FAIL: a pause during the run's own end was not LOADING with the kernel's reason\n");
+        return 1;
+    }
+    // over the reboots: LOADING each time (a run's own end, between two
+    // runs, the kernel being loaded)
+    int asks = 0, ends = 0;
+    t0 = Clock::now();
+    while (Clock::now() - t0 < std::chrono::seconds(3)) {
+        error[0] = 0;
+        p = van_vm_pause(vm, 2000, error, sizeof(error));
+        if (p != VAN_VM_PAUSE_E_LOADING) {
+            std::fprintf(stderr, "FAIL: a pause during the reboots answered %d (%s)\n", p, error);
+            van_vm_resume(vm);
+            return 1;
+        }
+        asks++;
+        if (std::strstr(error, "the run ends by itself")) ends++;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    info = vm_info(vm);
+    std::fprintf(stderr, "pause-end: %d asks over 3 s of reboots all LOADING (%d at a run's own end); boots %u\n",
+                 asks, ends, info.boots);
+    if (info.boots < 3 || info.paused) {
+        std::fprintf(stderr, "FAIL: the guest did not reboot meanwhile\n");
+        return 1;
+    }
+    const int stop_rc = van_vm_stop(vm, 10000);
+    info = vm_info(vm);
+    p = van_vm_pause(vm, 1000, error, sizeof(error));
+    std::fprintf(stderr, "pause-end: stop %d, state %d; pause then %d (%s)\n", stop_rc, info.state, p, error);
+    if (stop_rc != 0 || info.state != VAN_VM_STOPPED || p != VAN_VM_PAUSE_E_NOT_RUNNING) {
+        std::fprintf(stderr, "FAIL: the stop did not end the guest, or a pause after it was not NOT_RUNNING\n");
+        return 1;
+    }
+    van_vm_destroy(vm);
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
 int fatal_test(const std::string& package)
 {
     const std::string dir = scratch_dir("fatal");
@@ -519,13 +586,15 @@ int main(int argc, char** argv)
 {
     if (argc != 3 || (std::strcmp(argv[2], "mask") != 0 && std::strcmp(argv[2], "stuck") != 0 &&
                       std::strcmp(argv[2], "fatal") != 0 && std::strcmp(argv[2], "pause") != 0 &&
-                      std::strcmp(argv[2], "pause-stuck") != 0)) {
-        std::fprintf(stderr, "usage: van-runtime-test-vm-image <kernel package> mask|stuck|fatal|pause|pause-stuck\n");
+                      std::strcmp(argv[2], "pause-stuck") != 0 && std::strcmp(argv[2], "pause-end") != 0)) {
+        std::fprintf(stderr,
+                     "usage: van-runtime-test-vm-image <kernel package> mask|stuck|fatal|pause|pause-stuck|pause-end\n");
         return 2;
     }
     if (std::strcmp(argv[2], "stuck") == 0) stuck_test(argv[1]);
     if (std::strcmp(argv[2], "pause") == 0) return pause_test(argv[1]);
     if (std::strcmp(argv[2], "pause-stuck") == 0) pause_stuck_test(argv[1]);
+    if (std::strcmp(argv[2], "pause-end") == 0) return pause_end_test(argv[1]);
     if (std::strcmp(argv[2], "fatal") == 0) return fatal_test(argv[1]);
     return mask_test(argv[1]);
 }

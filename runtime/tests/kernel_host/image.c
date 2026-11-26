@@ -39,6 +39,13 @@
 // and logs "van-kernel-test: vCPU 1 still spins" every 5 s, also after the
 // run gave up on it.
 //
+// With the word "end" (and more than one vCPU) the run ends by itself
+// 1 s after its start, with no bridge call that is a stop point on the
+// way (a guest's halt or reboot while a pause waits for its vCPUs): vCPU
+// 1 spins for 1 s of the clock and its entry returns, vCPU 0 spins for
+// 1 s, waits for vCPU 1, then returns VAN_BRIDGE_REBOOT with the word
+// "reboot" as well, else 0.
+//
 // With the word "fatal" it panics as the kernel does: the line "Kernel
 // panic - not syncing: van-kernel-test: the stand-in panics on vCPU <n>"
 // to the log, then the bridge's fatal(), which does not return. On one
@@ -474,6 +481,36 @@ static int64_t stuck(const struct van_bridge* b)
         __asm__ volatile("" ::: "memory");
 }
 
+// ---- the end mode ----
+
+static volatile uint64_t end_secondary_done;
+
+static void spin_for(const struct van_bridge* b, uint64_t ns)
+{
+    const uint64_t t0 = b->time_monotonic();
+    while (b->time_monotonic() - t0 < ns)
+        ;
+}
+
+static void end_secondary(uint64_t cpu)
+{
+    (void)cpu;
+    spin_for(g_b, 1000000000ull);
+    __atomic_store_n(&end_secondary_done, 1, __ATOMIC_RELEASE);
+}
+
+static int64_t end_mode(const struct van_bridge* b)
+{
+    g_b = b;
+    if (b->ncpus < 2) return -1;
+    __atomic_store_n(&end_secondary_done, 0, __ATOMIC_RELEASE);
+    if (b->vcpu_start(1, end_secondary) != 0) return -4;
+    spin_for(b, 1000000000ull);
+    while (!__atomic_load_n(&end_secondary_done, __ATOMIC_ACQUIRE))
+        ;
+    return has_word(b->cmdline, "reboot") ? VAN_BRIDGE_REBOOT : 0;
+}
+
 // ---- the fatal mode ----
 
 static const char fatal_reason[] = "the kernel stopped (panic or fatal error)\n";
@@ -510,6 +547,7 @@ int64_t van_kernel_entry(const struct van_bridge* b)
     if (has_word(b->cmdline, "stop")) return stop(b);
     if (has_word(b->cmdline, "stuck")) return stuck(b);
     if (has_word(b->cmdline, "fatal")) return fatal_mode(b);
+    if (has_word(b->cmdline, "end")) return end_mode(b);
     const uint64_t page = b->host_page_size, base = b->window_base;
     // the first host page of the virtual area (after the files area), and
     // RAM's last two pages

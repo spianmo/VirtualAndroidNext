@@ -2607,6 +2607,18 @@ extern "C" int van_kernel_host_request_stop(void)
 
 extern "C" int van_kernel_host_running(void) { return g_host.running.load(std::memory_order_acquire) ? 1 : 0; }
 
+// A pause's refusal as its reason (van_kernel_host_pause())
+static const char* pause_refusal(int rc)
+{
+    switch (rc) {
+    case VAN_KERNEL_HOST_PAUSE_E_NO_RUN: return "no kernel runs";
+    case VAN_KERNEL_HOST_PAUSE_E_STARTING: return "the kernel has not started";
+    case VAN_KERNEL_HOST_PAUSE_E_STOPPING: return "the kernel is stopping";
+    case VAN_KERNEL_HOST_PAUSE_E_ENDING: return "the run ends by itself";
+    default: return "not every vCPU parked";
+    }
+}
+
 extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t error_size)
 {
     std::lock_guard<std::mutex> calls(g_pause_calls);
@@ -2614,15 +2626,15 @@ extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t er
     uint64_t parked_ms = 0;
     {
         std::unique_lock<std::mutex> lk(g_stop.lock);
-        const char* refused = nullptr;
-        if (!g_host.running.load(std::memory_order_acquire)) refused = "no kernel runs";
-        else if (g_host.stop_requested.load(std::memory_order_acquire) || g_stop.ending)
-            refused = "the kernel is stopping";
-        else if (!g_host.entered.load(std::memory_order_acquire) || !vcpus_in_kernel())
-            refused = "the kernel has not started";
+        int refused = 0;
+        if (!g_host.running.load(std::memory_order_acquire)) refused = VAN_KERNEL_HOST_PAUSE_E_NO_RUN;
+        else if (g_host.stop_requested.load(std::memory_order_acquire)) refused = VAN_KERNEL_HOST_PAUSE_E_STOPPING;
+        else if (g_stop.ending) refused = VAN_KERNEL_HOST_PAUSE_E_ENDING;
+        else if (!g_host.entered.load(std::memory_order_acquire)) refused = VAN_KERNEL_HOST_PAUSE_E_STARTING;
+        else if (!vcpus_in_kernel()) refused = VAN_KERNEL_HOST_PAUSE_E_ENDING;
         if (refused) {
-            set_error(error, error_size, refused);
-            return -1;
+            set_error(error, error_size, pause_refusal(refused));
+            return refused;
         }
         if (g_host.paused.load(std::memory_order_acquire)) return 0;
         // a new request; the vCPUs still parked from the last one (right
@@ -2647,8 +2659,11 @@ extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t er
         if (!g_pause.held) {
             // the request taken back: the guest runs on
             char why[160];
-            if (g_host.stop_requested.load(std::memory_order_acquire) || !vcpus)
-                std::snprintf(why, sizeof(why), "the kernel is stopping");
+            int rc = VAN_KERNEL_HOST_PAUSE_E_TIMEOUT;
+            if (g_host.stop_requested.load(std::memory_order_acquire)) rc = VAN_KERNEL_HOST_PAUSE_E_STOPPING;
+            else if (!vcpus) rc = VAN_KERNEL_HOST_PAUSE_E_ENDING;
+            if (rc != VAN_KERNEL_HOST_PAUSE_E_TIMEOUT)
+                std::snprintf(why, sizeof(why), "%s", pause_refusal(rc));
             else
                 std::snprintf(why, sizeof(why), "%u of %u vCPUs parked at once within %llu ms", g_pause.parked_most,
                               vcpus, static_cast<unsigned long long>(timeout_ms));
@@ -2657,7 +2672,7 @@ extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t er
             lk.unlock();
             set_error(error, error_size, why);
             log_line("van-kernel: no pause: %s; the kernel runs on\n", why);
-            return -1;
+            return rc;
         }
         parked_ms = (g_pause.held_at - g_pause.asked_at) / 1000000ull;
     }
