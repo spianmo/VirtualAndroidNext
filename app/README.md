@@ -163,7 +163,8 @@ touches until it ends with Settings' second enroll session without a
 prompt, an authenticate right after an answered request or a re-request
 without a prompt until the guest was quiet for longer (not after a
 failed, cancelled or withdrawn one), the iPhone's recorded Settings
-fingerprint list after an enrolment (main cb172cb: 7 prompts) with 3, nothing when off, also on the screen's return; LocalAuthentication's
+fingerprint list after an enrolment with 3 prompts, not one per touch,
+nothing when off, also on the screen's return; LocalAuthentication's
 errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
 refused or none not), the card's state line, the `van_vm_host` of a plan
