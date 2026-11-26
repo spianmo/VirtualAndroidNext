@@ -1827,6 +1827,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
+| `-VANStorageSize MiB` | the auto start grows the device's storage to MiB first, as the Storage sheet's Save does (`session.log`: `storage: userdata grown to <bytes> bytes ...`, or why not; Android's filesystem grows after the boot) |
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |

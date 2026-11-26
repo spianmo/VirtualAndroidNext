@@ -111,7 +111,8 @@ struct RootView: View {
         // -VANAutoStart YES (Debug): the Device tab's image boots at launch
         if model.launchOptions.autoStart, let image = model.vmImage {
             tab = .device
-            model.startGuest(image, session: guest, resetData: model.launchOptions.resetData)
+            model.startGuest(image, session: guest, resetData: model.launchOptions.resetData,
+                             growStorageMiB: model.launchOptions.storageMiB)
             showGuest = true
         }
     }
