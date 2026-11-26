@@ -643,6 +643,17 @@ enum LaunchOptionNotes {
             """, comment: "Boot plan note")
     }
 
+    /// A note to the boot plan's Boot animation when Settings turned the
+    /// animation off and the plan keeps it: the profiles of Android 13 and
+    /// 14 (images/profiles, `no_boot_animation = none`) keep it, as their
+    /// composer HAL crashes at the first frame without it; nil otherwise.
+    static func bootAnimation(settings: AppSettings, delivered: Bool) -> String? {
+        guard !settings.bootAnimation, delivered else { return nil }
+        return String(localized: """
+            Kept: Android 13 and 14 keep the boot animation, as their display composer crashes without it.
+            """, comment: "Boot plan note")
+    }
+
     /// Why prepare refuses these settings for an image of API `apiMajor`,
     /// naming the setting to change; nil when nothing the app knows of
     /// stands in the way.

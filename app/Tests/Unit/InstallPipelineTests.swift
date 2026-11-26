@@ -621,6 +621,15 @@ final class InstallPipelineTests: XCTestCase {
         XCTAssertTrue(failure.contains("turn off Timeout multiplier in Settings"), failure)
         XCTAssertEqual(LaunchOptionNotes.failure(message, settings: s, apiMajor: 37), message)
         XCTAssertEqual(LaunchOptionNotes.failure(message, settings: AppSettings(), apiMajor: 31), message)
+
+        // the boot animation Settings turned off that the plan keeps (the
+        // profiles of Android 13 and 14): a note; on, or off and gone: none
+        var off = AppSettings()
+        off.bootAnimation = false
+        let kept = LaunchOptionNotes.bootAnimation(settings: off, delivered: true)
+        XCTAssertTrue(kept?.contains("Android 13 and 14 keep the boot animation") == true, kept ?? "nil")
+        XCTAssertNil(LaunchOptionNotes.bootAnimation(settings: off, delivered: false))
+        XCTAssertNil(LaunchOptionNotes.bootAnimation(settings: AppSettings(), delivered: true))
     }
 
     func testChecksumMismatchDeletesTheDownload() async throws {

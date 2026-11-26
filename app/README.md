@@ -1588,7 +1588,7 @@ delivers exactly the current ones:
 | RAM | the device's (System sheet) | profile default | `ram_mib` (0) |
 | userdata size | Settings (New device data) | profile default | `userdata_mib` (0), when the device's data is made |
 | Display | the Device tab's Resolution sheet or the guest screen's settings, for every device | Fit this screen on an iPhone, else 720 × 1280 at 320 dpi; also 720 × 1280 at 320 (interpreter runs), 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
-| Boot animation | Settings | on | off: `no_boot_animation` |
+| Boot animation | Settings | on | off: `no_boot_animation`; Android 13 and 14 (API 33, 34) keep it (their profiles' `none`: the composer crashes without it), and the Device tab's boot plan says so under its Boot animation row (`LaunchOptionNotes.bootAnimation`) |
 | SELinux permissive (bring-up) | Settings | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | Settings | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |

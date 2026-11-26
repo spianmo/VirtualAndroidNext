@@ -3931,6 +3931,17 @@
         }
       }
     },
+    "Kept: Android 13 and 14 keep the boot animation, as their display composer crashes without it." : {
+      "comment" : "Boot plan note",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保留：Android 13 和 14 会保留开机动画，因为没有它，它们的显示合成器会崩溃。"
+          }
+        }
+      }
+    },
     "Kernel command line" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7699,12 +7710,12 @@
         }
       }
     },
-    "Without the boot animation Android spends no time drawing it. Applies at the next start." : {
+    "Without the boot animation Android spends no time drawing it. Applies at the next start; Android 13 and 14 keep it, as their display composer crashes without it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效。"
+            "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效；Android 13 和 14 会保留开机动画，因为没有它，它们的显示合成器会崩溃。"
           }
         }
       }
