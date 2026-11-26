@@ -9,10 +9,10 @@
 // runner's VAN_UI_GUEST=1; skipped otherwise) the rows are there, the
 // System sheet's sliders change its values, Save keeps them and Cancel
 // does not, the Resolution sheet chooses another display, the Device
-// features card has its eight switches in order (camera to Face ID
-// automatically), its Keyboard row (its two choices) and the six features
-// without one (the card under it), a switch keeps
-// its value over a relaunch, a reset location permission gives its row
+// features card has its eleven switches in order (camera first,
+// Notifications to iPhone last), its Keyboard row (its two choices) and
+// the four features without one (the card under it), a switch keeps its
+// value over a relaunch, a reset location permission gives its row
 // "iOS asks at the next start" (the location permission is left undecided:
 // test.sh grants it again before the guest's tests), the Backup switch
 // turns, Erase asks first and Cancel keeps the data. The app opens on the

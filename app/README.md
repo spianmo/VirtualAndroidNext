@@ -2423,8 +2423,9 @@ Start, its second boot in 19-21 s, on a shared Mac at a load average of
 the unit and UI tests pass there (`test.sh --simulator-only`, The guest
 on the Simulator): the library's, the Device tab's in English and
 Chinese (`HomeUITests`, last passed with the card's seven switches: its
-check of the eight switch rows' order, Face ID automatically's among
-them, has not run yet and is left to the run on an iPhone), the guest's
+check of the eleven switch rows' order, Face ID automatically's and
+Notifications to iPhone's among them, has not run yet and is left to the
+run on an iPhone), the guest's
 with the dialer from a tap, text typed on the iOS keyboard (keys and
 pastes), a Pinyin composition shown and committed (`GuestUITests`), and
 the per-instance keyboard's with the app in Chinese
